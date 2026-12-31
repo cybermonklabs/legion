@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `dispatch_issue_update` takes `ended`, the ended close of work that ended without delivery, with its validation, and the fold's authority now names an ancestor that manages the child.
+time: 2026-12-31T01:23:18Z
+custom:
+    Issue: SAMI-1

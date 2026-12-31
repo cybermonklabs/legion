@@ -156,13 +156,15 @@ export const issueFieldWrites = ({
         "If an approval request fails the spec check, its resolution records the findings. The issue still reopens. " +
         "Catalogue calls do not post a close-reason message. Use the CLI to close with a reason, move by before or after, or merge or remove external links. " +
         "A fold records the reason on the cancelled child's close event. Use folded_into to name the carrier and expected_sequence to bind the original child revision. " +
+        "An ended close (ended true, with status done, reason and expected_sequence) records the reason on the cancelled close event and names no carrier: " +
+        "it is the way to close work that ended without delivery, and Dispatch records it as cancelled, never as passed. " +
         "An ordinary close of an issue with a merged pull request is refused with " +
         "409 ISSUE_CHECKS_NOT_PASSING while any check of its Verification document, including after_merge checks, " +
         "does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
         "could not be read (read_failed), Dispatch returns 503 ISSUE_CHECKS_UNREADABLE and asks the caller to retry. " +
         "Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
-        "and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
-        "longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
+        "and give the command that shows them all. Close the issue once every check passes, remove checks that no " +
+        "longer apply from its Verification document, or close work that ended without delivery with ended. An issue with no merged pull request or no Verification document " +
         "closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
         "issues it would close before changing any status. Document versions settled before a recheck are saved even " +
         "if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
@@ -198,7 +200,7 @@ export const issueFieldWrites = ({
         reason: z
           .string()
           .describe(
-            "With status done, give a nonblank reason. Omit reason with other statuses. A fold records its reason on the close event. " +
+            "With status done, give a nonblank reason. Omit reason with other statuses. A fold or an ended close records its reason on the close event. " +
               "For an ordinary close, the CLI posts the reason before trying the close. It posts nothing if the issue is already closed on the first read or a precheck stops the call. " +
               "If the child precheck returns PARENT_STATUS_CONFLICT, the CLI still posts the reason and attempts the close. " +
               "After a failed close, read the issue. If done, stop. If open, fix the refusal. Cite an already posted note in the new reason. " +
@@ -208,8 +210,17 @@ export const issueFieldWrites = ({
         folded_into: z
           .string()
           .describe(
-            "The issue that carries the work of a cancelled child. From its current parent's proven session, run " +
+            "The issue that carries the work of a cancelled child. From the proven session of the architect of its current parent, or of an ancestor that manages it, run " +
               "dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>."
+          )
+          .optional(),
+        ended: z
+          .boolean()
+          .describe(
+            "Close a child whose work ended without delivery. From the proven session of the architect of its current parent, or of an ancestor that manages it, run " +
+              "dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>. " +
+              "Dispatch records the reason on the cancelled close event, names no carrier, keeps the check results and does not refuse the close for checks that do not pass. " +
+              "Give ended without folded_into, with status done, a reason and expected_sequence. The CLI sends the reason as fold_reason and posts no separate message."
           )
           .optional(),
         include_children: z
@@ -317,8 +328,8 @@ export const issueFieldWrites = ({
           .number({ int: true, min: 1 })
           .describe(
             "The issue's last event sequence (last_seq) from dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'. " +
-              "A fold requires this value on the first attempt. If the reply is lost, repeat the same fold with the original value. " +
-              "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
+              "A fold or an ended close requires this value on the first attempt. If the reply is lost, repeat the same command with the original value. " +
+              "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold or ended close. " +
               "With include_children or unlink_children, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +
               "An ordinary close posts its reason first, so it cannot use a sequence. Alone the sequence changes nothing."
           )

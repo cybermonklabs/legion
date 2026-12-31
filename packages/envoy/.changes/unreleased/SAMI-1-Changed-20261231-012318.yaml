@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A generated production check no longer holds Dispatch's verified close: only the checks of the issue's Verification document, its deliveries, defects, asks and children do.
+  The proven architect of a child's current parent, or of an ancestor that manages it, can now close work that ended without delivery in one write: `PATCH /api/v2/issues/{key}` with `status` done, `fold_reason` and `expected_sequence`, and no `folded_into`.
+  Dispatch records that ended close as cancelled with the reason and no carrier, never as passed, keeps the check results, and does not refuse it for checks that do not pass.
+  The same architects may now fold a child. `GET /api/v2/issues/{key}/close` returns an ended close's reason.
+time: 2026-12-31T01:23:18Z
+custom:
+    Issue: SAMI-1

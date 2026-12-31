@@ -542,6 +542,11 @@ Verification document to remove any check that no longer applies. An issue with 
 request closes as before. See [Statuses](/legion/dispatch/issues-and-projects/#statuses) for the refusal
 codes.
 
+Work that ended without delivery does not wait for its checks.
+The proven architect of its current parent, or of an ancestor that manages it, closes it as ended:
+`dispatch issue-update --issue <KEY> --status done --ended --reason '<why>' --expected-sequence <last_seq>`.
+Dispatch records the issue as cancelled with that reason, never as passed, and the checks keep their results.
+
 ## References
 
 Link everything you mention. Dispatch reads `dispatch://` references in every document, ask,

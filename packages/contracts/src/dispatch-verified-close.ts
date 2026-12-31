@@ -102,7 +102,9 @@ export const VerifiedCloseStateSchema = /* @__PURE__ */ lazySchema("VerifiedClos
 /**
  * The `close` member of an `issue.closed` event identifies a verified, cancelled, or ordinary
  * close. A parent cancellation records the same reason as the close request.
- * A fold records the revision its original request used in `expected_sequence`.
+ * A fold records the revision its original request used in `expected_sequence`. An ended close is a
+ * cancelled close with no request_id and no folded_into: it records the reason of work that ended
+ * without delivery.
  */
 export const IssueClosedDispositionSchema = /* @__PURE__ */ lazySchema(
   "IssueClosedDispositionSchema",

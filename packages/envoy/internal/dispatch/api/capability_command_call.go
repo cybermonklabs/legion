@@ -110,7 +110,9 @@ func commandCallOf(command string, given goingtools.Arguments) commandCall {
 			}
 		}
 		call.sendLinks()
-		if reason, given := call.arguments["reason"]; given && call.text("folded_into") != "" {
+		ended := call.arguments.Picks("ended", goingtools.GuardTrue{})
+		delete(call.arguments, "ended")
+		if reason, given := call.arguments["reason"]; given && (call.text("folded_into") != "" || ended) {
 			call.arguments["fold_reason"] = reason
 			delete(call.arguments, "reason")
 		}

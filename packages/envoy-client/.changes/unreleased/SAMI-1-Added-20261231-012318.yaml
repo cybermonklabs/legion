@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch issue-update --status done --ended --reason '<why>' --expected-sequence <last_seq>` closes a child whose work ended without delivery.
+  It sends the reason as `fold_reason` with no carrier and posts no separate message. It refuses `--ended` with `--folded-into`, and without status done, a reason or an expected sequence.
+time: 2026-12-31T01:23:18Z
+custom:
+    Issue: SAMI-1

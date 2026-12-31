@@ -23,14 +23,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"as {rule, keys, count}, where keys names only what the reader may read and count counts all it found. A delivery blocker " +
 			"lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no " +
 			"recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only " +
-			"work. A check blocker lists check block IDs, and the generated production check's task key where that check holds " +
-			"the close. " + closeVerificationDescription +
+			"work. A check blocker lists check block IDs. " + closeVerificationDescription +
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
 			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. " +
 			"close_request_id is the request ID that close names: a verified close's or a parent's reasoned cancellation's close request, " +
-			"and null for a fold, an ordinary close or an open issue. A cancelled close returns its close_sequence. " +
-			"A fold, a cancelled close whose close_request_id is null, also returns folded_into and reason for a readable receiving issue. " +
+			"and null for a fold, an ended close, an ordinary close or an open issue. A cancelled close returns its close_sequence. " +
+			"A fold, a cancelled close whose close_request_id is null and that names the issue that carries its work, also returns folded_into and reason for a readable receiving issue. " +
+			"An ended close, a cancelled close with neither close_request_id nor folded_into, returns its reason. " +
 			"Request is the record of the issue's newest close request or null if it has none. A cancelled request records the parent's reason. " +
 			"A refusal names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
 		Handler: (&server{Server: s}).readIssueClose, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
@@ -82,8 +82,11 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 				answer.Disposition, answer.CloseRequestID = &mark.Disposition, mark.RequestID
 				if mark.Disposition == model.IssueCloseCancelled {
 					answer.CloseSequence = seq
-					if project, ok := contracts.IssueProject(mark.FoldedInto); ok && sees(project) {
+					switch project, ok := contracts.IssueProject(mark.FoldedInto); {
+					case ok && sees(project):
 						answer.FoldedInto, answer.Reason = mark.FoldedInto, mark.Reason
+					case mark.FoldedInto == "" && mark.RequestID == nil:
+						answer.Reason = mark.Reason
 					}
 				}
 			} else {

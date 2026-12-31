@@ -140,8 +140,9 @@ func judgedIssueUpdate(t *testing.T, writer judgedManagementWriter, key string, 
 	return step, call
 }
 
-// TestAFoldOfAChildIsJudgedAsItsCall: the check of a close that folds a child into another issue
-// answers as the call does. The rows of one list share a tree, so those after a taken fold send it again.
+// TestAFoldOfAChildIsJudgedAsItsCall: the check of a close that folds a child into another issue,
+// or closes it as ended with no carrier, answers as the call does. The rows of one list share a
+// tree, so those after a taken fold send it again.
 func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.ListedProject.Serving)
@@ -181,6 +182,7 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 		{{name: "with no sequence", writer: architect, without: "expected_sequence", want: apitest.WantRuleAtCallAnswering("INVALID_ISSUE", http.StatusBadRequest)}},
 		{{name: "at an older sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: apitest.WantDenied("ISSUE_CHANGED")}},
 		{{name: "of a child that an ordinary close ended", writer: architect, closed: true, want: apitest.WantDenied("ISSUE_CLOSED")}},
+		{{name: "as ended, with no carrier", writer: architect, change: map[string]any{"ended": true}, without: "folded_into", want: apitest.WantAllowed()}},
 		{
 			{name: "by the parent's architect", writer: architect, want: apitest.WantAllowed()},
 			{name: "sent again", writer: architect, want: apitest.WantAllowed()},
@@ -204,6 +206,7 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 				body := maps.Clone(arguments)
 				body["fold_reason"] = body["reason"]
 				delete(body, "reason")
+				delete(body, "ended")
 				step, call := judgedIssueUpdate(t, each.writer, tree.Child, arguments, body)
 				if step.Verdict != each.want.Verdict || step.Reason != each.want.Reason || step.Code != each.want.Code {
 					t.Fatalf("the step is %+v, want %s; its call answered %d %s", step, each.want, call.Status, call.Body)

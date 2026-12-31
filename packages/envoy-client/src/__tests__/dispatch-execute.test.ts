@@ -6445,7 +6445,7 @@ describe("executeDispatchTool", () => {
           fetchImpl,
         })
       ).rejects.toThrow(
-        /status done requires a nonblank reason\. An ordinary close posts it before closing; a fold records it on the event/
+        /status done requires a nonblank reason\. An ordinary close posts it before closing; a fold or an ended close records it on the event/
       );
     }
   });
@@ -6575,6 +6575,63 @@ describe("executeDispatchTool", () => {
     await expect(closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 })).rejects.toThrow(
       "repeat the same fold with --expected-sequence 17"
     );
+  });
+
+  const endedCall = (fetchImpl: typeof fetch, extra: Record<string, unknown> = {}) =>
+    executeDispatchTool({
+      tool: "dispatch_issue_update",
+      args: {
+        issue: "ACME-175",
+        status: "done",
+        reason: "The work ended without delivery.",
+        ended: true,
+        expected_sequence: 31,
+        ...extra,
+      },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-42",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl,
+      writeRetry,
+    });
+
+  test("an ended close sends its reason as fold_reason in one PATCH, with no carrier and no message", async () => {
+    const server = closingServer({
+      message: () => {
+        throw new Error("an ended close posted a separate reason message");
+      },
+      patch: () =>
+        response({ key: "ACME-175", title: "x", status: "done", labels: [], route: null }),
+    });
+    const result = await endedCall(server.fetchImpl);
+    expect(server.requests.map(({ method }) => method)).toEqual(["GET", "PATCH"]);
+    expect(server.requests[1]?.body).toMatchObject({
+      status: "done",
+      fold_reason: "The work ended without delivery.",
+      expected_sequence: 31,
+    });
+    for (const field of ["folded_into", "ended", "reason"]) {
+      expect(server.requests[1]?.body).not.toHaveProperty(field);
+    }
+    expect(result.text).toContain("closed as ended");
+  });
+
+  test("ended with folded_into is refused before any request", async () => {
+    const server = closingServer({
+      message: () => {
+        throw new Error("the reason must not be posted");
+      },
+      patch: () => {
+        throw new Error("the close must not be sent");
+      },
+    });
+    await expect(endedCall(server.fetchImpl, { folded_into: "ACME-176" })).rejects.toThrow(
+      /ended goes with status done and without folded_into/
+    );
+    expect(server.requests).toEqual([]);
   });
 
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {

@@ -201,6 +201,87 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 	}
 }
 
+// TestTheArchitectOfAManagingAncestorClosesEndedWorkAsCancelled: the proven architect of a
+// grandparent that manages a child closes the child's ended work in one write, status done with
+// fold_reason and no folded_into, although the child has a merged pull request and Verification
+// checks with no standing pass. Dispatch records the close as cancelled with the reason and no
+// carrier, keeps the check results, and does not record a pass. A person's ordinary close of the
+// same child is refused for its checks, a session with no architect role in the chain and the
+// child's own architect are refused, and the same ancestor architect can fold a sibling.
+func TestTheArchitectOfAManagingAncestorClosesEndedWorkAsCancelled(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+		if base == "main" && head == apitest.MergeCommit {
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	}))
+	testserver.SetDefaultRepository(t, rig.Handler, apitest.BrokerTestProject, apitest.CloseRepo)
+	grandparent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	parent := rig.Issue(t, nil, grandparent, "testing")
+	child := rig.Issue(t, nil, parent, "testing")
+	sibling := rig.Issue(t, nil, parent, "testing")
+	carrier := rig.Issue(t, nil, "", "in_progress")
+	const childArchitect = "ses-architect-of-the-ended-child"
+	rig.PublishRoles(t, child, testserver.ArchitectOf(childArchitect))
+	proof := testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}, Issue: child}
+	checks := []string{"ended-check", "other-ended-check"}
+	proof.ApproveVerification(t, apitest.CheckStatesBlock(checks[0], apitest.CiCheckOrdinary, "The first command exits successfully.")+
+		"\n"+apitest.CheckStatesBlock(checks[1], apitest.CiCheckOrdinary, "The second command exits successfully."))
+	proof.ProtectedMerge(t, 71)
+	for _, check := range checks {
+		proof.PassStands(t, check, model.PassStandsNo)
+	}
+	path := "/api/v2/issues/" + child
+
+	ordinary := rig.AsPerson(t, http.MethodPatch, path, map[string]any{"status": "done"})
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, ordinary); ordinary.Code != http.StatusConflict || refusal.Code != "ISSUE_CHECKS_NOT_PASSING" {
+		t.Fatalf("a person's ordinary close answered %d %s, want 409 ISSUE_CHECKS_NOT_PASSING", ordinary.Code, ordinary.Body)
+	}
+
+	const reason = "The work ended without delivery: the product dropped the feature."
+	ended := map[string]any{"status": "done", "fold_reason": reason, "expected_sequence": apitest.IssueLastSeq(t, rig.Database, child)}
+	keys := []string{grandparent, parent, child}
+	before := childStatusSnapshotOf(t, rig, keys...)
+	requireChildStatusRefusal(t, rig.ProvenSession(t, "ses-no-architect-in-the-chain").Send(t, http.MethodPatch, path, ended),
+		"STATUS_WRITE_NOT_PERMITTED", "")
+	requireChildStatusRefusal(t, rig.ProvenSession(t, childArchitect).Send(t, http.MethodPatch, path, ended),
+		"STATUS_WRITE_NOT_PERMITTED", "")
+	requireChildStatusUnchanged(t, rig, before, keys...)
+
+	ancestor := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+	apitest.RequireTaken(t, "the grandparent's proven architect closes the ended child",
+		ancestor.Send(t, http.MethodPatch, path, ended), http.StatusOK)
+	read := testserver.RuleRig{Database: rig.Database}
+	read.RequireIssue(t, child, "done", parent)
+	mark, ok := apitest.NewestEventPayload[map[string]any](t, rig.Database, "issue.closed", child)["close"].(map[string]any)
+	requestID, present := mark["request_id"]
+	_, carried := mark["folded_into"]
+	actor, proven := mark["actor"].(map[string]any)
+	if !ok || mark["disposition"] != "cancelled" || mark["reason"] != reason || carried || !present || requestID != nil ||
+		!proven || actor["id"] != apitest.ChildStatusArchitect || actor["proven"] != true {
+		t.Fatalf("the ended close has mark %v, want cancelled with %q, no folded_into, a null request_id and the ancestor's proven session", mark, reason)
+	}
+	state := rig.AsPerson(t, http.MethodGet, path+"/close", nil)
+	apitest.RequireTaken(t, "read the ended close", state, http.StatusOK)
+	answer := apitest.DecodeBody[map[string]any](t, state)
+	if _, carried := answer["folded_into"]; answer["disposition"] != "cancelled" || answer["reason"] != reason || answer["close_request_id"] != nil || carried {
+		t.Fatalf("the close read is %+v, want a cancellation with reason %q and no carrier", answer, reason)
+	}
+	for _, check := range checks {
+		proof.PassStands(t, check, model.PassStandsNo)
+	}
+	if records := proof.CloseRecords(t); records != 0 {
+		t.Fatalf("the ended close made %d verified close requests, want none", records)
+	}
+
+	fold := map[string]any{"status": "done", "folded_into": carrier, "fold_reason": "The carrier takes over the sibling's work.",
+		"expected_sequence": apitest.IssueLastSeq(t, rig.Database, sibling)}
+	apitest.RequireTaken(t, "the grandparent's proven architect folds the sibling",
+		ancestor.Send(t, http.MethodPatch, "/api/v2/issues/"+sibling, fold), http.StatusOK)
+	read.RequireIssue(t, sibling, "done", parent)
+}
+
 func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)

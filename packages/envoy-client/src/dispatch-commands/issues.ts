@@ -265,6 +265,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const status = optionalString(args, "status");
   const reason = optionalString(args, "reason");
   const foldedInto = optionalString(args, "folded_into");
+  const ended = args.ended === true;
+  const foldLike = foldedInto !== undefined || ended;
+  const foldName = ended ? "ended close" : "fold";
   const title = optionalString(args, "title");
   const route = optionalString(args, "route");
   const parent = optionalNullableString(args, "parent");
@@ -305,7 +308,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     advances === undefined
       ? undefined
       : { advances, ...defined("advances_revision", advancesRevision) };
-  if (status === "done" && foldedInto === undefined && typeof before.closed_at === "string") {
+  if (status === "done" && !foldLike && typeof before.closed_at === "string") {
     throw refusalWithCode(
       new DispatchServiceError("ISSUE_CLOSED", 409, "issue is closed"),
       `${issueKey} closed at ${before.closed_at}, so the reason was not posted and the close was not sent`
@@ -315,7 +318,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
   if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);
   let closingNote: ClosingNote | undefined;
-  if (reason !== undefined && foldedInto === undefined) {
+  if (reason !== undefined && !foldLike) {
     try {
       const message = await client.message(issueKey, { body: reason, actor });
       closingNote = {
@@ -362,7 +365,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     after = await client.updateIssue(issueKey, {
       ...(status === undefined ? {} : { status }),
       ...defined("folded_into", foldedInto),
-      ...defined("fold_reason", foldedInto === undefined ? undefined : reason),
+      ...defined("fold_reason", foldLike ? reason : undefined),
       ...(title === undefined ? {} : { title }),
       ...(labels === undefined ? {} : { labels }),
       ...(labelsAdd === undefined ? {} : { labels_add: labelsAdd }),
@@ -382,13 +385,13 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   } catch (error) {
     if (error instanceof DispatchWriteLandedError) throw error;
     if (
-      foldedInto !== undefined &&
+      foldLike &&
       expectedSequence !== undefined &&
       error instanceof DispatchWriteUnsettledError
     ) {
       throw unsettledWithAccount(
         error,
-        `the fold may already have taken effect. To recover the answer, repeat the same fold with --expected-sequence ${expectedSequence}`
+        `the ${foldName} may already have taken effect. To recover the answer, repeat the same ${foldName} with --expected-sequence ${expectedSequence}`
       );
     }
     const answered = error instanceof DispatchWriteUnsettledError ? error.last : error;
@@ -425,6 +428,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       : [`reason posted as message ${closingNote.id} (${closingNote.ref})`]),
     ...(status === undefined ? [] : [`status ${before.status} -> ${after.status}`]),
     ...(foldedInto === undefined ? [] : [`folded into dispatch://${foldedInto}`]),
+    ...(ended ? ["closed as ended"] : []),
     ...(title === undefined ? [] : [`title "${after.title}"`]),
     ...(labels === undefined && labelsAdd === undefined
       ? []

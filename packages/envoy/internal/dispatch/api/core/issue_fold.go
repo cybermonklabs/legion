@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -27,21 +26,22 @@ func parseIssueFold(input UpdateIssueInput, issue, status string) (*issueFold, e
 	if input.FoldedInto == nil && input.FoldReason == nil {
 		return nil, nil
 	}
-	if input.Status == nil || status != "done" || input.FoldedInto == nil || input.FoldReason == nil {
-		leftOut := ""
-		switch {
-		case input.Status == nil:
+	if input.Status == nil || status != "done" || input.FoldReason == nil {
+		leftOut := "fold_reason"
+		if input.Status == nil {
 			leftOut = "status"
-		case input.FoldedInto == nil:
-			leftOut = "folded_into"
-		case input.FoldReason == nil:
-			leftOut = "fold_reason"
 		}
-		return nil, InputErrorf(leftOut, apicode.InvalidIssue, "a fold requires status done, folded_into and fold_reason")
+		return nil, InputErrorf(leftOut, apicode.InvalidIssue, "a fold or an ended close requires status done and fold_reason")
 	}
-	target, reason := *input.FoldedInto, strings.TrimSpace(pmdoc.LineFeeds(*input.FoldReason))
-	if target == issue || !text.IsIssueKey(target) || reason == "" {
-		return nil, Errorf(apicode.InvalidIssue, "folded_into must name another issue and fold_reason must not be blank")
+	target, reason := "", strings.TrimSpace(pmdoc.LineFeeds(*input.FoldReason))
+	if input.FoldedInto != nil {
+		target = *input.FoldedInto
+		if target == issue || !text.IsIssueKey(target) {
+			return nil, Errorf(apicode.InvalidIssue, "folded_into must name another issue")
+		}
+	}
+	if reason == "" {
+		return nil, Errorf(apicode.InvalidIssue, "fold_reason must not be blank")
 	}
 	if input.ExpectedSeq == nil || *input.ExpectedSeq < 1 {
 		return nil, InputErrorf("expected_sequence", apicode.InvalidIssue, "a fold requires expected_sequence from the child's read")
@@ -57,6 +57,9 @@ func parseIssueFold(input UpdateIssueInput, issue, status string) (*issueFold, e
 }
 
 func (fold issueFold) seesTarget(ctx context.Context, q Queryer, writer IssueWriter) (bool, error) {
+	if fold.target == "" {
+		return true, nil
+	}
 	visible, err := IssuesVisibleTo(ctx, q, writer.CallerProject, []string{fold.target})
 	return visible[fold.target], err
 }
@@ -78,7 +81,7 @@ func (fold issueFold) mark(actor model.Actor) *model.IssueCloseMark {
 }
 
 func authorizeChildFold(ctx context.Context, q Queryer, writer IssueWriter, step IssueWriteStep) (statusAuthorization, error) {
-	refusal := fmt.Sprintf("%s stays %s: folding a child needs the current parent's proven architect.", step.Key, step.StatusBefore)
+	refusal := fmt.Sprintf("%s stays %s: folding a child or closing it as ended needs the proven architect of its current parent or of an ancestor that manages it.", step.Key, step.StatusBefore)
 	if step.ParentBefore == nil || !provenFoldActor(writer) ||
 		(writer.CallerProject != "" && writer.CallerProject != step.Project) {
 		return statusAuthorization{}, statusWriteRefusal(refusal)
@@ -87,7 +90,7 @@ func authorizeChildFold(ctx context.Context, q Queryer, writer IssueWriter, step
 	if err != nil {
 		return statusAuthorization{}, err
 	}
-	if !scope.managed || !slices.Contains(scope.architectOn, *step.ParentBefore) {
+	if !scope.managed || !scope.architect {
 		return statusAuthorization{}, statusWriteRefusal(refusal)
 	}
 	return statusAuthorization{marked: true}, nil

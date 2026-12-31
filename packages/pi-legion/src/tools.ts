@@ -885,9 +885,13 @@ export function createLegionTool(deps: {
         "That architect stops the child's remaining tasks with `stop_task`, which holds the child. " +
         "To close a child you own before its work merges, write the status in Dispatch. " +
         "Use `dispatch issue-update --issue <KEY> --status done --reason '<why>'` for finished work or work no longer needed. " +
-        "To fold a child, read its last_seq with `dispatch api --path /api/v1/issues/<child>`. From the current parent's proven session run " +
+        "To fold a child, read its last_seq with `dispatch api --path /api/v1/issues/<child>`. " +
+        "From the proven session of the architect of its current parent, or of an ancestor that manages it, run " +
         "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
-        "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
+        "The carrier is the issue that takes over the work. " +
+        "To close a child whose work ended without delivery, run `dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>` " +
+        "from that same session: Dispatch records a cancelled close with the reason, never a pass, and the child's checks need not pass. " +
+        "If the reply is lost, repeat the same command with the original sequence. " +
         "Otherwise ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch. " +
         "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
         "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +

@@ -550,6 +550,14 @@ function eventHead(event: DispatchEvent): string | undefined {
       if (close?.disposition === "cancelled" && close.folded_into !== undefined) {
         return `status ${event.payload.status} · folded into dispatch://${close.folded_into}`;
       }
+      if (
+        close?.disposition === "cancelled" &&
+        close.request_id === null &&
+        close.folded_into === undefined &&
+        close.reason !== undefined
+      ) {
+        return `status ${event.payload.status} · ended`;
+      }
       return `status ${event.payload.status}`;
     }
     case "issue.pull_request_attribution_changed": {

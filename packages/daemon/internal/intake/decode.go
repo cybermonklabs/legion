@@ -421,8 +421,13 @@ func (e dispatchEvent) foldedCloseSeq(status string, close issueCloseDisposition
 	if close.Disposition != "cancelled" || close.Actor.Kind != "session" || close.Actor.ID == "" || string(close.RequestID) != "null" {
 		return 0
 	}
-	if (close.FoldedInto != "" || close.Reason != "") &&
-		(!claim.IsIssueKey(close.FoldedInto) || close.FoldedInto == e.IssueKey || strings.TrimSpace(close.Reason) == "") {
+	if close.FoldedInto == "" {
+		if close.Reason != "" && strings.TrimSpace(close.Reason) == "" {
+			return 0
+		}
+		return e.Seq
+	}
+	if !claim.IsIssueKey(close.FoldedInto) || close.FoldedInto == e.IssueKey || strings.TrimSpace(close.Reason) == "" {
 		return 0
 	}
 	return e.Seq

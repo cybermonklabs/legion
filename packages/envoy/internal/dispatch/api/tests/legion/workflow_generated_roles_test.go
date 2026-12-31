@@ -622,15 +622,13 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		}
 		secondSlot = slot
 	}
-	requireProductionHold := func(keys ...string) {
+	requireNoProductionHold := func(keys ...string) {
 		t.Helper()
-		slices.Sort(keys)
-		testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, keys...)
 		state := close.CloseState(t, close.Daemon)
-		if state.State != "open" || close.Events(t, "issue.closed") != 0 || !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
-			return blocker.Rule == apicode.CloseCheckPending.Name() && slices.Equal(slices.Sorted(slices.Values(blocker.Keys)), keys)
+		if state.State != "open" || close.Events(t, "issue.closed") != 0 || slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+			return slices.ContainsFunc(blocker.Keys, func(key string) bool { return slices.Contains(keys, key) })
 		}) {
-			t.Fatalf("close did not preserve the exact pending production checks %v: %+v", keys, state)
+			t.Fatalf("the production checks %v held the close or it closed: %+v", keys, state)
 		}
 	}
 	if fault == prematureClose {
@@ -641,7 +639,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	if !f.Workflow(t).Open || close.Events(t, "issue.closed") != 0 {
 		return prematureClose
 	}
-	requireProductionHold(firstSlot.Key, secondSlot.Key)
+	requireNoProductionHold(firstSlot.Key, secondSlot.Key)
 	facts := report.Facts{Summary: "Check of the protected delivery", Body: "{}", Commit: first.head, Verdict: "pass"}
 	apitest.WantStatus(t, "refuse a production report on the pull request head", f.Submit(t, attempt, binding, worker, facts), http.StatusBadRequest)
 	facts.Commit = first.landed
@@ -649,7 +647,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	if result := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !result.PassStands || result.Decision != "pass" {
 		t.Fatalf("the exact protected-delivery result did not stand: %+v", result)
 	}
-	requireProductionHold(secondSlot.Key)
+	requireNoProductionHold(secondSlot.Key)
 	secondCheck := testserver.TakeGeneratedRolesTask(t, f, secondSlot)
 	secondWorker := f.Worker(t, "session-production-second")
 	secondBinding := uuid.NewString()
@@ -669,7 +667,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		}
 		result := apitest.TaskAttemptIn(t, f.Workflow(t), secondCheck)
 		if !result.PassStands || result.Report == nil {
-			requireProductionHold(secondSlot.Key)
+			requireNoProductionHold(secondSlot.Key)
 			if fault == creditProductionTwice {
 				return creditProductionTwice
 			}

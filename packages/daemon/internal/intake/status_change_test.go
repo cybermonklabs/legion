@@ -156,6 +156,60 @@ func TestControllerStatusAuthorSurvivesLiveAndHistoryReads(t *testing.T) {
 	}
 }
 
+// TestAnEndedCloseReadsAsAFoldedClose: a managing architect's ended close is a cancelled close with
+// no close request, a reason and no folded_into. The live and history reads take it as a folded
+// close, as they take a fold and a fold whose target the reader cannot see, and take a malformed
+// one as none.
+func TestAnEndedCloseReadsAsAFoldedClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, requestID, actor, close string
+		folded                        bool
+	}{
+		{"an ended close", "null", "session", `,"reason":"The work ended without delivery."`, true},
+		{"a fold", "null", "session", `,"folded_into":"ACME-2","reason":"ACME-2 carries the work."`, true},
+		{"a fold whose target the reader cannot see", "null", "session", "", true},
+		{"an ended close with a blank reason", "null", "session", `,"reason":"  "`, false},
+		{"a fold with a blank reason", "null", "session", `,"folded_into":"ACME-2","reason":"  "`, false},
+		{"a fold into no issue key", "null", "session", `,"folded_into":"not a key","reason":"Elsewhere."`, false},
+		{"a fold into the issue itself", "null", "session", `,"folded_into":"ACME-1","reason":"Here."`, false},
+		{"a reasoned cancellation", `"0b9f6c1e-4d1a-4f7e-9b39-2f1c8f0d7a11"`, "session", `,"reason":"The work ended without delivery."`, false},
+		{"a close by a person", "null", "user", `,"reason":"The work ended without delivery."`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := json.RawMessage(fmt.Sprintf(`{"id":9,"seq":5,"type":"issue.closed","issue_key":"ACME-1",
+				"actor":{"kind":%[2]q,"id":"architect"},
+				"payload":{"key":"ACME-1","status":"done","changed":["status"],
+					"close":{"disposition":"cancelled","request_id":%[1]s,"actor":{"kind":%[2]q,"id":"architect"}%[3]s}}}`,
+				tc.requestID, tc.actor, tc.close))
+			var want int64
+			if tc.folded {
+				want = 5
+			}
+			var event dispatchEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				t.Fatal(err)
+			}
+			var unread []string
+			live, err := decodeDispatchEvent(event, &unread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			history, err := StatusChangeOf(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := live.(DispatchIssue).FoldedCloseSeq; got != want {
+				t.Errorf("the live read gives folded close %d, want %d", got, want)
+			}
+			if history.FoldedCloseSeq != want {
+				t.Errorf("the history read gives folded close %d, want %d", history.FoldedCloseSeq, want)
+			}
+		})
+	}
+}
+
 func TestStatusChangeOfRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

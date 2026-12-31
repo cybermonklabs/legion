@@ -78,6 +78,7 @@ var fieldWrites = map[string]fieldWrite{
 				"before": {To: "rank.before"},
 				"after":  {To: "rank.after"},
 				"reason": {Unsent: "the route's body declares no reason"},
+				"ended":  {Unsent: "the route's body declares no ended"},
 			},
 		}},
 	},

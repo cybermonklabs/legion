@@ -732,7 +732,7 @@ func (s *Server) PrepareIssueWrite(
 
 	named := make([]string, 0, 3+len(inheriting))
 	unseenFold := fold != nil && fold.unseen
-	if fold != nil && !unseenFold {
+	if fold != nil && !unseenFold && fold.target != "" {
 		named = append(named, fold.target)
 	}
 	if parent != nil && !read.parentAbsent {

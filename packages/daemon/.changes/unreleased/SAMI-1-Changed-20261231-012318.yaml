@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The daemon reads a managing architect's ended close, a cancelled close with no close request, a reason and no `folded_into`, as a folded close, as it reads a fold.
+time: 2026-12-31T01:23:18Z
+custom:
+    Issue: SAMI-1

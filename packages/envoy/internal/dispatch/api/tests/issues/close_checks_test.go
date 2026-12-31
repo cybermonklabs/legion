@@ -665,10 +665,12 @@ func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
 	}{
 		{"409", apitest.CiCheckOrdinary, apitest.CloseCheckNotPassing, "no, no_result", "%s cannot be done: it has a merged pull request, and 12 of the 12 checks " +
 			"of its Verification document do not pass as Dispatch computes them: %s, and 2 more. dispatch results --issue %s shows each one; " +
-			"close the issue once every check passes, or remove from its Verification document each check that no longer applies.", http.StatusConflict},
+			"close the issue once every check passes, remove from its Verification document each check that no longer applies, or, for work " +
+			"that ended without delivery, close it as ended with dispatch issue-update --status done --ended --reason.", http.StatusConflict},
 		{"503", apitest.CiCheckKept, apitest.CloseCheckUnreadable, "unknown, read_failed", "%s cannot be done yet: it has a merged pull request, and 12 of the 12 " +
 			"checks of its Verification document could not be read by Dispatch: %s, and 2 more. Retry the close; dispatch results --issue %s shows " +
-			"each one; close the issue once every check passes, or remove from its Verification document each check that no longer applies.",
+			"each one; close the issue once every check passes, remove from its Verification document each check that no longer applies, or, for " +
+			"work that ended without delivery, close it as ended with dispatch issue-update --status done --ended --reason.",
 			http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {

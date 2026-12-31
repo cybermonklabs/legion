@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The architect's instructions now say that the architect of a child's current parent, or of an ancestor that manages it, folds the child, and closes work that ended without delivery with `dispatch issue-update --status done --ended`.
+time: 2026-12-31T01:23:18Z
+custom:
+    Issue: SAMI-1
