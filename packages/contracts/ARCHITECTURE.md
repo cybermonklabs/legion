@@ -64,12 +64,12 @@ The side that defines a shape holds its source; the other side is generated from
   At sequence zero, the consumption receipt can carry the exact observed wait from the current generation.
   The raw `wait-declaration-sequence` and `observed-wait-7` vectors exercise both the TypeScript writers and the Go reader.
 
+- The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
+
 - The attributes of a typed block's opener are read in Go (`text.ParseDirectiveAttributes`); `src/dispatch-block-ref.ts` copies that reader by hand.
   The rows of `src/dispatch-code-ranges.ts` hold it to Go: a test keeps them equal to the rows that the Go reader runs, and the web app's reader runs them with the copy.
 
 - The scan for a document's ask blocks is written in Go (`pmdoc.QuestionBlocks`); `src/dispatch-block-reader.ts` copies it by hand, held to it by `ask-block-scanner.json` in `pmdoc`'s test data, which a test in each language reads.
-
-- The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
 - The command with which a Legion pane starts Claude Code is written in Go (`Argv` in `packages/daemon/internal/claudelaunch`).
   `PANE_OPTIONS` in `packages/claude-envoy/src/claude-launch.ts` copies by hand the options of it that the plugin accepts from Legion's bridge alone: `--append-system-prompt-file`, `--input-format` and `--thinking-display`.
@@ -116,6 +116,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - `publisherSourceAllowed` and its hand-written Go twin `PublisherSourceAllowed` allow a publisher-only source only on the subject prefixes in that source's row.
   A source with no row is refused, except for `agent` and an absent source, which are sender claims rather than publisher identities.
+  Those two are refused on the topics under `notifications.team.program.`, where the source `program` alone passes.
   No row authorizes the listener's kept lane or delivery-exception lanes.
   Each row added, removed or altered raises `PUBLISHER_SOURCE_TABLE_VERSION` and `PublisherSourceTableVersion` by one; both vector tests require the fixture's `table_version` to match.
 
