@@ -42,7 +42,7 @@ func ReadServiceRecord(ctx context.Context, js jetstream.JetStream) (ServiceReco
 	conn := js.Conn()
 	before := conn.LastError()
 	prefix := apiPrefix(js.Options())
-	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
+	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
 	if err != nil {
 		return ServiceRecord{}, failure(op, err, nil, nil)
 	}
