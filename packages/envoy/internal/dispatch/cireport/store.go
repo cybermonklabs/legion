@@ -15,6 +15,7 @@ type Querier interface {
 }
 
 // Report holds the verified identity and digest of the whole payload, before binding refusals.
+// PullRequest is the number of a pull request's report, and 0 for any other.
 type Report struct {
 	Project           string
 	Repository        string
@@ -32,6 +33,7 @@ type Report struct {
 	RunKind           string
 	DispatchMode      string
 	Branch            string
+	PullRequest       int64
 	PayloadSHA256     string
 	Payload           []byte
 	Receipt           []byte
@@ -52,11 +54,11 @@ with added as (
     insert into test_reports (
         project, repository, repository_id, repository_owner_id, commit_sha, tested_sha,
         workflow, publisher, event, ref, check_run_id, run_id, run_attempt, run_kind,
-        branch, payload_sha256, payload, receipt, dispatch_mode
+        branch, pull_request, payload_sha256, payload, receipt, dispatch_mode
     )
     values (@project, @repository, @repo_id, @owner_id, @commit, @tested_commit,
         @workflow, @publisher, @event, @ref, @check_run_id, @run, @attempt, @kind,
-        @branch, @digest, @payload::jsonb, coalesce(@receipt::jsonb, '{}'::jsonb), nullif(@dispatch_mode::text, ''))
+        @branch, nullif(@pull_request::bigint, 0), @digest, @payload::jsonb, coalesce(@receipt::jsonb, '{}'::jsonb), nullif(@dispatch_mode::text, ''))
     on conflict (project, lower(repository), repository_id, repository_owner_id, workflow, run_id, run_attempt, payload_sha256) do nothing
     returning id
 ), bindings as (
@@ -79,7 +81,7 @@ func Insert(ctx context.Context, q Querier, report Report, bindings []Binding) (
 		"project": report.Project, "repository": report.Repository, "repo_id": report.RepositoryID, "owner_id": report.RepositoryOwnerID,
 		"commit": report.Commit, "tested_commit": report.TestedCommit, "workflow": report.Workflow, "publisher": report.Publisher,
 		"event": report.Event, "ref": report.Ref, "check_run_id": report.CheckRunID,
-		"run": report.RunID, "attempt": report.RunAttempt, "kind": report.RunKind, "branch": report.Branch,
+		"run": report.RunID, "attempt": report.RunAttempt, "kind": report.RunKind, "branch": report.Branch, "pull_request": report.PullRequest,
 		"digest": report.PayloadSHA256, "payload": report.Payload, "receipt": report.Receipt, "dispatch_mode": report.DispatchMode,
 		"issues": issues, "blocks": blocks, "revisions": revisions, "tests": tests, "outcomes": outcomes, "branches": branches,
 	}).Scan(&id)

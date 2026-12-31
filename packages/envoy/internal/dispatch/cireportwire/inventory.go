@@ -9,6 +9,11 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 )
 
+// maxNameBytes is the longest test id, issue or check name a report may hold. A receipt repeats
+// each name it refuses and a stored binding's key holds them, so a longer one is refused, by its
+// length alone.
+const maxNameBytes = 1024
+
 type ReportedTest struct {
 	TestDeclaration
 	Outcome string
@@ -79,6 +84,9 @@ func readOutcomes(rows []TestOutcome) (map[string]string, error) {
 	}
 	outcomes := make(map[string]string, len(rows))
 	for _, row := range rows {
+		if len(row.TestID) > maxNameBytes {
+			return nil, fmt.Errorf("an outcome names a test id of %d bytes, longer than %d", len(row.TestID), maxNameBytes)
+		}
 		switch row.Outcome {
 		case "pass", "fail", "not_run":
 		default:
@@ -96,6 +104,9 @@ func (d TestDeclaration) validate(files, seen map[string]struct{}) error {
 	if strings.TrimSpace(d.TestID) == "" || len(d.Checks) == 0 {
 		return errors.New("each declaration must name a test and its checks")
 	}
+	if len(d.TestID) > maxNameBytes {
+		return fmt.Errorf("a declaration names a test id of %d bytes, longer than %d", len(d.TestID), maxNameBytes)
+	}
 	if _, duplicate := seen[d.TestID]; duplicate {
 		return fmt.Errorf("inventory repeats test %q", d.TestID)
 	}
@@ -106,6 +117,10 @@ func (d TestDeclaration) validate(files, seen map[string]struct{}) error {
 	for _, binding := range d.Checks {
 		if binding.Revision <= 0 || binding.Issue == "" || binding.Block == "" {
 			return fmt.Errorf("test %q must name the issue, check and revision of each binding", d.TestID)
+		}
+		if len(binding.Issue) > maxNameBytes || len(binding.Block) > maxNameBytes {
+			return fmt.Errorf("test %q names an issue of %d bytes and a check of %d, and neither may be longer than %d",
+				d.TestID, len(binding.Issue), len(binding.Block), maxNameBytes)
 		}
 		if _, duplicate := checks[binding]; duplicate {
 			return fmt.Errorf("inventory repeats a check binding for test %q", d.TestID)

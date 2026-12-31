@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -62,12 +63,15 @@ type testReportSource struct {
 	// branch is the branch of the repository the bindings apply to: the pull request's head
 	// branch (none for a fork's) or the default branch.
 	branch string
+	// pullRequest is the number of a pull_request run's pull request, from its merge ref, and 0
+	// for any other run.
+	pullRequest int64
 }
 
-// postTestReport takes one test report from the publisher job of a CI run (INFRA-4843 R11a). It
-// reads the report's identity from the results token's GitHub claims and from Dispatch's own
-// records alone, refuses a report whose words differ from those claims, and stores nothing for any
-// refusal.
+// postTestReport takes one test report from the publisher job of a CI run: a report sent with a
+// results token, whose run's own identity decides what the report may say. It reads the report's
+// identity from the results token's GitHub claims and from Dispatch's own records alone, refuses a
+// report whose words differ from those claims, and stores nothing for any refusal.
 func (s *server) postTestReport(w http.ResponseWriter, r *http.Request) {
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
@@ -217,6 +221,7 @@ func (s *server) testReportSource(r *http.Request, run oauthwire.Run, input cire
 	switch {
 	case run.EventName == "pull_request" && pullRequestMergeRef.MatchString(run.Ref):
 		source.kind = testReportPullRequest
+		source.pullRequest, _ = strconv.ParseInt(pullRequestMergeRef.FindStringSubmatch(run.Ref)[1], 10, 64)
 	case run.EventName == "push" && run.Ref == "refs/heads/"+settings.DefaultBranch:
 		source.kind = testReportMain
 	case run.EventName == "push" && strings.HasPrefix(run.Ref, mergeBotStagingRef):
@@ -246,8 +251,7 @@ func (s *server) bindTestReport(r *http.Request, source *testReportSource, input
 	ctx, run, pool := r.Context(), source.run, s.Deps.Store.Pool
 	switch {
 	case source.kind == testReportPullRequest:
-		number, _ := strconv.Atoi(pullRequestMergeRef.FindStringSubmatch(run.Ref)[1])
-		return s.bindPullRequestReport(r, source, number, input.Parents[1])
+		return s.bindPullRequestReport(r, source, int(source.pullRequest), input.Parents[1])
 	case run.EventName == "merge_group":
 		return bindMergeGroupReport(ctx, pool, run)
 	case source.kind == testReportGroup:
@@ -336,17 +340,25 @@ func bindMergeGroupReport(ctx context.Context, q store.Queryer, run oauthwire.Ru
 }
 
 // testReportChecks is one issue's check blocks a report may bind to, by block ID. It is nil for an
-// issue that does not exist, that has no Verification document, or that is in another private
-// project.
+// issue that does not exist, that has no Verification document, or that the report's results
+// token does not reach.
 type testReportChecks map[string]displaymodel.CheckBlock
 
+// testReportChecksOf reads issue's checks under the access rule of the results token that sent the
+// report: the token names project and is restricted to it, so an issue of any other project,
+// private or not, has none.
 func (s *server) testReportChecksOf(ctx context.Context, q core.Queryer, project, issue string) (testReportChecks, error) {
-	var visible bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from issues i join projects p on p.key = i.project_key
-		where i.key = $1 and (p.key = $2 or p.visibility <> 'private'))`, issue, project).Scan(&visible); err != nil {
+	var issueProject string
+	var private bool
+	err := q.QueryRow(ctx, `select i.project_key, p.visibility = 'private' from issues i join projects p on p.key = i.project_key
+		where i.key = $1`, issue).Scan(&issueProject, &private)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, fmt.Errorf("read issue %s: %w", issue, err)
 	}
-	if !visible {
+	if !access.CredentialCovers(access.Credential{Listed: []string{project}, Restricted: true}, issueProject, private) {
 		return nil, nil
 	}
 	artifact, held, err := verificationOf(ctx, q, issue)
@@ -385,9 +397,9 @@ func reportRepositoryInCheckScope(block displaymodel.CheckBlock, repository stri
 }
 
 // testReportBindings binds each declaration of the report to its check. A declaration of a check
-// that does not exist, that CI proves by a job (ci_check), or whose repository scope leaves out the
-// report's repository is refused; one at an older revision than the check's is kept and named
-// stale.
+// that does not exist, that CI proves by a job (ci_check), whose repository scope leaves out the
+// report's repository, or of a revision above the check's, which no text of the check has had, is
+// refused; one at an older revision than the check's is kept and named stale.
 func (s *server) testReportBindings(ctx context.Context, q core.Queryer, source testReportSource, tests []cireportwire.ReportedTest,
 	receipt *cireportwire.TestReportReceipt,
 ) ([]cireport.Binding, error) {
@@ -404,7 +416,8 @@ func (s *server) testReportBindings(ctx context.Context, q core.Queryer, source 
 				checks[declared.Issue] = set
 			}
 			block, exists := set[declared.Block]
-			if !exists || docs.CarriesCICheck(docs.CheckAttributesOfBlock(block)) || !reportRepositoryInCheckScope(block, source.run.Repository) {
+			if !exists || declared.Revision > block.Version || docs.CarriesCICheck(docs.CheckAttributesOfBlock(block)) ||
+				!reportRepositoryInCheckScope(block, source.run.Repository) {
 				receipt.Refused = append(receipt.Refused, cireportwire.TestReportRefusal{Issue: declared.Issue, Block: declared.Block, TestID: test.TestID})
 				continue
 			}
@@ -457,7 +470,7 @@ func testReportRow(source testReportSource, input cireportwire.TestReportInput) 
 		Project: source.project, Repository: strings.ToLower(run.Repository), RepositoryID: run.RepositoryID, RepositoryOwnerID: run.RepositoryOwnerID,
 		Commit: source.commit, TestedCommit: input.Commit, Workflow: run.CallingWorkflow, Publisher: run.Workflow,
 		Event: run.EventName, Ref: run.Ref, CheckRunID: run.CheckRun, RunID: run.ID, RunAttempt: input.RunAttempt,
-		RunKind: source.kind, Branch: source.branch, PayloadSHA256: digest, Payload: payload,
+		RunKind: source.kind, Branch: source.branch, PullRequest: source.pullRequest, PayloadSHA256: digest, Payload: payload,
 	}, nil
 }
 

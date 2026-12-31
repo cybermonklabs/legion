@@ -1,9 +1,17 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/reposettings"
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
+)
 
 func repositorySettings(env settingValues) (reposettings.Settings, error) {
-	return reposettings.Parse(env.get("DISPATCH_REPOSITORY_SETTINGS"))
+	settings, err := reposettings.Parse(env.get("DISPATCH_REPOSITORY_SETTINGS"))
+	if err != nil {
+		return settings, fmt.Errorf("DISPATCH_REPOSITORY_SETTINGS: %w", err)
+	}
+	return settings, nil
 }
 
 var _ = declareSettingGroup(settingGroup{
