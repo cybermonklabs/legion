@@ -373,7 +373,7 @@ func (s *sentIDs) Request(_ string, _ contracts.Envelope, opts bus.RequestOption
 	return s.add(opts.MsgID)
 }
 
-func (s *sentIDs) PublishStoredAsync(_ string, _ contracts.Envelope, msgID string) <-chan error {
+func (s *sentIDs) PublishStoredAsync(_ string, _ contracts.Envelope, msgID string, _ bus.Keep) <-chan error {
 	return s.add(msgID)
 }
 
