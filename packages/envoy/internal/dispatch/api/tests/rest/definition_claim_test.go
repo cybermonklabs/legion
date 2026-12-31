@@ -285,7 +285,7 @@ func TestAnOpenDefinitionStreamRecoversARunThatStopsLater(t *testing.T) {
 			t.Fatalf("stop the run once the stream has sent its draft: %v", err)
 		}
 	}}
-	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v1/definitions/"+id+"/stream", nil)
+	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v2/definitions/"+id+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	rig.Handler.ServeHTTP(stream, request)
 
@@ -320,7 +320,7 @@ func TestADefinitionStreamEndsAtItsClaimsFailureWhileTheRunIsLiveAgain(t *testin
 
 	failing.Armed.Store(true)
 	stream, ended := httptest.NewRecorder(), make(chan struct{})
-	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v1/definitions/"+id+"/stream", nil)
+	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v2/definitions/"+id+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	go func() {
 		defer close(ended)
@@ -382,7 +382,7 @@ func TestARepeatedDefineIsAnsweredPendingByAStoppingServer(t *testing.T) {
 		}}},
 	})
 	body := map[string]any{"ask_id": rig.Ask("The store keeps the deploy record."), "words": []string{"store"}}
-	const route, key = "/api/v1/definitions", "define-repeated-at-a-stop"
+	const route, key = "/api/v2/definitions", "define-repeated-at-a-stop"
 	created := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, route, body, "alice", key)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("the first process answered %d %s, want 201", created.Code, created.Body)
