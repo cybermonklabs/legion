@@ -72,4 +72,5 @@ FROM (
 
 INSERT INTO events.github_rate
 SELECT * FROM events.github_use_history_rows(first_day = 0, days = 45)
+WHERE NOT (process = 'proc0/1' AND seq = 1)
 SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 2048, max_insert_block_size = 2048, min_insert_block_size_rows = 2048;
