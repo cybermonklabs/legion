@@ -16,7 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const sightActorTitle = "planted120actor"
+const (
+	sightActorTitle   = "planted120actor"
+	sightDirectAnswer = "planted123answer"
+)
 
 func (w *sightWalk) hidden(what, method, path string, body map[string]any) string {
 	w.t.Helper()
@@ -175,22 +178,6 @@ func (w *sightWalk) answers(writer sightCaller) {
 			ask("a second delivery of the message", post, v+"/messages/{id}/deliveries", v+"/messages/"+message+"/deliveries", map[string]any{"delivery": "btw"})
 			ask("the message taken back", remove, v+"/messages/{id}", v+"/messages/"+message, nil)
 		}
-		if to := w.alice("a message for the caller's agent to answer", post, on1+"/messages", map[string]any{"body": "What of it?" + cite, "target": "session:" + own, "delivery": "btw"}); to != "" {
-			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
-			verb := map[bool]string{true: "reply", false: "replies"}[first]
-			self := map[string]any{"kind": "session", "id": own}
-			if first {
-				ask("the delivery of a message accepted", post, v+"/messages/{id}/deliveries/{attempt}/accept", v+"/messages/"+to+"/deliveries/1/accept", map[string]any{"actor": self})
-			} else {
-				ask("the delivery of a message accepted", put, v+"/messages/{id}/deliveries/{attempt}/state", v+"/messages/"+to+"/deliveries/1/state", map[string]any{"state": "accepted", "actor": self})
-			}
-			ask("an agent's reply to a message", post, v+"/messages/{id}/"+verb, v+"/messages/"+to+"/"+verb, map[string]any{"actor": self, "attempt": 1, "body": "It stands." + cite})
-			if of := w.alice("a comment that mentions the caller's agent", post, on1+"/comments", map[string]any{"body": "What of this?" + cite, "mentions": []map[string]any{{"target": "session:" + own}}, "delivery": "btw"}); of != "" {
-				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
-				ask("an agent's reply to a comment", post, v+"/comments/{id}/"+verb, v+"/comments/"+of+"/"+verb, map[string]any{"actor": self, "attempt": 1, "body": "It stands." + cite})
-			}
-		}
-
 		w.hidden("a claim", post, on1+"/claim", map[string]any{})
 		claim := map[bool]string{true: post, false: put}[first]
 		ask("a claim of what the hidden agent holds", claim, v+"/issues/{key}/claim", on+"/claim", map[string]any{})
@@ -221,14 +208,8 @@ func (w *sightWalk) answers(writer sightCaller) {
 		if writer.agent == nil {
 			conversation = sightOpenUUIDSession
 		}
-		ask("a file for a visible conversation", post, v+"/agents/{session_id}/artifacts", v+"/agents/"+conversation+"/artifacts", map[string]any{"name": "note-" + writer.who + v[len("/api/"):] + ".txt", "content": "A word." + cite + "\n"})
-		handoff := map[string]any{"actor": map[string]any{"kind": "session", "id": own}, "body": `{"plan":"A plan.` + cite + `"}`}
-		if first {
-			ask("a handoff that cites a hidden issue", post, v+"/issues/{key}/handoffs/{phase}", on+"/handoffs/"+apitest.SightHandoffPhase, handoff)
-		} else {
-			handoff["phase"] = apitest.SightHandoffPhase
-			ask("a handoff that cites a hidden issue", post, v+"/issues/{key}/handoffs", on+"/handoffs", handoff)
-		}
+		w.try(writer, "", sightWrite{step: "a file for a visible conversation", method: post, pattern: v + "/agents/{session_id}/artifacts", path: v + "/agents/" + conversation + "/artifacts",
+			file: "note-" + writer.who + "-" + v[len("/api/"):] + ".txt"})
 	}
 	kinds := []string{"question", "decision", "approval", "comment", "message", "agent"}
 	for route, body := range map[string]map[string]any{
@@ -238,6 +219,52 @@ func (w *sightWalk) answers(writer sightCaller) {
 		ask("the whole inbox", post, "/api/v1"+route, "/api/v1"+route, body)
 	}
 	w.reset()
+}
+
+func (w *sightWalk) asAgent(writer sightCaller) {
+	w.t.Helper()
+	visible, hidden, cited := w.routed.visible.Key, w.f.HiddenSession, w.cited()
+	cite := " It rests on dispatch://" + cited + "."
+	own := "session-of-" + writer.who
+	if writer.agent != nil {
+		own = writer.agent.Token
+	}
+	trees := map[string]string{texttrees.Header: "1"}
+	ask := func(step, method, pattern, path string, body map[string]any) *httptest.ResponseRecorder {
+		w.t.Helper()
+		return w.try(writer, "", sightWrite{step: step, method: method, pattern: pattern, path: path, body: body, headers: trees, sent: []string{cited, hidden}})
+	}
+	const post, put = http.MethodPost, http.MethodPut
+	on1 := "/api/v1/issues/" + visible
+	for _, v := range []string{"/api/v1", "/api/v2"} {
+		first := v == "/api/v1"
+		on := v + "/issues/" + visible
+		self := map[string]any{"kind": "session", "id": own}
+		if direct := w.alice("a direct message for the caller's agent to accept", post, "/api/v1/agents/"+own+"/messages", map[string]any{"body": "Is it ready?" + cite, "delivery": "aside"}); direct != "" {
+			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+			if first {
+				ask("the delivery of a message accepted", post, v+"/messages/{id}/deliveries/{attempt}/accept", v+"/messages/"+direct+"/deliveries/1/accept", map[string]any{"actor": self})
+			} else {
+				ask("the delivery of a message accepted", put, v+"/messages/{id}/deliveries/{attempt}/state", v+"/messages/"+direct+"/deliveries/1/state", map[string]any{"state": "accepted", "actor": self})
+			}
+		}
+		if to := w.alice("a message for the caller's agent to answer", post, on1+"/messages", map[string]any{"body": "What of it?" + cite, "target": "session:" + own, "delivery": "btw"}); to != "" {
+			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+			verb := map[bool]string{true: "reply", false: "replies"}[first]
+			ask("an agent's reply to a message", post, v+"/messages/{id}/"+verb, v+"/messages/"+to+"/"+verb, map[string]any{"actor": self, "attempt": 1, "body": "It stands." + cite})
+			if of := w.alice("a comment that mentions the caller's agent", post, on1+"/comments", map[string]any{"body": "What of this?" + cite, "mentions": []map[string]any{{"target": "session:" + own}}, "delivery": "btw"}); of != "" {
+				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+				ask("an agent's reply to a comment", post, v+"/comments/{id}/"+verb, v+"/comments/"+of+"/"+verb, map[string]any{"actor": self, "attempt": 1, "body": "It stands." + cite})
+			}
+		}
+		handoff := map[string]any{"actor": map[string]any{"kind": "session", "id": own}, "body": `{"plan":"A plan.` + cite + `"}`}
+		if first {
+			ask("a handoff that cites a hidden issue", post, v+"/issues/{key}/handoffs/{phase}", on+"/handoffs/"+apitest.SightHandoffPhase, handoff)
+		} else {
+			handoff["phase"] = apitest.SightHandoffPhase
+			ask("a handoff that cites a hidden issue", post, v+"/issues/{key}/handoffs", on+"/handoffs", handoff)
+		}
+	}
 }
 
 func (w *sightWalk) posts(writer sightCaller) {
@@ -269,6 +296,18 @@ func (w *sightWalk) posts(writer sightCaller) {
 		}
 		w.try(writer, "", sightWrite{step: "a message", method: http.MethodPost, pattern: version + "/issues/{key}/messages", path: on + "/messages",
 			body: map[string]any{"body": "A public note."}})
+		for step, body := range map[string]map[string]any{
+			"a reply to a hidden comment":    {"body": "Yes.", "reply_to": w.f.Hidden.Comment},
+			"a remark on a hidden question":  {"body": "Yes.", "ask_id": w.f.Hidden.Ask},
+			"a comment on a hidden document": {"body": "Yes.", "anchor": map[string]any{"artifact": w.f.Hidden.Document, "quote": "A project document."}},
+		} {
+			w.try(writer, "", sightWrite{step: step, method: http.MethodPost, pattern: version + "/issues/{key}/comments", path: on + "/comments", body: body,
+				sent: []string{w.f.Hidden.Comment, w.f.Hidden.Ask, w.f.Hidden.Document}, pair: true})
+		}
+		w.try(writer, "", sightWrite{step: "a reply to a hidden message", method: http.MethodPost, pattern: version + "/issues/{key}/messages", path: on + "/messages",
+			body: map[string]any{"body": "Yes.", "in_reply_to": w.f.Hidden.Message}, sent: []string{w.f.Hidden.Message}, pair: true})
+		w.try(writer, "", sightWrite{step: "a new issue below a hidden one", method: http.MethodPost, pattern: version + "/issues", path: version + "/issues",
+			body: map[string]any{"project": apitest.SightSeen, "title": "A step of a hidden one by " + writer.who, "parent": w.routed.above.Key, "force": true}, sent: []string{w.routed.above.Key}, pair: true})
 		w.try(writer, "", sightWrite{step: "a new issue below it", method: http.MethodPost, pattern: version + "/issues", path: version + "/issues",
 			body: map[string]any{"project": apitest.SightSeen, "title": "A step of it by " + writer.who, "parent": visible, "force": true}})
 	}
@@ -280,5 +319,8 @@ func (w *sightWalk) walkConversations() {
 	for _, writer := range []sightCaller{w.member, w.outsider, w.restricted, w.agent} {
 		w.posts(writer)
 		w.answers(writer)
+	}
+	for _, writer := range []sightCaller{w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent} {
+		w.asAgent(writer)
 	}
 }

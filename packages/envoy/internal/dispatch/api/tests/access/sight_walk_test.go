@@ -32,8 +32,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
 	"GET /api/v2/access/projects/{key}/repositories":           "a listed reader's alone: every person, the control viewer among them, is refused 403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests":     "the session itself alone reads it: every person and every other session is refused 403 SESSION_SCOPE before anything is read",
-	"GET /api/v1/artifacts/{id}/blocks/{block_id}":             "the place and kind of the one block that the call names, and how many comments and questions stand on it: no text",
-	"GET /api/v2/artifacts/{id}/blocks/{block_id}":             "the place and kind of the one block that the call names, and how many comments and questions stand on it: no text",
 	"GET /api/v1/asks/{id}/rewrites/stream":                    "it says something only while a model rewords a question; TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk shows that a hidden question's stream answers as a missing one then",
 	"GET /api/v2/asks/{id}/rewrites/stream":                    "it says something only while a model rewords a question; TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk shows that a hidden question's stream answers as a missing one then",
 	"GET /api/v2/block-schema":                                 "the kinds of block a document may hold, no project's row",
@@ -43,10 +41,10 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/ci-verification":                              "it repeats the commit that the call names; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as a missing one, with a naming token as its control",
 	"GET /api/v1/covered-repositories":                         "a service caller's alone: every person, the control viewer among them, is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v2/covered-repositories":                         "a service caller's alone: every person, the control viewer among them, is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
-	"GET /api/v1/credential-grants":                            "a grant names a machine and who approved it, never a project's row",
-	"GET /api/v2/credential-grants":                            "a grant names a machine and who approved it, never a project's row",
-	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
-	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v1/credential-grants":                            "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
+	"GET /api/v2/credential-grants":                            "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
+	"GET /api/v1/credential-requests":                          "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
+	"GET /api/v2/credential-requests":                          "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v1/credentials/capabilities":                     "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v2/dashboard-builds":                             "the builds of the page that the server hands out, no project's row",
 	"GET /api/v1/dashboard/builds":                             "the builds of the page that the server hands out, no project's row",
@@ -76,13 +74,12 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/me/signins":                                   "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v1/members":                                      "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED before anything is read, and a member is a person, no project's row",
 	"GET /api/v2/members":                                      "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED before anything is read, and a member is a person, no project's row",
-	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
-	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
-	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
-	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label on pull requests, no project's row",
-	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":       "open: the walk's queue gives the member no entry yet, and no test with a planted word covers it",
+	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests; TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject withholds the issue of a private project there",
+	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed: numbers, commits and times of pull requests and why GitHub refused one, no issue and no title",
+	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests; TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject withholds the issue of a private project there",
+	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests; TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject withholds the issue, the failed test and the comment of a private project there",
+	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks: numbers, heads and queue positions of pull requests, no issue and no title",
+	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label: numbers and heads of pull requests, no issue and no title",
 	"GET /api/v2/openapi":                                      "the description of the server's routes, no project's row",
 	"GET /api/v1/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
 	"GET /api/v2/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
@@ -141,26 +138,35 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 // and SEEN, a public project whose things touch hidden ones. Then:
 //
 //   - every GET row is read at HIDDEN's rows and at visible ones as the readers who do not see
-//     HIDDEN: the outsider and the restricted member, who are not on its list, and the member's agent
-//     for SEEN, their agent whose token lists no project and their personal token. No answer holds a
+//     HIDDEN: the outsider and the restricted member, who are not on its list; the member's agent for
+//     SEEN, their agent whose token lists no project and their personal token; and two callers without
+//     a person, the shared token and a service account. No answer holds a
 //     planted word, an id or a key of HIDDEN beyond what the call itself sent, none is an error where
 //     the member gets an answer, and none differs from the answer at names that nobody holds;
 //   - a GET row proves this only where the member gets a planted word or a planted id from it. Every
 //     other row stands in sightBlindExempt with its reason: it reads no row of a project, or the test
 //     named there covers it. sightKinds names the kinds of hidden entry that a list gives the member,
-//     so a kind that the data no longer reaches fails too;
+//     so a kind that the data no longer reaches fails too, sightShownAt names for every planted word a
+//     row that shows it to the member, and sightUnreadOptions each option of a row that no call reads;
 //   - where a row's class or its caller rule refuses the outsider or the restricted member, the
 //     refusal is the one of a row that nobody holds;
 //   - writes on visible things that touch hidden ones go out as the member first and then as the
-//     others, and are held in the same way; writes on HIDDEN itself are refused, an agent's too whose
-//     token names HIDDEN while its person does not see it.
+//     others, and are held in the same way. Here too the member's answer has to show a planted word
+//     or id, or sightWriteReasons says what it holds instead; a step that the member cannot take
+//     stands in sightRefusedSteps, and a write that no step sends in sightUnsentWrites. Writes on HIDDEN itself are refused, an
+//     agent's too whose token names HIDDEN while its person does not see it. A direct message to an
+//     agent of HIDDEN is taken as one to an id that nobody holds is, and its sender sees no answer.
 //
-// Two things show and are no leak: the id of a session that works on HIDDEN and follows something
-// visible, and an address of HIDDEN that somebody typed into a visible text.
+// Three things show and are no leak: the id of a session that works on HIDDEN and follows something
+// visible, an address of HIDDEN that somebody typed into a visible text, and the words that
+// a reader searched for, in their own answers alone. What the outsider wrote in HIDDEN while it was
+// public is HIDDEN's.
 //
 // What is open today stands in testdata/sight_known_leaks.tsv, one line for each route, field and
 // reader. A field in brackets is what the answer as a whole tells: (status 400) where the member gets
-// a 2xx, (tells) total where total differs from the answer at names that nobody holds. A leak without
+// a 2xx, (tells) total where total differs from the answer at names that nobody holds. A field that
+// begins with (after the writes) or (on HIDDEN) is found by a step of the writes, which run in a part
+// of their own, so each line belongs to one part and that part alone says GONE. A leak without
 // a line fails; a line without its leak is printed as GONE and fails nothing.
 //
 // The route list alone deals the rows to sightWalkParts parts. All writes of one route run in one
@@ -267,6 +273,7 @@ func holdSightWalkPart(t *testing.T) {
 		w.routes[names[at]] = route
 	}
 	mine := map[string]bool{}
+	w.mine = mine
 	// No part is dealt a composed route that the server's list lacks, so every part counts it as missed.
 	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		name := apptest.RouteName(route)
@@ -315,10 +322,10 @@ func holdSightWalkPart(t *testing.T) {
 	if !slices.Contains(names, sightWorkflowRow) {
 		t.Errorf("the server lists no %s row, so no part reads HIDDEN's workflow", sightWorkflowRow)
 	}
-	for _, table := range []map[string]string{sightBlindExempt, sightKinds} {
+	for _, table := range []map[string]string{sightBlindExempt, sightKinds, sightWriteReasons, sightUnsentWrites} {
 		for _, name := range slices.Sorted(maps.Keys(table)) {
 			if _, held := w.routes[name]; !held {
-				t.Errorf("sightBlindExempt or sightKinds names %s, which the server does not mount", name)
+				t.Errorf("sightBlindExempt, sightKinds, sightWriteReasons or sightUnsentWrites names %s, which the server does not mount", name)
 			}
 		}
 	}
@@ -392,7 +399,8 @@ func holdSightWalkPart(t *testing.T) {
 		}
 	}
 	w.walkWrites(part, seenHub)
-	w.judge.report()
+	w.judge.words(part, mine)
+	w.judge.report(w.routes)
 	for name, here := range reportsHere {
 		if _, unwalked := reportPaths[name]; here && unwalked {
 			t.Errorf("part %d of %d missed the report row %s dealt to it", part+1, sightWalkParts, name)

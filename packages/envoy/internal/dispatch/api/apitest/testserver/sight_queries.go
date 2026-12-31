@@ -50,19 +50,13 @@ func (f *SightFixture) plantedCalls(route core.ApiRouteForTest, of apitest.Proje
 		add(drive)
 		base = drive
 	}
-	for _, query := range f.addedQueries(route) {
-		key, value, _ := strings.Cut(query, "=")
-		_, held, _ := strings.Cut(base.Target, "?")
-		if values, err := url.ParseQuery(held); err != nil || values.Has(key) {
-			continue
+	for _, option := range slices.Concat(f.addedQueries(route), f.Options(route)) {
+		call := sightWith(base, option)
+		for _, needed := range f.optionNeeds(option, of) {
+			if key, _, _ := strings.Cut(needed, "="); slices.Contains(SightQueryKeys(route), key) {
+				call = sightWith(call, needed)
+			}
 		}
-		mark := "?"
-		if strings.Contains(base.Target, "?") {
-			mark = "&"
-		}
-		call := base
-		call.Target += mark + url.Values{key: {value}}.Encode()
-		call.Sent = append(slices.Clone(base.Sent), value)
 		add(call)
 	}
 	if of != f.Hidden {
@@ -165,7 +159,7 @@ func (f *SightFixture) driveValue(name string, of apitest.ProjectFixture) (strin
 		return "dispatch://" + of.Key + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, of.Document), true
 	case "block":
 		return f.Lookup(`select d.block_id from document_blocks d join artifacts a on a.id = d.artifact_id
-			where a.issue_key = $1 order by a.created_at, d.block_id limit 1`, of.Issue), true
+			where a.issue_key = $1 order by a.created_at, d.position, d.block_id limit 1`, of.Issue), true
 	case "comment", "correctedComment":
 		return of.Comment, true
 	case "message", "correctedMessage":
@@ -228,14 +222,6 @@ func (f *SightFixture) addedQueries(route core.ApiRouteForTest) []string {
 			queries = append(queries, "order=rank")
 		case "limit":
 			queries = append(queries, "limit=5")
-		case "include":
-			known := sightIncludes(reflect.TypeOf(sightQueryOf(route)))
-			if known == "" || slices.Contains(strings.Split(known, ","), "children") {
-				queries = append(queries, "include=children")
-			}
-			if known != "" {
-				queries = append(queries, "include="+known)
-			}
 		}
 	}
 	return queries
@@ -267,19 +253,80 @@ func (f *SightFixture) ServeAgent(t *testing.T, caller TourCaller, method, targe
 	return response
 }
 
-func sightIncludes(query reflect.Type) string {
-	for index := range query.NumField() {
-		field := query.Field(index)
-		tag, tagged := field.Tag.Lookup("query")
-		if field.Anonymous && !tagged && field.Type.Kind() == reflect.Struct {
-			if known := sightIncludes(field.Type); known != "" {
-				return known
+var sightNarrowing = []string{"sort", "order", "status", "source", "source_kind", "fallback_reason", "caller_kind", "route_status", "kind", "type", "exclude"}
+
+func (f *SightFixture) Options(route core.ApiRouteForTest) []string {
+	query := sightQueryOf(route)
+	if query == nil {
+		return nil
+	}
+	var options []string
+	var collect func(typ reflect.Type)
+	collect = func(typ reflect.Type) {
+		for index := range typ.NumField() {
+			field := typ.Field(index)
+			tag, tagged := field.Tag.Lookup("query")
+			if field.Anonymous && !tagged && field.Type.Kind() == reflect.Struct {
+				collect(field.Type)
+				continue
 			}
-			continue
-		}
-		if key, _, _ := strings.Cut(tag, ","); key == "include" {
-			return field.Tag.Get("enum")
+			key, form, _ := strings.Cut(tag, ",")
+			known := field.Tag.Get("enum")
+			kind := field.Type
+			if kind.Kind() == reflect.Pointer {
+				kind = kind.Elem()
+			}
+			switch {
+			case !tagged || slices.Contains(sightNarrowing, key):
+			case kind.Kind() == reflect.Bool:
+				options = append(options, key+"=true")
+			case known == "" && key == "include":
+				options = append(options, "include=children")
+			case known == "":
+			case form == "comma":
+				options = append(options, key+"="+known)
+			default:
+				for value := range strings.SplitSeq(known, ",") {
+					options = append(options, key+"="+value)
+				}
+			}
 		}
 	}
-	return ""
+	collect(reflect.TypeOf(query))
+	return options
+}
+
+func (f *SightFixture) optionNeeds(option string, of apitest.ProjectFixture) []string {
+	switch option {
+	case "person=in", "person=none":
+		return []string{"order=activity"}
+	case "comparisons=none":
+		return []string{"results=standing"}
+	case "include_issue_open=1":
+		document, _ := f.driveValue("spec", of)
+		return []string{"state=all", "document=" + document}
+	case "keywords_only=true":
+		return []string{"q=" + sightProjectNames[of.Key]}
+	}
+	return nil
+}
+
+func sightWith(call apitest.SightCall, option string) apitest.SightCall {
+	key, value, _ := strings.Cut(option, "=")
+	path, held, _ := strings.Cut(call.Target, "?")
+	query, err := url.ParseQuery(held)
+	if err != nil {
+		return call
+	}
+	query.Set(key, value)
+	call.Target = path + "?" + query.Encode()
+	call.Sent = append(slices.Clone(call.Sent), value)
+	return call
+}
+
+func SightSends(call apitest.SightCall, option string) bool {
+	key, value, _ := strings.Cut(option, "=")
+	_, held, _ := strings.Cut(call.Target, "?")
+	query, err := url.ParseQuery(held)
+	return err == nil && query.Get(key) == value
 }

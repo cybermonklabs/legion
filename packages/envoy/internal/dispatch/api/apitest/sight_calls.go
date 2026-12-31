@@ -22,7 +22,8 @@ type SightCall struct {
 type SightLeak struct{ Field, Marker string }
 
 func SightLeaks(body string, markers []string, call SightCall) []SightLeak {
-	if len(HeldMarkers(markers, call, body)) == 0 {
+	markers = HeldMarkers(markers, call, body)
+	if len(markers) == 0 {
 		return nil
 	}
 	var leaks []SightLeak

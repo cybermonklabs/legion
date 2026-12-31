@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -56,6 +57,7 @@ func (p sightPlanter) plantNearCopy() {
 		return
 	}
 	p.f.DriveValues["nearCopy"] = id
+	p.keep("check", id)
 }
 
 func (p sightPlanter) plantPriority() {
@@ -73,6 +75,7 @@ func (p sightPlanter) plantPriority() {
 			p.wrote("the status of "+key, p.as("alice", http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}), http.StatusOK)
 		}
 	}
+	p.f.Typed = append(p.f.Typed, "dispatch://"+advancing.Key)
 	p.wrote("the priority's reference to a hidden issue", p.as("alice", http.MethodPatch, "/api/v1/priorities/"+id,
 		map[string]any{"description": "See dispatch://" + advancing.Key + "."}), http.StatusOK)
 }
@@ -94,6 +97,9 @@ func (p sightPlanter) plantDefinitions() {
 			DefinitionID: definition, Person: login, Project: apitest.SightHidden, Words: []string{word}, Answers: "ask:" + p.f.Hidden.Ask,
 		}); err != nil {
 			p.t.Errorf("seed %s's Define use: %v", login, err)
+		}
+		if read := p.as(login, http.MethodGet, "/api/v2/me/definitions", nil); !strings.Contains(read.Body.String(), word) {
+			p.t.Errorf("seed %s's definition: while HIDDEN is public it shows them no %s: %d %.300s", login, word, read.Code, read.Body.String())
 		}
 		if login == apitest.SightControl {
 			p.f.DriveValues["definition"] = definition
@@ -144,7 +150,7 @@ func (p sightPlanter) plantWindow() {
 	}
 	p.call("GET /api/v2/merge-window/decisions", "/api/v2/merge-window/decisions", url.Values{"repo": {sightWindowRepo}, "day": {"2026-12-07"}})
 	p.exec("the main branch of HIDDEN's repository", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, array['CI'], now() + interval '1 hour')`, sightWindowRepo, apitest.HeadCommit)
+		values ($1, 'main', $2, $3, now() + interval '1 hour')`, sightWindowRepo, apitest.HeadCommit, []string{checknames.MergeWindowCheck})
 	if p.exec("the merge queue of HIDDEN's repository", `insert into merge_window_queues (repo, read_at, entries) values ($1, now() + interval '1 hour', $2::jsonb)`, sightWindowRepo,
 		`[{"number":17,"position":1,"head":"planted59queued","group":"planted59group","state":"AWAITING_CHECKS"}]`) {
 		p.f.Plant("planted59queued", "the head of a pull request in the merge queue of HIDDEN's repository", "merge_window_queues")

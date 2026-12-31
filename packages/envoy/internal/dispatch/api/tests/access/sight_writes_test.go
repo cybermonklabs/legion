@@ -5,8 +5,10 @@ package access_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 
@@ -20,10 +22,11 @@ import (
 
 type sightWrite struct {
 	step, method, pattern, path string
+	file                        string
 	body                        map[string]any
 	headers                     map[string]string
 	sent                        []string
-	pair                        bool
+	pair, later                 bool
 	keep                        func(*httptest.ResponseRecorder)
 }
 
@@ -44,13 +47,24 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	}
 	call := apitest.SightCall{Target: write.path + " (" + step + ")", Sent: append([]string{w.routed.visible.Key}, write.sent...)}
 	if writer.seesHidden() {
-		w.judge.witness(route, call, response)
+		w.judge.witness(route, writer.who, call, response)
+		if write.method != http.MethodGet {
+			w.judge.proving[name] = w.judge.proving[name] || taken(response)
+			w.judge.step(name, step, call, response)
+		}
 		if writer.who == sightMember {
 			w.told[name+step] = response
 		}
 		return response
 	}
-	noteSight(w.judge.asked, name, writer.who)
+	switch {
+	case write.later:
+		w.judge.place = sightLater
+		defer func() { w.judge.place = "" }()
+		noteSight(w.judge.asked, name+" "+sightLater, writer.who)
+	case write.method != http.MethodGet || w.mine[name]:
+		noteSight(w.judge.asked, name, writer.who)
+	}
 	w.judge.answer(route, writer.who, call, response)
 	if after != before && !strings.Contains(step, "opens again") {
 		w.judge.leak(route, "(moves a hidden issue)", writer.who, before+", then "+after+"\t"+call.Target)
@@ -67,6 +81,8 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	}
 	return response
 }
+
+const sightRefusesAll = "every caller is refused here"
 
 func (w *sightWalk) atNobodys(write sightWrite) (sightWrite, bool) {
 	w.t.Helper()
@@ -106,11 +122,15 @@ func (w *sightWalk) reset() {
 	w.t.Helper()
 	on := "/api/v1/issues/"
 	for _, issue := range []sightSeeded{w.routed.above, w.routed.visible, w.routed.below, w.routed.waiting} {
-		w.alice("the first status of "+issue.Key, http.MethodPatch, on+issue.Key, map[string]any{"status": "todo"})
+		if apitest.ReadMarkedIssueState(w.t, w.tour.Database, issue.Key).Status != "todo" {
+			w.alice("the first status of "+issue.Key, http.MethodPatch, on+issue.Key, map[string]any{"status": "todo"})
+		}
 	}
-	w.alice("the parent of the visible issue", http.MethodPatch, on+w.routed.visible.Key, map[string]any{"parent": w.routed.above.Key})
-	w.alice("the parent of the issue below", http.MethodPatch, on+w.routed.below.Key, map[string]any{"parent": w.routed.visible.Key})
-	w.alice("the blocker of the waiting issue", http.MethodPatch, on+w.routed.waiting.Key, map[string]any{"blocked_by": []string{w.routed.visible.Key}})
+	for _, issue := range []struct{ key, parent string }{{w.routed.visible.Key, w.routed.above.Key}, {w.routed.below.Key, w.routed.visible.Key}} {
+		if w.f.Lookup(`select coalesce(parent_key, '') from issues where key = $1`, issue.key) != issue.parent {
+			w.alice("the parent of "+issue.key, http.MethodPatch, on+issue.key, map[string]any{"parent": issue.parent})
+		}
+	}
 	testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 }
 
@@ -157,9 +177,22 @@ func (w *sightWalk) statuses(writer sightCaller) {
 
 	w.reset()
 	w.try(writer, "", sightWrite{step: "it leaves its hidden parent", method: http.MethodPatch, pattern: key1, path: one, body: map[string]any{"parent": nil}})
-	w.try(writer, "", sightWrite{step: "it goes below a hidden parent", method: http.MethodPatch, pattern: key1, path: one, body: map[string]any{"parent": above}})
+	w.try(writer, "", sightWrite{step: "it goes below a hidden parent", method: http.MethodPatch, pattern: key1, path: one, body: map[string]any{"parent": above}, sent: []string{above}, pair: true})
 	w.reset()
 	w.try(writer, "", sightWrite{step: "it leaves its hidden parent", method: http.MethodPatch, pattern: key2, path: two, body: map[string]any{"parent": nil}})
+	w.try(writer, "", sightWrite{step: "it goes below a hidden parent", method: http.MethodPatch, pattern: key2, path: two, body: map[string]any{"parent": above}, sent: []string{above}, pair: true})
+	w.reset()
+	if writer.who == sightMember {
+		w.try(writer, "", status("the hidden issue that waits for it moves itself", http.MethodPatch, key1, "/api/v1/issues/"+w.routed.waiting.Key, "in_progress", nil))
+		w.reset()
+	}
+	other := w.cited()
+	for pattern, path := range map[string]string{key1: one, key2: two} {
+		waits := w.try(writer, "", sightWrite{step: "it waits for a hidden issue", method: http.MethodPatch, pattern: pattern, path: path, body: map[string]any{"blocked_by": []string{other}}, sent: []string{other}, pair: true})
+		if taken(waits) {
+			w.alice("the visible issue without its blocker", http.MethodPatch, one, map[string]any{"blocked_by": []string{}})
+		}
+	}
 
 	rules := api.ServerDepsForTest(w.tour.Served)
 	unruled := rules.ParentStatusRule
@@ -199,6 +232,7 @@ func (w *sightWalk) walkStatuses() {
 
 func (w *sightWalk) walkWrites(part int, hub apitest.ProjectFixture) {
 	w.t.Helper()
+	w.f.Typed = append(w.f.Typed, "dispatch://"+w.cited(), "dispatch://"+w.f.PlantedIDs["issue"][0])
 	switch part {
 	case 0:
 		w.walkStatuses()
@@ -213,28 +247,83 @@ func (w *sightWalk) walkWrites(part int, hub apitest.ProjectFixture) {
 	case sightWalkParts - 1:
 		w.walkOwn()
 	}
+	w.sent(part)
+	for _, name := range slices.Sorted(maps.Keys(w.judge.asked)) {
+		if route, write := w.routes[name]; write && route.Method != http.MethodGet && !w.mine[name] {
+			w.refusals(route)
+		}
+	}
+}
+
+func (w *sightWalk) sent(part int) {
+	w.t.Helper()
+	var unplaced []string
+	for _, name := range slices.Sorted(maps.Keys(w.routes)) {
+		route := w.routes[name]
+		if route.Method == http.MethodGet || strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
+			continue
+		}
+		_, tried := w.judge.proving[name]
+		in, placed := sightWriteParts[name]
+		reason, unsent := sightUnsentWrites[name]
+		switch {
+		case tried && in != part+1:
+			unplaced = append(unplaced, name)
+		case !tried && in == part+1:
+			w.t.Errorf("no step sends %s any more, and sightWriteParts says that this part does", name)
+		case placed && unsent:
+			w.t.Errorf("%s stands in sightWriteParts and in sightUnsentWrites (%s)", name, reason)
+		case part == 0 && !placed && !unsent && !tried:
+			w.t.Errorf("no step sends %s, and sightUnsentWrites gives no reason", name)
+		}
+	}
+	if len(unplaced) > 0 {
+		w.t.Errorf("sightWriteParts does not say that part %d sends %s", part+1, strings.Join(unplaced, ", "))
+	}
 }
 
 func (w *sightWalk) direct() {
 	w.t.Helper()
 	const pattern = "/agents/{session_id}/messages"
-	outsiders := sightCaller{who: "outsiders-agent", agent: w.agentOf("session-of-outsider-1", apitest.SightOutsider, apitest.SightSeen)}
-	for _, writer := range []sightCaller{w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, outsiders} {
+	const post, get = http.MethodPost, http.MethodGet
+	const hidden = testserver.SightHiddenAgentSession
+	for _, writer := range []sightCaller{
+		w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token,
+		{who: "outsiders-agent", agent: w.agentOf("session-of-outsider-1", apitest.SightOutsider, apitest.SightSeen)},
+		w.outsidersAgentForHidden(),
+	} {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
-			w.try(writer, "", sightWrite{step: "a direct message to the hidden agent", method: http.MethodPost, pattern: version + pattern,
-				path: version + "/agents/" + w.f.HiddenSession + "/messages", body: map[string]any{"body": "A direct word.", "delivery": "btw"}, sent: []string{w.f.HiddenSession}, pair: true})
+			on := version + "/agents/" + hidden + "/messages"
+			sent := w.try(writer, "", sightWrite{step: "a direct message to the hidden agent", method: post, pattern: version + pattern, path: on,
+				body: map[string]any{"body": "A direct word.", "delivery": "btw"}, sent: []string{hidden}, pair: true})
 			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+			message := sightMadeID(sent)
+			if message == "" || writer.seesHidden() {
+				continue
+			}
+			answered := w.send(w.hiddenAgent, sightWrite{step: "the answer to it", method: post, path: "/api/v1/messages/" + message + "/reply", body: map[string]any{
+				"actor": map[string]any{"kind": "session", "id": hidden}, "attempt": 1, "body": "It is late. Hidden words " + sightDirectAnswer}})
+			if answered.Code != http.StatusCreated {
+				w.t.Errorf("seed the hidden agent's answer to %s: %d %.300s", writer.who, answered.Code, answered.Body.String())
+			}
+			w.try(writer, "", sightWrite{step: "the own direct message, once the hidden agent has answered it", method: get, pattern: version + "/messages/{id}", path: version + "/messages/" + message, sent: []string{hidden}, later: true})
+			w.try(writer, "", sightWrite{step: "the conversation with the hidden agent, once it has answered", method: get, pattern: version + pattern, path: on, sent: []string{hidden}, later: true})
+			w.try(w.member, "", sightWrite{step: "the conversation of " + writer.who + " with the hidden agent", method: get, pattern: version + pattern, path: on, sent: []string{hidden}, later: true})
 		}
 	}
 }
 
-const sightNotRefused = "(not refused)"
+const (
+	sightNotRefused   = "not refused"
+	sightRefusedKnown = "refused in other words than a made-up name"
+)
 
 func (w *sightWalk) onHidden() {
 	w.t.Helper()
-	outsiders := sightCaller{who: "outsiders-agent-for-HIDDEN", agent: w.agentOf("session-of-outsider-2", apitest.SightOutsider, apitest.SightHidden)}
-	writers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, outsiders}
+	writers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.service, w.outsidersAgentForHidden()}
 	hidden := w.f.Hidden
+	w.judge.place = sightOnHidden
+	defer func() { w.judge.place = "" }()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		on := version + "/issues/" + hidden.Issue
 		for _, write := range []sightWrite{
@@ -248,7 +337,6 @@ func (w *sightWalk) onHidden() {
 			{method: http.MethodPost, pattern: "/artifacts/{id}/comments", path: version + "/artifacts/" + hidden.Document + "/comments", body: map[string]any{"body": "A word."}},
 			{method: http.MethodPost, pattern: "/issues", path: version + "/issues", body: map[string]any{"project": hidden.Key, "title": "A new step", "force": true}},
 			{method: http.MethodPost, pattern: "/projects/{key}/artifacts", path: version + "/projects/" + hidden.Key + "/artifacts", body: map[string]any{"name": "note.md", "content": "# Note\n\nA word.\n"}},
-			{method: http.MethodPost, pattern: "/agents/{session_id}/messages", path: version + "/agents/" + w.f.HiddenSession + "/messages", body: map[string]any{"body": "A direct word.", "delivery": "btw"}},
 		} {
 			name := write.method + " " + version + write.pattern
 			route, mounted := w.routes[name]
@@ -256,13 +344,22 @@ func (w *sightWalk) onHidden() {
 				w.t.Errorf("the server mounts no %s, so nobody is held there on HIDDEN", name)
 				continue
 			}
-			call := apitest.SightCall{Target: write.path, Sent: []string{hidden.Issue, hidden.Comment, hidden.Document, w.f.HiddenSession}}
+			call := apitest.SightCall{Target: write.path, Sent: []string{hidden.Issue, hidden.Comment, hidden.Document}}
 			for _, writer := range writers {
 				response := w.send(writer, write)
-				noteSight(w.judge.asked, name+" "+sightNotRefused, writer.who)
+				noteSight(w.judge.asked, name+" "+sightOnHidden, writer.who)
 				w.judge.answer(route, writer.who, call, response)
 				if response.Code < http.StatusBadRequest || response.Code >= http.StatusInternalServerError {
 					w.judge.leak(route, sightNotRefused, writer.who, fmt.Sprintf("%d\t%s", response.Code, call.Target))
+					continue
+				}
+				other, changed := w.atNobodys(write)
+				if !changed {
+					w.t.Fatalf("%s at %s names nothing of HIDDEN", name, write.path)
+				}
+				if nobodys := w.send(writer, other); nobodys.Code != response.Code || w.judge.bare(nobodys) != w.judge.bare(response) {
+					w.judge.leak(route, sightRefusedKnown, writer.who, fmt.Sprintf("%d %s, and %d %s\t%s", response.Code, apitest.GateRefusalOf(response).Code,
+						nobodys.Code, apitest.GateRefusalOf(nobodys).Code, call.Target))
 				}
 			}
 		}
@@ -303,7 +400,7 @@ func (w *sightWalk) repeats(hub apitest.ProjectFixture) {
 			w.t.Errorf("the server mounts no POST %s, so no repeat of it is held", write.pattern)
 			continue
 		}
-		w.judge.witness(route, call, f.ServeAgent(w.t, f.HiddenAgent, http.MethodPost, write.path, write.body, key))
+		w.judge.witness(route, sightHiddenAgentReader, call, f.ServeAgent(w.t, f.HiddenAgent, http.MethodPost, write.path, write.body, key))
 		repeat := f.ServeAgent(w.t, f.SeenAgent, http.MethodPost, write.path, write.body, key)
 		w.judge.answer(route, w.agent.who, call, repeat)
 		if repeat.Code >= http.StatusInternalServerError {

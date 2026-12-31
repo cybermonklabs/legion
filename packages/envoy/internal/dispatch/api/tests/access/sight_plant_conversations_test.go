@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -72,10 +71,6 @@ func (p sightPlanter) plantConversation() {
 	if sent {
 		p.keep("artifact", upload.Artifact.ID)
 	}
-
-	p.f.Plant("planted05history", "a line of the hidden agent's live conversation", "the agent stream's history page")
-	p.tour.AgentStream.SetHistory(session, "probe", agentstream.Frame(
-		`{"v":1,"kind":"history","session_id":"`+session+`","frames":[{"v":1,"kind":"message","text":"Hidden words planted05history"}]}`))
 }
 
 func (p sightPlanter) plantHandoff() {
@@ -453,6 +448,7 @@ func (p sightPlanter) plantLenses(hub apitest.ProjectFixture, reasoned sightReas
 		"on": reasoned.spec, "kind": "trade-off", "triggered_by": first.Address,
 		"verdict": "It fits." + p.f.Plant("planted52chained", "the verdict of a lens that the first one led to", reasoned.issue),
 	}), http.StatusCreated, "planted52chained")
+	p.keep("lens", strings.TrimPrefix(second.Address, "dispatch://lens/"))
 	for _, address := range []string{first.Address, second.Address} {
 		if address != "" {
 			p.ask("/lenses", url.Values{"chain": {address}})

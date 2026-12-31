@@ -30,7 +30,7 @@ import (
 // TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part8.
 const sightWalkParts = 8
 
-var sightTurns = []int{3, 4, 5, 6, 0, 3, 4, 5, 6, 2, 3, 4, 5, 6, 1}
+var sightTurns = []int{3, 4, 5, 6, 0, 2, 3, 4, 5, 6, 3, 4, 5, 6, 2, 0, 3, 4, 5, 6, 1}
 
 func sightPartName(part int) string {
 	return fmt.Sprintf("part %d of %d", part+1, sightWalkParts)
@@ -57,7 +57,7 @@ func sightVersionless(name string) string {
 	return strings.Replace(name, " /api/v2/", " /api/v1/", 1)
 }
 
-var sightOwnRows = regexp.MustCompile(`search|related|/me(/|$)|/going-`)
+var sightOwnRows = regexp.MustCompile(`search|related|/me(/|$)|/going-|/unsubscribe-requests`)
 
 func sightLastPart(route core.ApiRouteForTest) bool { return sightOwnRows.MatchString(route.Pattern) }
 
@@ -311,12 +311,13 @@ func TestTheSightWalkDealNamesWhatPartsMissOrRepeat(t *testing.T) {
 		expect(t, sightDealShape(piled, names, routes), sightPartName(0)+" holds")
 	})
 	t.Run("a row's two versions dealt to two parts", func(t *testing.T) {
+		const split = "GET /api/v2/row-29"
+		holder := slices.IndexFunc(dealt, func(held []string) bool { return slices.Contains(held, split) })
 		expect(t, sightDealShape(spoil(func(d [][]string) [][]string {
-			last := len(d[1]) - 1
-			d[sightWalkParts-2] = append(d[sightWalkParts-2], d[1][last])
-			d[1] = d[1][:last]
+			d[holder] = slices.DeleteFunc(d[holder], func(row string) bool { return row == split })
+			d[sightWalkParts-2] = append(d[sightWalkParts-2], split)
 			return d
-		}), names, routes), sightPartName(sightWalkParts-2)+" holds GET /api/v2/row-29")
+		}), names, routes), sightPartName(sightWalkParts-2)+" holds "+split)
 	})
 	t.Run("a part whose rows are out of the server's order", func(t *testing.T) {
 		expect(t, sightDealShape(spoil(func(d [][]string) [][]string {

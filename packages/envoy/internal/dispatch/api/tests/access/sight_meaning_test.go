@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -56,7 +57,7 @@ func embedSightMeaning(t *testing.T, tour *testserver.RouteTour) {
 			}
 		}
 		deps := api.ServerDepsForTest(tour.Served)
-		if _, err := tour.Database.ExtractFileTexts(t.Context(), api.FileObjectOpenerForTest(deps.Files), store.FileTextLane{}); err != nil {
+		if _, err := tour.Database.ExtractFileTexts(t.Context(), documents.FileObjectOpenerForTest(deps.Files), store.FileTextLane{}); err != nil {
 			t.Fatalf("read the text of the planted files: %v", err)
 		}
 		if state := storedFileText(t, tour, "planted38filetext"); state != "text" {

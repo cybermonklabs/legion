@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -81,7 +82,7 @@ func (w *sightWalk) documents(writer sightCaller) {
 		w.t.Helper()
 		sent := []string{cited, hidden}
 		if pair {
-			sent = append(sent, w.routed.above.Key, w.routed.below.Key, w.routed.waiting.Key, w.f.Hidden.Document)
+			sent = append(sent, w.routed.above.Key, w.routed.below.Key, w.routed.waiting.Key, w.f.Hidden.Document, hiddenLens)
 		}
 		return w.try(writer, "", sightWrite{step: step, method: method, pattern: pattern, path: path, body: body, headers: trees, sent: sent, pair: pair})
 	}
@@ -138,6 +139,7 @@ func (w *sightWalk) documents(writer sightCaller) {
 				if made := sightMadeAt(empty, "artifact", "id"); made != "" {
 					settled(made)
 					ask("the empty document deleted", remove, v+"/artifacts/{id}", v+"/artifacts/"+made, nil)
+					ask("the deleted document restored", post, v+"/artifacts/{id}/restores", v+"/artifacts/"+made+"/restores", map[string]any{})
 				}
 				w.unload(document)
 				rebuild := map[bool]string{true: "/rebuild", false: "/rebuilds"}[first]
@@ -179,7 +181,7 @@ func (w *sightWalk) documents(writer sightCaller) {
 			settled(choices)
 			sum := ""
 			read := apitest.DispatchRequest(w.t, w.f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+visible+"/decisions", nil, "alice")
-			for _, held := range apitest.DecodeBody[api.IssueDecisionsForTest](w.t, read).Decisions {
+			for _, held := range apitest.DecodeBody[apiMoveIssues.IssueDecisionsForTest](w.t, read).Decisions {
 				if held.BlockID == "keep-"+short {
 					sum = held.TextSHA256
 				}
@@ -254,6 +256,10 @@ func (w *sightWalk) walkDocuments() {
 	w.reset()
 	w.verify()
 	for _, writer := range []sightCaller{w.member, w.outsider, w.restricted, w.agent} {
+		for _, issue := range []string{w.routed.visible.Key, w.routed.below.Key} {
+			w.try(writer, "", sightWrite{step: "a hidden child's result of a visible check", method: http.MethodGet, pattern: "/api/v1/issues/{key}/results", path: "/api/v1/issues/" + issue + "/results", sent: []string{issue}, later: true})
+			w.try(writer, "", sightWrite{step: "a hidden child's result of a visible check", method: http.MethodGet, pattern: "/api/v2/issues/{key}/checks", path: "/api/v2/issues/" + issue + "/checks", sent: []string{issue}, later: true})
+		}
 		w.documents(writer)
 	}
 }

@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -23,6 +25,31 @@ import (
 
 func sightTourRig(tour *testserver.RouteTour) *testserver.BrokerTokenRig {
 	return &testserver.BrokerTokenRig{Handler: tour.Handler, Deps: (*api.ServerDepsForTest(tour.Served)), Database: tour.Database, Broker: tour.BrokerTokens, Served: tour.Served}
+}
+
+func seedHiddenTable(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture, issue string) {
+	t.Helper()
+	table := tour.IssueDocument(t, issue, "table.md", "# Days\n\n| Day | What"+f.Plant("planted37header", "the header of a table's column", issue+", table.md")+
+		" |\n| --- | --- |\n| One | A visit"+f.Plant("planted37cell", "a cell of a table", issue+", table.md")+" |\n")
+	made := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body": "A remark on one cell.", "anchor": map[string]any{"artifact": table.Slug, "quote": "planted37cell"}}, "alice")
+	var comment struct {
+		ID     string `json:"id"`
+		Anchor struct {
+			Block string `json:"block_id"`
+		} `json:"anchor"`
+	}
+	if err := json.Unmarshal(made.Body.Bytes(), &comment); err != nil || made.Code != http.StatusCreated || comment.Anchor.Block == "" {
+		t.Errorf("seed a comment on a table's cell: %d %.400s", made.Code, made.Body.String())
+		return
+	}
+	f.PlantedIDs["comment"] = append(f.PlantedIDs["comment"], comment.ID)
+	f.WalkMarkers = append(f.WalkMarkers, comment.ID)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		route := "GET " + version + "/artifacts/{id}/blocks/{block_id}"
+		f.WalkCalls[route] = append(f.WalkCalls[route], apitest.SightCall{
+			Target: version + "/artifacts/" + table.ID + "/blocks/" + comment.Anchor.Block, Sent: []string{table.ID, comment.Anchor.Block}})
+	}
 }
 
 func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
@@ -65,6 +92,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	}), http.StatusCreated)
 	tour.IssueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-tour-short}\nThe tour reads one decision."+
 		f.Plant("planted36decision", "the text of a decision", issue.Key+", choices.md")+"\n:::\n")
+	seedHiddenTable(t, tour, f, issue.Key)
 	tour.WriteTwoTasks(t, issue)
 	seedHiddenReportReads(t, tour, f)
 	f.Plant(testserver.TourHolders[0].Session, "a session that holds a role on a hidden issue", issue.Key)
@@ -136,7 +164,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		if !proposed {
 			continue
 		}
-		address := strings.TrimPrefix(apitest.DecodeBody[api.ConstraintReadForTest](t, written).Address, "dispatch://")
+		address := strings.TrimPrefix(apitest.DecodeBody[issues.ConstraintReadForTest](t, written).Address, "dispatch://")
 		if state := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+apitest.NodePath(address, "state"),
 			map[string]any{"state": graphstore.StateProposed}, "alice"); state.Code != http.StatusOK {
 			t.Fatalf("propose HIDDEN's constraint: %d %s", state.Code, state.Body.String())
@@ -170,7 +198,7 @@ func seedHiddenNearCopyCheck(t *testing.T, f *testserver.SightFixture) {
 	if check == "x" {
 		t.Fatal("HIDDEN's creates recorded no near-copy check")
 	}
-	f.WalkMarkers = append(f.WalkMarkers, check)
+	f.PlantedIDs["check"] = append(f.PlantedIDs["check"], check)
 	for _, version := range []string{"v1", "v2"} {
 		f.WalkValues["GET /api/"+version+"/near-copy-checks/{id} {id}"] = check
 	}

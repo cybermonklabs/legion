@@ -176,7 +176,7 @@ func (f *SightFixture) Value(route core.ApiRouteForTest, wildcard string, of api
 		}
 		return f.Lookup(`select slug from artifacts where id::text = $1`, of.Document)
 	case "block_id":
-		return f.Lookup(`select block_id from document_blocks where artifact_id::text = $1 order by block_id limit 1`, of.Document)
+		return f.Lookup(`select block_id from document_blocks where artifact_id::text = $1 order by parent_block_id is null, position, block_id limit 1`, of.Document)
 	case "number":
 		return "1"
 	case "phase":

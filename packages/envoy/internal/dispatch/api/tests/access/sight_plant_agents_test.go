@@ -93,6 +93,10 @@ func (p sightPlanter) plantAgentsWork(session string, issue sightSeeded) {
 		}), http.StatusCreated, "planted90directreply")
 		p.keep("message", direct.ID, answer.ID)
 	}
+	other, _ := p.wrote("the agent's message to another agent of HIDDEN", p.signed(http.MethodPost, "/api/v1/agents/"+p.f.HiddenSession+"/messages", map[string]any{
+		"body": "From one agent to another." + p.f.Plant("planted90crossmessage", "a direct message by that agent to another agent of HIDDEN", "messages, session "+p.f.HiddenSession), "delivery": "btw",
+	}), http.StatusCreated, "planted90crossmessage")
+	p.keep("message", other.ID)
 
 	handoff, _ := p.wrote("the agent's handoff", p.signed(http.MethodPost, on+"/handoffs/"+apitest.SightHandoffPhase, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": session},
@@ -134,6 +138,7 @@ func (p sightPlanter) plantCommandBar(issue sightSeeded) {
 		"words": "Rename it." + p.f.Plant("planted92run", "the words of the member's run of the command bar", "going_runs")}), http.StatusCreated, "planted92run")
 	if started {
 		p.f.DriveValues["goingRun"] = run.ID
+		p.keep("run", run.ID)
 		p.wrote("the end of that run", bearer(http.MethodPut, "/api/v2/going-runs/"+run.ID+"/state", map[string]any{"state": "stopped"}), http.StatusOK)
 		change, err := json.Marshal(map[string]any{"tool": "dispatch_issue_update", "class": "field",
 			"arguments": map[string]any{"issue": issue.Key, "title": "Hidden words planted92planrow"}})
@@ -157,6 +162,7 @@ func (p sightPlanter) plantCommandBar(issue sightSeeded) {
 	request, asked := p.wrote("a question to the command bar", p.as(apitest.SightControl, http.MethodPost, "/api/v2/going-requests", map[string]any{
 		"words": "What stands there?" + p.f.Plant("planted92request", "the words of the member's question to the command bar", "going_runs")}), http.StatusCreated, "planted92request")
 	if asked {
+		p.keep("run", request.ID)
 		testserver.AwaitBackgroundWrites(p.t, p.tour.Served)
 		p.say("going_events", "request_id", request.ID, "planted92answer", "a word of the answer to that question")
 		p.call("GET /api/v2/going-requests/{id}/stream", "/api/v2/going-requests/"+request.ID+"/stream", nil)
@@ -250,6 +256,7 @@ type sightHit struct {
 }
 
 type sightPast struct {
+	words  string
 	search string
 	hit    sightHit
 	tokens []string
@@ -274,12 +281,17 @@ func sightHitOf(response *httptest.ResponseRecorder, wanted func(sightHit) bool)
 func (p sightPlanter) plantOwnPast(above sightSeeded) map[string]*sightPast {
 	p.t.Helper()
 	past := map[string]*sightPast{}
-	const search = "/api/v2/search-results?q=planted100title"
+	search := func(times int) (words, path string) {
+		words = strings.TrimSpace(strings.Repeat("planted100title ", times))
+		return words, "/api/v2/search-results?" + url.Values{"q": {words}}.Encode()
+	}
+	times := map[string]int{"member": 1, "outsider": 2, sightNoListReader: 3, sightAgentReader: 4}
 	hidden := func(hit sightHit) bool { return hit.Kind == "issue" && hit.ID == above.Key }
 	for who, login := range map[string]string{"member": apitest.SightControl, "outsider": apitest.SightOutsider, sightNoListReader: apitest.SightControl} {
-		own := &sightPast{}
+		words, path := search(times[who])
+		own := &sightPast{words: words}
 		past[who] = own
-		if found, wrote := p.wroteResponse("a search of "+who+" that finds a hidden issue", p.as(login, http.MethodGet, search, nil), http.StatusOK); wrote {
+		if found, wrote := p.wroteResponse("a search of "+who+" that finds a hidden issue", p.as(login, http.MethodGet, path, nil), http.StatusOK); wrote {
 			own.search, own.hit = sightHitOf(found, hidden)
 		}
 		for range 2 {
@@ -289,9 +301,10 @@ func (p sightPlanter) plantOwnPast(above sightSeeded) map[string]*sightPast {
 		}
 		own.run = p.plantOwnRun(who, login, above.Key)
 	}
-	own := &sightPast{}
+	words, path := search(times[sightAgentReader])
+	own := &sightPast{words: words}
 	past[sightAgentReader] = own
-	if found, wrote := p.wroteResponse("a search of the agent that finds a hidden issue", p.f.ServeAgent(p.t, p.f.SeenAgent, http.MethodGet, search, nil, ""), http.StatusOK); wrote {
+	if found, wrote := p.wroteResponse("a search of the agent that finds a hidden issue", p.f.ServeAgent(p.t, p.f.SeenAgent, http.MethodGet, path, nil, ""), http.StatusOK); wrote {
 		own.search, own.hit = sightHitOf(found, hidden)
 	}
 	for who, own := range past {
@@ -326,6 +339,14 @@ func (p sightPlanter) plantOwnRun(who, login, issue string) string {
 	if p.exec("the plan of that run", `insert into going_plans (run_id, plan, step, state, summary, version, proposal) values ($1::uuid, 1, 1, 'waiting', 'A plan', 'v1', '{}')`, run.ID) &&
 		p.exec("the row of that plan", `insert into going_plan_rows (run_id, plan, row, change, needs, state, shown) values ($1::uuid, 1, 0, $2::json, '{}', 'waiting', $3::json)`, run.ID, string(change), shown) {
 		p.f.Plant(word, "the title that the plan of an earlier run of "+who+" proposes for a hidden issue", "going_plan_rows")
+		plan := "/api/v2/going-runs/" + run.ID + "/plan"
+		if read := bearer(http.MethodGet, plan, nil); !strings.Contains(read.Body.String(), word) {
+			p.t.Errorf("seed the plan of an earlier run of %s: while HIDDEN is public it shows them no %s: %d %.300s", who, word, read.Code, read.Body.String())
+		}
+		if login == apitest.SightControl {
+			p.keep("run", run.ID)
+			p.call("GET /api/v2/going-runs/{id}/plan", plan, nil)
+		}
 	}
 	return run.ID
 }

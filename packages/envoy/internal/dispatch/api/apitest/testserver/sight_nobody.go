@@ -47,7 +47,10 @@ func (f *SightFixture) nobodysNames() *strings.Replacer {
 	ids = append(ids, f.Hidden.Document, f.Hidden.Ask, f.Hidden.Comment, f.Hidden.Message, f.Hidden.Result, f.HiddenFile, f.HiddenHandoff,
 		f.DriveValues["nearCopy"], f.DriveValues["broadcast"], f.DriveValues["definition"])
 	for _, id := range ids {
-		if id != "" {
+		switch {
+		case strings.HasPrefix(id, "session-"):
+			pairs = append(pairs, id, "session-of-nobody-0001")
+		case id != "":
 			pairs = append(pairs, id, sightNobodysID)
 		}
 	}

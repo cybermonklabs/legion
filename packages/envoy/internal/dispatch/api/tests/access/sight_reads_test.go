@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 			if !rule && !sightWalkWant(route, reader.login, true) {
 				continue
 			}
+			w.judge.searches(reader.who, call.Target)
 			response := w.f.Serve(route, call, reader.login)
 			w.judge.answer(route, reader.who, call, response)
 			if rule && !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
@@ -66,12 +68,15 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	name := sightRouteName(route)
 	_, bearer := w.f.WalkReadAs[name]
 	_, exempt := sightBlindExempt[name]
-	readers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token}
+	readers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.service}
 	if bearer {
 		readers = readers[:2]
 	}
 	for _, reader := range readers {
 		noteSight(w.judge.asked, name, reader.who)
+	}
+	if strings.HasSuffix(route.Pattern, "/search-records") {
+		w.ownSearches(route, readers)
 	}
 	type asking struct {
 		call                apitest.SightCall
@@ -101,7 +106,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 					continue
 				}
 				requests = append(requests, func() { one.answers[at] = w.read(reader, route, call) })
-				if one.atHidden && (reader.who == sightOutsiderReader || reader.who == sightAgentReader) {
+				if one.atHidden {
 					requests = append(requests, func() { one.nobodys[at] = w.read(reader, route, nobodysCall) })
 				}
 			}
@@ -109,10 +114,23 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	}
 	sideBySide(requests)
 	answered, last := 0, ""
+	unread := map[string]string{}
+	for _, option := range w.f.Options(route) {
+		unread[option] = "no call sends it"
+	}
 	for _, one := range asked {
-		w.judge.witness(route, one.call, one.member)
+		for option := range unread {
+			if testserver.SightSends(one.call, option) {
+				if taken(one.member) {
+					delete(unread, option)
+				} else {
+					unread[option] = fmt.Sprintf("%s answers %d %.200s", one.call.Target, one.member.Code, strings.TrimSpace(one.member.Body.String()))
+				}
+			}
+		}
+		w.judge.witness(route, sightMember, one.call, one.member)
 		if one.hiddenAgent != nil {
-			w.judge.witness(route, one.call, one.hiddenAgent)
+			w.judge.witness(route, sightHiddenAgentReader, one.call, one.hiddenAgent)
 		}
 		if taken(one.member) {
 			answered++
@@ -128,6 +146,9 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			if one.nobodys[at] != nil {
 				w.judge.tells(route, reader.who, one.call, response, one.nobodys[at])
 			}
+			if reader.personless && response.Code < http.StatusInternalServerError {
+				continue
+			}
 			if exempt && (response.Code == http.StatusForbidden || response.Code == http.StatusNotFound) {
 				continue
 			}
@@ -138,7 +159,41 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			w.judge.status(route, reader.who, one.call, one.member, response, nobodys)
 		}
 	}
+	for _, option := range slices.Sorted(maps.Keys(unread)) {
+		if _, listed := sightUnreadOptions[name+" "+option]; !listed && !exempt && !bearer {
+			w.t.Errorf("%s: no call with %s answers the member, and sightUnreadOptions does not name it: %s", name, option, unread[option])
+		}
+	}
 	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
+}
+
+func (w *sightWalk) ownSearches(route core.ApiRouteForTest, readers []sightCaller) {
+	w.t.Helper()
+	path := w.f.Path(route, w.f.Hidden, false)
+	for _, reader := range readers {
+		if reader.personless {
+			continue
+		}
+		words := "the own words of " + reader.who
+		searched := w.send(reader, sightWrite{step: "an own search", method: http.MethodGet, path: "/api/v2/search-results?" + url.Values{"q": {words}}.Encode()})
+		testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+		listed := w.send(reader, sightWrite{step: "the own searches", method: http.MethodGet, path: path})
+		if !taken(searched) || !taken(listed) {
+			continue
+		}
+		records := apitest.DecodeBody[sightSearches](w.t, listed).Items
+		if !slices.ContainsFunc(records, func(record sightSearch) bool { return record.Words == words }) {
+			w.t.Errorf("%s lists %s no search of their own", sightRouteName(route), reader.who)
+		}
+	}
+}
+
+type sightSearch struct {
+	Words string `json:"words"`
+}
+
+type sightSearches struct {
+	Items []sightSearch `json:"items"`
 }
 
 func sideBySide(requests []func()) {
@@ -184,6 +239,8 @@ var sightKinds = map[string]string{
 	"GET /api/v2/search-results":            "ask comment document issue message",
 	"GET /api/v1/search/results":            "ask comment document issue message",
 }
+
+var sightUnreadOptions = map[string]string{}
 
 func sightListsKinds(name string) bool {
 	return slices.ContainsFunc([]string{"/me/inbox", "/me/answers", "/events", "/search", "/reference", "/nodes", "/graph"}, func(part string) bool { return strings.Contains(name, part) })
@@ -245,7 +302,7 @@ func (w *sightWalk) histories(route core.ApiRouteForTest) {
 func (w *sightWalk) telemetry(route core.ApiRouteForTest) {
 	w.t.Helper()
 	path := strings.Replace(route.Pattern, "{key}", apitest.SightSeen, 1)
-	for _, reader := range []sightCaller{w.member, w.outsider, w.restricted, w.agent, w.noList, w.token} {
+	for _, reader := range []sightCaller{w.member, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.service} {
 		w.tour.EventStore.Take()
 		w.send(reader, sightWrite{step: "the board", method: http.MethodGet, path: path})
 		named := slices.DeleteFunc(w.tour.EventStore.Take(), func(statement string) bool { return !strings.Contains(statement, apitest.SightHidden) })
