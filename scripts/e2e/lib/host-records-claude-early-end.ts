@@ -5531,7 +5531,12 @@ const SHARE_OVER_MS = 30_000;
 /** The processor time that the terminal's servers have used, in ms. The kernel counts it in hundredths of a second. */
 const processorMsOf = (host: Host): number =>
   serversOf(host).reduce((sum, { pid }) => {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    let stat: string;
+    try {
+      stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    } catch {
+      return sum;
+    }
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     return sum + (Number(fields[11]) + Number(fields[12])) * 10;
   }, 0);
@@ -5565,10 +5570,11 @@ async function terminalsThatExchangeSessions(scenarios: Scenarios, dir: string):
     return { session: start()!.session_id as string, namedAt: Date.now() };
   };
   const showsBefore = async (terminal: Host, session: string, what: string): Promise<void> => {
+    await orRefuse(`The server has no socket before the exchange: ${what}`, () => socketsOf(terminal).length > 0);
     const words = tag(what);
     const from = model.requests.length;
     await relay.publish(session, words);
-    await orRefuse(`A message does not show before the exchange: ${what}`, () => model.requests.slice(from).some((request) => reads(request, words)));
+    if (!(await soon(() => model.requests.slice(from).some((request) => reads(request, words)), SHOWS_WITHIN_MS))) throw new Refusal(`A message does not show before the exchange: ${what}`);
     await isIdle(terminal, what);
   };
   await first.start();
@@ -5588,25 +5594,41 @@ async function terminalsThatExchangeSessions(scenarios: Scenarios, dir: string):
   await showsBefore(first, cleared.session, "in-the-first-terminal-after-its-clear");
   await opens("the /resume of the second terminal", () => second.prompt(`/resume ${first.id}`), "resume");
   await showsBefore(second, first.id, "in-the-second-terminal-after-its-resume");
-  const shareOf = async (): Promise<Json> => {
+  const pidsNow = (): string => JSON.stringify({ first: serversOf(first).map(({ pid }) => pid), second: serversOf(second).map(({ pid }) => pid) });
+  const shareOf = async (ms: number): Promise<{ first: number; second: number; isWhole: boolean }> => {
+    const pids = pidsNow();
+    const at = Date.now();
     const before = { first: processorMsOf(first), second: processorMsOf(second) };
-    await Bun.sleep(SHARE_OVER_MS);
-    return { first: (processorMsOf(first) - before.first) / SHARE_OVER_MS, second: (processorMsOf(second) - before.second) / SHARE_OVER_MS };
+    await Bun.sleep(ms);
+    const over = Date.now() - at;
+    const after = { first: processorMsOf(first), second: processorMsOf(second) };
+    return { first: (after.first - before.first) / over, second: (after.second - before.second) / over, isWhole: pids === pidsNow() };
   };
-  const shareBefore = await shareOf();
+  const shareBefore = await shareOf(SHARE_OVER_MS);
   const socketsBefore = { first: socketsOf(first), second: socketsOf(second) };
   const asked = model.requests.length;
   writeFileSync(join(own, SLOW_FOR), theirs.session);
   const exchange = await opens("the /resume of the first terminal", () => first.prompt(`/resume ${theirs.session}`), "resume");
   const sockets: Json[] = [];
+  const plugins: Json[] = [];
   let isOver = false;
   const watching = (async (): Promise<void> => {
     for (; !isOver; await Bun.sleep(200)) {
       const listens = { first: socketsOf(first), second: socketsOf(second) };
       if (JSON.stringify(listens) !== JSON.stringify(sockets.at(-1)?.listens)) sockets.push({ afterMs: Date.now() - exchange.namedAt, listens });
+      const hasPlugin = { first: serverStandings(first).some(({ connected }) => connected.length > 0), second: serverStandings(second).some(({ connected }) => connected.length > 0) };
+      if (JSON.stringify(hasPlugin) !== JSON.stringify(plugins.at(-1)?.hasPlugin)) plugins.push({ afterMs: Date.now() - exchange.namedAt, hasPlugin });
     }
   })();
   void watching.catch(() => undefined);
+  const shares: Json[] = [];
+  const measuring = (async (): Promise<void> => {
+    while (!isOver) {
+      const afterMs = Date.now() - exchange.namedAt;
+      shares.push({ afterMs, ...(await shareOf(5_000)) });
+    }
+  })();
+  void measuring.catch(() => undefined);
   const hookEnds = (): number[] => (existsSync(join(own, SLOW_HOOK_ENDS)) ? readFileSync(join(own, SLOW_HOOK_ENDS), "utf8").split("\n").filter(Boolean).map(Number) : []);
   const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
   const refusals: string[] = [];
@@ -5616,7 +5638,7 @@ async function terminalsThatExchangeSessions(scenarios: Scenarios, dir: string):
     mails.push({ which, words, at: Date.now(), terminal, session });
     return words;
   };
-  let shareAfter: Json;
+  let shareAfter: Awaited<ReturnType<typeof shareOf>>;
   try {
     await orRefuse("The long hook does not end", () => hookEnds().length > 0);
     await Bun.sleep(15_000);
@@ -5630,11 +5652,11 @@ async function terminalsThatExchangeSessions(scenarios: Scenarios, dir: string):
     });
     await soon(() => mails.every((each) => readBy(each.words).length > 0), Math.max(0, end - Date.now()));
     await Bun.sleep(QUIET_MS);
-    shareAfter = await shareOf();
+    shareAfter = await shareOf(SHARE_OVER_MS);
   } finally {
     isOver = true;
   }
-  await watching;
+  await Promise.all([watching, measuring]);
   await first.capture("after-the-exchange");
   await second.capture("after-the-exchange");
   const screens = { first: unspaced(await first.file("output")), second: unspaced(await second.file("output")) };
@@ -5650,6 +5672,8 @@ async function terminalsThatExchangeSessions(scenarios: Scenarios, dir: string):
     ofTheirSession,
     socketsBefore,
     sockets,
+    plugins,
+    shares,
     hookEndedAfterMs: hookEnds().map((at) => at - exchange.namedAt),
     shareBefore,
     shareAfter,
@@ -5667,17 +5691,22 @@ async function terminalsThatExchangeSessions(scenarios: Scenarios, dir: string):
   };
   record(join(dir, "terminals-that-exchange-sessions.jsonl"), { at: Date.now(), ...seen });
   const said = JSON.stringify(seen);
-  const isCrossed = ofTheFirstSession.length === 1 && ofTheirSession.length === 1 && ofTheFirstSession[0] !== ofTheirSession[0];
-  if (!isCrossed || JSON.stringify(socketsBefore) !== JSON.stringify({ first: ofTheFirstSession, second: ofTheirSession }))
-    throw new Refusal(`The servers did not stand at each other's session before the exchange: ${said}`);
-  if (!seen.hookEndedAfterMs.some((after) => after > (EXCHANGE_HOOK_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the exchange: ${said}`);
   for (const { which, readAfterMs, rows, isOnItsScreen, isOnTheOtherScreen, most, isDone } of seen.messages) {
-    assert(readAfterMs !== null && rows > 0 && isOnItsScreen, `${which} never shows after the exchange: ${said}`);
+    assert(readAfterMs !== null && rows > 0, `${which} never shows after the exchange: ${said}`);
+    assert(isOnItsScreen, `${which} is not on its terminal's screen: ${said}`);
     assert(!isOnTheOtherScreen, `${which} shows in the other terminal: ${said}`);
     assert(most.itself <= 1 && most.quotes <= 1, `The agent has ${which} twice: ${said}`);
     assert(isDone, `${which} shows and is never settled: ${said}`);
   }
-  for (const [terminal, share] of Object.entries(shareAfter)) assert((share as number) < 0.2, `The ${terminal} terminal's server is busy without a pause: ${said}`);
+  const isCrossed = ofTheFirstSession.length === 1 && ofTheirSession.length === 1 && ofTheFirstSession[0] !== ofTheirSession[0];
+  if (!isCrossed || JSON.stringify(socketsBefore) !== JSON.stringify({ first: ofTheFirstSession, second: ofTheirSession }))
+    throw new Refusal(`The servers did not stand at each other's session before the exchange: ${said}`);
+  if (!seen.hookEndedAfterMs.some((after) => after > (EXCHANGE_HOOK_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the exchange: ${said}`);
+  if (Math.max(shareBefore.first, shareBefore.second) >= 0.1) throw new Refusal(`A server is busy before the exchange: ${said}`);
+  assert(shareBefore.isWhole && shareAfter.isWhole, `A server ended while its processor time was measured: ${said}`);
+  // The servers may ask each other for a while only, so each stretch counts and not the end alone. A turn of the agent keeps none busy for two in a row.
+  const isLong = (terminal: "first" | "second"): boolean => shares.some((each, at) => at > 0 && Math.min(each[terminal], shares[at - 1]![terminal]) >= 0.2);
+  for (const terminal of ["first", "second"] as const) assert(shareAfter[terminal] < 0.2 && !isLong(terminal), `The ${terminal} terminal's server is busy without a pause: ${said}`);
 }
 
 export async function claudeTerminalsThatExchangeSessions(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
