@@ -414,6 +414,8 @@ const kept: Readonly<Record<string, string>> = {
   meaning_vectors_residency_epochs:
     "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   session_projects_filled: "marks a fill done",
+  task_run_starts_fill_unreadable:
+    "the versions the task run starts fill could not read, which only that fill and the load-card-corpus command write and the owed read leaves out; a reset empties the versions they name, so they name nothing a scenario writes",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:
     "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",

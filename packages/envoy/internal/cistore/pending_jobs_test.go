@@ -722,6 +722,29 @@ func TestAJobAttemptIsRefusedWhereItsBucketWasReplaced(t *testing.T) {
 	}
 }
 
+// TestAJobAttemptIsRefusedWhereItsBucketWasReplacedWithNoRewatch: the bucket is made anew after the note's pending
+// entry was stored and before the note lists the commit's records.
+func TestAJobAttemptIsRefusedWhereItsBucketWasReplacedWithNoRewatch(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	stored := r.proxy.WithholdPublishAck("KV_"+bus.CIStateBucket, r.lastSequence()+1)
+	noted := r.noteUntilHeld(stored)
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	makeBucket(t, deleteBucket(t, direct))
+	stored.Release()
+	if err := testwait.Receive(t, "the note to return", noted); !errors.Is(err, errKVRewatched) {
+		t.Fatalf("the note whose bucket was replaced = %v, want %v", err, errKVRewatched)
+	}
+	r.writer = openStore(t, direct)
+	later := head{r.job.Owner, r.job.Repo, "137", r.job.SHA}
+	putRecord(t, r.writer, later, func(*State) {})
+	if _, err := r.store.NoteJobAttempt(testwait.Context(t), r.job); err != nil {
+		t.Fatalf("the redelivered note = %v, want no error", err)
+	}
+	r.requireNoted([]head{later})
+}
+
 func TestAJobAttemptReadsItsPendingEntryAgainAfterARewatch(t *testing.T) {
 	t.Parallel()
 	r := newRewatchRig(t)
