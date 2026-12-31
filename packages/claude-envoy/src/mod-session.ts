@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
+import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
 import {
   type ComposerRecovery,
   type ComposerRecoveryResult,
@@ -11,6 +12,7 @@ import {
   type ModEffort,
   type ModEvent,
   type ModRowAttribution,
+  type ModRowAttributionAnswer,
   type ModSessionState,
   type ModStatusMessage,
   type ModUnreadMessage,
@@ -19,7 +21,7 @@ import {
 } from "../hooks/mod-protocol"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
-import type { ModLink } from "./mod-link"
+import { type ModLink, ModRequestLateError } from "./mod-link"
 import type { TmuxPaneInput } from "./session-title"
 
 const COMPOSER_TIMEOUT_MS = 3_000
@@ -52,7 +54,13 @@ export const SHOW_TIMEOUT_MS = 30_000
 
 const COMMAND_TIMEOUT_MS = 24 * 60 * 60 * 1_000
 
-const FORK_TIMEOUT_MS = 10 * 60 * 1_000
+const FORK_TIMEOUT_MINUTES = 10
+const FORK_TIMEOUT_MS = FORK_TIMEOUT_MINUTES * 60 * 1_000
+
+const SIDE_QUESTION_UNANSWERED = `This side question got no answer within ${FORK_TIMEOUT_MINUTES} minutes. Claude Code may still have been checking another message, or it was still working on the answer. Ask it again if you still need it.`
+
+const SIDE_QUESTION_TOO_EARLY =
+  "This side question did not run: this session has not answered anything since it was opened. Send it as a message, or ask again after the next answer."
 
 const COMMAND_OUTPUT_MS = 2_000
 
@@ -70,13 +78,14 @@ export interface ModSession extends ModStopSession {
   runsCommandRow(row: string): boolean
   runsUnreadPrompt(row: string): boolean
   appendedRow(row: string): boolean
-  attributeRow(row: ModRowAttribution): Promise<string | undefined>
+  attributeRow(row: ModRowAttribution): Promise<ModRowAttributionAnswer>
   recordedRow(eventId: string): Promise<string | undefined>
   show(card: {
     readonly text: string
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly dispatchMessageId?: string
+    readonly mayWrite?: () => Promise<void>
     readonly serverVerifiedAbsent?: true
   }): Promise<ShownCard>
   /** Hands the session a status line, which the mod appends as a row and starts no turn for. */
@@ -90,6 +99,7 @@ export interface ModSession extends ModStopSession {
     readonly serverVerifiedAbsent?: true
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
+    readonly mayWrite?: () => Promise<void>
     readonly saveAttempt?: () => Promise<void>
     readonly attribute?: (uuid: string) => Promise<void>
   }): Promise<DeliveredMessage>
@@ -313,7 +323,8 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   interface RowAttribution {
-    readonly messageId: string
+    readonly ended: (error: unknown) => void
+    readonly mayWrite: (() => Promise<void>) | undefined
     readonly saveAttempt: (() => Promise<void>) | undefined
     readonly save: (uuid: string) => Promise<void>
     uuid?: string
@@ -321,6 +332,11 @@ export function modSession(options: ModSessionOptions): ModSession {
     saving?: Promise<void>
   }
   const attributions = new Map<string, RowAttribution>()
+  const attributed = (row: RowAttribution): string => {
+    const token = randomUUID()
+    rememberBoundedEntry(attributions, token, row, ATTRIBUTED_ROWS_MAX)
+    return token
+  }
 
   const open = new Set<OpenMessage>()
   const endedRows = new Map<string, "taken" | "let go">()
@@ -387,6 +403,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     eventId: string | undefined,
     attributionToken?: string,
     serverVerifiedAbsent?: true,
+    recordName?: string,
   ): Promise<ModCallResults["session.message"]> =>
     await link.request(
       "session.message",
@@ -395,6 +412,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         message,
         ...(eventId === undefined ? {} : { eventId }),
         ...(attributionToken === undefined ? {} : { attributionToken }),
+        ...(recordName === undefined ? {} : { recordName }),
         ...(serverVerifiedAbsent === true ? { serverVerifiedAbsent: true as const } : {}),
         ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId() }),
       },
@@ -468,19 +486,31 @@ export function modSession(options: ModSessionOptions): ModSession {
         rememberBounded(claimedUnreadPrompts, event.uuid, CLAIMED_ROWS_MAX)
       }
     },
-    async show({ text, content, eventId, dispatchMessageId, serverVerifiedAbsent }) {
+    async show({ text, content, eventId, dispatchMessageId, mayWrite, serverVerifiedAbsent }) {
+      let card: OpenMessage | undefined
+      const token =
+        mayWrite &&
+        attributed({
+          ended: (error) => {
+            if (card !== undefined) fail(card, error)
+          },
+          mayWrite,
+          saveAttempt: async () => undefined,
+          save: async () => undefined,
+        })
       const answer = await written(
         { kind: "card", text, ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }) },
         content,
         eventId,
-        undefined,
+        token,
         serverVerifiedAbsent,
+        readCardMarks(text)?.[0],
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
       const as =
         answer.as === "row" ? { as: "row" as const, uuid: answer.uuid } : { as: "prompt" as const }
       if (answer.waits !== true) return as
-      const card = opened()
+      card = opened()
       if (answer.as === "row") waitForRow(card, answer.uuid)
       return { ...as, end: card.end.promise }
     },
@@ -492,29 +522,37 @@ export function modSession(options: ModSessionOptions): ModSession {
     },
     async attributeRow(arrived) {
       const row = attributions.get(arrived.token)
-      if (row === undefined) return undefined
+      if (row === undefined) return { saved: false }
       if (arrived.phase === "before-write") {
-        if (row.saveAttempt === undefined) return undefined
-        row.attempting ??= row.saveAttempt()
+        if (row.saveAttempt === undefined) return { saved: false }
+        if (row.uuid !== undefined) {
+          delete row.uuid
+          delete row.attempting
+          delete row.saving
+        }
         try {
+          await row.mayWrite?.()
+          row.attempting ??= row.saveAttempt()
           await row.attempting
         } catch (error) {
-          delete row.attempting
-          throw error
+          row.ended(error)
+          warn(`a person's message is not written — ${messageFor(error)}`)
+          return { saved: false, ended: true }
         }
-        return row.messageId
+        return { saved: true }
       }
       const { uuid } = arrived
-      if (row.uuid !== undefined && row.uuid !== uuid) return undefined
+      if (row.uuid !== undefined && row.uuid !== uuid) return { saved: false }
       row.uuid = uuid
       row.saving ??= row.save(uuid)
       try {
         await row.saving
       } catch (error) {
         delete row.saving
-        throw error
+        warn(`could not save which message a person's row carries — ${messageFor(error)}`)
+        return { saved: false }
       }
-      return row.messageId
+      return { saved: true }
     },
     async recordedRow(eventId) {
       return (await link.request("session.recorded", { eventId })).uuid
@@ -522,17 +560,16 @@ export function modSession(options: ModSessionOptions): ModSession {
     async deliver(input) {
       const { text, messageId, attempt, content, eventId, attribute, failed, recordRecovered } =
         input
-      const token = attribute === undefined ? undefined : randomUUID()
-      if (token !== undefined && attribute !== undefined) {
-        rememberBoundedEntry(
-          attributions,
-          token,
-          { messageId, saveAttempt: input.saveAttempt, save: attribute },
-          ATTRIBUTED_ROWS_MAX,
-        )
-      }
-      let answer: ModCallResults["session.message"]
       const message = opened(messageId)
+      const token =
+        attribute &&
+        attributed({
+          ended: (error) => fail(message, error),
+          mayWrite: input.mayWrite,
+          saveAttempt: input.saveAttempt,
+          save: attribute,
+        })
+      let answer: ModCallResults["session.message"]
       try {
         answer = await written(
           { kind: "person", messageId, ...(attempt === undefined ? {} : { attempt }), text },
@@ -565,13 +602,15 @@ export function modSession(options: ModSessionOptions): ModSession {
               marker: `${RECOVERY_MARKER_PREFIX}${randomUUID()}`,
               text,
               messageId,
+              ...(attempt === undefined ? {} : { attempt }),
               ...(eventId === undefined ? {} : { eventId }),
               ...(token === undefined ? {} : { attributionToken: token }),
             })
             if (result.kind === "prompt") {
-              close(message, "taken")
+              if (result.waits !== true) close(message, "taken")
+              else if (message.row === undefined) waitForRow(message, result.uuid)
               await recordRecovered(result.uuid)
-              return {}
+              return result.waits === true ? { end: message.end.promise } : {}
             }
             reason = result.kind === "refused" ? result.reason : "the guarded prompt wrote no row"
           } catch (error) {
@@ -633,8 +672,17 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
     },
     async fork(prompt) {
-      const result = await link.request("model.fork", { prompt }, { timeoutMs: FORK_TIMEOUT_MS })
-      if (!result.isAnswered) throw new Error(result.reason)
+      const result = await link
+        .request("model.fork", { prompt }, { timeoutMs: FORK_TIMEOUT_MS })
+        .catch((error: unknown) => {
+          if (!(error instanceof ModRequestLateError)) throw error
+          warn(`a side question got no answer — ${messageFor(error)}`)
+          throw new Error(SIDE_QUESTION_UNANSWERED, { cause: error })
+        })
+      if (!result.isAnswered) {
+        const isTooEarly = result.reason === "nothing-to-fork"
+        throw new Error(isTooEarly ? SIDE_QUESTION_TOO_EARLY : result.reason)
+      }
       return result.text
     },
     async setModel(model) {
