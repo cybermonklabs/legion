@@ -2173,7 +2173,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
   Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
   Keep that order, although advisory locks come first elsewhere: every write of the project waits for its owner lock, and none waits for a lock in that mode, which conflicts with a vacuum and with no write.
-  The two steps that make a name, the one that makes the table and the attach, take the project's owner lock among them; the detach and the drop of the graph take none.
+  The two steps that make a name, the one that makes the table and the attach, take the project's owner lock among them; the detach and the drop of the graphs take none.
   Under that lock the attach moves at most one batch, and with more left it goes back to the batches.
   It counts what is left between that first lock and the owner lock, so that a large project gets its table without waiting and no writer waits for the count.
   Do not count earlier: the count's own lock on the default partition stays until the step commits, and the step would then wait for another server's attach while that one waits for it.
