@@ -597,7 +597,8 @@ func (f LauncherAdmissionAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_admission_answer carries no id", ErrMalformedFrame)
 	case outcomes != 1:
 		return fmt.Errorf("%w: launcher_admission_answer wants exactly one of status, unsupported and an error", ErrMalformedFrame)
-	case f.Error != nil && f.Error.Code != OrderStale && f.Error.Code != OrderNotKnown && f.Error.Code != OrderMalformed:
+	case f.Error != nil && f.Error.Code != OrderStale && f.Error.Code != OrderBusy && f.Error.Code != OrderNotKnown &&
+		f.Error.Code != OrderMalformed:
 		return fmt.Errorf("%w: launcher_admission_answer error code is %q", ErrMalformedFrame, f.Error.Code)
 	}
 	return nil
