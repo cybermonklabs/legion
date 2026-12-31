@@ -2143,3 +2143,15 @@ func TestHealthyReadsListeningLineInEveryFormWithoutEarlierBuildMark(t *testing.
 		})
 	}
 }
+
+// A deployment sets no stop grace, so its shutdown fits the runtime's 30 s grace (shutdownGrace)
+// and leaves the HTTP drain what the document service's budget and the exit reserve leave of it.
+func TestADeploymentsShutdownFitsTheRuntimesThirtySecondGrace(t *testing.T) {
+	t.Parallel()
+	if got := shutdownGrace(bootConfig{}); got != 30*time.Second {
+		t.Errorf("with no stop grace set, the stop grace = %s, want a deployment's 30s", got)
+	}
+	if got := httpDrainWithin(30 * time.Second); got != 11*time.Second {
+		t.Errorf("a deployment's HTTP drain = %s, want 11s: 30s less the document service's 14s and the 5s reserve", got)
+	}
+}
