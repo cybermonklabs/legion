@@ -1,2 +1,1 @@
-diag-ended-in-the-hook|claude||2.1.355||handled/ended-before-its-request|
-diag-ended-in-a-compaction|claude||2.1.355||handled/ended-in-a-compaction|
+two-terminals|claude||2.1.355||handled/two-terminals-one-command|

@@ -1,0 +1,3 @@
+spelling-claude|claude||2.1.355||follows/unsubscribed-in-the-other-spelling|
+spelling-codex|codex||||follows/unsubscribed-in-the-other-spelling|
+spelling-pi|pi|||HOST_RECORDS_PI_STORAGE=file|follows/unsubscribed-in-the-other-spelling|
