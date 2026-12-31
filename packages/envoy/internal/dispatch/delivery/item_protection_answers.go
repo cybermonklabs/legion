@@ -221,9 +221,8 @@ func itemAnswerRelations() string {
 	version := strconv.Itoa(attributiontext.Version)
 	compare := headComparisons{
 		headColumn: "head_sha", stateColumn: "state", merged: "'merged'",
-		otherPull:    anotherPullRequest("stored.pull_request_id", "excluded.pull_request_id"),
-		creditedRule: "excluded.attribution_rule", uncreditedRule: "excluded.uncredited_rule",
-		hasIssue: func(issue string) string { return "(" + issue + ") is not null" },
+		otherPull: anotherPullRequest("stored.pull_request_id", "excluded.pull_request_id"),
+		headRules: headRules{credited: "excluded.attribution_rule", uncredited: "excluded.uncredited_rule", hasIssue: issueNamed},
 	}
 	rules, guard, _ := headLaidRules("excluded.attribution_complete", "excluded.merge_commit_sha <> ''", "excluded.read_via is not null", "", "", "", "", compare)
 	updates := make([]string, 0, len(rules)+6)

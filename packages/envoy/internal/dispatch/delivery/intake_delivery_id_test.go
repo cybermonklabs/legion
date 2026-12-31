@@ -207,7 +207,8 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	}
 
 	allow := refuseBranchCommits(t, ctx, pool)
-	if _, err := intake.route(ctx, nil, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)}); err == nil || !strings.Contains(err.Error(), branchCommitsRefusal) {
+	_, failures := intake.route(ctx, nil, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)})
+	if err := joined(failures); err == nil || !strings.Contains(err.Error(), branchCommitsRefusal) {
 		t.Fatalf("the head write whose branch seed was refused answered %v, want that refusal", err)
 	}
 	if effects := appliedEffects(t, ctx, pool, "delivery-failed"); len(effects) != 0 {

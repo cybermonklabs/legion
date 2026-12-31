@@ -86,7 +86,7 @@ func (r *Reconcile) storeObservedPullRequest(ctx context.Context, pull PullReque
 		return nil
 	}
 	defer budget.settle(observedItemReadCalls, observedItemReadCalls)
-	_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, itemSpelling(pull.Repo), pull.Number, now, false)
+	_, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, itemSpelling(pull.Repo), pull.Number, now, headReadMode{})
 	return err
 }
 
