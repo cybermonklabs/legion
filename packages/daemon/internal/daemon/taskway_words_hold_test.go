@@ -442,24 +442,140 @@ func TestTheWordsOfAStartEndWhenTheirClaimIsOverForGood(t *testing.T) {
 	}
 }
 
-func (r *commandArchitect) replaceTheDesign() {
+func (r *commandArchitect) replaceTheDesign(version int) {
+	r.t.Helper()
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-spec",
-			LatestVersion: 6, ApprovedVersion: new(6), ApprovedMark: record.EventMark{Seq: 40}, EverOpened: true}); err != nil {
+			LatestVersion: version, ApprovedVersion: &version, ApprovedMark: record.EventMark{Seq: int64(34 + version)}, EverOpened: true}); err != nil {
 			return err
 		}
-		for _, changes := range []record.DesignChanges{
-			{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 5, To: 6}, State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
-				Sections: []record.SectionChange{{Heading: "Replacement design", Change: "changed"}}},
-			{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 6}, State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
-				Sections: []record.SectionChange{{Heading: "Retry limits", Change: "changed"}, {Heading: "Replacement design", Change: "changed"}}},
-		} {
-			if err := r.records.PutDesignChanges(ctx, tx, changes); err != nil {
+		for from := 4; from < version; from++ {
+			sections := []record.SectionChange{{Heading: "Replacement design", Change: "changed"}}
+			if from == 4 {
+				sections = append(sections, record.SectionChange{Heading: "Retry limits", Change: "changed"})
+			}
+			if err := r.records.PutDesignChanges(ctx, tx, record.DesignChanges{State: record.DesignChangesRead, ReadAt: time.Now().UTC(), Sections: sections,
+				VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: from, To: version}}); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+func (r *commandArchitect) rowsOf(kind record.OutboxKind) []int64 {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, "select id from outbox where kind = $1 order by id", kind)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return ids
+}
+
+func (r *commandArchitect) runAll(kinds ...record.OutboxKind) {
+	r.t.Helper()
+	for _, kind := range kinds {
+		for _, id := range r.rowsOf(kind) {
+			r.run(id)
+		}
+	}
+}
+
+func newLaunchingArchitect(t *testing.T, start record.SuperviseRequest) (r *commandArchitect, id int64) {
+	t.Helper()
+	r = newCommandArchitect(t)
+	r.runner.dispatch = &changeSetDispatch{t: t, before: func(string, int) (int, error) { return 4, nil }}
+	r.takeTheImplementersTask()
+	r.owe(1)
+	r.changeTheDesign()
+	start.Entry = 1
+	id = r.architectStart(start)
+	r.run(id)
+	if waiting := r.rowsOf(record.OutboxKindAgentMessage); len(waiting) != 1 || supervise.SaidReady(r.architect().Claim().State) {
+		t.Fatalf("the architect is %s with %d messages, want it launching with one", r.architect().Claim().State, len(waiting))
+	}
+	return r, id
+}
+
+func TestTheNextBootLeavesAStoppedArchitectWhoseNewsWaits(t *testing.T) {
+	t.Parallel()
+	for name, version := range map[string]int{"the design is the same": 5, "a newer design was approved after the stop": 6} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, id := newLaunchingArchitect(t, record.SuperviseRequest{Task: "Start the tree."})
+			if err := r.architect().Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+				t.Fatalf("a person's stop: %v", err)
+			}
+			testwait.Returns(t, "the machine's decisions in flight to end", r.architect().Wait)
+			if version > 5 {
+				r.replaceTheDesign(version)
+			}
+			boot := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine, dispatchProject: heldTaskProject,
+				gatedSteps: r.engine.GatedSteps(), log: quietLogger()}
+			if err := boot.queueOwedDesignNews(r.ctx); err != nil {
+				t.Fatalf("the next boot's look at the owed news: %v", err)
+			}
+			if looks := r.rowsOf(record.OutboxKindDesignChanges); len(looks) != 1 {
+				t.Fatalf("the boot queued %d looks at the owed news, want one", len(looks))
+			}
+			r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+			if c := r.architect().Claim(); c.State != supervise.StateQueued || !c.StopHolds() {
+				t.Fatalf("after the next boot the architect that a person stopped is %s and its stop holds=%t, want it queued and stopped", c.State, c.StopHolds())
+			}
+			if err := r.architect().Handle(r.ctx, supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator}); err != nil {
+				t.Fatalf("a person's retry: %v", err)
+			}
+			testwait.Returns(t, "the machine's decisions in flight to end", r.architect().Wait)
+			r.answerAs("ses-implementer")
+			r.run(id)
+			r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+			if told := r.toldVersion(); told != version || len(r.rowsOf(record.OutboxKindAgentMessage)) != 0 {
+				t.Fatalf("after a person started it again the architect was told of version %d in %+v, want %d and no message left", told, r.sent, version)
+			}
+		})
+	}
+}
+
+func TestALaunchingArchitectHasOneMessageOfTheApprovedDesign(t *testing.T) {
+	t.Parallel()
+	r, _ := newLaunchingArchitect(t, record.SuperviseRequest{Task: "Start the tree."})
+	for version := 5; version <= 7; version++ {
+		want := 1
+		if version > 5 {
+			r.replaceTheDesign(version)
+			want = 2
+		}
+		for try := range 3 {
+			r.runAll(record.OutboxKindAgentMessage, record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+			if waiting := r.rowsOf(record.OutboxKindAgentMessage); len(waiting) > want {
+				t.Fatalf("after try %d with version %d approved %d messages wait, want at most %d", try+1, version, len(waiting), want)
+			}
+		}
+	}
+	r.answerAs("ses-implementer")
+	r.runAll(record.OutboxKindAgentMessage, record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+	if len(r.sent) != 2 || !strings.Contains(r.sent[0].Text, "Start the tree.") || strings.Contains(r.sent[0].Text, "Replacement design") ||
+		!strings.Contains(r.sent[1].Text, "Replacement design") || r.toldVersion() != 7 {
+		t.Fatalf("the architect was told of version %d in %+v, want its start and then one message of version 7", r.toldVersion(), r.sent)
+	}
+}
+
+func TestNewsOfWordsThatEndUnsentIsLookedAtAgain(t *testing.T) {
+	t.Parallel()
+	r, id := newLaunchingArchitect(t, record.SuperviseRequest{WaitID: "a-wait-that-is-over", Task: "You waited on this."})
+	r.run(id)
+	wantRowDone(t, r.pool, id)
+	if looks := r.rowsOf(record.OutboxKindDesignChanges); len(r.tries) != 0 || len(looks) != 1 {
+		t.Fatalf("the words were tried %d times and left %d looks at the owed news, want them ended unsent and one look", len(r.tries), len(looks))
+	}
+	r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+	r.answerAs("ses-implementer")
+	r.runAll(record.OutboxKindAgentMessage)
+	oneMessage(t, r.sent, "ses-implementer", "Retry limits")
 }
 
 func TestAnOpeningAfterAFailedFinishReachesTheAgent(t *testing.T) {
@@ -546,14 +662,11 @@ func TestNewsReplacedAfterAFailedFinishIsQueuedAnew(t *testing.T) {
 		return errors.New("the daemon ended after the send")
 	}
 	r.run(id)
-	r.replaceTheDesign()
+	r.replaceTheDesign(6)
 	r.run(id)
 	wantRowDone(t, r.pool, id)
 	oneMessage(t, r.sent, "ses-implementer", "Retry limits")
-	var queued int
-	if err := r.pool.QueryRow(r.ctx, "select count(*) from outbox where kind = $1", record.OutboxKindDesignChanges).Scan(&queued); err != nil {
-		t.Fatal(err)
-	}
+	queued := len(r.rowsOf(record.OutboxKindDesignChanges))
 	if told := r.toldVersion(); told != 4 || queued != 1 {
 		t.Fatalf("the architect counts as told of version %d with %d reads of the newer news queued, want 4 and 1", told, queued)
 	}
@@ -578,7 +691,7 @@ func TestAnOlderDesignMessageNeverFollowsItsReplacement(t *testing.T) {
 	if len(r.tries) != 1 || len(r.sent) != 0 {
 		t.Fatalf("the first words were tried %d times and sent %d times, want one refused try", len(r.tries), len(r.sent))
 	}
-	r.replaceTheDesign()
+	r.replaceTheDesign(6)
 	second := r.architectStart(record.SuperviseRequest{News: true})
 	r.run(second)
 	r.run(second)
