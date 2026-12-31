@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/issues/{key}/references` lists two kinds of document in `members` that only `/api/v1` listed.
+  Where the issue links to the address of a pre-mortem document that was converted into a lens, the row's `node` is the lens and its `artifact` is the retired document.
+  A file of an agent's session stays in `members` for each person who may read it, also while a project is private.
+time: 2026-12-31T17:30:00.000000000Z
+custom:
+    Issue: INFRA-10465

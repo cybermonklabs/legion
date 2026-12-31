@@ -1228,14 +1228,15 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 // and every other node's is "".
 type resolvedNode struct {
 	model.GraphNode
-	text         string
-	textSum      string
-	refKey       string
-	wholeText    bool
-	askPart      string
-	documentName string
-	status       string
-	uncutBlock   bool
+	text            string
+	textSum         string
+	refKey          string
+	retiredDocument string
+	wholeText       bool
+	askPart         string
+	documentName    string
+	status          string
+	uncutBlock      bool
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -1644,6 +1645,7 @@ func loadArtifactNodes(read *nodeRead, _ string, byRefKey bool, ids []string, no
 			if err != nil {
 				return err
 			}
+			node.retiredDocument = id
 			nodes[[2]string{"artifact", lookup}] = node
 			return nil
 		}

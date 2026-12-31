@@ -16,8 +16,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is its documents and their blocks, its asks and their parts, and its comments and messages and their " +
 			"blocks; a link is a mention, or a typed pointer while GET /api/v2/references lists it. relation names " +
 			"the lists, with commas between them: links, the nodes the issue's own content links to; linked_from, the nodes that link to the " +
-			"issue or to its own content; or members (the default), the rows of links whose node is a document, the " +
-			"documents /api/v1 answers as members. Each list has one row for each node, a block or a part counted as " +
+			"issue or to its own content; or members (the default), the documents the issue's own content links to. " +
+			"A member's node is the document, or, where a link names the address of a document the pre-mortem " +
+			"conversion retired, the lens that address moved to, while the reader may see that lens; the member's " +
+			"artifact is then the retired document, which links lists as its issue, or as itself once it is deleted. Each list has one row for each node, a block or a part counted as " +
 			"its document or item; the issue and its own content are in no list, nor is a node that only a " +
 			"structural edge joins to the issue, such as its parent or a child. " +
 			"A caller that sent Dispatch-Trees: 1 is also " +

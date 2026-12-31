@@ -124,6 +124,8 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	handler := f.Rig.Handler
 	hiddenDocument := "dispatch://" + apitest.SightHidden + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, f.Hidden.Document)
 	hiddenFile := "dispatch://agent/" + f.HiddenSession + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, f.HiddenFile)
+	apitest.SeedExec(t, f.Rig.Database, "the version of HIDDEN's session's file", `insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		values ($1, 1, '\x89504e47'::bytea, 'image/png', 4, repeat('0', 64), jsonb_build_array(jsonb_build_object('kind', 'session', 'id', $2::text)))`, f.HiddenFile, f.HiddenSession)
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, "dispatch://"+f.Hidden.Issue)
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, hiddenDocument)
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, hiddenFile)
@@ -149,6 +151,37 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	}
 	if !seenByControl {
 		t.Fatal("no references read named HIDDEN's document or issue to a member who sees HIDDEN, so the reads above could not have shown a leak")
+	}
+
+	contract := testserver.NewTourContract(t)
+	members := func(version, login string) []string {
+		path := "/api/" + version + "/issues/" + f.Seen.Issue + "/references"
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
+		if read.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s", path, login, read.Code, read.Body.String())
+		}
+		var documents []string
+		if version == "v1" {
+			for _, member := range apitest.DecodeBody[model.IssueReferences](t, read).Members {
+				documents = append(documents, member.Artifact.ID)
+			}
+			return documents
+		}
+		contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/issues/{key}/references"), read)
+		for _, row := range apitest.DecodeBody[core.PageForTest[issues.ReferenceRowV2ForTest]](t, read).Items {
+			documents = append(documents, row.Artifact.ID)
+		}
+		return documents
+	}
+	for _, version := range []string{"v1", "v2"} {
+		for login, sees := range map[string]bool{apitest.SightControl: true, apitest.SightOutsider: false, apitest.SightRestricted: false} {
+			held := members(version, login)
+			for what, document := range map[string]string{"document": f.Hidden.Document, "session's file": f.HiddenFile} {
+				if slices.Contains(held, document) != sees {
+					t.Errorf("/api/%s gives %s the members %q of SEEN's issue; HIDDEN's %s %s among them: want %t", version, login, held, what, document, sees)
+				}
+			}
+		}
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -312,11 +314,6 @@ func (query issueReferencesV2Query) relations() []string {
 	})
 }
 
-type listedReferenceV2 struct {
-	relation string
-	link     model.ReferenceLink
-}
-
 type referenceRowV2 struct {
 	Relation string `json:"relation" enum:"members,links,linked_from"`
 	model.ReferenceLink
@@ -354,50 +351,57 @@ func loadReferenceRowsV2(ctx context.Context, q core.Queryer, ids []string) (map
 	return documents, rows.Err()
 }
 
-func issueReferenceRowsV2(closure refs.References, relations []string) []listedReferenceV2 {
-	var listed []listedReferenceV2
-	for _, relation := range relations {
-		links := closure.Links
-		if relation == "linked_from" {
-			links = closure.LinkedFrom
+func issueReferenceV2(closure refs.References, relation string, index int) (model.ReferenceLink, string) {
+	switch relation {
+	case "members":
+		member := closure.MemberLinks[index]
+		return member.ReferenceLink, member.DocumentID
+	case "links":
+		link := closure.Links[index]
+		if link.Node.Kind == graphstore.KindArtifact {
+			return link, link.Node.ID
 		}
-		for _, link := range links {
-			if relation != "members" || link.Node.Kind == "artifact" {
-				listed = append(listed, listedReferenceV2{relation: relation, link: link})
-			}
-		}
+		return link, ""
+	default:
+		return closure.LinkedFrom[index], ""
 	}
-	return listed
 }
 
-func referenceRowsV2(ctx context.Context, q core.Queryer, listed []listedReferenceV2, trees bool) ([]referenceRowV2, error) {
-	rows := make([]referenceRowV2, len(listed))
-	var documentRows []int
-	var ids []string
-	for index, reference := range listed {
-		rows[index].Relation, rows[index].ReferenceLink = reference.relation, reference.link
-		if reference.relation != "linked_from" && reference.link.Node.Kind == "artifact" {
-			documentRows = append(documentRows, index)
-			ids = append(ids, reference.link.Node.ID)
+func issueReferencePageV2(closure refs.References, relations []string, query core.PageQuery) (core.Page[referenceRowV2], map[int]string) {
+	page := core.Page[referenceRowV2]{Items: []referenceRowV2{}, Limit: query.Limit, Offset: query.Offset}
+	documents := map[int]string{}
+	lengths := map[string]int{"members": len(closure.MemberLinks), "links": len(closure.Links), "linked_from": len(closure.LinkedFrom)}
+	for _, relation := range relations {
+		for index := max(query.Offset-page.Total, 0); index < lengths[relation] && len(page.Items) < query.Limit; index++ {
+			link, document := issueReferenceV2(closure, relation, index)
+			if document != "" {
+				documents[len(page.Items)] = document
+			}
+			page.Items = append(page.Items, referenceRowV2{Relation: relation, ReferenceLink: link})
 		}
+		page.Total += lengths[relation]
 	}
+	return page, documents
+}
+
+func fillReferenceRowsV2(ctx context.Context, q core.Queryer, rows []referenceRowV2, documents map[int]string, trees bool) error {
 	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index := range rows {
 			reader.TextIn(core.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
 	})
-	documents, err := loadReferenceRowsV2(ctx, q, ids)
+	loaded, err := loadReferenceRowsV2(ctx, q, slices.Sorted(maps.Values(documents)))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	for _, index := range documentRows {
-		document, ok := documents[rows[index].Node.ID]
+	for index, id := range documents {
+		document, ok := loaded[id]
 		if !ok {
-			return nil, fmt.Errorf("reference target %q disappeared while loading closure", rows[index].Node.ID)
+			return fmt.Errorf("reference target %q disappeared while loading closure", id)
 		}
 		rows[index].Artifact = &document
 	}
-	return rows, nil
+	return nil
 }
 
 type issueSubscribersV2Query struct {
@@ -631,13 +635,11 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	listed := core.PageOf(issueReferenceRowsV2(closure, relations), query.PageQuery)
-	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, listed.Items, texttrees.Wanted(r))
-	if err != nil {
+	answer, documents := issueReferencePageV2(closure, relations, query.PageQuery)
+	if err := fillReferenceRowsV2(r.Context(), s.Deps.Store.Pool, answer.Items, documents, texttrees.Wanted(r)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := core.Page[referenceRowV2]{Items: rows, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset}
 	etag, err := issueReferencesV2ETag(named, answer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
