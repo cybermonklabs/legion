@@ -1,0 +1,298 @@
+package oauth_test
+
+import (
+	"net/http"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+)
+
+const keptAnswerAge = 2 * time.Hour
+
+type namedProjectTrade struct {
+	*exchangeFixture
+	dispatch        *holdDispatch
+	scope           string
+	unseen          string
+	trade           func(t *testing.T) (int, map[string]any)
+	learnPersonOnly func(t *testing.T)
+}
+
+type namedProjectEntry struct {
+	name  string
+	start func(t *testing.T, d *holdDispatch) namedProjectTrade
+}
+
+var namedProjectEntries = []namedProjectEntry{
+	{name: "pod-entry-naming-a-project", start: func(t *testing.T, d *holdDispatch) namedProjectTrade {
+		f, key := newExchangeFixture(t, d.configure), newKey(t)
+		f.registers(t, account, "pod-uid-1", "implementer-g1")
+		return namedProjectTrade{
+			exchangeFixture: f, dispatch: d, scope: oauthwire.ProjectScopeNamed,
+			unseen: "its entry names the project " + project + ", which its person " + person + " cannot see",
+			trade: func(t *testing.T) (int, map[string]any) {
+				t.Helper()
+				return f.exchange(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
+			},
+			learnPersonOnly: func(t *testing.T) {
+				t.Helper()
+				if kind, err := d.access.MemberKind(t.Context(), person); err != nil || kind != projectaccess.MemberFull {
+					t.Fatalf("MemberKind(%s) while Dispatch answers = %q, %v; want %q", person, kind, err, projectaccess.MemberFull)
+				}
+			},
+		}
+	}},
+	{name: "machine-login-naming-a-project", start: func(t *testing.T, d *holdDispatch) namedProjectTrade {
+		f, key := newExchangeFixture(t, d.configure), newKey(t)
+		machine := f.devBoxToken(t, key, person)
+		form := func() url.Values { return exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox") }
+		return namedProjectTrade{
+			exchangeFixture: f, dispatch: d, scope: oauthwire.ProjectScopePerson,
+			unseen: "The token names a project its person cannot see: " + project + ".",
+			trade: func(t *testing.T) (int, map[string]any) {
+				t.Helper()
+				return f.exchange(t, withProjects(form(), project), key)
+			},
+			learnPersonOnly: func(t *testing.T) {
+				t.Helper()
+				status, body := f.exchange(t, form(), key)
+				if status != http.StatusOK || body["access_token"] == nil {
+					t.Fatalf("the machine login's trade naming no project while Dispatch answers = %d %v; want a token", status, body["error"])
+				}
+			},
+		}
+	}},
+}
+
+func publicProjectRows() map[string]projectaccesstest.Row {
+	return map[string]projectaccesstest.Row{project: {Visibility: projectaccess.VisibilityPublic, Owner: otherPerson}}
+}
+
+func newNamedProjectTrade(t *testing.T, entry namedProjectEntry, rows map[string]projectaccesstest.Row, kind string) namedProjectTrade {
+	t.Helper()
+	d := newHoldDispatch(t, rows)
+	d.standIn.SetMemberKind(person, kind)
+	return entry.start(t, d)
+}
+
+func (nt namedProjectTrade) learn(t *testing.T, want int) {
+	t.Helper()
+	status, body := nt.trade(t)
+	if status != want {
+		description, _ := body["error_description"].(string)
+		t.Fatalf("the trade while Dispatch answers = %d %v %q; want %d", status, body["error"], description, want)
+	}
+}
+
+func (nt namedProjectTrade) requireKept(t *testing.T, visibility string, visible bool, kind string) {
+	t.Helper()
+	d := nt.dispatch
+	if err := d.access.AwaitKept(t.Context()); err != nil {
+		t.Fatalf("await the broker's writes of Dispatch's answers: %v", err)
+	}
+	standing, found, err := d.store.KeptProjectStanding(t.Context(), person, project)
+	switch {
+	case err != nil:
+		t.Fatalf("read the answer kept for %s and %s: %v", person, project, err)
+	case visibility == "" && found:
+		t.Fatalf("the broker kept %+v for %s and %s before the outage; want nothing kept", standing, person, project)
+	case visibility != "" && (!found || standing.Visibility != visibility || standing.Visible != visible):
+		t.Fatalf("the broker kept %+v (found %t) for %s and %s before the outage; want %q with visible %t", standing, found, person, project, visibility, visible)
+	}
+	member, found, err := d.store.KeptMemberKind(t.Context(), person)
+	if err != nil || !found || member.Kind != kind {
+		t.Fatalf("the broker kept the member kind %+v (found %t, %v) for %s before the outage; want %q", member, found, err, person, kind)
+	}
+}
+
+func (nt namedProjectTrade) outage() {
+	nt.dispatch.standIn.SetDown(true)
+	nt.dispatch.ahead.Add(int64(keptAnswerAge))
+}
+
+func (nt namedProjectTrade) requireServed(t *testing.T, what string, status int, body map[string]any) {
+	t.Helper()
+	token, _ := body["access_token"].(string)
+	if status != http.StatusOK || token == "" {
+		description, _ := body["error_description"].(string)
+		t.Fatalf("%s = %d %v %q; want 200 and a token naming %s, from Dispatch's last answers that %s is public and %s is a full member",
+			what, status, body["error"], description, project, project, person)
+	}
+	nt.introspectsProjects(t, token, nt.scope, []string{project})
+}
+
+func (nt namedProjectTrade) refused(t *testing.T, what string, wantStatus int, code, says string) {
+	t.Helper()
+	before := nt.count(t, "oauth_access_tokens")
+	status, body := nt.trade(t)
+	expectTrade(t, what, status, body, wantStatus, code, says)
+	expectNothingMinted(t, nt.exchangeFixture, what, before)
+}
+
+func TestANamedProjectIsTradedTwoHoursIntoADispatchOutageOnAKeptPublicAndAKeptFull(t *testing.T) {
+	t.Parallel()
+	for _, entry := range namedProjectEntries {
+		t.Run(entry.name, func(t *testing.T) {
+			t.Parallel()
+			nt := newNamedProjectTrade(t, entry, publicProjectRows(), projectaccess.MemberFull)
+			nt.learn(t, http.StatusOK)
+			nt.requireKept(t, projectaccess.VisibilityPublic, true, projectaccess.MemberFull)
+			nt.outage()
+			status, body := nt.trade(t)
+			nt.requireServed(t, "the trade two hours into the Dispatch outage", status, body)
+		})
+	}
+}
+
+func TestANamedProjectIsRefusedTwoHoursIntoADispatchOutageWithoutAKeptPublicAndAKeptFull(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		rows       map[string]projectaccesstest.Row
+		kind       string
+		held       bool
+		before     int
+		visibility string
+		visible    bool
+	}{
+		{
+			name: "a-private-project-its-person-saw", kind: projectaccess.MemberFull, before: http.StatusOK,
+			rows:       map[string]projectaccesstest.Row{project: {Visibility: projectaccess.VisibilityPrivate, Owner: person}},
+			visibility: projectaccess.VisibilityPrivate, visible: true,
+		},
+		{
+			name: "a-private-project-hidden-from-its-person", kind: projectaccess.MemberFull, before: http.StatusBadRequest,
+			rows:       map[string]projectaccesstest.Row{project: {Visibility: projectaccess.VisibilityPrivate, Owner: otherPerson}},
+			visibility: projectaccess.VisibilityPrivate, visible: false,
+		},
+		{
+			name: "a-limited-person", kind: projectaccess.MemberRestricted, before: http.StatusOK,
+			rows:       map[string]projectaccesstest.Row{project: {Visibility: projectaccess.VisibilityPublic, Owner: otherPerson, Listed: []string{person}}},
+			visibility: projectaccess.VisibilityPublic, visible: true,
+		},
+		{
+			name: "a-held-person", kind: projectaccess.MemberFull, held: true, before: http.StatusBadRequest,
+			rows: publicProjectRows(), visibility: projectaccess.VisibilityPublic, visible: true,
+		},
+		{name: "a-project-never-asked-about", kind: projectaccess.MemberFull, rows: publicProjectRows()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, entry := range namedProjectEntries {
+				t.Run(entry.name, func(t *testing.T) {
+					t.Parallel()
+					nt := newNamedProjectTrade(t, entry, row.rows, row.kind)
+					if row.held {
+						nt.dispatch.hold(person)
+					}
+					if row.before == 0 {
+						nt.learnPersonOnly(t)
+					} else {
+						nt.learn(t, row.before)
+					}
+					nt.requireKept(t, row.visibility, row.visible, row.kind)
+					if row.held {
+						standing, found, err := nt.dispatch.store.PersonStanding(t.Context(), person)
+						if err != nil || !found || !standing.Held {
+							t.Fatalf("the broker kept the standing %+v (found %t, %v) for %s before the outage; want held", standing, found, err, person)
+						}
+					}
+					nt.outage()
+					nt.refused(t, "the trade two hours into the Dispatch outage", http.StatusServiceUnavailable, "temporarily_unavailable", "try again")
+				})
+			}
+		})
+	}
+}
+
+func TestALaterKeptAnswerEndsTheOutageTradeOfANamedProject(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		later func(t *testing.T, d *holdDispatch)
+	}{
+		{name: "another-copy-of-the-broker-reads-the-project-private", later: func(t *testing.T, d *holdDispatch) {
+			t.Helper()
+			stillAnswering := projectaccesstest.NewServer(t,
+				map[string]projectaccesstest.Row{project: {Visibility: projectaccess.VisibilityPrivate, Owner: otherPerson}},
+				map[string]string{person: projectaccess.MemberFull})
+			other := projectaccess.New(stillAnswering.URL, stillAnswering.Account, nil)
+			other.UseClock(d.now)
+			other.Keep(d.store, nil, nil)
+			if answer, err := other.Access(t.Context(), project, person); err != nil || !answer.Private() || answer.Visible {
+				t.Fatalf("the other copy's Access(%s, %s) = %+v, %v; want private and hidden", project, person, answer, err)
+			}
+		}},
+		{name: "a-note-keeps-the-person-restricted", later: func(t *testing.T, d *holdDispatch) {
+			t.Helper()
+			member, found, err := d.store.KeptMemberKind(t.Context(), person)
+			if err != nil || !found {
+				t.Fatalf("KeptMemberKind(%s) = %+v (found %t, %v); want the kept full", person, member, found, err)
+			}
+			if err := d.store.KeepPersonAnswer(t.Context(), person, projectaccess.MemberRestricted, nil, member.AsOf.Add(time.Second), nil); err != nil {
+				t.Fatalf("keep %s restricted as a note does: %v", person, err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, entry := range namedProjectEntries {
+				t.Run(entry.name, func(t *testing.T) {
+					t.Parallel()
+					nt := newNamedProjectTrade(t, entry, publicProjectRows(), projectaccess.MemberFull)
+					nt.learn(t, http.StatusOK)
+					nt.requireKept(t, projectaccess.VisibilityPublic, true, projectaccess.MemberFull)
+					nt.outage()
+					status, body := nt.trade(t)
+					nt.requireServed(t, "the trade two hours into the Dispatch outage, before the later answer", status, body)
+					row.later(t, nt.dispatch)
+					nt.refused(t, "the trade after the later answer", http.StatusServiceUnavailable, "temporarily_unavailable", "try again")
+				})
+			}
+		})
+	}
+}
+
+func TestDispatchsAnswerOutranksTheKeptPublicOfANamedProject(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		answer func(d *holdDispatch)
+		status int
+		code   string
+		says   string
+	}{
+		{name: "dispatch-answers-the-project-turned-private", answer: func(d *holdDispatch) {
+			d.standIn.SetRow(project, projectaccesstest.Row{Visibility: projectaccess.VisibilityPrivate, Owner: otherPerson})
+		}, status: http.StatusBadRequest, code: "invalid_request"},
+		{name: "dispatch-refuses-the-brokers-account", answer: func(d *holdDispatch) {
+			d.refuseAccount()
+		}, status: http.StatusInternalServerError, code: "server_error", says: refusedAccount},
+		{name: "dispatch-refuses-the-question", answer: func(d *holdDispatch) {
+			d.standIn.SetAnswer(http.StatusBadRequest, `{"code":"INVALID_QUERY","error":"refused"}`)
+		}, status: http.StatusServiceUnavailable, code: "temporarily_unavailable", says: "try again"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, entry := range namedProjectEntries {
+				t.Run(entry.name, func(t *testing.T) {
+					t.Parallel()
+					nt := newNamedProjectTrade(t, entry, publicProjectRows(), projectaccess.MemberFull)
+					nt.learn(t, http.StatusOK)
+					nt.requireKept(t, projectaccess.VisibilityPublic, true, projectaccess.MemberFull)
+					row.answer(nt.dispatch)
+					nt.dispatch.ahead.Add(int64(keptAnswerAge))
+					says := row.says
+					if says == "" {
+						says = nt.unseen
+					}
+					nt.refused(t, "the trade two hours after the kept answers, while Dispatch answers", row.status, row.code, says)
+				})
+			}
+		})
+	}
+}
