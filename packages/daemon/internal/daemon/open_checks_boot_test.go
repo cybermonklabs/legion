@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const openChecksRepairLine = "gave open production check looks a look id and a new task, and open checks the generation they opened at"
@@ -21,6 +23,9 @@ func TestTheBootStartsTheLookOfTheCheckASavedWaitBecame(t *testing.T) {
 			look_id = null, look_id_look = null, look_id_opened_at = null
 		where issue = $1`, rig.root); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("give %s's check the shape the saved-wait migration writes: %v (%d rows)", rig.root, err, tag.RowsAffected())
+	}
+	rig.hold = func(row record.OutboxRow) bool {
+		return row.Kind == record.OutboxKindSupervise && row.Issue == rig.root
 	}
 	rig.boot(t)
 
@@ -44,7 +49,6 @@ func TestTheBootStartsTheLookOfTheCheckASavedWaitBecame(t *testing.T) {
 		t.Fatalf("the queued look start = %s look %d of the check opened at %s with look id %q (reissue %v), want %s look %d of the check opened at %s with the check's look id %q (reissue true)",
 			start.Role, start.CheckLook, start.CheckOpenedAt, start.LookID, start.LookReissue, check.Role, check.Looks, check.OpenedAt, check.CurrentLookID())
 	}
-	t.Logf("the queued start of look %d: %d attempts, last error %q", start.CheckLook, starts[0].attempts, starts[0].lastError)
 	for _, line := range strings.Split(rig.logs.String(), "\n") {
 		if strings.Contains(line, `"msg":"`+openChecksRepairLine+`"`) {
 			if !strings.Contains(line, `"looks":1`) || !strings.Contains(line, `"generations":0`) {
