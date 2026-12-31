@@ -420,16 +420,25 @@ func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 
 func TestAnEventKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 	t.Parallel()
-	const vaultTitle, openTitle = "quarry survey", "lighthouse repair"
+	const vaultTitle, openTitle, sourceTitle = "quarry survey", "lighthouse repair", "granary repaint"
 	comment := func(rig *privacyRig, agent, title string, project *string) model.Event {
 		payload := commentPayload("The quay is dry.")
 		payload.Comment.Author = model.Actor{Kind: "session", ID: agent, Project: project, Origin: &model.ActorOrigin{SessionTitle: title}}
 		return model.Event{IssueKey: &rig.public, Type: "comment.created", Payload: payload}
 	}
+	source := func(agent, title string) model.Event {
+		return model.Event{ProjectKey: new("OPEN"), Type: model.SpecSourceUpdated.Type(), Payload: model.SpecSourceEventPayload{Source: model.SpecSource{
+			Project: "OPEN", Repo: "acme/quay", Branch: "main", CreatedBy: model.Actor{Kind: "session", ID: agent, Origin: &model.ActorOrigin{SessionTitle: title}},
+		}}}
+	}
 	t.Run("as it is written", func(t *testing.T) {
 		t.Parallel()
 		rig := newPrivacyRig(t, nil, false)
-		pages := map[string]*feedPage{bob: rig.open(t, bob), carol: rig.open(t, carol)}
+		token := apitest.MintListingToken(t, rig.Handler, bob, "lists OPEN", []string{"OPEN"})
+		pages := map[string]*feedPage{
+			bob: rig.open(t, bob), carol: rig.open(t, carol),
+			"bob's token that lists OPEN": {client: rig.DialBuild(t, "dev", apitest.WithBearer(token)), rig: rig.lostProjectRig},
+		}
 		for _, page := range pages {
 			page.subscribe(t, nil)
 		}
@@ -438,6 +447,7 @@ func TestAnEventKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 			rig.append(t, comment(rig, vaultAgent, vaultTitle, new("VAULT"))),
 			rig.append(t, comment(rig, vaultAgent, vaultTitle, new("OPEN"))),
 			rig.append(t, comment(rig, openAgent, openTitle, nil)),
+			rig.append(t, source(vaultAgent, sourceTitle)),
 		}
 		for login, page := range pages {
 			if got := page.through(t, want[len(want)-1]); !slices.Equal(got, want) || !page.names(vaultAgent) {
@@ -446,6 +456,9 @@ func TestAnEventKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 			if page.names(vaultTitle) != (login == bob) || !page.names(openTitle) {
 				t.Errorf("%s got the title of the agent of VAULT: %t, and of the agent of OPEN: %t, want the first for bob alone, and the second",
 					login, page.names(vaultTitle), page.names(openTitle))
+			}
+			if page.names(sourceTitle) != (login == bob) {
+				t.Errorf("%s got the title of the agent that named a spec source: %t, want it for bob alone", login, page.names(sourceTitle))
 			}
 		}
 	})

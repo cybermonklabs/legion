@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -137,6 +139,16 @@ func (rig *originRig) write(t *testing.T) {
 	apitest.RequireTaken(t, "claim the issue", rig.as(t, agentNamingPrivate, http.MethodPost, "/api/v1/issues/"+rig.issue+"/claim", map[string]any{}), http.StatusOK)
 	apitest.CreatedIssue(t, "file an issue", rig.as(t, agentNamingPrivate, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.BrokerTestProject, "title": "Paint the gate", "force": true}))
+	apitest.AccessWrite(t, rig.Database, "name a spec source by each agent", func(tx pgx.Tx) error {
+		for _, session := range slices.Sorted(maps.Keys(originTitles)) {
+			by := model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: originTitles[session]}}
+			if _, err := rig.Deps.Events.Append(t.Context(), tx, model.SpecSourceUpdated.New(model.Event{ProjectKey: new(apitest.BrokerTestProject)}, by,
+				model.SpecSourceEventPayload{Source: model.SpecSource{Project: apitest.BrokerTestProject, Repo: "acme/" + placeOf(session), Branch: "main", CreatedBy: by}})); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from events`).Scan(&rig.events); err != nil {
 		t.Fatalf("count the events: %v", err)
 	}
@@ -276,19 +288,19 @@ func requireOrigins(t *testing.T, what string, response *httptest.ResponseRecord
 	}
 }
 
-func commentEvents(value any) []map[string]any {
+func eventsByAgents(value any) []map[string]any {
 	var found []map[string]any
 	switch value := value.(type) {
 	case []any:
 		for _, each := range value {
-			found = append(found, commentEvents(each)...)
+			found = append(found, eventsByAgents(each)...)
 		}
 	case map[string]any:
-		if value["type"] == "comment.created" {
+		if value["type"] == "comment.created" || value["type"] == model.SpecSourceUpdated.Type() {
 			return []map[string]any{value}
 		}
 		for _, each := range value {
-			found = append(found, commentEvents(each)...)
+			found = append(found, eventsByAgents(each)...)
 		}
 	}
 	return found
@@ -297,10 +309,13 @@ func commentEvents(value any) []map[string]any {
 func requireEventOrigins(t *testing.T, what string, answer any, names, hidden []string) {
 	t.Helper()
 	written := map[string]int{}
-	for _, event := range commentEvents(answer) {
+	for _, event := range eventsByAgents(answer) {
 		places := map[string]any{"actor": event["actor"]}
 		if payload, held := event["payload"].(map[string]any); held {
 			places["payload.author"] = payload["author"]
+			if source, held := payload["source"].(map[string]any); held {
+				places["payload.source.created_by"] = source["created_by"]
+			}
 		}
 		for place, named := range places {
 			actor, _ := named.(map[string]any)
