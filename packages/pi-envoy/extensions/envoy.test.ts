@@ -28673,7 +28673,7 @@ describe("an envelope that carries the role field", () => {
     };
   }
 
-  test("the relay's frame reader (envoy.ts deliver: renderInbound, ClaimIdentitySchema, closeRemovedSubscriptions, noteInbox): a frame with the role field is shown the card and the inbox entry a frame without it is shown", async () => {
+  test("the relay's frame reader (envoy.ts deliver: renderInbound, ClaimIdentitySchema, removalIn, noteInbox): a frame with the role field is shown the card and the inbox entry a frame without it is shown", async () => {
     const shown = async (query: string, envelope: object) => {
       const session = await boot(query);
       try {

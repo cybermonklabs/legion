@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import type { DispatchClient, UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { executeEnvoyTool, startChannelSession } from "../src/envoy-channel-server"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
@@ -50,7 +50,9 @@ function listener(rows: Readonly<Record<string, readonly string[]>> = {}) {
     return topics
   }
   const registrations: Registration[] = []
+  const releases: (readonly string[])[] = []
   let readable = true
+  let releasable = true
   const client = recordingClient([], {
     subscribe: async (input) => {
       registrations.push({ sessionID: input.sessionID, topics: [...input.topics] })
@@ -58,6 +60,8 @@ function listener(rows: Readonly<Record<string, readonly string[]>> = {}) {
       return { ...noInterest(input.sessionID), topics: [...row(input.sessionID)] }
     },
     unsubscribe: async (input) => {
+      releases.push([...input.topics])
+      if (!releasable) throw new Error("listener unavailable")
       for (const topic of input.topics) row(input.sessionID).delete(topic)
     },
     getInterest: async (sessionID) => {
@@ -68,9 +72,14 @@ function listener(rows: Readonly<Record<string, readonly string[]>> = {}) {
   return {
     client,
     registrations,
+    releases,
     readable: (next: boolean) => {
       readable = next
     },
+    releasable: (next: boolean) => {
+      releasable = next
+    },
+    holds: (sessionID: string) => [...row(sessionID)],
     of: (sessionID: string) => registrations.filter((each) => each.sessionID === sessionID),
   }
 }
@@ -148,78 +157,227 @@ testOnBothPaths(
   },
 )
 
+const ISSUE = "notifications.dispatch.issue.CORE-2"
+const ISSUE_TOPICS = [ISSUE, `${ISSUE}.>`]
+const REQUEST: UnsubscribeRequest = {
+  event_id: "dispatch-7",
+  topics: [`${ISSUE}.>`],
+  requested_at: "2026-12-30T12:00:00Z",
+}
+const ALICE = { kind: "user", id: "alice" }
+const REMOVAL = {
+  subject: legacyAgentSubject(SESSION),
+  seq: 1,
+  raw: JSON.stringify({
+    event_id: REQUEST.event_id,
+    source: "dispatch",
+    source_event_id: "7",
+    topic: legacyAgentSubject(SESSION),
+    dedupe_key: REQUEST.event_id,
+    issued_at: Date.now(),
+    payload_summary: "CORE-2 subscription removed",
+    payload: JSON.stringify({
+      issue_key: "CORE-2",
+      type: "subscription.removed",
+      actor: ALICE,
+      payload: { session_id: SESSION, by: ALICE, topics: REQUEST.topics },
+    }),
+  }),
+  reply: "_INBOX.removal",
+}
+
+const issueTopics = (topics: readonly string[] = []): readonly string[] =>
+  ISSUE_TOPICS.filter((topic) => topics.includes(topic))
+
+function unsubscribing(
+  listed: (session: string, reports: readonly string[]) => Promise<readonly UnsubscribeRequest[]>,
+) {
+  const directory = scratchState()
+  const registry = listener({ [SESSION]: [legacyAgentSubject(SESSION), ...ISSUE_TOPICS] })
+  const reports: string[] = []
+  const lists: string[] = []
+  const dispatch = async () =>
+    ({
+      unsubscribeRequests: async (session: string) => {
+        lists.push(session)
+        return await listed(session, reports)
+      },
+      reportUnsubscribeRequest: async (_session: string, eventId: string) => {
+        reports.push(eventId)
+      },
+    }) as unknown as DispatchClient
+  const open = async (nats: FakeNats, extra: Parameters<typeof sessionOptions>[2] = {}) =>
+    await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: nats,
+        notifier: new FakeNotifier(),
+        client: registry.client,
+        dispatch,
+        ...extra,
+      }),
+    )
+  const reported = () => waitFor(async () => reports.length > 0, "the report")
+  return { directory, registry, reports, lists, open, reported }
+}
+
 test.each(["as a message", "in Dispatch's list at the start"] as const)(
   "an unsubscribe that comes %s ends the follow, is reported once, and holds after a restart",
   async (how) => {
-    const topic = "notifications.dispatch.issue.CORE-2.message"
-    const request = "dispatch-7"
     const isListed = how !== "as a message"
-    const directory = scratchState()
-    const { client, registrations } = listener({ [SESSION]: [legacyAgentSubject(SESSION), topic] })
-    const reports: string[] = []
-    const dispatch = async () =>
-      ({
-        unsubscribeRequests: async () =>
-          isListed && reports.length === 0
-            ? [{ event_id: request, topics: [topic], requested_at: new Date().toISOString() }]
-            : [],
-        reportUnsubscribeRequest: async (_session: string, eventId: string) => {
-          reports.push(eventId)
-        },
-      }) as unknown as DispatchClient
-    const open = async (connection: FakeNats) =>
-      await startChannelSession(
-        sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
-          connection,
-          notifier: new FakeNotifier(),
-          client,
-          dispatch,
-        }),
-      )
+    const { registry, reports, open, reported } = unsubscribing(async (_session, earlier) =>
+      isListed && earlier.length === 0 ? [REQUEST] : [],
+    )
     const nats = new FakeNats()
     const session = await open(nats)
     try {
       if (!isListed) {
-        expect(registrations.at(-1)?.topics).toContain(topic)
-        const by = { kind: "user", id: "alice" }
-        nats.emitRelay(SESSION, {
-          subject: legacyAgentSubject(SESSION),
-          seq: 1,
-          raw: JSON.stringify({
-            event_id: request,
-            source: "dispatch",
-            source_event_id: "7",
-            topic: legacyAgentSubject(SESSION),
-            dedupe_key: request,
-            issued_at: Date.now(),
-            payload_summary: "CORE-2 subscription removed",
-            payload: JSON.stringify({
-              issue_key: "CORE-2",
-              type: "subscription.removed",
-              actor: by,
-              payload: { session_id: SESSION, by, topics: [topic] },
-            }),
-          }),
-          reply: "_INBOX.removal",
-        })
-        expect(await nats.settled("_INBOX.removal")).toBe("done")
+        expect(issueTopics(registry.registrations.at(-1)?.topics)).toEqual(ISSUE_TOPICS)
+        nats.emitRelay(SESSION, REMOVAL)
+        expect(await nats.settled(REMOVAL.reply)).toBe("done")
       }
-      await waitFor(async () => reports.length > 0, "the report")
+      await reported()
+      expect(issueTopics(registry.holds(SESSION))).toEqual([])
     } finally {
       await session.shutdown()
     }
 
-    const before = registrations.length
+    const before = registry.registrations.length
     const next = await open(new FakeNats())
     try {
-      expect(registrations.length).toBeGreaterThan(before)
-      expect(registrations.at(-1)?.topics).not.toContain(topic)
-      expect(reports).toEqual([request])
+      expect(registry.registrations.length).toBeGreaterThan(before)
+      expect(issueTopics(registry.registrations.at(-1)?.topics)).toEqual([])
+      expect(issueTopics(registry.holds(SESSION))).toEqual([])
+      expect(reports).toEqual([REQUEST.event_id])
     } finally {
       await next.shutdown()
     }
   },
 )
+
+test("an unsubscribe that a stop cuts off before the listener's answer brings the topic back at no later start", async () => {
+  const { registry, reports, open, reported } = unsubscribing(async () => [])
+  registry.releasable(false)
+  const nats = new FakeNats()
+  const session = await open(nats)
+  try {
+    nats.emitRelay(SESSION, REMOVAL)
+    await waitFor(async () => registry.releases.length > 0, "the unsubscribe at the listener")
+  } finally {
+    await session.shutdown()
+  }
+  expect(reports).toEqual([])
+
+  registry.releasable(true)
+  for (const start of ["the next start", "the start after it"]) {
+    const before = registry.registrations.length
+    const next = await open(new FakeNats())
+    try {
+      await reported()
+      const since = registry.registrations.slice(before)
+      expect(since.length).toBeGreaterThan(0)
+      expect(issueTopics(since.flatMap(({ topics }) => topics)), start).toEqual([])
+      expect(issueTopics(registry.holds(SESSION))).toEqual([])
+    } finally {
+      await next.shutdown()
+    }
+  }
+})
+
+test("an unsubscribe that a stop cuts off leaves a follow made since, also at the listener", async () => {
+  const { registry, open, reported } = unsubscribing(async () => [])
+  registry.releasable(false)
+  const nats = new FakeNats()
+  const session = await open(nats)
+  try {
+    nats.emitRelay(SESSION, REMOVAL)
+    await waitFor(async () => registry.releases.length > 0, "the unsubscribe at the listener")
+    await session.follow(REQUEST.topics)
+  } finally {
+    await session.shutdown()
+  }
+
+  registry.releasable(true)
+  const released = registry.releases.length
+  const next = await open(new FakeNats())
+  try {
+    await reported()
+    expect(registry.releases.slice(released)).toEqual([])
+    expect(issueTopics(registry.registrations.at(-1)?.topics)).toEqual(ISSUE_TOPICS)
+    expect(issueTopics(registry.holds(SESSION))).toEqual(ISSUE_TOPICS)
+  } finally {
+    await next.shutdown()
+  }
+})
+
+test("an unsubscribe that waits behind a registration ends no follow made in the meantime", async () => {
+  const { registry, open, reported } = unsubscribing(async () => [])
+  const nats = new FakeNats()
+  const reached = Promise.withResolvers<void>()
+  const registered = Promise.withResolvers<void>()
+  let isHeld = false
+  const session = await open(nats, {
+    client: {
+      ...registry.client,
+      subscribe: async (input) => {
+        if (isHeld) {
+          reached.resolve()
+          await registered.promise
+        }
+        return await registry.client.subscribe(input)
+      },
+    },
+  })
+  try {
+    isHeld = true
+    const other = session.follow([TEAM])
+    await reached.promise
+    nats.emitRelay(SESSION, REMOVAL)
+    expect(await nats.settled(REMOVAL.reply)).toBe("done")
+    const again = session.follow(REQUEST.topics)
+    await settled()
+    registered.resolve()
+    await Promise.all([other, again])
+    await reported()
+    expect(registry.releases).toEqual([])
+    expect(issueTopics(registry.holds(SESSION))).toEqual(ISSUE_TOPICS)
+  } finally {
+    registered.resolve()
+    await session.shutdown()
+  }
+})
+
+test("an unsubscribe that Dispatch names only after the session was left ends no follow of the next one", async () => {
+  const listing = Promise.withResolvers<void>()
+  const { directory, registry, lists, open } = unsubscribing(async (session) => {
+    if (session !== SESSION) return []
+    await listing.promise
+    return [REQUEST]
+  })
+  const handoff = sessionHandoffFile(directory, 7703)
+  await writeSessionHandoff(handoff, SESSION)
+  const session = await open(new FakeNats(), { heartbeatMs: 25, handoffPid: 7703 })
+  try {
+    await waitFor(async () => lists.length > 0, "the question for open requests")
+    await writeSessionHandoff(handoff, NEXT)
+    await waitFor(
+      async () => registry.of(NEXT).length >= 2,
+      "two registrations of the next session",
+    )
+    await session.follow(REQUEST.topics)
+    listing.resolve()
+    await settled()
+    const before = registry.of(NEXT).length
+    await waitFor(
+      async () => registry.of(NEXT).length > before + 1,
+      "two more registrations of the next session",
+    )
+    expect(issueTopics(registry.of(NEXT).at(-1)?.topics)).toEqual(ISSUE_TOPICS)
+    expect(issueTopics(registry.releases.flat())).toEqual([])
+  } finally {
+    listing.resolve()
+    await session.shutdown()
+  }
+})
 
 test("a post owed on a topic that only the listener's row holds is shown after a start", async () => {
   const nats = new FakeNats()

@@ -33,7 +33,8 @@ claude-envoy is the same design for Claude Code.
   A change of the followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
   Where the records of the session never opened, nothing is saved, and the answer says the same.
   A change of a topic first waits for the change of it that is ahead in the same queue, so its answer can take longer than that limit.
-  The session's follows have one queue; its unfollows and each change of a task subagent share the other.
+  The session's follows have one queue; its unfollows, a person's unsubscribe and each change of a task subagent share the other.
+  A person's unsubscribe and the registrations wait for each other at the listener, since a registration that was sent first can still name the topic.
   A Stop ends this wait too: the tool then answers that it changed nothing.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
