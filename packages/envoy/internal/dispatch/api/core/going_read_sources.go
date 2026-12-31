@@ -12,10 +12,8 @@ type GoingReadRows struct {
 }
 
 var goingReadSourcesByHand = map[string]GoingReadRows{
-	"/api/v1/whoami":          {nothing: true},
 	"/api/v2/me":              {nothing: true},
 	"/api/v2/projects":        {open: true, projects: true},
-	"/api/v1/agents":          {kind: sourceSession, id: "session_id", unheld: true, open: true},
 	"/api/v2/ci-verification": {issueQuery: "issue"},
 	"/api/v2/repositories/{owner}/{repo}/snippet": {own: true},
 }

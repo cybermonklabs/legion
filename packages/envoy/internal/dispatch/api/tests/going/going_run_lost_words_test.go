@@ -3,17 +3,20 @@
 package going_test
 
 import (
-	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -110,21 +113,6 @@ func TestARunWithoutSourcesIsHiddenByWordsThatSayMoreThanTheKeyItsPersonTyped(t 
 	check("control: alice", false)
 	w.LeaveVault(t, private)
 	check("alice, who lost VAULT", true)
-}
-
-func TestAPlanWithoutWordsKeepsNamesAndTakesOutTextAtAnyDepth(t *testing.T) {
-	t.Parallel()
-	for name, held := range map[string]string{
-		"a field": `{"issue":"FERRY-1","title":"the lock"}`,
-		"a list":  `{"issue":"FERRY-1","labels":["the lock"]}`,
-		"a claim": `{"issue":"FERRY-1","claim":{"kind":"user","id":"bob"},"note":"the lock"}`,
-		"an edit": `{"issue":"FERRY-1","ops":[{"op":"replace","text":"the lock"}]}`,
-	} {
-		kept := string(core.WithoutWordsForTest(json.RawMessage(held)))
-		if strings.Contains(kept, "the lock") || !strings.Contains(kept, `"FERRY-1"`) {
-			t.Errorf("%s: %s becomes %s, want the issue and none of the text", name, held, kept)
-		}
-	}
 }
 
 const fileFromVault = "file an issue for that in " + apitest.CommandWitnessProject
@@ -239,11 +227,11 @@ func TestAnApprovedRowIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *te
 			read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, "")
 			for _, row := range apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read).Plan.Rows {
 				want := "done"
-				if loses && row.Tool == "dispatch_issue" {
+				if call, err := goingapi.ParseCall(row.Arguments); err == nil && loses && call.Method == http.MethodPost && call.Path == "/api/v2/issues" {
 					want = "skipped"
 				}
 				if row.State != want || (row.Reason == "") != (want == "done") {
-					t.Errorf("row %d (%s) is %s with the reason %q, want %s", row.Number, row.Tool, row.State, row.Reason, want)
+					t.Errorf("row %d (%s) is %s with the reason %q, want %s", row.Number, row.Item, row.State, row.Reason, want)
 				}
 			}
 			w.SetVisibility(t, "VAULT", model.ProjectPublic, apitest.CommandWitnessAlice)
@@ -254,5 +242,200 @@ func TestAnApprovedRowIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *te
 				}
 			}
 		})
+	}
+}
+
+type ferryDocument struct{ key, artifact string }
+
+func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *testing.T) {
+	t.Parallel()
+	secret := "Harbour code " + apitest.HarbourCode + " opens the east gate"
+	read := func(t *testing.T, w testserver.CommandWitness, path string) string {
+		t.Helper()
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
+		apitest.RequireCommandStatus(t, "read "+path, res, http.StatusOK)
+		return res.Body.String()
+	}
+	for _, tc := range []struct {
+		name  string
+		call  func(*testing.T, testserver.CommandWitness, ferryDocument) agentwire.PlanChange
+		holds func(*testing.T, testserver.CommandWitness, ferryDocument) string
+	}{
+		{"a comment", func(t *testing.T, _ testserver.CommandWitness, ferry ferryDocument) agentwire.PlanChange {
+			return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+ferry.key+"/comments", map[string]any{"body": secret})
+		}, func(t *testing.T, w testserver.CommandWitness, ferry ferryDocument) string {
+			return read(t, w, "/api/v2/issues/"+ferry.key+"/comments")
+		}},
+		{"a message to the issue's agents", func(t *testing.T, _ testserver.CommandWitness, ferry ferryDocument) agentwire.PlanChange {
+			return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+ferry.key+"/messages", map[string]any{"body": secret})
+		}, func(t *testing.T, w testserver.CommandWitness, ferry ferryDocument) string {
+			return read(t, w, "/api/v2/issues/"+ferry.key+"/messages")
+		}},
+		{"a document edit", func(t *testing.T, w testserver.CommandWitness, ferry ferryDocument) agentwire.PlanChange {
+			blocks := apitest.ReadDocumentPreconditionBlocks(t, w.Alice, ferry.artifact)
+			return apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+ferry.artifact+"/block-edits", map[string]any{
+				"version": 1, "edits": []map[string]any{{"block": blocks[0].ID, "markdown": secret}}})
+		}, func(t *testing.T, w testserver.CommandWitness, ferry ferryDocument) string {
+			return read(t, w, "/api/v2/artifacts/"+ferry.artifact+"?include=text")
+		}},
+	} {
+		for _, loses := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, VAULT lost %t", tc.name, loses), func(t *testing.T) {
+				t.Parallel()
+				ctx, w := t.Context(), testserver.NewCommandWitness(t)
+				made := apitest.CreateInteractionIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work", "The ferry leaves at eight.\n\nThe tide is low.\n")
+				ferry := ferryDocument{key: made.Key, artifact: made.PrimaryArtifactID}
+				source := w.VaultIssue(t)
+				apitest.SeedExec(t, w.Db, "the vault issue holds the secret", `update issues set title = $2 where key = $1`, source, secret)
+				planner := plannerOf(w.Server, ctx)
+				path, run, work := claimPlanned(t, w, planner, "tell the ferry what the vault says", "planner-writes")
+				if got, found, err := work.Issue(ctx, source); err != nil || !found || got.Title != secret {
+					t.Fatalf("control: the planner reads %s as %+v (found %t, %v), want %q", source, got, found, err, secret)
+				}
+				work.propose(t, &agentwire.PlanProposal{Summary: "Tell the ferry", Changes: []agentwire.PlanChange{tc.call(t, w, ferry)}})
+				endPlanned(t, planner, run, agentwire.StateWaiting)
+				if before := tc.holds(t, w, ferry); strings.Contains(before, apitest.HarbourCode) {
+					t.Fatalf("control: the target holds the secret before any write: %s", before)
+				}
+				plan := w.ReadPlan(t, path)
+				apitest.RequireCommandStatus(t, "approve the plan", w.ApproveEveryRow(t, w.Alice, path, plan), http.StatusOK)
+				if loses {
+					w.LeaveVault(t, source)
+				}
+				claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "planner-writes"})
+				if refusal != nil || claim.Run == nil || len(claim.Run.Rows) != 1 {
+					t.Fatalf("claim the approved run: %+v, %v", claim.Run, refusal)
+				}
+				claimed, row := claim.Run, claim.Run.Rows[0]
+				step := 1
+				for _, saved := range claimed.History {
+					step = max(step, saved.Step+1)
+				}
+				_, refusal = core.AgentListenerCallForTest(planner, ctx, agentwire.CallRequest{Run: claimed.ID, LeaseToken: claimed.LeaseToken, Step: step + row.Row, Call: 1,
+					Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments, Last: true})
+				if written := strings.Contains(tc.holds(t, w, ferry), apitest.HarbourCode); written == loses {
+					t.Errorf("the target holds the secret: %t (the call answered %v), want %t", written, refusal, !loses)
+				}
+				want := "done"
+				if loses {
+					want = "skipped"
+				}
+				if got := w.ReadPlan(t, path).Rows[0]; got.State != want {
+					t.Errorf("the row is %s with the reason %q (the call answered %v), want %s", got.State, got.Reason, refusal, want)
+				}
+				for name, part := range map[string]string{"the run": "", "the plan": "/plan"} {
+					said := read(t, w, path+part)
+					switch {
+					case loses && (strings.Contains(said, apitest.HarbourCode) || !strings.Contains(said, core.GoingWordsHiddenForTest)):
+						t.Errorf("after alice lost VAULT, %s reads %s, want the change without the secret", name, said)
+					case loses && !strings.Contains(said, ferry.key) && !strings.Contains(said, ferry.artifact):
+						t.Errorf("after alice lost VAULT, %s reads %s, want it still to name what the change targets", name, said)
+					case !loses && !strings.Contains(said, apitest.HarbourCode):
+						t.Errorf("control: while alice sees VAULT, %s reads %s, want the change with its words", name, said)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAKeyAReadAnsweredAsItsOwnIsASourceAfterNoIssueStandsUnderIt(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
+	hidden := unseenIssue(t, w)
+	var listener *core.AgentListener
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(_ *goingagent.Agent, a *core.AgentListener) { listener = a })
+	reader := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest, Proven: true}
+	withheld := func(path, body string) bool {
+		t.Helper()
+		var sources core.GoingSourceListForTest
+		before, err := api.ServerViewerOfForTest(w.Server, ctx, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := core.AgentListenerRecordReadForTest(listener, ctx, &sources, reader, before, path,
+			agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(body)}); err != nil {
+			t.Fatal(err)
+		}
+		lost, err := api.ServerHiddenSourcesForTest(w.Server, ctx, reader, core.GoingSourceListAllForTest(&sources))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(lost) != 0
+	}
+	if withheld("/api/v2/issues/FERRY-1", `{"key":"FERRY-1","title":"Ferry timetable for the winter"}`) {
+		t.Fatal("control: an answer about an issue alice sees is withheld from her")
+	}
+	const moved = "VAULT-7"
+	if !withheld("/api/v2/issues/"+moved, `{"key":"`+moved+`","title":"Harbour code `+apitest.HarbourCode+` opens the east gate"}`) {
+		t.Errorf("an answer about %s, under which no issue stands any more, stays readable: its old title may name what alice cannot see now", moved)
+	}
+	if !withheld("/api/v2/issues/"+moved+"/messages", `{"items":[],"total":0}`) {
+		t.Errorf("an answer of a read that addressed %s, under which no issue stands any more, stays readable", moved)
+	}
+	missing := withheld("/api/v2/issues/FERRY-1", `{"key":"FERRY-1","title":"About MOAT-999"}`)
+	if named := withheld("/api/v2/issues/FERRY-1", `{"key":"FERRY-1","title":"About `+hidden+`"}`); named != missing {
+		t.Errorf("a key in an answer's text tells a hidden issue from a missing one: withheld %t for %s, %t for MOAT-999", named, hidden, missing)
+	}
+}
+
+func TestAPlanRefusedToItsReaderListsItsConversationWithoutItsCounts(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	private := w.VaultIssue(t)
+	run := waitingPlan(t, w, w.Alice, private, "Rename the vault work")
+	type counted struct {
+		Run     string `json:"run"`
+		Changes int    `json:"changes"`
+		Issues  int    `json:"issues"`
+	}
+	type conversation struct {
+		ID     string   `json:"id"`
+		Latest string   `json:"latest"`
+		Plan   *counted `json:"plan"`
+	}
+	read := func() (listed, one *conversation, inboxed bool) {
+		t.Helper()
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/going-conversations?state=waiting", nil, "")
+		apitest.RequireCommandStatus(t, "list the waiting conversations", res, http.StatusOK)
+		for _, item := range apitest.DecodeBody[struct{ Items []conversation }](t, res).Items {
+			if item.Latest == run {
+				listed = &item
+			}
+		}
+		if listed != nil {
+			res = apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/going-conversations/"+listed.ID, nil, "")
+			apitest.RequireCommandStatus(t, "read the conversation", res, http.StatusOK)
+			found := apitest.DecodeBody[conversation](t, res)
+			one = &found
+		}
+		res = apitest.DispatchRequest(t, w.Alice, http.MethodGet, meInboxPath, nil, "")
+		apitest.RequireCommandStatus(t, "read the Inbox", res, http.StatusOK)
+		for _, item := range apitest.DecodeBody[struct {
+			Items []struct {
+				Kind string   `json:"kind"`
+				Plan *counted `json:"plan"`
+			}
+		}](t, res).Items {
+			inboxed = inboxed || item.Kind == "plan" && item.Plan != nil && item.Plan.Run == run
+		}
+		return listed, one, inboxed
+	}
+	listed, one, inboxed := read()
+	if listed == nil || listed.Plan == nil || listed.Plan.Changes != 1 || listed.Plan.Issues != 1 || one == nil || one.Plan == nil || !inboxed {
+		t.Fatalf("control: while alice sees VAULT her conversation lists %+v, reads %+v and the Inbox holds its plan: %t; want the counts of one change on one issue", listed, one, inboxed)
+	}
+	w.LeaveVault(t, private)
+	listed, one, inboxed = read()
+	switch {
+	case listed == nil || one == nil:
+		t.Errorf("after alice lost VAULT her waiting conversation is listed %t and read %t, want both without the plan's counts", listed != nil, one != nil)
+	case listed.Plan != nil || one.Plan != nil:
+		t.Errorf("after alice lost VAULT her conversation still gives the counts of a plan refused to her: listed %+v, read %+v", listed.Plan, one.Plan)
+	}
+	if inboxed {
+		t.Error("after alice lost VAULT her Inbox still holds the plan refused to her, with its counts")
 	}
 }

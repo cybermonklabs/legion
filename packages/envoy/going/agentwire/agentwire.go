@@ -43,8 +43,10 @@ const (
 	KindPlan      = "plan"
 	KindReview    = "review"
 	KindBlock     = "block"
-	KindLine      = "line"
-	KindDecision  = "decision"
+	// KindLine records CallRequest.Line, ask or do, as the line that a run with no line, or with the
+	// line ask, settled on.
+	KindLine     = "line"
+	KindDecision = "decision"
 	// KindGrant asks the server whether the person's grant still holds. A grant call with Prose set
 	// also starts one prose call: the server charges it to the run's model calls and answers the
 	// bound of the run's level in Bound.
@@ -432,6 +434,7 @@ type CallRequest struct {
 	Block      json.RawMessage  `json:"block,omitempty"`
 	Decision   *DecisionRequest `json:"decision,omitempty"`
 	Read       string           `json:"read,omitempty"`
+	Line       string           `json:"line,omitempty"`
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`
 	Prose      bool             `json:"prose,omitempty"`

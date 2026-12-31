@@ -90,6 +90,14 @@ func (s *server) listGoingConversations(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if err := s.readableGoingPlanCounts(r.Context(), caller, listed); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := s.hideLostConversationPlaces(r.Context(), caller, listed, nil); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	items := make([]goingConversation, len(listed))
 	for index, c := range listed {
 		items[index] = s.goingConversationOf(c)
@@ -114,6 +122,14 @@ func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	listed := []goingrun.Conversation{conversation}
 	if err := s.readableGoingStops(ctx, caller, listed); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := s.readableGoingPlanCounts(ctx, caller, listed); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := s.hideLostConversationPlaces(ctx, caller, listed, turns); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -167,6 +183,39 @@ func (s *server) goingTurnFor(ctx context.Context, caller model.Actor, turn goin
 		}
 	}
 	return shown, nil
+}
+
+func (s *server) hideLostConversationPlaces(ctx context.Context, caller model.Actor, listed []goingrun.Conversation, turns []goingrun.Turn) error {
+	places := make([]**goingrun.Context, 0, 2*len(listed)+len(turns))
+	for index := range listed {
+		places = append(places, &listed[index].Context, &listed[index].LatestContext)
+	}
+	for index := range turns {
+		places = append(places, &turns[index].Context)
+	}
+	return s.HideLostPlaces(ctx, caller, places...)
+}
+
+func (s *server) readableGoingPlanCounts(ctx context.Context, caller model.Actor, listed []goingrun.Conversation) error {
+	var runs []string
+	for _, c := range listed {
+		if c.Plan != nil {
+			runs = append(runs, c.Plan.Run)
+		}
+	}
+	if len(runs) == 0 {
+		return nil
+	}
+	refused, err := s.refusedGoingPlans(ctx, caller, runs)
+	if err != nil {
+		return err
+	}
+	for index := range listed {
+		if plan := listed[index].Plan; plan != nil && refused[plan.Run] {
+			listed[index].Plan = nil
+		}
+	}
+	return nil
 }
 
 func (s *server) readableGoingStops(ctx context.Context, caller model.Actor, listed []goingrun.Conversation) error {

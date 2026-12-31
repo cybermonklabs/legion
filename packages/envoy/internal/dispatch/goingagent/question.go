@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -24,8 +25,62 @@ var _ question.Run = questionWork{}
 // Question is the work as the answer of a question sees its run.
 func (w *Work) Question() question.Run { return questionWork{w} }
 
-func (w *Work) answerQuestion(ctx context.Context) (string, error) {
-	return w.answerAs(ctx, false)
+// answerSettled answers a run that has no line, or the line ask. Beside its first reads, the run
+// reads the line of its words with the first line's judgment: words that ask for a change go on
+// to a plan, after the answer when they also ask something.
+func (w *Work) answerSettled(ctx context.Context) (string, error) {
+	var line string
+	_, err := w.answerWith(ctx, false, func(ctx context.Context) (question.Settled, error) {
+		settled, found, err := w.settle(ctx)
+		line = settled
+		return found, err
+	})
+	switch {
+	case errors.Is(err, question.ErrUnasked):
+		return w.propose(ctx, false)
+	case err != nil:
+		return "", err
+	case line == agentwire.LineDo:
+		return w.propose(ctx, true)
+	}
+	return agentwire.StateDone, nil
+}
+
+// settle reads the line of the run's words as the command bar's first line does, records it on
+// the run, and says what the answer does. A first line of do or file is do. A run with no line
+// whose words the judgment could not read goes on as do, and a run asked as ask stays ask.
+func (w *Work) settle(ctx context.Context) (string, question.Settled, error) {
+	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
+	if page := w.run.Page; page != nil {
+		asked.Issue, asked.Project = page.Issue, page.Project
+	}
+	reading := changeplan.ReadLine(ctx, w.Decide, asked, w.survive)
+	if err := ctx.Err(); err != nil {
+		return "", question.Settled{}, err
+	}
+	first, decided := question.FirstLine(reading)
+	line := agentwire.LineAsk
+	if decided && (first == question.LineDo || first == question.LineFile) || !decided && w.run.Line == "" {
+		line = agentwire.LineDo
+	}
+	if line != w.run.Line {
+		request := w.request(agentwire.KindLine)
+		request.Line = line
+		if _, refusal := w.retried(ctx, request); refusal != nil {
+			return "", question.Settled{}, refusal
+		}
+	}
+	if line == agentwire.LineAsk {
+		return line, question.Settled{Answers: true}, nil
+	}
+	return line, question.Settled{Answers: reading.Asked != nil && reading.Asked.Asks, ThenPlan: true}, nil
+}
+
+func (w *Work) survive(doing, _ string, then func()) {
+	if recovered := recover(); recovered != nil {
+		w.a.log().Error("dispatch: "+doing+" panicked", "run", w.run.ID, "panic", recovered, "stack", string(debug.Stack()))
+		then()
+	}
 }
 
 // answerFirst answers the question in a request that also asks for a change, and says whether it
@@ -54,12 +109,22 @@ func (w *Work) answerFirst(ctx context.Context) (bool, error) {
 }
 
 func (w *Work) answerAs(ctx context.Context, thenPlan bool) (string, error) {
-	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown}
+	return w.answerWith(ctx, thenPlan, nil)
+}
+
+func (w *Work) answerWith(ctx context.Context, thenPlan bool, settle func(context.Context) (question.Settled, error)) (string, error) {
+	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown, Level: w.run.Level, Settle: settle}
+	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: request.Now}
 	for _, turn := range w.run.Earlier {
 		request.Earlier = append(request.Earlier, question.Turn{Words: turn.Words, Answer: turn.Reply, Withheld: turn.Withheld})
+		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words})
 	}
 	if page := w.run.Page; page != nil {
 		request.Issue, request.Project, request.Path = page.Issue, page.Project, page.Path
+		asked.Issue, asked.Project, asked.Path, asked.Block, asked.Session = page.Issue, page.Project, page.Path, page.Block, page.Session
+	}
+	if w.a.Catalogue != nil {
+		request.Reads = changeplan.QuestionReads(*w.a.Catalogue, asked)
 	}
 	if _, err := question.Answer(ctx, questionWork{w}, request); err != nil {
 		var fault going.ProseFault
@@ -85,16 +150,16 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 	}
 	answer, refusal := w.readAnswer(ctx, path)
 	switch {
-	case refusal != nil:
-		return w.ended(ctx, read, refusal)
 	case ctx.Err() != nil:
 		return question.Read{}, ctx.Err()
-	case answer.Status == 0 || answer.Status >= http.StatusInternalServerError && answer.Status != http.StatusServiceUnavailable:
-		return w.ended(ctx, read, &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(),
-			Message: fmt.Sprintf("a read of the question answered status %d", answer.Status)})
+	case refusal != nil && readRefusals[refusal.Code] != "":
+		return w.unread(ctx, read, refusalAnswer(refusal), readRefusals[refusal.Code])
+	case refusal != nil:
+		return w.ended(ctx, read, refusal)
 	case answer.Cut:
-		return w.ended(ctx, read, &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(),
-			Message: fmt.Sprintf("a read of the question answered more than %d bytes", agentwire.CallBodyLimit)})
+		return w.unread(ctx, read, agentwire.CallAnswer{Status: answer.Status, Cut: true}, "its answer is too large to read")
+	case answer.Status == 0 || answer.Status >= http.StatusInternalServerError && answer.Status != http.StatusServiceUnavailable:
+		return w.unread(ctx, read, answer, "Dispatch could not answer it now")
 	}
 	read.answer = answer
 	if w.holding {
@@ -102,6 +167,32 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 		return question.Read{Status: answer.Status, Body: answer.Body}, nil
 	}
 	return w.savedRead(ctx, read)
+}
+
+var readRefusals = map[string]string{
+	apicode.AgentUnknownTool.FrameName(): "Dispatch does not serve this read",
+	apicode.AgentBadRequest.FrameName():  "Dispatch does not serve this read",
+	apicode.AgentTooLarge.FrameName():    "its answer is too large to read",
+	apicode.AgentCallFailed.FrameName():  "Dispatch could not answer it now",
+	apicode.AgentCallRefused.FrameName(): "Dispatch refused it",
+}
+
+func refusalAnswer(refusal *agentwire.Error) agentwire.CallAnswer {
+	body, _ := json.Marshal(map[string]string{"code": refusal.Code, "message": refusal.Message})
+	return agentwire.CallAnswer{Body: body}
+}
+
+func (w questionWork) unread(ctx context.Context, read heldRead, answer agentwire.CallAnswer, why string) (question.Read, error) {
+	read.answer = answer
+	if w.holding {
+		w.held = append(w.held, read)
+		return question.Read{Status: answer.Status, Unread: why}, nil
+	}
+	saved, err := w.savedRead(ctx, read)
+	if err != nil {
+		return question.Read{}, err
+	}
+	return question.Read{Step: saved.Step, Status: answer.Status, Unread: why}, nil
 }
 
 type heldRead struct {

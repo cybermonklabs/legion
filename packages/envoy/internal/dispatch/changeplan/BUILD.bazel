@@ -3,15 +3,20 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "changeplan",
     srcs = [
+        "asking.go",
         "blockers.go",
         "chosen.go",
         "creates.go",
         "drafts.go",
+        "edits.go",
         "fill.go",
         "intent.go",
+        "line.go",
+        "listed.go",
         "operations.go",
         "options.go",
         "planner.go",
+        "reads.go",
         "targets.go",
         "values.go",
         "wants.go",
@@ -29,6 +34,7 @@ go_library(
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/text",
     ],
 )
 
@@ -37,9 +43,13 @@ go_test(
     size = "small",
     srcs = [
         "chosen_test.go",
+        "edits_test.go",
         "empty_test.go",
+        "line_test.go",
+        "listed_test.go",
         "operations_test.go",
         "planner_test.go",
+        "reads_test.go",
         "references_test.go",
         "requests_test.go",
         "session_test.go",

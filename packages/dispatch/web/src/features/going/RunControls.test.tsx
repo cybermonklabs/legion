@@ -1,17 +1,19 @@
 import { expect, test } from "bun:test";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
-import {
-  type ApprovalMode,
-  levelBounds,
-  levelWords,
-  RunControls,
-  type RunLevel,
-} from "./RunControls";
+import { type ApprovalMode, levelDetail, RunControls, type RunLevel } from "./RunControls";
 
-function Host({ levels, modes }: { readonly levels: RunLevel[]; readonly modes: ApprovalMode[] }) {
+function Host({
+  end,
+  levels,
+  modes,
+}: {
+  readonly end?: ReactNode;
+  readonly levels: RunLevel[];
+  readonly modes: ApprovalMode[];
+}) {
   const [level, setLevel] = useState<RunLevel>("standard");
   const [mode, setMode] = useState<ApprovalMode>("ask");
   return (
@@ -28,46 +30,56 @@ function Host({ levels, modes }: { readonly levels: RunLevel[]; readonly modes: 
           setMode(next);
         },
       }}
+      end={end}
     />
   );
 }
 
-function shownWords(): string | null {
-  return screen.getByTestId("run-level-words").textContent;
-}
-
-test("each level says in a person's words what it gives, and keeps its model calls and effort for the hover", () => {
-  expect(levelWords("fast")).toBe("Fast: a quick answer from a few reads.");
-  expect(levelWords("standard")).toBe("Standard: reads more before it answers.");
-  expect(levelWords("deep")).toBe("Deep: reads the most and thinks longest, for hard questions.");
-  expect(levelBounds("fast")).toBe("Up to 6 model calls, low reasoning effort.");
-  expect(levelBounds("standard")).toBe("Up to 24 model calls, medium reasoning effort.");
-  expect(levelBounds("deep")).toBe("Up to 80 model calls, high reasoning effort.");
+test("each level says in a person's words what it gives, with its model calls and effort", () => {
+  expect(levelDetail("fast")).toBe(
+    "A quick answer from a few reads. Up to 6 model calls, low reasoning effort."
+  );
+  expect(levelDetail("standard")).toBe(
+    "Reads more before it answers. Up to 24 model calls, medium reasoning effort."
+  );
+  expect(levelDetail("deep")).toBe(
+    "Reads the most and thinks longest, for hard questions. Up to 80 model calls, high reasoning effort."
+  );
 });
 
-test("the level control starts at Standard and a pressed level becomes the run's level", async () => {
+test("the level is one menu button that starts at Standard, its words beside each choice, and a picked level becomes the run's level", async () => {
   const user = userEvent.setup();
   const levels: RunLevel[] = [];
   const view = render(<Host levels={levels} modes={[]} />);
   try {
-    const control = within(screen.getByRole("group", { name: "Level" }));
-    expect(control.getByRole("button", { name: "Standard" }).getAttribute("aria-pressed")).toBe(
-      "true"
-    );
-    expect(shownWords()).toBe(levelWords("standard"));
-    expect(screen.getByTestId("run-level-words").getAttribute("title")).toBe(
-      levelBounds("standard")
-    );
-    await user.click(control.getByRole("button", { name: "Deep" }));
+    const trigger = screen.getByRole("button", { name: "Level: Standard" });
+    expect(trigger.querySelector('svg[data-icon="chevron-down"]')).not.toBeNull();
+    expect(screen.queryByTestId("run-level-words")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Level" })).toBeNull();
+    await user.click(trigger);
+    const group = within(screen.getByRole("radiogroup", { name: "Level" }));
+    expect(group.getByRole("radio", { name: /^Standard/u })).toBeChecked();
+    const menu = screen.getByRole("dialog", { name: "Level" });
+    for (const level of ["fast", "standard", "deep"] as const) {
+      expect(menu.textContent).toContain(levelDetail(level));
+    }
+    await user.click(group.getByRole("radio", { name: /^Deep/u }));
     expect(levels).toEqual(["deep"]);
-    expect(control.getByRole("button", { name: "Deep" }).getAttribute("aria-pressed")).toBe("true");
-    expect(control.getByRole("button", { name: "Standard" }).getAttribute("aria-pressed")).toBe(
-      "false"
-    );
-    expect(shownWords()).toBe(levelWords("deep"));
-    await user.click(control.getByRole("button", { name: "Fast" }));
-    expect(levels).toEqual(["deep", "fast"]);
-    expect(shownWords()).toBe(levelWords("fast"));
+    expect(screen.getByRole("button", { name: "Level: Deep" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Approvals, the level and what Enter does share one row under the box", () => {
+  const view = render(<Host end={<span>Enter to send</span>} levels={[]} modes={[]} />);
+  try {
+    const controls = screen.getByTestId("run-controls");
+    expect(controls.children).toHaveLength(1);
+    const row = controls.firstElementChild as HTMLElement;
+    expect(row.textContent).toContain("Approvals: Ask");
+    expect(row.textContent).toContain("Standard");
+    expect(row.textContent).toContain("Enter to send");
   } finally {
     view.unmount();
   }

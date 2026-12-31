@@ -375,11 +375,13 @@ test("the panel shows the level beside its box, and a follow-up runs at the leve
   try {
     await askAtTheSide();
     await answered(shell, "run-1", "Two are open.");
-    const level = within(within(panel()).getByRole("group", { name: "Level" }));
-    expect(level.getByRole("button", { name: "Standard" }).getAttribute("aria-pressed")).toBe(
-      "true"
+    await shell.user.click(within(panel()).getByRole("button", { name: "Level: Standard" }));
+    await shell.user.click(
+      within(screen.getByRole("radiogroup", { name: "Level" })).getByRole("radio", {
+        name: /^Deep/u,
+      })
     );
-    await shell.user.click(level.getByRole("button", { name: "Deep" }));
+    expect(within(panel()).getByRole("button", { name: "Level: Deep" })).toBeTruthy();
     await shell.user.click(panelBox());
     await shell.user.paste("and which waits longest");
     await shell.user.keyboard("{Enter}");
@@ -739,4 +741,33 @@ test("beside the docked panel the page keeps the chip of a run the panel does no
 
 test("on a screen the panel covers, no chip of another run floats over the panel's box", async () => {
   expect(await chipBesideAnEmptyPanel(true)).toBeNull();
+});
+
+async function historyFromThePanel(narrow: boolean): Promise<{ panel: boolean; page: string }> {
+  const screenAt = onScreenNarrowerThan80rem(narrow);
+  const shell = openShell();
+  try {
+    await shell.user.click(searchBox());
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(within(panel()).getByRole("link", { name: "History" }));
+    await flush();
+    return {
+      page: screen.getByRole("heading", { level: 1 }).textContent ?? "",
+      panel: screen.queryByTestId("going-side-panel") !== null,
+    };
+  } finally {
+    shell.restore();
+    screenAt();
+  }
+}
+
+test("History opened from a panel that covers the page closes the panel, so History shows", async () => {
+  expect(await historyFromThePanel(true)).toEqual({ page: "/command-bar", panel: false });
+});
+
+test("History opened from the docked panel keeps the panel beside it", async () => {
+  expect(await historyFromThePanel(false)).toEqual({ page: "/command-bar", panel: true });
 });

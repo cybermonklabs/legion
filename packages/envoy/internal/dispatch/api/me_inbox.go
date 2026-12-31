@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -89,10 +90,12 @@ type meInboxCounts struct {
 }
 
 func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.ActingPerson(w, r)
+	reader, ok := s.ActingPersonWithCredential(w, r)
 	if !ok {
 		return
 	}
+	caller := reader
+	caller.Credential = nil
 	ctx := r.Context()
 	query := core.V2Query[meInboxQuery](r)
 	if query.Issue != "" && query.Artifact != "" {
@@ -145,6 +148,13 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !request.CountsOnly {
+		entries, err := s.readableInboxPlans(ctx, reader, page)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		page.Total -= len(page.Entries) - len(entries)
+		page.Entries = entries
 		ctx, _, err = core.WithSnapshotViewer(ctx, page.Viewer)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -152,6 +162,9 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	body, err := s.shapeMeInbox(ctx, page, request)
+	if err == nil {
+		err = s.hideLostInboxPlaces(r.Context(), reader, body)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -338,6 +351,33 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		body.Items = append(body.Items, item)
 	}
 	return body, nil
+}
+
+func (s *server) hideLostInboxPlaces(ctx context.Context, reader model.Actor, body meInbox) error {
+	var places []**goingrun.Context
+	for _, item := range body.Items {
+		if item.Plan != nil {
+			places = append(places, &item.Plan.Context)
+		}
+	}
+	return s.HideLostPlaces(ctx, reader, places...)
+}
+
+func (s *server) readableInboxPlans(ctx context.Context, who model.Actor, page inbox.Page) ([]inbox.Entry, error) {
+	runs := make([]string, 0, len(page.Plans))
+	for _, plan := range page.Plans {
+		runs = append(runs, plan.RunID)
+	}
+	if len(runs) == 0 {
+		return page.Entries, nil
+	}
+	refused, err := s.refusedGoingPlans(ctx, who, runs)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(page.Entries), func(entry inbox.Entry) bool {
+		return entry.Kind == inbox.KindPlan && refused[page.Plans[entry.Index].RunID]
+	}), nil
 }
 
 func (s *server) decodeInboxPlans(rows []inbox.PlanRow) ([]meInboxPlan, error) {

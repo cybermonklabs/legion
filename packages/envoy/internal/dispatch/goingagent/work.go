@@ -167,10 +167,10 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 	if w.run.Replied {
 		return agentwire.StateDone, nil
 	}
-	switch w.run.Line {
-	case agentwire.LineAsk:
-		return w.answerQuestion(ctx)
-	case agentwire.LineFile:
+	switch {
+	case w.run.Line == agentwire.LineAsk, w.run.Line == "" && w.run.Kind == "":
+		return w.answerSettled(ctx)
+	case w.run.Line == agentwire.LineFile:
 		return agentwire.StateDone, w.Reply(ctx, onlyReply)
 	}
 	answered := false

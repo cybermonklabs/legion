@@ -17,16 +17,6 @@ function askedLine(words: string, context: RunContext): Promise<LineAnswer | nul
   );
 }
 
-// The line of words that follow on in a conversation: the server's first line for them, as for
-// first words. A question, or words that only name a thing, run as Ask, so that no change planner
-// answers them. A change or new issues run as Do, and so do words whose line the server could not
-// read in time.
-export function followUpLine(words: string, context: RunContext): Promise<"ask" | "do"> {
-  return askedLine(words, context).then((answer) =>
-    answer?.decided === true && (answer.line === "ask" || answer.line === "search") ? "ask" : "do"
-  );
-}
-
 export function useFirstLine({
   asks,
   context,

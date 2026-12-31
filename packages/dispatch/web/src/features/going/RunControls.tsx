@@ -2,13 +2,11 @@ import { Icon } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { DisplayMenu } from "../../components/DisplayMenu";
-import { SegmentedControl } from "../../components/SegmentedControl";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  textMutedOnSurface,
 } from "../../theme/shell-classes";
 
 export type RunLevel = "deep" | "fast" | "standard";
@@ -58,14 +56,10 @@ function boundOf(level: RunLevel): LevelBound {
   return LEVEL_BOUNDS.find((one) => one.level === level) ?? LEVEL_BOUNDS[1];
 }
 
-export function levelWords(level: RunLevel): string {
+export function levelDetail(level: RunLevel): string {
   const bound = boundOf(level);
-  return `${bound.label}: ${bound.gives}.`;
-}
-
-export function levelBounds(level: RunLevel): string {
-  const bound = boundOf(level);
-  return `Up to ${bound.calls} model calls, ${bound.effort} reasoning effort.`;
+  const gives = `${bound.gives.charAt(0).toUpperCase()}${bound.gives.slice(1)}`;
+  return `${gives}. Up to ${bound.calls} model calls, ${bound.effort} reasoning effort.`;
 }
 
 const MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {
@@ -123,7 +117,8 @@ export function RunControls({
   readonly controls: RunControlsModel;
   readonly end?: ReactNode;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
+  const [modeOpen, setModeOpen] = useState(false);
+  const [levelOpen, setLevelOpen] = useState(false);
   return (
     <div className="mt-2" data-testid="run-controls">
       <div className="flex flex-wrap items-center gap-2">
@@ -131,8 +126,8 @@ export function RunControls({
           closeOnChoice
           footer={<WhatWaits />}
           label="Approvals for this conversation"
-          onOpenChange={setOpen}
-          open={open}
+          onOpenChange={setModeOpen}
+          open={modeOpen}
           openOnArrow
           sections={[
             {
@@ -158,29 +153,39 @@ export function RunControls({
           }
           triggerClassName={TRIGGER}
         />
-        <SegmentedControl
+        <DisplayMenu
+          closeOnChoice
           label="Level"
-          onChange={(value) => {
-            const level = LEVEL_BOUNDS.find((one) => one.level === value)?.level;
-            if (level !== undefined) controls.setLevel(level);
-          }}
-          parts={[
-            { label: LEVEL_BOUNDS[0].label, value: LEVEL_BOUNDS[0].level },
-            { label: LEVEL_BOUNDS[1].label, value: LEVEL_BOUNDS[1].level },
-            { label: LEVEL_BOUNDS[2].label, value: LEVEL_BOUNDS[2].level },
+          onOpenChange={setLevelOpen}
+          open={levelOpen}
+          openOnArrow
+          sections={[
+            {
+              id: "level",
+              label: "Level",
+              onChange: (value) => {
+                const level = LEVEL_BOUNDS.find((one) => one.level === value)?.level;
+                if (level !== undefined) controls.setLevel(level);
+              },
+              options: LEVEL_BOUNDS.map((bound) => ({
+                detail: levelDetail(bound.level),
+                label: bound.label,
+                value: bound.level,
+              })),
+              value: controls.level,
+            },
           ]}
-          size="compact"
-          value={controls.level}
+          trigger={
+            <>
+              <span className="sr-only">Level: </span>
+              {boundOf(controls.level).label}
+              <Icon name="chevron-down" />
+            </>
+          }
+          triggerClassName={TRIGGER}
         />
         {end === undefined ? null : <div className="ml-auto">{end}</div>}
       </div>
-      <p
-        className={`mt-1 text-xs ${textMutedOnSurface}`}
-        data-testid="run-level-words"
-        title={levelBounds(controls.level)}
-      >
-        {levelWords(controls.level)}
-      </p>
     </div>
   );
 }

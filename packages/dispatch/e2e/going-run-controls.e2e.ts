@@ -99,20 +99,18 @@ test("the level and Approvals chosen in the bar go with the run, and Continue af
   await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
   const controls = bar(page).getByTestId("run-controls");
   await expect(controls).toContainText("Approvals: Ask");
-  await expect(controls.getByTestId("run-level-words")).toHaveText(
-    "Standard: reads more before it answers."
-  );
-  await expect(controls.getByTestId("run-level-words")).toHaveAttribute(
-    "title",
-    "Up to 24 model calls, medium reasoning effort."
-  );
+  const level = controls.getByRole("button", { name: /^Level: /u });
+  await expect(level).toHaveText("Level: Standard");
   await bar(page).screenshot({ path: test.info().outputPath("run-controls.png") });
 
-  const level = controls.getByRole("group", { name: "Level" });
-  await level.getByRole("button", { name: "Deep" }).click();
-  await expect(controls.getByTestId("run-level-words")).toHaveText(
-    "Deep: reads the most and thinks longest, for hard questions."
-  );
+  const chooseLevel = async (name: string) => {
+    await level.click();
+    const levels = page.getByRole("dialog", { name: "Level" });
+    await expect(levels).toContainText("Reads more before it answers.");
+    await levels.getByRole("radio", { name: new RegExp(`^${name}`, "u") }).click();
+    await expect(level).toHaveText(`Level: ${name}`);
+  };
+  await chooseLevel("Deep");
   await controls.getByRole("button", { name: /Approvals/u }).click();
   const menu = page.getByRole("dialog", { name: "Approvals for this conversation" });
   await expect(menu).toContainText("Waits in both modes");
@@ -132,7 +130,7 @@ test("the level and Approvals chosen in the bar go with the run, and Continue af
   await expect(end).toContainText("Stopped at Deep's step limit");
   await bar(page).screenshot({ path: test.info().outputPath("step-limit-stop.png") });
 
-  await level.getByRole("button", { name: "Fast" }).click();
+  await chooseLevel("Fast");
   await end.getByRole("button", { name: "Continue" }).click();
   await expect.poll(() => sent.length).toBe(2);
   expect(sent[1]).toEqual(

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,6 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.IncludedPageLimitText(core.V2ArtifactList, projectArtifactsV2Query{}) + " 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&server{Server: s}).listProjectArtifactsV2,
+		Going:    goingapi.Declared{Of: "/artifacts/{id}", Noun: "document", Label: "name"},
 		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:         projectArtifactsV2Query{},
 		List:          core.V2ArtifactList,

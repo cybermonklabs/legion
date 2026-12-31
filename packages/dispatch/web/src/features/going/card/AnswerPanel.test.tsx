@@ -10,7 +10,7 @@ import {
   GOING_EVENT_TEXT,
   GOING_EVENT_WAIT,
 } from "@legion/contracts";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -332,6 +332,18 @@ test("an answer that ended citing nothing and drawing no block says it rests on 
   expect(screen.getByTestId("going-answer-no-source").textContent).toBe(
     "This answer rests on no source."
   );
+});
+
+test("an answer that says it answers from general knowledge keeps that one line and adds no no-source note", () => {
+  for (const said of [
+    "The full answer answers this from general knowledge.",
+    "Two are open: DEMO-12 and DEMO-13. The full answer answers the rest from general knowledge.",
+  ]) {
+    draw(answerOf([text(said), end(0)]));
+    expect(screen.getByTestId("going-answer-text").textContent).toBe(said);
+    expect(screen.queryByTestId("going-answer-no-source")).toBeNull();
+    cleanup();
+  }
 });
 
 test("an answer waiting on the model service says until when, and its next text ends the wait", () => {
