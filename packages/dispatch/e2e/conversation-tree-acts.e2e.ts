@@ -4,8 +4,9 @@
  *  person's own question and post again as they stood, no state word is cut seven levels down at
  *  800 and 390 px, a session's own title names its rows, the tree mode's views carry no margin,
  *  a tab pulled up the tab bar by an answer moves nothing under it, a row's open menu is
- *  drawn whole and takes a real pointer, and a post whose mention failed says so with Retry, as
- *  does a reply in an open thread of the Threads tab, on today's issue page and on the new one */
+ *  drawn whole, takes a real pointer, is worked with the keys alone and closes under Search, and a
+ *  post whose mention failed says so with Retry, as does a reply in an open thread of the Threads
+ *  tab, on today's issue page and on the new one */
 
 import { boxSession, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
@@ -1117,6 +1118,95 @@ test("tree-menu-whole: a row's open menu is drawn whole over the rows below it, 
   await items.last().click();
   await expect(menu).toHaveCount(0);
   await expect(page.locator("[data-tree-crumbs]"), "Zoom in, the last item, ran").toBeVisible();
+});
+
+// SLOW(>=2s): one page load; a row's menu opened seven times and worked with the keys.
+test("tree-menu-keys: in a row's open menu the arrows, Home, End and a first letter move the focus, Escape, Tab and Shift+Tab give it back to the row, a second press on the bullet closes it the same way, and an act keeps the focus where the act puts it", async ({
+  page,
+}) => {
+  const key = await newIssue("A menu worked with the keys");
+  const post = await comment(key, `dispatch://${key}`, "A post with a menu.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${post}`);
+  const menu = page.locator("[data-tree-menu]");
+  const act = (name: string) => menu.locator(`[data-tree-menu-act="${name}"]`);
+  const items = menu.getByRole("menuitem");
+  const open = async () => {
+    await row.locator("[data-tree-bullet]").click();
+    await expect(items.first(), "the menu opens on its first act").toBeFocused();
+  };
+
+  await open();
+  await items.last().hover();
+  await expect(items.first(), "the pointer over an act moves no focus").toBeFocused();
+  await page.keyboard.press("End");
+  await expect(items.last(), "End").toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(items.first(), "ArrowDown on the last act").toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(items.last(), "ArrowUp on the first act").toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(items.first(), "Home").toBeFocused();
+  await page.keyboard.press("e");
+  await expect(act("edit"), "the first letter of Edit").toBeFocused();
+
+  for (const close of ["Escape", "Tab", "Shift+Tab"]) {
+    if ((await menu.count()) === 0) await open();
+    await page.keyboard.press(close);
+    await expect(menu, `${close} closes the menu`).toHaveCount(0);
+    await expect(row, `${close} gives the row the focus`).toBeFocused();
+  }
+
+  await open();
+  await row.locator("[data-tree-bullet]").click();
+  await expect(menu, "a second press on the bullet closes the menu").toHaveCount(0);
+  await expect(row, "a second press on the bullet gives the row the focus").toBeFocused();
+
+  for (const name of ["beside", "write"]) {
+    await open();
+    await act(name).focus();
+    await page.keyboard.press("Enter");
+    await expect(menu, `${name} closes the menu`).toHaveCount(0);
+    const field = page.locator("[data-tree-line]").getByRole("textbox", { name: "Row words" });
+    await expect(field, `${name} opens a row with the caret in it`).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-tree-line]")).toHaveCount(0);
+  }
+});
+
+// SLOW(>=2s): one page load; a row's menu opened three times, and Search opened over it.
+test("tree-menu-leaves: Search opened over a row's menu closes the menu, and Escape then closes Search and gives the row the focus; a press on another row's bullet opens that row's menu with the focus in it; a right click on the bullet closes its menu", async ({
+  page,
+}) => {
+  const key = await newIssue("A menu that other things open over");
+  const above = await comment(key, `dispatch://${key}`, "The post above it.");
+  const below = await comment(key, `dispatch://${key}`, "The post whose menu is open.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${below}`);
+  const other = rowOf(page, `comment/${above}`);
+  const menus = page.locator("[data-tree-menu]");
+  const firstItem = menus.getByRole("menuitem").first();
+
+  await row.locator("[data-tree-bullet]").click();
+  await expect(firstItem).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+k");
+  const search = page.getByRole("dialog", { name: "Search" });
+  await expect(search.getByRole("combobox"), "Search has the focus").toBeFocused();
+  await expect(menus, "the menu closes under Search").toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(search, "one Escape closes Search").toHaveCount(0);
+  await expect(row, "the row has the focus again").toBeFocused();
+
+  await row.locator("[data-tree-bullet]").click();
+  await expect(firstItem).toBeFocused();
+  await other.locator("[data-tree-bullet]").click();
+  await expect(menus, "one menu is open").toHaveCount(1);
+  await expect(other.locator("[data-tree-bullet]")).toHaveAttribute("aria-expanded", "true");
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(firstItem, "the other row's menu keeps the focus").toBeFocused();
+
+  await other.locator("[data-tree-bullet]").click({ button: "right" });
+  await expect(menus, "a right click on the bullet closes its menu").toHaveCount(0);
 });
 
 const MANY = ["Waiting on me first", "Waiting on the reader", "Waiting on the build"] as const;

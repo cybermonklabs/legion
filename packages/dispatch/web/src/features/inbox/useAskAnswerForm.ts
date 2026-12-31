@@ -2,7 +2,6 @@ import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-q
 import {
   type Dispatch,
   type FormEvent,
-  type ReactNode,
   type RefObject,
   type SetStateAction,
   useCallback,
@@ -63,6 +62,7 @@ import {
   useFormRefusalFocusOwed,
   useRefusalSurface,
 } from "../doc/form-refusals";
+import type { PlainHeadlineReads } from "../refs/plain-text";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import type { WriteFailure } from "../writes/keyed-write";
@@ -209,7 +209,7 @@ export interface AskAnswerForm {
   readonly approveRefusal: string | null;
   readonly questionBackOut: boolean;
   readonly questionLabel: () => string;
-  readonly questionReads: ReactNode;
+  readonly questionReads: PlainHeadlineReads;
   readonly reasonFieldShownBefore: { current: boolean };
   readonly reasonRequired: boolean;
   readonly requiresReason: (label: string) => boolean;
