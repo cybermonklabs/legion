@@ -45,6 +45,7 @@ type airList struct {
 	numbers []uint64
 	givenUp bool
 	losses  uint64
+	unnamed map[string]int
 
 	isAbandoned, maySignIn bool
 }
@@ -58,14 +59,20 @@ func (w *followWorld) makes(c *airList) native.SessionCallAnswer[native.SessionL
 }
 
 type heardList struct {
-	at     native.SessionListBase
-	topics []string
-	own    map[string]ownWish
-	tried  map[string]ownWish
-	stored map[string]bool
-	added  []string
-	missed []string
-	word   string
+	at      native.SessionListBase
+	topics  []string
+	own     map[string]ownWish
+	tried   map[string]ownWish
+	stored  map[string]bool
+	added   []string
+	missed  []string
+	word    string
+	repeats map[string]int
+}
+
+type heardRemoval struct {
+	list  listNumber
+	saves uint64
 }
 
 func (w ownWish) explains(present bool) bool { return present && w.follows || !present && w.ends }
@@ -103,6 +110,8 @@ type followWorld struct {
 	removals       map[string]int
 	toldRemovals   map[string]int
 	toldAgain      map[string]map[uint64]bool
+	heardRemovals  map[string]heardRemoval
+	repeated       map[string]map[int]bool
 	overtaken      map[uint64]int
 	overtakenAt    map[uint64]time.Time
 	overtakenLists int
@@ -213,7 +222,7 @@ func newFollowWorld() *followWorld {
 		now: boxStart, log: "l1", seq: 10, has: true, topics: []string{topicC}, takenOff: map[string]string{}, closed: map[string]bool{}, unjudged: map[string]bool{},
 		disk:     followDisk{saved: followRecord{followed: followed{topics: []string{topicC}}}, pending: map[string]followChange{}, followed: map[string]bool{topicC: true}},
 		room:     9,
-		removals: map[string]int{}, toldRemovals: map[string]int{}, toldAgain: map[string]map[uint64]bool{},
+		removals: map[string]int{}, toldRemovals: map[string]int{}, toldAgain: map[string]map[uint64]bool{}, heardRemovals: map[string]heardRemoval{}, repeated: map[string]map[int]bool{},
 		overtaken: map[uint64]int{}, overtakenAt: map[uint64]time.Time{}, inSilence: map[string]bool{}, asks: map[string]int{},
 		wants: map[string]bool{topicC: true}, foreign: map[string]bool{}, told: map[string]int{}, again: map[string]int{}, gave: map[uint64]bool{}, beyond: map[string]bool{}, waiting: map[string]bool{}, isMade: map[string]bool{}, carried: map[string]int{}, isSilent: map[string]bool{},
 		write: callID(10), entries: map[uint64]string{10: callID(10)}, context: "ours", foreignContext: "ours",
@@ -255,6 +264,9 @@ func (w *followWorld) starts() {
 	w.news, w.asked, w.air, w.early, w.beat, w.quiet, w.endedAt = nil, false, nil, nil, nil, time.Time{}, time.Time{}
 	w.lists, w.toldOn, w.stored, w.storedHere, w.token, w.heldRights, w.isFresh = nil, map[string]bool{}, map[uint64]bool{}, map[string]bool{}, false, "", true
 	w.out, w.before, w.given, w.settled, w.owesQuestion, w.beatOff = nil, map[string]ownWish{}, map[uint64]bool{}, map[uint64]bool{}, false, map[string]bool{}
+	for t, heard := range w.heardRemovals {
+		w.heardRemovals[t] = heardRemoval{list: heard.list}
+	}
 	w.namedOff, w.added, w.isSplit = nil, nil, false
 	w.isAnswered, w.overtookSaved = map[uint64]bool{}, map[string]bool{}
 	for t, c := range w.disk.pending {
@@ -660,7 +672,8 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 		w.fails("%d lists go out in one moment", w.sentNow)
 	}
 	for _, t := range append(slices.Clone(r.Add), r.Remove...) {
-		number := w.disk.pending[t].number
+		c, _ := w.waits(t)
+		number := c.number
 		if at, isOvertaken := w.overtakenAt[number]; isOvertaken && !r.Whole && w.overtaken[number] > 1 && w.now.Before(at.Add(5*time.Second)) {
 			w.fails("the change of %s goes again without a pause after %d times \"changed\"", t, w.overtaken[number])
 		}
@@ -754,6 +767,18 @@ func (w *followWorld) waits(topic string) (followChange, bool) {
 		return c, true
 	}
 	return w.unsaved(topic)
+}
+
+func (w *followWorld) everyWait() []followChange {
+	waits := slices.Collect(maps.Values(w.disk.pending))
+	for _, n := range w.core.news {
+		for _, c := range n.changes {
+			if _, pending := w.disk.pending[c.topic]; !pending {
+				waits = append(waits, c)
+			}
+		}
+	}
+	return waits
 }
 
 func (w *followWorld) carriesANewWord(before *airList, r native.SessionListRequest) bool {
@@ -1123,7 +1148,7 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 			for _, t := range c.request.Add {
 				w.storedHere[t] = true
 			}
-			waits, isShared := slices.Collect(maps.Values(w.disk.pending)), slices.ContainsFunc(w.parts, func(number uint64) bool { return w.overtook[number] })
+			waits, isShared := w.everyWait(), slices.ContainsFunc(w.parts, func(number uint64) bool { return w.overtook[number] })
 			isPart := func(c followChange) bool { return !w.settled[c.number] && slices.Contains(w.parts, c.number) }
 			if !isOpen && len(c.request.Saved)+len(w.disk.saved.takenOff) == 0 && !slices.ContainsFunc(waits, func(c followChange) bool {
 				return isShared && isPart(c) || !w.settled[c.number] && (w.overtaken[c.number] > 0 || w.overtook[c.number])
@@ -1152,7 +1177,12 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 }
 
 func (w *followWorld) hearsList(c *airList, r *native.SessionListResult) heardList {
-	l := heardList{at: r.List.SessionListBase, topics: r.List.Topics, own: map[string]ownWish{}, tried: maps.Clone(w.before), stored: map[string]bool{}, added: r.Added, word: r.PathChangeSaved}
+	l := heardList{at: r.List.SessionListBase, topics: r.List.Topics, own: map[string]ownWish{}, tried: maps.Clone(w.before), stored: map[string]bool{}, added: r.Added, word: r.PathChangeSaved, repeats: map[string]int{}}
+	for t := range reasons(r.List.TakenOff) {
+		if removal, isUnnamed := c.unnamed[t]; isUnnamed {
+			l.repeats[t] = removal
+		}
+	}
 	for _, no := range r.Refused {
 		if !slices.Contains(c.request.Add, no.Topic) {
 			l.missed = append(l.missed, no.Topic)
@@ -1204,7 +1234,7 @@ func (w *followWorld) owesSaved() bool {
 func (w *followWorld) agent(topic string, ends bool) {
 	if !w.over {
 		_, waits := w.waits(topic)
-		for _, c := range w.disk.pending {
+		for _, c := range w.everyWait() {
 			waits = waits || w.overtaken[c.number] > 0 || slices.ContainsFunc(c.before, func(old followChange) bool { return w.overtaken[old.number] > 0 })
 		}
 		owesSaved := w.owesSaved()
@@ -1223,7 +1253,7 @@ func (w *followWorld) agent(topic string, ends bool) {
 }
 
 func (w *followWorld) agentAlone(topic string, ends bool) {
-	if !slices.ContainsFunc(slices.Collect(maps.Values(w.disk.pending)), func(c followChange) bool { return !c.ends && !w.settled[c.number] }) {
+	if !slices.ContainsFunc(w.everyWait(), func(c followChange) bool { return !c.ends && !w.settled[c.number] }) {
 		w.alone, w.isSplit = false, false
 	}
 	have, waits := w.disk.pending[topic]
@@ -1257,9 +1287,35 @@ func (w *followWorld) mayTellAgain(losses uint64) {
 	}
 }
 
-func (w *followWorld) isTakenOff(t string) {
+func (w *followWorld) namesNoRemoval(h followBeat) {
+	named := reasons(h.takenOff)
+	for t, heard := range w.heardRemovals {
+		if h.saves < heard.saves || h.list.logID != heard.list.logID || h.list.seq <= heard.list.seq || named[t] != "" {
+			continue
+		}
+		for _, c := range w.out {
+			if c.unnamed == nil {
+				c.unnamed = map[string]int{}
+			}
+			c.unnamed[t] = w.removals[t]
+		}
+	}
+}
+
+func (w *followWorld) isTakenOff(t string, at *native.SessionListBase) {
+	for _, l := range w.lists[:w.heardUpTo(at)] {
+		if removal, repeats := l.repeats[t]; repeats {
+			if w.repeated[t] == nil {
+				w.repeated[t] = map[int]bool{}
+			}
+			w.repeated[t][removal] = true
+		}
+	}
+	if at != nil {
+		w.heardRemovals[t] = heardRemoval{listNumber{at.LogID, at.ListSeq}, w.core.saves + 1}
+	}
 	w.toldRemovals[t]++
-	if w.toldRemovals[t] > w.removals[t]+len(w.toldAgain[t]) {
+	if w.toldRemovals[t] > w.removals[t]+len(w.toldAgain[t])+len(w.repeated[t]) {
 		w.fails("the host hears of %d removals of %s, and the service has made %d", w.toldRemovals[t], t, w.removals[t])
 	}
 	c, waits := w.disk.pending[t]
@@ -1319,7 +1375,7 @@ func (w *followWorld) saves() {
 		}
 		for t, reason := range n.takenOff {
 			if reason != changedElsewhere {
-				w.isTakenOff(t)
+				w.isTakenOff(t, n.list.at)
 			} else if w.disk.saved.takenOff[t] != reason {
 				w.told["taken off: "+t+": "+reason]++
 			}
@@ -1835,6 +1891,7 @@ func (w *followWorld) happens(event string) (happened bool) {
 			for t := range reasons(h.takenOff) {
 				w.beatOff[t] = true
 			}
+			w.namesNoRemoval(h)
 		}
 		before := w.core.log
 		w.core.beats(h, w.now)

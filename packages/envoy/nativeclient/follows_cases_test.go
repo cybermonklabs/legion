@@ -304,6 +304,31 @@ func TestFollows_FO12_ATopicIsTakenOff(t *testing.T) {
 	}
 }
 
+func TestFollows_FO12_OnlyANewerListWithoutTheRemovalLetsALateAnswerRepeatIt(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		between []string
+		most    int
+	}{
+		"a newer list without it":           {[]string{"another program follows C", "a heartbeat goes out", "the heartbeat is answered"}, 2},
+		"a newer list that no answer named": {[]string{"another program follows C"}, 1},
+		"no newer list":                     {nil, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newFollowWorld()
+			w.plays(t, "C is closed", "C is open again", "another program stays ahead", "the answer is lost")
+			w.plays(t, run.between...)
+			w.plays(t, "time passes", "an earlier list is answered")
+			w.settles()
+			if told := w.toldRemovals[topicC]; w.wrong != "" || told < 1 || told > run.most {
+				t.Fatalf("the host hears of the removal %d times, want once and at most %d times: %s", told, run.most, w.wrong)
+			}
+			w.follows(t, topicC, run.between != nil)
+		})
+	}
+}
+
 func TestFollows_FO14_AnOlderAnswerIsNoneToANewerWish(t *testing.T) {
 	t.Parallel()
 	w := signsIn(t)

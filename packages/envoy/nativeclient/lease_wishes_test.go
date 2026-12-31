@@ -2023,3 +2023,36 @@ func TestLeaseAnOlderLeaseIsGivenBackWheneverItComes(t *testing.T) {
 		}
 	}
 }
+
+func TestLeaseALookGoesBehindADenialInItsPlace(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.isNotAllowed(h.changes, scriptTime(10))
+	went := h.goesAll(10)
+	h.answered(went["read"], leaseOf(leaseMine, 1), scriptTime(10.25))
+	if went["release"] == 0 {
+		went = h.goesAll(10.25)
+	}
+	h.answered(went["release"], leaseAnswer{result: "superseded"}, scriptTime(10.5))
+	at := scriptTime(10.5)
+	if due := h.next(at, leaseMail{}); due.call.verb == "" && !due.at.IsZero() {
+		at = due.at
+	}
+	if due := h.next(at, leaseMail{}); due.call.verb != "read" || at.After(scriptTime(16)) {
+		t.Errorf("the epoch is superseded, and at %v %+v goes to ask who has the role", at.Sub(leaseStart), due.call)
+	}
+}
+
+func TestLeaseALostRoleIsPendingWithTheReadThatNamesTheProcess(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.claim(false, scriptTime(10))
+	h.goesAt(10, "claim")
+	h.endsAt(11, "superseded")
+	h.goesAt(11, "read")
+	h.waited(scriptTime(16))
+	h.heardLast(heardLost, leaseHolder{})
+	h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(17)), leaseOf(leasePast, 2), scriptTime(17.25))
+	h.heardLast(heardPending, leasePast)
+	if !h.isWishOpen() {
+		t.Error("another process of the session ends the wish")
+	}
+}
