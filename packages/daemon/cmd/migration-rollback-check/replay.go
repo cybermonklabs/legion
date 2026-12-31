@@ -368,10 +368,13 @@ var replayPackages = []string{
 }
 
 type replayCase struct {
-	pkg    string
-	result string
-	lines  []string
-	clone  bool
+	pkg     string
+	result  string
+	lines   []string
+	reports []string
+	clone   bool
+	logging bool
+	trace   bool
 }
 
 type replaySuite struct {
@@ -389,6 +392,33 @@ func (suite replaySuite) hasTestFailures() bool {
 }
 
 var replayTraceCount = regexp.MustCompile(`^sqlcheck: [0-9]+ statements sent under a tree scope; `)
+
+var (
+	replayTestLine = regexp.MustCompile(`^\s*\S+\.go:\d+:(?:\s|$)`)
+	replayReport   = regexp.MustCompile(`^--- (?:FAIL|PASS): `)
+	replayCrash    = regexp.MustCompile(`^(?:panic: |fatal error: |SIGQUIT: |\*\*\* Test killed)`)
+)
+
+func (test *replayCase) read(output string) {
+	raw := strings.TrimRight(output, "\r\n")
+	line := strings.TrimSpace(raw)
+	continued := test.logging && strings.HasPrefix(raw, "        ")
+	test.logging = false
+	switch {
+	case strings.Contains(line, replayClone):
+		test.clone = true
+	case test.trace, replayCrash.MatchString(line):
+		test.trace = true
+		if line != "" {
+			test.lines = append(test.lines, line)
+		}
+	case replayReport.MatchString(line):
+		test.reports = append(test.reports, line)
+	case continued, replayTestLine.MatchString(raw):
+		test.logging = true
+		test.lines = append(test.lines, line)
+	}
+}
 
 func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 	suite := replaySuite{cases: map[string]*replayCase{}, packages: map[string]*replayCase{}}
@@ -424,16 +454,19 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 		case "pass", "fail", "skip":
 			test.result = event.Action
 		}
+		if event.Test != "" {
+			if event.Action == "output" {
+				test.read(event.Output)
+			}
+			continue
+		}
 		line := strings.TrimSpace(event.Output)
 		switch {
 		case strings.Contains(line, replayClone):
 			test.clone = true
 		case strings.HasPrefix(line, replayMarker), strings.HasPrefix(line, "testdb: migrated template "):
-			// The test runner can attribute fixture progress to any active test.
 		case replayTraceCount.MatchString(line), strings.HasPrefix(line, "sqlcheck: no statement was sent under a tree scope,"):
-			// The trace reports failure details separately from these counters.
 		case line == "PASS", line == "FAIL", strings.HasPrefix(line, "ok\t"), strings.HasPrefix(line, "FAIL\t"):
-			// Package result events already record these status lines.
 		case line != "" && !strings.HasPrefix(line, "===") && !strings.HasPrefix(line, "---"):
 			test.lines = append(test.lines, line)
 		}
@@ -455,8 +488,8 @@ var volatileReplayText = []struct {
 	{regexp.MustCompile(`\b[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b`), "<uuid>"},
 }
 
-func (test *replayCase) diagnostic() string {
-	message := strings.Join(test.lines, "\n")
+func replayDiagnostic(lines []string) string {
+	message := strings.Join(lines, "\n")
 	if message == "" {
 		return "no direct diagnostic (see any failing subtests)"
 	}
@@ -464,6 +497,21 @@ func (test *replayCase) diagnostic() string {
 		message = volatile.pattern.ReplaceAllString(message, volatile.replacement)
 	}
 	return message
+}
+
+func (suite replaySuite) diagnostic(name string) string {
+	var reports []string
+	for key, test := range suite.cases {
+		if key == name || strings.HasPrefix(key, name+"/") {
+			reports = append(reports, test.reports...)
+		}
+	}
+	slices.SortFunc(reports, func(a, b string) int {
+		_, a, _ = strings.Cut(a, ": ")
+		_, b, _ = strings.Cut(b, ": ")
+		return strings.Compare(a, b)
+	})
+	return replayDiagnostic(append(slices.Clone(suite.cases[name].lines), reports...))
 }
 
 func (suite replaySuite) validate(schema string) error {
@@ -518,11 +566,11 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 		case next.result == "skip" && old.result != "skip":
 			problems = append(problems, fmt.Errorf("%s skipped on the candidate-migrated schema", name))
 		case next.result == "fail" && old.result != "fail":
-			problems = append(problems, fmt.Errorf("previous daemon test failed after the candidate migrations: %s\n%s", name, next.diagnostic()))
-		case next.result == "fail" && old.diagnostic() != next.diagnostic():
-			problems = append(problems, fmt.Errorf("%s failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", name, old.diagnostic(), next.diagnostic()))
+			problems = append(problems, fmt.Errorf("previous daemon test failed after the candidate migrations: %s\n%s", name, migrated.diagnostic(name)))
+		case next.result == "fail" && baseline.diagnostic(name) != migrated.diagnostic(name):
+			problems = append(problems, fmt.Errorf("%s failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", name, baseline.diagnostic(name), migrated.diagnostic(name)))
 		case next.result == "fail":
-			fmt.Fprintf(out, "%s not covered: fails on the untouched %s schema\n%s\n", name, release, next.diagnostic())
+			fmt.Fprintf(out, "%s not covered: fails on the untouched %s schema\n%s\n", name, release, migrated.diagnostic(name))
 		case old.result == "pass" && next.result == "pass" && next.clone:
 			covered[next.pkg] = true
 			withClone++
@@ -535,10 +583,10 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 		old, next := baseline.packages[pkg], migrated.packages[pkg]
 		if old != nil && next != nil && next.result == "fail" {
 			switch {
-			case old.result != "fail", old.diagnostic() != next.diagnostic():
-				problems = append(problems, fmt.Errorf("%s package failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", pkg, old.diagnostic(), next.diagnostic()))
+			case old.result != "fail", replayDiagnostic(old.lines) != replayDiagnostic(next.lines):
+				problems = append(problems, fmt.Errorf("%s package failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", pkg, replayDiagnostic(old.lines), replayDiagnostic(next.lines)))
 			case len(next.lines) > 0:
-				fmt.Fprintf(out, "%s package not covered: fails on the untouched %s schema\n%s\n", pkg, release, next.diagnostic())
+				fmt.Fprintf(out, "%s package not covered: fails on the untouched %s schema\n%s\n", pkg, release, replayDiagnostic(next.lines))
 			}
 		}
 		if !covered[pkg] {

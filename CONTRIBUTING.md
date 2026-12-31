@@ -137,6 +137,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Whenever there are new migrations, the check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.
   It reports identical failures on both schemas as uncovered cases.
+  A failure is identical when the testing package wrote the same output for the test on both schemas:
+  the result lines of the test and its subtests, the test's `<file>.go:<line>:` messages, and any panic or timeout with its goroutine trace.
+  Log lines that other code writes during the test are not compared.
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
   The check reports how many passing tests used that template.
   For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
