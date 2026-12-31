@@ -290,10 +290,10 @@ func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *test
 	attempt := dispatch.WorkflowAttempt{ID: identity.Attempt, TaskKey: identity.Task,
 		Launches: []dispatch.WorkflowLaunch{{Number: identity.Launch, Session: claimState.Session, Placement: place}}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{attempt}}
-	if !outsideTaskSessionOwnsLaunch(claimState, held, team) || !taskSessionPlacementMatches(snapshot, claimState.Tree, claimState, []store.SavedTaskLaunch{held}, held, attempt, place.Repository) {
+	if !taskSessionOwnsLaunch(claimState, held, team) || !taskSessionPlacementMatches(snapshot, claimState.Tree, claimState, []store.SavedTaskLaunch{held}, held, attempt, place.Repository) {
 		t.Fatal("the matching bound process cannot be reused")
 	}
-	if outsideTaskSessionOwnsLaunch(claimState, held, "different-team") {
+	if taskSessionOwnsLaunch(claimState, held, "different-team") {
 		t.Fatal("the same physical workspace let a different team reuse the launch")
 	}
 	newAttempt := dispatch.WorkflowAttempt{ID: "another-attempt", TaskKey: "check", Launches: []dispatch.WorkflowLaunch{{
@@ -303,7 +303,7 @@ func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *test
 	wanted := held
 	wanted.Attempt = newAttempt.ID
 	wanted.Task = newAttempt.TaskKey
-	if !outsideTaskSessionOwnsLaunch(claimState, wanted, team) {
+	if !taskSessionOwnsLaunch(claimState, wanted, team) {
 		t.Fatal("the placement test did not hold the owner and process fixed")
 	}
 	if taskSessionPlacementMatches(snapshot, claimState.Tree, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, place.Repository) {
@@ -313,7 +313,7 @@ func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *test
 		Workspace: place.Workspace, PlaceKey: place.PlaceKey, Repository: "example-org/other",
 	}
 	snapshot.Attempts[1] = newAttempt
-	if !outsideTaskSessionOwnsLaunch(claimState, wanted, team) {
+	if !taskSessionOwnsLaunch(claimState, wanted, team) {
 		t.Fatal("the repository control must keep the owner and process fixed")
 	}
 	if taskSessionPlacementMatches(snapshot, claimState.Tree, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, "example-org/other") {

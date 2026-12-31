@@ -1250,18 +1250,26 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, sta
 	if starting.Err() != nil {
 		return err
 	}
-	var missing runtime.MissingCheckout
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
-		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrAwaitingPodRound) || errors.As(err, &missing) {
+		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrAwaitingPodRound) {
 		m.claim.State = StateQueued
 		if unwritten := m.persist(starting); unwritten != nil {
 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
 		}
 		return err
 	}
+	var missing runtime.MissingCheckout
+	checkoutUnavailable := errors.As(err, &missing)
+	if checkoutUnavailable && missing.CheckoutMismatchRevision() == "" {
+		m.claim.State = StateQueued
+		return errors.Join(err, m.persist(ctx))
+	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
 		return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
+	}
+	if checkoutUnavailable {
+		m.claim.State = StateQueued
 	}
 	return errors.Join(err, m.persist(ctx))
 }
@@ -3464,7 +3472,10 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 
 func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseKind) error {
 	m.finishTaskProcessEnd()
-	if !m.claim.DeathCharged && cause != runtime.DeathMissingCheckout {
+	if cause == runtime.DeathMissingCheckout {
+		return m.finishTaskLaunchFailure(ctx, runtime.OutcomeLaunchFailed)
+	}
+	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
 		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
 			return m.persistFailedClaim(ctx, CauseDied, "deaths with work outstanding ran out")
