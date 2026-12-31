@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func patchDefaultRepositoryV2(t *testing.T, handler http.Handler, project string, value any) *httptest.ResponseRecorder {
@@ -35,16 +38,32 @@ func patchedDefaultRepository(t *testing.T, what string, response *httptest.Resp
 // default_repo; a project with none carries no member. The value the project holds already,
 // in another spelling, changes nothing and appends no event, and a change appends one
 // project.updated. null clears it, and a second null appends nothing. A patch that names other
-// members and not default_repository leaves it as it stands.
+// members and not default_repository leaves it as it stands. A change to a repository reads that
+// repository from GitHub once, and no other patch reads one.
 // If this test fails because it is brittle, delete it.
 func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	github := apitest.SpecSourceFake("acme/widgets", "acme/gadgets")
+	var reads []string
+	options := testserver.ArchitectureAppOptions(t, github)
+	options.GithubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: github.Handler(t).ServeHTTP, Record: func(r *http.Request) {
+		if repository, _ := path.Match("/repos/*/*", r.URL.Path); repository {
+			reads = append(reads, r.URL.Path)
+		}
+	}})
+	handler, database, _ := testserver.NewTestServer(t, options)
 	apitest.CreateTestProject(t, handler, "CORE", "BARE")
+	requireReads := func(what string, want ...string) {
+		t.Helper()
+		if !slices.Equal(reads, want) {
+			t.Fatalf("after %s GitHub was asked for the repositories %q, want %q", what, reads, want)
+		}
+	}
 
 	if got, present := patchedDefaultRepository(t, "the set", patchDefaultRepositoryV2(t, handler, "CORE", "Acme/Widgets.git")); !present || got != `"acme/widgets"` {
 		t.Fatalf("the set answered default_repository %s (present %v), want \"acme/widgets\"", got, present)
 	}
+	requireReads("the set", "/repos/acme/widgets")
 	core := testserver.V2ProjectMembers(t, handler, "CORE")
 	if got := string(core["default_repository"]); got != `"acme/widgets"` {
 		t.Fatalf("GET /api/v2/projects lists CORE's default_repository %s, want \"acme/widgets\": %v", got, core)
@@ -68,6 +87,7 @@ func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 	if updates := apitest.ProjectUpdates(t, database, "CORE"); updates != 1 {
 		t.Fatalf("the same value again left %d project events, want the set's one", updates)
 	}
+	requireReads("the same value again", "/repos/acme/widgets")
 
 	if got, present := patchedDefaultRepository(t, "the clear", patchDefaultRepositoryV2(t, handler, "CORE", nil)); present {
 		t.Fatalf("the clear answered default_repository %s, want no member", got)
@@ -82,12 +102,15 @@ func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 	if updates := apitest.ProjectUpdates(t, database, "CORE"); updates != 2 {
 		t.Fatalf("a second clear left %d project events, want the two already there", updates)
 	}
+	requireReads("the clears", "/repos/acme/widgets")
 
 	patchedDefaultRepository(t, "a set before a patch of the gated steps", patchDefaultRepositoryV2(t, handler, "CORE", "acme/gadgets"))
+	requireReads("the change", "/repos/acme/widgets", "/repos/acme/gadgets")
 	if got, _ := patchedDefaultRepository(t, "a patch of the gated steps alone", apitest.DispatchRequest(t, handler, http.MethodPatch,
 		"/api/v2/projects/CORE", map[string]any{"gated_steps": []string{"spec"}}, "alice")); got != `"acme/gadgets"` {
 		t.Fatalf("a patch of the gated steps alone answered default_repository %s, want \"acme/gadgets\" as it stood", got)
 	}
+	requireReads("a patch of the gated steps alone", "/repos/acme/widgets", "/repos/acme/gadgets")
 	if updates := apitest.ProjectUpdates(t, database, "BARE"); updates != 0 {
 		t.Fatalf("BARE holds %d project events, want none: no write named it", updates)
 	}
