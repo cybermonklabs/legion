@@ -580,3 +580,37 @@ func TestEndMaintenanceEndsAPassWhoseGitWaits(t *testing.T) {
 		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass that EndMaintenance ended", st.Maintenance, ok)
 	}
 }
+
+// TestNoMaintenancePassStartsAfterEndMaintenance: once EndMaintenance has returned, a request whose
+// work makes a pass due starts none, so a wait for the passes that follows it while requests still
+// run has no pass added to it.
+func TestNoMaintenancePassStartsAfterEndMaintenance(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	main := o.SHA("main")
+	h := conflicts.NewHandler(t.TempDir(), o.URL(), 1)
+	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	forward := func() {
+		t.Helper()
+		r, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: main, Pairs: []conflicts.ForwardMergePair{{From: main, To: main}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Answers[0].Error != "" {
+			t.Fatalf("pair %s: %s", main, r.Answers[0].Error)
+		}
+	}
+	forward()
+	conflicts.EndMaintenance(h)
+	if err := conflicts.MaintainAfter(h, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	forward()
+	conflicts.WaitMaintenance(h)
+	if st, ok := conflicts.Stats(h, "o/r"); !ok || len(st.Maintenance) != 0 {
+		t.Fatalf("maintenance stats = %+v (ok=%v), want no pass after EndMaintenance", st.Maintenance, ok)
+	}
+}

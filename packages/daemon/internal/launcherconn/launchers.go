@@ -25,6 +25,9 @@ const (
 	cancelBound = 30 * time.Second
 )
 
+// AgentNewTries is how many times in a row an agent run tries again after a model error.
+const AgentNewTries = 6
+
 // Launchers holds the connection that each claim's launcher has open. podReport gets what a launcher
 // reports about its pod. It and Reported run in the reader of that launcher's connection.
 type Launchers struct {
