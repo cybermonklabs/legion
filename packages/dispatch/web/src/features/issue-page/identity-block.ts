@@ -78,10 +78,11 @@ export function bringOnScreen(element: HTMLElement): void {
   const { clear, floor } = roomOnScreen();
   const box = element.getBoundingClientRect();
   if (box.top >= clear && box.bottom <= floor) return;
+  const spare = floor - clear - box.height;
   moveTheBox(
     null,
-    box.bottom > floor && box.height <= floor - clear
-      ? box.bottom - floor + CLEARANCE
+    box.bottom > floor && spare >= 0
+      ? box.bottom - floor + Math.min(CLEARANCE, spare / 2)
       : box.top - clear - CLEARANCE
   );
 }
