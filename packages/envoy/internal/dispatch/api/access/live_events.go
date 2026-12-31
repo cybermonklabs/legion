@@ -301,8 +301,7 @@ var liveEventVisibleSQL = `(case when ` + store.UnjudgedEventTypeSQL("e.type") +
 	when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
 	when e.type = '` + model.UserAgentStateUpdatedEventType + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
 	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then
-		case when e.type like 'message.%' then (select ` + access.PartyClause("stated.parties", liveEventReaderSQL) + `
-			from (select ` + access.MessagePartiesSQL(liveEventMessageSQL) + ` as parties offset 0) stated)
+		case when e.type like 'message.%' then ` + access.DirectEventClause("e.type", liveEventMessageSQL, liveEventReaderSQL) + `
 		else ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + ` end
 	else ` + liveEventOfEveryProjectSQL + ` end)`
 
