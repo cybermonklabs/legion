@@ -17,6 +17,8 @@ declare global {
     __threadsFirstRows?: number;
     __threadsHeldFrames?: number;
     __threadsMovedFrames?: number;
+    __heldLog?: string[];
+    __note?: (words: string) => void;
   }
 }
 
@@ -75,6 +77,20 @@ async function pageOf(read: ListRead, response: Response) {
 
 async function watchPage(page: Page, key: string): Promise<Watch> {
   await page.addInitScript(() => {
+    const Native = window.IntersectionObserver;
+    window.IntersectionObserver = class extends Native {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        super((entries, observer) => {
+          const root = options?.root;
+          if (root instanceof Element && root.hasAttribute("data-issue-threads-scroller")) {
+            const inside = entries.filter((entry) => entry.isIntersecting).length;
+            const age = Math.round(performance.now() - (entries[0]?.time ?? 0));
+            window.__note?.(`io ${options?.rootMargin} entries ${entries.length} in ${inside} age ${age}`);
+          }
+          callback(entries, observer);
+        }, options);
+      }
+    };
     const tasks: { duration: number; startTime: number }[] = [];
     window.__threadsLongTasks = tasks;
     new PerformanceObserver((list) => {
@@ -178,6 +194,30 @@ async function watchHeldFrames(page: Page): Promise<void> {
     const box = ul.closest("[data-issue-threads-scroller]");
     let top = box?.scrollTop ?? 0;
     let last: { readonly row: Element; readonly top: number } | undefined;
+    const log: string[] = [];
+    const dumps: string[] = [];
+    window.__heldLog = dumps;
+    const note = (words: string) => {
+      log.push(`${performance.now().toFixed(1)} ${words}`);
+      if (log.length > 45) log.shift();
+    };
+    window.__note = note;
+    box?.addEventListener("scroll", () => note(`scroll ${Math.round(box.scrollTop)}/${box.scrollHeight}`));
+    document.addEventListener("keydown", (event) => note(`key ${event.key}`), true);
+    document.addEventListener("click", () => note("click"), true);
+    new MutationObserver((records) => {
+      const held: string[] = [];
+      const full: string[] = [];
+      let added = 0;
+      for (const record of records) {
+        if (record.type === "childList") added += record.addedNodes.length;
+        else if (record.target instanceof Element) {
+          const id = (record.target.getAttribute("data-inbox-row") ?? "").slice(-6);
+          (record.target.hasAttribute("data-inbox-row-held") ? held : full).push(id);
+        }
+      }
+      note(`dom added ${added} held ${held.length} [${held.slice(0, 40).join(" ")}] full ${full.length} [${full.slice(0, 40).join(" ")}]`);
+    }).observe(ul, { attributeFilter: ["data-inbox-row-held"], childList: true, subtree: true });
     const frame = () => {
       const scroller = box?.getBoundingClientRect();
       if (scroller !== undefined) {
@@ -204,6 +244,11 @@ async function watchHeldFrames(page: Page): Promise<void> {
           if (row === undefined || row.getBoundingClientRect().top >= scroller.bottom) break;
           if (row.hasAttribute("data-inbox-row-held")) {
             window.__threadsHeldFrames = (window.__threadsHeldFrames ?? 0) + 1;
+            const shownRow = row.getBoundingClientRect();
+            const all = [...rows].slice(low, low + 30);
+            dumps.push(
+              `HELD at ${performance.now().toFixed(1)} row ${index} of ${rows.length} id ${(row.getAttribute("data-inbox-row") ?? "").slice(-6)} first on screen ${low} top ${Math.round(shownRow.top - scroller.top)} of ${Math.round(scroller.height)} scrollTop ${Math.round(box?.scrollTop ?? 0)}/${box?.scrollHeight} heldNext ${all.map((each) => (each.hasAttribute("data-inbox-row-held") ? "h" : "f")).join("")}\n   ${log.join("\n   ")}`
+            );
             break;
           }
         }
@@ -313,6 +358,7 @@ async function threadsHoldTheLargestIssue(
     const full = await list(page).locator("[data-inbox-row]:not([data-inbox-row-held])").count();
     const heldFrames = await page.evaluate(() => window.__threadsHeldFrames ?? -1);
     const movedFrames = await page.evaluate(() => window.__threadsMovedFrames ?? -1);
+    for (const dump of await page.evaluate(() => window.__heldLog ?? [])) console.log(dump);
     const pages = await watch.pages();
     const drawn = await drawnRows(page);
     const returned = new Set(pages.flatMap((read) => read.ids));
