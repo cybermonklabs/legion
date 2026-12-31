@@ -16,8 +16,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
   A change that removes or renames either of those two tests fails the check, as a demotion does, unless the comparison base's `DEMOTION_EXCEPTIONS` lists that label.
   A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
-  The required job runs `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
-  When the workflow receives the repository's `BUILD_SERVICE` secret, it also runs the docs site's checks, `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`, on every pull request that is not a draft, because they read sources from most of the repository.
+  The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
+  When the step has the repository's `BUILD_SERVICE` secret and an OIDC token, it also lists the docs site's checks, `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`, on every pull request that is not a draft, because they read sources from most of the repository.
   GitHub gives no repository secret to a pull request from a fork or from Dependabot, so the workflow does not list them there; a change in `docs/site` still selects that package's small tests, the typecheck and the tag test among them.
   The build service's cache holds their inputs; without it, building those inputs on the runner would add about nine minutes to each run, so the job leaves the docs site build to the docs workflow on `main`.
   `//docs/site:build` carries `no-remote`: it runs on the runner, reads its inputs from the cache and stores no result there.
@@ -26,6 +26,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A mapped package need not exist yet.
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
   Remove a label from `KNOWN_FAILURES` with its repair.
+  When one of the checks that every pull request runs fails on `main`, add its label to `KNOWN_FAILURES`: the selector also reads that list from the tested merge for those checks, unless the change selects the check itself, so the change that adds the label passes without it.
 
 - For some large selections, `prepare-packages` divides that work among `package-part` jobs.
   The required `ci` job checks their results against its own selection of the same merge.

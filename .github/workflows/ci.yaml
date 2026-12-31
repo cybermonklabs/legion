@@ -625,13 +625,6 @@ jobs:
             fi
             selected="$RUNNER_TEMP/affected-targets.txt"
             python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
-            if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
-              printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
-              if [[ ${LEGION_BUILD_SERVICE:-} == true ]]; then
-                printf '%s\n' '//docs/site:typecheck' '//docs/site:build' '//docs/site:build_keeps_no_remote_test' >> "$selected"
-              fi
-              LC_ALL=C sort -u -o "$selected" "$selected"
-            fi
             if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
               python3 -I .github/scripts/ci-larger-parts.py hold "$selected" "$BEP_DIR/not-judged.txt"
             fi

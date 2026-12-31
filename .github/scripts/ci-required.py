@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger]."""
 
+import ast
 import json
 import os
 import re
@@ -83,12 +84,45 @@ BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
 # coverage and still pass. check_demotions refuses that as it refuses a demotion.
 BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
 
+ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
+BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build', '//docs/site:build_keeps_no_remote_test'}
+
 KNOWN_FAILURES = {
 }
 
 
 def git(*args):
     return subprocess.check_output(['git', *args]).decode('utf-8', 'surrogateescape')
+
+
+def listed_failures(commit):
+    """The KNOWN_FAILURES that the commit's ci-required.py lists, read without running that file."""
+    path = '.github/scripts/ci-required.py'
+    if not git('ls-tree', commit, '--', path):
+        return set()
+    unreadable = (f'{path} at {commit} must parse and assign KNOWN_FAILURES a set of label strings: '
+                  'the selector reads that list without running the file.')
+    try:
+        body = ast.parse(git('show', f'{commit}:{path}')).body
+    except SyntaxError:
+        sys.exit(unreadable)
+    values = [node.value for node in body
+              if any(isinstance(target, ast.Name) and target.id == 'KNOWN_FAILURES'
+                     for target in (node.targets if isinstance(node, ast.Assign) else
+                                    [node.target] if isinstance(node, ast.AnnAssign) else []))]
+    if not values:
+        return set()
+    try:
+        labels = ast.literal_eval(values[-1])
+    except (TypeError, ValueError):
+        sys.exit(unreadable)
+    if not (isinstance(labels, (set, dict)) and all(isinstance(label, str) for label in labels)):
+        sys.exit(unreadable)
+    return set(labels)
+
+
+def build_service():
+    return os.environ.get('LEGION_BUILD_SERVICE') == 'true' and bool(os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL'))
 
 
 def tree_files(commit):
@@ -420,9 +454,14 @@ def select(base, head, mode='required'):
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
         vet_native_modules(native, paths, status_pipe)
+        required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
+        listed = (required - labels).intersection(listed_failures(head)).difference(KNOWN_FAILURES)
+        labels.update(required)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
-        labels.difference_update(KNOWN_FAILURES)
+        for label in sorted(listed):
+            print(f'Omitted from required check (this change lists it in KNOWN_FAILURES): {label}', file=sys.stderr)
+        labels.difference_update(KNOWN_FAILURES, listed)
         for module in sorted(modules):
             print(f'Changed module: //{module}', file=sys.stderr)
             labels.update(f'//{module}:{vet}' for vet in VETS[module])

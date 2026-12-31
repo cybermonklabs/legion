@@ -18,7 +18,7 @@ For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launch
 The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 On a pull request it tests the head merged into its base branch, and runs the small, non-manual tests of each changed Bazel package that the comparison base's `.github/scripts/ci-required.py` selects.
 On a staging push it builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
-On a pull request that is not a draft, when the workflow receives the repository's `BUILD_SERVICE` secret, it also runs `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`.
+On a pull request that is not a draft, when the step has the repository's `BUILD_SERVICE` secret and an OIDC token, the selector also lists `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
 By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
