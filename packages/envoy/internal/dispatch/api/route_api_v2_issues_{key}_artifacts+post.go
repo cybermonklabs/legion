@@ -11,7 +11,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/issues/{key}/artifacts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Upload an issue document or file. " + core.ArtifactUploadText + " " + core.ArtifactUploadPreconditionText +
-			" " + artifactUploadRoleText + " " + core.ArtifactUploadAnswerText + " " + core.ArtifactUploadRefusals("") +
+			" " + artifactUploadRoleText + " " + core.ArtifactUploadAnswerText + " " + core.ArtifactUploadRefusals("") + " " + core.DocumentLiveRefusalText +
 			" The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one " +
 			"that does not exist, both decided before the body is stored to disk or parsed; the body is still read and " +
 			"discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead.",
@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Replay:             core.ReplayKeptOrRecovered(s, s.ReplayUpload(s.ReplayedUploadV2)),
 		RefusesClosedOwner: true,
 		Refusals: core.DocumentContentRefusals(
-			core.UploadBodyRefusals(core.IssueMissingRefusal, core.DocumentPreconditionRefusal, roleDocumentNameRefusal, core.DocumentDeletedRefusal,
+			core.UploadBodyRefusals(core.IssueMissingRefusal, core.DocumentPreconditionRefusal, core.DocumentLiveRefusal, roleDocumentNameRefusal, core.DocumentDeletedRefusal,
 				core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.OwnerBusyRefusal)...,
 		),
 	}

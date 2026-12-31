@@ -689,8 +689,8 @@ func isCommitQuery(body []byte) bool {
 	return bytes.EqualFold(bytes.TrimSpace(bytes.TrimRight(body, "\x00")), []byte("commit"))
 }
 
-// A failure is answered 503 only where the request's own transaction bound (core.WithTransactionBound)
-// ended it. TRANSACTION_TIMEOUT is a statement the bound stopped before its COMMIT: by the
+// A failure is answered 503 only where the request's own transaction bound (BoundedTransaction or
+// core.WithTransactionBound) ended it. TRANSACTION_TIMEOUT is a statement the bound stopped before its COMMIT: by the
 // context's deadline, by Postgres's own limits the bound set (query_canceled for statement_timeout,
 // read before the bound's deadline or after it, lock_not_available for lock_timeout, and
 // transaction_timeout's FATAL, 25P04, at a statement or at the COMMIT), or a COMMIT the bound
@@ -804,6 +804,19 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 	var rows int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from unsent_commit_probe`).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("probe rows = %d (%v), want none after the rollback", rows, err)
+	}
+}
+
+// A context that keeps the bound's mark and has lost its deadline, as context.WithoutCancel of a
+// BoundedTransaction context has, sets no limits: there is no bound left to set, and the time left
+// until no deadline would give every statement a limit of 1 ms. It returns before it sends a
+// statement, so the transaction is never read.
+func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {
+	t.Parallel()
+	bounded, cancel := api.BoundedTransactionForTest(context.Background())
+	defer cancel()
+	if err := core.LimitToTransactionBoundForTest(context.WithoutCancel(bounded), nil); err != nil {
+		t.Fatalf("limits under a context with the bound's mark and no deadline: %v, want none set", err)
 	}
 }
 

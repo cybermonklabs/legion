@@ -193,7 +193,7 @@ When the wait ends, the kills that the watch named no process for have one `kill
   a timeout tool that sends SIGKILL;
   `procgroup`'s stop, which sends SIGKILL to a command's process group a second (`StopGrace`) after its SIGTERM (`Configure`, `packages/daemon/internal/procgroup/procgroup.go`);
   the shim's stop, which sends SIGKILL to its agent its grace after its SIGTERM (`terminate`, `packages/daemon/internal/shim/shim.go`);
-  the launcher's sweep, which sends SIGKILL to every process of a role's user namespace and of those nested under it, `role-init` included, at the end of the stop grace and once `role-init` has exited (`sweepUserNamespace`, `packages/daemon/internal/launcher/process_linux.go`);
+  the launcher's sweep, which sends SIGKILL to every process of a role's user namespace and of those nested under it, `role-init` included, at the end of the stop grace and once `role-init` has exited (`endSpaces`, `packages/daemon/internal/launcher/process_linux.go`);
   the Claude bridge's stop, which sends SIGKILL to Claude Code its grace after its SIGTERM (`end`, `packages/daemon/internal/claudebridge/bridge.go`);
   and any `exec.CommandContext` of Legion's, whose default `Cancel` sends SIGKILL when its context ends (`Process.Kill`), and whose `WaitDelay` sends SIGKILL to a process that a `Cancel` of its own asked to stop with SIGTERM and that has not exited by then.
   `procgroup` stops the group when the context of a `legion gh` help, configuration or remote read ends (`ReadHelp` and `gitLines` in `packages/daemon/internal/ghroute/`, and `ghRepoGitConfigRefusal` in `packages/daemon/cmd/legion/gh_gitconfig.go`).

@@ -97,7 +97,7 @@ internal/dispatch/docs.(*Service).settleRetiredUnindexedWindows
 internal/dispatch/docs.(*Service).settleRoomWithin
 internal/dispatch/docs.(*Service).windowDocument
 internal/dispatch/docs.(*Service).windowItem
-internal/dispatch/docs.(*roomReread).tryUnderLock
+internal/dispatch/docs.(*roomLockWaits).tryUnderLock
 internal/dispatch/graphcensus.StateOrphanedGone
 internal/dispatch/graphcensus.StateStaleLensesGone
 internal/dispatch/graphcensus.markStaleBatch

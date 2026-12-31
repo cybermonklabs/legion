@@ -18,33 +18,6 @@ const OwnerLockProtocol = 1
 
 const OwnerLockLegacyWindow = 10 * time.Minute
 
-var deploymentDeliveryEvidenceLock = AdvisoryLock{Key: `hashtext($1), 0`, Arg: "dispatch-delivery-evidence-deployment"}
-
-// LockDeliveryEvidenceForAdmission excludes concurrent evidence writes through the admission
-// commit. Acquire it after the existing graph lock and before taking issue owner locks.
-func LockDeliveryEvidenceForAdmission(ctx context.Context, tx pgx.Tx) error {
-	if err := LockAdvisory(ctx, tx, deploymentDeliveryEvidenceLock); err != nil {
-		return fmt.Errorf("lock delivery evidence for checked admission: %w", err)
-	}
-	return nil
-}
-
-// LockDeliveryEvidence lets evidence writers run together and excludes checked admission until
-// their writes commit. Take it before repository, pull request or owner locks. A transaction
-// that already takes the graph lock exclusively has the required hold.
-func LockDeliveryEvidence(ctx context.Context, tx pgx.Tx) error {
-	if err := LockAdvisoryShared(ctx, tx, deploymentDeliveryEvidenceLock); err != nil {
-		return fmt.Errorf("lock delivery evidence for write: %w", err)
-	}
-	return nil
-}
-
-// QueueLockDeliveryEvidence queues LockDeliveryEvidence before any repository, pull request or owner locks.
-func QueueLockDeliveryEvidence(batch *LockBatch) {
-	statement, args := turnStatement([]turnLock{{advisory: deploymentDeliveryEvidenceLock}}, turnShared)
-	QueueLockWait(batch, "lock delivery evidence for write", statement, args...)
-}
-
 type OwnerKind string
 
 const (
