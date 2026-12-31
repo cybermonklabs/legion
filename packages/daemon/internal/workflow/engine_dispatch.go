@@ -411,7 +411,10 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 	}
 	switch {
 	case controllerStatusWrite(fact) && (fact.Status == "backlog" || fact.Status == "icebox"):
-		if record.VerificationParked(issue) {
+		// A controller's park carried to a root its own park already holds keeps that stop. A park
+		// the record has not taken (a second park after a todo the record missed) is a new stop, and
+		// it ends work that started after the todo.
+		if record.VerificationParked(issue) && ParkCarried(issue, fact) {
 			issue.Status = fact.Status
 			return true, e.keepStatus(ctx, tx, issue, fact)
 		}
@@ -594,10 +597,11 @@ func ParkCarried(issue record.Issue, fact intake.DispatchIssue) bool {
 // ParkNotTaken reports whether fact proves, from the issue's event log (fact.ParkSeq), a move into a
 // parked status from a status outside them that the record has not taken: one after the record's own
 // sequence, or one the record's copy of Dispatch's status shows while the issue still runs. Such a
-// fact is a stop though the record already shows its status. A verification park keeps its own rules.
+// fact is a stop though the record already shows its status. A verification park counts only a move
+// after the record's own sequence: a controller's second park after a todo the record missed.
 func ParkNotTaken(issue record.Issue, fact intake.DispatchIssue) bool {
-	return intake.TaskIssueParked(fact.Status) && fact.ParkSeq > 0 && !record.VerificationParked(issue) &&
-		(fact.ParkSeq > issue.LastDispatchSeq || !intake.TaskIssueParked(issue.Status))
+	return intake.TaskIssueParked(fact.Status) && fact.ParkSeq > 0 &&
+		(fact.ParkSeq > issue.LastDispatchSeq || !record.VerificationParked(issue) && !intake.TaskIssueParked(issue.Status))
 }
 
 // ClosedHere says whether this daemon records the issue closed with its run ended: done, at done,
