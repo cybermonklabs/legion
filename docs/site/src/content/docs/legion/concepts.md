@@ -945,9 +945,9 @@ Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.d
 no daemon boot, and the daemon reads no deployment's production workflows at all.
 A boot that runs another release than the project's last boot, or a release either boot did not record,
 can reissue the current look with a new look identifier: when the open look has none, as the first look
-of a check that an upgrade made from a saved wait has, or when no queued start of the check's role and
-no held task fits the current look and one of them names no look identifier or an old one, or is held
-by a claim of another role.
+of a check that an upgrade made from a saved wait has, or when a queued start of the check's role or a
+task that a claim holds is for the current look of this check but names no look identifier or an old
+one, or is held by a claim of another role, and no such start or task fits the current look.
 No time ends a look:
 it ends when its agent reports it, when the agent's claim fails, when its start is held as above,
 or when the check closes,
