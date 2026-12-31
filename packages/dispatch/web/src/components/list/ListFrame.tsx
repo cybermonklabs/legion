@@ -1,3 +1,4 @@
+import { Icon } from "@legion/design/ui";
 import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import {
   type CSSProperties,
@@ -170,8 +171,10 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
     const { expanded, label, onToggle } = props;
     return (
       <li className={`flex h-9 items-center rounded-md px-2 ${surfaceMutedBg}`}>
-        {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently */}
-        <h2 className={`min-w-0 text-xs font-semibold tracking-wide uppercase ${textMutedOnSurfaceMuted}`}>
+        <h2
+          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+          className={`min-w-0 text-xs font-semibold tracking-wide uppercase ${textMutedOnSurfaceMuted}`}
+        >
           <DisclosureToggle
             compact
             expanded={expanded}
@@ -215,7 +218,9 @@ function TableGroupLine({
             onClick={onToggle}
             type="button"
           >
-            <span className={`w-4 ${textMutedOnSurfaceMuted}`}>{expanded ? "▾" : "▸"}</span>
+            <span className={textMutedOnSurfaceMuted}>
+              <Icon name={expanded ? "chevron-down" : "chevron-right"} />
+            </span>
             {title}
             {continued ? (
               <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>

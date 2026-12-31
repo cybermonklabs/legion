@@ -689,7 +689,11 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	job := mergebot.CICheck
 	mainCache := run.Path == mainCacheWorkflowPath
 	if mainCache {
-		job = "main-cache"
+		part, ok := strings.CutPrefix(name, runner.BazelBEPArtifact+"-")
+		if !ok || part == "" {
+			return nil, fmt.Errorf("artifact %s names no main-cache part", name)
+		}
+		job = "main-cache-" + part
 	}
 	err = c.artifactArchive(ctx, repo, *found, func(archive *zip.Reader) error {
 		var latest workflowRun

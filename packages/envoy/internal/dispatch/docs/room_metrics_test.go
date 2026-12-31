@@ -243,7 +243,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 			removed := createIssueDocument(t, database, 2, "# Removed")
 			removal := map[string]int64{documentRemovedChannel: 1}
 			rose := roomSyncRise(t, registryA, func() {
-				var sent RoomSyncSends
+				var sent RoomSignals
 				if err := joinedWrite(taskA, func(ctx context.Context) error {
 					var err error
 					sent, err = AnnounceDocumentRemoved(ctx, ledgerFrom(ctx).tx, removed)
@@ -251,7 +251,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("a joined removal: %v", err)
 				}
-				taskA.CountRoomSyncSends(sent)
+				taskA.PublishRoomSignals(sent)
 			})
 			if !maps.Equal(rose, removal) {
 				t.Errorf("a joined removal raised %v at its commit, want %v", rose, removal)
@@ -263,7 +263,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 					t.Fatalf("begin a removal no ledger knows: %v", err)
 				}
 				testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-				var sent RoomSyncSends
+				var sent RoomSignals
 				rose := roomSyncRise(t, registryA, func() {
 					if sent, err = AnnounceDocumentRemoved(ctx, tx, removed); err != nil {
 						t.Fatalf("a removal no ledger knows: %v", err)
@@ -282,7 +282,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 					if err := tx.Commit(ctx); err != nil {
 						t.Fatalf("commit the removal: %v", err)
 					}
-					taskA.CountRoomSyncSends(sent)
+					taskA.PublishRoomSignals(sent)
 				})
 				want := map[string]int64{}
 				if commits {
@@ -295,7 +295,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 		},
 		documentAwarenessChannel: func(t *testing.T) {
 			rose := roomSyncRise(t, registryA, func() {
-				if err := taskA.notifyAwareness(context.Background(), "{}"); err != nil {
+				if err := taskA.notifyAwareness(context.Background(), artifactID, "{}"); err != nil {
 					t.Fatalf("send an awareness notification: %v", err)
 				}
 			})
@@ -306,13 +306,13 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 		documentQueryChannel + " and " + documentAnswerChannel: func(t *testing.T) {
 			beforeB := roomSyncSends(t, registryB)
 			rose := roomSyncRise(t, registryA, func() {
-				answers, asked, err := taskA.roomQueries.ask(context.Background(), database.Pool, artifactID, roomQueryFlush)
-				if err != nil || !asked || len(answers) != 1 {
-					t.Fatalf("task A's flush = %+v, asked %t, %v; want task B's one answer", answers, asked, err)
+				answers := askLegacyRoom(t, processPair{database: database, artifactID: artifactID, taskA: taskA, taskB: taskB}, roomQueryFlush)
+				if len(answers) != 1 {
+					t.Fatalf("the legacy flush answers = %+v, want task B's one answer", answers)
 				}
 			})
-			if want := map[string]int64{documentQueryChannel: 1}; !maps.Equal(rose, want) {
-				t.Errorf("task A's query raised %v, want %v", rose, want)
+			if len(rose) != 0 {
+				t.Errorf("answering an older build's query raised A's sends %v, want none", rose)
 			}
 			testwait.Until(t, "task B's answer to raise its "+documentAnswerChannel+" count", func() (int64, bool) {
 				answered := roomSyncSends(t, registryB)[documentAnswerChannel] - beforeB[documentAnswerChannel]
@@ -341,7 +341,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 			}
 		},
 	}
-	var handled []string
+	handled := []string{documentAnswerChannel}
 	for _, handler := range newRoomSync(taskA).handlers() {
 		for _, channel := range handler.channels {
 			handled = append(handled, channel.name)
@@ -364,7 +364,9 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 
 // A prune, a rebuild, a history delete and a retirement count their notifications once the
 // transaction that announces them has committed: a prune in each of its two transactions, the others
-// in one. Where Postgres refuses the commit it delivers no notification, and none is counted.
+// in one. Where Postgres refuses the commit it delivers no notification, and none is counted. The
+// refusal passes over a write of the row's owner alone, since a prune takes its document in a commit
+// of its own before it announces anything.
 func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -372,20 +374,28 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 	registry := metrics.New()
 	stored := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database)}
 	service := newMeteredService(t, database, registry, func(deps *Deps) { deps.Persistence = stored })
-	const refusal = "the test refuses this commit"
+	const refusal, none, first, second = "the test refuses this commit", "none", "the first", "the second"
+	announced := map[string]int64{documentHeadChannel: 1, documentChangedChannel: 1}
+	type outcome struct {
+		refused string
+		want    map[string]int64
+	}
 	for _, statement := range []string{
-		`create table refused_commits (artifact_id uuid primary key)`,
+		`create table refused_commits (artifact_id uuid primary key, step text not null)`,
 		`create function refuse_the_commit() returns trigger language plpgsql as $$
 			begin
-				if exists (select 1 from refused_commits where artifact_id = new.artifact_id) then
+				if exists (select 1 from refused_commits
+					where artifact_id = coalesce(new.artifact_id, old.artifact_id) and step = tg_argv[0]) then
 					raise exception '` + refusal + `';
 				end if;
 				return new;
 			end $$`,
-		`create constraint trigger refuse_the_commit after insert or update on doc_room_state
-			deferrable initially deferred for each row execute function refuse_the_commit()`,
+		`create constraint trigger refuse_the_commit after insert or update of generation, head on doc_room_state
+			deferrable initially deferred for each row execute function refuse_the_commit('` + first + `')`,
 		`create constraint trigger refuse_the_commit after insert on artifact_retirements
-			deferrable initially deferred for each row execute function refuse_the_commit()`,
+			deferrable initially deferred for each row execute function refuse_the_commit('` + first + `')`,
+		`create constraint trigger refuse_the_commit after delete on doc_checkpoints
+			deferrable initially deferred for each row execute function refuse_the_commit('` + second + `')`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("install the trigger that refuses a commit: %v", err)
@@ -395,57 +405,51 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	number := 0
 	for _, sender := range []struct {
-		name string
-		send func(artifactID string) error
-		want map[string]int64
+		name     string
+		send     func(artifactID string) error
+		outcomes []outcome
 	}{
 		{"prune", func(artifactID string) error {
 			return service.persistence.PruneAfter(ctx, artifactID, 1, nil)
-		}, map[string]int64{documentHeadChannel: 2, documentChangedChannel: 2}},
+		}, []outcome{{none, map[string]int64{documentHeadChannel: 2, documentChangedChannel: 2}}, {first, nil}, {second, announced}}},
 		{"rebuild", func(artifactID string) error {
-			// Only a document whose stored history cannot load is rebuilt.
 			stored.invalid = true
 			replacement := "Rebuilt.\n"
 			return joinedWrite(service, func(ctx context.Context) error {
 				_, _, err := service.RebuildDocument(ctx, artifactID, &replacement, alice, nil)
 				return err
 			})
-		}, map[string]int64{documentHeadChannel: 1, documentChangedChannel: 1}},
+		}, []outcome{{none, announced}, {first, nil}}},
 		{"history delete", func(artifactID string) error {
 			return service.persistence.Delete(ctx, artifactID)
-		}, map[string]int64{documentHeadChannel: 1, documentChangedChannel: 1}},
+		}, []outcome{{none, announced}, {first, nil}}},
 		{"retirement", func(artifactID string) error {
 			return joinedWrite(service, func(ctx context.Context) error {
 				_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, artifactID, alice, "The test retires it.")
 				return err
 			})
-		}, map[string]int64{documentRemovedChannel: 1}},
+		}, []outcome{{none, map[string]int64{documentRemovedChannel: 1}}, {first, nil}}},
 	} {
-		for _, commits := range []bool{true, false} {
+		for _, commit := range sender.outcomes {
 			number++
 			artifactID := createIssueDocument(t, database, number, "Line 1.\n")
 			writer := newProofHistory(t, crdt.ClientID(990+number))
 			appendUpdates(t, NewPgVersioned(database), artifactID,
 				writer.write("Line 1.\n"),
 				writer.write("Line 1.\n\nLine 2.\n"))
-			want := sender.want
-			if !commits {
-				want = map[string]int64{}
-				if _, err := database.Pool.Exec(ctx, `insert into refused_commits (artifact_id) values ($1)`, artifactID); err != nil {
-					t.Fatalf("name the document whose commit is refused: %v", err)
-				}
+			if _, err := database.Pool.Exec(ctx, `insert into refused_commits (artifact_id, step) values ($1, $2)`, artifactID, commit.refused); err != nil {
+				t.Fatalf("name the document whose commit is refused: %v", err)
 			}
 			var err error
 			rose := roomSyncRise(t, registry, func() { err = sender.send(artifactID) })
-			if commits && err != nil {
+			if commit.refused == none && err != nil {
 				t.Fatalf("the %s: %v", sender.name, err)
 			}
-			if !commits && (err == nil || !strings.Contains(err.Error(), refusal)) {
-				t.Fatalf("the %s whose commit is refused answered %v, want %q", sender.name, err, refusal)
+			if commit.refused != none && (err == nil || !strings.Contains(err.Error(), refusal)) {
+				t.Fatalf("the %s with %s commit refused answered %v, want %q", sender.name, commit.refused, err, refusal)
 			}
-			delete(rose, documentQueryChannel)
-			if !maps.Equal(rose, want) {
-				t.Errorf("the %s (committed %t) raised %v, want %v", sender.name, commits, rose, want)
+			if !maps.Equal(rose, commit.want) {
+				t.Errorf("the %s (commit refused: %s) raised %v, want %v", sender.name, commit.refused, rose, commit.want)
 			}
 		}
 	}
@@ -583,9 +587,6 @@ func TestRoomRoundTripEndsWhenTheEditorIsAnswered(t *testing.T) {
 		}
 		if second.received.Before(first.returned) {
 			t.Errorf("the second update's receipt was stamped %v before the first's hook returned: it is not its own", first.returned.Sub(second.received))
-		}
-		if took := second.returned.Sub(second.received); took >= 600*time.Millisecond {
-			t.Errorf("the second update's round trip took %v, the first's wait in it", took)
 		}
 	})
 

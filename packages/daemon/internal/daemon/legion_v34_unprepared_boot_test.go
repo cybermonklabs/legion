@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -739,6 +741,11 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 		t.Fatal(err)
 	}
 	board := httputil.NewSingleHostReverseProxy(origin)
+	openAPI, err := exec.CommandContext(t.Context(), testbuild.EnvoyBinary(t, "./cmd/dispatch"),
+		"openapi", "--version", "2", "--out", "-").Output()
+	if err != nil {
+		t.Fatalf("render Dispatch's OpenAPI document: %v", err)
+	}
 	var mu sync.Mutex
 	var accepted *joinedImportRequest
 	var team string
@@ -747,6 +754,10 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := "/api/v2/issues/" + issue
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(openAPI)
+			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
 			writeOutsideTaskTestJSON(t, w, map[string][]dispatch.OutsideTaskGrant{"grants": {}})
 			return
@@ -847,7 +858,11 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 					http.Error(w, "the launch does not name its prepared placement", http.StatusConflict)
 					return
 				}
-				writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: placement})
+				confirmation := report.Confirmation{Placement: placement}
+				if r.URL.Query().Get("report_write_route") == report.DurableWriteRoute {
+					confirmation.ReportWriteRoute = report.DurableWriteRoute
+				}
+				writeOutsideTaskTestJSON(t, w, confirmation)
 				return
 			}
 			http.Error(w, "fixture records the launch request", http.StatusConflict)

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -29,34 +30,41 @@ const planRuns = 10
 
 const planBuffersRatio = 2
 
-// If this test fails because it is brittle, delete it.
+// TestPrioritiesReadKeepsItsPlans holds the priorities read, whole and its summary, to touch at most
+// planBuffersRatio times the shared buffers of the plan made for its values, statement by statement,
+// and to answer the same bytes. The reads of every project run on a connection left to choose its
+// plans, over enough runs that it may settle on a generic one. The reads that name a project run
+// under the generic plan by setting: on a corpus of this size a connection may keep to plans for
+// the values, and the read would then be held to itself. SPD01 is the project named, since it holds
+// members of every priority. Such a read is counted on a connection that has read every project
+// before, as the baseline's has: the first read of a connection also touches the index pages it
+// then keeps in its own memory.
+//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds shared-buffer counts of its own statements to a ratio, and the shared buffers and their caching are the whole Postgres server's, which the package's parallel tests use at the same time; it runs alone, as it did on main.
 func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	corpus := seedSpeedCorpus(t)
-	database := api.ServerDepsForTest(corpus.server).Store
+	baselineServer := newPriorityPlanServer(t, corpus.server, "set plan_cache_mode = force_custom_plan")
+	choosing := newPriorityPlanServer(t, corpus.server)
+	generic := newPriorityPlanServer(t, corpus.server, "set plan_cache_mode = force_generic_plan")
 
-	baselinePlans := &explainedStatements{}
-	baselineStore, baselineBackend := explainingConnection(t, database, baselinePlans,
-		"set plan_cache_mode = force_custom_plan")
-	heldPlans := &explainedStatements{}
-	heldStore, heldBackend := explainingConnection(t, database, heldPlans)
-
-	baselineDeps, heldDeps := (*api.ServerDepsForTest(corpus.server)), (*api.ServerDepsForTest(corpus.server))
-	baselineDeps.Store, heldDeps.Store = baselineStore, heldStore
-	baselineServer, heldServer := testserver.DirectServer(baselineDeps), testserver.DirectServer(heldDeps)
-
+	everyProject, oneProject := []string{}, []string{"SPD01"}
+	generic.Read(t, everyProject, false)
 	reads := []struct {
-		name    string
-		summary bool
+		name     string
+		projects []string
+		summary  bool
+		held     priorityPlanServer
 	}{
-		{"the whole priorities body", false},
-		{"the priorities summary", true},
+		{"the whole priorities body", everyProject, false, choosing},
+		{"the priorities summary", everyProject, true, choosing},
+		{"the whole priorities body of one project", oneProject, false, generic},
+		{"the priorities summary of one project", oneProject, true, generic},
 	}
 	baselines := make([]priorityPlanRun, len(reads))
 	for index, read := range reads {
-		baseline := readPriorityPlans(t, baselineServer, baselinePlans, baselineBackend, read.summary)
+		baseline := baselineServer.Read(t, read.projects, read.summary)
 		total := 0.0
 		for _, statement := range baseline.statements {
 			total += statement.buffers
@@ -76,7 +84,7 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	for run := 1; run <= planRuns; run++ {
 		for index, read := range reads {
 			baseline := baselines[index]
-			held := readPriorityPlans(t, heldServer, heldPlans, heldBackend, read.summary)
+			held := read.held.Read(t, read.projects, read.summary)
 			ordered, unmatched := held.inOrderOf(baseline)
 			if len(unmatched) > 0 || len(held.statements) != len(baseline.statements) {
 				t.Errorf("run %d of %s reported %d statements, want the %d the baseline reported; %d of them are not the baseline's: %q",
@@ -99,6 +107,53 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 			}
 		}
 	}
+
+	for index, read := range reads {
+		if len(read.projects) == 0 {
+			continue
+		}
+		for _, statement := range baselines[index].statements {
+			generics, customs := plannedRuns(t, read.held.store.Pool, apitest.SpeedStatement{Sent: statement.text})
+			if generics < planRuns || customs != 0 {
+				t.Errorf("%s ran %.60s… under %d generic and %d custom plans, want all of at least %d runs under the generic one",
+					read.name, strings.Join(strings.Fields(statement.text), " "), generics, customs, planRuns)
+			}
+		}
+	}
+}
+
+type priorityPlanServer struct {
+	served  *api.ServerForTest
+	store   *store.Store
+	plans   *explainedStatements
+	backend uint32
+}
+
+func newPriorityPlanServer(t *testing.T, of *api.ServerForTest, settings ...string) priorityPlanServer {
+	t.Helper()
+	plans := &explainedStatements{}
+	deps := (*api.ServerDepsForTest(of))
+	explaining, backend := explainingConnection(t, deps.Store, plans, settings...)
+	deps.Store = explaining
+	return priorityPlanServer{served: testserver.DirectServer(deps), store: explaining, plans: plans, backend: backend}
+}
+
+func (s priorityPlanServer) Read(t *testing.T, projects []string, summary bool) priorityPlanRun {
+	t.Helper()
+	s.plans.Take(t)
+	body, _, err := api.ServerReadPrioritiesForTest(s.served, context.Background(), projects, summary)
+	if err != nil {
+		t.Fatalf("read the priorities of %v (summary %t): %v", projects, summary, err)
+	}
+	response := httptest.NewRecorder()
+	core.WriteJSON(response, http.StatusOK, body)
+	run := priorityPlanRun{body: response.Body.Bytes(), statements: s.plans.Take(t)}
+	for _, statement := range run.statements {
+		if statement.backend != s.backend {
+			t.Fatalf("a plan of the read came from server process %d, want the held connection's %d", statement.backend, s.backend)
+		}
+	}
+	return run
 }
 
 type priorityPlanRun struct {
@@ -133,24 +188,6 @@ func (r priorityPlanRun) inOrderOf(baseline priorityPlanRun) (priorityPlanRun, [
 	return ordered, unmatched
 }
 
-func readPriorityPlans(t *testing.T, served *api.ServerForTest, plans *explainedStatements, backend uint32, summary bool) priorityPlanRun {
-	t.Helper()
-	plans.Take(t)
-	body, _, err := api.ServerReadPrioritiesForTest(served, context.Background(), []string{}, summary)
-	if err != nil {
-		t.Fatalf("read the priorities (summary %t): %v", summary, err)
-	}
-	response := httptest.NewRecorder()
-	core.WriteJSON(response, http.StatusOK, body)
-	run := priorityPlanRun{body: response.Body.Bytes(), statements: plans.Take(t)}
-	for _, statement := range run.statements {
-		if statement.backend != backend {
-			t.Fatalf("a plan of the read came from server process %d, want the held connection's %d", statement.backend, backend)
-		}
-	}
-	return run
-}
-
 type explainedStatements struct {
 	mu         sync.Mutex
 	statements []explainedStatement
@@ -158,11 +195,12 @@ type explainedStatements struct {
 }
 
 type explainedStatement struct {
-	backend uint32
-	text    string
-	buffers float64
-	temp    float64
-	plan    json.RawMessage
+	backend  uint32
+	text     string
+	buffers  float64
+	temp     float64
+	plan     json.RawMessage
+	settings json.RawMessage
 }
 
 func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.Notice) {
@@ -171,8 +209,9 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 		return
 	}
 	var explained struct {
-		Text string          `json:"Query Text"`
-		Plan json.RawMessage `json:"Plan"`
+		Text     string          `json:"Query Text"`
+		Plan     json.RawMessage `json:"Plan"`
+		Settings json.RawMessage `json:"Settings"`
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -186,11 +225,12 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 		return
 	}
 	e.statements = append(e.statements, explainedStatement{
-		backend: connection.PID(),
-		text:    explained.Text,
-		buffers: top.SharedHitBlocks + top.SharedReadBlocks,
-		temp:    top.TempReadBlocks + top.TempWriteBlocks,
-		plan:    explained.Plan,
+		backend:  connection.PID(),
+		text:     explained.Text,
+		buffers:  top.SharedHitBlocks + top.SharedReadBlocks,
+		temp:     top.TempReadBlocks + top.TempWriteBlocks,
+		plan:     explained.Plan,
+		settings: explained.Settings,
 	})
 }
 
@@ -208,10 +248,18 @@ func (e *explainedStatements) Take(t *testing.T) []explainedStatement {
 
 func explainingConnection(t *testing.T, database *store.Store, plans *explainedStatements, settings ...string) (*store.Store, uint32) {
 	t.Helper()
+	return explainingConnectionWithTracer(t, database, plans, nil, settings...)
+}
+
+func explainingConnectionWithTracer(t *testing.T, database *store.Store, plans *explainedStatements, tracer pgx.QueryTracer, settings ...string) (*store.Store, uint32) {
+	t.Helper()
 	ctx := context.Background()
 	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = plans.notice
+		if tracer != nil {
+			config.ConnConfig.Tracer = tracer
+		}
 	})
 	connection, err := explaining.Pool.Acquire(ctx)
 	if err != nil {

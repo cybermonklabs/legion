@@ -6,8 +6,10 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "routes_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "api_codes_test.go",
+        "api_version_test.go",
         "as_of_answer_hooks_test.go",
         "as_of_answer_test.go",
         "as_of_detached_writes_test.go",
@@ -38,6 +40,7 @@ go_test(
         "export_test.go",
         "going_catalogue_v2_test.go",
         "id_prefix_hooks_test.go",
+        "json_fault_words_test.go",
         "keyed_bookkeeping_test.go",
         "keyed_delivery_repeat_test.go",
         "keyed_detached_test.go",
@@ -47,8 +50,11 @@ go_test(
         "metrics_horizon_test.go",
         "metrics_sockets_test.go",
         "no_reach_test.go",
+        "openapi_closed_sets_test.go",
         "openapi_layer_codes_test.go",
+        "openapi_problems_test.go",
         "openapi_serve_test.go",
+        "openapi_skip_test.go",
         "openapi_test.go",
         "person_nodes_replaced_test.go",
         "private_project_document_owner_kind_test.go",
@@ -73,6 +79,7 @@ go_test(
         "request_invocations_test.go",
         "request_key_contended_test.go",
         "request_key_preparation_test.go",
+        "request_key_projects_test.go",
         "request_key_received_test.go",
         "request_key_replay_access_test.go",
         "request_keys_precision_test.go",
@@ -137,7 +144,6 @@ go_test(
         "snapshot_grants_questions_test.go",
         "snapshot_grants_search_test.go",
         "snapshot_grants_test.go",
-        "sweep_runners_test.go",
         "v1_ask_bytes_test.go",
         "v1_if_none_match_test.go",
         "v1_member_bytes_test.go",
@@ -148,6 +154,8 @@ go_test(
         "v2_command_bar_fields_test.go",
         "v2_comment_state_test.go",
         "v2_cut_root_chains_test.go",
+        "v2_declared_refusals_hooks_test.go",
+        "v2_declared_refusals_test.go",
         "v2_document_list_texts_test.go",
         "v2_event_pages_test.go",
         "v2_every_create_stores_its_node_test.go",
@@ -164,6 +172,7 @@ go_test(
         "v2_project_reference_test.go",
         "v2_references_bound_test.go",
         "v2_references_pages_test.go",
+        "v2_refusal_documents_test.go",
         "v2_round_trips_test.go",
         "v2_route_answers_test.go",
         "v2_route_status_snapshot_test.go",
@@ -188,9 +197,10 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -222,8 +232,10 @@ go_test(
         "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/github",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/apptest",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -232,6 +244,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
@@ -251,6 +264,7 @@ go_test(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/platform/apiform",
@@ -276,15 +290,13 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/roles",
-        "//packages/envoy/internal/routing",
-        "//packages/envoy/internal/session",
-        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleresolution",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/topicmatch",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -294,6 +306,6 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
+    capped_parts = ["route_tour_test"],
+    long_parts = ["route_tour_test"],
 )

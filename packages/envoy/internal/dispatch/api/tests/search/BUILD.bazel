@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "search_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "as_of_cost_test.go",
         "as_of_meaning_cost_test.go",
@@ -17,6 +18,9 @@ go_test(
         "expert_press_answer_bytes_test.go",
         "expert_press_trace_test.go",
         "going_incomplete_search_test.go",
+        "issue_create_schema_install_test.go",
+        "issue_create_schema_install_trees_test.go",
+        "key_fill_integration_test.go",
         "main_test.go",
         "meaning_vectors_fill_integration_test.go",
         "meaning_vectors_fill_test.go",
@@ -52,6 +56,7 @@ go_test(
         "search_bar_test.go",
         "search_bench_test.go",
         "search_bm25_access_test.go",
+        "search_bm25_author_test.go",
         "search_bm25_condition_test.go",
         "search_bm25_count_label_test.go",
         "search_bm25_depths_test.go",
@@ -78,12 +83,13 @@ go_test(
         "search_deadline_test.go",
         "search_degraded_marks_test.go",
         "search_deleted_post_test.go",
-        "search_dense_block_test.go",
         "search_embed_beside_read_test.go",
         "search_embed_budget_test.go",
         "search_embed_calls_test.go",
         "search_embed_wait_bound_test.go",
         "search_embedding_queue_test.go",
+        "search_exact_key_test.go",
+        "search_exact_number_test.go",
         "search_headline_test.go",
         "search_hidden_rows_depth_test.go",
         "search_hidden_rows_replay_test.go",
@@ -91,6 +97,7 @@ go_test(
         "search_index_compaction_test.go",
         "search_index_test.go",
         "search_indexes_test.go",
+        "search_items_latency_test.go",
         "search_items_test.go",
         "search_items_worker_key_test.go",
         "search_items_worker_test.go",
@@ -151,9 +158,10 @@ go_test(
     deadline = 300,  # keep
     embedsrcs = ["testdata/expert_press_baseline.json"],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 4,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -181,11 +189,13 @@ go_test(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
-        "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embed/embedtest",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/filetext",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
@@ -195,9 +205,11 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
@@ -229,11 +241,4 @@ go_test(
     ],
 )
 
-test_parts(
-    capped_parts = [
-        "no_database_test",
-    ],
-    long_parts = [
-        "no_database_test",
-    ],
-)
+test_parts()
