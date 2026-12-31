@@ -19,13 +19,13 @@ func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "OWN")
 	priority := apitest.CreateTestPriority(t, handler, map[string]any{"id": "keep-the-lights", "title": "Keep the lights"}, "alice").ID
-	parent := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	parent := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "OWN", "title": "States the priority", "force": true, "advances": []string{priority},
 	}, "alice")
-	inherits := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	inherits := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "OWN", "title": "Inherits the priority", "force": true, "parent": parent.Key,
 	}, "alice")
-	restates := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	restates := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "OWN", "title": "Restates the priority", "force": true, "parent": parent.Key, "advances": []string{priority},
 	}, "alice")
 	v2Keys := func(t *testing.T, target string) []string {
@@ -54,7 +54,11 @@ func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 		{"advances=none&own=true", []string{}},
 	} {
 		want := slices.Sorted(slices.Values(each.want))
-		v1 := slices.Sorted(slices.Values(apitest.ListedIssueKeys(t, handler, "/api/v1/issues?project=OWN&"+each.query)))
+		var v1 []string
+		for _, row := range v1ListedIssues(t, handler, "project=OWN&"+each.query) {
+			v1 = append(v1, row.Key)
+		}
+		slices.Sort(v1)
 		if !slices.Equal(v1, want) {
 			t.Errorf("GET /api/v1/issues?project=OWN&%s answers %v, want %v", each.query, v1, want)
 		}
