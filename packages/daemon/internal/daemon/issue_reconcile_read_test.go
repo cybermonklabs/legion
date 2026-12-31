@@ -917,7 +917,7 @@ func TestAListingReadBeforeALivePriorityEventLeavesTheEventsPriority(t *testing.
 	hooked.after = func() {
 		seq := rig.client.showPriority(reconcileRunning, 0)
 		hint := intake.IssueHint{Issue: reconcileRunning, Revision: seq, Event: 1000 + seq, Kind: "issue.updated", Priority: true}
-		if err := rig.w.recordEventPriorities(t.Context(), dispatch.WorkflowSnapshot{Issue: reconcileRunning, Revision: seq}, hint); err != nil {
+		if err := rig.w.recordEventPriorities(t.Context(), dispatch.WorkflowSnapshot{Issue: reconcileRunning, Revision: seq}, hint, rig.w.dispatch.IssueEvent); err != nil {
 			t.Fatalf("record the priorities of the P0 event at %d: %v", seq, err)
 		}
 		recordedPriorities(t, rig, "the P0 event delivered while the listing was read", record.P0)

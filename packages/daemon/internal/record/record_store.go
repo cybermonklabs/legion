@@ -357,8 +357,6 @@ type Store interface {
 	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error)
 	ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
 
-	OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error)
-
 	Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
 
 	Defect(ctx context.Context, tx pgx.Tx, issue string, id int64) (*Defect, error)
@@ -683,6 +681,9 @@ type Store interface {
 
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
 	CloseRequestQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
+	NewestCloseRequest(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*QueuedCloseRequest, error)
+	CloseRequestBeside(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) (bool, error)
+	DropCloseRequestsBeside(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
 
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
