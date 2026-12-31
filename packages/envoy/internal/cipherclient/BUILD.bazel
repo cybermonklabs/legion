@@ -127,6 +127,7 @@ go_test(
         "connproof_test.go",
         "detect_test.go",
         "device_test.go",
+        "devicelogin_portable_test.go",
         "devicelogin_renewal_test.go",
         "devicelogin_test.go",
         "deviceloginfile_test.go",
