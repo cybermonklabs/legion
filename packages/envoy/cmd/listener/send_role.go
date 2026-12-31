@@ -144,7 +144,8 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,
-			optedOut: optedOutOfHandoff(request.MessageBody),
+			checkFinishedBody: d.stampedTooLarge,
+			optedOut:          optedOutOfHandoff(request.MessageBody),
 		}, record, sender, item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
@@ -160,6 +161,10 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			record.refuseRoleSendNoSourceSession(w, item.Role, result)
 			return
 		}
+	}
+	if err := d.keptForwardTooLarge(*item); err != nil {
+		record.refuseBusUnavailable(w, err)
+		return
 	}
 	if refusal := keptLaneRefusal(ctx, *d.delivery, item.Role, keep.For); refusal != nil {
 		record.refuseBusUnavailable(w, refusal)
