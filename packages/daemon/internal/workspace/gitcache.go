@@ -75,6 +75,7 @@ func fetchFromGitCache(ctx context.Context, run Runner, cache GitCache, token fu
 	}
 	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir}, remote.FetchArgs(append([]string{"--no-tags", "--quiet"}, options...), refspecs...))
 	result, err := runCommandTimeout(ctx, run, argv, env, filepath.Dir(gitDir), timeout)
+	result.Stderr = scrubToken(result.Stderr, read)
 	if _, err := checkedResult(argv, result, err); err != nil {
 		if gitRefusedTheToken(result.Stderr) {
 			return &cacheRefusal{err}

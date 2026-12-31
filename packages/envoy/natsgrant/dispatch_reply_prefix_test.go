@@ -26,7 +26,7 @@ func TestOnlyDispatchsGrantReachesItsOutboxInbox(t *testing.T) {
 	require.Equal(t, natsgrant.ReplyRoot+".dispatch.host%2Eexample", natsgrant.DispatchReplyPrefix("host.example"))
 	machines := []string{"example-host-a", "example-dispatch", "example-hub", "host.example"}
 	grants := grantTable(t)
-	grants["Dispatch(host.example)"] = natsgrant.Dispatch("host.example")
+	grants["Dispatch(host.example)"] = natsgrant.Dispatch("host.example", storeWords)
 	for name, grant := range grants {
 		for _, machine := range machines {
 			t.Run(name+"/"+machine, func(t *testing.T) {
@@ -73,14 +73,14 @@ func TestOnlyDispatchsGrantReachesItsOutboxInbox(t *testing.T) {
 
 	t.Run("control: a grant that admits none of the outbox's subscriptions", func(t *testing.T) {
 		t.Parallel()
-		queued := natsgrant.Dispatch("m")
+		queued := natsgrant.Dispatch("m", storeWords)
 		queued.Subscribe = slices.Clone(queued.Subscribe)
 		for i, entry := range queued.Subscribe {
 			if entry == natsgrant.DispatchReplyPrefix("m")+".>" {
 				queued.Subscribe[i] = entry + " dispatch-outbox"
 			}
 		}
-		for name, grant := range map[string]natsgrant.Permissions{"Dispatch(n)": natsgrant.Dispatch("n"), "a queue group on the row": queued} {
+		for name, grant := range map[string]natsgrant.Permissions{"Dispatch(n)": natsgrant.Dispatch("n", storeWords), "a queue group on the row": queued} {
 			for _, subscription := range plainInboxSubscriptions(outbox) {
 				require.False(t, admitsPlain(grant, subscription), "%s admits %q", name, subscription)
 			}
