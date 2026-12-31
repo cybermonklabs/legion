@@ -195,6 +195,68 @@ func TestInstallParentKeepsIndexReasonsWhenALocalStepFails(t *testing.T) {
 	}
 }
 
+type cancellingParentStore struct {
+	withdrawalParentStore
+	cancelAfter string
+	cancel      context.CancelFunc
+}
+
+func (s *cancellingParentStore) ReadParentCandidates(ctx context.Context, bucket, repo string, repositoryID int64, engine string) (codegraphbases.Index, error) {
+	index, err := s.withdrawalParentStore.ReadParentCandidates(ctx, bucket, repo, repositoryID, engine)
+	if bucket == s.cancelAfter {
+		s.cancel()
+	}
+	return index, err
+}
+
+// Ruling 196b item 2: when the Job's context is cancelled after central's index read was partial and
+// before a parent installs, installParent returns the cancellation, with no stage failure, and
+// central's typed index-partial line, and downloads nothing. No reason and no error holds the store's
+// error text (ruling 145).
+func TestInstallParentKeepsIndexReasonsWhenCancelledAfterReads(t *testing.T) {
+	const (
+		westBucket, centralBucket = "fixture-west", "fixture-central"
+		parentGeneration          = "5d2e8f14-7a3b-4c6d-9e0f-1a2b3c4d5e6f"
+		plantedLine               = "codegraph: parsed 12 symbols in src/private/secret-handler.ts"
+	)
+	engine := publicationEngine()
+	indexName, err := codegraphbases.IndexObjectName(publicationRepo, publicationRepositoryID, engine.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store := &cancellingParentStore{
+		withdrawalParentStore: withdrawalParentStore{
+			indexes: map[string]codegraphbases.Index{
+				westBucket: {Engine: engine, Entries: []codegraphbases.Entry{{RepositoryID: publicationRepositoryID, Generation: parentGeneration, RunSequence: 1}}, Withdrawn: []string{}},
+			},
+			readErrs: map[string]error{centralBucket: fmt.Errorf("%w: gs://%s/%s: %s", codegraphbases.ErrIndexPartial, centralBucket, indexName, plantedLine)},
+		},
+		cancelAfter: westBucket,
+		cancel:      cancel,
+	}
+	req := Request{Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine,
+		Buckets: codegraphbases.BucketPair{"us-west1": westBucket, "us-central1": centralBucket}}
+	parent, reasons, bytes, err := installParent(ctx, store, req, t.TempDir(), t.TempDir())
+	var failure *stageFailure
+	if parent != nil || bytes != 0 || !errors.Is(err, context.Canceled) || errors.As(err, &failure) {
+		t.Fatalf("installParent after cancellation = (%+v, %d, %v), want no parent and the cancellation", parent, bytes, err)
+	}
+	want := []string{"index-partial: gs://" + centralBucket + "/" + indexName}
+	if !slices.Equal(reasons, want) {
+		t.Errorf("reasons after cancellation = %q, want %q", reasons, want)
+	}
+	if len(store.downloads) != 0 {
+		t.Errorf("downloads after cancellation = %v, want none", store.downloads)
+	}
+	for _, text := range append([]string{err.Error()}, reasons...) {
+		if strings.Contains(text, plantedLine) {
+			t.Errorf("installParent output holds the store's text %q:\n%s", plantedLine, text)
+		}
+	}
+}
+
 // Rulings 196 and 196b and requirement R20: a generation that any index
 // withdraws is never a parent, whichever bucket lists a usable copy of it.
 // A withdrawal that the read parsed counts also when the rest of that index
