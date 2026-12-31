@@ -1267,6 +1267,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const rows = [...counted]
     const session = sessionsEnded
     counted.clear()
+    if (rows.length > 0) return
     if (engine === undefined || answer === undefined) return
     if (!claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)) return
     for (const [uuid, row] of rows) {
