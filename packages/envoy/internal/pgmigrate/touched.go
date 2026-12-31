@@ -36,7 +36,7 @@ var touchedTablePatterns = []struct {
 	{pattern: newKeyedPattern(`(?is)\binsert\s+into\s+([\w."]+)`, "insert"), writes: writesRows},
 	{pattern: newKeyedPattern(`(?is)\block\s+(?:table\s+)?((?:only\s+)?[\w."]+(?:\s*,\s*(?:only\s+)?[\w."]+)*)`, "lock")},
 	{pattern: newKeyedPattern(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`, "references")},
-	{pattern: newKeyedPattern(`(?is)\b(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`, "create", "alter", "drop"), only: true},
+	{pattern: newKeyedPattern(`(?is)\b(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`, "alter", "drop"), only: true},
 }
 
 var createTriggerPattern = keyedPattern{
