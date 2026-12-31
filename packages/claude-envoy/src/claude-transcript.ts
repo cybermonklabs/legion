@@ -988,16 +988,19 @@ const PLAN_ANSWERS_KEPT = AGENT_STREAM_LIMITS.historyMessages + 2
 
 export const PLAN_CHECKPOINT_ROWS = 64
 export const PLAN_CHECKPOINTS_MAX = 256
+export const PLAN_CHECKPOINT_BYTES = 2 * 1024 * 1024
 
 interface PlanCheckpoint {
   readonly at: number
   readonly plan: ClaudePlan
+  readonly bytes: number
 }
 
 interface PlanMark {
   readonly rows: number
   readonly checkpoints: readonly PlanCheckpoint[]
   readonly every: number
+  readonly bytes: number
   readonly plan: ClaudePlan
   readonly calls: ReadonlySet<string>
   readonly broken: boolean
@@ -1007,19 +1010,27 @@ export class PlanIndex {
   readonly rows: NativeRow[] = []
   of: ReadonlyMap<string, NativeRow> | undefined
   broken = false
-  #checkpoints: PlanCheckpoint[] = [{ at: 0, plan: new ClaudePlan() }]
+  #checkpoints: PlanCheckpoint[] = [{ at: 0, bytes: 0, plan: new ClaudePlan() }]
   #calls = new Set<string>()
   #plan = new ClaudePlan()
   #every: number
+  #bytes = 0
   readonly #most: number
+  readonly #budget: number
   readonly #at: Map<NativeRow, number> | undefined
   #mark: PlanMark | undefined
 
   constructor(
-    options: { readonly every?: number; readonly most?: number; readonly anyOrder?: true } = {},
+    options: {
+      readonly every?: number
+      readonly most?: number
+      readonly bytes?: number
+      readonly anyOrder?: true
+    } = {},
   ) {
     this.#every = options.every ?? PLAN_CHECKPOINT_ROWS
     this.#most = options.most ?? PLAN_CHECKPOINTS_MAX
+    this.#budget = options.bytes ?? PLAN_CHECKPOINT_BYTES
     this.#at = options.anyOrder ? new Map() : undefined
   }
 
@@ -1029,6 +1040,10 @@ export class PlanIndex {
 
   get checkpoints(): readonly PlanCheckpoint[] {
     return this.#checkpoints
+  }
+
+  get bytes(): number {
+    return this.#bytes
   }
 
   take(row: NativeRow): boolean {
@@ -1083,7 +1098,7 @@ export class PlanIndex {
       if ((this.#checkpoints[middle]?.at ?? Number.POSITIVE_INFINITY) <= target) low = middle
       else high = middle - 1
     }
-    return this.#checkpoints[low] ?? { at: 0, plan: new ClaudePlan() }
+    return this.#checkpoints[low] ?? { at: 0, bytes: 0, plan: new ClaudePlan() }
   }
 
   commit(of: ReadonlyMap<string, NativeRow>): void {
@@ -1097,6 +1112,7 @@ export class PlanIndex {
     this.rows.length = mark.rows
     this.#checkpoints = [...mark.checkpoints]
     this.#every = mark.every
+    this.#bytes = mark.bytes
     this.#plan = mark.plan
     this.#calls = new Set(mark.calls)
     this.broken = mark.broken
@@ -1106,6 +1122,7 @@ export class PlanIndex {
   #markOnce(): void {
     this.#mark ??= {
       broken: this.broken,
+      bytes: this.#bytes,
       calls: new Set(this.#calls),
       checkpoints: [...this.#checkpoints],
       every: this.#every,
@@ -1115,10 +1132,26 @@ export class PlanIndex {
   }
 
   #checkpoint(at: number): void {
-    this.#checkpoints.push({ at, plan: this.#plan.clone() })
-    if (this.#checkpoints.length <= this.#most) return
-    this.#every *= 2
-    this.#checkpoints = this.#checkpoints.filter((checkpoint) => checkpoint.at % this.#every === 0)
+    const plan = this.#plan.clone()
+    const bytes = plan.weight(this.#checkpoints.at(-1)?.plan)
+    this.#checkpoints.push({ at, bytes, plan })
+    this.#bytes += bytes
+    while (
+      this.#checkpoints.length > 1 &&
+      (this.#checkpoints.length > this.#most || this.#bytes > this.#budget)
+    ) {
+      this.#every *= 2
+      let previous: ClaudePlan | undefined
+      this.#bytes = 0
+      this.#checkpoints = this.#checkpoints
+        .filter((checkpoint) => checkpoint.at % this.#every === 0)
+        .map((checkpoint) => {
+          const weight = checkpoint.plan.weight(previous)
+          previous = checkpoint.plan
+          this.#bytes += weight
+          return { ...checkpoint, bytes: weight }
+        })
+    }
   }
 }
 

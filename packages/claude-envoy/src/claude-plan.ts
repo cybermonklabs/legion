@@ -145,6 +145,15 @@ function taskEdit(input: Fields | undefined): TaskEdit {
   }
 }
 
+const SLOT_BYTES = 96
+const CHAR_BYTES = 3
+
+function textBytes(values: readonly (string | undefined)[]): number {
+  let bytes = 0
+  for (const value of values) bytes += CHAR_BYTES * (value?.length ?? 0)
+  return bytes
+}
+
 export class ClaudePlan {
   #calls = new Map<string, PlanCall>()
   #tasks = new Map<string, Task>()
@@ -158,6 +167,37 @@ export class ClaudePlan {
     copy.#todos = this.#todos
     copy.#family = this.#family
     return copy
+  }
+
+  weight(previous: ClaudePlan | undefined): number {
+    const tasks = previous === undefined ? undefined : previous.#tasks
+    const calls = previous === undefined ? undefined : previous.#calls
+    const todos = previous === undefined ? undefined : previous.#todos
+    let bytes = (this.#tasks.size + this.#calls.size) * SLOT_BYTES
+    for (const [id, task] of this.#tasks) {
+      if (tasks?.get(id) === task) continue
+      bytes += SLOT_BYTES + textBytes([id, task.subject, ...task.blockedBy])
+    }
+    for (const [id, call] of this.#calls) {
+      if (calls?.get(id) === call) continue
+      const edit = call.edit
+      bytes +=
+        SLOT_BYTES +
+        textBytes([
+          id,
+          call.name,
+          edit?.taskId,
+          edit?.subject,
+          ...(edit?.addBlockedBy ?? []),
+          ...(edit?.addBlocks ?? []),
+        ])
+    }
+    if (todos !== this.#todos) {
+      for (const entry of this.#todos) {
+        bytes += SLOT_BYTES + textBytes([entry.content, entry.phase, entry.blocker])
+      }
+    }
+    return bytes
   }
 
   entries(): readonly AgentStreamPlanEntry[] {

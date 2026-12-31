@@ -3100,14 +3100,18 @@ test("each page of TaskUpdate results reads a bounded number of plan rows beside
 
 type PlanRow = Parameters<PlanIndex["take"]>[0]
 
-function planIndexRows(pairs: number): { row: PlanRow; data: Record<string, unknown> }[] {
+function planIndexRows(
+  pairs: number,
+  rows = taskRows(pairs),
+  name = (index: number) => (index === 0 ? "TaskCreate" : "TaskUpdate"),
+): { row: PlanRow; data: Record<string, unknown> }[] {
   const indexed: { row: PlanRow; data: Record<string, unknown> }[] = []
-  for (const [at, data] of taskRows(pairs).slice(1).entries()) {
+  for (const [at, data] of rows.slice(1).entries()) {
     const index = Math.floor(at / 2)
     const id = `toolu_${index}`
     const facts =
       at % 2 === 0
-        ? { assistant: { calls: [[id, index === 0 ? "TaskCreate" : "TaskUpdate"]] } }
+        ? { assistant: { calls: [[id, name(index)]] } }
         : { append: { results: [{ index: 0, toolCallId: id }] } }
     const row = { bytes: 1, digest: "", start: at, takesPlace: true, uuid: `${at}`, ...facts }
     indexed.push({ data: data as Record<string, unknown>, row: row as unknown as PlanRow })
@@ -3149,6 +3153,66 @@ test("the plan index keeps at most its most checkpoints, each the plan as a fold
   expect(plans.rows).toHaveLength(2_000)
   expect(plans.checkpoints.map(({ at }) => at)).toEqual(kept)
 })
+
+type PlanPair = readonly [name: string, input: object, outcome: object]
+
+function pairRows(pairs: number, pair: (index: number) => PlanPair): object[] {
+  const rows: object[] = [user("u0", null, "track the work")]
+  for (let index = 0; index < pairs; index += 1) {
+    const [name, input, outcome] = pair(index)
+    rows.push(...toolPair(index, index === 0 ? "u0" : `result-${index - 1}`, name, input, outcome))
+  }
+  return rows
+}
+
+const longTasks = (index: number): PlanPair => {
+  const subject = `${index} `.padEnd(200, "x")
+  return ["TaskCreate", { subject }, { task: { id: `${index}`, subject } }]
+}
+
+const manyTasks = (index: number): PlanPair =>
+  index < 256
+    ? ["TaskCreate", { subject: `t${index}` }, { task: { id: `${index}`, subject: `t${index}` } }]
+    : [
+        "TaskUpdate",
+        { status: index % 2 === 1 ? "in_progress" : "pending", taskId: `${index % 256}` },
+        { success: true, taskId: `${index % 256}` },
+      ]
+
+test.each([
+  ["long tasks", longTasks],
+  ["many short tasks", manyTasks],
+])(
+  "the plan index thins its checkpoints when the %s they hold pass its bytes, and each stays the plan a fold from the start leaves",
+  (_, pair) => {
+    const bytes = 512 * 1024
+    const plans = new PlanIndex({ bytes, every: 4, most: 1_000 })
+    const rows = planIndexRows(1_000, pairRows(1_000, pair), (index) => pair(index)[0])
+    for (const { row, data } of rows) if (plans.take(row)) plans.fold(row, data)
+    plans.commit(new Map())
+    const slots = plans.checkpoints.reduce((sum, { plan }) => sum + plan.entries().length, 0)
+    const subjects = new Set(plans.checkpoints.flatMap(({ plan }) => plan.entries()))
+    const text = [...new Set([...subjects].map(({ content }) => content))].join("").length
+    expect(plans.every).toBeGreaterThan(4)
+    expect(slots * 64 + text * 2).toBeLessThanOrEqual(bytes)
+    const fromStart = new ClaudePlan()
+    let folded = 0
+    for (const target of [0, 255, 999, 1_999]) {
+      for (; folded < target; folded += 1) {
+        const data = rows[folded]?.data
+        if (data !== undefined) fromStart.row(data)
+      }
+      const checkpoint = plans.from(target)
+      const forward = checkpoint.plan.clone()
+      for (let at = checkpoint.at; at < target; at += 1) {
+        const data = rows[at]?.data
+        if (data !== undefined) forward.row(data)
+      }
+      expect(target - checkpoint.at).toBeLessThan(plans.every)
+      expect(forward.entries()).toEqual(fromStart.entries())
+    }
+  },
+)
 
 test("a TaskUpdate result whose earlier plan row changes during the read gives no body", async () => {
   const rows = taskRows(2)
