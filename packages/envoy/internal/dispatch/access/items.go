@@ -132,13 +132,14 @@ func DirectPostPartiesSQL(idExpr string) string {
 
 // AttemptPartiesSQL names those whom a reader of what became of an attempt to deliver the direct message idExpr has to be allowed
 // to see. That belongs to the agent that the conversation is addressed to, as its answer does, so it has the parties of the
-// conversation (ConversationPartiesSQL), also for an agent that wrote the message and reads it.
+// conversation (ConversationPartiesSQL), also for an agent that wrote the message and reads it. A message of which only the node is
+// stored is its own conversation.
 func AttemptPartiesSQL(idExpr string) string {
-	return ConversationPartiesSQL(`(with recursive earlier_post as (
+	return ConversationPartiesSQL(`coalesce((with recursive earlier_post as (
 			select sent_post.id, sent_post.in_reply_to from messages sent_post where sent_post.id = ` + store.CastableUUID(idExpr) + `
 			union all
 			select answered_post.id, answered_post.in_reply_to from earlier_post join messages answered_post on answered_post.id = earlier_post.in_reply_to
-		) select earlier_post.id::text from earlier_post where earlier_post.in_reply_to is null)`)
+		) select earlier_post.id::text from earlier_post where earlier_post.in_reply_to is null), ` + idExpr + `)`)
 }
 
 // DirectEventClause passes an event of a direct conversation as the post that it is of (DirectPostPartiesSQL). One that says what
