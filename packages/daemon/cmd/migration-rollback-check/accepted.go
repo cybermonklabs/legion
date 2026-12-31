@@ -114,14 +114,19 @@ func checkRecords(out io.Writer, previousRef, candidateRef string, release bool)
 		fmt.Fprintf(out, "Daemon rollback check records: candidate %s is not a release of main, so a record whose file it lacks is ignored; a record applies only to its exact file and SHA-256\n", candidate)
 		return nil
 	}
-	if err := staleRecords(candidate); err != nil {
+	previous, err := commit(previousRef)
+	if err != nil {
+		return fmt.Errorf("resolve previous daemon release %q: %w", previousRef, err)
+	}
+	if err := staleRecords(previous, candidate); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Daemon rollback check records: release candidate %s has the file of each of %d accepted-migration records\n", candidate, len(acceptedMigrations))
+	fmt.Fprintf(out, "Daemon rollback check records: release candidate %s has the recorded bytes of each of %d accepted-migration records, and previous release %s has none of them\n",
+		candidate, len(acceptedMigrations), previous)
 	return nil
 }
 
-func staleRecords(candidate string) error {
+func staleRecords(previous, candidate string) error {
 	var problems []error
 	for _, record := range acceptedMigrations {
 		listed, err := git("ls-tree", "--full-tree", "-z", candidate, "--", record.path)
@@ -130,6 +135,23 @@ func staleRecords(candidate string) error {
 		}
 		if !listsRegularFile(string(listed), record.path) {
 			problems = append(problems, fmt.Errorf("record %d names %s, which candidate %s does not have as a regular file: delete the record", record.version, record.path, candidate))
+		} else {
+			sql, err := git("cat-file", "blob", candidate+":"+record.path)
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(sql)
+			if got := hex.EncodeToString(sum[:]); got != record.fileSHA256 {
+				problems = append(problems, fmt.Errorf("record %d names %s, whose SHA-256 at candidate %s is %s, not the record's %s: delete the record",
+					record.version, record.path, candidate, got, record.fileSHA256))
+			}
+		}
+		released, err := git("ls-tree", "--full-tree", "-z", previous, "--", record.path)
+		if err != nil {
+			return err
+		}
+		if listsRegularFile(string(released), record.path) {
+			problems = append(problems, fmt.Errorf("record %d names %s, which previous release %s already has: delete the record", record.version, record.path, previous))
 		}
 	}
 	return errors.Join(problems...)
