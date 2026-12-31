@@ -56,7 +56,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	}
 	served := testserver.DirectServer(deps)
 	picked, err := api.ServerPickRelatedTermsForTest(served, ctx, tx, apitest.NearCopyPlanProject, core.DuplicateGateTextForTest(title, spec), title, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}),
-		model.Actor{}, apitest.EveryProjectViewer, core.PriceUnheldTermsForTest)
+		apitest.EveryProjectViewer, core.PriceUnheldTermsForTest)
 	if err != nil {
 		t.Fatalf("pick the create's terms: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
 			if _, err := api.ServerPickRelatedTermsForTest(served, ctx, heldDeps.Store.Pool, apitest.NearCopyPlanProject, text, title, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}),
-				model.Actor{}, apitest.EveryProjectViewer, core.PriceUnheldTermsForTest); err != nil {
+				apitest.EveryProjectViewer, core.PriceUnheldTermsForTest); err != nil {
 				t.Fatalf("run %d of the pick: %v", run, err)
 			}
 			reported := plans.Take(t)
