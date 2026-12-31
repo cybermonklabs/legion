@@ -101,3 +101,23 @@ test("EN1: a presence whose end is answered later than its next try goes out end
   expect(closedAt - from).toBeLessThan(350);
   expect(bench.service.list(SESSION)).toBeDefined();
 });
+
+test("an end runs to the bound that the host gave it, and takes the host's word until then", async () => {
+  const { bench, mail } = await opened();
+  const lost = Array.from({ length: 40 }, () => ({ answer: "lost" as const }));
+  for (const verb of ["list", "receipt"] as const) bench.service.plan(verb, ...lost);
+  bench.hold = "session";
+  bench.store(1);
+  await bench.run(100);
+  const from = bench.clock.now();
+  let endedAt: number | undefined;
+  const ended = mail.end(20_000).finally(() => {
+    endedAt = bench.clock.now();
+  });
+  await bench.run(12_000);
+  expect(endedAt).toBeUndefined();
+  bench.answer("m1", "handled");
+  await bench.run(8_000);
+  expect(await ended).toEqual({ handled: [id(1)] });
+  expect((endedAt ?? 0) - from).toBe(20_000);
+});
