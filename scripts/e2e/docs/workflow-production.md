@@ -108,10 +108,14 @@ The rehearsal's last check, `no-github-reader`, needs all of these:
 
 - Dispatch's workflow read records the adopted issue's merges.
   GitHub shows each recorded merge with the same repository, number, base, head and merge commit, from the adopted issue's branch into `main`, and Dispatch records every merge GitHub shows from that branch.
+
 - The newest of those merges by GitHub's merge time has a tester pass of each fixture check at its head.
   Two merges at the same time from different heads fail the check, since which is newest is unknown.
+
 - Dispatch's checks compare each of those checks with nothing for `no_github_reader`, with an `unknown` pass.
+
 - The adopted issue's close read holds them under `CLOSE_CHECK_PENDING`.
+
 - The enclosing issue's close read names the adopted issue under `CLOSE_CHILD_OPEN`.
 
 `views` needs the daemon's state at its snapshot to hold the adopted issue in the enclosing issue's tree, or in its own tree for a subset.
