@@ -207,7 +207,10 @@ const postEvent = (kind: "comment" | "message") => ({
           suggestion: { accepted: null, replace_with: OLD_WORDS },
         }
       : { ...messageOf(), body_truncated: false },
-  trees: { "payload.body": WORDS_TREE },
+  trees: {
+    "payload.body": WORDS_TREE,
+    ...(kind === "comment" ? { "payload.suggestion.replace_with": WORDS_TREE } : {}),
+  },
   type: `${kind}.created`,
 });
 

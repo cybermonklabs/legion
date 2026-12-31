@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type treeForm int
@@ -175,6 +177,7 @@ type StoredTextPlace struct {
 	Piece       bool
 	Trees, Want map[string]json.RawMessage
 	Where       string
+	Event       string
 }
 
 var textsNoReadFills = map[reflect.Type][]string{
@@ -195,8 +198,9 @@ const (
 		"and a markdown, an approval and an ask block are a document's"
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
-	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution"
-	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
+	NoSuggestionInAReply = "a write that replies, to a comment or in an ask's thread, may suggest no replacement (comment_create.go)"
+	noAnswerOnAnOpenAsk  = "the rows are open asks, which have neither an answer nor a resolution"
+	noThreadOnTheseAsks  = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
 		"openIssueAsksV2 (v2_issues.go) completes its rows without one"
 	noRewriteOnTheseAsks = "these ask rows carry no rewrite: specOpenQuestions (decisions.go) attaches none, " +
 		"where the ask reads a person is shown read it (asks.Reads.Queue), " +
@@ -438,10 +442,33 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 			add(option, at, "description", pmdoc.DisplayLatest)
 		}
 	}
+	selected := func(object map[string]any, prefix string) {
+		labels, _ := object["selected"].([]any)
+		for index, raw := range labels {
+			if text, ok := raw.(string); ok && text != "" {
+				want[prefix+".selected."+strconv.Itoa(index)] = SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
+			}
+		}
+	}
+	piece := func(object map[string]any, at, field string, mode pmdoc.DisplayMode) {
+		if text := MemberString(object, field); text != "" {
+			want[at+"."+field] = SameShape(t, pmdoc.DisplayJSONWithout(pmdoc.PieceMarkdown(text), mode, nil))
+		}
+	}
+	replyBlock := func() {
+		block := child(payload, "reply_block")
+		mode := ReplyBlockMode(nil, block)
+		if refs.ItemBodyBlock(refs.ReplyBlockOwner(MemberString(block, "node"))) {
+			piece(block, "payload.reply_block", "text", mode)
+			return
+		}
+		add(block, "payload.reply_block", "text", mode)
+	}
 	ask := func(object map[string]any, prefix string) {
 		add(object, prefix, "question", pmdoc.DisplayLatest)
 		options(object, prefix)
 		add(child(object, "answer"), prefix+".answer", "text", pmdoc.DisplayLatest)
+		selected(child(object, "answer"), prefix+".answer")
 		add(child(object, "resolution"), prefix+".resolution", "reason", pmdoc.DisplayLatest)
 	}
 	kind := MemberString(event, "type")
@@ -456,22 +483,30 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		ask(child(payload, "previous"), "payload.previous")
 		previousAnswer := child(payload, "previous_answer")
 		add(previousAnswer, "payload.previous_answer", "text", pmdoc.DisplayLatest)
-		selected, _ := previousAnswer["selected"].([]any)
-		for index, raw := range selected {
-			if text, ok := raw.(string); ok && text != "" {
-				at := "payload.previous_answer.selected." + strconv.Itoa(index)
-				want[at] = SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
-			}
-		}
-	case "comment.created", "comment.edited":
+		selected(previousAnswer, "payload.previous_answer")
+	case "comment.created", "comment.edited", "suggestion.accepted", "suggestion.rejected":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
+		add(child(payload, "suggestion"), "payload.suggestion", "replace_with", pmdoc.DisplayBody)
 		add(payload, "payload", "ask_question", pmdoc.DisplayLatest)
+		replyBlock()
 	case "message.answered", "message.created", "message.delivery", "message.edited":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
-	case "architecture.synced", "artifact.approved", "artifact.changes_requested",
-		"artifact.created", "artifact.version", "handoff.recorded", "issue.closed",
-		"issue.created", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
+		if child(payload, "reply_block") != nil {
+			piece(payload, "payload", "reply_body", pmdoc.DisplayBody)
+		} else {
+			add(payload, "payload", "reply_body", pmdoc.DisplayBody)
+		}
+		replyBlock()
+	case "artifact.approved", "artifact.changes_requested":
+		add(payload, "payload", "reason", pmdoc.DisplayLatest)
+	case "artifact.renamed":
+		add(child(child(payload, "artifact"), "approval"), "payload.artifact.approval", "reason", pmdoc.DisplayLatest)
+	case "issue.closed", "issue.created", "issue.updated":
+		add(child(payload, "components"), "payload.components", "reason", pmdoc.DisplayLatest)
+		add(payload, "payload", "reason", pmdoc.DisplayBody)
+	case "architecture.synced", "artifact.created", "artifact.version", "handoff.recorded",
+		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
+		"plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
 		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":
@@ -552,4 +587,23 @@ func requireMemberInAnswerSchema(t *testing.T, document map[string]any, method, 
 		}
 		schema = child
 	}
+}
+
+var LoggedEventTexts = []string{
+	"artifact.approved payload.reason",
+	"artifact.changes_requested payload.reason",
+	"artifact.renamed payload.artifact.approval.reason",
+	"ask.answered payload.answer.selected.0",
+	"comment.created payload.reply_block.text",
+	"issue.closed payload.components.reason",
+	"issue.closed payload.reason",
+	"issue.created payload.components.reason",
+	"issue.updated payload.components.reason",
+	"issue.updated payload.reason",
+	"message.answered payload.reply_block.text",
+	"message.answered payload.reply_body",
+}
+
+func ReplyBlockMode(_, holder map[string]any) pmdoc.DisplayMode {
+	return texttrees.ModeOfKind(string(refs.ReplyBlockOwner(MemberString(holder, "node"))))
 }

@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -98,6 +100,9 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 				t.Logf("%s %s (%s) %s: %d stored texts", name, at, variant.Name, path.At(), len(texts))
 				for _, text := range texts {
 					text.Check(t, name+" ("+variant.Name+")", path)
+					for member := range text.Want {
+						logged[text.Event+" "+member] = true
+					}
 				}
 				for _, bareText := range readStoredTexts(t, bareAnswer, path) {
 					if bareText.Tree != nil || len(bareText.Trees) != 0 {
@@ -108,8 +113,18 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 			}
 		}
 	}
+	if strings.HasSuffix(route.Pattern, "/issues/{key}/events") {
+		for _, text := range apitest.LoggedEventTexts {
+			if !logged[text] {
+				t.Errorf("%s answered no event holding %s: the seed holds no such event", name, text)
+			}
+		}
+	}
 	for _, path := range paths {
 		why, exempt := apitest.NoTextAtPath[name][path.At()]
+		if !exempt && strings.HasSuffix(path.At(), "replies.[].suggestion.replace_with") {
+			why, exempt = apitest.NoSuggestionInAReply, true
+		}
 		switch {
 		case held[path.At()] && exempt:
 			t.Errorf("%s answers %s (%s) filled, and noTextAtPath exempts it (%s): take that entry off",
@@ -186,8 +201,9 @@ func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, 
 }
 
 var pieceFields = map[reflect.Type]apitest.PieceField{
-	reflect.TypeOf(displaymodel.ItemBlock{}):          {Field: "Text", Of: func(map[string]any) bool { return true }},
-	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {Field: "Text", Of: func(map[string]any) bool { return true }},
+	reflect.TypeOf(displaymodel.ItemBlock{}):                  {Field: "Text", Of: func(map[string]any) bool { return true }},
+	reflect.TypeOf(displaymodel.ReferenceTargetPin{}):         {Field: "Text", Of: func(map[string]any) bool { return true }},
+	reflect.TypeOf(conversations.CommentBodyBlockV2ForTest{}): {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {Field: "Text", Of: func(holder map[string]any) bool {
 		return refs.ItemBodyBlock(refs.ReplyBlockOwner(apitest.MemberString(holder, "node")))
 	}},
@@ -266,9 +282,9 @@ func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []ap
 			if len(want) == 0 && len(trees) == 0 {
 				return
 			}
+			kind := apitest.MemberString(holder, "type")
 			places = append(places, apitest.StoredTextPlace{
-				Trees: trees, Want: want,
-				Where: path.At() + " of " + apitest.MemberString(holder, "type"),
+				Trees: trees, Want: want, Event: kind, Where: path.At() + " of " + kind,
 			})
 		default:
 			text, _ := value.(string)

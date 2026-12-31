@@ -135,6 +135,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 
 	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "approved", "reason": "The notes read **complete** to me."}, http.StatusCreated)
+	apitest.CorrectedTitle(t, w.Rig.Handler, notes, "The drive's notes")
 
 	ask := w.Values["ask"]
 	write("the ask reworded to carry two options", http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
@@ -218,6 +219,20 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 			"body": "Answering the **piece**.", "reply_to": pieceComment.ID, "reply_to_block": pieceBlock,
 		}, http.StatusCreated))
 	w.Values["pieceReply"] = pieceReply.ID
+
+	suggestion := apitest.DecodeBody[model.Comment](t, write("a suggested replacement in the issue's spec", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "Say it **shorter**.", "anchor": map[string]any{"artifact": "spec", "quote": "every open ask"},
+			"suggestion": map[string]string{"replace_with": "each **open** ask<!-- a note no reader is shown -->"},
+		}, http.StatusCreated))
+	w.Values["suggestion"] = suggestion.ID
+	guideSuggestion := apitest.DecodeBody[model.Comment](t, write("a suggested replacement in the guide", http.MethodPost,
+		"/api/v1/artifacts/"+w.Values["guide"]+"/comments", map[string]any{
+			"body": "Name the **project**.", "anchor": map[string]any{"artifact": w.Values["guideSlug"], "quote": "the drive project"},
+			"suggestion": map[string]string{"replace_with": "the *drive* project"},
+		}, http.StatusCreated))
+	write("the refusal of the guide's suggested replacement", http.MethodPost, "/api/v1/comments/"+guideSuggestion.ID+"/reject",
+		map[string]any{}, http.StatusOK)
 
 	guideAsk := apitest.DecodeBody[model.Ask](t, write("an ask on the guide with two described options", http.MethodPost,
 		"/api/v1/artifacts/"+w.Values["guide"]+"/asks", map[string]any{
@@ -319,6 +334,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	w.seedFooterBodies(t, write)
 
 	w.seedRelatedQuestions(t, write)
+	w.seedClosedIssue(t, write)
 	w.publishPersonWords(t)
 
 	spec := "dispatch://" + issue + "/spec"
@@ -500,6 +516,23 @@ func (w *DriveWorld) seedRelatedQuestions(
 		}, http.StatusCreated))
 	write("the resolution that question carries", http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve",
 		map[string]any{"kind": "resolved", "reason": "The ledger the **plan** names draws them."}, http.StatusOK)
+}
+
+func (w *DriveWorld) seedClosedIssue(
+	t *testing.T,
+	write func(what, method, target string, body any, want int) *httptest.ResponseRecorder,
+) {
+	t.Helper()
+	closed := apitest.DecodeBody[model.Issue](t, write("an issue that gives the reason it names no component", http.MethodPost,
+		"/api/v1/issues", map[string]any{
+			"project": apitest.DriveProject, "title": "Hire a reader for the drive", "force": true,
+			"components": map[string]any{"mode": "none", "reason": "It is **hiring**, not code."},
+		}, http.StatusCreated))
+	write("the move of that issue with its reason", http.MethodPut, apitest.IssueStatePath(closed.Key),
+		map[string]any{"state": "backlog", "reason": "The drive reads **alone** for now."}, http.StatusOK)
+	write("the close of that issue with its reason", http.MethodPut, apitest.IssueStatePath(closed.Key),
+		map[string]any{"state": "done", "reason": "The *reader* is hired."}, http.StatusOK)
+	w.Values["closedIssue"] = closed.Key
 }
 
 func (w *DriveWorld) publishPersonWords(t *testing.T) {

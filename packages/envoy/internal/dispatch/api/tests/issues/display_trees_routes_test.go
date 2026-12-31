@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -36,10 +35,6 @@ func bodyMode(_, _ map[string]any) pmdoc.DisplayMode { return pmdoc.DisplayBody 
 
 func kindMode(_, holder map[string]any) pmdoc.DisplayMode {
 	return texttrees.ModeOfKind(apitest.MemberString(holder, "kind"))
-}
-
-func replyBlockMode(_, holder map[string]any) pmdoc.DisplayMode {
-	return texttrees.ModeOfKind(string(refs.ReplyBlockOwner(apitest.MemberString(holder, "node"))))
 }
 
 func replyRowMode(_, holder map[string]any) pmdoc.DisplayMode { return rowKindMode(holder) }
@@ -101,11 +96,13 @@ func nameTreeTarget(holder map[string]any) bool {
 
 var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.Comment{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "the comment lists and threads, one comment, the inbox, the event logs", Only: nil},
+	{
+		Row: model.Suggestion{}, Field: "ReplaceWith", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "every read that answers a comment", Only: nil},
 	{Row: conversations.PostHistoryEntryForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "a comment's and a message's history and corrections entries", Only: nil},
 	{Row: displaymodel.MyAnswerReply{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "the reply of a row of the caller's answer history", Only: nil},
 	{Row: model.Message{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "the message lists and threads, one message, the agent's messages, the event logs", Only: nil},
 	{Row: displaymodel.ItemBlock{}, Field: "Text", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "the comment and message block reads, and include=blocks of /api/v2's reads of one", Only: nil},
-	{Row: model.ReplyBlock{}, Field: "Text", Form: apitest.TreeSibling, Mode: replyBlockMode, Reads: "the block a reply answers, on every read that carries a reply", Only: nil},
+	{Row: model.ReplyBlock{}, Field: "Text", Form: apitest.TreeSibling, Mode: apitest.ReplyBlockMode, Reads: "the block a reply answers, on every read that carries a reply", Only: nil},
 	{Row: conversations.BroadcastForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "the broadcast list and one broadcast", Only: nil},
 	{Row: model.Ask{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "every ask read", Only: nil},
 	{Row: workflowstore.WorkflowAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow snapshot's asks", Only: nil},
@@ -160,6 +157,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: issues.ConstraintReadForTest{}, Field: "Value", Form: apitest.TreeSibling, Mode: nil, Reads: "the constraints read and its write", Only: nil},
 	{Row: issues.ConstraintReadForTest{}, Field: "TakenWhere", Form: apitest.TreeSibling, Mode: nil, Reads: "the constraints read and its write", Only: nil},
 	{Row: going.GoingRequestForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "the going requests' writes", Only: nil},
+	{Row: conversations.CommentBodyV2ForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
+	{Row: conversations.CommentBodyBlockV2ForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: graph.LensReadForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensFindingReadForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensReadKindForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
@@ -300,12 +299,12 @@ var storedTextReads = map[string]storedTextRead{
 			"&text=Which+ledger+posts+each+row%2C+and+which+ledger+does+the+page+draw+its+rows+from%3F",
 		why: "the drive reads the related check of a project with no work at all, which offers no item",
 	},
-	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply"},
-		why: "the drive names a thread root, which answers no reply_block"},
+	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply", "/api/v1/comments/$suggestion"},
+		why: "the drive names a thread root, which answers no reply_block and suggests no replacement"},
 	"GET /api/v2/comments/{id}": {also: []string{
 		"/api/v2/comments/$blockReply?include=blocks", "/api/v2/comments/$footerComment?include=blocks",
-		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply",
-	}, why: "the drive names a thread root, which answers no reply_block, and a comment that carries no footer"},
+		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply", "/api/v2/comments/$suggestion",
+	}, why: "the drive names a thread root, which answers no reply_block and suggests no replacement, and a comment that carries no footer"},
 	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
 		why: "the drive names a thread root, which answers no reply_block"},
 	"GET /api/v1/comments/{id}/blocks": {also: []string{"/api/v1/comments/$footerComment/blocks", "/api/v1/comments/$pieceComment/blocks"},
@@ -314,6 +313,12 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
 	"GET /api/v2/comments/{id}/corrections": {also: []string{"/api/v2/comments/$footerComment/corrections"},
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
+	"GET /api/v2/comments/{id}/body": {also: []string{"/api/v2/comments/$footerComment/body", "/api/v2/comments/$pieceComment/body"},
+		why: "the drive names a comment whose body holds no HTML and no U+FEFF, which reads alike in both modes and as a whole text or a piece"},
+	"GET /api/v1/issues/{key}/events": {also: []string{"/api/v1/issues/$closedIssue/events"},
+		why: "the drive names an issue that stands open and was created with no reason for its components"},
+	"GET /api/v2/issues/{key}/events": {also: []string{"/api/v2/issues/$closedIssue/events"},
+		why: "the drive names an issue that stands open and was created with no reason for its components"},
 	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v1/issues/{key}/references": {also: []string{"/api/v1/issues/$issue/references?direction=out", "/api/v1/issues/$issue/references?direction=in"},
@@ -341,8 +346,9 @@ var storedTextReads = map[string]storedTextRead{
 // carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSONWithout makes of exactly the text
 // beside it, and a request without the header is answered no tree at all.
 //
-// It fails naming a route and a path that no variant's answer holds as a non-empty text, so a seed
-// that misses a record cannot hide a route.
+// It fails naming a route and a path that no variant's answer holds as a non-empty text, and an
+// event's text that an issue's event log does not hold (apitest.LoggedEventTexts), so a seed that misses a
+// record cannot hide a route or an event.
 func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	index := storedTextIndex(t)
