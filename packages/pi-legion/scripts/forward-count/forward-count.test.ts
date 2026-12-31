@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { headOf, parseSession, transcriptReadOf } from "./forward-count";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { collect, headOf, parseSession, transcriptReadOf } from "./forward-count";
 
 const SHA1 = "1234567890abcdef1234567890abcdef12345678";
 const SHA256 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
@@ -145,4 +148,64 @@ test.each([
 test("a return with no handoff to read takes the pull request's commits", async () => {
   expect(await headAtReturn({}, null)).toBe(PULL_HEAD);
   expect(await headAtReturn({})).toBe(PULL_HEAD);
+});
+
+function failedRetro(task: string) {
+  return {
+    task,
+    steps: [
+      {
+        kind: "retro",
+        role: "retro",
+        attempt: 1,
+        session: "",
+        result: "failed",
+        started_at: "2026-12-10T10:00:00Z",
+        ended_at: "2026-12-10T11:00:00Z",
+        report: null,
+      },
+    ],
+  };
+}
+
+test("a return is collected with the issue's coverage", async () => {
+  const asked: string[] = [];
+  using server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request) {
+      const { pathname } = new URL(request.url);
+      asked.push(pathname);
+      if (pathname === "/api/v1/issues") return Response.json([{ key: "DEMO-1" }]);
+      if (pathname === "/api/v1/issues/DEMO-1/events") return Response.json([]);
+      if (pathname === "/api/v1/issues/DEMO-1/steps")
+        return Response.json({ issue: "DEMO-1", tasks: [failedRetro("default")] });
+      if (pathname === "/api/v2/issues/DEMO-1/coverage")
+        return Response.json({ issue: "DEMO-1", requirements: [], gaps: [] });
+      return Response.json({ code: "NO_ROUTE", error: "no such route" }, { status: 404 });
+    },
+  });
+  const out = mkdtempSync(path.join(tmpdir(), "forward-count-test-"));
+  try {
+    await collect({
+      dispatchUrl: server.url.href,
+      token: "token",
+      githubApiUrl: server.url.href,
+      githubToken: "token",
+      projects: ["DEMO"],
+      from: "2026-12-10",
+      to: "2026-12-10",
+      transcripts: { kind: "none" },
+      reasons: "none",
+      out,
+      sleep: async () => {},
+    });
+    const lines = readFileSync(path.join(out, "returns.jsonl"), "utf8").trimEnd().split("\n");
+    expect(lines.map((line) => JSON.parse(line))).toMatchObject([
+      { issue: "DEMO-1", task: "default", sources: { coverage: "read" } },
+    ]);
+    expect(asked).toContain("/api/v2/issues/DEMO-1/coverage");
+  } finally {
+    rmSync(out, { recursive: true });
+  }
 });

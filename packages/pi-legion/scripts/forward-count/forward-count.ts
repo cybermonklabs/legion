@@ -2,13 +2,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type {
-  Comment,
-  IssueCoverage,
-  IssueSteps,
-  MessageRead,
-  StepRecord,
-} from "@legion/contracts";
+import type { Comment, IssueSteps, MessageRead, StepRecord } from "@legion/contracts";
+import type { IssueCoverage } from "@legion/contracts/dispatch-api-v2";
 import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import {
@@ -1379,7 +1374,7 @@ async function lineOf(input: {
   let requirementIds: string[] | null = null;
   if (kind === "retro") {
     try {
-      const read = await dispatch.get<IssueCoverage>(`/api/v1/issues/${row.issue}/coverage`);
+      const read = await dispatch.get<IssueCoverage>(`/api/v2/issues/${row.issue}/coverage`);
       if (read.requirements === null)
         throw new ReadFailed("the response holds no requirements array");
       requirementIds = read.requirements.map((requirement) => requirement.block_id);

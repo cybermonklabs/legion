@@ -557,6 +557,60 @@ const refusedWith = (status: number, code: string, error: string) => [
 
 const Filed = z.looseObject({ key: z.string(), created_at: z.string() });
 
+test("an issue is filed, updated, claimed and released over both API versions, each by its own method", async () => {
+  const writes = replay(capture, { at, filed: ["DEMO-30", "DEMO-31"] });
+  const issue = "/api/v2/issues/DEMO-21";
+  const old = "/api/v1/issues/DEMO-21";
+  const filing = { project: "DEMO", title: "A child", actor };
+  const update = { title: "Renamed", dry_run: false, include_children: false };
+  const answered = [];
+  for (const [method, path, body] of [
+    ["POST", "/api/v1/issues", filing],
+    ["POST", "/api/v2/issues", filing],
+    ["PATCH", issue, update],
+    ["PUT", `${issue}/claim`, { actor }],
+    ["DELETE", `${issue}/claim`, { actor }],
+    ["POST", `${old}/claim`, { actor }],
+    ["DELETE", `${old}/claim`, { actor }],
+  ] as const) {
+    const sent = await send(writes, method, path, body);
+    answered.push([method, path, sent.status, sent.answered, sent.body.claim !== null]);
+  }
+  expect(answered).toEqual([
+    ["POST", "/api/v1/issues", 201, true, false],
+    ["POST", "/api/v2/issues", 201, true, false],
+    ["PATCH", issue, 200, true, false],
+    ["PUT", `${issue}/claim`, 200, true, true],
+    ["DELETE", `${issue}/claim`, 200, true, false],
+    ["POST", `${old}/claim`, 200, true, true],
+    ["DELETE", `${old}/claim`, 200, true, false],
+  ]);
+  expect(served(writes, "/api/v1/issues/DEMO-31").body).toMatchObject({ title: "A child" });
+  expect(served(writes, old).body).toMatchObject({ title: "Renamed" });
+
+  const refused = [];
+  for (const [method, path, body] of [
+    ["PATCH", issue, { status: "done", include_children: true }],
+    ["PATCH", issue, { status: "done", dry_run: true }],
+    ["PATCH", issue, { design_gates: [] }],
+    ["POST", `${issue}/claim`, { actor }],
+    ["PUT", `${old}/claim`, { actor }],
+    ["POST", `${issue}/comments`, { body: "Noted.", actor }],
+  ] as const) {
+    const sent = await send(writes, method, path, body);
+    refused.push([sent.status, sent.answered, sent.reason]);
+  }
+  expect(refused).toEqual([
+    [403, false, "an update's include_children is not answered"],
+    [403, false, "an update's dry_run is not answered"],
+    [403, false, "an update's design_gates is not answered"],
+    [403, false, `POST ${issue}/claim is not a write the stand-in answers`],
+    [403, false, `PUT ${old}/claim is not a write the stand-in answers`],
+    [403, false, `POST ${issue}/comments is not a write the stand-in answers`],
+  ]);
+  expect(served(writes, old).body).toMatchObject({ status: "open" });
+});
+
 const textless: CapturedRead[] = [
   capturedAnswer("/api/v1/issues/DEMO-21", { ...capturedIssue(), artifacts: [specArtifact] }),
   capturedAnswer("/api/v1/issues/DEMO-21/comments", []),

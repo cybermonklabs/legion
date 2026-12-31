@@ -42,7 +42,7 @@ import { outage } from "./http-status";
  *  access, a document review, a decision's Keep, the
  *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
  *  sign-in revoke, and minting, changing or revoking a personal token. `p0` lets a credential make
- *  work P0 (`POST /api/v1/issues` and `PATCH /api/v1/issues/{key}`). It sets an issue's own
+ *  work P0 (`POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`). It sets an issue's own
  *  priority 0. It moves an issue under a parent, or clears an issue's own priority, where that
  *  makes the issue, or an issue under it that takes its priority from it, P0 by the priority it
  *  takes from an issue above it (`resolved_priority`). It also files a new issue with no priority
@@ -145,8 +145,8 @@ export const DISPATCH_TOKEN_SCOPES = [
 export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
 
 /**
- * The longest issue title, in UTF-16 units, counted after the trim `POST /api/v1/issues` and
- * `PATCH /api/v1/issues/{key}` apply; a longer one is `400 CAP_EXCEEDED`. Production's longest
+ * The longest issue title, in UTF-16 units, counted after the trim `POST /api/v2/issues` and
+ * `PATCH /api/v2/issues/{key}` apply; a longer one is `400 CAP_EXCEEDED`. Production's longest
  * title was 326 characters when this was set. It bounds the `POSSIBLE_DUPLICATE` message, which
  * quotes a candidate's whole title. Generated into Go as
  * `contracts.IssueTitleMax`, which the server enforces, and the dashboard's title fields take it as
@@ -162,7 +162,7 @@ export const MAX_ISSUE_BLOCKERS = 20;
  * priorities one issue states it advances. It counts the issue's own relations alone, never what
  * a child inherits from the issues above it, which is read-side: an issue five deep would
  * otherwise pass the cap without writing anything. Generated into Go as
- * `contracts.MaxIssueAdvances`, which `POST /api/v1/issues` and `PATCH /api/v1/issues/{key}`
+ * `contracts.MaxIssueAdvances`, which `POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`
  * enforce as `400 ADVANCES_INPUT` naming the limit.
  */
 export const MAX_ISSUE_ADVANCES = 20;
@@ -172,9 +172,10 @@ export const MAX_ISSUE_ADVANCES = 20;
  * the most one `labels_add` input names, before duplicates, which differ in case alone,
  * are removed. `labels_add` is held to it twice: the input alone, and the issue's labels with the
  * input added. Generated into Go as
- * `contracts.MaxIssueLabels`, which `POST /api/v1/issues`, `PATCH /api/v1/issues/{key}` and the
+ * `contracts.MaxIssueLabels`, which `POST /api/v2/issues`, `PATCH /api/v2/issues/{key}` and the
  * `label` filter of `GET /api/v1/issues` enforce as `400 LABELS_INPUT` naming the limit, and the
- * issue tools' `labels` and `labels_add` take it as their bound.
+ * issue tools' `labels` and `labels_add` take it as their bound; an update's `labels` does not count
+ * one `repo:` label, which Dispatch takes where it is the issue's own.
  */
 export const MAX_ISSUE_LABELS = 20;
 
@@ -190,8 +191,8 @@ export const ISSUE_LABEL_MAX = 40;
 
 /**
  * The most component ids one `components` input of mode `explicit` names, before duplicates are
- * removed. Generated into Go as `contracts.MaxIssueComponents`, which `POST /api/v1/issues` and
- * `PATCH /api/v1/issues/{key}` enforce as `400 COMPONENTS_INPUT` naming the limit, and the issue
+ * removed. Generated into Go as `contracts.MaxIssueComponents`, which `POST /api/v2/issues` and
+ * `PATCH /api/v2/issues/{key}` enforce as `400 COMPONENTS_INPUT` naming the limit, and the issue
  * tools' `components.ids` take it as its bound.
  */
 export const MAX_ISSUE_COMPONENTS = 50;
@@ -503,7 +504,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * can still read `pending`, and a repeat after a lost answer is that replay, never
  * `409 IDEMPOTENCY_KEY_COMMITTED`. An upload's route (`POST` to `/artifacts` of a session, an issue
  * or a project) does the same from the file it stored, where the first answer was lost, was too
- * large to keep or was ended by a delete. `POST /api/v1/issues/{key}/status-change` keeps a
+ * large to keep or was ended by a delete. `PATCH /api/v2/issues/{key}` as a status change keeps a
  * recovery point too: a repeat of a finished call answers its `200` from what its steps stored,
  * each issue as its step's write answered it, and a repeat that takes the key of a call that
  * stopped runs only the steps the point does not hold. A stored 4xx that stops it part way is never

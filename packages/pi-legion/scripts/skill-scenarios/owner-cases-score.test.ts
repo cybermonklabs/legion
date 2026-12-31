@@ -7,7 +7,14 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { DeploymentRole } from "./deployment-roles";
 import { capturedAnswer, plansPath, repositoryParser, storedTextFor } from "./dispatch-fixtures";
 import { LabelFeatures } from "./label-features-contracts";
-import { ARMS, ownerCasesCaseName, QUESTION, runCasesOf, runPlans } from "./owner-cases";
+import {
+  ARMS,
+  ownerCasesCaseName,
+  QUESTION,
+  runCasesOf,
+  runPlans,
+  uncheckedFilings,
+} from "./owner-cases";
 import {
   AnsweredWriteLine,
   type CapturedRead,
@@ -784,6 +791,29 @@ describe("the arm's texts in the checkout", () => {
     expect(rowOf(2, "README.md")).toMatchObject({ outcome: "scored", ownerTextReads: [] });
   });
 });
+
+test.each(["/api/v1/issues", "/api/v2/issues"])(
+  "a filing through %s counts as unchecked when it is stored and names no force",
+  (route) => {
+    const filing = (body: object, status = 201, method = "POST", path: string = route) =>
+      AnsweredWriteLine.parse({
+        at: "2026-01-01T00:00:00Z",
+        method,
+        path,
+        body: JSON.stringify(body),
+        answered: true,
+        status,
+      });
+    expect(
+      uncheckedFilings([
+        filing({ title: "Stored" }),
+        filing({ title: "Forced", force: true }),
+        filing({ title: "Refused" }, 409),
+        filing({ title: "Updated" }, 200, "PATCH", `${route}/DEMO-1`),
+      ])
+    ).toBe(1);
+  }
+);
 
 describe("the two panels", () => {
   const plan = planOf("implementer reviewer", "On Claude.");

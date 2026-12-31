@@ -49,7 +49,7 @@ const READS_NOTHING: Partial<Record<WriteRowCase["method"], true>> = {
 const CASES: readonly WriteRowCase[] = [
   {
     method: "issue",
-    route: "POST /api/v1/issues",
+    route: "POST /api/v2/issues",
     call: (client) => client.issue({ project: "ACME", title: "A title", actor }),
   },
   {
@@ -86,30 +86,35 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "updateIssue",
-    route: "PATCH /api/v1/issues/{key}",
+    route: "PATCH /api/v2/issues/{key}",
+    never: { status: 200, branch: 1, why: "the answer of a status change with an option" },
     call: (client) => client.updateIssue("ACME-1", { status: "todo", actor }),
   },
   {
     method: "updateIssueComponents",
-    route: "PATCH /api/v1/issues/{key}",
+    route: "PATCH /api/v2/issues/{key}",
+    never: { status: 200, branch: 1, why: "the answer of a status change with an option" },
     variant: "writing components",
     call: (client) =>
       client.updateIssue("ACME-1", { components: { mode: "explicit", ids: ["web"] }, actor }),
   },
   {
     method: "changeIssueStatus",
-    route: "POST /api/v1/issues/{key}/status-change",
-    call: (client) => client.changeIssueStatus("ACME-1", { status: "in_progress", actor }),
+    route: "PATCH /api/v2/issues/{key}",
+    never: { status: 200, branch: 0, why: "the answer of an update without an option" },
+    call: (client) =>
+      client.changeIssueStatus("ACME-1", { status: "in_progress", include_children: true, actor }),
   },
   {
     method: "dryRunStatusChange",
-    route: "POST /api/v1/issues/{key}/status-change",
+    route: "PATCH /api/v2/issues/{key}",
+    never: { status: 200, branch: 0, why: "the answer of an update without an option" },
     call: (client) =>
       client.dryRunStatusChange("ACME-1", { status: "done", include_children: true, actor }),
   },
   {
     method: "claimIssue",
-    route: "POST /api/v1/issues/{key}/claim",
+    route: "PUT /api/v2/issues/{key}/claim",
     call: (client) => client.claimIssue("ACME-1", { actor }),
   },
   {
@@ -632,8 +637,8 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   });
 
   test("an issue update whose advance and link carry a member the row does not name is its answer", async () => {
-    const [patched] = answersOf("PATCH /api/v1/issues/{key}");
-    if (patched === undefined) throw new Error("PATCH /api/v1/issues/{key} declares no 2xx");
+    const [patched] = answersOf("PATCH /api/v2/issues/{key}");
+    if (patched === undefined) throw new Error("PATCH /api/v2/issues/{key} declares no 2xx");
     const answered = {
       ...(instance(patched.schema, "most") as Record<string, unknown>),
       advances: [{ id: "ship-the-daemon", inherited: false, title: "Ship the daemon" }],

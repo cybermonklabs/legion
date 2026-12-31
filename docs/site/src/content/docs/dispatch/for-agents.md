@@ -236,7 +236,7 @@ Transport failures, interrupted answers and Dispatch 5xx or 408 refusals are rea
 Its JSON body requires `returned` and `starting`, each an array of strings.
 `holding` and `waiting` are optional arrays of strings.
 Without `--project`, `dispatch delivery-rank --body-json '{"issues":["CORE-1","OPS-2"]}'`
-reads the rank of issue keys from any projects through `POST /api/v1/delivery-rank`.
+reads the rank of issue keys from any projects through `POST /api/v2/delivery-rank`.
 This form requires `issues`, an array of strings, and forbids `returned`, `starting`, `holding` and `waiting`.
 The project form forbids `issues`.
 Dispatch checks key validity, duplicates, waiting membership and bounds.
