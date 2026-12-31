@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The bundled `dispatch` command now makes its other document calls through Dispatch's `/api/v2` too:
+  the reads of documents, their text, versions, blocks, asks, comments and events, `doc-edit`,
+  `request-approval` and `spec-form`. What the commands print does not change, except that a message
+  that names one of these routes names the new one. `dispatch doc-edit` prints `Document token:` only
+  where Dispatch answers one, which it does for an edit that carried the document's token. For
+  another edit it says to read the document again before a delete, and its help says which edits need
+  a token and how to read one. `dispatch read` of a block now fails where Dispatch refuses the read of
+  its type and attributes, and no longer leaves them out.
+time: 2026-12-31T15:00:00Z
+custom:
+  Issue: INFRA-10464

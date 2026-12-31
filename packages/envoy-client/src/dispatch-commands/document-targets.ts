@@ -1,13 +1,14 @@
-import type { Artifact, ArtifactBlock } from "@legion/contracts";
+import type { Artifact } from "@legion/contracts";
+import type { ArtifactBlock } from "@legion/contracts/dispatch-api-v2";
 import { commandLine } from "../dispatch-command";
 import {
   type AsOfRead,
   type DispatchClient,
   type DocumentArtifact,
-  type DocumentRead,
-  ProjectDocumentsMovedError,
+  ListMovedError,
 } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
+import { ambiguousDocumentProblem, missingDocumentProblem } from "../document-names";
 import { ToolInputError } from "../tool-input-errors";
 import { orLeftOut, type Reading } from "./as-of";
 import { ownerConflictProblems, resolveOwnerArguments } from "./check";
@@ -22,7 +23,6 @@ import {
 } from "./context";
 import { DocumentNotFoundError, dispatchAnswered } from "./failures";
 import { normalizeUUID } from "./refs";
-import { newestVersion, versionsOf } from "./uploaded-file";
 
 function artifactByReference(
   artifacts: readonly DocumentArtifact[],
@@ -37,11 +37,11 @@ function artifactByReference(
   if (bySlug !== undefined) return bySlug;
   const byName = artifacts.filter((candidate) => candidate.name === artifactReference);
   if (byName.length > 1) {
-    throw new Error(documentReferenceProblem(artifactReference, byName, owner, true));
+    throw new Error(ambiguousDocumentProblem(artifactReference, byName, owner.kind));
   }
   const [artifact] = byName;
   if (artifact === undefined) {
-    throw new DocumentNotFoundError(documentReferenceProblem(artifactReference, artifacts, owner));
+    throw new DocumentNotFoundError(missingDocumentProblem(artifactReference, artifacts, owner));
   }
   return artifact;
 }
@@ -62,7 +62,7 @@ async function liveOrDeletedByReference(
     try {
       listed = await withDeleted();
     } catch (failed) {
-      throw deleted || failed instanceof ProjectDocumentsMovedError ? failed : error;
+      throw deleted || failed instanceof ListMovedError ? failed : error;
     }
     let found: DocumentArtifact;
     try {
@@ -80,52 +80,9 @@ export function listWithDeleted(
   read: AsOfRead = {},
   reference?: string
 ): Promise<readonly DocumentArtifact[]> {
-  const withDeleted = { includeDeleted: true };
   return owner.kind === "project"
-    ? read.asOf === undefined
-      ? client.listProjectDocuments(owner.project, { ...withDeleted, reference })
-      : client.listProjectArtifacts(owner.project, true, read, withDeleted)
-    : client.listIssueArtifacts(owner.issue, read, withDeleted);
-}
-
-interface FoundDocument {
-  readonly artifact: DocumentArtifact;
-  readonly retired: boolean;
-}
-
-function listedDocument(artifact: DocumentArtifact): FoundDocument {
-  return { artifact, retired: false };
-}
-
-async function readOneDocument(
-  answer: (read: DocumentRead) => Promise<Artifact>,
-  read: AsOfRead,
-  ambiguousIsNone = false
-): Promise<FoundDocument | undefined> {
-  let retired = false;
-  const documentRead: DocumentRead = {
-    asOf: read.asOf,
-    answeredAt: (cut) => read.answeredAt?.(cut),
-    absent: (pointers) => read.absent?.(pointers),
-    retired: () => {
-      retired = true;
-    },
-  };
-  let artifact: Artifact;
-  try {
-    artifact = await answer(documentRead);
-  } catch (error) {
-    if (dispatchAnswered(error, 404)) return undefined;
-    if (
-      ambiguousIsNone &&
-      dispatchAnswered(error, 400) &&
-      error.code === "ARTIFACT_REFERENCE_AMBIGUOUS"
-    ) {
-      return undefined;
-    }
-    throw error;
-  }
-  return { artifact, retired };
+    ? client.listProjectDocuments(owner.project, { includeDeleted: true, reference }, read)
+    : client.listIssueArtifacts(owner.issue, read, { includeDeleted: true });
 }
 
 async function documentByWholeId(
@@ -133,13 +90,16 @@ async function documentByWholeId(
   reference: string,
   read: AsOfRead,
   owns: (artifact: Pick<Artifact, "issue_key" | "project">) => boolean
-): Promise<FoundDocument | undefined> {
+): Promise<DocumentArtifact | undefined> {
   if (normalizeUUID(reference) !== reference) return undefined;
-  const found = await readOneDocument(
-    (documentRead) => client.getArtifact(reference, documentRead),
-    read
-  );
-  return found !== undefined && owns(found.artifact) ? found : undefined;
+  let artifact: DocumentArtifact;
+  try {
+    artifact = await client.getArtifact(reference, read);
+  } catch (error) {
+    if (dispatchAnswered(error, 404)) return undefined;
+    throw error;
+  }
+  return owns(artifact) ? artifact : undefined;
 }
 
 async function issueDocumentToRead(
@@ -149,24 +109,27 @@ async function issueDocumentToRead(
   reference: string,
   canonical: boolean,
   read: AsOfRead
-): Promise<FoundDocument> {
+): Promise<DocumentArtifact> {
   const owner: Owner = { kind: "issue", issue: issueKey };
   const byListedSlug = listed.find((candidate) => candidate.slug === reference);
   const byListedId = listed.find((candidate) => candidate.id === reference);
-  const bySlug = async (): Promise<FoundDocument | undefined> => {
-    const found = await readOneDocument(
-      (documentRead) => client.getIssueArtifact(issueKey, reference, documentRead),
-      read,
-      true
-    );
-    return found?.artifact.slug === reference ? found : undefined;
+  const bySlug = async (): Promise<DocumentArtifact | undefined> => {
+    const found = await client
+      .getIssueArtifact(issueKey, reference, read)
+      .catch((error: unknown) => {
+        if (dispatchAnswered(error, 400) && error.code === "ARTIFACT_REFERENCE_AMBIGUOUS") {
+          return undefined;
+        }
+        throw error;
+      });
+    return found?.slug === reference ? found : undefined;
   };
   if (canonical) {
-    if (byListedSlug !== undefined) return listedDocument(byListedSlug);
+    if (byListedSlug !== undefined) return byListedSlug;
     const slugged = await bySlug();
     if (slugged !== undefined) return slugged;
   }
-  if (byListedId !== undefined) return listedDocument(byListedId);
+  if (byListedId !== undefined) return byListedId;
   const identified = await documentByWholeId(
     client,
     reference,
@@ -175,7 +138,7 @@ async function issueDocumentToRead(
   );
   if (identified !== undefined) return identified;
   try {
-    return listedDocument(artifactByReference(listed, reference, owner, canonical));
+    return artifactByReference(listed, reference, owner, canonical);
   } catch (error) {
     if (canonical || !(error instanceof DocumentNotFoundError)) throw error;
     const slugged = await bySlug();
@@ -186,14 +149,14 @@ async function issueDocumentToRead(
 
 function resolvedDocument(
   owner: Owner,
-  found: FoundDocument,
+  artifact: DocumentArtifact,
   issue?: ResolvedArtifact["issue"]
 ): ResolvedArtifact {
   return {
     owner,
     ...(issue === undefined ? {} : { issue }),
-    artifact: found.artifact,
-    ...(found.retired ? { retired: true as const } : {}),
+    artifact,
+    ...("retired" in artifact && artifact.retired === true ? { retired: true as const } : {}),
   };
 }
 
@@ -226,27 +189,25 @@ export async function resolveArtifact(
     if (artifactReference === undefined) {
       throw new Error("artifact is required for a project document");
     }
-    const routed = await readOneDocument(
-      (documentRead) => client.getProjectArtifact(owner.project, artifactReference, documentRead),
-      read
-    ).catch((error: unknown) => {
-      if (deleted && dispatchAnswered(error, 410)) return undefined;
-      throw error;
-    });
+    const routed = await client
+      .getProjectArtifact(owner.project, artifactReference, read)
+      .catch((error: unknown) => {
+        if (deleted && dispatchAnswered(error, 410)) return undefined;
+        throw error;
+      });
     if (
       routed !== undefined &&
-      (canonical || routeSettlesBareReference(routed.artifact, artifactReference))
+      (canonical || routeSettlesBareReference(routed, artifactReference))
     ) {
       return resolvedDocument(owner, routed);
     }
-    const unlinked =
-      read.asOf === undefined
-        ? await client.listProjectDocuments(owner.project, { reference: artifactReference })
-        : await client.listProjectArtifacts(owner.project, true, read);
-    const artifacts =
+    const withRouted = (documents: readonly DocumentArtifact[]): readonly DocumentArtifact[] =>
       routed === undefined
-        ? unlinked
-        : [routed.artifact, ...unlinked.filter((candidate) => candidate.id !== routed.artifact.id)];
+        ? documents
+        : [routed, ...documents.filter((candidate) => candidate.id !== routed.id)];
+    const artifacts = withRouted(
+      await client.listProjectDocuments(owner.project, { reference: artifactReference }, read)
+    );
     const checkedWholeId =
       retired &&
       !artifacts.some((candidate) => candidate.id === artifactReference) &&
@@ -259,7 +220,7 @@ export async function resolveArtifact(
           (artifact) => (artifact.issue_key ?? null) === null && artifact.project === owner.project
         )
       : undefined;
-    const candidates = identified === undefined ? artifacts : [identified.artifact, ...artifacts];
+    const candidates = identified === undefined ? artifacts : [identified, ...artifacts];
     let artifact: DocumentArtifact;
     try {
       artifact =
@@ -275,22 +236,10 @@ export async function resolveArtifact(
             );
     } catch (error) {
       if (read.asOf !== undefined || !(error instanceof DocumentNotFoundError)) throw error;
-      const ordinary = await client.listProjectDocuments(owner.project);
-      const documents =
-        routed === undefined
-          ? ordinary
-          : [
-              routed.artifact,
-              ...ordinary.filter((candidate) => candidate.id !== routed.artifact.id),
-            ];
-      throw new DocumentNotFoundError(
-        documentReferenceProblem(artifactReference, documents, owner)
-      );
+      const documents = withRouted(await client.listProjectDocuments(owner.project));
+      throw new DocumentNotFoundError(missingDocumentProblem(artifactReference, documents, owner));
     }
-    const found =
-      [routed, identified].find((candidate) => candidate?.artifact.id === artifact.id) ??
-      listedDocument(artifact);
-    return resolvedDocument(owner, found);
+    return resolvedDocument(owner, artifact);
   }
   const issue = await client.getIssue(owner.issue, read);
   const issueArtifacts = issue.artifacts ?? [];
@@ -300,7 +249,7 @@ export async function resolveArtifact(
     );
     if (!artifact) {
       throw new DocumentNotFoundError(
-        documentReferenceProblem(artifactReference ?? "spec", issueArtifacts, {
+        missingDocumentProblem(artifactReference ?? "spec", issueArtifacts, {
           kind: "issue",
           issue: issue.key,
         })
@@ -388,53 +337,6 @@ export async function resolveIssueDocumentId(
 ): Promise<string> {
   return (await resolveIssueDocument(client, issue, reference)).artifact.id;
 }
-const documentHintLimit = 8;
-
-function documentReferenceProblem(
-  reference: string,
-  documents: readonly (Pick<Artifact, "slug" | "name"> & { readonly kind?: Artifact["kind"] })[],
-  owner: Owner,
-  ambiguous = false
-): string {
-  const scope = owner.kind;
-  const busy = !ambiguous && documents.length > documentHintLimit;
-  const hints = (busy ? documentsNearest(reference, documents) : documents)
-    .slice(0, documentHintLimit)
-    .map((document) => `${document.slug} (${document.name})`);
-  const list = hints.length === 0 ? "none" : hints.join(", ");
-  if (busy) {
-    const read =
-      owner.kind === "issue"
-        ? `dispatch read --issue ${owner.issue}`
-        : `dispatch read --project ${owner.project}`;
-    const counted = documents.every((document) => (document.kind ?? "doc") === "doc")
-      ? "documents"
-      : "documents and files";
-    return `document "${reference}" not found by slug; this ${scope}'s ${documents.length} ${counted} include: ${list}; ${read} lists them all`;
-  }
-  return ambiguous
-    ? `"${reference}" names ${documents.length} documents on this ${scope}; use a slug: ${list}`
-    : `document "${reference}" not found by slug; this ${scope}'s documents: ${list}`;
-}
-
-function documentsNearest<T extends Pick<Artifact, "slug" | "name">>(
-  reference: string,
-  documents: readonly T[]
-): T[] {
-  return documents
-    .map((document, index) => ({
-      document,
-      index,
-      ...documentCloseness(reference, document.slug, document.name),
-    }))
-    .sort((a, b) => {
-      if (a.near !== b.near) return a.near ? -1 : 1;
-      if (a.near && a.distance !== b.distance) return a.distance - b.distance;
-      return b.index - a.index;
-    })
-    .map(({ document }) => document);
-}
-
 export function documentListLines(
   documents: readonly Pick<Artifact, "slug" | "name" | "kind">[],
   asOf?: string
@@ -447,53 +349,6 @@ export function documentListLines(
       });
 }
 
-function documentCloseness(
-  reference: string,
-  slug: string,
-  name: string
-): { distance: number; near: boolean } {
-  const wanted = [...reference.replace(/[A-Z]/g, (letter) => letter.toLowerCase())];
-  const limit = Math.max(2, Math.floor(wanted.length / 3));
-  let distance = Number.POSITIVE_INFINITY;
-  for (const candidate of [slug, name]) {
-    const label = [...candidate.replace(/[A-Z]/g, (letter) => letter.toLowerCase())];
-    let edits = boundedEditDistance(wanted, label, limit);
-    if (
-      (wanted.length >= 4 && label.join("").includes(wanted.join(""))) ||
-      (label.length >= 4 && wanted.join("").includes(label.join("")))
-    ) {
-      edits = Math.abs(label.length - wanted.length);
-    } else if (edits > limit) {
-      continue;
-    }
-    distance = Math.min(distance, edits);
-  }
-  return distance === Number.POSITIVE_INFINITY
-    ? { distance: limit + 1, near: false }
-    : { distance, near: true };
-}
-
-function boundedEditDistance(a: readonly string[], b: readonly string[], limit: number): number {
-  if (Math.abs(a.length - b.length) > limit) return limit + 1;
-  let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
-  let current = new Array<number>(b.length + 1).fill(0);
-  for (let i = 1; i <= a.length; i++) {
-    current[0] = i;
-    let smallest = i;
-    for (let j = 1; j <= b.length; j++) {
-      const substitution = (previous[j - 1] as number) + (a[i - 1] === b[j - 1] ? 0 : 1);
-      current[j] = Math.min(
-        (previous[j] as number) + 1,
-        (current[j - 1] as number) + 1,
-        substitution
-      );
-      smallest = Math.min(smallest, current[j] as number);
-    }
-    if (smallest > limit) return limit + 1;
-    [previous, current] = [current, previous];
-  }
-  return Math.min(previous[b.length] as number, limit + 1);
-}
 export function anchor(
   artifact: Pick<Artifact, "id">,
   args: Record<string, unknown>
@@ -606,7 +461,7 @@ export function approvalLine(
 
 export function retiredLine(resolved: ResolvedArtifact): string {
   const { artifact } = resolved;
-  const latest = newestVersion(versionsOf(artifact) ?? [])?.number ?? 0;
+  const latest = "latest_version" in artifact ? (artifact.latest_version ?? 0) : 0;
   const saved =
     latest === 0
       ? ""
