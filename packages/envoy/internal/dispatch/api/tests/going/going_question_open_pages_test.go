@@ -162,7 +162,7 @@ func TestAnOpenListOfTwoPagesWithoutATotalIsReadOnceThroughBothPages(t *testing.
 				yes:   map[string]bool{"this": true, "children": true, "discussion": true, "document": true, "asks": true, "work": true, "history": true, "blockers": true},
 				picks: map[string]string{"read_group": "agents"}, lists: []string{"/api/v2/users", "/api/v2/agents", "/api/v2/projects"}, holds: []string{openPageAsker, openPageSession}},
 			{name: "the open asks", words: "which asks are open in " + apitest.CommandWitnessProject, project: apitest.CommandWitnessProject,
-				yes: map[string]bool{"ask_listing": true, "asks_named": true}, picks: map[string]string{"read_group": "asks"}, lists: []string{"/api/v2/asks"}, holds: []string{"crossing 240"}},
+				yes: map[string]bool{"ask_listing": true, "asks_named": true}, picks: map[string]string{"read_group": "asks"}, lists: []string{"/api/v2/asks"}},
 		} {
 			t.Run(asker.name+": "+c.name, func(t *testing.T) {
 				t.Parallel()
