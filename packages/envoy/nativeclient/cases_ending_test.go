@@ -2359,6 +2359,102 @@ func TestCase_E5_ASlowRenewalWhateverTheBound(t *testing.T) {
 	}
 }
 
+func TestCase_E5_AnEarlierTryWinsAfterTheHostHasHeardLost(t *testing.T) {
+	t.Parallel()
+	const claim, receipt, release = native.RoleCallVerbClaim, native.RoleCallVerbReceipt, native.RoleCallVerbRelease
+	const third = "01a2a80a-e8ad-7241-9081-1218b905ccc0"
+	for _, bound := range []time.Duration{5 * time.Second, time.Minute} {
+		for _, isTold := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s for the end, the host has heard lost before %t", bound, isTold), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.host.answers = nil
+					r.svc.store(reviewer, "one")
+					r.start(t)
+					after(10 * time.Second)
+					want := []string{third}
+					if isTold {
+						own := r.svc.leaseOf(reviewer).epoch
+						r.svc.take(reviewer)
+						pushRaw(r, reviewer.Name, own)
+						after(time.Second)
+						want = []string{otherSession, third}
+					}
+					var theirs uint64
+					r.svc.with(func() {
+						theirs = r.svc.grant(reviewer, third, "third").epoch
+						isFirst := true
+						r.svc.treat = func(q request, _ int) *treatment {
+							if q.Verb != claim || !isFirst {
+								return nil
+							}
+							isFirst = false
+							return &treatment{delay: 7 * time.Second}
+						}
+					})
+					before := len(r.svc.sent(claim, reviewer))
+					tenureClaim(t, r, reviewer, false)
+					first := r.svc.await(claim, reviewer, before+1, time.Millisecond)
+					r.svc.await(claim, reviewer, before+2, time.Millisecond)
+					time.AfterFunc(400*time.Millisecond, func() { r.svc.with(func() { r.svc.leases[reviewer].free = true }) })
+					time.AfterFunc(time.Until(first.At.Add(7*time.Second+4*lag)), func() { endHandlesAll(r, r.host.open(reviewer)) })
+					ctx, cancel := bounded(t, bound)
+					defer cancel()
+					begun := time.Now()
+					r.End(ctx)
+					after(time.Minute)
+					goodbyeGoesLast(t, r, begun, bound)
+					if names := namesLost(r, reviewer); !slices.Equal(names, want) {
+						t.Errorf("the host hears lost with %q, want %q", names, want)
+					}
+					l := r.svc.leaseOf(reviewer)
+					if l.epoch <= theirs || l.session != mySession || !l.free {
+						t.Fatalf("the lease is %+v, want this session's with an epoch above %d, given up", l, theirs)
+					}
+					if n := r.svc.unread(reviewer); n != 0 && !isTold {
+						t.Errorf("the next holder gets %d messages that the host has handled", n)
+					}
+					if receipts := r.svc.sent(receipt, reviewer); len(receipts) != 0 && (receipts[len(receipts)-1].Epoch != l.epoch || receipts[len(receipts)-1].At.After(r.svc.sent(release, reviewer)[0].At)) {
+						t.Errorf("the receipts are %+v, want the last one under the epoch %d and before its release", receipts, l.epoch)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestCase_E5_TheEndWaitsForNoClaimOfARoleThatTheHostWants(t *testing.T) {
+	t.Parallel()
+	const claim = native.RoleCallVerbClaim
+	for _, bound := range []time.Duration{5 * time.Second, time.Minute} {
+		t.Run(bound.String(), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == claim {
+						return &treatment{delay: 20 * time.Second}
+					}
+					return nil
+				}
+				r.start(t)
+				after(time.Second)
+				tenureClaim(t, r, reviewer, false)
+				r.svc.await(claim, reviewer, 2, 10*time.Millisecond)
+				ctx, cancel := bounded(t, bound)
+				defer cancel()
+				begun := time.Now()
+				r.End(ctx)
+				pushWithin(t, "the end takes", time.Since(begun), 0, time.Second)
+				after(time.Minute)
+				goodbyeGoesLast(t, r, begun, time.Second)
+				tenureReleased(t, r, reviewer)
+			})
+		})
+	}
+}
+
 func TestCase_E5_NobodyHasTheRole(t *testing.T) {
 	t.Parallel()
 	for _, releases := range []bool{false, true} {
@@ -3122,8 +3218,11 @@ func TestCase_K9_ALateLookEstablishesItsOwnEpochBeforeTheClaimRepeats(t *testing
 				}
 				switch q.Verb {
 				case native.RoleCallVerbRead:
-					if reads++; reads == 1 {
+					switch reads++; reads {
+					case 1:
 						return &treatment{delay: 7 * time.Second}
+					case 2:
+						return &treatment{loseRequest: true}
 					}
 				case native.RoleCallVerbClaim:
 					if claims++; claims == 1 {

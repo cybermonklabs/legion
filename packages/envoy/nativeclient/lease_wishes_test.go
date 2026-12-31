@@ -1,0 +1,878 @@
+package nativeclient
+
+import (
+	"slices"
+	"testing"
+	"time"
+)
+
+var leaseC, leaseLast = leaseHolder{session: "C", process: "c"}, leaseHolder{session: "last", process: "now"}
+
+func (h *leaseHand) nextClaim(seconds float64) (number uint64, at float64) {
+	h.t.Helper()
+	due := h.dueAt(seconds)
+	for due.call.verb != "claim" {
+		if due.call.verb != "" || due.at.IsZero() || due.at.After(scriptTime(seconds+90)) {
+			h.t.Fatalf("at %v a claim should be next, and not %+v", seconds, due)
+		}
+		seconds = due.at.Sub(leaseStart).Seconds()
+		h.waited(due.at)
+		due = h.dueAt(seconds)
+	}
+	return h.goesAt(seconds, "claim"), seconds
+}
+
+func TestLeaseK4SeventhAnotherSessionHasANewerEpochWhileTheForceWaits(t *testing.T) {
+	h := newLeaseHand(t)
+	h.claim(true, scriptTime(0))
+	h.answered(h.goesAt(0, "read"), leaseOf(leaseB, 1001), scriptTime(0.25))
+	h.answered(h.goesAt(0.25, "claim"), waitsFor(120*time.Second), scriptTime(0.5))
+	h.beats(scriptTime(90))
+	h.answered(h.goesAt(90, "read"), leaseOf(leaseC, 1002), scriptTime(90.25))
+	h.heardLast(heardLost, leaseC)
+	h.noClaimFrom(90.25)
+}
+
+func TestLeaseK14FifthTheSoftClaimBehindAForceDoesNotGoAgainAfterLost(t *testing.T) {
+	h := newLeaseHand(t)
+	h.claim(true, scriptTime(0))
+	h.answered(h.goesAt(0, "read"), leaseOf(leaseMine, 1), scriptTime(0.25))
+	h.heardLast(heardHeld, leaseHolder{})
+	h.goesAt(0.25, "claim")
+	h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(2)), leaseOf(leaseB, 2), scriptTime(2.25))
+	h.heardLast(heardLost, leaseB)
+	h.noClaimFrom(2.25)
+}
+
+func TestLeaseK20SixthTheClaimWaitsForTheLookBehindASupersededFiveSecondsAtMost(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.isNotAllowed(h.changes, scriptTime(10))
+	went := h.goesAll(10)
+	h.answered(went["release"], leaseAnswer{result: "superseded"}, scriptTime(10.25))
+	h.newRightsAt(12)
+	h.goesAt(12, "read")
+	h.answered(h.goesAt(17, "claim"), heldAnswer(2), scriptTime(17.25))
+	h.heardLast(heardHeld, leaseHolder{})
+}
+
+func TestLeaseK20EighthAndNinthAnOvertakenAnswerBehindTheNewRightsBringsOneMoreClaim(t *testing.T) {
+	for name, answer := range map[string]leaseAnswer{"eighth": heldAnswer(1), "ninth": refusalBy(leaseB)} {
+		h := newLeaseHand(t)
+		h.claim(false, scriptTime(0))
+		h.answered(h.goesAt(0, "claim"), barredClaim, scriptTime(0.25))
+		h.newRightsAt(100)
+		claim := h.goesAt(100, "claim")
+		h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(105)), leaseOf(leaseHolder{}, 2), scriptTime(105.25))
+		h.answered(claim, answer, scriptTime(106))
+		h.heardLast(heardNotAllowed, leaseHolder{})
+		again, at := h.nextClaim(106)
+		h.answered(again, heldAnswer(3), scriptTime(at+0.25))
+		h.heardLast(heardHeld, leaseHolder{})
+		if at > 112.5 {
+			t.Errorf("%s: the claim goes at %v", name, at)
+		}
+	}
+}
+
+func TestLeaseK21EighthALookFromBeforeTheLastWordEndsNoForce(t *testing.T) {
+	h := newHeldLease(t, 1)
+	old := h.sent(leaseCall{verb: "read"}, 0, scriptTime(10))
+	h.claim(false, scriptTime(10.25))
+	h.letsGo(false, scriptTime(10.5))
+	h.claim(true, scriptTime(10.75))
+	h.answered(old, leaseOf(leaseMine, 1), scriptTime(11))
+	if !h.isWishOpen() {
+		t.Fatal("a look from before the word ends the wish")
+	}
+	h.answered(h.goesAt(11, "read"), leaseOf(leaseB, 2), scriptTime(11.25))
+	claim := h.goesAt(11.25, "claim")
+	if call := h.tried(claim).call; call.mode != "hard" || call.seen != 2 {
+		t.Errorf("the claim goes as %+v", call)
+	}
+	h.answered(claim, heldAnswer(3), scriptTime(11.5))
+	h.heardLast(heardHeld, leaseHolder{})
+}
+
+func TestLeaseK21NinthTheRoleWasAwayForASecond(t *testing.T) {
+	free, waits := leaseOf(leaseHolder{}, 2), waitsFor(1800*time.Second)
+	for name, run := range map[string]struct {
+		plays  func(h *leaseHand)
+		isLost bool
+	}{
+		"softly, at once": {func(h *leaseHand) {
+			h.claim(false, scriptTime(102))
+			claim := h.goesAt(102, "claim")
+			h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(103)), free, scriptTime(103.25))
+			h.heardLast(heardHeld, leaseHolder{})
+			h.answered(claim, heldAnswer(3), scriptTime(103.5))
+		}, false},
+		"softly, told to wait before the look": {func(h *leaseHand) {
+			h.claim(false, scriptTime(102))
+			h.answered(h.goesAt(102, "claim"), waits, scriptTime(102.25))
+			h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(103)), free, scriptTime(103.25))
+		}, true},
+		"softly, told to wait after the look": {func(h *leaseHand) {
+			h.claim(false, scriptTime(102))
+			claim := h.goesAt(102, "claim")
+			h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(103)), free, scriptTime(103.25))
+			h.answered(claim, waits, scriptTime(103.5))
+		}, true},
+		"by force, at once": {func(h *leaseHand) {
+			h.claim(true, scriptTime(102))
+			h.answered(h.goesAt(102, "read"), free, scriptTime(102.25))
+			h.heardLast(heardHeld, leaseHolder{})
+			h.answered(h.goesAt(102.25, "claim"), heldAnswer(3), scriptTime(102.5))
+		}, false},
+		"by force, told to wait before the look": {func(h *leaseHand) {
+			h.claim(false, scriptTime(101))
+			h.answered(h.goesAt(101, "claim"), waits, scriptTime(101.25))
+			h.claim(true, scriptTime(102))
+			h.answered(h.goesAt(102, "read"), free, scriptTime(102.25))
+		}, true},
+		"by force, told to wait after the look": {func(h *leaseHand) {
+			h.claim(true, scriptTime(102))
+			h.answered(h.goesAt(102, "read"), free, scriptTime(102.25))
+			h.answered(h.goesAt(102.25, "claim"), waits, scriptTime(102.5))
+		}, true},
+	} {
+		h := newHeldLease(t, 1)
+		if run.plays(h); !run.isLost {
+			h.heardLast(heardHeld, leaseHolder{})
+			h.knows(leaseOurs, 3)
+			continue
+		}
+		if h.lease.heard.kind != heardLost || h.lease.heard.holder.session != "" {
+			t.Errorf("%s: the host has heard %+v", name, h.lease.heard)
+		}
+		at := h.waitUntil("claim").Sub(leaseStart).Seconds()
+		h.answered(h.goesAt(at, "claim"), heldAnswer(3), scriptTime(at+0.25))
+		h.heardLast(heardHeld, leaseHolder{})
+	}
+}
+
+func TestLeaseA1TheRightsAreBackAndTheHostClaimsInThatMoment(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.isNotAllowed(h.changes, scriptTime(10))
+	h.newRightsAt(11.15)
+	h.claim(false, scriptTime(11.15))
+	h.heardLast(heardNotAllowed, leaseHolder{})
+	if h.mail().step == leaseHold {
+		t.Error("the mail is read before an answer under the new rights")
+	}
+	number, at := h.nextClaim(11.15)
+	h.answered(number, refusalBy(leaseB), scriptTime(at+0.25))
+	h.heardLast(heardLost, leaseB)
+}
+
+func TestLeaseA1AnotherProcessFromBeforeTheWordIsNotPending(t *testing.T) {
+	twin := leaseHolder{session: "me", process: "before"}
+	h := newLeaseHand(t)
+	h.claim(false, scriptTime(0))
+	h.answered(h.goesAt(0, "claim"), refusalBy(twin), scriptTime(0.25))
+	h.heardLast(heardPending, twin)
+	h.isNotAllowed(h.changes, scriptTime(4))
+	h.newRightsAt(64)
+	h.heardLast(heardNotAllowed, leaseHolder{})
+	h.answered(h.goesAt(64, "claim"), refusalBy(twin), scriptTime(64.25))
+	h.heardLast(heardPending, twin)
+}
+
+func TestLeaseE5EleventhAClaimThatWinsBehindALossIsReleased(t *testing.T) {
+	for _, bound := range []time.Duration{5 * time.Second, time.Minute} {
+		for _, hasHeard := range []bool{false, true} {
+			h := newLeaseHand(t)
+			if hasHeard {
+				h = newHeldLease(t, 1)
+			}
+			h.claim(false, scriptTime(10))
+			first, second := h.goesAt(10, "claim"), h.goesAt(15, "claim")
+			if hasHeard {
+				h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(16)), leaseOf(leaseB, 2), scriptTime(16.25))
+				h.heardLast(heardLost, leaseB)
+			}
+			h.finishes(bound, scriptTime(20))
+			h.answered(second, refusalBy(leaseC), scriptTime(20.5))
+			if h.lease.heard.kind != heardLost {
+				t.Errorf("the host has heard %+v", h.lease.heard)
+			}
+			h.answered(first, heldAnswer(5), scriptTime(21.5))
+			if went := h.goesAll(21.5); went["release"] == 0 || h.tried(went["release"]).call.epoch != 5 || h.lease.heard.kind != heardLost {
+				t.Errorf("within %v, lost before %t: %v go, and the host has heard %+v", bound, hasHeard, went, h.lease.heard)
+			}
+		}
+	}
+}
+
+func TestLeaseK22FifthASoftClaimGoesBesideALookThatHasToWait(t *testing.T) {
+	for _, byForce := range []bool{false, true} {
+		h := newHeldLease(t, 1)
+		h.superseeds(10)
+		h.answered(h.goesAt(10, "read"), waitsFor(60*time.Second), scriptTime(10.25))
+		h.claim(byForce, scriptTime(11))
+		if !byForce {
+			h.goesAt(11, "claim")
+			continue
+		}
+		for due := h.dueAt(11); due.at.Before(scriptTime(70.25)); due = h.next(due.at, leaseMail{}) {
+			if due.call.verb != "" {
+				t.Fatalf("a %q goes before the look's wait is over", due.call.verb)
+			}
+			h.waited(due.at)
+		}
+		h.answered(h.goesAt(70.25, "read"), leaseOf(leaseB, 2), scriptTime(70.5))
+		if call := h.tried(h.goesAt(70.5, "claim")).call; call.mode != "hard" || call.seen != 2 {
+			t.Errorf("the claim goes as %+v", call)
+		}
+	}
+}
+
+func TestLeaseNobodyIsKnownBehindANotAllowed(t *testing.T) {
+	for name, plays := range map[string]func(h *leaseHand){
+		"a read is not allowed": func(h *leaseHand) {
+			h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(1)), leaseOf(leasePast, 1), scriptTime(1.25))
+			h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(2)), barredAnswer, scriptTime(2.25))
+		},
+		"a claim is not allowed": func(h *leaseHand) {
+			h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(1)), leaseOf(leasePast, 1), scriptTime(1.25))
+			h.answered(h.goesAt(2, "claim"), barredClaim, scriptTime(2.25))
+		},
+		"the holder comes behind it": func(h *leaseHand) {
+			read := h.sent(leaseCall{verb: "read"}, 0, scriptTime(1))
+			h.answered(h.goesAt(6, "claim"), barredClaim, scriptTime(6.25))
+			h.answered(read, leaseOf(leasePast, 1), scriptTime(6.5))
+		},
+	} {
+		h := newLeaseHand(t)
+		h.claim(false, scriptTime(0))
+		if plays(h); h.isNow() || h.lease.heard.kind != heardNotAllowed {
+			t.Errorf("%s: the library knows %+v, and the host has heard %+v", name, h.known, h.lease.heard)
+		}
+	}
+}
+
+func TestLeaseK4FourthAHolderThatIsAwayLetsASoftClaimWin(t *testing.T) {
+	for name, isAway := range map[string]bool{"gone": true, "handed back": false} {
+		h := newLeaseHand(t)
+		h.claim(true, scriptTime(0))
+		h.answered(h.goesAt(0, "read"), leaseAnswer{result: "no_lease"}, scriptTime(0.25))
+		h.answered(h.goesAt(0.25, "claim"), waitsFor(1800*time.Second), scriptTime(0.5))
+		h.beats(scriptTime(90))
+		h.answered(h.goesAt(90, "read"), awayOf(leaseB, 2, isAway), scriptTime(90.25))
+		if !h.isWishOpen() || h.lease.heard.kind != heardNothing {
+			t.Fatalf("%s: the host has heard %+v", name, h.lease.heard)
+		}
+		claim := h.goesAt(1800.5, "claim")
+		if call := h.tried(claim).call; call.mode != "soft" || call.word != h.word.number {
+			t.Errorf("%s: the claim goes as %+v", name, call)
+		}
+		h.answered(claim, heldAnswer(3), scriptTime(1801))
+		h.heardLast(heardHeld, leaseHolder{})
+	}
+}
+
+func TestLeaseAHolderThatIsAwayEndsNoWishBehindAnOvertakenAnswer(t *testing.T) {
+	for name, run := range map[string]struct {
+		read leaseAnswer
+		word leaseHeard
+	}{
+		"it is live":  {leaseOf(leaseC, 1004), heardLost},
+		"it has gone": {awayOf(leaseC, 1004, true), heardNothing},
+	} {
+		h := newLeaseHand(t)
+		h.claim(false, scriptTime(0))
+		claim := h.goesAt(0, "claim")
+		h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(5)), run.read, scriptTime(5.25))
+		h.answered(claim, heldAnswer(1003), scriptTime(5.5))
+		if h.lease.heard.kind != run.word {
+			t.Errorf("%s: the host has heard %+v", name, h.lease.heard)
+		}
+		if run.word == heardLost {
+			h.noClaimFrom(5.5)
+			continue
+		}
+		again, at := h.nextClaim(5.5)
+		h.answered(again, heldAnswer(1005), scriptTime(at+0.25))
+		h.heardLast(heardHeld, leaseHolder{})
+	}
+}
+
+func TestLeaseTheHostHearsOfAnAwayHolderForTheHoldThatItHad(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.claim(false, scriptTime(10))
+	h.answered(h.goesAt(10, "claim"), waitsFor(1800*time.Second), scriptTime(10.25))
+	h.beats(scriptTime(90))
+	h.answered(h.goesAt(90, "read"), awayOf(leaseB, 2, true), scriptTime(90.25))
+	h.heardLast(heardLost, leaseB)
+	h.answered(h.goesAt(1810.25, "claim"), heldAnswer(3), scriptTime(1810.5))
+	h.heardLast(heardHeld, leaseHolder{})
+}
+
+func TestLeaseAHolderThatIsBackAgainEndsTheWish(t *testing.T) {
+	h := newLeaseHand(t)
+	h.claim(false, scriptTime(0))
+	h.answered(h.goesAt(0, "claim"), waitsFor(1800*time.Second), scriptTime(0.25))
+	for i, read := range []leaseAnswer{awayOf(leaseB, 2, true), leaseOf(leaseB, 2)} {
+		at := 90 * float64(i+1)
+		h.beats(scriptTime(at))
+		h.answered(h.goesAt(at, "read"), read, scriptTime(at+0.25))
+	}
+	h.heardLast(heardLost, leaseB)
+	h.noClaimFrom(180.25)
+}
+
+func TestLeaseAnOwnClaimsAnswerEndsNoWishByForce(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.claim(true, scriptTime(10))
+	h.goesAt(10, "read")
+	own := h.sent(leaseCall{verb: "claim", mode: "soft"}, 0, scriptTime(12))
+	h.answered(own, heldAnswer(1), scriptTime(12.25))
+	if !h.isWishOpen() {
+		t.Error("the answer to a claim of the library's own ends the wish")
+	}
+	h.answered(h.goesAt(15, "read"), leaseOf(leaseB, 2), scriptTime(15.25))
+	claim, _ := h.nextClaim(15.25)
+	if call := h.tried(claim).call; call.mode != "hard" || call.seen != 2 {
+		t.Errorf("the claim goes as %+v", call)
+	}
+}
+
+func TestLeaseRule8ARefusalAnswersNoLookBehindASuperseded(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.superseeds(1)
+	h.goesAt(1, "read")
+	h.waited(scriptTime(6))
+	h.heardLast(heardLost, leaseHolder{})
+	h.claim(false, scriptTime(6))
+	h.answered(h.goesAt(6, "claim"), refusalBy(leaseB), scriptTime(6.25))
+	h.heardLast(heardLost, leaseB)
+	h.answered(h.goesAt(6.25, "read"), leaseOf(leaseB, 2), scriptTime(6.5))
+	if due := h.dueAt(6.5); due.call.verb != "" || !due.at.IsZero() {
+		t.Errorf("behind the answer %+v is due", due)
+	}
+}
+
+func TestLeaseRule8NoLeaseBehindASupersededIsALossAlsoBesideAWish(t *testing.T) {
+	for _, byForce := range []bool{false, true} {
+		h := newHeldLease(t, 1)
+		h.superseeds(1)
+		read := h.goesAt(1, "read")
+		h.claim(byForce, scriptTime(1.25))
+		h.answered(read, leaseAnswer{result: "no_lease"}, scriptTime(1.5))
+		h.heardLast(heardLost, leaseHolder{})
+		if !h.isWishOpen() {
+			t.Errorf("by force %t: the loss of the old hold ends the wish", byForce)
+		}
+	}
+}
+
+func TestLeaseAForceRefusedByOneWhoIsAwayGoesOnSoftlyOnce(t *testing.T) {
+	for name, run := range map[string]struct {
+		answer leaseAnswer
+		word   leaseHeard
+	}{
+		"live":        {refusalBy(leaseB), heardLost},
+		"gone":        {refusalAway(leaseB, true), heardNothing},
+		"handed back": {refusalAway(leaseB, false), heardNothing},
+		"the last":    {refusalBy(leaseLast), heardNothing},
+		"no name":     {refusalBy(leaseHolder{}), heardNothing},
+		"our own":     {refusalBy(leaseHolder{session: "me", process: "before"}), heardPending},
+	} {
+		h := newLeaseHand(t)
+		h.previous = leaseLast.session
+		h.claim(true, scriptTime(0))
+		h.answered(h.goesAt(0, "read"), leaseOf(leaseB, 1), scriptTime(0.25))
+		h.answered(h.goesAt(0.25, "claim"), run.answer, scriptTime(0.5))
+		if h.lease.heard.kind != run.word {
+			t.Errorf("%s: the host has heard %+v", name, h.lease.heard)
+		}
+		if run.word == heardLost {
+			h.noClaimFrom(0.5)
+			continue
+		}
+		if run.word == heardPending {
+			h.nextClaimAt(0.5, 5.5)
+			continue
+		}
+		claim, at := h.nextClaim(0.5)
+		if call := h.tried(claim).call; call.mode != "soft" || call.word != h.word.number {
+			t.Errorf("%s: the claim goes as %+v", name, call)
+		}
+		h.answered(claim, refusalAway(leaseB, true), scriptTime(at+0.25))
+		h.heardLast(heardLost, leaseB)
+		h.noClaimFrom(at + 0.25)
+	}
+}
+
+func TestLeaseARoleThatIsBeingGivenUpIsPending(t *testing.T) {
+	for name, run := range map[string]struct {
+		read, claim leaseAnswer
+		word        leaseHeard
+	}{
+		"it becomes free":            {awayOf(leaseB, 1, false), heldAnswer(2), heardHeld},
+		"the holder goes":            {awayOf(leaseB, 1, true), heldAnswer(2), heardHeld},
+		"nobody has it any more":     {leaseOf(leaseHolder{}, 1), heldAnswer(2), heardHeld},
+		"a claim finds it taken":     {awayOf(leaseB, 1, false), refusalBy(leaseB), heardLost},
+		"a read finds it taken back": {leaseOf(leaseB, 1), leaseAnswer{}, heardLost},
+	} {
+		h := newLeaseHand(t)
+		h.claim(false, scriptTime(0))
+		h.answered(h.goesAt(0, "claim"), refusalAway(leaseB, false), scriptTime(0.25))
+		h.heardLast(heardPending, leaseB)
+		for _, pause := range [][2]float64{{0.25, 5.25}, {5.5, 15.5}, {15.75, 35.75}, {36, 76}} {
+			if due := h.dueAt(pause[0]); due.call.verb != "" || !due.at.Equal(scriptTime(pause[1])) {
+				t.Fatalf("%s: behind %v is due %+v", name, pause[0], due)
+			}
+			h.answered(h.goesAt(pause[1], "claim"), refusalAway(leaseB, false), scriptTime(pause[1]+0.25))
+		}
+		h.beats(scriptTime(90))
+		h.answered(h.goesAt(90, "read"), run.read, scriptTime(90.25))
+		if run.claim.result == "" {
+			h.heardLast(heardLost, leaseB)
+			h.noClaimFrom(90.25)
+			continue
+		}
+		h.heardLast(heardPending, leaseB)
+		claim, at := h.nextClaim(90.25)
+		h.answered(claim, run.claim, scriptTime(at+0.25))
+		if h.lease.heard.kind != run.word {
+			t.Errorf("%s: the host has heard %+v", name, h.lease.heard)
+		}
+	}
+}
+
+func TestLeaseThePlayersServiceDecidesAsTheRealOne(t *testing.T) {
+	const soft, hard = "soft", "hard"
+	b := leaseHolder{session: "B", process: "b"}
+	last := leaseHolder{session: "last", process: "now"}
+	for name, run := range map[string]struct {
+		held  *scriptLease
+		claim leaseCall
+		wins  bool
+	}{
+		"2 nobody, softly":                         {nil, leaseCall{mode: soft}, true},
+		"2 nobody, by force with an epoch":         {nil, leaseCall{mode: hard, seen: 1}, true},
+		"2 handed back long ago, softly":           {&scriptLease{leaseHolder: b, epoch: 2, handedBack: true}, leaseCall{mode: soft}, true},
+		"2 handed back long ago, by force":         {&scriptLease{leaseHolder: b, epoch: 2, handedBack: true}, leaseCall{mode: hard, seen: 1}, true},
+		"4 the epoch is the one named":             {&scriptLease{leaseHolder: b, epoch: 2}, leaseCall{mode: hard, seen: 2}, true},
+		"4 by force without an epoch":              {&scriptLease{leaseHolder: b, epoch: 2}, leaseCall{mode: hard}, true},
+		"5 the epoch is over":                      {&scriptLease{leaseHolder: b, epoch: 2}, leaseCall{mode: hard, seen: 1}, false},
+		"5 the epoch is over, and the holder gone": {&scriptLease{leaseHolder: b, epoch: 2, isAway: true}, leaseCall{mode: hard, seen: 1}, false},
+		"7 live":                                  {&scriptLease{leaseHolder: b, epoch: 2}, leaseCall{mode: soft}, false},
+		"7 live, and handed back a moment ago":    {&scriptLease{leaseHolder: b, epoch: 2, handedBack: true, backAt: leaseStart}, leaseCall{mode: soft}, false},
+		"7 the last session from another process": {&scriptLease{leaseHolder: leaseHolder{session: "last", process: "old"}, epoch: 2}, leaseCall{mode: soft, previous: "last"}, false},
+		"8 gone":                       {&scriptLease{leaseHolder: b, epoch: 2, isAway: true}, leaseCall{mode: soft}, true},
+		"8 the program's last session": {&scriptLease{leaseHolder: last, epoch: 2}, leaseCall{mode: soft, previous: "last"}, true},
+		"8 the last session, which this claim hides": {&scriptLease{leaseHolder: last, epoch: 2}, leaseCall{mode: soft}, false},
+	} {
+		p := newLeasePlay(t, 0)
+		p.held, p.epochs, run.claim.verb = run.held, 2, "claim"
+		if a := p.serves(run.claim, false); (a.result == "held") != run.wins {
+			t.Errorf("%s: %+v", name, a)
+		}
+	}
+}
+
+func TestLeaseK22SixthALaterTryWithoutAnAnswerKeepsNoWishOpen(t *testing.T) {
+	twin := leaseHolder{session: "me", process: "before"}
+	for name, run := range map[string]struct {
+		byForce bool
+		holder  leaseHolder
+		word    leaseHeard
+	}{
+		"softly, and another session has it": {false, leaseB, heardLost},
+		"softly, and another process has it": {false, twin, heardPending},
+		"by force, with an epoch":            {true, leaseB, heardLost},
+	} {
+		h := newLeaseHand(t)
+		h.claim(run.byForce, scriptTime(0))
+		at := 0.0
+		if run.byForce {
+			at = 0.25
+			h.answered(h.goesAt(0, "read"), leaseOf(leaseC, 1), scriptTime(at))
+		}
+		first := h.goesAt(at, "claim")
+		h.goesAt(at+5, "claim")
+		h.answered(first, waitsFor(1800*time.Second), scriptTime(8.25))
+		h.beats(scriptTime(90))
+		h.answered(h.goesAt(90, "read"), leaseOf(run.holder, 2), scriptTime(90.25))
+		if h.lease.heard.kind != run.word || h.lease.heard.holder != run.holder {
+			t.Errorf("%s: the host has heard %+v", name, h.lease.heard)
+		}
+	}
+}
+
+func TestLeaseRule8ADoneThatIsOlderThanALowerEpochBringsALook(t *testing.T) {
+	h := newHeldLease(t, 2)
+	h.letsGo(false, scriptTime(1000))
+	release := h.goesAt(1000, "release")
+	h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(1001)), leaseOf(leaseMine, 1), scriptTime(1001.25))
+	h.answered(release, leaseAnswer{result: "done"}, scriptTime(1002))
+	h.answered(h.goesAt(1002, "read"), leaseOf(leaseMine, 1), scriptTime(1002.25))
+	if call := h.tried(h.goesAt(1002.25, "release")).call; call.epoch != 1 {
+		t.Errorf("the release names %d", call.epoch)
+	}
+}
+
+func TestLeaseAHandBackIsPendingOnlyForAWish(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.endsAt(10, "claim_again")
+	h.answered(h.goesAt(10, "claim"), refusalAway(leaseB, false), scriptTime(10.25))
+	h.heardLast(heardLost, leaseB)
+	h.noClaimFrom(10.25)
+}
+
+func TestLeaseAnEarlierTrysRefusalMakesNothingPending(t *testing.T) {
+	h := newLeaseHand(t)
+	h.claim(false, scriptTime(0))
+	first := h.goesAt(0, "claim")
+	second := h.goesAt(5, "claim")
+	h.answered(first, refusalAway(leaseB, false), scriptTime(6))
+	if !h.isWishOpen() || h.lease.heard.kind != heardNothing {
+		t.Errorf("the host has heard %+v", h.lease.heard)
+	}
+	h.answered(second, heldAnswer(2), scriptTime(7))
+	h.heardLast(heardHeld, leaseHolder{})
+}
+
+func TestLeaseARefusalByOneWhoHasHandedBackEndsTheOwnEpoch(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.claim(false, scriptTime(10))
+	out := h.answered(h.goesAt(10, "claim"), refusalAway(leaseC, false), scriptTime(10.25))
+	if w := out.words; len(w) != 2 || w[0].kind != heardLost || w[0].holder != leaseC || w[1].kind != heardPending || w[1].holder != leaseC {
+		t.Errorf("the host hears %+v", w)
+	}
+	h.heardLast(heardPending, leaseC)
+	if h.epoch() != 0 || h.mail().step == leaseHold {
+		t.Errorf("epoch %d goes on, and the mail is told %+v", h.epoch(), h.mail())
+	}
+}
+
+var leaseAwayCases = []leaseScript{
+	{"K2 fifth, the role becomes free", "none", 90, "", "0 B takes, 10 handed back, 70 host claim", 400, "pending@70.2, held@358", "me", "", ""},
+	{"K2 fifth, B claims the role again", "none", 90, "", "0 B takes, 10 handed back, 70 host claim, 190 holder is back", 400, "pending@70.2, lost B@223", "B", "", ""},
+	{"K13 23rd, C has handed the role back", "none", 90, "claim@88 answers 99, claim@92 lost", "88 host claim, 89 C takes, 89.5 handed back", 500, "pending@105, held@419", "me", "", ""},
+	{"K13 23rd, C no longer counts as live", "none", 90, "claim@88 answers 99, claim@92 lost", "88 host claim, 89 C takes, 89.5 holder gone", 200, "held@105", "me", "", ""},
+	{"K22 ninth, by force against one that has gone", "none", 90, "claim@10 arrives 12", "0 B takes, 10 host force, 11 C takes, 11.5 holder gone", 60, "held@13", "me", "1", ""},
+	{"K22 tenth, a hold that is over, and the claim waits", "held", 90, "claim@10 waits 1800", "10 host claim, 50 B takes, 60 holder gone", 2300, "held@1, lost B@90.2, held@2036", "me", "", "claim 3"},
+}
+
+func TestLeaseAHolderWhoIsAway(t *testing.T) { playLeaseScripts(t, leaseAwayCases) }
+
+func TestLeaseK4AForceThatCouldNotGoAtOnceGoesOnSoftlyAgainstOneWhoIsAway(t *testing.T) {
+	for _, isAway := range []bool{true, false} {
+		h := newLeaseHand(t)
+		h.claim(false, scriptTime(0))
+		h.answered(h.goesAt(0, "claim"), waitsFor(120*time.Second), scriptTime(0.25))
+		h.claim(true, scriptTime(1))
+		h.answered(h.goesAt(1, "read"), leaseAnswer{result: "no_lease"}, scriptTime(1.25))
+		h.answered(h.goesAt(120.25, "read"), awayOf(leaseB, 2, isAway), scriptTime(120.5))
+		if !h.isWishOpen() || h.lease.heard.kind != heardNothing {
+			t.Fatalf("the host has heard %+v", h.lease.heard)
+		}
+		if call := h.tried(h.goesAt(120.5, "claim")).call; call.mode != "soft" {
+			t.Errorf("the claim goes as %+v", call)
+		}
+	}
+}
+
+func TestLeaseALookMakesNoNewWordPending(t *testing.T) {
+	h := newLeaseHand(t)
+	h.claim(false, scriptTime(0))
+	h.answered(h.goesAt(0, "claim"), refusalAway(leaseB, false), scriptTime(0.25))
+	h.heardLast(heardPending, leaseB)
+	h.claim(false, scriptTime(3))
+	h.answered(h.goesAt(3, "claim"), waitsFor(1800*time.Second), scriptTime(3.25))
+	h.beats(scriptTime(90))
+	h.answered(h.goesAt(90, "read"), awayOf(leaseB, 1, false), scriptTime(90.25))
+	if !h.isWishOpen() || h.lease.heard.word == h.word.number {
+		t.Errorf("a look tells the new word %+v", h.lease.heard)
+	}
+}
+
+func TestLeaseTheLastAnswerSaysWhetherTheRoleIsStillPending(t *testing.T) {
+	h := newLeaseHand(t)
+	h.claim(false, scriptTime(0))
+	h.answered(h.goesAt(0, "claim"), refusalBy(leasePast), scriptTime(0.25))
+	if !h.isStillPending() {
+		t.Error("the refusal names the other process")
+	}
+	h.answered(h.goesAt(5.25, "claim"), refusalBy(leaseMine), scriptTime(5.5))
+	if h.isStillPending() {
+		t.Error("a refusal in the own name says nothing of the other process")
+	}
+	h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(6)), leaseOf(leasePast, 1), scriptTime(6.25))
+	if !h.isStillPending() {
+		t.Error("the look names the other process again")
+	}
+}
+
+func TestLeaseAnotherProcessIsPendingWithoutALoss(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.claim(false, scriptTime(10))
+	out := h.answered(h.goesAt(10, "claim"), refusalBy(leasePast), scriptTime(10.25))
+	if len(out.words) != 1 || out.words[0].kind != heardPending || out.words[0].holder != leasePast {
+		t.Errorf("the host hears %+v", out.words)
+	}
+}
+
+func TestLeasePendingEndsNoWish(t *testing.T) {
+	twin := leaseHolder{session: "me", process: "before"}
+	for name, run := range map[string]struct{ refusal, look leaseAnswer }{
+		"another session has handed it back": {refusalAway(leaseB, false), awayOf(leaseB, 2, false)},
+		"another process has it":             {refusalBy(twin), awayOf(leaseB, 2, true)},
+	} {
+		h := newLeaseHand(t)
+		h.claim(false, scriptTime(1))
+		slow := h.goesAt(1, "claim")
+		h.answered(h.goesAt(6, "claim"), run.refusal, scriptTime(6.25))
+		h.claim(false, scriptTime(13))
+		h.answered(h.goesAt(13, "claim"), run.refusal, scriptTime(13.25))
+		if h.lease.heard.kind != heardPending || !h.isWishOpen() {
+			t.Errorf("%s: the host has heard %+v, and its wish is open: %t", name, h.lease.heard, h.isWishOpen())
+		}
+		h.answered(slow, heldAnswer(1), scriptTime(14))
+		h.heardLast(heardHeld, leaseHolder{})
+		h.superseeds(14.25)
+		h.answered(h.goesAt(14.25, "read"), run.look, scriptTime(14.5))
+		h.heardLast(heardLost, leaseB)
+		if !h.isWishOpen() {
+			t.Fatalf("%s: the loss of the old hold ends the newer wish", name)
+		}
+		claim, at := h.nextClaim(14.5)
+		h.answered(claim, heldAnswer(3), scriptTime(at+0.25))
+		h.heardLast(heardHeld, leaseHolder{})
+	}
+}
+
+func TestLeaseAnOlderHoldEndsNoWordThatHadItsAnswer(t *testing.T) {
+	h := newLeaseHand(t)
+	h.claim(false, scriptTime(1))
+	slow := h.goesAt(1, "claim")
+	h.claim(false, scriptTime(2))
+	h.answered(h.goesAt(6, "claim"), refusalAway(leaseB, false), scriptTime(6.25))
+	h.answered(slow, heldAnswer(1), scriptTime(7))
+	h.heardLast(heardHeld, leaseHolder{})
+	if !h.isWishOpen() {
+		t.Error("the answer to an older word's claim ends the wish")
+	}
+	h.answered(h.goesAt(7, "claim"), heldAnswer(1), scriptTime(7.25))
+	if h.isWishOpen() {
+		t.Error("the wish goes on behind its own answer")
+	}
+}
+
+func TestLeaseRule8AHoldThatALookEndsIsNotTheOneThatASupersededEnded(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.superseeds(10)
+	h.answered(h.goesAt(10, "read"), leaseOf(leaseMine, 2), scriptTime(10.25))
+	h.answered(h.goesAt(10.25, "claim"), heldAnswer(2), scriptTime(10.5))
+	h.claim(false, scriptTime(11))
+	claim := h.goesAt(11, "claim")
+	if out := h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(12)), leaseOf(leaseHolder{}, 3), scriptTime(12.25)); len(out.words) != 0 {
+		t.Fatalf("the host hears %+v, and its claim is on its way", out.words)
+	}
+	if out := h.answered(claim, heldAnswer(4), scriptTime(12.5)); len(out.words) != 1 || out.words[0].kind != heardHeld {
+		t.Errorf("the host hears %+v of its new hold", out.words)
+	}
+}
+
+func TestLeaseTheHostHearsHeldAfterEachWordAndOnlyWithItsAnswer(t *testing.T) {
+	for _, byForce := range []bool{false, true} {
+		h := newHeldLease(t, 1)
+		if out := h.claim(byForce, scriptTime(10)); len(out.words) != 0 {
+			t.Fatalf("the host hears %+v before its word has an answer", out.words)
+		}
+		number, answer := h.sent(h.dueAt(10).call, 0, scriptTime(10)), heldAnswer(1)
+		if byForce {
+			answer = leaseOf(leaseMine, 1)
+		}
+		if out := h.answered(number, answer, scriptTime(10.25)); len(out.words) != 1 || out.words[0].kind != heardHeld {
+			t.Fatalf("by force %t: the host hears %+v after its word is answered", byForce, out.words)
+		}
+		for i := range 3 {
+			at := 90 * float64(i+1)
+			h.beats(scriptTime(at))
+			if out := h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(at)), leaseOf(leaseMine, 1), scriptTime(at+0.25)); len(out.words) != 0 {
+				t.Fatalf("the host hears %+v without a new word", out.words)
+			}
+		}
+	}
+}
+
+func TestLeaseRule8AHoldBehindAnotherHolderIsToldThoughAnOlderClaimWinsIt(t *testing.T) {
+	h := newLeaseHand(t)
+	h.claim(false, scriptTime(0))
+	first, second := h.goesAt(0, "claim"), h.goesAt(5, "claim")
+	h.claim(true, scriptTime(6))
+	read := h.sent(leaseCall{verb: "read"}, 0, scriptTime(6))
+	h.answered(first, heldAnswer(1), scriptTime(6.25))
+	h.heardLast(heardHeld, leaseHolder{})
+	if out := h.answered(read, leaseOf(leaseHolder{}, 2), scriptTime(6.5)); len(out.words) != 0 {
+		t.Fatalf("the host hears %+v, and its claim follows", out.words)
+	}
+	if out := h.answered(second, heldAnswer(3), scriptTime(6.75)); len(out.words) != 1 || out.words[0].kind != heardHeld {
+		t.Fatalf("the host hears %+v of a hold that follows another holder's", out.words)
+	}
+	if out := h.answered(h.goesAt(6.75, "claim"), heldAnswer(3), scriptTime(7)); len(out.words) != 0 || h.isWishOpen() {
+		t.Errorf("the host hears %+v once more, and its wish is open: %t", out.words, h.isWishOpen())
+	}
+}
+
+func TestLeaseTheRefusalOfAnEarlierTryTellsTheHostNothing(t *testing.T) {
+	for name, holder := range map[string]leaseHolder{"in another session's name": leaseB, "without a name": {}} {
+		h := newHeldLease(t, 1)
+		h.endsAt(10, "claim_again")
+		first, second := h.goesAt(10, "claim"), h.goesAt(15, "claim")
+		if out := h.answered(first, refusalBy(holder), scriptTime(16)); len(out.words) != 0 {
+			t.Errorf("%s: the host hears %+v of an earlier try", name, out.words)
+		}
+		if out := h.answered(second, heldAnswer(3), scriptTime(16.25)); len(out.words) != 0 || h.epoch() != 3 {
+			t.Errorf("%s: the host hears %+v, and the session holds epoch %d", name, out.words, h.epoch())
+		}
+	}
+}
+
+func TestLeaseAnOlderLookEndsNoWishThatItsClaimLeftPending(t *testing.T) {
+	for name, pends := range map[string]leaseAnswer{
+		"another session is giving the role up": refusalAway(leaseB, false),
+		"another process of the session has it": refusalBy(leasePast),
+	} {
+		h := newHeldLease(t, 1)
+		old := h.sent(leaseCall{verb: "read"}, 0, scriptTime(9))
+		h.claim(false, scriptTime(10))
+		h.answered(h.sent(leaseCall{verb: "claim", mode: "soft", word: h.word.number}, 0, scriptTime(10)), pends, scriptTime(10.25))
+		if h.heard.kind != heardPending || !h.isWishOpen() {
+			t.Fatalf("%s: the host has heard %+v, and its wish is open: %t", name, h.heard, h.isWishOpen())
+		}
+		h.answered(old, leaseOf(leaseB, 2), scriptTime(10.5))
+		if due := h.dueAt(10.5); !h.isWishOpen() || h.heard.kind != heardPending || due.call.verb == "" && due.at.IsZero() {
+			t.Errorf("%s: after a look from before the word the host has heard %+v, its wish is open: %t, and the next call is %+v", name, h.heard, h.isWishOpen(), due)
+		}
+	}
+}
+
+func TestLeaseRule5ALookBehindAnAnsweredOneBeginsItsPausesAnew(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.beats(scriptTime(90))
+	first := h.goesAt(90, "read")
+	h.goesAt(95, "read")
+	h.goesAt(105, "read")
+	h.answered(first, leaseOf(leaseMine, 1), scriptTime(106))
+	h.beats(scriptTime(180))
+	h.goesAt(180, "read")
+	if due := h.dueAt(180); due.call.verb != "" || !due.at.Equal(scriptTime(185)) {
+		t.Errorf("the repeat of a heartbeat's look is due at %v (%q)", due.at.Sub(leaseStart), due.call.verb)
+	}
+}
+
+func TestLeaseRule10NobodyUnderAnEpochThatIsOverIsNoNews(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.letsGo(false, scriptTime(1))
+	first, second := h.goesAt(1, "release"), h.goesAt(6, "release")
+	h.answered(second, waitsFor(20*time.Minute), scriptTime(6.25))
+	h.beats(scriptTime(96))
+	older, newer := h.goesAt(96, "read"), h.goesAt(101, "read")
+	h.claim(true, scriptTime(101.5))
+	h.answered(first, leaseAnswer{result: "superseded"}, scriptTime(101.75))
+	look := h.goesAt(101.75, "read")
+	h.answered(older, leaseOf(leaseHolder{}, 1), scriptTime(102))
+	h.answered(newer, leaseOf(leaseMine, 1), scriptTime(102))
+	h.answered(look, leaseOf(leaseMine, 1), scriptTime(102.25))
+	if due := h.dueAt(102.25); due.call.verb != "" || !due.next.Equal(scriptTime(106.75)) {
+		t.Errorf("half a second after the last look a %q goes, and the next call is due at %v", due.call.verb, due.next.Sub(leaseStart))
+	}
+}
+
+func TestLeaseRule8TheFiveSecondsEndWithALookThatNamesTheOldEpoch(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.claim(false, scriptTime(10))
+	claim := h.goesAt(10, "claim")
+	h.superseeds(10.25)
+	h.answered(h.goesAt(10.25, "read"), leaseOf(leaseMine, 1), scriptTime(10.5))
+	h.answered(claim, heldAnswer(1), scriptTime(11))
+	h.answered(h.goesAt(11, "release"), leaseAnswer{result: "superseded"}, scriptTime(11.25))
+	again, at := h.nextClaim(11.25)
+	if at > 17.5 || !h.isWishOpen() {
+		t.Fatalf("the claim goes at %v, and the wish is open: %t", at, h.isWishOpen())
+	}
+	h.answered(again, refusalBy(leaseB), scriptTime(at+0.25))
+	h.heardLast(heardLost, leaseB)
+}
+
+func TestLeaseK13ThirteenthALateHeldForTheOldEpochHoldsNoLookBack(t *testing.T) {
+	for name, isAnswered := range map[string]bool{"the look names the holder": true, "the look has no answer": false} {
+		h := newHeldLease(t, 1)
+		h.claim(false, scriptTime(10))
+		claim := h.goesAt(10, "claim")
+		h.superseeds(10.25)
+		look := h.goesAt(10.25, "read")
+		h.answered(claim, heldAnswer(1), scriptTime(10.5))
+		if due := h.dueAt(10.5); due.call.verb != "" || !slices.Contains(due.await, look) {
+			t.Fatalf("%s: after the late held a %q goes, and the answers that count are %v", name, due.call.verb, due.await)
+		}
+		if !isAnswered {
+			h.waited(scriptTime(15.25))
+			h.heardLast(heardLost, leaseHolder{})
+			h.goesAt(15.25, "read")
+			continue
+		}
+		h.answered(look, leaseOf(leaseB, 2), scriptTime(11))
+		h.heardLast(heardLost, leaseB)
+	}
+}
+
+func TestLeaseRule5ALookGoesAgainOnceTheClaimInItsPlaceHasToWait(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.newRightsAt(7)
+	now, beat := scriptTime(7), scriptTime(97)
+	var look, claim uint64
+	for step := 0; step < 60 && (look == 0 || h.tried(claim).order < h.tried(look).order); step++ {
+		switch due := h.next(now, leaseMail{}); {
+		case due.call.verb == "read":
+			look = h.sent(due.call, 0, now)
+		case due.call.verb == "claim":
+			claim = h.sent(due.call, 0, now)
+		case due.call.verb != "":
+			t.Fatalf("a %q goes", due.call.verb)
+		case !due.at.IsZero() && due.at.Before(beat):
+			now = due.at
+			h.waited(now)
+		default:
+			now, beat = beat, beat.Add(90*time.Second)
+			h.beats(now)
+		}
+	}
+	if look == 0 || h.tried(claim).order < h.tried(look).order {
+		t.Fatalf("no claim goes after a look: look %d, claim %d", look, claim)
+	}
+	at := now.Add(100 * time.Millisecond)
+	h.answered(claim, waitsFor(30*time.Minute), at)
+	if due := h.next(at, leaseMail{}); due.call.verb != "read" && !(due.next.After(at) && due.next.Before(beat)) {
+		t.Errorf("the claim has to wait and the look has no answer: a %q goes at %v, the next call is due at %v, and the next heartbeat comes at %v", due.call.verb, at.Sub(leaseStart), due.next.Sub(leaseStart), beat.Sub(leaseStart))
+	}
+}
+
+func TestLeaseRule8TheHostHearsOfItsLossWhileItsClaimWaits(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.claim(false, scriptTime(10))
+	h.answered(h.goesAt(10, "claim"), waitsFor(30*time.Minute), scriptTime(10.25))
+	h.superseeds(10.5)
+	h.answered(h.goesAt(10.5, "read"), leaseOf(leaseMine, 1), scriptTime(10.75))
+	h.answered(h.goesAt(10.75, "release"), leaseAnswer{result: "superseded"}, scriptTime(11))
+	if due := h.dueAt(11); !due.at.Equal(scriptTime(15.5)) {
+		t.Errorf("the host's word is due at %v", due.at.Sub(leaseStart))
+	}
+	h.waited(scriptTime(15.5))
+	h.heardLast(heardLost, leaseHolder{})
+	if !h.isWishOpen() {
+		t.Error("the loss of the old hold ends the wish")
+	}
+}
+
+func TestLeaseK22EleventhTheLookGoesBesideAHandBackWithoutAnAnswer(t *testing.T) {
+	h := newHeldLease(t, 1)
+	h.letsGo(true, scriptTime(10))
+	h.goesAt(10, "release")
+	h.superseeds(10.5)
+	h.goesAt(10.5, "read")
+}

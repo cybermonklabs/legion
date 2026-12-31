@@ -1,7 +1,6 @@
 package nativeclient
 
 import (
-	"cmp"
 	"slices"
 	"time"
 
@@ -21,7 +20,10 @@ func (l *lease) learns(t *leaseTry, epoch uint64, who leaseWho, holder leaseHold
 	if epoch > before.epoch {
 		l.closes(before.epoch, now)
 		l.known = leaseKnown{epoch: epoch}
-		if who == leaseOurs && before.refusal > t.number {
+		switch {
+		case who != leaseOurs:
+			l.elsewhere = l.now(now)
+		case before.refusal > t.number:
 			l.known.against = before.refusal
 		}
 	}
@@ -30,30 +32,41 @@ func (l *lease) learns(t *leaseTry, epoch uint64, who leaseWho, holder leaseHold
 	}
 	isFreed := before.isFreed && who == leaseNobody && epoch == before.epoch
 	l.known.who, l.known.holder, l.known.named = who, holder, epoch
-	l.known.call, l.known.isFreed, l.known.isNewcomer = max(t.number, l.known.call), isFreed, false
-	if epoch > before.epoch || who != before.who || holder != before.holder {
-		l.known.moment, l.news = l.now(now), l.now(now)
+	l.known.call, l.known.isFreed, l.known.isNewcomer, l.known.yields = max(t.number, l.known.call), isFreed, false, false
+	if l.known.asked = t.order; epoch == before.epoch && who == before.who && holder == before.holder {
+		l.known.asked = max(t.order, before.asked)
+	} else {
+		l.known.moment = l.now(now)
+		if epoch > before.epoch || who.isTaken() || before.who.isTaken() {
+			l.news = l.now(now)
+		}
 		if who == leaseOurs {
-			l.gone = moment{}
+			l.gone, l.ousted = moment{}, leaseOusted{}
 		}
 	}
 	if who != leaseOurs && before.who == leaseOurs {
 		l.lost = l.now(now)
 	}
-	if who == leaseTwin && before.who != leaseTwin {
+	if who.isPending() && !before.who.isPending() {
 		l.pends(now)
 	}
 }
 
 func (l *lease) pends(now time.Time) {
-	began, last := l.pending.order, l.lastPended()
+	claim := l.latest(native.RoleCallVerbClaim)
+	isLonger := claim != nil && l.countsForPending(claim)
 	l.pending.moment = l.now(now)
 	switch {
 	case l.heard.kind != heardPending && (l.pending.until.order == 0 || now.Sub(l.pending.until.at) >= l.times.ClaimQuiet):
 		l.pending.row = l.orders
-	case last.order < l.claimed.order && l.word.order < began:
+	case isLonger:
 		l.waitsLonger(now)
 	}
+}
+
+func (l *lease) countsForPending(claim *leaseTry) bool {
+	isHeard := l.pending.told != 0 && l.pending.told >= l.pending.row
+	return isHeard && !claim.isFirst && claim.order > max(l.word.order, l.pending.told, l.lastPended().order)
 }
 
 func (l *lease) waitsLonger(now time.Time) {
@@ -65,6 +78,8 @@ func (l *lease) loses(result string, now time.Time) {
 	if result == native.RoleEndResultClaimAgain {
 		who = leaseAgain
 		l.follows(now)
+	} else {
+		l.ousted = leaseOusted{moment: l.now(now), epoch: l.known.epoch}
 	}
 	l.closes(l.known.epoch, now)
 	l.known.who, l.known.holder, l.known.moment = who, leaseHolder{}, l.now(now)
@@ -77,9 +92,9 @@ func (l *lease) follows(now time.Time) {
 	}
 }
 
-func (l *lease) comesBack(epoch uint64, now time.Time) {
-	since := l.orders
-	if l.restored.epoch == epoch && l.isRestoredHeld() {
+func (l *lease) comesBack(t *leaseTry, now time.Time) {
+	epoch, since, release := t.answer.epoch, l.orders, l.latest(native.RoleCallVerbRelease)
+	if l.restored.epoch == epoch && l.isRestoredHeld() && release != nil && t.order < release.order {
 		since = l.restored.since
 	}
 	l.restored = leaseRestored{moment: l.now(now), epoch: epoch, highest: l.known.epoch, since: since}
@@ -95,15 +110,22 @@ func (l *lease) isLater(t *leaseTry) bool {
 
 func (l *lease) judges(t *leaseTry, isLast bool, now time.Time) {
 	a := t.answer
-	if t.call.verb == native.RoleCallVerbClaim && isLast && l.known.who == leaseTwin && !t.isFirst && t.order > max(l.word.order, l.lastPended().order) {
+	if t.call.verb == native.RoleCallVerbClaim && isLast && l.known.who.isPending() && l.countsForPending(t) {
 		l.waitsLonger(now)
 	}
 	switch {
 	case a.isBarred():
 		if !l.isBarred() {
 			l.barred = leaseBarred{moment: l.now(now), rights: l.changes}
+			if l.isWanted() {
+				l.word = leaseWord{moment: l.word.moment, number: l.word.number, kind: leaseClaims, back: l.word.back}
+			}
 		}
-		l.barred.byRead = l.barred.byRead || t.call.verb == native.RoleCallVerbRead
+		if t.call.verb == native.RoleCallVerbRead {
+			l.barred.byRead = true
+			l.hasNoLease(t, now)
+		}
+		return
 	case t.call.verb == native.RoleCallVerbRelease:
 		l.judgesRelease(t, now)
 	case a.isRefusal():
@@ -112,6 +134,16 @@ func (l *lease) judges(t *leaseTry, isLast bool, now time.Time) {
 		l.judgesHeld(t, now)
 	default:
 		l.judgesLook(t, isLast, now)
+	}
+	if t.call.verb == native.RoleCallVerbClaim && isLast && l.epoch() == 0 && !l.holdsAgainstUs() {
+		l.follows(now)
+	}
+}
+
+func (l *lease) hasNoLease(t *leaseTry, now time.Time) {
+	if epoch := l.epoch(); epoch != 0 && t.knew == epoch {
+		l.loses(native.RoleEndResultSuperseded, now)
+		l.restored = leaseRestored{moment: l.now(now), epoch: epoch, highest: epoch}
 	}
 }
 
@@ -132,8 +164,11 @@ func (l *lease) judgesRelease(t *leaseTry, now time.Time) {
 		}
 		l.learns(t, l.known.epoch, leaseNobody, leaseHolder{}, now)
 		l.known.isFreed, l.known.call = true, asked
-		if live != epoch {
+		switch {
+		case live != epoch:
 			l.news = news
+		case l.lowered.went > t.order && l.lowered.went == l.looked.order:
+			l.ousted = leaseOusted{moment: l.now(now), epoch: epoch}
 		}
 	}
 }
@@ -156,19 +191,23 @@ func (l *lease) judgesRefusal(t *leaseTry, isLast bool, now time.Time) {
 		}
 		return
 	}
-	if who == leaseNobody {
+	isSoft, isWish := t.call.mode != native.RoleClaimModeHard, t.call.word == l.word.number && l.isWishOpen()
+	switch {
+	case who == leaseNobody:
 		who = leaseHidden
+	case who == leaseOther && isSoft && isWish && t.answer.handedBack && !t.answer.isAway && t.answer.holder.session != l.previous:
+		who = leaseLeaving
 	}
 	isNew := who != t.who || t.answer.holder != t.holder
 	if isLast && t.knew == l.known.epoch {
 		l.known.refused = l.orders
 	}
 	isLower := l.known.named != 0 && l.known.named < l.known.epoch
-	isFreedSince := slices.ContainsFunc(l.released, func(e leaseEnd) bool { return e.epoch == cmp.Or(t.named, t.knew) && t.order < e.order })
+	isFreedSince := slices.ContainsFunc(l.released, func(e leaseEnd) bool { return e.epoch == t.named && t.order < e.order })
 	if isLast && t.knew == l.known.epoch && (isNew || !isFreedSince && (isLower || l.isLater(t))) {
 		l.learns(t, l.known.epoch, who, t.answer.holder, now)
 		l.known.refusal, l.known.call, l.known.isNewcomer = t.number, t.number, isNew
-		l.known.moment, l.known.named = l.now(now), 0
+		l.known.moment, l.known.named, l.known.yields = l.now(now), 0, !isSoft && (who == leaseHidden || l.mayWinFrom(t.answer))
 		if !isNew {
 			l.known.named = t.named
 		}
@@ -177,6 +216,10 @@ func (l *lease) judgesRefusal(t *leaseTry, isLast bool, now time.Time) {
 	}
 	if isLast {
 		l.serves(t, now)
+	}
+	isTwins := who == leaseTwin || l.known.who == leaseTwin
+	if isLast && t.call.word == l.word.number && t.knew < l.known.epoch && l.known.who.isTaken() && l.known.holder != t.answer.holder && isTwins && !l.isToldPending() {
+		l.word.unsure = l.now(now)
 	}
 }
 
@@ -189,13 +232,13 @@ func (l *lease) judgesHeld(t *leaseTry, now time.Time) {
 	switch {
 	case !l.isEnded(epoch):
 		l.learns(t, epoch, leaseOurs, l.me, now)
-		l.word.held = l.word.held || t.call.word == l.word.number
+		l.word.held = l.word.held || t.call.word == l.word.number && !l.isBarred()
 	case l.endedBefore(epoch, t):
 		if l.epoch() != 0 && t.knew == l.known.epoch {
 			l.loses(native.RoleEndResultClaimAgain, now)
 		}
 		if l.epoch() == 0 {
-			l.comesBack(epoch, now)
+			l.comesBack(t, now)
 		}
 		l.follows(now)
 	default:
@@ -209,12 +252,15 @@ func (l *lease) judgesLook(t *leaseTry, isLast bool, now time.Time) {
 	if who == leaseOurs && a.handedBack {
 		who, holder = leaseNobody, leaseHolder{}
 	}
+	if l.known.who == leaseLeaving && l.isToldPending() && holder == l.known.holder && (a.handedBack || a.isAway) {
+		who = leaseLeaving
+	}
 	isNoLease := a.result == string(native.LeaseResultNoLease)
 	if isNoLease {
 		epoch = l.known.epoch
 	}
-	if who == leaseNobody && !isNoLease && !slices.ContainsFunc(l.released, func(e leaseEnd) bool { return e.epoch == epoch }) {
-		l.released = append(l.released[max(0, len(l.released)-3):], leaseEnd{epoch: epoch, order: l.orders})
+	if who == leaseNobody && !isNoLease {
+		l.frees(epoch)
 	}
 	isOurs := l.epoch() != 0
 	if who == leaseNobody && epoch <= l.known.epoch && (isOurs || l.known.who == leaseAgain) {
@@ -229,7 +275,7 @@ func (l *lease) judgesLook(t *leaseTry, isLast bool, now time.Time) {
 	case who == leaseOurs:
 		counts = !l.isEnded(epoch)
 		if !counts && l.endedBefore(epoch, t) {
-			l.comesBack(epoch, now)
+			l.comesBack(t, now)
 		}
 	case epoch > l.known.epoch:
 		counts = true
@@ -245,19 +291,27 @@ func (l *lease) judgesLook(t *leaseTry, isLast bool, now time.Time) {
 	if isNoLease || who == leaseAgain {
 		l.follows(now)
 	}
+	if who == leaseOurs && !l.isRefused() {
+		l.barred = leaseBarred{}
+	}
 	isAdopted := who == leaseOurs && l.epoch() != epoch
 	l.wasHeld = l.wasHeld || who == leaseOurs
 	l.learns(t, max(epoch, l.known.epoch), who, holder, now)
-	l.known.named = epoch
+	l.known.named, l.known.yields = epoch, l.mayWinFrom(a)
 	if isAdopted {
-		l.adopted, l.word.held = l.now(now), l.word.held || t.order > l.word.order
+		l.adopted = l.now(now)
 	}
 	switch isAfter := t.order > l.word.order && l.isWishOpen(); {
+	case isAfter && who == leaseOurs && !l.isRefused():
+		l.word.held = l.word.held || l.holds()
 	case isAfter && l.word.kind == leaseForces:
 		l.answersForce(t, isLast, now)
-	case isAfter && who == leaseOurs:
-		l.word.held = l.word.held || !l.isAdrift()
 	}
+}
+
+func (l *lease) frees(epoch uint64) {
+	others := slices.DeleteFunc(l.released, func(e leaseEnd) bool { return e.epoch == epoch })
+	l.released = append(others[max(0, len(others)-3):], leaseEnd{epoch: epoch, order: l.orders})
 }
 
 func (l *lease) answersForce(t *leaseTry, isLast bool, now time.Time) {
@@ -266,11 +320,9 @@ func (l *lease) answersForce(t *leaseTry, isLast bool, now time.Time) {
 		return
 	}
 	switch {
-	case who == leaseOurs:
-		l.word.held = l.word.held || !l.isAdrift()
 	case blind != nil:
 		l.word.served = l.now(now)
-	case l.word.found.order == 0 || l.word.found.epoch == 0 && !who.isTaken():
+	case l.found().order == 0 || l.found().epoch == 0 && !who.isTaken():
 		l.word.found = leaseFound{moment: l.now(now), link: l.links, epoch: t.answer.epoch}
 	}
 }
@@ -285,26 +337,47 @@ func (l *lease) blindTry() *leaseTry {
 }
 
 func (l *lease) serves(t *leaseTry, now time.Time) {
-	if t.call.word == l.word.number && l.isWishOpen() {
+	if t.call.word == l.word.number && l.isWishOpen() && !l.isBarred() {
 		l.word.served = l.now(now)
 	}
 }
 
 func (l *lease) givesWay() bool {
-	f, blind := l.word.found, l.blindTry()
-	return l.isForcing() && f.order != 0 && f.epoch == 0 && l.known.who.isTaken() && l.known.order > f.order &&
+	f, blind := l.found(), l.blindTry()
+	return l.isForcing() && f.order != 0 && f.epoch == 0 && l.known.who.isTaken() && l.known.order > f.order && l.known.asked > l.since() &&
 		(blind == nil || !blind.isOpen() || l.known.call > blind.number)
 }
 
+func (l *lease) isBeaten(now time.Time) bool {
+	named := uint64(0)
+	if l.isForcing() {
+		if named = l.found().epoch; named == 0 {
+			return false
+		}
+	}
+	return l.waitUntil(native.RoleCallVerbClaim).After(now) &&
+		l.known.who.isTaken() && l.known.asked > l.since() && l.known.epoch > named
+}
+
+func (l *lease) countsForWish() bool {
+	return l.known.asked > l.since() || l.known.order <= l.word.served.order
+}
+
 func (l *lease) decides(now time.Time) {
-	if !l.isWishOpen() {
+	if !l.isWishOpen() || l.isBarred() {
 		return
 	}
-	who, isServed := l.known.who, l.word.served.order != 0
+	who, isServed := l.known.who, l.word.served.order != 0 && !l.isUnsure(now)
 	switch {
-	case l.word.held, l.isBarred(), isServed && l.epoch() != 0:
-	case l.givesWay(), isServed && (who.isTaken() || l.isUnknownTooLong(now)):
-		l.word.isLost = who != leaseTwin
+	case l.word.held, isServed && l.word.served.order == l.orders && l.epoch() != 0:
+	case l.givesWay(), l.isBeaten(now), isServed && (who.isTaken() && l.countsForWish() || l.asksWho() && l.isUnknownTooLong(now)):
+		if who.isPending() || who.isTaken() && !l.holdsAgainstUs() {
+			if l.isForcing() || who.isPending() && l.word.served.order == 0 {
+				l.word.served = l.now(now)
+			}
+			return
+		}
+		l.word.isLost = true
 	default:
 		return
 	}

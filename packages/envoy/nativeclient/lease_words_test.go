@@ -72,12 +72,12 @@ var leaseBeliefs = []leaseBelief{
 	{"nobody knows, and the look is out", func(h *leaseHand) {
 		h.superseded(18)
 		h.goesAt(18, "read")
-	}, "claim@23 | read@23 | none | none"},
+	}, "claim@23 | read@23 | read@23 | read@23"},
 	{"nobody knows, and the look has to wait", func(h *leaseHand) {
 		h.superseded(12)
 		h.answered(h.goesAt(12, "read"), leaseAnswer{result: "unavailable", wait: time.Minute}, scriptTime(12.5))
 		h.waited(scriptTime(17))
-	}, "claim@20 | read@72.5 | none | none"},
+	}, "claim@20 | read@72.5 | read@72.5 | read@72.5"},
 	{"its old epoch is back, and the release is out", func(h *leaseHand) {
 		h.superseded(17)
 		h.restoredAt(17)

@@ -7,71 +7,71 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (l *lease) begins(now time.Time) leaseStance {
+func (l *lease) begins(now time.Time) {
 	l.orders++
-	stood := l.mail()
+	l.forgets(now)
 	l.decides(now)
-	return stood
 }
 
 func (l *lease) claim(byForce bool, now time.Time) leaseOut {
-	stood := l.begins(now)
+	l.begins(now)
 	kind := leaseClaims
 	if byForce {
 		kind = leaseForces
 	}
-	l.word = leaseWord{moment: l.now(now), number: l.word.number + 1, kind: kind}
-	return l.concludes(stood, now)
+	l.word = leaseWord{moment: l.now(now), number: l.word.number + 1, kind: kind, back: l.word.back}
+	return l.concludes(now)
 }
 
 func (l *lease) letsGo(back bool, now time.Time) leaseOut {
-	stood := l.begins(now)
+	l.begins(now)
 	kind := leaseReleases
 	if back {
 		kind = leaseHandsBack
 	}
-	l.word = leaseWord{moment: l.now(now), number: l.word.number + 1, kind: kind}
+	l.word = leaseWord{moment: l.now(now), number: l.word.number + 1, kind: kind, back: back}
 	l.heard = leaseNotice{}
-	return l.concludes(stood, now)
+	return l.concludes(now)
 }
 
 func (l *lease) connects(now time.Time) leaseOut {
-	stood := l.begins(now)
+	l.begins(now)
 	l.links++
 	l.link, l.isOnline, l.linkRights = l.now(now), true, l.changes
-	return l.concludes(stood, now)
+	return l.concludes(now)
 }
 
 func (l *lease) disconnects(now time.Time) leaseOut {
-	stood := l.begins(now)
+	l.begins(now)
 	l.isOnline = false
-	return l.concludes(stood, now)
+	return l.concludes(now)
 }
 
 func (l *lease) changesRights(now time.Time) leaseOut {
-	stood := l.begins(now)
+	l.begins(now)
 	l.changes++
 	l.rights = l.now(now)
-	return l.concludes(stood, now)
+	return l.concludes(now)
 }
 
 func (l *lease) beats(now time.Time) leaseOut {
-	stood := l.begins(now)
+	l.begins(now)
 	l.beat = l.now(now)
-	return l.concludes(stood, now)
+	return l.concludes(now)
 }
 
 func (l *lease) waited(now time.Time) leaseOut {
-	return l.concludes(l.begins(now), now)
+	l.begins(now)
+	return l.concludes(now)
 }
 
 func (l *lease) finishes(bound time.Duration, now time.Time) leaseOut {
-	stood := l.begins(now)
+	l.begins(now)
 	if l.ending.order == 0 {
 		l.ending, l.bound = l.now(now), bound
 	}
 	l.bound = min(l.bound, bound)
-	return l.concludes(stood, now)
+	return l.concludes(now)
 }
 
 func (l *lease) unsent(call leaseCall, part uint32, now time.Time) {
@@ -128,15 +128,14 @@ func (l *lease) sent(call leaseCall, part uint32, now time.Time) uint64 {
 		l.claimed = l.now(now)
 	}
 	l.tries = append(l.tries, t)
-	l.forgets(now)
 	return t.number
 }
 
 func (l *lease) answered(number uint64, a leaseAnswer, now time.Time) leaseOut {
-	stood := l.begins(now)
+	l.begins(now)
 	t := l.tried(number)
 	if t == nil || !t.isOpen() || t.rights != l.changes || t.link != l.links || a.result == "" {
-		return l.concludes(stood, now)
+		return l.concludes(now)
 	}
 	isLast := !slices.ContainsFunc(l.tries, func(x leaseTry) bool {
 		return x.call.verb == t.call.verb && x.number > number
@@ -150,7 +149,7 @@ func (l *lease) answered(number uint64, a leaseAnswer, now time.Time) leaseOut {
 		if t.call.verb == native.RoleCallVerbRead {
 			l.asked[len(l.asked)-1].hasToWait = true
 		}
-		return l.concludes(stood, now)
+		return l.concludes(now)
 	}
 	l.said = now
 	switch t.call.verb {
@@ -170,43 +169,41 @@ func (l *lease) answered(number uint64, a leaseAnswer, now time.Time) leaseOut {
 	if judged.call.verb == native.RoleCallVerbRead && judged.order > l.looked.order {
 		l.looked = judged.moment
 	}
-	out := l.concludes(stood, now)
-	l.forgets(now)
-	return out
+	return l.concludes(now)
 }
 
 func (l *lease) mailEnds(e leaseMailEnd, now time.Time) leaseOut {
-	stood := l.begins(now)
+	l.begins(now)
 	if live := l.epoch(); live != 0 && e.epoch == live && (e.rights == l.changes || e.isPage) {
 		l.judges(&leaseTry{call: leaseCall{verb: native.RoleCallVerbRelease, epoch: e.epoch}, answer: leaseAnswer{result: e.result}}, true, now)
 	}
-	return l.concludes(stood, now)
+	return l.concludes(now)
 }
 
 func (l *lease) isNotAllowed(rights uint64, now time.Time) leaseOut {
-	stood := l.begins(now)
+	l.begins(now)
 	if rights == l.changes {
 		l.judges(&leaseTry{answer: leaseAnswer{result: string(native.LeaseResultNotAllowed)}}, true, now)
 	}
-	return l.concludes(stood, now)
+	return l.concludes(now)
 }
 
-func (l *lease) concludes(stood leaseStance, now time.Time) leaseOut {
+func (l *lease) concludes(now time.Time) leaseOut {
 	l.decides(now)
 	out := leaseOut{epoch: l.epoch(), words: l.tells(now)}
-	if stance := l.mail(); stance != stood {
-		out.mail = stance.step
+	if stance := l.mail(); stance != l.given {
+		l.given, out.mail = stance, stance.step
 	}
 	return out
 }
 
 func (l *lease) mail() leaseStance {
 	live, who := l.epoch(), l.known.who
-	isGoing := l.isWanted() && !l.isRefused() && !l.isAdrift()
+	isGoing := l.isWanted() && !l.isDenied() && !l.isAdrift()
 	switch {
 	case who.isTaken(), who == leaseNobody && l.known.isFreed && !l.isWanted():
 		return leaseStance{step: leaseDrop}
-	case live != 0 && isGoing && l.canCall() && l.ending.order == 0:
+	case l.holds() && l.canCall() && l.ending.order == 0:
 		return leaseStance{step: leaseHold, epoch: live, link: l.links}
 	case isGoing && who != leaseUnknown && (live != 0 || l.heard.kind == heardHeld):
 		return leaseStance{step: leaseSuspend, epoch: live}
@@ -216,34 +213,35 @@ func (l *lease) mail() leaseStance {
 
 func (l *lease) belief(now time.Time) (leaseHeard, leaseHolder) {
 	who, last := l.known.who, l.heard.kind
-	isNews := l.known.order > max(l.word.order, l.barred.order) || l.word.served.order > l.barred.order
+	isFollowed := l.isWishOpen() && l.ousted.order == 0 && !l.waitUntil(native.RoleCallVerbClaim).After(now)
+	isNews := max(l.known.asked, l.word.served.order) > l.since() || !l.isDenied() && l.known.order > l.word.order
 	switch {
 	case !l.claims():
 	case l.isBarred():
 		return heardNotAllowed, leaseHolder{}
 	case l.epoch() != 0:
-		if l.isWanted() && !l.isAdrift() && !l.isRefused() {
+		if l.holds() {
 			return heardHeld, leaseHolder{}
 		}
-	case l.isWishOpen() && last != heardHeld:
-	case who == leaseTwin && isNews && l.isWanted():
+	case l.isWishOpen() && last != heardHeld && !(who.isPending() && l.word.served.order != 0):
+	case who.isPending() && isNews && l.isWanted():
 		return heardPending, l.known.holder
 	case (who == leaseOther || who == leaseHidden) && isNews:
 		return heardLost, l.known.holder
 	case l.ending.order != 0:
-	case who == leaseNobody && last == heardHeld && !l.known.isFreed,
+	case who == leaseNobody && last == heardHeld && !l.known.isFreed && !isFollowed,
 		l.isUnknownTooLong(now) && (last == heardHeld || last == heardPending || l.word.isLost):
 		return heardLost, leaseHolder{}
 	}
 	return heardNothing, leaseHolder{}
 }
 
-func (l *lease) tells(now time.Time) []leaseNotice {
+func (l *lease) tells(now time.Time) (words []leaseNotice) {
 	n, last, isNew := leaseNotice{moment: l.now(now), word: l.word.number}, l.heard, false
 	switch n.kind, n.holder = l.belief(now); n.kind {
 	case heardNothing:
 	case heardHeld:
-		isNew = last.kind != heardHeld
+		isNew = last.kind != heardHeld || last.word != n.word && !l.isWishOpen() || l.elsewhere.order > last.order
 	case heardLost:
 		lost := l.word.lost
 		isNamed := n.holder.session != "" && n.holder != lost.holder
@@ -257,14 +255,17 @@ func (l *lease) tells(now time.Time) []leaseNotice {
 	if last.kind == heardPending && n.kind != heardPending {
 		l.pending.until = n.moment
 	}
+	if last.kind == heardHeld && n.kind == heardPending && l.known.who == leaseLeaving {
+		words = append(words, leaseNotice{moment: n.moment, kind: heardLost, holder: n.holder, word: n.word})
+	}
 	switch l.heard = n; n.kind {
 	case heardLost:
-		if l.ending.order == 0 || l.word.lost.order == 0 {
-			l.word.lost.moment = n.moment
-		}
-		l.word.lost.holder = n.holder
+		l.word.lost = leaseLoss{moment: n.moment, holder: n.holder}
 	case heardHeld, heardPending:
 		l.word.lost = leaseLoss{}
 	}
-	return []leaseNotice{n}
+	if n.kind == heardPending && l.pending.told < l.pending.row {
+		l.pending.told = l.orders
+	}
+	return append(words, n)
 }

@@ -80,7 +80,7 @@ func (l *lease) looksSince(order uint64) (n int) {
 
 func (l *lease) looksBegan() moment {
 	i := len(l.asked) - 1
-	for i > 0 && l.asked[i].looked < l.asked[i-1].went {
+	for i > 0 && l.asked[i].looked == l.asked[i-1].looked {
 		i--
 	}
 	return moment{order: l.asked[i].went - 1}
@@ -144,7 +144,6 @@ type leaseTurn struct {
 	at     time.Time
 	is     bool
 	passes bool
-	by     time.Time
 
 	isForForce bool
 }
@@ -152,14 +151,13 @@ type leaseTurn struct {
 func (l *lease) releaseTurn(now time.Time, mail leaseMail) (turn leaseTurn) {
 	live, isEnding := l.epoch(), l.ending.order != 0
 	call := leaseCall{verb: native.RoleCallVerbRelease, mode: native.RoleReleaseModeRelease, epoch: live}
-	isKept := l.isAdrift() && l.isWanted() && !l.isBarred() && l.latest(native.RoleCallVerbRelease).call.mode == native.RoleReleaseModeHandBack
-	if l.word.kind == leaseHandsBack || isKept {
+	if isKept := l.isAdrift() && l.isWanted() && !l.isDenied(); l.word.back && (!l.claims() || isKept) {
 		call.mode = native.RoleReleaseModeHandBack
 	}
-	since, isAtOnce := l.word.order, l.isBarred()
+	since, isAtOnce := l.word.order, l.isRefused()
 	turn = leaseTurn{call: call, at: now, is: true, passes: isEnding}
 	switch {
-	case live != 0 && l.isWanted() && !l.isBarred():
+	case live != 0 && l.isWanted() && !l.isRefused():
 		if turn.is = l.isAdrift() && !isEnding; !turn.is {
 			return turn
 		}
@@ -178,12 +176,15 @@ func (l *lease) releaseTurn(now time.Time, mail leaseMail) (turn leaseTurn) {
 	if isAtOnce {
 		return turn
 	}
-	turn.by = mail.by
-	if own := later(l.known.at.Add(l.times.End), l.link.at.Add(l.times.Repeat)); l.known.order > l.word.order && (turn.by.IsZero() || own.Before(turn.by)) {
-		turn.by = own
+	var by time.Time
+	if mail.of == live {
+		by = mail.by
+	}
+	if by.IsZero() && l.known.order > l.word.order {
+		by = later(l.known.at.Add(l.times.End), l.link.at.Add(l.times.Repeat))
 	}
 	if mail.owed || mail.open || isEnding && l.canStillWin() {
-		turn.at, turn.is = turn.by, !turn.by.IsZero()
+		turn.at, turn.is = by, !by.IsZero()
 	}
 	return turn
 }
@@ -215,7 +216,7 @@ func (l *lease) claimsAfter(turn leaseTurn, t *leaseTry, cause moment) leaseTurn
 }
 
 func (l *lease) claimTurn(now time.Time) (turn leaseTurn) {
-	if !l.isWanted() || l.isBarred() || l.ending.order != 0 || l.isGivingUp(now) {
+	if !l.isWanted() || l.isBarred() || l.ending.order != 0 || l.isGivingUp(now) || l.isUnsure(now) {
 		return turn
 	}
 	turn.call = leaseCall{verb: native.RoleCallVerbClaim, mode: native.RoleClaimModeSoft}
@@ -240,18 +241,23 @@ func (l *lease) claimOfWord() *leaseTry {
 }
 
 func (l *lease) wishTurn(turn leaseTurn) leaseTurn {
-	t, f, since := l.claimOfWord(), l.word.found, l.word.moment
+	t, f, since := l.claimOfWord(), l.found(), l.word.moment
 	if l.isForcing() {
 		turn.call.mode, turn.call.seen = native.RoleClaimModeHard, f.epoch
 		since = f.moment
 	}
 	turn.call.word = l.word.number
 	if t == nil || t.order < since.order {
-		turn.at, turn.is = since.at, !l.isForcing() || f.epoch != 0 || l.isFoundFree()
+		if turn.at, turn.is = since.at, !l.isForcing() || f.epoch != 0 || l.isFoundFree(); t != nil && l.isGoneSince(t) {
+			turn.at = later(turn.at, l.paced())
+		}
 		return turn
 	}
-	if l.isForcing() && f.epoch == 0 {
+	switch {
+	case l.isForcing() && f.epoch == 0:
 		return turn
+	case l.isToldPending() && l.isPendingFor(t):
+		return l.pendingTurn(turn, t)
 	}
 	var cause moment
 	if t.answer.isDefinite() || t.isBlind() {
@@ -259,24 +265,32 @@ func (l *lease) wishTurn(turn leaseTurn) leaseTurn {
 	}
 	turn = l.claimsAfter(turn, t, cause)
 	switch {
-	case l.known.who == leaseUnknown && (t.answer.isDefinite() && !t.answer.isRefusal() || l.word.served.order != 0):
+	case l.asksWho() && (t.answer.isDefinite() && !t.answer.isRefusal() || l.word.served.order != 0):
 		turn.at = later(turn.at, l.known.at.Add(l.times.LossWithin))
-	case l.known.who == leaseTwin && t.answer.isDefinite() && !l.isForcing():
+	case l.isPendingFor(t) && t.answer.isDefinite() && !l.isForcing():
 		turn.at = later(turn.at, l.pendingTurn(turn, t).at)
 	}
 	return turn
 }
 
+func (l *lease) isPendingFor(t *leaseTry) bool {
+	return l.known.who.isPending() && l.isNow() ||
+		l.isToldPending() && (!l.isGoneSince(t) || !l.known.isFreed && l.gone.at.Sub(l.claimed.at) < l.times.ClaimQuiet)
+}
+
 func (l *lease) isFoundFree() bool {
-	f, u := l.word.found, l.unsents[leaseVerb(native.RoleCallVerbClaim)]
+	f, u := l.found(), l.unsents[leaseVerb(native.RoleCallVerbClaim)]
 	if f.link != l.links || u.order > f.order || l.waitUntil(native.RoleCallVerbClaim).After(f.at) || l.placeUntil(f.order).After(f.at) {
 		return false
 	}
 	return !slices.ContainsFunc(l.tries, func(t leaseTry) bool { return t.order > f.order })
 }
 
+func (l *lease) asksWho() bool { return l.known.who == leaseUnknown && l.isAsking() }
+
 func (l *lease) isAsking() bool {
-	return l.known.who == leaseUnknown && l.isWanted() && !l.isBarred() && (l.heard.kind != heardLost || l.heard.word != l.word.number)
+	o := l.ousted
+	return o.order != 0 && o.epoch == l.known.epoch && l.looked.order < o.order && !l.isBarred() && !l.barred.byRead
 }
 
 func (l *lease) isRenewing() bool {
@@ -290,9 +304,7 @@ func (l *lease) isDoubted() bool {
 func (l *lease) ownTurn(turn leaseTurn) leaseTurn {
 	t := l.latest(native.RoleCallVerbClaim)
 	switch {
-	case l.known.who == leaseUnknown:
-		return turn
-	case l.epoch() != 0:
+	case l.holds():
 		cause := l.link.newest(l.adopted)
 		if l.isDoubted() {
 			cause = cause.newest(l.lowered.moment)
@@ -304,15 +316,20 @@ func (l *lease) ownTurn(turn leaseTurn) leaseTurn {
 			return turn
 		}
 		return l.claimsAfter(turn, t, cause)
-	case l.known.who == leaseTwin, l.heard.kind == heardPending && (!l.isGoneSince(t) || !l.known.isFreed && l.gone.at.Sub(l.claimed.at) < l.times.ClaimQuiet):
+	case l.isPendingFor(t):
 		return l.pendingTurn(turn, t)
 	}
 	cause := l.link
-	if t != nil && t.answer.isRefusal() {
+	if t != nil && t.answer.isDefinite() {
 		cause = cause.newest(t.answered)
 	}
-	return l.claimsAfter(turn, t, cause)
+	if turn = l.claimsAfter(turn, t, cause); l.asksWho() {
+		turn.at = later(turn.at, l.known.at.Add(l.times.LossWithin))
+	}
+	return turn
 }
+
+func (l *lease) isNow() bool { return !l.isDenied() || l.known.asked > l.since() }
 
 func (l *lease) pendingTurn(turn leaseTurn, t *leaseTry) leaseTurn {
 	last, part := l.lastPended(), uint32(0)
@@ -359,11 +376,14 @@ func (l *lease) forceLook(now time.Time) (q leaseQuestion, is bool) {
 	if !l.isForcing() || l.isGivingUp(now) {
 		return q, false
 	}
-	t, f := l.claimOfWord(), l.word.found
+	t, f := l.claimOfWord(), l.found()
 	since := f.moment
 	switch {
 	case f.order == 0:
-		return l.asks(l.word.moment), true
+		if q = l.asks(l.word.moment); t != nil && l.isGoneSince(t) {
+			q.at = later(q.at, l.paced())
+		}
+		return q, true
 	case f.epoch != 0:
 		return q, false
 	case t != nil && t.order > f.order:
@@ -387,16 +407,13 @@ func (l *lease) goesAt(turn leaseTurn) time.Time {
 	if turn.passes {
 		return at
 	}
-	place := l.placeUntil(l.orders)
-	if !turn.by.IsZero() && turn.by.Before(place) {
-		place = turn.by
-	}
-	return later(at, place)
+	return later(at, l.placeUntil(l.orders))
 }
 
 func (l *lease) isRenewedNow(now time.Time) bool {
-	claim := l.claimTurn(now)
-	return l.claimed.order > l.beat.order || claim.is && !l.goesAt(claim).After(now)
+	claim, t := l.claimTurn(now), l.latest(native.RoleCallVerbClaim)
+	isOut := t != nil && l.claimed.order > l.beat.order && (t.isOpen() || t.answer.isDefinite())
+	return isOut || claim.is && !l.goesAt(claim).After(now)
 }
 
 func (l *lease) lookTurn(now time.Time, mail leaseMail) (turn leaseTurn) {
@@ -433,10 +450,15 @@ func (l *lease) lookTurn(now time.Time, mail leaseMail) (turn leaseTurn) {
 		asks(force)
 	}
 	if l.isAsking() {
-		q := l.asks(l.known.moment)
-		if q.isFirst {
+		q := l.asks(l.ousted.moment)
+		if q.isFirst && !l.isDenied() {
 			turn = leaseTurn{call: leaseCall{verb: native.RoleCallVerbRead}, passes: true}
 		}
+		asks(q)
+	}
+	if l.isUnsure(now) {
+		q := l.asks(l.word.unsure)
+		turn.passes = turn.passes || q.isFirst
 		asks(q)
 	}
 	isAway, live := !l.isWanted() || l.isBarred(), l.epoch() != 0
@@ -459,7 +481,7 @@ func (l *lease) turns(now time.Time, mail leaseMail) []leaseTurn {
 	switch {
 	case look.passes && l.ending.order == 0 && !l.isBarred(), look.isForForce:
 		return []leaseTurn{look, release, claim}
-	case l.isWishOpen():
+	case l.isWishOpen() && !l.isToldPending():
 		return []leaseTurn{release, claim, look}
 	}
 	return []leaseTurn{release, look, claim}
@@ -478,6 +500,9 @@ func (l *lease) next(now time.Time, mail leaseMail) (due leaseDue) {
 	}
 	if l.known.who == leaseUnknown && l.isWanted() {
 		wake(l.known.at.Add(l.times.LossWithin))
+	}
+	if l.isUnsure(now) {
+		wake(l.word.unsure.at.Add(l.times.LossWithin))
 	}
 	if !l.canCall() {
 		return due

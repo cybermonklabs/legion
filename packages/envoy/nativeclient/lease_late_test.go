@@ -28,6 +28,7 @@ var lateDelays = []float64{0.1, 5.1, 15.1, 35.1, 60.1, 65.1, 110.1, -1}
 
 func (p latePlan) plays(t *testing.T) map[string][]float64 {
 	h := newHeldLease(t, 2)
+	h.tellsOnce(t, func() string { return fmt.Sprintf("%+v", p) })
 	h.endsAt(10, "claim_again")
 	if p.byForce {
 		h.claim(true, scriptTime(10))

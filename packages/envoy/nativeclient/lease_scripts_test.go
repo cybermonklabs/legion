@@ -49,11 +49,13 @@ type scriptLease struct {
 	free  bool
 
 	handedBack bool
+	isAway     bool
+	backAt     time.Time
 }
 
 type leasePlay struct {
 	t      *testing.T
-	lease  lease
+	lease  leaseChecked
 	part   uint32
 	now    time.Time
 	events []scriptEvent
@@ -83,8 +85,10 @@ type leasePlay struct {
 	open               []scriptCall
 	until              map[string]time.Time
 	isWanted, isEnding bool
+	endsBy             time.Time
 	isForgotten        bool
-	isRefused          bool
+	mayLook            bool
+	given              uint64
 	endedAt            time.Time
 	saidAt             []time.Time
 }
@@ -141,15 +145,16 @@ func (p *leasePlay) holder() leaseHolder {
 }
 
 func (p *leasePlay) refuses() leaseAnswer {
-	a := leaseAnswer{result: "refused", reason: "held_by_other", holder: p.holder()}
+	a := leaseAnswer{result: "refused", reason: "held_by_other", holder: p.holder(), handedBack: p.held.handedBack, isAway: p.held.isAway}
 	if p.isHidden {
-		a.holder = leaseHolder{}
+		a = leaseAnswer{result: "refused", reason: "held_by_other"}
 	}
 	return a
 }
 
 func (p *leasePlay) serves(c leaseCall, isUnseen bool) leaseAnswer {
 	l := p.held
+	isFree := l == nil || l.free || l.handedBack && !p.now.Before(l.backAt.Add(5*time.Minute))
 	switch c.verb {
 	case native.RoleCallVerbClaim:
 		switch {
@@ -158,7 +163,11 @@ func (p *leasePlay) serves(c leaseCall, isUnseen bool) leaseAnswer {
 		case p.isMe:
 			return leaseAnswer{result: "refused", reason: "held_by_other", holder: leaseHolder{session: "me", process: "now"}}
 		case p.isMine() && !l.handedBack:
-		case l != nil && !l.free && !l.handedBack && c.mode == native.RoleClaimModeSoft, l != nil && !l.free && !p.isMine() && c.seen != 0 && c.seen != l.epoch:
+		case isFree, p.isMine():
+			p.grants(leaseHolder{session: "me", process: "now"})
+		case c.mode == native.RoleClaimModeHard && (c.seen == 0 || c.seen == l.epoch):
+			p.grants(leaseHolder{session: "me", process: "now"})
+		case c.mode == native.RoleClaimModeHard, !l.isAway && l.leaseHolder != (leaseHolder{session: c.previous, process: "now"}):
 			return p.refuses()
 		default:
 			p.grants(leaseHolder{session: "me", process: "now"})
@@ -177,7 +186,7 @@ func (p *leasePlay) serves(c leaseCall, isUnseen bool) leaseAnswer {
 		case l == nil:
 			return leaseAnswer{result: "no_lease"}
 		}
-		return leaseAnswer{result: "lease", epoch: l.epoch, holder: p.holder(), handedBack: !l.free && l.handedBack}
+		return leaseAnswer{result: "lease", epoch: l.epoch, holder: p.holder(), handedBack: !l.free && l.handedBack, isAway: !l.free && l.isAway}
 	}
 	result := p.ends(c.epoch)
 	if result == "done" && c.verb == native.RoleCallVerbRelease {
@@ -234,13 +243,9 @@ func (p *leasePlay) runsMail(what string, out leaseOut) {
 			p.t.Errorf("at %.2f the host hears %s of %+v, and the mail goes on with step %d", p.clock(), last, w.holder, p.step)
 		}
 	}
-	live := p.lease.epoch()
-	isOut := slices.ContainsFunc(p.open, func(o scriptCall) bool { return o.verb == native.RoleCallVerbRelease && o.epoch == live })
-	if !p.isOnline || last != "held" || isOut || p.isEnding {
-		live = 0
-	}
-	if p.running != live {
-		p.t.Errorf("%s: at %.2f the mail runs under %d, not %d\n%s", what, p.clock(), p.running, live, strings.Join(p.trace, "\n"))
+	isOut := slices.ContainsFunc(p.open, func(o scriptCall) bool { return o.verb == native.RoleCallVerbRelease && o.epoch == p.running })
+	if p.running != 0 && (p.running != p.given || !p.isOnline || last != "held" || isOut || p.isEnding) {
+		p.t.Errorf("%s: at %.2f the mail runs under %d, the last epoch given is %d, and the host has heard %q\n%s", what, p.clock(), p.running, p.given, last, strings.Join(p.trace, "\n"))
 	}
 	if out.mail == leaseDrop && (strings.HasPrefix(what, "page") || strings.HasPrefix(what, "receipt") || what == "a page") {
 		p.t.Errorf("%s: at %.2f what is owed is dropped, and nobody has said who has the role", what, p.clock())
@@ -260,10 +265,11 @@ func (p *leasePlay) reads(epoch uint64) {
 		case link != p.connections, result == "done":
 		case result == "not_allowed":
 			p.says("a page is not allowed")
-			p.isRefused = true
+			p.mayLook = true
 			p.takes("a page", p.lease.isNotAllowed(rights, p.now))
 		default:
 			p.says("a page under %d says %s", epoch, result)
+			p.mayLook = p.mayLook || result == native.RoleEndResultSuperseded
 			p.takes("a page", p.lease.mailEnds(leaseMailEnd{epoch: epoch, rights: rights, result: result, isPage: true}, p.now))
 		}
 	})
@@ -272,11 +278,13 @@ func (p *leasePlay) reads(epoch uint64) {
 func (p *leasePlay) goes(what string) {
 	for range 20 {
 		before := p.lease.clone()
+		if p.isEnding {
+			p.mail.by, p.mail.of = p.endsBy, p.lease.epoch()
+		}
 		due := p.lease.next(p.now, p.mail)
-		if !reflect.DeepEqual(before, p.lease) {
+		if !reflect.DeepEqual(before, p.lease.lease) {
 			p.t.Fatalf("%s: next changes the value", what)
 		}
-		p.owes(what, due)
 		if due.call.verb == "" {
 			p.timer++
 			if timer := p.timer; !due.at.IsZero() {
@@ -293,22 +301,11 @@ func (p *leasePlay) goes(what string) {
 	p.t.Fatalf("%s: at %.2f calls go without an end\n%s", what, p.clock(), strings.Join(p.trace, "\n"))
 }
 
-func (p *leasePlay) owes(what string, due leaseDue) {
-	l := &p.lease
-	isStale := l.isWanted() && l.epoch() == 0 && l.heard.kind == heardHeld
-	if !l.canCall() || l.ending.order != 0 || l.isBarred() || !l.isWishOpen() && !isStale && l.heard.kind != heardPending {
-		return
-	}
-	if due.call.verb == "" && due.at.IsZero() {
-		p.t.Fatalf("%s: at %.2f nothing is due\n%s", what, p.clock(), strings.Join(p.trace, "\n"))
-	}
-}
-
 func (p *leasePlay) checks(c leaseCall) {
 	fails := func(format string, args ...any) {
 		p.t.Errorf("at %.2f a %s goes %s\n%s", p.clock(), c.verb, fmt.Sprintf(format, args...), strings.Join(p.trace, "\n"))
 	}
-	isAtOnce := c.verb == native.RoleCallVerbRead && (p.lease.known.who == leaseUnknown || p.isRefused)
+	isAtOnce := c.verb == native.RoleCallVerbRead && p.mayLook
 	for _, o := range p.open {
 		if o.connection == p.connections && !o.isRepeat && p.now.Sub(o.at) < 5*time.Second && !isAtOnce && !p.isEnding {
 			fails("beside %s %d, before its five seconds are over", o.verb, o.number)
@@ -351,7 +348,7 @@ func (p *leasePlay) sends(c leaseCall) {
 	}
 	p.checks(c)
 	number := p.lease.sent(c, p.part, p.now)
-	p.isRefused = p.isRefused && c.verb != native.RoleCallVerbRead
+	p.mayLook = p.mayLook && c.verb != native.RoleCallVerbRead
 	call := scriptCall{leaseCall: c, number: number, at: p.now, connection: p.connections}
 	call.isRepeat = slices.ContainsFunc(p.open, func(o scriptCall) bool {
 		return o.connection == call.connection && o.verb == c.verb && (c.verb == native.RoleCallVerbRelease || o.mode == c.mode)
@@ -420,7 +417,10 @@ func (p *leasePlay) sends(c leaseCall) {
 			if link == p.connections {
 				p.says("%s is answered: %+v", name, answer)
 				p.hearsBack(call, answer)
-				p.isRefused = p.isRefused || call.verb != native.RoleCallVerbRead && answer.isBarred()
+				p.mayLook = p.mayLook || call.verb != native.RoleCallVerbRead && (answer.isBarred() || answer.result == native.RoleEndResultSuperseded)
+				if answer.result == native.RoleClaimResultHeld || answer.holder == p.lease.me && !answer.handedBack {
+					p.given = max(p.given, answer.epoch)
+				}
 				p.takes(name, p.lease.answered(number, answer, p.now))
 			}
 		})
@@ -453,15 +453,17 @@ func (p *leasePlay) does(what string, every time.Duration) {
 		p.isWanted, p.saidAt = true, append(p.saidAt, p.now)
 		p.takes(what, p.lease.claim(what == "host force", p.now))
 	case what == "host release", what == "host back":
-		p.isWanted, p.isForgotten, p.mail.by, p.saidAt = false, true, p.now.Add(10*time.Second), append(p.saidAt, p.now)
+		p.isWanted, p.isForgotten, p.saidAt = false, true, append(p.saidAt, p.now)
+		p.mail.by, p.mail.of = p.now.Add(10*time.Second), p.lease.epoch()
 		p.takes(what, p.lease.letsGo(what == "host back", p.now))
 	case name == "receipt", name == "page":
 		words := strings.Fields(does)
 		if words[0] == "not_allowed" {
-			p.isRefused = true
+			p.mayLook = true
 			p.takes(what, p.lease.isNotAllowed(p.lease.changes, p.now))
 			return
 		}
+		p.mayLook = p.mayLook || words[1] == native.RoleEndResultSuperseded
 		p.takes(what, p.lease.mailEnds(leaseMailEnd{epoch: uint64(scriptSeconds(words[0])), rights: p.lease.changes, result: words[1], isPage: name == "page"}, p.now))
 	case what == "rights", what == "rights unseen", what == "rights seen":
 		p.isUnseen = what == "rights unseen"
@@ -512,11 +514,15 @@ func (p *leasePlay) does(what string, every time.Duration) {
 	case what == "own name":
 		p.isMe = true
 	case what == "handed back":
-		p.held.handedBack = true
+		p.held.handedBack, p.held.backAt = true, p.now
+	case what == "holder gone":
+		p.held.isAway = true
+	case what == "holder is back":
+		p.held.isAway, p.held.handedBack = false, false
 	case what == "right again":
 		p.isOld, p.isMe = false, false
 	case what == "end":
-		p.isEnding, p.endedAt, p.mail.by = true, p.now, p.now.Add(48*time.Second)
+		p.isEnding, p.endedAt, p.endsBy = true, p.now, p.now.Add(48*time.Second)
 		p.takes(what, p.lease.finishes(time.Minute, p.now))
 	default:
 		panic("no such step: " + what)
@@ -543,7 +549,9 @@ func (p *leasePlay) runs(until time.Time) {
 }
 
 func newLeasePlay(t *testing.T, part uint32) *leasePlay {
-	return &leasePlay{t: t, lease: newLease("me", "now", "", DefaultTimes()), part: part, now: leaseStart, count: map[string]int{}, sentAt: map[string][]time.Time{}, until: map[string]time.Time{}}
+	p := &leasePlay{t: t, lease: leaseChecked{lease: newLease("me", "now", "", DefaultTimes())}, part: part, now: leaseStart, count: map[string]int{}, sentAt: map[string][]time.Time{}, until: map[string]time.Time{}}
+	p.lease.tellsOnce(t, func() string { return fmt.Sprintf("at %.2f\n%s", p.clock(), strings.Join(p.trace, "\n")) })
+	return p
 }
 
 func playLeaseScript(t *testing.T, s leaseScript, part uint32) *leasePlay {
@@ -657,39 +665,39 @@ func (p *leasePlay) judges(s leaseScript) (wrong []string) {
 }
 
 var leaseScripts = []leaseScript{
-	{"A1 the named wait of the last try is lost", "none", 0, "claim@0 answers 8, claim@4 waits 60 answers 9", "0 host claim, 15 host claim", 200, "held@8.1", "me", "", "times claim 0 5 69"},
+	{"A1 the named wait of the last try is lost", "none", 0, "claim@0 answers 8, claim@4 waits 60 answers 9", "0 host claim, 15 host claim", 200, "held@8.1, held@77", "me", "", "times claim 0 5 69"},
 	{"A2 a late look names the next holder", "held", 90, "read@78 arrives 92", "78 B takes, 78 push, 84 free, 84 host claim, 91 C takes", 200, "held@1, lost@83.2, held@85, lost C@92.2", "C", "", ""},
 	{"B1 a late look after a refusal", "held", 90, "read@10 arrives 24", "10 B takes, 10 push, 16 host claim, 18 free, 18 host claim, 20 C takes", 120, "held@1, lost@15.2, lost B@16.2, held@18.2, lost C@24.2", "C", "", ""},
-	{"B2 the last claim's refusal", "held", 90, "claim@10 answers 18, claim@14 arrives 19", "10 host claim, 13 C takes", 200, "held@1, lost C@19.2", "C", "", ""},
+	{"B2 the last claim's refusal", "held", 90, "claim@10 answers 18, claim@14 arrives 19", "10 host claim, 13 C takes", 200, "held@1, held@18.1, lost C@19.2", "C", "", ""},
 	{"B3 a named wait after a late held", "none", 0, "claim@0 answers 8, claim@4 waits 1800 answers 9", "0 host claim, 15 host release, 18 host claim", 400, "held@8.1", "", "", "claim 2, release 1"},
 	{"B4 an old claim won the epoch that a look names", "none", 90, "claim@0 unheard, read@1-1799 lost, claim@1799 arrives +8", "0 host claim, 3 host release, 1799.5 host claim, 1801 host release, 1801.6 end", 1870, "", "", "", ""},
 	{"B5 the refusal comes before the late held", "none", 90, "claim@0 answers 12", "0 host claim, 3 B takes", 120, "lost B@6.4", "B", "", ""},
 	{"C1 a look for an epoch that is over", "held", 90, "claim@10 arrives 16, read@14 answers 18", "10 host claim, 14 host force, 15.5 B takes", 200, "held@1, lost B@16.2, held@18.5", "me", "2", ""},
 	{"C2 a look after a claim without an epoch is overtaken", "held", 90, "read@10 arrives 22, read@10 quick, read@10 answers +5, claim@11 lost", "10 B takes, 10 push, 11 gone, 11 host force, 21.5 C takes, 200 free, 201 break", 400, "held@1, lost@15.2, lost C@28", "", "none", ""},
 	{"C3 an old look leaves out the epoch", "held", 90, "claim@10 arrives +6, read@11 answers +3", "10 host claim, 11 host force, 15.5 gone, 17 C takes", 200, "held@1, lost C@18.5, held@18.6", "me", "3", ""},
-	{"C4 a claim by itself on a new connection", "held", 90, "claim@82 lost, claim@86 arrives 93", "82 host claim, 91 B takes, 200 free, 300 break", 330, "held@1, lost B@93.2", "", "", "claim 3"},
+	{"C4 a claim by itself on a new connection", "held", 90, "claim@82 lost, claim@86 arrives 93", "82 host claim, 91 B takes, 200 free, 300 break", 330, "held@1, held@90.2, lost B@93.2", "", "", "claim 3"},
 	{"D1 by force after an overtaken held", "held", 90, "read@10 arrives 17.5, claim@15 answers +4", "10 B takes, 10 push, 11 gone, 15.5 host force, 17 C takes", 200, "held@1, lost@15.2, lost C@20", "C", "none", ""},
 	{"D2 by force after a named wait", "none", 90, "claim@0 waits 120", "0 host claim, 1 host force, 5 B takes, 100 C takes", 330, "lost B@90.2, lost C@180.2", "C", "", "claim 1"},
-	{"D3 a look without an answer after a refusal", "held", 90, "claim@82 lost, claim@86 arrives +4, read@91-99 lost", "82 host claim, 90.5 B takes, 94 free", 330, "held@1, lost B@92.5", "", "", "claim 3"},
+	{"D3 a look without an answer after a refusal", "held", 90, "claim@82 lost, claim@86 arrives +4, read@91-99 lost", "82 host claim, 90.5 B takes, 94 free", 330, "held@1, held@90.2, lost B@92.5", "", "", "claim 3"},
 	{"D4 old answers to each look", "held", 90, "", "5 remember, 10 B takes, 10 push, 20 old looks, 130 right again", 330, "held@1, lost B@10.3", "B", "", "read 5, release 1"},
-	{"D5 refused in the own name", "held", 90, "", "10 gone, 10 own name, 10 push, 11 host claim, 21 right again", 330, "held@1", "me", "", "claim 7"},
+	{"D5 refused in the own name", "held", 90, "", "10 gone, 10 own name, 10 push, 11 host claim, 21 right again", 330, "held@1, held@28.4", "me", "", "claim 7"},
 	{"D6 a pending role that nobody claims", "twin", 14, "claim@4 lost, claim@9 arrives 16", "18 free", 500, "pending@1, held@94", "me", "", "claim 9"},
 	{"D7 a hold after an overtaken refusal", "held", 90, "claim@82 lost, claim@86 arrives 91", "82 gone, 82 push, 90.5 B takes", 200, "held@1, lost B@91.2", "B", "", ""},
 	{"D8 softly after an overtaken held", "held", 90, "claim@10 arrives 17, claim@14 answers +6", "10 host claim, 16.4 B takes, 18.5 free", 200, "held@1, lost B@17.3", "", "", "claim 3"},
-	{"D9 by force after an overtaken renewal", "held", 90, "claim@10 arrives 17, claim@14 answers +6", "10 host force, 16.4 B takes", 200, "held@1, lost B@90.2", "B", "", ""},
-	{"E1 one old look before a claim by force", "held", 90, "claim@10 answers 10.3", "5 gone, 5.5 remember, 10 push, 10.12 host force, 10.15 old looks, 11 right again", 200, "held@1", "me", "none", ""},
+	{"D9 by force after an overtaken renewal", "held", 90, "claim@10 arrives 17, claim@14 answers +6", "10 host force, 16.4 B takes", 200, "held@1, held@10.2, lost B@90.2", "B", "", ""},
+	{"E1 one old look before a claim by force", "held", 90, "claim@10 answers 10.3", "5 gone, 5.5 remember, 10 push, 10.12 host force, 10.15 old looks, 11 right again", 200, "held@1, held@16.5", "me", "none", ""},
 	{"E2 one old look at a heartbeat", "none", 90, "", "0 remember, 1 host claim, 85 old looks, 95 right again", 400, "held@1.2", "me", "", "release 1"},
 	{"E3 a claim that waits goes after a loss", "held", 0, "claim@0 arrives 1 answers 14.6, claim@4 answers 14.9, claim@9 waits 120 answers 15.1", "1.2 host claim, 7.9 B takes", 330, "held@14.7, lost B@15", "B", "", "claim 3"},
 	{"V1 a claim by force waits, and a read names a holder", "none", 90, "claim@0 waits 120", "0 host force, 5 B takes, 100 C takes", 330, "lost B@90.2, lost C@180.2", "C", "none", "claim 1"},
 	{"V2 refused in the own name, the host silent", "held", 90, "", "10 gone, 10 own name, 10 push, 200 right again", 400, "held@1", "me", "", "claim 10"},
 	{"V3 a held behind a new holder", "none", 90, "claim@88 answers 92", "88 host claim, 89 B takes", 330, "held@92.1, lost B@92.4", "B", "", "claim 1"},
 	{"V4 a held behind a holder that has gone", "none", 90, "claim@88 answers 92", "88 host claim, 89 B takes, 89.5 free", 330, "held@92.1, lost@92.4", "", "", "claim 1"},
-	{"V5 the library's own claim after a claim by force", "held", 90, "claim@10 lost", "10 host force, 12 B takes, 12 push", 200, "held@1, lost B@12.3", "B", "", "claim 2"},
+	{"V5 the library's own claim after a claim by force", "held", 90, "claim@10 lost", "10 host force, 12 B takes, 12 push", 200, "held@1, held@10.2, lost B@12.3", "B", "", "claim 2"},
 	{"X1 a refusal that names a newer holder", "held", 90, "claim@82 lost, claim@86 arrives 92", "10 B takes, 10 push, 82 host claim, 91 C takes", 170, "held@1, lost B@10.3, lost C@92.2", "C", "", ""},
 	{"V6 the library's claim is refused after no lease", "held", 90, "claim@88 arrives 92", "88 gone, 88 push, 91 B takes", 170, "held@1, lost B@92.2", "B", "", ""},
 	{"V7 the leases come back from a restore", "held", 90, "claim@90 arrives 91", "5 save, 89 gone, 90.5 restored", 400, "held@1", "me", "", "release 1"},
 	{"V8 a read from before the word names the holder", "held", 90, "read@90 arrives 97, read@90 quick, claim@90 waits 120", "80 host release, 90.5 host force, 95 B takes", 400, "held@1, held@247", "me", "2 2", ""},
-	{"V9 the epoch that a claim by force names", "none", 90, "claim@10 waits 120", "5 B takes, 10 host force, 20 C takes", 330, "lost C@150", "C", "1 1", "claim 2"},
+	{"V9 the epoch that a claim by force names", "none", 90, "claim@10 waits 120", "5 B takes, 10 host force, 20 C takes", 330, "lost C@90.2", "C", "1", "claim 1"},
 	{"V10 a claim by force waits, and no read has named the holder", "none", 90, "claim@0 waits 120", "0 host claim, 1 host force, 100 B takes", 330, "lost B@152", "B", "", "claim 1"},
 	{"V11 a read names the older holder once more", "held", 90, "claim@88 arrives 92", "10 B takes, 10 push, 88 host claim, 91 C takes", 170, "held@1, lost B@10.3, lost C@92.2", "C", "", ""},
 	{"V12 a held behind another process", "none", 90, "claim@88 answers 92", "88 host claim, 89 twin takes, 200 free", 400, "held@92.1, pending@92.4, held@280", "me", "", "claim 10"},
@@ -698,16 +706,16 @@ var leaseScripts = []leaseScript{
 	{"V15 a restore, and then a claim by force", "held", 90, "", "5 save, 10 B takes, 10 push, 84 restored, 85 host force", 200, "held@1, lost B@10.3, held@91", "me", "1", "release 1"},
 	{"V16 old answers after a claim by force", "held", 90, "", "5 remember, 10 B takes, 10 push, 20 old looks, 30 host force, 130 right again", 330, "held@1, lost B@10.3, held@162", "me", "2", "read 12"},
 	{"V17 a refusal behind a holder that has gone", "none", 90, "claim@88 answers 92", "5 B takes, 88 host claim, 89 free", 330, "lost B@92.1", "", "", "claim 1"},
-	{"V18 a refusal without a name", "held", 90, "claim@10 arrives 17 nameless, claim@14 answers 17.5, read@17 lost, read@17 lost", "10 host claim, 16.4 B takes", 85, "held@1, lost@22.2", "B", "", "claim 3, read 2"},
+	{"V18 a refusal without a name", "held", 90, "claim@10 arrives 17 nameless, claim@14 answers 17.5, read@17 lost, read@17 lost", "10 host claim, 16.4 B takes", 85, "held@1, lost@22.2", "B", "", "claim 3, read 3"},
 	{"K1 a release is carried out before a newer holder comes", "held", 90, "release@10 answers 13, read@10 quick", "10 host release, 11 B takes", 200, "held@1", "B", "", "exactly release 1, claim 1"},
 	{"K2 a slow read shows the epoch as released", "held", 90, "read@90 answers 93", "85 save, 90.02 free, 90.06 restored", 300, "held@1", "me", "", "exactly release 1, times claim 0 93 98.3"},
 	{"P1 lost in place of pending", "held", 90, "claim@10-60 lost", "10 twin takes, 10.5 host force", 80, "held@1, pending@10.7, held@78", "me", "2 2 2 2 2", ""},
 	{"P2 a refusal overtaken by another process", "held", 90, "claim@10 answers 14", "10 B takes, 10 host claim, 12 twin takes, 12 push", 200, "held@1, pending@12.3", "twin", "", "times claim 0 10 19 29.1 49.2 89.3 149.4"},
-	{"K3 no lease, asked before a renewal", "held", 90, "read@90 arrives 91 answers 93, claim@90 answers 92", "90.02 host claim, 90.1 gone", 300, "held@1", "me", "", "times claim 0 93 98"},
+	{"K3 no lease, asked before a renewal", "held", 90, "read@90 arrives 91 answers 93, claim@90 answers 92", "90.02 host claim, 90.1 gone", 300, "held@1, held@98.9", "me", "", "times claim 0 93 98"},
 	{"F1 a release waits, and the program ends", "held", 0, "release@1 waits 12", "1 host release, 1.2 end", 120, "held@1", "", "", "release 2"},
 	{"T1 five seconds of margin before the end", "none", 0, "claim@0 arrives 12, claim@5 arrives +9.4, read@5 quick", "0 host claim, 6 host release, 12.5 end", 80, "", "", "", ""},
 	{"T2 the refusal of an earlier try", "none", 90, "claim@10 answers 16, claim@14 answers 18", "5 B takes, 10 host claim, 13 free", 200, "held@18.1", "me", "", ""},
-	{"T3 an older holder last", "held", 90, "read@10 answers 17, claim@15 answers 16", "10 B takes, 10 push, 14 C takes, 15 host claim", 85, "held@1, lost@15.2, lost C@16.1, lost B@17.1", "C", "", ""},
+	{"T3 an older holder last", "held", 90, "read@10 answers 17, claim@15 answers 16", "10 B takes, 10 push, 14 C takes, 15 host claim", 85, "held@1, lost@15.2, lost C@16.1", "C", "", ""},
 	{"T4 the held first, and then the refusal", "held", 90, "claim@10 arrives 17, claim@14 answers 17.5", "10 host claim, 16.4 B takes", 85, "held@1, lost B@17.3", "B", "", ""},
 }
 

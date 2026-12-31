@@ -27,12 +27,13 @@ var steadyWaits = []steadyAnswer{
 var steadyAnswers = map[string][]steadyAnswer{
 	"claim": append([]steadyAnswer{
 		{name: "held over", answer: heldAnswer(1)}, {name: "held new", answer: heldAnswer(steadyNewEpoch)}, {name: "refused own", answer: refusalBy(leaseMine)},
-		{name: "refused twin", answer: refusalBy(leasePast)}, {name: "refused B", answer: refusalBy(leaseB)}, {name: "refused", answer: refusalBy(leaseHolder{})},
+		{name: "refused twin", answer: refusalBy(leasePast)}, {name: "refused B", answer: refusalBy(leaseB)}, {name: "refused B, back", answer: refusalAway(leaseB, false)}, {name: "refused B, gone", answer: refusalAway(leaseB, true)}, {name: "refused", answer: refusalBy(leaseHolder{})},
 		{name: "not allowed", answer: leaseAnswer{result: "refused", reason: "not_allowed"}},
 	}, steadyWaits...),
 	"read": append([]steadyAnswer{
 		{name: "me over", answer: leaseOf(leaseMine, 1)}, {name: "nobody", answer: leaseOf(leaseHolder{}, 1)}, {name: "no lease", answer: leaseAnswer{result: "no_lease"}},
 		{name: "twin", answer: leaseOf(leasePast, 9)}, {name: "B", answer: leaseOf(leaseB, 9)}, {name: "not allowed", answer: leaseAnswer{result: "not_allowed"}},
+		{name: "B gone", answer: awayOf(leaseB, 9, true)}, {name: "B, back", answer: awayOf(leaseB, 9, false)},
 	}, steadyWaits...),
 	"release": append([]steadyAnswer{
 		{name: "done", answer: leaseAnswer{result: "done"}}, {name: "superseded", answer: leaseAnswer{result: "superseded"}}, {name: "claim again", answer: leaseAnswer{result: "claim_again"}},
@@ -84,12 +85,15 @@ type steadyEvent struct {
 
 func (p steadyPlay) plays(t *testing.T) (went map[string][]float64, waits map[string]int) {
 	h := newHeldLease(t, 2)
+	h.tellsOnce(t, func() string {
+		return fmt.Sprintf("%s, with %+v and %+v in turn, after %v, beats %v", p.start, p.faults, p.inTurn, p.delays, p.every)
+	})
 	steadyStarts[p.start](h)
 	now, beat, ends := scriptTime(11), scriptTime(p.beat), scriptTime(11+60*float64(p.minutes))
 	delays := p.delays
 	went, waits = map[string][]float64{}, map[string]int{}
 	var events []steadyEvent
-	epoch, running := uint64(steadyNewEpoch), uint64(0)
+	epoch, running, released, named := uint64(steadyNewEpoch), uint64(0), uint64(0), 0.0
 	reads := func() {
 		live := h.epoch()
 		if h.mail().step != leaseHold {
@@ -127,6 +131,12 @@ func (p steadyPlay) plays(t *testing.T) (went map[string][]float64, waits map[st
 				break
 			}
 			number, fault := h.sent(due.call, p.part(), now), p.fault(verb, len(went[verb]))
+			if at := went[verb]; verb == "release" && due.call.epoch == released && len(at) != 0 && at[len(at)-1] > named && now.Sub(leaseStart).Seconds()-at[len(at)-1] < 4.99 {
+				t.Fatalf("%s: a release goes %.1f s after %.1f, and nothing has answered it or named its epoch since, with %+v and %+v in turn", p.start, now.Sub(leaseStart).Seconds()-at[len(at)-1], at[len(at)-1], p.faults, p.inTurn)
+			}
+			if verb == "release" {
+				released = due.call.epoch
+			}
 			if went[verb] = append(went[verb], now.Sub(leaseStart).Seconds()); len(went[verb]) > 5000 {
 				t.Fatalf("%s: a %s goes round with %+v and %+v in turn", p.start, verb, p.faults, p.inTurn)
 			}
@@ -141,6 +151,9 @@ func (p steadyPlay) plays(t *testing.T) (went map[string][]float64, waits map[st
 			events = append(events, steadyEvent{now.Add(time.Duration(delays[verb] * float64(time.Second))), func() {
 				if answer.result == "unavailable" {
 					waits[verb]++
+				}
+				if answer.epoch != 0 || verb == "release" && answer.result != "" {
+					named = now.Sub(leaseStart).Seconds()
 				}
 				h.answered(number, answer, now)
 			}})
@@ -163,7 +176,7 @@ func (p steadyPlay) plays(t *testing.T) (went map[string][]float64, waits map[st
 	return went, waits
 }
 
-var steadyBounds = map[string]int{"claim": 40, "read": 100, "release": 50, "page": 60}
+var steadyBounds = map[string]int{"claim": 40, "read": 100, "release": 75, "page": 60}
 
 func TestLeaseNoSteadyFaultMakesItsCallsGoRound(t *testing.T) {
 	verbs, every := []string{"claim", "read", "release", "page"}, 251

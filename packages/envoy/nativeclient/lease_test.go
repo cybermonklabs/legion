@@ -23,17 +23,30 @@ func refusalBy(h leaseHolder) leaseAnswer {
 	return leaseAnswer{result: "refused", reason: "held_by_other", holder: h}
 }
 
+func awayOf(h leaseHolder, epoch uint64, isAway bool) leaseAnswer {
+	a := leaseOf(h, epoch)
+	a.isAway, a.handedBack = isAway, !isAway
+	return a
+}
+
+func refusalAway(h leaseHolder, isAway bool) leaseAnswer {
+	a := refusalBy(h)
+	a.isAway, a.handedBack = isAway, !isAway
+	return a
+}
+
 func leaseOf(h leaseHolder, epoch uint64) leaseAnswer {
 	return leaseAnswer{result: "lease", epoch: epoch, holder: h}
 }
 
 type leaseHand struct {
 	t *testing.T
-	lease
+	leaseChecked
 }
 
 func newLeaseHand(t *testing.T) *leaseHand {
-	h := &leaseHand{t, newLease("me", "now", "", DefaultTimes())}
+	h := &leaseHand{t: t, leaseChecked: leaseChecked{lease: newLease("me", "now", "", DefaultTimes())}}
+	h.seen.play, h.odd = t.Name(), func(what string) { t.Errorf("%s", what) }
 	h.connects(scriptTime(0))
 	return h
 }
@@ -80,7 +93,8 @@ func TestLeaseK6ALateWordForAnOlderEpochChangesNothing(t *testing.T) {
 }
 
 func TestLeaseK8EachClaimNamesTheSessionBeforeUntilTheRoleIsHeld(t *testing.T) {
-	h := &leaseHand{t, newLease("me", "now", "old", DefaultTimes())}
+	h := &leaseHand{t: t, leaseChecked: leaseChecked{lease: newLease("me", "now", "old", DefaultTimes())}}
+	h.seen.play, h.odd = t.Name(), func(what string) { t.Errorf("%s", what) }
 	h.connects(scriptTime(0))
 	h.claim(false, scriptTime(0))
 	for i, at := range []float64{0, 5} {
@@ -258,7 +272,7 @@ func TestLeaseE3TheReceiptsGoBeforeTheReleaseOnANewConnection(t *testing.T) {
 	h.disconnects(scriptTime(1))
 	h.letsGo(false, scriptTime(2))
 	h.connects(scriptTime(20))
-	owed := leaseMail{owed: true, by: scriptTime(25)}
+	owed := leaseMail{owed: true, by: scriptTime(25), of: 1}
 	read := h.sent(h.next(scriptTime(20), owed).call, 0, scriptTime(20))
 	h.answered(read, leaseOf(leaseMine, 1), scriptTime(20.1))
 	if due := h.next(scriptTime(20), owed); due.call.verb != "" || !due.at.Equal(scriptTime(25)) {
@@ -945,7 +959,7 @@ func TestLeaseAClaimWithoutAnEpochGoesBehindNoOtherCall(t *testing.T) {
 	h.answered(h.goesAt(16, "read"), leaseAnswer{result: "no_lease"}, scriptTime(17))
 	h.answered(older, leaseOf(leaseMine, 1), scriptTime(17))
 	h.answered(h.goesAt(17, "release"), leaseAnswer{result: "claim_again"}, scriptTime(17.5))
-	h.callAt(17.5, "read")
+	h.callAt(21, "read")
 }
 
 func TestLeaseAnUnsentClaimHidesNoRefusal(t *testing.T) {
@@ -1574,14 +1588,13 @@ func TestLeaseNoClaimGoesWhileTheLibraryStillAsksWhoHasTheRole(t *testing.T) {
 	h.claim(false, scriptTime(10.1))
 	claim := h.sent(leaseCall{verb: "claim", mode: "soft", word: 2}, 0, scriptTime(10.2))
 	h.answered(claim, heldAnswer(1), scriptTime(10.3))
+	if due := h.dueAt(10.3); due.call.verb != "" || !due.at.Equal(scriptTime(15)) {
+		t.Fatalf("before the look has its answer %+v", due)
+	}
 	h.answered(read, leaseOf(leaseMine, 1), scriptTime(10.4))
 	h.answered(h.goesAt(10.4, "release"), leaseAnswer{result: "superseded"}, scriptTime(10.5))
-	if due := h.dueAt(10.5); due.call.verb != "" || !due.at.Equal(scriptTime(15)) {
-		t.Fatalf("before the 5 seconds are over %+v", due)
-	}
-	h.waited(scriptTime(15))
-	h.heardLast(heardLost, leaseHolder{})
-	h.callAt(15, "claim")
+	h.callAt(10.5, "claim")
+	h.heardLast(heardHeld, leaseHolder{})
 }
 
 func TestLeaseABrokenConnectionAsksOnceMoreBeforeForce(t *testing.T) {
@@ -1642,7 +1655,7 @@ func TestLeaseAPendingClaimOnANewConnectionHasItsPauseToo(t *testing.T) {
 	h.disconnects(scriptTime(1))
 	h.connects(scriptTime(2))
 	read := h.sent(leaseCall{verb: "read"}, 0, scriptTime(2))
-	claim := h.sent(leaseCall{verb: "claim", mode: "soft"}, 0, scriptTime(2))
+	claim := h.sent(leaseCall{verb: "claim", mode: "soft", word: h.word.number}, 0, scriptTime(2))
 	h.answered(read, leaseOf(leaseHolder{}, 1), scriptTime(2.1))
 	h.answered(claim, refusalBy(leasePast), scriptTime(2.2))
 	if due := h.dueAt(2.2); due.call.verb != "" || !due.at.Equal(scriptTime(7.2)) {
@@ -1981,11 +1994,12 @@ func TestLeaseAnOlderQuestionsLookLendsTheForceNoPause(t *testing.T) {
 	h.goesAt(11, "release")
 	h.claim(true, scriptTime(12))
 	release := h.goesAt(16, "release")
-	read := h.goesAt(16, "read")
+	read := h.sent(leaseCall{verb: "read"}, 0, scriptTime(16))
 	h.asked = []leaseAsked{{went: 3}, {went: 4}, {went: 5}, h.asked[len(h.asked)-1]}
 	h.answered(read, leaseOf(leaseMine, 1), scriptTime(17))
 	h.answered(release, leaseAnswer{result: "claim_again"}, scriptTime(18))
-	if due := h.dueAt(18); due.call.verb != "" || !due.at.Equal(scriptTime(21)) {
+	h.answered(h.goesAt(18, "release"), leaseAnswer{result: "claim_again"}, scriptTime(18.25))
+	if due := h.dueAt(18.25); due.call.verb != "" || !due.at.Equal(scriptTime(21)) {
 		t.Fatalf("the look for the word goes %+v", due)
 	}
 }
@@ -2446,14 +2460,16 @@ func TestLeaseASecondOldLookHurriesNoRelease(t *testing.T) {
 }
 
 func TestLeaseWhatTheContractAnswers(t *testing.T) {
-	holder := &native.RoleLeaseHolder{Session: "B", ClientInstanceID: "b", HandedBack: true}
+	holder := &native.RoleLeaseHolder{Session: "B", ClientInstanceID: "b", HolderState: native.HolderLive, HandedBack: true}
+	away := &native.RoleLeaseHolder{Session: "B", ClientInstanceID: "b", HolderState: native.HolderUnresponsive}
 	back := leaseHolder{session: "B", process: "b"}
 	for name, run := range map[string]struct{ got, want leaseAnswer }{
 		"held":            {claimAnswerOf(native.RoleClaimAnswer{Result: "held", HolderEpoch: 3}), leaseAnswer{result: "held", epoch: 3}},
-		"refused":         {claimAnswerOf(native.RoleClaimAnswer{Result: "refused", Reason: "held_by_other", Holder: holder}), leaseAnswer{result: "refused", reason: "held_by_other", holder: back}},
+		"refused":         {claimAnswerOf(native.RoleClaimAnswer{Result: "refused", Reason: "held_by_other", Holder: holder}), leaseAnswer{result: "refused", reason: "held_by_other", holder: back, handedBack: true}},
 		"without a name":  {claimAnswerOf(native.RoleClaimAnswer{Result: "refused", Reason: "held_by_other"}), leaseAnswer{result: "refused", reason: "held_by_other"}},
 		"a claim waits":   {claimAnswerOf(native.RoleClaimAnswer{Result: "unavailable", RetryAfterMs: 1500}), leaseAnswer{result: "unavailable", wait: 1500 * time.Millisecond}},
 		"a lease":         {readAnswerOf(native.RoleLeaseRead{Result: "lease", HolderEpoch: 4, Holder: holder}), leaseAnswer{result: "lease", epoch: 4, holder: back, handedBack: true}},
+		"a holder away":   {readAnswerOf(native.RoleLeaseRead{Result: "lease", HolderEpoch: 4, Holder: away}), leaseAnswer{result: "lease", epoch: 4, holder: back, isAway: true}},
 		"nobody":          {readAnswerOf(native.RoleLeaseRead{Result: "lease", HolderEpoch: 4}), leaseAnswer{result: "lease", epoch: 4}},
 		"a read waits":    {readAnswerOf(native.RoleLeaseRead{Result: "unavailable", RetryAfterMs: 1 << 53}), leaseAnswer{result: "unavailable", wait: 24 * time.Hour}},
 		"done":            {endAnswerOf(native.RoleEndAnswer{Result: "done"}), leaseAnswer{result: "done"}},
@@ -2475,7 +2491,7 @@ func TestLeaseItsValueStaysSmallAndACopyStandsApart(t *testing.T) {
 		t.Errorf("%d tries are kept of %d claims", tries, p.count["claim"])
 	}
 	before := p.lease.clone()
-	if !reflect.DeepEqual(before, p.lease) {
+	if !reflect.DeepEqual(before, p.lease.lease) {
 		t.Fatal("a copy differs")
 	}
 	p.lease.answered(p.lease.latest("claim").number, heldAnswer(1), p.now)

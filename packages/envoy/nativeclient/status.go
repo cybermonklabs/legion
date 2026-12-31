@@ -165,17 +165,6 @@ func (h *holder) isUnheld() bool {
 	return l.isWanted() && !l.isBarred() && l.epoch() == 0
 }
 
-func (h *holder) isStillPending(a leaseAnswer) bool {
-	l := &h.lease
-	if l.heard.kind != heardPending || l.heard.order < l.word.order {
-		return false
-	}
-	if a.holder.session == l.me.session {
-		return a.holder.process != l.me.process
-	}
-	return a.handedBack && a.holder.session == l.heard.holder.session
-}
-
 func (h *holder) unheard(now time.Time) (w wait) {
 	const claim, read = native.RoleCallVerbClaim, native.RoleCallVerbRead
 	if h.link == nil || h.unheardAt.IsZero() {

@@ -746,11 +746,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - What a session of `nativeclient` knows of a role's lease is one value of facts (`lease.go`), with no clock, no connection and no lock.
   Events go in, each with its time, and three functions work out what the mail is told, what the host has to believe and which call is due.
+  The state decides which call is due, and never an occasion that a branch lists: a role that the host wants, that its rights allow and that nobody holds against it always has a claim that is due, or a call that the claim waits for.
   An event returns what differs from before, and the role's loop (`holder.go`) carries it out in one order: it stops the mail, tells the host, and only then asks `next` for a call.
   `next` changes nothing, so it may be asked at any time.
   The loop hands the call back to `sent` as it came, and cancels each call that `next` no longer names among those whose answers count.
   The random part of a pause comes in with the call that went out: if `next` drew it, the time would move each time somebody asks.
   The value keeps what happened and when, and the few things that it concludes when an answer comes are those that the rules tie to that moment, since the answers are not kept.
+  It also keeps the last step that it gave the mail, and names a step only where it differs from that one: a step that a forgotten try had brought is given again.
+  The time until which a release waits for the host names its epoch, since a wait that belongs to an older epoch would release a newer one too soon.
   No count of a pause is stored: it is counted back from when the last calls went and what gave a reason for them, since an answer that comes later cannot correct a stored count.
   `judges` alone decides what an answer is worth, `decides` alone ends a wish of the host, and `placeUntil` alone says until when a call has the place of its verb.
   A call that could not be sent is not among the calls, and holds back only the next try of sending.
@@ -770,6 +773,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   From the moment at which the host ends the session no claim goes out, also none that was only waiting for its turn.
   The bound of that end is the host's, also where it is longer than the library's own, and a second end can only bring it forward: the goodbye keeps its share, or the session would count as live for minutes after its program is gone.
   A wish of the host ends with a definite answer to its own claim, or to the look before a claim by force, and never with the word `lost` alone.
+  A refusal ends no wish where a soft claim can still win the role from the holder that it names: one that is not live, one that has handed the role back, or the program's last session (`mayWinFrom`).
+  Each wish that is answered with a hold brings its own `held`, also where the session held the role all the time, so a host tells a new hold by `HeldSince` and not by the word.
+  After a `not_allowed` the host's word stays, as a soft wish, and nobody is known to have the role until an answer under rights that allow it.
   An answer that has been overtaken answers the wish without saying who holds the role: the value keeps only that it came, and what is known then decides, also later.
   Where a claim has gone again since, a `held_by_other` for the earlier try ends no wish and names nobody: if the session held an epoch when that try went out, the library stops for that epoch and looks for the holder, as after `superseded`.
   No epoch is held again while a release of it is on its way, since that release could arrive late and free the role: a claim waits until the release is answered, or for five seconds where a higher epoch is known.

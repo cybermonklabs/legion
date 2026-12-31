@@ -19,13 +19,16 @@ const (
 	leaseNobody leaseWho = iota
 	leaseOurs
 	leaseTwin
+	leaseLeaving
 	leaseOther
 	leaseHidden
 	leaseUnknown
 	leaseAgain
 )
 
-func (w leaseWho) isTaken() bool { return w == leaseTwin || w == leaseOther || w == leaseHidden }
+func (w leaseWho) isPending() bool { return w == leaseTwin || w == leaseLeaving }
+
+func (w leaseWho) isTaken() bool { return w.isPending() || w == leaseOther || w == leaseHidden }
 
 type leaseHolder struct {
 	session, process string
@@ -37,6 +40,7 @@ type leaseAnswer struct {
 	epoch      uint64
 	holder     leaseHolder
 	handedBack bool
+	isAway     bool
 	wait       time.Duration
 }
 
@@ -47,14 +51,20 @@ func holderOf(h *native.RoleLeaseHolder) leaseHolder {
 	return leaseHolder{session: h.Session, process: h.ClientInstanceID}
 }
 
+func isAway(h *native.RoleLeaseHolder) bool { return h != nil && h.HolderState != native.HolderLive }
+
 func claimAnswerOf(a native.RoleClaimAnswer) leaseAnswer {
-	return leaseAnswer{result: a.Result, reason: a.Reason, epoch: a.HolderEpoch, holder: holderOf(a.Holder), wait: waitOf(a.RetryAfterMs).wait}
+	return leaseAnswer{
+		result: a.Result, reason: a.Reason, epoch: a.HolderEpoch, holder: holderOf(a.Holder),
+		handedBack: a.Holder != nil && a.Holder.HandedBack, isAway: isAway(a.Holder), wait: waitOf(a.RetryAfterMs).wait,
+	}
 }
 
 func readAnswerOf(a native.RoleLeaseRead) leaseAnswer {
 	return leaseAnswer{
 		result: string(a.Result), epoch: a.HolderEpoch, holder: holderOf(a.Holder),
-		handedBack: a.Holder != nil && a.Holder.HandedBack, wait: waitOf(a.RetryAfterMs).wait,
+		handedBack: a.Holder != nil && a.Holder.HandedBack, isAway: isAway(a.Holder),
+		wait: waitOf(a.RetryAfterMs).wait,
 	}
 }
 
@@ -98,9 +108,11 @@ type leaseWord struct {
 	moment
 	number uint64
 	kind   leaseWordKind
+	back   bool
 	held   bool
 	served moment
 	found  leaseFound
+	unsure moment
 	over   moment
 	isLost bool
 	lost   leaseLoss
@@ -136,6 +148,7 @@ type leaseNotice struct {
 
 type leaseKnown struct {
 	moment
+	asked      uint64
 	epoch      uint64
 	isFreed    bool
 	who        leaseWho
@@ -145,6 +158,7 @@ type leaseKnown struct {
 	refusal    uint64
 	refused    uint64
 	isNewcomer bool
+	yields     bool
 	against    uint64
 }
 
@@ -220,6 +234,7 @@ type leaseUnsent struct {
 type leaseMail struct {
 	owed, open bool
 	by         time.Time
+	of         uint64
 }
 
 type leaseMailEnd struct {
@@ -263,6 +278,7 @@ type lease struct {
 
 	word     leaseWord
 	heard    leaseNotice
+	given    leaseStance
 	known    leaseKnown
 	ends     []leaseEnd
 	restored leaseRestored
@@ -285,8 +301,10 @@ type lease struct {
 	said                       time.Time
 	claimed                    moment
 	looked, renewed, adopted   moment
+	elsewhere                  moment
 	lowered                    leaseLowered
 	lost                       moment
+	ousted                     leaseOusted
 	beat, link, rights, ending moment
 	bound                      time.Duration
 	links, changes, linkRights uint64
@@ -297,12 +315,18 @@ type lease struct {
 type leasePending struct {
 	moment
 	row   uint64
+	told  uint64
 	until moment
 }
 
 type leaseLowered struct {
 	moment
 	went uint64
+}
+
+type leaseOusted struct {
+	moment
+	epoch uint64
 }
 
 type leaseRestored struct {
@@ -317,7 +341,7 @@ type leaseBarred struct {
 }
 
 func newLease(session, process, previous string, times Times) lease {
-	return lease{times: times, me: leaseHolder{session: session, process: process}, previous: previous, changes: 1}
+	return lease{times: times, me: leaseHolder{session: session, process: process}, previous: previous, changes: 1, given: leaseStance{step: leaseLeave}}
 }
 
 func (l *lease) clone() lease {
@@ -376,6 +400,25 @@ func (l *lease) epoch() uint64 {
 	return 0
 }
 
+func (l *lease) mayWinFrom(a leaseAnswer) bool {
+	return a.handedBack || a.isAway || !l.wasHeld && l.previous != "" && a.holder.session == l.previous
+}
+
+func (l *lease) isStillPending() bool {
+	var last *leaseTry
+	for i := range l.tries {
+		t := &l.tries[i]
+		if t.call.verb != native.RoleCallVerbRelease && t.answer.isDefinite() && (last == nil || t.answered.order > last.answered.order) {
+			last = t
+		}
+	}
+	return l.known.who.isPending() && last != nil && last.answer.holder == l.known.holder
+}
+
+func (l *lease) holdsAgainstUs() bool {
+	return l.known.who.isPending() || l.known.who.isTaken() && !l.known.yields
+}
+
 func (l *lease) isEnded(epoch uint64) bool {
 	return epoch < l.known.epoch || epoch == l.known.epoch && l.known.who != leaseOurs
 }
@@ -388,19 +431,47 @@ func (l *lease) claims() bool { return l.word.kind == leaseClaims || l.word.kind
 
 func (l *lease) isWishOpen() bool { return l.claims() && l.word.over.order == 0 }
 
+func (l *lease) isToldPending() bool {
+	return l.heard.kind == heardPending && l.heard.word == l.word.number
+}
+
 func (l *lease) isForcing() bool {
 	return l.isWishOpen() && l.word.kind == leaseForces && l.word.served.order == 0
 }
 
+func (l *lease) found() leaseFound {
+	if l.restored.order > l.word.found.order {
+		return leaseFound{}
+	}
+	return l.word.found
+}
+
 func (l *lease) hasLost() bool {
 	lost := l.word.lost.order
-	return lost != 0 && (l.ending.order == 0 || lost < l.ending.order) && (l.word.isLost || l.word.over.order <= lost)
+	return lost != 0 && (l.word.isLost || l.word.over.order <= lost)
 }
 
 func (l *lease) isWanted() bool { return l.claims() && (l.isWishOpen() || !l.hasLost()) }
 
 func (l *lease) isUnknownTooLong(now time.Time) bool {
 	return l.known.who == leaseUnknown && !now.Before(l.known.at.Add(l.times.LossWithin))
+}
+
+func (l *lease) holds() bool {
+	return l.epoch() != 0 && l.isWanted() && !l.isDenied() && !l.isAdrift()
+}
+
+func (l *lease) isDenied() bool { return l.barred.order != 0 }
+
+func (l *lease) since() uint64 {
+	if l.isDenied() {
+		return max(l.word.order, l.barred.order, l.rights.order)
+	}
+	return l.word.order
+}
+
+func (l *lease) isUnsure(now time.Time) bool {
+	return l.word.unsure.order != 0 && l.known.asked <= l.word.unsure.order && now.Before(l.word.unsure.at.Add(l.times.LossWithin))
 }
 
 func (l *lease) rightsNumber() uint64 { return l.changes }
@@ -435,7 +506,7 @@ func (l *lease) isAdrift() bool { return l.epoch() != 0 && l.isReleaseOut(l.epoc
 
 func (l *lease) isRestoredHeld() bool {
 	r := l.restored
-	if r.epoch == 0 || r.highest != l.known.epoch || l.looked.order > r.order || l.epoch() != 0 {
+	if r.epoch == 0 || r.highest != l.known.epoch || l.known.asked > r.order || l.epoch() != 0 {
 		return false
 	}
 	return !l.isReleaseAnswered(r.epoch, r.since, r.order)
@@ -476,7 +547,7 @@ func (l *lease) forgets(now time.Time) {
 		}
 	}
 	last := map[string]uint64{}
-	var ofWord, old, released uint64
+	var ofWord, old, newest, released uint64
 	isOld := func(t *leaseTry) bool { return now.Sub(t.at) >= l.times.ClaimLate }
 	for i := range l.tries {
 		t := &l.tries[i]
@@ -494,19 +565,21 @@ func (l *lease) forgets(now time.Time) {
 				old = t.number
 			}
 		case t.call.verb == native.RoleCallVerbRelease:
-			released = t.call.epoch
+			if released = t.call.epoch; t.isOpen() {
+				newest = t.number
+			}
 		}
 	}
 	l.tries = slices.DeleteFunc(l.tries, func(t leaseTry) bool {
 		switch {
-		case last[t.call.verb] == t.number, t.number == ofWord, t.number == old:
+		case last[t.call.verb] == t.number, t.number == ofWord, t.number == old, t.number == newest:
 			return false
 		case named[t.number]:
 			return isOld(&t) && !t.answer.isDefinite()
 		case t.call.verb == native.RoleCallVerbClaim:
 			return isOld(&t) || t.answer.isDefinite() || !t.isOpen() && !l.canWin(&t)
 		case t.call.verb == native.RoleCallVerbRelease:
-			return isOld(&t) || !t.isOpen() && !t.answer.isDefinite() || t.call.epoch != l.epoch() && t.call.epoch != l.restored.epoch && t.call.epoch != released
+			return isOld(&t) || !t.isOpen() && (!t.answer.isDefinite() || t.call.epoch != l.epoch() && t.call.epoch != l.restored.epoch && t.call.epoch != released)
 		}
 		return !t.isOpen() || t.link != l.links || isOld(&t)
 	})

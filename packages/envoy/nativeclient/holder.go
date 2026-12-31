@@ -41,6 +41,7 @@ type holder struct {
 
 	owes      bool
 	releaseBy time.Time
+	releaseOf uint64
 	endUntil  time.Time
 
 	tries    uint64
@@ -206,7 +207,7 @@ func (h *holder) asks(now time.Time) leaseDue {
 }
 
 func (h *holder) mail() leaseMail {
-	return leaseMail{owed: len(h.ends) > 0, open: h.row.busy(), by: h.releaseBy}
+	return leaseMail{owed: len(h.ends) > 0, open: h.row.busy(), by: h.releaseBy, of: h.releaseOf}
 }
 
 func (h *holder) isBusy(now time.Time, verbs ...string) bool {
@@ -305,7 +306,7 @@ func (h *holder) hears(number uint64, verb string, over *link, raw []byte, err e
 		h.named = named
 	}
 	h.takes(out, now)
-	if h.isUnheld() && (h.isStillPending(answer) || h.unheardAt.IsZero() && len(out.words) == 0) {
+	if h.isUnheld() && (answer.isDefinite() && h.lease.isStillPending() || h.unheardAt.IsZero() && len(out.words) == 0) {
 		h.unheardAt = now
 	}
 }
@@ -319,8 +320,8 @@ func (h *holder) takes(out leaseOut, now time.Time) {
 		h.suspend(out.epoch != 0)
 	case leaseLeave:
 		h.leave(out.epoch != 0 && !h.lease.isRefused())
-		if out.epoch != 0 && h.lease.known.order == h.lease.orders {
-			h.releaseBy = h.latestAtEnd(now)
+		if h.isEnding() && h.releaseOf != out.epoch {
+			h.letsWait(now)
 		}
 	case leaseDrop:
 		h.leave(false)
@@ -361,7 +362,7 @@ func (h *holder) tell(n leaseNotice) {
 	h.row.say(w)
 }
 
-func (h *holder) isReading() bool { return h.lease.mail().step == leaseHold }
+func (h *holder) isReading() bool { return h.lease.given.step == leaseHold }
 
 func (h *holder) mayRead() bool { return h.readWanted && h.isReading() && !h.row.holds() }
 
@@ -397,11 +398,8 @@ func (h *holder) stopOldRead() {
 	}
 }
 
-func (h *holder) latestAtEnd(now time.Time) time.Time {
-	if !h.isEnding() {
-		return time.Time{}
-	}
-	return h.within(now.Add(h.s.times.End), now)
+func (h *holder) letsWait(now time.Time) {
+	h.releaseBy, h.releaseOf = h.within(now.Add(h.s.times.End), now), h.lease.epoch()
 }
 
 func (h *holder) within(by, from time.Time) time.Time {
@@ -513,7 +511,7 @@ func (h *holder) claimed(byForce bool) {
 
 func (h *holder) released(handsBack bool) {
 	now := h.now()
-	h.releaseBy = h.within(now.Add(h.s.times.End), now)
+	h.letsWait(now)
 	h.takes(h.lease.letsGo(handsBack, now), now)
 }
 
@@ -583,7 +581,7 @@ func (h *holder) connected(l *link, endsLater time.Time) {
 	h.takes(h.lease.connects(now), now)
 	if !endsLater.IsZero() {
 		h.endUntil = endsLater
-		h.releaseBy = h.latestAtEnd(now)
+		h.letsWait(now)
 	}
 	if h.releaseBy.IsZero() {
 		return
@@ -599,8 +597,8 @@ func (h *holder) finish(until time.Time, bound time.Duration) {
 	now := h.now()
 	h.endUntil = until
 	out := h.lease.finishes(bound, now)
-	if h.releaseBy.IsZero() {
-		h.releaseBy = h.latestAtEnd(now)
+	if h.releaseBy.IsZero() || h.releaseOf != h.lease.epoch() {
+		h.letsWait(now)
 	}
 	h.releaseBy = h.within(h.releaseBy, now)
 	h.takes(out, now)

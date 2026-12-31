@@ -284,3 +284,14 @@ func TestLeaseRule10ThePauseRunsFromAHeldForAnEpochThatIsOver(t *testing.T) {
 		h.nextClaimAt(40, 45)
 	}
 }
+
+func TestLeaseRunK14FourthTheReadWentOutBeforeTheWord(t *testing.T) {
+	h := newHeldLease(t, 1)
+	read := h.sent(leaseCall{verb: "read"}, 0, scriptTime(87))
+	h.claim(false, scriptTime(88))
+	h.goesAt(92, "claim")
+	h.answered(read, leaseOf(leaseMine, 1), scriptTime(92.25))
+	h.answered(h.goesAt(97, "claim"), refusalBy(leaseB), scriptTime(97.25))
+	h.heardLast(heardLost, leaseB)
+	h.noClaimFrom(97.25)
+}
