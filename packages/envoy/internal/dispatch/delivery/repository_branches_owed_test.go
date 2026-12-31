@@ -201,6 +201,9 @@ func TestRepositoryBranchReadsStayWithinMainsOnEveryPath(t *testing.T) {
 			got, learned := walkBranchPath(t, path)
 			t.Logf("%s: %d repository reads (%d answered 304), %d requests in all, %d charged; GitHub's trunk recorded at step %d (-1: never); main sent %d, %d charged",
 				path.name, got.reads, got.notModified, got.all, got.charged(), learned, path.main.all, path.main.charged())
+			if got.reads == 0 {
+				t.Fatalf("%s: UNKNOWN, the walk never read the repository from GitHub", path.name)
+			}
 			if got.all > path.main.all || got.charged() > path.main.charged() {
 				t.Errorf("%s: %d requests, %d charged, over main's %d and %d", path.name, got.all, got.charged(), path.main.all, path.main.charged())
 			}
@@ -268,7 +271,7 @@ func walkBranchPath(t *testing.T, path branchPath) (got branchRequests, learned 
 			}
 		}
 		if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
-			if status, _ := path.answer(at); status == http.StatusOK {
+			if status, _ := path.answer(at); status == http.StatusOK || !strings.Contains(err.Error(), "read the default branch of "+repo) {
 				t.Fatalf("step %d: %v", at, err)
 			}
 		}
