@@ -668,11 +668,9 @@ func TestASaveInSettingsOfAnIdleSourceIsReadFiveMinutesAfterIt(t *testing.T) {
 	requireNothingOwed(t, database, "the read 5 minutes after the save")
 }
 
-// Two saves in Settings 6 minutes apart on a source owed no read cost two reads, each 5 minutes
-// after its save, and no more through 30 minutes after the first save: the first read served the
-// first save, so the second save holds a read of its own. This is a named limit of the rule: the
-// release before reads both saves once when its next pass comes more than 6 minutes after the
-// first, as it reads any two saves with no pass between them once.
+// The previous release's Settings writer still marks a read for each save, even if the first
+// import has already served the same head. Two of its saves 6 minutes apart cost two reads
+// through 30 minutes after the first save.
 func TestSavesInSettingsSixMinutesApartCostTwoReadsAndNoMore(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})

@@ -1195,6 +1195,12 @@ func (m *movingArchitectureHead) readCount() int {
 
 func (m *movingArchitectureHead) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/legion/arch/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+		m.mu.Lock()
+		head := m.head
+		m.mu.Unlock()
+		fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, head)
+	})
 	mux.HandleFunc("GET /repos/legion/arch/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		m.heads++
@@ -1439,6 +1445,48 @@ func TestASettingsSaveIsImportedWithinFiveMinutes(t *testing.T) {
 	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaOne)
 	if got, want := syncedCommits(t, rig.database), []string{apitest.ShaOne, apitest.ShaTwo, apitest.ShaOne}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("architecture.synced events name %v; want %v", got, want)
+	}
+}
+
+func TestASecondSettingsSaveOfTheImportedHeadKeepsItsAnswer(t *testing.T) {
+	t.Parallel()
+	rig := newMovingArchitectureServer(t)
+	rig.heldOne.letGo()
+	saveArchSource(t, rig.handler, "configure the source")
+	reachTheSaveHold(t, rig)
+
+	rig.moving.moveHead(apitest.ShaTwo)
+	saveArchSource(t, rig.handler, "the first save")
+	reachTheSaveHold(t, rig)
+	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaTwo)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update architecture_sources
+		set last_sync_at = last_sync_at - interval '1 minute',
+		    succeeded_at = succeeded_at - interval '1 minute',
+		    answered_at = answered_at - interval '1 minute'
+		where project_key = 'CORE' and repo = 'legion/arch'`); err != nil {
+		t.Fatal(err)
+	}
+	before := apitest.ListSources(t, rig.handler, "CORE")[0]
+	reads := rig.moving.readCount()
+
+	second := apitest.DispatchRequest(t, rig.handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "main"}, "alice")
+	if second.Code != http.StatusOK {
+		t.Fatalf("second Settings save: status=%d body=%s", second.Code, second.Body.String())
+	}
+	saved := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, second)
+	if !reflect.DeepEqual(saved.LastCommit, before.LastCommit) || !reflect.DeepEqual(saved.LastSyncAt, before.LastSyncAt) {
+		t.Fatalf("second Settings save discarded the imported head: %s", second.Body.String())
+	}
+	testserver.AwaitBackgroundWrites(t, rig.served)
+	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaTwo)
+	if extra := rig.moving.readsFrom(reads); len(extra) != 0 {
+		t.Errorf("second Settings save started another import: %v", extra)
+	}
+	if got, want := syncedCommits(t, rig.database), []string{apitest.ShaOne, apitest.ShaTwo}; !reflect.DeepEqual(got, want) {
+		t.Errorf("architecture.synced events name %v, want %v", got, want)
+	}
+	if got := len(sourceEvents(t, rig.database)); got != 3 {
+		t.Errorf("recorded %d Settings saves, want 3 including the save that kept the import", got)
 	}
 }
 

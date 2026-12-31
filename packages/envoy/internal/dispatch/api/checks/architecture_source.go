@@ -101,6 +101,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	repo := owner + "/" + name
 	input.Branch = strings.TrimSpace(input.Branch)
 	if input.Branch == "" {
 		core.WriteError(w, r, apicode.SourceInput, "branch is required")
@@ -111,7 +112,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if unchanged != nil {
-		stored, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 and repo = $2`, key, owner+"/"+name)
+		stored, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 and repo = $2`, key, repo)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -122,7 +123,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	installationID, err := s.CheckSourceAccess(r.Context(), owner, name, input.Branch)
+	installationID, branchHead, err := s.CheckSourceAccess(r.Context(), owner, name, input.Branch)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -153,8 +154,29 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 			last_tree_sha = null,
 			last_error = null,
 			last_error_class = null
+		where not (
+			architecture_sources.enabled
+			and architecture_sources.branch = excluded.branch
+			and architecture_sources.installation_id = excluded.installation_id
+			and architecture_sources.last_commit is not distinct from $6::text
+			and architecture_sources.last_error is null
+			and architecture_sources.last_sync_at is not null
+			and architecture_sources.succeeded_at is not distinct from architecture_sources.last_sync_at
+			and architecture_sources.read_owed_at is null
+			and architecture_sources.grant_owed_at is null
+			and architecture_sources.read_claim is null
+		)
 		returning `+architecture.SourceColumns,
-		key, owner+"/"+name, input.Branch, installationID, actorJSON))
+		key, repo, input.Branch, installationID, actorJSON, branchHead))
+	keepImport := errors.Is(err, pgx.ErrNoRows)
+	if keepImport {
+		source, err = architecture.ScanSource(tx.QueryRow(r.Context(), `
+			update architecture_sources
+			set created_by = $3, settings_saves = settings_saves + 1
+			where project_key = $1 and repo = $2
+			returning `+architecture.SourceColumns,
+			key, repo, actorJSON))
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -171,23 +193,26 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.Publish(r.Context(), event)
-	s.Deps.Architecture.Wake()
+	if !keepImport {
+		s.Deps.Architecture.Wake()
+	}
 	core.WriteJSON(w, http.StatusOK, source)
 }
 
-func (s *Server) CheckSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
+func (s *Server) CheckSourceAccess(ctx context.Context, owner, name, branch string) (int64, string, error) {
 	check, err := s.Deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return 0, s.SourceAccessError(ctx, err, owner+"/"+name, branch)
+		return 0, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	token, err := s.Deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return 0, s.SourceAccessError(ctx, err, owner+"/"+name, branch)
+		return 0, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
-	if _, err := s.Deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
-		return 0, s.SourceAccessError(ctx, err, owner+"/"+name, branch)
+	head, err := s.Deps.GitHub.Branch(ctx, token, owner, name, branch)
+	if err != nil {
+		return 0, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
-	return check.InstallationID, nil
+	return check.InstallationID, head, nil
 }
 
 func (s *Server) SourceAccessError(ctx context.Context, err error, repo, branch string) error {
