@@ -3,25 +3,21 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -631,79 +627,64 @@ func TestAnInterestChangeWritesOntoAKnownRecordOnlyARegistrationItsScopeCovers(t
 	}
 }
 
-func TestRegistryPreservesAProbeLostBeforeItsBound(t *testing.T) {
+//nolint:paralleltest // it changes listenerSendRequestBudget, which every listener in this package shares.
+func TestTheListProbesWithinTheProbesOwnSecondUnderALongerRequestBudget(t *testing.T) {
+	budget := listenerSendRequestBudget
+	t.Cleanup(func() { listenerSendRequestBudget = budget })
+	rig := keyedRig(t)
+	const target = "ses_listed_within_the_probe"
+	rig.register(t, target, deliveryModes(nil))
+	rig.stop(t, target)
+	fake := clocktest.New(time.Now())
+	rig.deps.clock = fake
+	armed := make(chan []time.Time, 1)
+	rig.deps.probeRequest = func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+		armed <- fake.Armed()
+		return nil, bus.ErrNoReply
+	}
+	listenerSendRequestBudget = 2 * time.Hour
+	if listed := rig.sessionsRoute(t, "?include=unresponsive&ids="+target); len(listed) != 0 {
+		t.Errorf("the list of a session that nobody answers for holds %v, want no row", listed)
+	}
+	timers := testwait.Receive(t, "the list's probe", armed)
+	if within := fake.Now().Add(connectionProbeTimeout); !slices.Contains(timers, within) {
+		t.Errorf("the probe ran under the timers %v, want one at %v", timers, within)
+	}
+	if scaled := fake.Now().Add(sendRequestBound(connectionProbeTimeout)); slices.Contains(timers, scaled) {
+		t.Errorf("the list's window around its probes ends at %v, with the longer request budget, want the probe's own second", scaled)
+	}
+}
+
+type clockThatActsFirst struct {
+	clock.Clock
+	act atomic.Pointer[func()]
+}
+
+func (c *clockThatActsFirst) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if act := c.act.Swap(nil); act != nil {
+		(*act)()
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+func TestTheListHoldsASessionThatRegistersWhileItIsMade(t *testing.T) {
 	t.Parallel()
-	for _, cut := range []bool{true, false} {
-		name := "connection_lost_before_probe_bound"
-		if !cut {
-			name = "published_unanswered_control"
+	rig := keyedRig(t)
+	clk := &clockThatActsFirst{Clock: heldToTheGiveUp(t)}
+	rig.deps.clock = clk
+	const inTheList, byItsID = "ses_returns_to_the_list", "ses_returns_to_its_id"
+	for sessionID, query := range map[string]string{inTheList: "?include=unresponsive", byItsID: "?include=unresponsive&ids=" + byItsID} {
+		rig.register(t, sessionID, deliveryModes(nil))
+		rig.stop(t, sessionID)
+		startSessionStandIn(t, rig.url, sessionID, answerDone)
+		registers := func() { rig.register(t, sessionID, deliveryModes(nil)) }
+		clk.act.Store(&registers)
+		listed := rig.sessionsRoute(t, query)
+		if clk.act.Load() != nil {
+			t.Fatalf("control: GET /v1/sessions%s set no timer, so %s did not register during it", query, sessionID)
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := keyedRig(t)
-			const target = "ses_registry_probe_facts"
-			rig.register(t, target, deliveryModes(nil))
-			rig.stop(t, target)
-			probeClient := bustest.HeldClient(t, rig.url)
-			receiver := testnats.Connect(t, rig.url)
-			requests := make(chan *natsgo.Msg, 1)
-			if _, err := receiver.ChanSubscribe(bus.DeliverSubject(target), requests); err != nil {
-				t.Fatalf("subscribe the silent probe receiver: %v", err)
-			}
-			if err := receiver.FlushWithContext(testwait.Context(t)); err != nil {
-				t.Fatalf("flush the silent receiver: %v", err)
-			}
-			fake := clocktest.New(time.Now())
-			rig.deps.clock = fake
-			rig.deps.probeRequest = probeClient.RequestCore
-			captured := make(chan context.Context, 1)
-			before := func(ctx context.Context) { captured <- ctx }
-			beforeField := reflect.ValueOf(probeClient).Elem().FieldByName("beforeConfirmedPublish")
-			beforeHook := reflect.NewAt(beforeField.Type(), unsafe.Pointer(beforeField.UnsafeAddr())).Elem().Addr().Interface().(*atomic.Pointer[func(context.Context)])
-			previousBefore := beforeHook.Swap(&before)
-			waiting, goOn := make(chan struct{}), make(chan struct{})
-			release := sync.OnceFunc(func() { close(goOn) })
-			wait := func() {
-				close(waiting)
-				<-goOn
-			}
-			waitField := reflect.ValueOf(probeClient).Elem().FieldByName("replyWaitBegins")
-			waitHook := reflect.NewAt(waitField.Type(), unsafe.Pointer(waitField.UnsafeAddr())).Elem().Addr().Interface().(*atomic.Pointer[func()])
-			previousWait := waitHook.Swap(&wait)
-			requestCtx, cancelRequest := context.WithCancel(testwait.Context(t))
-			request := httptest.NewRequest(http.MethodGet, "/v1/registry/"+target+"?include=unresponsive", nil).WithContext(requestCtx)
-			answers := serveInBackground(rig.mux, request)
-			t.Cleanup(func() {
-				release()
-				cancelRequest()
-				beforeHook.Store(previousBefore)
-				waitHook.Store(previousWait)
-			})
-			watched := testwait.Receive(t, "the probe's connection-bound context", captured)
-			testwait.Receive(t, "the confirmed probe to reach its reply wait", waiting)
-			testwait.Receive(t, "the silent receiver to receive the probe", requests)
-			if cut {
-				if err := probeClient.Connection().ForceReconnect(); err != nil {
-					t.Fatalf("cut the probe's connection: %v", err)
-				}
-				testwait.Receive(t, "connection loss to cancel the probe", watched.Done())
-				if !errors.Is(context.Cause(watched), bus.ErrRequestLostWithConnection) || requestCtx.Err() != nil {
-					t.Fatalf("before the probe's bound: cause %v, route error %v; want connection loss with the route still open", context.Cause(watched), requestCtx.Err())
-				}
-			}
-			fake.Advance(sendRequestBound(connectionProbeTimeout))
-			release()
-			answer := testwait.Receive(t, "the registry route to answer", answers)
-			if requestCtx.Err() != nil {
-				t.Fatalf("the route's own context ended: %v", requestCtx.Err())
-			}
-			if cut {
-				if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
-					t.Fatalf("the registry read after a lost probe answered %d with Retry-After %q, body %s; want retryable 503, not an absent session", answer.Code, answer.Header().Get("Retry-After"), answer.Body.String())
-				}
-			} else {
-				requireStatus(t, answer, http.StatusNotFound, "the registry read after a published unanswered probe")
-			}
-		})
+		if _, found := listed[sessionID]; !found {
+			t.Errorf("GET /v1/sessions%s lists %v, want %s, which ran before and after its registration", query, listed, sessionID)
+		}
 	}
 }

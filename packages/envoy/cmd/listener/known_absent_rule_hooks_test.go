@@ -9,17 +9,23 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -500,6 +506,83 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 			}
 			if row.registers {
 				requireFrames(t, c.standIn.receive(t, 1), stored)
+			}
+		})
+	}
+}
+
+func TestRegistryPreservesAProbeLostBeforeItsBound(t *testing.T) {
+	t.Parallel()
+	for _, cut := range []bool{true, false} {
+		name := "connection_lost_before_probe_bound"
+		if !cut {
+			name = "published_unanswered_control"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := keyedRig(t)
+			const target = "ses_registry_probe_facts"
+			rig.register(t, target, deliveryModes(nil))
+			rig.stop(t, target)
+			probeClient := bustest.HeldClient(t, rig.url)
+			receiver := testnats.Connect(t, rig.url)
+			requests := make(chan *natsgo.Msg, 1)
+			if _, err := receiver.ChanSubscribe(bus.DeliverSubject(target), requests); err != nil {
+				t.Fatalf("subscribe the silent probe receiver: %v", err)
+			}
+			if err := receiver.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatalf("flush the silent receiver: %v", err)
+			}
+			fake := clocktest.New(time.Now())
+			rig.deps.clock = fake
+			rig.deps.probeRequest = probeClient.RequestCore
+			captured := make(chan context.Context, 1)
+			before := func(ctx context.Context) { captured <- ctx }
+			beforeField := reflect.ValueOf(probeClient).Elem().FieldByName("beforeConfirmedPublish")
+			beforeHook := reflect.NewAt(beforeField.Type(), unsafe.Pointer(beforeField.UnsafeAddr())).Elem().Addr().Interface().(*atomic.Pointer[func(context.Context)])
+			previousBefore := beforeHook.Swap(&before)
+			waiting, goOn := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(goOn) })
+			wait := func() {
+				close(waiting)
+				<-goOn
+			}
+			waitField := reflect.ValueOf(probeClient).Elem().FieldByName("replyWaitBegins")
+			waitHook := reflect.NewAt(waitField.Type(), unsafe.Pointer(waitField.UnsafeAddr())).Elem().Addr().Interface().(*atomic.Pointer[func()])
+			previousWait := waitHook.Swap(&wait)
+			requestCtx, cancelRequest := context.WithCancel(testwait.Context(t))
+			request := httptest.NewRequest(http.MethodGet, "/v1/registry/"+target+"?include=unresponsive", nil).WithContext(requestCtx)
+			answers := serveInBackground(rig.mux, request)
+			t.Cleanup(func() {
+				release()
+				cancelRequest()
+				beforeHook.Store(previousBefore)
+				waitHook.Store(previousWait)
+			})
+			watched := testwait.Receive(t, "the probe's connection-bound context", captured)
+			testwait.Receive(t, "the confirmed probe to reach its reply wait", waiting)
+			testwait.Receive(t, "the silent receiver to receive the probe", requests)
+			if cut {
+				if err := probeClient.Connection().ForceReconnect(); err != nil {
+					t.Fatalf("cut the probe's connection: %v", err)
+				}
+				testwait.Receive(t, "connection loss to cancel the probe", watched.Done())
+				if !errors.Is(context.Cause(watched), bus.ErrRequestLostWithConnection) || requestCtx.Err() != nil {
+					t.Fatalf("before the probe's bound: cause %v, route error %v; want connection loss with the route still open", context.Cause(watched), requestCtx.Err())
+				}
+			}
+			fake.Advance(sendRequestBound(connectionProbeTimeout))
+			release()
+			answer := testwait.Receive(t, "the registry route to answer", answers)
+			if requestCtx.Err() != nil {
+				t.Fatalf("the route's own context ended: %v", requestCtx.Err())
+			}
+			if cut {
+				if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
+					t.Fatalf("the registry read after a lost probe answered %d with Retry-After %q, body %s; want retryable 503, not an absent session", answer.Code, answer.Header().Get("Retry-After"), answer.Body.String())
+				}
+			} else {
+				requireStatus(t, answer, http.StatusNotFound, "the registry read after a published unanswered probe")
 			}
 		})
 	}

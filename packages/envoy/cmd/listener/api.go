@@ -800,15 +800,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		var handed *legionHandedOff
 		decision, err := decideSend(ctx, d, &target, sendDuty{
-			address: targetSession, subject: placed.subject, payload: item.Payload, hold: hold, read: &entryRead, probe: probe,
-			readAgent: func(ctx context.Context) error {
-				_, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold, unseen: target.unseen})
-				return sendAnswered(answered)
-			},
-			lookUp: func(ctx context.Context) error {
-				if item.Role != "" {
-					return nil
-				}
+			address: targetSession, subject: placed.subject, payload: item.Payload, probe: probe,
+			handOff: func(ctx context.Context) (bool, *keyedRepeat, error) {
+				var stored *keyedRepeat
 				var answered bool
 				handed, stored, answered = d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
 					session: targetSession, stampSender: true,
@@ -816,16 +810,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					optedOut:          optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
 					hold: hold, msgID: keyed, unseen: target.unseen,
 				})
-				answered = answered || answerStoredHandoff(ctx, r, w, d, record, &item, sender, body.ExpectsReply, target.repeat)
-				return handed != nil, sendAnswered(answered)
+				answered = answered || answerStoredHandoff(ctx, r, w, d, record, &item, sender, body.ExpectsReply, stored)
+				return handed != nil, stored, sendAnswered(answered)
 			},
 		})
 		var unread *sessionUnreadError
 		switch {
 		case errors.Is(err, errSendAnswered):
-			return
-		case errors.Is(err, errPrivateProjectsUnknown):
-			refuseWithoutList(w, record)
 			return
 		case errors.As(err, &unread):
 			code := listenerwire.CodeBusUnanswered
@@ -861,7 +852,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		if target.hasEntry {
-			if target.entry.Delivery != session.DeliveryConsumer {
+			heard, probeErr := relayUnprobed, error(nil)
+			if target.entry.Delivery == session.DeliveryConsumer {
+				heard, probeErr = probe(ctx)
+			} else {
 				item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 			}
 			target.judgeEntry(logger, heard, probeErr)
@@ -1532,17 +1526,16 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		list := sessions.List
 		readRoles := registry.RolesBySession
-		withoutEntry := sessions.GoneIDs
 		if query.IDs != nil {
 			list = func(include ...session.ListOption) ([]session.ListEntry, error) {
 				return sessions.ListByIDs(query.IDs, include...)
 			}
 			readRoles = func() (map[string][]string, error) { return registry.RolesOf(query.IDs) }
-			withoutEntry = func() []string { return query.IDs }
 		}
 		include := sessionsListing
+		var gone []session.ListEntry
 		if query.IncludeUnresponsive {
-			include = append(slices.Clip(include), session.IncludeUnresponsive())
+			include = append(slices.Clip(include), session.IncludeUnresponsive(), session.WithGone(&gone))
 		}
 		entries, err := listedSessions(registry, sessions, list, include...)
 		if errors.Is(err, kvwatch.ErrRefilling) {
@@ -1595,7 +1588,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			result = append(result, info)
 		}
 		if query.IncludeUnresponsive && scope == nil {
-			if result, err = listedWithoutEntry(ctx, d, hold, held, withoutEntry(), query, entries, result); err != nil {
+			if result, err = listedWithoutEntry(ctx, d, hold, held, query, gone, result); err != nil {
 				writeListedWithoutEntryError(w, err)
 				return
 			}

@@ -110,6 +110,11 @@ func requireProbeFailureAskedAgain(t *testing.T, rig *knownSessionRig, wakes *na
 	listed := httptest.NewRecorder()
 	rig.mux.ServeHTTP(listed, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive", nil))
 	retried("GET /v1/sessions?include=unresponsive", listed)
+	unselected := httptest.NewRecorder()
+	rig.mux.ServeHTTP(unselected, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive&machine=another-machine", nil))
+	if unselected.Code != http.StatusOK || strings.TrimSpace(unselected.Body.String()) != "[]" {
+		t.Errorf("GET /v1/sessions?include=unresponsive&machine=another-machine, which no session without an entry matches: status %d, body %s; want 200 and no row", unselected.Code, unselected.Body.String())
+	}
 	if plain := rig.registryRoute(t, target, ""); plain.Code != http.StatusNotFound {
 		t.Errorf("GET /v1/registry/%s, which probes nothing: status %d, body %s; want 404", target, plain.Code, plain.Body.String())
 	}
