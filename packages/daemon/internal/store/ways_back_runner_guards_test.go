@@ -157,6 +157,49 @@ func TestTheRunnerRefusesALockHeldByASessionItCannotSee(t *testing.T) {
 	}
 }
 
+// TestTheRunnerRefusesEachDaemonBeforeItsFirstWrite holds a run to its first refusal of a daemon,
+// before any statement it would write. The way back it selects raises a notice, which the runner
+// prints as the server sends it (TestTheRunnerPrintsEachNoticeOfAWayBack), so the notice in the
+// output says that the way back ran before the refusal, even though the rollback leaves the store
+// as it was.
+func TestTheRunnerRefusesEachDaemonBeforeItsFirstWrite(t *testing.T) {
+	t.Parallel()
+	const ran = "the way back of runner_noticing ran"
+	for _, tc := range []struct {
+		name, application, hold, says string
+	}{
+		{"a session named as a daemon's hold that holds no lock", "legion OTHER boot 7 pid 4242 host test", "", "project OTHER's daemon hold"},
+		{"a session that holds a project's daemon lock", "psql", `select pg_advisory_lock(hashtextextended('legion.daemon:LEGION', 0))`, "project LEGION's daemon lock"},
+		{"a session that holds a project's leader gate", "psql", `select pg_advisory_lock_shared(1208002, hashtext('LEGION'))`, "project LEGION's leader gate lock"},
+		{"a session that holds the claim index build's lock", "psql", `select pg_advisory_lock(4849322681856246872)`, "the claim index build's lock"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1)`)
+			noticing := plantWithTable(plantedVersion+1, "noticing", "runner_noticing", 2, "do $$ begin raise notice '"+ran+"'; end $$;")
+			set := plantMigrations(t, st, noticing)
+			daemon := sideSession(t, st, tc.application)
+			if tc.hold != "" {
+				if _, err := daemon.Exec(t.Context(), tc.hold); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := databaseState(t, st)
+			result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)), Migrations: set})
+			if result.Code != waysback.ExitRefused || !strings.Contains(out, tc.says) {
+				t.Fatalf("the runner exited %d, want 3 and a refusal that names %s", result.Code, tc.says)
+			}
+			if strings.Contains(out, ran) || strings.Contains(out, "ran the way back of") {
+				t.Fatalf("the way back of %s ran before the runner refused the daemon", noticing.Name)
+			}
+			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+				t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+			}
+		})
+	}
+}
+
 // runWaitingOnTheGate starts a run whose way back waits on the test's advisory lock 4242, and returns
 // once it waits there, with what to call to end the wait and read the run's result.
 func runWaitingOnTheGate(t *testing.T, st *Store) func() (waysback.Result, string) {

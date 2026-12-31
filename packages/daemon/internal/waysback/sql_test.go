@@ -38,6 +38,30 @@ func TestOfTheReleasesMigrationsOnlyTheTwoOneWayMigrationsAskForARestore(t *test
 	}
 }
 
+func TestAHeaderAsksForARestoreFromEachSourceItNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		sentence string
+		asks     bool
+	}{
+		{"Going back needs the store restored from the nightly backup.", true},
+		{"Restore it from the backups taken before it applied.", true},
+		{"Restore the dump taken before the upgrade.", true},
+		{"Going back means restoring the database.", true},
+		{"Restore a clone taken before it applied.", true},
+		{"Going back needs a point-in-time restore.", true},
+		{"Going back needs no restore of the backup.", false},
+		{"Take a backup before it applies.", false},
+		{"Restore the claim's bundle.", false},
+	} {
+		header := "-- 0001_planted.up.sql\n--\n-- It carries no way back. " + tc.sentence + "\ncreate table planted (id int);\n"
+		sentence, asks := asksForRestore(header)
+		if asks != tc.asks || asks && sentence != tc.sentence {
+			t.Errorf("asksForRestore of a header that says %q = %q, %t; want %t", tc.sentence, sentence, asks, tc.asks)
+		}
+	}
+}
+
 func TestTheRunnerTakesTheBeginAndCommitOffAWayBackAndKeepsEachStatement(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

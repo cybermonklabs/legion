@@ -848,19 +848,27 @@ func TestTheRunnerKeepsNoWriteOfAProcedureThatCommitsAfterACarriageReturn(t *tes
 	}
 }
 
+// TestTheRunnerRunsAProcedureForEachProjectOfEveryTableThatNamesOne reads a project from a column
+// named project, and STEPS from the issue key of a step run alone: step_starts has no project
+// column, and no issue row of STEPS exists.
 func TestTheRunnerRunsAProcedureForEachProjectOfEveryTableThatNamesOne(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	execAll(t, st, `insert into state_publication (project) values ('OTHER')`,
 		`insert into flow_boots (project, first_boot_at) values ('FLOW', now())`,
-		`insert into state_admission_blocks (project, block) values ('BLOCKS', '{}')`)
+		`insert into state_admission_blocks (project, block) values ('BLOCKS', '{}')`,
+		`insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, run, entry, branch, role)
+			values ('STEPS-1', 1, 'default', 'step', 1, 1, 'legion-steps-steps-1-implementer', 'ended', 0, 'legion/STEPS-1', 'implementer')`)
+	if got := rowsAsText(t, st, `select key from issues where project = 'STEPS'`); len(got) != 0 {
+		t.Fatalf("issues holds %q for STEPS, want none, so that only step_starts names STEPS", got)
+	}
 	result, _ := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t), "generation_way_back.sql")})
 	if result.Code != waysback.ExitDone {
 		t.Fatalf("the runner exited %d, want 0", result.Code)
 	}
 	i := slices.IndexFunc(result.Procedures, func(p waysback.ProcedureRun) bool { return p.File == "generation_way_back.sql" })
-	if i < 0 || !slices.Equal(result.Procedures[i].Projects, []string{"BLOCKS", "FLOW", "OTHER"}) {
-		t.Fatalf("the runner reports the procedures %+v, want generation_way_back.sql for BLOCKS, FLOW and OTHER", result.Procedures)
+	if i < 0 || !slices.Equal(result.Procedures[i].Projects, []string{"BLOCKS", "FLOW", "OTHER", "STEPS"}) {
+		t.Fatalf("the runner reports the procedures %+v, want generation_way_back.sql for BLOCKS, FLOW, OTHER and STEPS", result.Procedures)
 	}
 }
 
