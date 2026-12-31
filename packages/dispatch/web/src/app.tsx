@@ -964,8 +964,8 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       onSignOut={() => {
         if (askingTabs) return;
         setAskingTabs(true);
-        const elsewhere = lineSavesAnswered(login).then(() => signIns.unsentElsewhere(login));
-        void elsewhere.then((elsewhere) => {
+        const askTabs = () => signIns.unsentElsewhere(login);
+        void (lineSavesAnswered(login)?.then(askTabs) ?? askTabs()).then((elsewhere) => {
           setAskingTabs(false);
           const unsent = new Map<string, string>();
           for (const { key, label } of [

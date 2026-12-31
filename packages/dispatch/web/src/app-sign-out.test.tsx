@@ -211,6 +211,7 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
 // If this test fails because it is brittle, delete it.
 test("a sign-out the reader stopped does not say the person is still signed in", async () => {
   jest.useFakeTimers();
+  const user = userOnFakeClock();
   const app = renderApp({
     logout: () =>
       Promise.reject(new NetworkError("/auth/logout", new TypeError("Failed to fetch"))),
@@ -218,8 +219,7 @@ test("a sign-out the reader stopped does not say the person is still signed in",
   });
   try {
     await screen.findByText(wholeText("Signed in as alice"));
-    act(() => screen.getByRole("button", { name: "Sign out" }).click());
-    await tick(0);
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
     await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
     await tick(SEND_DEADLINE_MS + 1_000);
     const late = writesOf(app.queryClient)

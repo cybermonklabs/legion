@@ -70,13 +70,17 @@ export function unsentLines(login: string): UnsentChange[] {
 
 export const LINE_SAVES_MS = 2_000;
 
-export async function lineSavesAnswered(login: string): Promise<void> {
+async function lineSavesOut(login: string): Promise<void> {
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const until = Date.now() + LINE_SAVES_MS;
   await pause(0);
   while (Date.now() < until && unsavedLines(login).some(({ line }) => isOnItsWay(line))) {
     await pause(50);
   }
+}
+
+export function lineSavesAnswered(login: string): Promise<void> | undefined {
+  return unsavedLines(login).length === 0 ? undefined : lineSavesOut(login);
 }
 
 const signingOut = new Set<(login: string) => void>();

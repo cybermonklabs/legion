@@ -1137,13 +1137,13 @@ for (const { kind, row: id } of EDITS) {
       await tree.user.keyboard("{Escape}");
       await waitFor(() => expect(server.sent).toHaveLength(1));
       const pressed = Date.now();
-      await act(() => lineSavesAnswered(READER.id));
+      await act(async () => lineSavesAnswered(READER.id));
       expect(Date.now() - pressed, "no answer").toBeGreaterThanOrEqual(LINE_SAVES_MS);
       expect(unsentLines(READER.id), "still on its way").toEqual(asked);
       const answered = lineSavesAnswered(READER.id);
       await act(async () => held.reject(new SendStoppedError()));
       const refusedAt = Date.now();
-      await act(() => answered);
+      await act(async () => answered);
       expect(Date.now() - refusedAt, "an answer ends the wait").toBeLessThan(LINE_SAVES_MS / 2);
       expect(unsentLines(READER.id), "without an answer").toEqual(asked);
 
