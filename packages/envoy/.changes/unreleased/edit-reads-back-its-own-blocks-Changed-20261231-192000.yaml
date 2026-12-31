@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  An edit of a document as an agent sends it reads the document's Markdown back once in place of
+  twice, and where the document is open and its last edit was read back too, it reads only the blocks
+  that the edit changes and the ones next to them. So such an edit of a long document takes less
+  time and holds the document's lock for that much less. What an edit writes, what it refuses and
+  the words of each refusal are the same.
+time: 2026-12-31T19:20:00Z
+custom:
+    Issue: edit-reads-back-its-own-blocks

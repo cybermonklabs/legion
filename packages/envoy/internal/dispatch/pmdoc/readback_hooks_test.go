@@ -100,3 +100,27 @@ func TestAKeptReadBackAnswersOnlyUnderTheSchemaItWasReadWith(t *testing.T) {
 		t.Errorf("the kept read-back, once a schema without requirements is installed, answers %+v, %v; want the new one's %+v", got, err, want)
 	}
 }
+
+//nolint:paralleltest // it installs another block schema, which the whole process reads (useTestBlockSchema).
+func TestTheChangedBlocksDecideOnlyUnderTheSchemaTheDocumentWasReadWith(t *testing.T) {
+	doc := parsedDoc(t, "Intro.\n\nOne.\n\nTwo.\n\nThree.\n\nFour.\n\nThe last paragraph is longer than the ones before it are together.\n")
+	EnsureBlockIDs(doc)
+	before, _ := readWhole(t, "before", doc)
+	edited := cloneNode(doc)
+	edited.Children[1].Children = []*Node{{Type: "text", Text: "Changed."}}
+	after, _ := readWhole(t, "after", edited)
+	read := func() bool {
+		return before.ReadChanges(edited, after.Markdown, after.Layout, before.RunsTo(edited)).Known()
+	}
+	if !read() {
+		t.Fatal("the changed block does not decide under the schema the document was read with")
+	}
+	var older BlockSchema
+	if err := json.Unmarshal(manifestAsOf(t, 2), &older); err != nil {
+		t.Fatal(err)
+	}
+	useTestBlockSchema(t, older)
+	if read() {
+		t.Error("the changed block decides under a schema that the rest of the document was not read with")
+	}
+}
