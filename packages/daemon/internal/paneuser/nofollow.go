@@ -315,7 +315,7 @@ func kindStanding(stat unix.Stat_t) string {
 }
 
 func openParentNoFollow(path string) (int, string, error) {
-	parent, name, err := rolefile.OpenParent(path, ancestorOpenFlag)
+	parent, name, err := rolefile.OpenParent(path)
 	if err != nil {
 		return -1, "", walkRefusal(err)
 	}

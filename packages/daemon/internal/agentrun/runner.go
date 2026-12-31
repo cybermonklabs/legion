@@ -24,7 +24,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -92,11 +91,8 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		return err
 	}
 	defer func() { _ = listener.Close() }()
-	if err := os.Mkdir(settings.Saved, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("make the directory of the saved requests: %w", err)
-	}
-	if err := syncDirectory(filepath.Dir(settings.Saved)); err != nil {
-		return fmt.Errorf("sync the directory above the saved requests: %w", err)
+	if err := makeSaved(settings.Saved); err != nil {
+		return err
 	}
 	r := &runner{
 		settings: settings,
