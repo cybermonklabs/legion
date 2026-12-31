@@ -63,7 +63,11 @@ func TestACommandOfTheRoleLeavesNoProcessOfItsOwnBehind(t *testing.T) {
 				t.Fatal(err)
 			}
 			left := readPID(t, body)
-			t.Cleanup(func() { _ = syscall.Kill(-left, syscall.SIGKILL) })
+			t.Cleanup(func() {
+				if err := syscall.Kill(left, syscall.SIGKILL); err != nil {
+					t.Errorf("kill the process %d that the control command left: %v", left, err)
+				}
+			})
 			if err := syscall.Kill(left, 0); err != nil {
 				t.Errorf("the control command ended and the process %d it started is gone as well (%v), so nothing of this case can fail", left, err)
 			}
