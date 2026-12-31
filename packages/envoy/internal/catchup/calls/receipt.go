@@ -110,9 +110,7 @@ func (c *receiptCall) try(ctx context.Context) (native.SessionPlaces, error) {
 	if err := c.checkMailbox(own.Mailboxes); err != nil {
 		return native.SessionPlaces{}, err
 	}
-	behind, err := gather(ctx, own.Record.Unfinished, func(ctx context.Context, name string) (replaced, error) {
-		return c.readReplaced(ctx, c.store, own.State, name)
-	})
+	behind, err := c.follows(ctx, c.store, own.State, own.Record.Unfinished, c.asItStands)
 	if err != nil {
 		return native.SessionPlaces{}, err
 	}

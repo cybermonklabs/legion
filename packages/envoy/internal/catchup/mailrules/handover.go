@@ -30,22 +30,20 @@ func FollowHandovers(start string, nodes []HandoverNode) ChainEnd {
 	out := ChainEnd{Known: true}
 	current := start
 	var previous uint64
-	seen := make(map[string]bool, len(nodes))
+	seen, at := make(map[string]bool, len(nodes)), make(map[string]int, len(nodes))
+	for i, node := range nodes {
+		at[node.Session] = i
+	}
 	for visited := 0; visited <= len(nodes); visited++ {
 		if seen[current] {
 			return out
 		}
 		seen[current] = true
-		var node *HandoverNode
-		for i := range nodes {
-			if nodes[i].Session == current {
-				node = &nodes[i]
-				break
-			}
-		}
-		if node == nil || !node.Known {
+		i, read := at[current]
+		if !read || !nodes[i].Known {
 			return ChainEnd{}
 		}
+		node := nodes[i]
 		first := cmp.Or(node.FirstNumber, node.Number)
 		if !node.OnNewPath || (node.To != "" && first <= previous) {
 			return out

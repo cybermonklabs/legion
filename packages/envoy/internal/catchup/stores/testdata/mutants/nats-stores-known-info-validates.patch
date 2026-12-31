@@ -1,0 +1,19 @@
+# nats-stores-known-info-validates: the last info that is known validates a value that was read after it.
+# package: ./internal/catchup/stores/
+# must fail: TestAnInfoStartedBeforeAReadEndsCannotValidateIt
+# must fail: TestAnInfoStartedBeforeTheIndexAnswersCannotValidateAnAbsentValue
+# must fail: TestEveryOldReadDetectsAStoreRemadeDuringTheBatch
+--- a/packages/envoy/internal/catchup/stores/snapshots.go
++++ b/packages/envoy/internal/catchup/stores/snapshots.go
+@@ -102,6 +102,11 @@
+ 		}
+ 		p.snapshotMu.Lock()
+ 		state := p.snapshotsFor(stream)
++		if state.known {
++			info := state.last
++			p.snapshotMu.Unlock()
++			return info, nil
++		}
+ 		flight := s.queueSnapshot(ctx, stream, state, wait)
+ 		p.snapshotMu.Unlock()
+ 		info, err := s.awaitSnapshot(ctx, flight)

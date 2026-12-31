@@ -1,0 +1,51 @@
+# nats-stores-index-questions-queue: index questions and shared infos of one stream go one at a time.
+# package: ./internal/catchup/stores/
+# must fail: TestAnUnansweredIndexQuestionHoldsUpNoOtherRead
+# package: ./internal/catchup/calls/
+# must fail: TestAThousandReplacedSessionsFitIntoEachCall
+--- a/packages/envoy/internal/catchup/stores/snapshots.go
++++ b/packages/envoy/internal/catchup/stores/snapshots.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -16,6 +17,7 @@
+ )
+ 
+ type storeSnapshots struct {
++	one sync.Mutex
+ 	last    bus.StreamInfo
+ 	known   bool
+ 	current *snapshotFlight
+@@ -176,7 +178,17 @@
+ 		return nil, err
+ 	}
+ 	defer place.Release()
+-	return bus.RequestConfirmedOnConn(ctx, r.store.conn, subject, body)
++	return r.store.inTurn(ctx, subject, body)
++}
++
++func (s *Store) inTurn(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
++	_, stream, _ := strings.Cut(subject, ".STREAM.INFO.")
++	s.places.snapshotMu.Lock()
++	state := s.places.snapshotsFor(stream)
++	s.places.snapshotMu.Unlock()
++	state.one.Lock()
++	defer state.one.Unlock()
++	return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+ }
+ 
+ func (s *Store) request(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+@@ -185,7 +197,7 @@
+ 	}
+ 	for wait := infoWait; ; wait = infoAgainWait {
+ 		question, cancel := context.WithTimeout(ctx, wait)
+-		reply, err := bus.RequestConfirmedOnConn(question, s.conn, subject, body)
++		reply, err := s.inTurn(question, subject, body)
+ 		unanswered := err != nil && question.Err() != nil && ctx.Err() == nil
+ 		cancel()
+ 		if !unanswered {

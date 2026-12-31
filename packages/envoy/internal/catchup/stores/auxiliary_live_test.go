@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/topology"
@@ -307,6 +308,26 @@ func TestOneLostInfoAnswerLeavesAFiveSecondReadTimeToFinish(t *testing.T) {
 			require.Equal(t, row.sent, relay.Sent())
 		})
 	}
+}
+
+func TestAnUnansweredIndexQuestionHoldsUpNoOtherRead(t *testing.T) {
+	t.Parallel()
+	cluster, _, _ := recordsCluster(t)
+	relay := testnats.StartUnansweredSubjectInfoRelayOn(t, cluster.URLs()[0], recordsStream, recordsSubject+"session.ses_a")
+	store, ctx := connectedStore(t, relay.URL()), testnats.Context(t)
+	relay.Arm(1)
+	lost := make(chan error, 1)
+	go func() {
+		_, err := store.ReadRecord(ctx, "session.ses_a")
+		lost <- err
+	}()
+	testwait.Until(t, "the question to the index about ses_a", func() (int, bool) { sent := relay.Sent(); return sent, sent == 1 })
+	at, err := store.ReadRecord(ctx, "session.ses_b")
+	require.NoError(t, err)
+	require.Zero(t, at.Value.Seq)
+	require.Equal(t, 1, relay.Sent(), "ses_a still waits for its first answer")
+	require.NoError(t, <-lost)
+	require.Equal(t, 2, relay.Sent())
 }
 
 func TestMarkReadRejectsEitherRevisionAboveTheSettledEnd(t *testing.T) {

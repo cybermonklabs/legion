@@ -16,12 +16,11 @@ const (
 )
 
 type storeSnapshots struct {
-	last     bus.StreamInfo
-	known    bool
-	current  *snapshotFlight
-	next     *snapshotFlight
-	running  bool
-	requests chan struct{}
+	last    bus.StreamInfo
+	known   bool
+	current *snapshotFlight
+	next    *snapshotFlight
+	running bool
 }
 
 type snapshotFlight struct {
@@ -45,7 +44,7 @@ func (p *Places) snapshotsFor(stream string) *storeSnapshots {
 	}
 	state := p.snapshots[stream]
 	if state == nil {
-		state = &storeSnapshots{requests: make(chan struct{}, 1)}
+		state = &storeSnapshots{}
 		p.snapshots[stream] = state
 	}
 	return state
@@ -177,36 +176,20 @@ func (r infoRequests) RequestWithContext(ctx context.Context, subject string, bo
 		return nil, err
 	}
 	defer place.Release()
-	return r.store.requestInfo(ctx, subject, body)
+	return bus.RequestConfirmedOnConn(ctx, r.store.conn, subject, body)
 }
 
-const infoRequest = ".STREAM.INFO."
-
 func (s *Store) request(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
-	if !strings.Contains(subject, infoRequest) {
+	if !strings.Contains(subject, ".STREAM.INFO.") {
 		return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
 	}
 	for wait := infoWait; ; wait = infoAgainWait {
 		question, cancel := context.WithTimeout(ctx, wait)
-		reply, err := s.requestInfo(question, subject, body)
+		reply, err := bus.RequestConfirmedOnConn(question, s.conn, subject, body)
 		unanswered := err != nil && question.Err() != nil && ctx.Err() == nil
 		cancel()
 		if !unanswered {
 			return reply, err
 		}
 	}
-}
-
-func (s *Store) requestInfo(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
-	_, stream, _ := strings.Cut(subject, infoRequest)
-	s.places.snapshotMu.Lock()
-	requests := s.places.snapshotsFor(stream).requests
-	s.places.snapshotMu.Unlock()
-	select {
-	case requests <- struct{}{}:
-		defer func() { <-requests }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
 }

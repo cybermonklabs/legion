@@ -1,0 +1,16 @@
+# nats-calls-receipt-walks-each-way-apart: a receipt reads the way of each replaced session for itself.
+# package: ./internal/catchup/calls/
+# must fail: TestOneChainOfAThousandReplacedSessionsFitsIntoEachCall
+--- a/packages/envoy/internal/catchup/calls/receipt.go
++++ b/packages/envoy/internal/catchup/calls/receipt.go
+@@ -110,7 +110,9 @@
+ 	if err := c.checkMailbox(own.Mailboxes); err != nil {
+ 		return native.SessionPlaces{}, err
+ 	}
+-	behind, err := c.follows(ctx, c.store, own.State, own.Record.Unfinished, c.asItStands)
++	behind, err := gather(ctx, own.Record.Unfinished, func(ctx context.Context, name string) (replaced, error) {
++		return c.readReplaced(ctx, c.store, own.State, name)
++	})
+ 	if err != nil {
+ 		return native.SessionPlaces{}, err
+ 	}

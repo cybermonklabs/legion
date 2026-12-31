@@ -65,6 +65,11 @@ type replica struct {
 func startRig(t *testing.T) *rig {
 	t.Helper()
 	t.Parallel()
+	return startRigAlone(t)
+}
+
+func startRigAlone(t *testing.T) *rig {
+	t.Helper()
 	grant := natsgrant.CatchupStore()
 	var rules [3]string
 	for i, subjects := range [][]string{grant.Publish, grant.PublishDeny, grant.Subscribe} {

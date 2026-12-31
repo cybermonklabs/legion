@@ -1,6 +1,7 @@
 # nats-stores-prestarted-info: a leader reading started before the value read ends validates that value.
 # package: ./internal/catchup/stores/
 # must fail: TestAnInfoStartedBeforeAReadEndsCannotValidateIt
+# must fail: TestAnInfoStartedBeforeTheIndexAnswersCannotValidateAnAbsentValue
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
 @@ -107,3 +107,8 @@

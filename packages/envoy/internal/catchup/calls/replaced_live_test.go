@@ -128,34 +128,110 @@ func TestTheOwnMailWaitsAMinuteForReplacedSessions(t *testing.T) {
 	require.Equal(t, uint64(65-replacedMax), got.MoreMailboxes)
 }
 
+func replacedBy(session string, count int) []string {
+	names := make([]string, count)
+	for i := range names {
+		names[i] = fmt.Sprintf("ses_old_%s_%03d", session, i)
+	}
+	return names
+}
+
+func (s *stocked) onlyAsks(session string, names, chain []string) {
+	s.t.Helper()
+	s.signIn(session, ownTopic)
+	known := make([]map[string]any, len(names))
+	for i, name := range names {
+		known[i] = map[string]any{"session": name, "since": 1}
+		s.putRow(name, copied(1, 0))
+		s.changeRecord(name, func(record *stores.Session) {
+			record.Place, record.NotedLost = stores.CopyPosition{Seq: 1, LogSeq: 1}, [][2]uint64{{1, 1}}
+			record.MustAsk = json.RawMessage(fmt.Sprintf(`[{"seq":1,"since":%d}]`, s.clock.Now().UnixMilli()))
+		})
+	}
+	for i := len(names) - 1; i >= 0; i-- {
+		if chain == nil {
+			s.plant(names[i], s.handover(names[i], session, 0))
+		} else if i > 0 {
+			s.plant(chain[i], s.handover(chain[i], chain[i-1], 0))
+		} else {
+			s.plant(chain[0], s.handover(chain[0], session, 0))
+		}
+	}
+	body, err := json.Marshal(map[string]any{"v": 1, "sessions": known, "left_out": 0})
+	require.NoError(s.t, err)
+	s.put(recordsBucket+"replaced."+session, body)
+	s.changeRecord(session, func(record *stores.Session) { record.Unfinished = names })
+}
+
+func (s *stocked) holdsUnread(name string) []uint64 {
+	s.t.Helper()
+	s.changeRecord(name, func(record *stores.Session) {
+		record.Place, record.NotedLost, record.MustAsk = stores.CopyPosition{}, nil, nil
+	})
+	return []uint64{s.holds(name, nil).Seq}
+}
+
+func stockFarAway(t *testing.T) (*stocked, *replica) {
+	t.Helper()
+	s := stock(startRigAlone(t))
+	network := testnats.StartProxy(t, s.cluster.URLs()[0], testnats.ProxyLatency(2200*time.Microsecond))
+	return s, s.equips(s.startReplica(network.URL()))
+}
+
+func (s *stocked) endsWithin(far *replica, limit time.Duration, what string, call func()) {
+	s.t.Helper()
+	took := limit
+	for tries := 0; tries < 3 && took >= limit; tries++ {
+		sent, began := far.conn.Stats().OutMsgs, testwait.Now()
+		call()
+		took = testwait.Now().Sub(began)
+		s.t.Logf("%s took %s and %d requests", what, took, far.conn.Stats().OutMsgs-sent)
+	}
+	require.Less(s.t, took, limit, "the quickest of three calls: %s", what)
+}
+
+func TestAThousandReplacedSessionsFitIntoEachCall(t *testing.T) {
+	s, far := stockFarAway(t)
+	const session, count = "ses_a", 1000
+	names := replacedBy(session, count)
+	s.onlyAsks(session, names, nil)
+	unread := map[string][]uint64{names[count-1]: s.holdsUnread(names[count-1])}
+	s.fanoutPasses(s.lastNumber())
+	s.endsWithin(far, 4*time.Second, "a page", func() {
+		page, err := s.mailOf(s.context(), far, session, nil)
+		require.NoError(t, err)
+		require.Equal(t, unread, seqsOf(page))
+	})
+	s.endsWithin(far, 4*time.Second, "a heartbeat", func() {
+		require.Equal(t, native.HeartbeatMailStateKnown, far.stands(session).State)
+	})
+}
+
+func TestOneChainOfAThousandReplacedSessionsFitsIntoEachCall(t *testing.T) {
+	s, far := stockFarAway(t)
+	const session, count = "ses_a", 1000
+	names := replacedBy(session, count)
+	s.onlyAsks(session, names, names)
+	s.fanoutPasses(s.lastNumber())
+	s.endsWithin(far, 9*time.Second, "a receipt", func() {
+		got, err := s.receiptOf(far, session, fullScope, native.SessionReceiptRequest{})
+		require.NoError(t, err)
+		require.Len(t, got.Places, count+1)
+	})
+}
+
 func TestAMailboxThatIsOnlyAskedForLeavesItsRoomToUnreadMail(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
 	for _, count := range []int{65, 1000} {
 		session := fmt.Sprintf("ses_reader_%d", count)
-		s.signIn(session, ownTopic)
-		names, known := make([]string, count), make([]map[string]any, count)
-		for i := range names {
-			names[i] = fmt.Sprintf("ses_old_%d_%03d", count, i)
-			known[i] = map[string]any{"session": names[i], "since": 1}
-			s.plant(names[i], s.handover(names[i], session, 0))
-			s.changeRecord(names[i], func(record *stores.Session) {
-				record.Place, record.NotedLost = stores.CopyPosition{Seq: 1, LogSeq: 1}, [][2]uint64{{1, 1}}
-				record.MustAsk = json.RawMessage(fmt.Sprintf(`[{"seq":1,"since":%d}]`, r.clock.Now().UnixMilli()))
-			})
-		}
+		names := replacedBy(session, count)
+		s.onlyAsks(session, names, nil)
 		newer, last := names[1], names[count-1]
 		unread := map[string][]uint64{}
 		for _, name := range []string{last, newer} {
-			s.changeRecord(name, func(record *stores.Session) {
-				record.Place, record.NotedLost, record.MustAsk = stores.CopyPosition{}, nil, nil
-			})
-			unread[name] = []uint64{s.holds(name, nil).Seq}
+			unread[name] = s.holdsUnread(name)
 		}
-		body, err := json.Marshal(map[string]any{"v": 1, "sessions": known, "left_out": 0})
-		require.NoError(t, err)
-		s.put(recordsBucket+"replaced."+session, body)
-		s.changeRecord(session, func(record *stores.Session) { record.Unfinished = names })
 		s.fanoutPasses(s.lastNumber())
 
 		began := testwait.Now()

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type snapshotRequest struct {
@@ -170,6 +171,38 @@ func TestAnInfoStartedBeforeAReadEndsCannotValidateIt(t *testing.T) {
 		(<-api.infos).answer <- snapshotAnswer{body: snapshotInfo("mail-b", 8)}
 		synctest.Wait()
 		require.ErrorIs(t, <-ended, bus.ErrStreamIdentityChanged)
+	})
+}
+
+func TestAnInfoStartedBeforeTheIndexAnswersCannotValidateAnAbsentValue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := newSnapshotAPI()
+		store := snapshotStore(api, NewPlaces())
+		absent, present := make(chan error, 1), make(chan error, 1)
+		go func() { _, _, err := store.ReadFanoutOwner(t.Context(), 4); absent <- err }()
+		synctest.Wait()
+		(<-api.infos).answer <- snapshotAnswer{body: snapshotInfo("fanout-a", 9)}
+		synctest.Wait()
+		(<-api.gets).answer <- snapshotAnswer{body: []byte(`{"error":{"code":404,"err_code":10037,"description":"no message found"}}`)}
+		synctest.Wait()
+		index := <-api.infos
+		require.Contains(t, string(index.body), "subjects_filter")
+		go func() { _, err := store.readBucket(t.Context(), native.FanoutBucket, "sign.4"); present <- err }()
+		synctest.Wait()
+		(<-api.gets).answer <- snapshotAnswer{body: snapshotValue("$KV.envoy_fanout.sign.4", 7)}
+		synctest.Wait()
+		oldInfo := <-api.infos
+		index.answer <- snapshotAnswer{body: snapshotInfo("fanout-a", 9)}
+		synctest.Wait()
+		oldInfo.answer <- snapshotAnswer{body: snapshotInfo("fanout-a", 9)}
+		synctest.Wait()
+		require.Len(t, present, 1)
+		require.NoError(t, <-present)
+		require.Empty(t, absent)
+		require.Len(t, api.infos, 1)
+		(<-api.infos).answer <- snapshotAnswer{body: snapshotInfo("fanout-b", 9)}
+		synctest.Wait()
+		require.ErrorIs(t, <-absent, bus.ErrStreamIdentityChanged)
 	})
 }
 

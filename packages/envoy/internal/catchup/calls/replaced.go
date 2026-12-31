@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	readsAtOnce = 16
+	readsAtOnce = 32
 	takenMax    = 1000
 )
 

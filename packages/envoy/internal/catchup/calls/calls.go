@@ -1,6 +1,6 @@
 // Package calls answers what a session asks about its mail. It knows no subject of a call, no login and no metric.
 //
-// A heartbeat reads at most 16 replaced sessions at once: there can be a thousand of them, and all calls of a replica
+// A call reads at most 32 replaced sessions at once: there can be a thousand of them, and all calls of a replica
 // share its places.
 package calls
 
