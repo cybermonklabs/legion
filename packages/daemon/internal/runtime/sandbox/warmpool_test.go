@@ -116,6 +116,16 @@ func TestAProcessInAnAdoptedPodThatIsGoneHasEnded(t *testing.T) {
 	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Errorf("the adopted pod is gone, and the stop of its process says %v", err)
 	}
+	// The connection of a pod's launcher ends with the pod.
+	if session := launcherSessionOf(g, loc.Claim); session != nil && session.PodUID == loc.Sandbox.PodUID {
+		session.Close()
+	}
+	if ended, err := g.r.TaskScopeEnd(g.ctx, loc, loc.Sandbox.Generation); err != nil || !ended {
+		t.Errorf("the adopted pod is gone, and the end of its task scope is %t, %v, want ended", ended, err)
+	}
+	if err := g.r.StopTaskScope(g.ctx, loc, loc.Sandbox.Generation); err != nil {
+		t.Errorf("the adopted pod is gone, and the stop of its task scope says %v", err)
+	}
 }
 
 // A new issue of a repository with a warm pool takes a ready warm pod rather than making a pod of

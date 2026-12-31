@@ -902,7 +902,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 }
 
 func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (bool, error) {
-	if err := r.checkLocator(loc); err != nil {
+	if err := r.checkOwnLocator(loc); err != nil {
 		return false, err
 	}
 	if loc.Sandbox.Generation != generation {
