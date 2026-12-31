@@ -30,9 +30,9 @@ test("config list reads each real path once concurrently and preserves order and
   const rows = JSON.parse(result.text) as { setting: string; value?: unknown; error?: string }[];
   expect(started).toBe(7);
   expect(paths.sort()).toEqual([
-    "/api/v1/projects/CORE/spec-sources",
     "/api/v2/projects/CORE/architecture-sources?limit=200&offset=0",
     "/api/v2/projects/CORE/legion/daemon",
+    "/api/v2/projects/CORE/spec-sources?limit=200&offset=0",
     "/api/v2/projects?include=default_assignee&limit=200&offset=0",
     "/api/v2/projects?limit=200&offset=0",
     "/api/v2/settings/delivery",

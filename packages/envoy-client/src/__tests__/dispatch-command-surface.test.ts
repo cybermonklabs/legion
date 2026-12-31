@@ -453,7 +453,8 @@ function answerFor(
     if (rest === "legion/daemon")
       return response({ project: segments[3], state_url: "https://daemon.internal.example" });
     if (segments[1] === "v2" && rest === "architecture-sources") return page(architectureSource());
-    if (rest === "spec-sources") return response([specSourceBody(segments[3], "acme/app", "main")]);
+    if (segments[1] === "v2" && rest === "spec-sources")
+      return page(specSourceBody(segments[3], "acme/app", "main"));
     if (segments[1] === "v2" && rest === "architecture-syncs" && method === "POST")
       return page(architectureSource());
     if (rest.startsWith("architecture-sources/") && method === "DELETE")

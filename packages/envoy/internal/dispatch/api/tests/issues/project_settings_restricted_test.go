@@ -51,11 +51,11 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 		{"patch-proven-sessions-off", "v2", patch, "", map[string]any{"proven_sessions": false}, ok, seedBy(patch, map[string]any{"proven_sessions": true})},
 		{"add-architecture-source", "v2", put, "/architecture-sources/" + repo, branch, ok, nil},
 		{"remove-architecture-source", "v2", del, "/architecture-sources/" + repo, nil, gone, seedBy(put, branch)},
+		{"add-spec-source", "v2", put, "/spec-sources/" + repo, branch, ok, nil},
+		{"remove-spec-source", "v2", del, "/spec-sources/" + repo, nil, gone, seedBy(put, branch)},
 	}
 	for _, version := range []string{"v1", "v2"} {
 		writes = append(writes,
-			settingWrite{"add-spec-source", version, put, "/spec-sources/" + repo, branch, ok, nil},
-			settingWrite{"remove-spec-source", version, del, "/spec-sources/" + repo, nil, gone, seedBy(put, branch)},
 			settingWrite{"set-daemon", version, put, "/legion/daemon", daemon, ok, nil},
 			settingWrite{"clear-daemon", version, del, "/legion/daemon", nil, gone, seedBy(put, daemon)},
 			settingWrite{"clear-controller", version, put, "/controller", map[string]any{"session": nil}, ok, seedController},

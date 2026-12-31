@@ -20,39 +20,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var specSourceVersions = []string{"v1", "v2"}
-
-func specSourcePath(version, project, repo string) string {
-	return "/api/" + version + "/projects/" + project + "/spec-sources/" + repo
-}
-
-func listSpecSources(t *testing.T, handler http.Handler, version, project string) []apitest.SpecSourceRead {
-	t.Helper()
-	if version == "v1" {
-		return apitest.ListSpecSources(t, handler, project)
-	}
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+project+"/spec-sources", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list the spec sources of %s on /api/v2: status=%d body=%s", project, response.Code, response.Body.String())
-	}
-	return apitest.DecodeBody[core.PageForTest[apitest.SpecSourceRead]](t, response).Items
+func specSourcePath(project, repo string) string {
+	return "/api/v2/projects/" + project + "/spec-sources/" + repo
 }
 
 func listedSource(t *testing.T, handler http.Handler, project, kind, repo string) any {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/"+kind, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+project+"/"+kind, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list the %s of %s: status=%d body=%s", kind, project, response.Code, response.Body.String())
 	}
 	switch kind {
 	case "architecture-sources":
-		for _, source := range apitest.DecodeBody[[]model.ArchitectureSource](t, response) {
+		for _, source := range apitest.DecodeBody[core.PageForTest[model.ArchitectureSource]](t, response).Items {
 			if source.Repo == repo {
 				return source
 			}
 		}
 	case "spec-sources":
-		for _, source := range apitest.DecodeBody[[]model.SpecSource](t, response) {
+		for _, source := range apitest.DecodeBody[core.PageForTest[model.SpecSource]](t, response).Items {
 			if source.Repo == repo {
 				return source
 			}
@@ -113,37 +99,18 @@ func specSourceEvents(t *testing.T, database *store.Store) []string {
 // If this test fails because it is brittle, delete it.
 func TestAProjectNamesItsSpecSources(t *testing.T) {
 	t.Parallel()
-	for _, version := range specSourceVersions {
-		t.Run(version, func(t *testing.T) { aProjectNamesItsSpecSources(t, version) })
-	}
-}
-
-func aProjectNamesItsSpecSources(t *testing.T, version string) {
-	t.Parallel()
 	handler, database := testserver.NewArchitectureSourceServer(t, apitest.SpecSourceFake("acme/app", "acme/lib", "acme/web"))
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	list := func() []string {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/projects/CORE/spec-sources", nil, "alice")
-		apitest.RequireTaken(t, "list the spec sources of CORE", response, http.StatusOK)
-		var sources []model.SpecSource
-		if version == "v1" {
-			sources = apitest.DecodeBody[[]model.SpecSource](t, response)
-		} else {
-			sources = apitest.DecodeBody[core.PageForTest[model.SpecSource]](t, response).Items
-		}
-		names := []string{}
-		for _, source := range sources {
-			names = append(names, source.Repo+"@"+source.Branch)
-		}
-		return names
+		return apitest.SpecSourceStrings(apitest.ListSpecSources(t, handler, "CORE"))
 	}
 	if sources := list(); len(sources) != 0 {
 		t.Fatalf("a new project lists the spec sources %v, want none", sources)
 	}
 	put := func(t *testing.T, repo, branch string) model.SpecSource {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath(version, "CORE", repo), map[string]any{"branch": branch}, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath("CORE", repo), map[string]any{"branch": branch}, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("name %s a spec source of CORE on %s: status=%d body=%s", repo, branch, response.Code, response.Body.String())
 		}
@@ -162,17 +129,16 @@ func aProjectNamesItsSpecSources(t *testing.T, version string) {
 		t.Errorf("CORE lists the spec sources %v, want %v", got, want)
 	}
 
-	missingProject := map[string]struct{ named, removal string }{"v1": {"NOT_FOUND", "SOURCE_NOT_FOUND"}, "v2": {"PROJECT_NOT_FOUND", "PROJECT_NOT_FOUND"}}[version]
 	for _, refused := range []struct {
 		name, method, path, code string
 		body                     any
 		status                   int
 	}{
-		{"a blank branch", http.MethodPut, specSourcePath(version, "CORE", "acme/web"), "SOURCE_INPUT", map[string]any{"branch": " "}, http.StatusBadRequest},
-		{"a project that does not exist", http.MethodPut, specSourcePath(version, "NOPE", "acme/web"), missingProject.named, map[string]any{"branch": "main"}, http.StatusNotFound},
-		{"a removal from a project that does not exist", http.MethodDelete, specSourcePath(version, "NOPE", "acme/app"), missingProject.removal, nil, http.StatusNotFound},
-		{"a repository that is not owner/name", http.MethodPut, specSourcePath(version, "CORE", "acme/bad%20repo"), "SOURCE_INPUT", map[string]any{"branch": "main"}, http.StatusBadRequest},
-		{"a repository that is no source", http.MethodDelete, specSourcePath(version, "CORE", "acme/web"), "SOURCE_NOT_FOUND", nil, http.StatusNotFound},
+		{"a blank branch", http.MethodPut, specSourcePath("CORE", "acme/web"), "SOURCE_INPUT", map[string]any{"branch": " "}, http.StatusBadRequest},
+		{"a project that does not exist", http.MethodPut, specSourcePath("NOPE", "acme/web"), "PROJECT_NOT_FOUND", map[string]any{"branch": "main"}, http.StatusNotFound},
+		{"a removal from a project that does not exist", http.MethodDelete, specSourcePath("NOPE", "acme/app"), "PROJECT_NOT_FOUND", nil, http.StatusNotFound},
+		{"a repository that is not owner/name", http.MethodPut, specSourcePath("CORE", "acme/bad%20repo"), "SOURCE_INPUT", map[string]any{"branch": "main"}, http.StatusBadRequest},
+		{"a repository that is no source", http.MethodDelete, specSourcePath("CORE", "acme/web"), "SOURCE_NOT_FOUND", nil, http.StatusNotFound},
 	} {
 		response := apitest.DispatchRequest(t, handler, refused.method, refused.path, refused.body, "alice")
 		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
@@ -180,12 +146,12 @@ func aProjectNamesItsSpecSources(t *testing.T, version string) {
 			t.Errorf("%s answers %d %s, want %d %s", refused.name, response.Code, response.Body.String(), refused.status, refused.code)
 		}
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/projects/NOPE/spec-sources", nil, "alice"); response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != missingProject.named {
-		t.Errorf("the list of a project that does not exist answers %d %s, want 404 %s", response.Code, response.Body.String(), missingProject.named)
+	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/NOPE/spec-sources", nil, "alice"); response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "PROJECT_NOT_FOUND" {
+		t.Errorf("the list of a project that does not exist answers %d %s, want 404 PROJECT_NOT_FOUND", response.Code, response.Body.String())
 	}
 
 	removed := listedSource(t, handler, "CORE", "spec-sources", "acme/lib")
-	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, specSourcePath(version, "CORE", "acme/lib"), nil, "alice"); response.Code != http.StatusNoContent {
+	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, specSourcePath("CORE", "acme/lib"), nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("remove acme/lib from CORE's spec sources: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireSourceEvent(t, database, "settings.spec_source.updated-writer.json", removed, true)
@@ -208,7 +174,7 @@ func TestASpecSourceShowsNoAgentOfAHiddenProject(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "CORE")
 	apitest.CreateTestProject(t, handler, "HIDDEN")
 	branch := map[string]any{"branch": "main"}
-	apitest.RequireTaken(t, "add a source", apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath("v2", "CORE", "acme/app"), branch, "alice"), http.StatusOK)
+	apitest.RequireTaken(t, "add a source", apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath("CORE", "acme/app"), branch, "alice"), http.StatusOK)
 	apitest.SeedExec(t, database, "HIDDEN's agent added it", `update spec_sources
 		set created_by = '{"kind":"session","id":"session-of-hidden","project":"HIDDEN","origin":{"session_title":"At work in HIDDEN"}}'`)
 	require := func(when string, names bool) {
@@ -217,10 +183,8 @@ func TestASpecSourceShowsNoAgentOfAHiddenProject(t *testing.T) {
 			method, target string
 			body           any
 		}{
-			{http.MethodGet, "/api/v1/projects/CORE/spec-sources", nil},
-			{http.MethodPut, specSourcePath("v1", "CORE", "acme/app"), branch},
 			{http.MethodGet, "/api/v2/projects/CORE/spec-sources", nil},
-			{http.MethodPut, specSourcePath("v2", "CORE", "acme/app"), branch},
+			{http.MethodPut, specSourcePath("CORE", "acme/app"), branch},
 		} {
 			answer := apitest.DispatchRequest(t, handler, route.method, route.target, route.body, "alice")
 			if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), "acme/app") {
@@ -243,18 +207,11 @@ func TestASpecSourceShowsNoAgentOfAHiddenProject(t *testing.T) {
 // and re-pointing a saved source at one leaves it on its branch.
 func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 	t.Parallel()
-	for _, version := range specSourceVersions {
-		t.Run(version, func(t *testing.T) { aSpecSourceIsReadFromABranchTheAppReads(t, version) })
-	}
-}
-
-func aSpecSourceIsReadFromABranchTheAppReads(t *testing.T, version string) {
-	t.Parallel()
 	handler, database := testserver.NewArchitectureSourceServer(t, apitest.SpecSourceFake("acme/app"))
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	refuse := func(t *testing.T, repo, branch string) {
 		t.Helper()
-		refused := apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath(version, "CORE", repo), map[string]any{"branch": branch}, "alice")
+		refused := apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath("CORE", repo), map[string]any{"branch": branch}, "alice")
 		if code := apitest.ResponseCode(t, refused); refused.Code != http.StatusConflict || code != "SOURCE_ACCESS" {
 			t.Fatalf("a save of %s on %q answers %d %s, want 409 SOURCE_ACCESS", repo, branch, refused.Code, refused.Body.String())
 		}
@@ -264,20 +221,20 @@ func aSpecSourceIsReadFromABranchTheAppReads(t *testing.T, version string) {
 		refuse(t, "acme/app", branch)
 	}
 	refuse(t, "acme/missing", "main")
-	if sources := listSpecSources(t, handler, version, "CORE"); len(sources) != 0 {
+	if sources := apitest.ListSpecSources(t, handler, "CORE"); len(sources) != 0 {
 		t.Fatalf("the refused saves wrote the spec sources %v", apitest.SpecSourceStrings(sources))
 	}
 	if events := specSourceEvents(t, database); len(events) != 0 {
 		t.Fatalf("the refused saves wrote the events %q", events)
 	}
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath(version, "CORE", "acme/app"), map[string]any{"branch": "main"}, "alice"); response.Code != http.StatusOK {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath("CORE", "acme/app"), map[string]any{"branch": "main"}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("name acme/app a spec source of CORE on main: status=%d body=%s", response.Code, response.Body.String())
 	}
 	for _, branch := range notBranches {
 		refuse(t, "acme/app", branch)
 	}
-	if got, want := apitest.SpecSourceStrings(listSpecSources(t, handler, version, "CORE")), []string{"acme/app@main"}; !slices.Equal(got, want) {
+	if got, want := apitest.SpecSourceStrings(apitest.ListSpecSources(t, handler, "CORE")), []string{"acme/app@main"}; !slices.Equal(got, want) {
 		t.Errorf("after the refused moves CORE lists the spec sources %v, want %v", got, want)
 	}
 	if got, want := specSourceEvents(t, database), []string{"CORE acme/app@main deleted=false by alice"}; !reflect.DeepEqual(got, want) {
@@ -292,21 +249,14 @@ func aSpecSourceIsReadFromABranchTheAppReads(t *testing.T, version string) {
 // branch and removes it, naming its session in the body or in the session query parameter. Its
 // removal is refused 400 ACTOR_KIND where it names no session, and 403 ACTOR_SESSION_MISMATCH
 // where it names one that another person's credential proved. The save that changes nothing
-// appends its event on /api/v1 alone.
+// appends no event.
 func TestEverySpecSourceWriteNeedsTheSettingsScope(t *testing.T) {
-	t.Parallel()
-	for _, version := range specSourceVersions {
-		t.Run(version, func(t *testing.T) { everySpecSourceWriteNeedsTheSettingsScope(t, version) })
-	}
-}
-
-func everySpecSourceWriteNeedsTheSettingsScope(t *testing.T, version string) {
 	t.Parallel()
 	handler, database := testserver.NewArchitectureSourceServer(t, apitest.SpecSourceFake("acme/app"))
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	const writer = "ses-names-a-spec-source"
 	session := map[string]any{"kind": "session", "id": writer}
-	path := specSourcePath(version, "CORE", "acme/app")
+	path := specSourcePath("CORE", "acme/app")
 	for _, refusal := range []struct {
 		what, method string
 		body         any
@@ -320,7 +270,7 @@ func everySpecSourceWriteNeedsTheSettingsScope(t *testing.T, version string) {
 			response.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopeSettings) {
 			t.Errorf("the shared token %s: status=%d body=%s, want 403 %s naming settings", refusal.what, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
-		if got := apitest.SpecSourceStrings(listSpecSources(t, handler, version, "CORE")); len(got) != 0 {
+		if got := apitest.SpecSourceStrings(apitest.ListSpecSources(t, handler, "CORE")); len(got) != 0 {
 			t.Errorf("after the shared token %s, CORE lists the spec sources %v, want none", refusal.what, got)
 		}
 	}
@@ -345,32 +295,29 @@ func everySpecSourceWriteNeedsTheSettingsScope(t *testing.T, version string) {
 			t.Fatalf("the settings-scoped token %s: status=%d body=%s, want %d %s", write.what, response.Code, response.Body.String(), write.status, write.code)
 		}
 	}
-	want := []string{
+	if got, want := specSourceEvents(t, database), []string{
 		"CORE acme/app@main deleted=false by " + writer,
 		"CORE acme/app@release deleted=false by " + writer,
 		"CORE acme/app@release deleted=true by " + writer,
-	}
-	if version == "v1" {
-		want = slices.Insert(want, 0, want[0])
-	}
-	if got := specSourceEvents(t, database); !reflect.DeepEqual(got, want) {
+	}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the spec source events are %q, want %q", got, want)
 	}
 }
 
-func TestTheV2SpecSourcesArePagedAsV1ListsThem(t *testing.T) {
+func TestTheSpecSourcesArePaged(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewArchitectureSourceServer(t, apitest.SpecSourceFake("acme/app", "acme/lib"))
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	for _, repo := range []string{"acme/lib", "acme/app"} {
-		if saved := apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath("v2", "CORE", repo), map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
-			t.Fatalf("name %s a spec source of CORE: status=%d body=%s", repo, saved.Code, saved.Body.String())
-		}
+	save := func(repo string) map[string]any {
+		t.Helper()
+		saved := apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath("CORE", repo), map[string]any{"branch": "main"}, "alice")
+		apitest.RequireTaken(t, "name "+repo+" a spec source of CORE", saved, http.StatusOK)
+		source := apitest.DecodeBody[map[string]any](t, saved)
+		delete(source, "write_recipients")
+		return source
 	}
-	listed := apitest.DecodeBody[[]map[string]any](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/spec-sources", nil, "alice"))
-	if len(listed) != 2 {
-		t.Fatalf("GET /api/v1/projects/CORE/spec-sources lists %v, want both sources", listed)
-	}
+	lib, app := save("acme/lib"), save("acme/app")
+	listed := []map[string]any{app, lib}
 	for query, want := range map[string]core.PageForTest[map[string]any]{
 		"":                  {Items: listed, Total: 2, Limit: 50},
 		"?limit=1&offset=1": {Items: listed[1:], Total: 2, Limit: 1, Offset: 1},

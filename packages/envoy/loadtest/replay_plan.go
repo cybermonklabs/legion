@@ -964,7 +964,6 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			{{Method: "POST", Path: "/api/v1/issues", Body: body, Person: person, Produces: []replayProduce{
 				{Ref: issueRef(key), Field: "key"}, {Ref: replayRef{idArtifact, docID}, Field: "primary_artifact_id"}}}},
 			{{Method: "GET", Path: "/api/v1/projects/{project}/architecture-sources", Params: project, Tolerate: http.StatusNotFound}},
-			{{Method: "GET", Path: "/api/v1/projects/{project}/architecture-source", Params: project}},
 		}
 		act.Doc = docID
 		pl.docs[docID] = &rpDoc{text: spec, size: size}

@@ -1651,24 +1651,25 @@ describe("spec source listing and config removal", () => {
     const { result, requests } = run(
       "dispatch_spec_source",
       { action: "list", project: "CORE" },
-      () => Response.json([])
+      (call) => Response.json(pageOf([], call.url))
     );
 
     const answered = await result;
 
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "GET /api/v1/projects/CORE/spec-sources",
+      "GET /api/v2/projects/CORE/spec-sources",
     ]);
     expect(answered.text).toBe("CORE names no spec source.");
     expect(answered.details).toEqual({ project: "CORE", sources: [] });
   });
 
   test("list prints each source as repo@branch, in the order Dispatch answered", async () => {
-    const { result } = run("dispatch_spec_source", { action: "list", project: "CORE" }, () =>
-      Response.json([
-        specSourceBody("CORE", "acme/app", "release"),
-        specSourceBody("CORE", "acme/lib", "main"),
-      ])
+    const sources = [
+      specSourceBody("CORE", "acme/app", "release"),
+      specSourceBody("CORE", "acme/lib", "main"),
+    ];
+    const { result } = run("dispatch_spec_source", { action: "list", project: "CORE" }, (call) =>
+      Response.json(pageOf(sources, call.url))
     );
 
     const answered = await result;
@@ -1691,7 +1692,7 @@ describe("spec source listing and config removal", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
-      ["DELETE /api/v1/projects/CORE/spec-sources/acme/app?session=session-1"]
+      ["DELETE /api/v2/projects/CORE/spec-sources/acme/app?session=session-1"]
     );
     expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
       actor: { kind: "session", id: "session-1" },

@@ -227,10 +227,6 @@ var goingToolRoutes = map[string][]goingToolRoute{
 	"dispatch_project": {{
 		Route: apiaccess.RoutePostV1Projects, Path: map[string]string{},
 	}},
-	"dispatch_architecture_sync": {{
-		Route: checks.RoutePostV1ProjectsKeyArchitectureSourcesSync,
-		Path:  map[string]string{"key": "project"}, Relations: []string{"depends_on", "affects"},
-	}},
 	"dispatch_handoff_write": {{
 		Route: apiissues.RoutePostV1IssuesKeyHandoffsPhase,
 		Path:  map[string]string{"key": "issue", "phase": "phase"},

@@ -1,0 +1,17 @@
+kind: Removed
+body: |-
+  The `/api/v1` document (`schemas/dispatch-openapi/`) no longer describes
+  `GET /api/v1/settings/architecture-sources`, `GET /api/v1/projects/{key}/architecture-source`,
+  `POST /api/v1/projects/{key}/architecture-source/sync`,
+  `POST /api/v1/projects/{key}/architecture-sources/sync`,
+  `POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`,
+  `GET /api/v1/projects/{key}/spec-sources`, and `PUT` and
+  `DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}`, nor the schemas `SpecSource` and
+  `PutSpecSourceInput`, which only they used. `@legion/contracts` no longer exports those two types
+  from the `/api/v1` document, and `@legion/contracts/dispatch-api-v2` keeps them. In the `/api/v1`
+  document `ArchitectureSource` loses the member `write_recipients`, which only answers of the sync
+  routes carried.
+  The `spec-sources` entry of `DISPATCH_SETTINGS` names the `/api/v2` routes.
+time: 2026-12-31T11:30:00Z
+custom:
+  Issue: INFRA-10470

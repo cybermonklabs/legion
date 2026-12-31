@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type SpecSourceRead struct {
@@ -21,11 +23,11 @@ type SpecSourceRead struct {
 
 func ListSpecSources(t *testing.T, handler http.Handler, project string) []SpecSourceRead {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/spec-sources", nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+project+"/spec-sources", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list the spec sources of %s: status=%d body=%s", project, response.Code, response.Body.String())
 	}
-	return DecodeBody[[]SpecSourceRead](t, response)
+	return DecodeBody[core.PageForTest[SpecSourceRead]](t, response).Items
 }
 
 func SpecSourceStrings(sources []SpecSourceRead) []string {
