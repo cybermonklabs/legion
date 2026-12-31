@@ -6,7 +6,7 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DISPATCH_URL=<deployed Dispatch> DISPATCH_TOKEN=<agent bearer> MERGE_SHA=<merge commit> \
-         LOGGING_PROJECT=<project of the container logs> [FLEET_SINCE=<time> FLEET_COMMIT=<commit>] \
+         LOGGING_PROJECT=<project of the container logs and metrics> [FLEET_SINCE=<time> FLEET_COMMIT=<commit>] \
          [PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<value>] priorities-production.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; each value as an
        earlier look printed it, each time YYYY-MM-DDTHH:MM:SSZ; WINDOW_START=<time> in place of
@@ -95,7 +95,7 @@ readonly start end
 access_log "(textPayload:\"route=$route \" OR jsonPayload.route=\"$route\")" \
   "timestamp>=\"$start\"" "timestamp<\"$end\""
 
-route_lines=0 kept=0 unchanged=0 probes=0 summaries=0 reads=0 smallest='' largest=''
+route_lines=0 kept=0 unchanged=0 probes=0 summaries=0 changed=0 slow=0 smallest='' largest=''
 : >"$work/elapsed-full"
 access_fields time method route user_agent status elapsed_ms bytes
 while IFS=$'\x1f' read -r at method line_route agent status elapsed bytes; do
@@ -122,28 +122,46 @@ while IFS=$'\x1f' read -r at method line_route agent status elapsed bytes; do
     continue
   fi
   printf '%d\n' "$elapsed" >>"$work/elapsed-full"
-  reads=$((reads + 1))
+  changed=$((changed + 1))
+  ((elapsed <= bound_ms)) || slow=$((slow + 1))
   [[ -n "$smallest" ]] && ((smallest <= bytes)) || smallest=$bytes
   [[ -n "$largest" ]] && ((largest >= bytes)) || largest=$bytes
 done <"$work/fields"
 printf 'the log from %s to %s holds %d lines of route %s, %d of them GET answered 200, %d of those sent by a probe\n' \
   "$start" "$end" "$route_lines" "$route" "$kept" "$probes"
-printf 'the three hours hold %d GET answered 304: their lines do not tell a full read from a summary, so no verdict reads them\n' \
-  "$unchanged"
+unchanged_full=0 unchanged_slow=0 unchanged_summaries=0
+((unchanged == 0)) || unchanged_forms "$start_s" "$end_s"
+readonly reads=$((changed + unchanged_full))
+slow=$((slow + unchanged_slow))
+unplaced=$((unchanged - unchanged_full - unchanged_summaries))
+((unplaced > 0)) || unplaced=0
+printf 'the three hours hold %d GET answered 304: the metric counts %d full reads, %d of them over %d ms, and %d summaries, which no verdict reads; it lacks %d\n' \
+  "$unchanged" "$unchanged_full" "$unchanged_slow" "$bound_ms" "$unchanged_summaries" "$unplaced"
 printf 'the three hours hold %d summaries that people sent, below %d bytes: no verdict reads them\n' \
   "$summaries" "$summary_below"
 
 failed=0 short=0
+if ((changed > 0)); then
+  printf '%s answered 200: p90 %d ms over %d reads, smallest %d bytes, largest %d bytes\n' \
+    "$full" "$(p90 "$work/elapsed-full")" "$changed" "$smallest" "$largest"
+fi
 if ((reads > 0)); then
-  value="$(p90 "$work/elapsed-full")"
-  if ((value > bound_ms)); then
+  if p90_over "$reads" "$slow"; then
     verdict=over
-    failed=1
+    p90_over $((reads + unplaced)) "$slow" || verdict=''
   else
     verdict='at most'
+    ! p90_over $((reads + unplaced)) $((slow + unplaced)) || verdict=''
   fi
-  printf '%s: p90 %d ms over %d reads, %s %d ms\n' "$full" "$value" "$reads" "$verdict" "$bound_ms"
-  printf '%s: smallest %d bytes, largest %d bytes\n' "$full" "$smallest" "$largest"
+  if [[ -z "$verdict" ]]; then
+    printf '%s: %d of %d reads over %d ms, and the %d reads that the metric lacks can decide its p90\n' \
+      "$full" "$slow" "$reads" "$bound_ms" "$unplaced"
+    short=1
+  else
+    printf '%s: %d of %d reads over %d ms, p90 %s %d ms\n' \
+      "$full" "$slow" "$reads" "$bound_ms" "$verdict" "$bound_ms"
+    [[ "$verdict" != over ]] || failed=1
+  fi
 fi
 if ((reads < reads_wanted)); then
   printf '%s: %d reads, fewer than %d\n' "$full" "$reads" "$reads_wanted"

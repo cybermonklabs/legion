@@ -59,7 +59,6 @@ import {
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
-import { everyRow } from "./every-row";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -76,6 +75,7 @@ import {
   routeUrl,
   storedRepoParams,
 } from "./paths";
+import { everyProject } from "./project-pages";
 import { reachable, routeOf, unreachable } from "./reachability";
 
 import type {
@@ -591,11 +591,8 @@ const wholeStepTaskList = wholeList<PageOfStepTask, StepTask>({
   keptChanging: "The tasks kept changing while they were read. Try again.",
   keyOf: ({ task }) => task,
   limit: 200,
+  rowsMove: { mustEqual: ({ document, needs }) => [document, needs] },
   rowsOf: ({ items }) => items,
-  sameRow: (before, after) =>
-    (["document", "needs"] as const).every(
-      (field) => JSON.stringify(before[field]) === JSON.stringify(after[field])
-    ),
 });
 
 const agentMessagesPath = DISPATCH_TIMING_POST_ROUTES.live;
@@ -863,7 +860,6 @@ async function errorFrom(response: Response): Promise<ApiError> {
 }
 
 const REFERENCE_READS_IN_FLIGHT = 6;
-const PROJECTS_PAGE = 200;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -1463,12 +1459,8 @@ export class DispatchApiClient {
   }
 
   async listProjectDefaultAssignees(): Promise<ProjectDefaultAssignee[]> {
-    const projects = await everyRow((offset) =>
-      this.read(
-        "/api/v2/projects",
-        {},
-        { include: ["default_assignee"], limit: PROJECTS_PAGE, offset }
-      )
+    const projects = await everyProject((page) =>
+      this.read("/api/v2/projects", {}, { include: ["default_assignee"], ...page })
     );
     return projects.flatMap(({ default_assignee: assignee, key }) =>
       assignee === undefined ? [] : [{ assignee, project: key }]

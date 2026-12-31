@@ -433,6 +433,59 @@ access_fields() {
     cannot_measure "the log read holds no entries jq reads: $(head -c 300 "$work/jq" | tr '\n' ' ')"
 }
 
+# shellcheck disable=SC2154 # max_time_s is set by the look that sources this file
+metric_series() {
+  local metric="$1" labels="$2" from_s="$3" to_s="$4" filter status
+  printf -v filter '%s AND ' \
+    "metric.type=\"prometheus.googleapis.com/$metric/histogram\"" 'resource.type="prometheus_target"' \
+    "resource.labels.namespace=\"${LOGGING_NAMESPACE:-dispatch}\"" "$labels"
+  { printf 'Authorization: Bearer ' && gcloud auth print-access-token; } \
+    >"$work/google-auth" 2>"$work/gcloud" </dev/null ||
+    cannot_measure "gcloud auth print-access-token failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
+  status="$(curl --max-time "$max_time_s" -sS -G -H "@$work/google-auth" -o "$work/series" -w '%{http_code}' \
+    --data-urlencode "filter=${filter% AND }" \
+    --data-urlencode "interval.startTime=$(stamp "$from_s")" \
+    --data-urlencode "interval.endTime=$(stamp "$to_s")" \
+    "https://monitoring.googleapis.com/v3/projects/$LOGGING_PROJECT/timeSeries" \
+    2>"$work/curl" </dev/null)" ||
+    cannot_measure "Cloud Monitoring gave no answer for $metric: $(head -c 300 "$work/curl" | tr '\n' ' ')"
+  [[ "$status" == 200 ]] ||
+    cannot_measure "Cloud Monitoring answered HTTP $status for $metric: $(head -c 300 "$work/series" | tr '\n' ' ')"
+  jq -e '(.nextPageToken // "") == ""' "$work/series" >/dev/null 2>&1 ||
+    cannot_measure "Cloud Monitoring answered $metric in no JSON or in more than one page, and this look reads one page"
+}
+
+# shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
+window_forms='
+  def at: .interval.endTime | sub("\\.[0-9]+"; "") | fromdateiso8601;
+  def held($s): map(select(at <= $s)) | max_by(at) | .value.distributionValue;
+  def reads: .count // 0 | tonumber;
+  def slow:
+    if . == null then 0 else
+      (.bucketOptions.explicitBuckets.bounds | index($bound_ms / 1000)) as $last
+      | if $last == null then error("no bucket of the series ends at \($bound_ms) ms") else . end
+      | [(.bucketCounts // [])[$last + 1:][] | tonumber] | add // 0
+    end;
+  [.timeSeries[]? | .metric.labels.form as $form | .points | group_by(.interval.startTime)[]
+    | held($to) as $end | held($from) as $start
+    | {form: $form, reads: (($end | reads) - ($start | reads)), slow: (($end | slow) - ($start | slow))}]
+  | def sum(form; count): map(select(.form == form) | count) | add // 0;
+    "\(sum("full"; .reads)) \(sum("full"; .slow)) \(sum("summary"; .reads))"
+'
+
+# shellcheck disable=SC2034 # what this function sets is its answer, read by its caller
+# shellcheck disable=SC2154 # bound_ms is set by probe_numbers
+unchanged_forms() {
+  metric_series envoy_dispatch_priorities_request_duration_seconds \
+    'metric.labels.api="v2" AND metric.labels.code="3xx"' $(($1 - 300)) "$2"
+  jq -r --argjson from "$1" --argjson to "$2" --argjson bound_ms "$bound_ms" "$window_forms" \
+    "$work/series" >"$work/forms" 2>"$work/jq" ||
+    cannot_measure "the priorities series holds no counts jq reads: $(head -c 300 "$work/jq" | tr '\n' ' ')"
+  read -r unchanged_full unchanged_slow unchanged_summaries <"$work/forms"
+}
+
+p90_over() { (($2 > $1 - $(p90_rank "$1"))); }
+
 # shellcheck disable=SC2034 # $status and $elapsed are this function's answer, read by its caller
 request_numbers() {
   [[ "$2" =~ ^[0-9]+$ ]] || cannot_measure "$1 holds no status"

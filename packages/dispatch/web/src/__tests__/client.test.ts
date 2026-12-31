@@ -1345,15 +1345,28 @@ test("API client sends architecture source requests to their routes", async () =
   ]);
 });
 
-test("API client reads the default assignee of every project, page by page", async () => {
-  const projects = Array.from({ length: 201 }, (_, index) => ({
+interface ProjectDefault {
+  readonly default_assignee: string;
+  readonly key: string;
+}
+
+const stoodProjects = (count: number): ProjectDefault[] =>
+  Array.from({ length: count }, (_, index) => ({
     default_assignee: `person-${index}@example.com`,
     key: `P${index}`,
   }));
+
+const defaultsOf = (projects: readonly ProjectDefault[]) =>
+  projects.map((row) => ({ assignee: row.default_assignee, project: row.key }));
+
+function serveProjects(answers: (request: number) => readonly ProjectDefault[]) {
+  let request = 0;
   const stub = stubFetch(({ path }) => {
     const query = new URL(path, "http://dispatch.test").searchParams;
     const offset = Number(query.get("offset"));
     const limit = Number(query.get("limit"));
+    request += 1;
+    const projects = answers(request);
     return Response.json({
       items: projects.slice(offset, offset + limit),
       limit,
@@ -1361,14 +1374,34 @@ test("API client reads the default assignee of every project, page by page", asy
       total: projects.length,
     });
   });
+  return { api: createApiClient(stub.fetch), requests: stub.requests };
+}
 
-  expect(await createApiClient(stub.fetch).listProjectDefaultAssignees()).toEqual(
-    projects.map((row) => ({ assignee: row.default_assignee, project: row.key }))
-  );
-  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+test("API client reads the default assignee of every project, page by page", async () => {
+  const projects = stoodProjects(201);
+  const { api, requests } = serveProjects(() => projects);
+
+  expect(await api.listProjectDefaultAssignees()).toEqual(defaultsOf(projects));
+  expect(requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=0"],
-    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=200"],
+    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=199"],
   ]);
+});
+
+test("API client reads every project that stays when one goes between two pages", async () => {
+  const stood = stoodProjects(205);
+  const left = stood.filter(({ key }) => key !== "P3");
+  const { api } = serveProjects((request) => (request === 1 ? stood : left));
+
+  expect(await api.listProjectDefaultAssignees()).toEqual(defaultsOf(left));
+});
+
+test("the projects read fails when a project goes at every read", async () => {
+  const { api } = serveProjects((request) => stoodProjects(300 - request));
+
+  await expect(api.listProjectDefaultAssignees()).rejects.toThrow(
+    "The projects kept changing while they were read. Try again."
+  );
 });
 
 test("API client sends inline artifacts as JSON", async () => {
