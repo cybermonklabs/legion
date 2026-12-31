@@ -275,7 +275,7 @@ The Envoy listener answers a deploy entry's token `401`, because its verifier do
 ## A token's authority
 
 The answer of a trade and the answer of an introspection both carry `authority`, one JSON object that says what the token may do.
-A session cannot introspect its own token, and it needs the object to send to a role: the subject of a role send ends in the context id, a digest of the session's id and of every member of this object but `approve_only`, and the broker's NATS auth service grants that one subject to that session.
+A session cannot introspect its own token, and it needs the object to send to a role: the subject of a role send ends in the context id, a digest of the session's id and of every member of this object but `approve_only`, and the broker's NATS auth service grants that one subject to that session, unless its program is too old for the session's stored path.
 Both sides read the same values (`oauthwire.Authority`), which come from the claims that the token was minted with, so a later change of a setting or of a registration moves neither until the next trade.
 
 ```json

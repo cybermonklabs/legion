@@ -1,5 +1,5 @@
 {
-  "description": "A role send to the role service (src/envoy-native-role-service.ts and native's role_service.go). accepted: bodies that each codec's decoder takes and its encoder writes again as the same JSON; decode_only: the encoder refuses the value. refused: the accepted body named by from, with each path of set replaced and each path of unset removed, a dot between the tokens of a path, and the text that the decoder's refusal holds. texts: bodies that are no one JSON object of UTF-8 text, and sends whose authority is not the one text that the encoder writes for it, with the text that the refusal holds. bounds: the most bytes each decoder reads. authorities: validateRoleAuthority's verified caller, or null for a refusal. listener_contexts: listenerContextId. subjects: each caller's send subject and reply prefix. refused_callers and refused_subjects: no caller, and no subject of a caller. replies: whether a reply is the first subject's caller's own. may_send: roleScopeMaySend. service_on_behalf_of: roleServiceOnBehalfOf, what a service that sends as itself and a listener's ceiling state.",
+  "description": "A role send to the role service (src/envoy-native-role-service.ts and native's role_service.go). accepted: bodies that each codec's decoder takes and its encoder writes again as the same JSON; decode_only: the encoder refuses the value. refused: the accepted body named by from, with each path of set replaced and each path of unset removed, a dot between the tokens of a path, and the text that the decoder's refusal holds. texts: bodies that are no one JSON object of UTF-8 text, and sends whose authority is not the one text that the encoder writes for it, with the text that the refusal holds. bounds: the most bytes each decoder reads. authorities: validateRoleAuthority's verified caller, or null for a refusal. listener_contexts: listenerContextId. refused_listener_contexts: ceilings that listenerContextId refuses, each with that many generated projects, PROJ0000 onward, and the text that the refusal holds. subjects: each caller's send subject and reply prefix. refused_callers and refused_subjects: no caller, and no subject of a caller. replies: whether a reply is the first subject's caller's own. may_send: roleScopeMaySend. service_on_behalf_of: roleServiceOnBehalfOf, what a service that sends as itself and a listener's ceiling state.",
   "accepted": [
     {
       "name": "a direct scope",
@@ -612,7 +612,7 @@
       "set": {
         "scope.scope": "projects"
       },
-      "refusal": "is none of named, person, public, none, results, all"
+      "refusal": "scope is none of named, person, public, none, results, all"
     },
     {
       "name": "a scope of the word of a consented token",
@@ -620,7 +620,7 @@
       "set": {
         "scope.scope": "consented"
       },
-      "refusal": "is none of named, person, public, none, results, all"
+      "refusal": "scope is none of named, person, public, none, results, all"
     },
     {
       "name": "a scope whose read_only is no boolean",
@@ -885,7 +885,7 @@
       "set": {
         "delegated.kind": "listener"
       },
-      "refusal": "is none of session, dispatch, daemon, operator"
+      "refusal": "kind is none of session, dispatch, daemon, operator"
     },
     {
       "name": "a delegation of two tokens",
@@ -2844,6 +2844,22 @@
         "on_behalf_of": "person:alex@example.com"
       },
       "may_send": false
+    }
+  ],
+  "refused_listener_contexts": [
+    {
+      "name": "a ceiling longer than an authority",
+      "identity": "edge-a",
+      "ceiling": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": [],
+        "binding_generation": 0,
+        "on_behalf_of": "listener:edge-a"
+      },
+      "generated_projects": 2000,
+      "refusal": "an encoding"
     }
   ],
   "service_on_behalf_of": [
