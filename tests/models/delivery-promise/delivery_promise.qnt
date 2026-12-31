@@ -1535,6 +1535,7 @@ module deliveredTrace {
   action step = traceStep(settledWith("delivered"))
 }
 
+// Build key probe.
 module retentionTrace {
   import promise.*
   action init = initProfile("absence")
