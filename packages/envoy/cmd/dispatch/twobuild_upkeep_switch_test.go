@@ -582,6 +582,9 @@ func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedWindowTextAndCovers(t *test
 	t.Log("the window's gamma after a returned alpha was queued with its own time and embedded by the earlier build")
 	pendingText := switchWindowTitle + "\n\nA newly queued window on the switched schema."
 	waitForSwitchModelVector(t, run, "comment_block", pendingWindow, pendingText, identity, []string{pendingBlock})
+	upkeepWaitFor(t, run.database, "the earlier build to embed the unchanged window under its new model", `select exists (
+		select from embeddings where kind = 'comment_block' and id = $1 and embedding is not null and model = $2)
+		and not exists (select from embedding_queue where kind = 'comment_block' and id = $1)`, unchanged, identity)
 	requireSwitchBlockStates(t, run.database, comment.ID, map[string]string{
 		first: model.BlockEmbedded, incoming: model.BlockEmbedded, heading: model.BlockEmbedded, kept: model.BlockEmbedded,
 	}, run.earlier)
