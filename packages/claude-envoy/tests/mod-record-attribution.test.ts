@@ -393,8 +393,8 @@ test("a prompt whose Stop ends while its row is being saved gets no line", async
 
 const markedCard = (eventId: string): string =>
   addCardMarks(
-    `envoy:\n  id: ${eventId}\n  from: agent\n  summary: the build is green`,
-    { sessionId: "session", source: "agent", eventId, dedupeKey: `agent.other.${eventId}` },
+    `envoy:\n  id: ${eventId}\n  from: other\n  message: the build is green`,
+    { sessionId: "session", source: "agent", eventId, sender: "other", wordsDigest: eventId },
     "secret",
   )
 
