@@ -1526,3 +1526,128 @@ func requireBothPaths(t *testing.T, searches string, paths map[string]int) {
 			searches, paths[hiddenRowsWide], paths[hiddenRowsNarrow])
 	}
 }
+
+func TestHiddenRowsFixtureGraphBuildMatchesTheStockBuild(t *testing.T) {
+	ctx := context.Background()
+	base := hiddenRowsBaseFilled(t)
+	open := func() (*store.Store, string, string) {
+		database := storetest.OpenFilled(t, base)
+		apitest.SeedExec(t, database, "the meaning vector fill done",
+			`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatalf("make the graph partitions: %v", err)
+		}
+		var id, owner string
+		err := database.Pool.QueryRow(ctx, `update public.meaning_vectors set text_repeat = true
+			where project_key = 'HOME' and kind = 'document_block' and id = (
+				select id from public.meaning_vectors where project_key = 'HOME' and kind = 'document_block'
+				and not text_repeat and document_bits is not null order by id limit 1
+			) returning id, owner_id`).Scan(&id, &owner)
+		if err != nil || id == "" || owner == "" {
+			t.Fatalf("seed one wrong repeat mark on an eligible HOME document vector: %q, %v", id, err)
+		}
+		apitest.SeedExec(t, database, "one owed and one out-of-project repeat mark", `
+			insert into public.meaning_vectors_repeat_queue (project_key, kind, owner_id, queued_at)
+			values ('HOME', 'document_block', $1, '2000-01-01 UTC'), (null, 'document_block', $1, '2000-01-01 UTC')`, owner)
+		return database, id, owner
+	}
+	stock, id, owner := open()
+	fixture, fixtureID, fixtureOwner := open()
+	if id != fixtureID || owner != fixtureOwner {
+		t.Fatalf("the two copies planted different vectors: %q/%q and %q/%q", id, owner, fixtureID, fixtureOwner)
+	}
+	const vectors = `select jsonb_agg(to_jsonb(v) order by v.project_key, v.kind, v.id, v.model)::text from public.meaning_vectors v`
+	const queue = `select coalesce(jsonb_agg(to_jsonb(q) order by q.id), '[]')::text from public.meaning_vectors_repeat_queue q`
+	const catalog = `
+		from pg_index i join pg_inherits p on p.inhrelid = i.indrelid
+		join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+		where p.inhparent = 'public.meaning_vectors'::regclass and a.amname = 'hnsw'`
+	const indexes = `select jsonb_agg(jsonb_build_array(i.indexrelid::regclass::text, pg_get_indexdef(i.indexrelid),
+		i.indisready, i.indisvalid, i.indislive) order by i.indexrelid::regclass::text)::text` + catalog
+	read := func(database *store.Store, query string) string {
+		var result string
+		if err := database.Pool.QueryRow(ctx, query).Scan(&result); err != nil || result == "" {
+			t.Fatalf("read graph fixture state: %v", err)
+		}
+		return result
+	}
+	for _, query := range []string{vectors, queue} {
+		if read(fixture, query) != read(stock, query) {
+			t.Fatal("the two graph builds start with different vectors or queue rows")
+		}
+	}
+	const marked = `select text_repeat, document_bits is not null from public.meaning_vectors
+		where project_key = 'HOME' and kind = 'document_block' and id = $1`
+	const queued = `select count(*) filter (where project_key = 'HOME'), count(*) filter (where project_key is null)
+		from public.meaning_vectors_repeat_queue where kind = 'document_block' and owner_id = $1 and queued_at = '2000-01-01 UTC'`
+	check := func(database *store.Store, build string, repaired bool) {
+		t.Helper()
+		var repeat, bits bool
+		if err := database.Pool.QueryRow(ctx, marked, id).Scan(&repeat, &bits); err != nil || repeat != !repaired || bits != repaired {
+			t.Fatalf("%s: HOME document vector %s has text_repeat=%t and graph bits=%t (%v), want %t and %t", build, id, repeat, bits, err, !repaired, repaired)
+		}
+		var home, outside int
+		want := 1
+		if repaired {
+			want = 0
+		}
+		if err := database.Pool.QueryRow(ctx, queued, owner).Scan(&home, &outside); err != nil || home != want || outside != 1 {
+			t.Fatalf("%s: HOME and out-of-project markers are %d/%d (%v), want %d/1", build, home, outside, err, want)
+		}
+	}
+	want := func(database *store.Store) []string {
+		t.Helper()
+		var partitions []string
+		if err := database.Pool.QueryRow(ctx, `select array_agg(c.relname::text order by c.relname)
+			from pg_inherits i join pg_class c on c.oid = i.inhrelid
+			join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
+			where i.inhparent = 'public.meaning_vectors'::regclass and not `+store.HiddenProjectSQL).Scan(&partitions); err != nil {
+			t.Fatalf("read fixture graph partitions: %v", err)
+		}
+		for _, partition := range []string{"meaning_vectors_p_home", "meaning_vectors_p_side", "meaning_vectors_p_revk", "meaning_vectors_p_like"} {
+			if !slices.Contains(partitions, partition) {
+				t.Fatalf("graph partitions %v lack %s", partitions, partition)
+			}
+		}
+		var names []string
+		for _, partition := range partitions {
+			for _, kind := range store.MeaningGraphKinds {
+				names = append(names, store.MeaningGraphName(partition, kind.Key))
+			}
+		}
+		slices.Sort(names)
+		return names
+	}
+	check(stock, "stock before build", false)
+	check(fixture, "fixture before build", false)
+	build := func(database *store.Store, label string, create func() ([]string, error)) time.Duration {
+		t.Helper()
+		names := want(database)
+		start := time.Now()
+		got, err := create()
+		elapsed := time.Since(start)
+		slices.Sort(got)
+		if err != nil || len(names) == 0 || !slices.Equal(names, got) {
+			t.Fatalf("%s built %v (%v), want exactly %v", label, got, err, names)
+		}
+		var live bool
+		n := len(names)
+		if err := database.Pool.QueryRow(ctx, `select count(*) = $1 and bool_and(i.indisready and i.indisvalid and i.indislive)`+catalog, n).Scan(&live); err != nil || !live {
+			t.Fatalf("%s did not leave all %d expected live, valid and ready graphs: %v", label, n, err)
+		}
+		check(database, label, true)
+		return elapsed
+	}
+	stockTime := build(stock, "stock", func() ([]string, error) {
+		return stock.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+	})
+	fixtureTime := build(fixture, "fixture", func() ([]string, error) {
+		return fixture.BuildFixtureMeaningVectorIndexes(ctx)
+	})
+	for _, shape := range []struct{ name, query string }{{"vector rows", vectors}, {"repeat queue", queue}, {"graph definitions and readiness", indexes}} {
+		if got, want := read(fixture, shape.query), read(stock, shape.query); got != want {
+			t.Errorf("fixture %s differ from stock", shape.name)
+		}
+	}
+	t.Logf("GRAPH FIXTURE compared complete vectors, queue and graph catalog for %d graphs; wrong mark caught; stock=%s fixture=%s", len(want(stock)), stockTime, fixtureTime)
+}
