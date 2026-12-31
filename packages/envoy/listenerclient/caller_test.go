@@ -41,7 +41,7 @@ func wantError(t *testing.T, err error, code, applied string) *listenerclient.Er
 func TestKeyedWriteRetriesAndPreservesAnswerBytes(t *testing.T) {
 	f := listenerclienttest.New(t)
 	const route = "/v1/messages/send"
-	const wire = " {\"recipient\":\"target\",\"state\":\"connected\"}\n"
+	const wire = " {\"event_id\":\"e-1\",\"recipient\":\"target\",\"state\":\"connected\"}\n"
 	f.Script("POST", route, listenerclienttest.Answer{Drop: true}, listenerclienttest.Answer{Body: wire})
 	c := newCaller(t, listenerclient.Options{BaseURL: f.URL(), UserAgent: "envoy/1 session send"})
 	result, err := c.Send(t.Context(), listenerwire.SendRequest{TargetSession: "target", MessageBody: listenerwire.MessageBody{Message: "one message", IdempotencyKey: "send-7"}})
@@ -68,7 +68,7 @@ func TestWriteOutcomes(t *testing.T) {
 		name, raw, code, applied string
 		status, calls            int
 	}{
-		{"kept", `{"kept":true,"recipient":"target"}`, "KEPT", "yes", 202, 1},
+		{"kept", `{"event_id":"e-1","kept":true,"recipient":"target"}`, "KEPT", "yes", 202, 1},
 		{"refused", `{"code":"bad_source","error":"source refused","expected":["source_session"]}`, "bad_source", "no", 403, 1},
 		{"taken", `{"event_id":"held","dedupe_key":"agent-send:target:key","duplicate":true}`, "KEY_TAKEN", "conflict", 200, 1},
 		{"unconfirmed", `{"code":"maybe_stored","error":"did not answer"}`, "maybe_stored", "unknown", 503, 2},
@@ -101,7 +101,7 @@ func TestWriteOutcomes(t *testing.T) {
 
 func TestPublishKeepPresence(t *testing.T) {
 	f := listenerclienttest.New(t)
-	f.Script("POST", "/v1/messages/publish", listenerclienttest.Answer{Body: `{"topic":"notifications.team.test"}`})
+	f.Script("POST", "/v1/messages/publish", listenerclienttest.Answer{Body: `{"event_id":"e-1","topic":"notifications.team.test"}`})
 	c := newCaller(t, listenerclient.Options{BaseURL: f.URL()})
 	for i, tc := range listenerclienttest.KeepCases() {
 		_, err := c.Publish(t.Context(), listenerwire.PublishRequest{Topic: "notifications.team.test", Keep: tc.Keep, MessageBody: listenerwire.MessageBody{Message: "one"}})

@@ -1,6 +1,6 @@
 # session send: success in text, as the answer's bytes and with --fields; a kept message; an
-# unknown outcome; the body and key refusals; --message inside an agent session; and an agent
-# session of unknown identity, which sends nothing.
+# unknown outcome; answers that are no receipt; the body and key refusals; --message inside an
+# agent session; and an agent session of unknown identity, which sends nothing.
 env ENVOY_TEST_ANCESTRY=timer
 fake-start listener ENVOY_URL
 fake-route listener POST /v1/messages/send sent.route
@@ -29,6 +29,36 @@ envoy-exit 75 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello 
 stderr 'Applied: unknown'
 stderr 'Idempotency key: key-5'
 stderr 'Send it again with the same idempotency key'
+
+# A 2xx answer that is no listener receipt (no event_id) ends as an answer whose bytes cannot be
+# read does: the listener may hold the message and its answer was lost, and the key is named.
+fake-route listener POST /v1/messages/send unreadable.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-7 --json
+! stdout .
+stderr '"code":"INVALID_ANSWER"'
+stderr '"applied":"answer_lost"'
+stderr '"idempotency_key":"key-7"'
+
+fake-route listener POST /v1/messages/send empty-kept.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-8 --json
+! stdout .
+stderr '"code":"INVALID_ANSWER"'
+stderr '"applied":"answer_lost"'
+stderr '"idempotency_key":"key-8"'
+
+fake-route listener POST /v1/messages/send null-kept.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-9 --json
+! stdout .
+stderr '"code":"INVALID_ANSWER"'
+stderr '"applied":"answer_lost"'
+stderr '"idempotency_key":"key-9"'
+
+fake-route listener POST /v1/messages/send empty-sent.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-10 --json
+! stdout .
+stderr '"code":"INVALID_ANSWER"'
+stderr '"applied":"answer_lost"'
+stderr '"idempotency_key":"key-10"'
 
 envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key 'bad key'
 ! stdout .
@@ -70,6 +100,20 @@ second line
 [{"status":503,"body_file":"busy.json"}]
 -- busy.json --
 {"error":"busy"}
+-- unreadable.route --
+[{"body_file":"unreadable.json"}]
+-- unreadable.json --
+sent, perhaps
+-- empty-kept.route --
+[{"status":202,"body_file":"empty.json"}]
+-- null-kept.route --
+[{"status":202,"body_file":"null.json"}]
+-- empty-sent.route --
+[{"body_file":"empty.json"}]
+-- empty.json --
+{}
+-- null.json --
+null
 -- expect.json --
 [
   {"method":"POST","path":"/v1/messages/send","authorization":false,"body":{"source":"agent","message":"first line\nsecond line\n","idempotency_key":"key-1","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
@@ -77,5 +121,9 @@ second line
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-3","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-4","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-5","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
-  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-5","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}}
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-5","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-7","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-8","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-9","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-10","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}}
 ]

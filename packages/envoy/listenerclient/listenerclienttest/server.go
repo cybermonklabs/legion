@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -17,13 +18,18 @@ import (
 
 // Answer is one scripted HTTP response. Drop closes the connection after reading the request.
 // EchoCredentials answers Status with an APIError whose error text holds the request's
-// Authorization and DPoP headers, as a careless server might.
+// Authorization and DPoP headers, as a careless server might. Receipt answers a send (POST
+// /v1/messages/send) as the listener does: the stored message's receipt, whose event_id is the
+// stored message's, whose dedupe_key names the request's idempotency key
+// (contracts.AgentSendDedupeKey) and whose duplicate is true when an earlier request stored the
+// same key.
 type Answer struct {
 	Status          int
 	Header          http.Header
 	Body            string
 	Drop            bool
 	EchoCredentials bool
+	Receipt         bool
 }
 
 // Request records what the listener received.
@@ -42,12 +48,14 @@ type Server struct {
 	scripts     map[string][]Answer
 	credentials map[string]string
 	requests    []Request
+	effects     []Request
+	stored      map[string]string
 }
 
 // New starts a temporary listener.
 func New(t testing.TB) *Server {
 	t.Helper()
-	s := &Server{scripts: make(map[string][]Answer), credentials: make(map[string]string)}
+	s := &Server{scripts: make(map[string][]Answer), credentials: make(map[string]string), stored: make(map[string]string)}
 	s.server = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.server.Close)
 	return s
@@ -74,7 +82,26 @@ func (s *Server) Script(method, path string, answers ...Answer) {
 func (s *Server) Requests() []Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := slices.Clone(s.requests)
+	return cloneRequests(s.requests)
+}
+
+// Effects returns the messages the listener stored on path, as the listener keeps one message for
+// each idempotency key: each send or publish it read and answered with a status below 400, or
+// dropped after reading, whose key no earlier stored message on path holds.
+func (s *Server) Effects(path string) []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Request
+	for _, r := range s.effects {
+		if r.Path == path {
+			out = append(out, r)
+		}
+	}
+	return cloneRequests(out)
+}
+
+func cloneRequests(requests []Request) []Request {
+	out := slices.Clone(requests)
 	for i, r := range out {
 		out[i].Header = r.Header.Clone()
 		out[i].Body = slices.Clone(r.Body)
@@ -86,6 +113,10 @@ func (s *Server) Requests() []Request {
 	return out
 }
 
+func isMessage(path string) bool {
+	return path == "/v1/messages/send" || path == "/v1/messages/publish"
+}
+
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -93,17 +124,19 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.Method + " " + r.URL.Path
+	request := Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone(), Body: body}
+	var message listenerwire.SendRequest
+	readable := json.Unmarshal(body, &message) == nil
 	s.mu.Lock()
-	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone(), Body: body})
+	s.requests = append(s.requests, request)
 	owner, bound := s.credentials[r.Header.Get("Authorization")]
 	sequence := s.scripts[key]
 	if len(sequence) > 1 {
 		s.scripts[key] = sequence[1:]
 	}
 	s.mu.Unlock()
-	if bound && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/publish") {
-		var message listenerwire.MessageBody
-		if json.Unmarshal(body, &message) != nil {
+	if bound && isMessage(r.URL.Path) {
+		if !readable {
 			http.Error(w, "read message", 400)
 			return
 		}
@@ -118,16 +151,42 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if len(sequence) > 0 {
-		answer := sequence[0]
-		if answer.EchoCredentials {
-			echoed, _ := json.Marshal(listenerwire.APIError{Error: "refused " + r.Header.Get("Authorization") + " with proof " + r.Header.Get("DPoP"), Expected: []string{r.Header.Get("Authorization")}})
-			answer.Body = string(echoed)
-		}
-		reply(w, answer)
+	if len(sequence) == 0 {
+		http.NotFound(w, r)
 		return
 	}
-	http.NotFound(w, r)
+	answer := sequence[0]
+	eventID, duplicate := "", false
+	if isMessage(r.URL.Path) && (answer.Drop || answer.Status < 400) {
+		eventID, duplicate = s.store(request, message.IdempotencyKey)
+	}
+	if answer.EchoCredentials {
+		echoed, _ := json.Marshal(listenerwire.APIError{Error: "refused " + r.Header.Get("Authorization") + " with proof " + r.Header.Get("DPoP"), Expected: []string{r.Header.Get("Authorization")}})
+		answer.Body = string(echoed)
+	}
+	if answer.Receipt {
+		receipt, _ := json.Marshal(listenerwire.SendResponse{
+			Envelope:  listenerwire.Envelope{EventID: eventID, Source: "agent", Topic: contracts.LegacyAgentSubject(message.TargetSession), DedupeKey: contracts.AgentSendDedupeKey(message.TargetSession, message.IdempotencyKey)},
+			Recipient: message.TargetSession, State: "connected", Duplicate: duplicate,
+		})
+		answer.Body = string(receipt)
+	}
+	reply(w, answer)
+}
+
+func (s *Server) store(request Request, key string) (eventID string, duplicate bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := request.Path + " " + key
+	if eventID, duplicate = s.stored[held]; duplicate && key != "" {
+		return eventID, true
+	}
+	s.effects = append(s.effects, request)
+	eventID = "e-" + strconv.Itoa(len(s.effects))
+	if key != "" {
+		s.stored[held] = eventID
+	}
+	return eventID, false
 }
 
 func reply(w http.ResponseWriter, answer Answer) {

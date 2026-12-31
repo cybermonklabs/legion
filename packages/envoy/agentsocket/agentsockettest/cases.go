@@ -125,11 +125,10 @@ func NewLostWriteCase(t testing.TB, route string) *Server {
 	return s
 }
 
-// NewLostBeforeWriteCase is the retry rule for a local write to route: the socket closes the
-// connection after each of the first drops GET /session reads, before it answers, and then answers
-// A. No byte of the write goes out on a closed connection, so the client tries the write once
-// more, and no more: with one drop it writes once on its second connection; with two it writes
-// nothing and reports not_connected, after which a second try can help.
+// NewLostBeforeWriteCase is the socket wait of a local write to route: the socket closes the
+// connection after each of the first drops GET /session reads, before it answers, and then
+// answers session A. No byte of the write goes out on a closed connection, so the client keeps
+// dialling within its bound and writes once, on connection drops+1.
 func NewLostBeforeWriteCase(t testing.TB, route string, drops int) *Server {
 	t.Helper()
 	s := New(t)
@@ -138,6 +137,21 @@ func NewLostBeforeWriteCase(t testing.TB, route string, drops int) *Server {
 		answers = append(answers, Answer{Drop: true})
 	}
 	s.Script(http.MethodGet, "/session", append(answers, Session(sessionA, ""))...)
+	s.Script(http.MethodPost, route, Answer{Body: `{}`})
+	return s
+}
+
+// NewRefusedDialsCase is the socket wait of a local write to route: the socket refuses its first
+// refused connections, closing each before it reads a byte, or every connection when refused is
+// negative; after them GET /session answers session A and the write answers {}. No byte of the
+// write goes out on a refused connection, so the client keeps dialling within its bound: it
+// writes once, on connection refused+1, or, refused every time, writes nothing and reports
+// not_connected when the bound ends.
+func NewRefusedDialsCase(t testing.TB, route string, refused int) *Server {
+	t.Helper()
+	s := New(t)
+	s.RefuseDials(func(dial int) bool { return refused < 0 || dial <= refused })
+	s.Script(http.MethodGet, "/session", Session(sessionA, ""))
 	s.Script(http.MethodPost, route, Answer{Body: `{}`})
 	return s
 }
