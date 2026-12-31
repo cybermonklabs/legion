@@ -110,7 +110,7 @@ func witnessRetirementFile(ctx context.Context, dir int, observed legacyFile) (l
 	return observed, nil
 }
 
-func bindRetirementFiles(ctx context.Context, dir int, files []legacyFile, aliasesOnly bool) ([]legacyFile, error) {
+func bindRetirementFiles(ctx context.Context, dir int, kind retirementReceiptKind, files []legacyFile, aliasesOnly bool) ([]legacyFile, error) {
 	bound := slices.Clone(files)
 	for i, recorded := range files {
 		bound[i].Identity = retirementIdentity{}
@@ -130,7 +130,11 @@ func bindRetirementFiles(ctx context.Context, dir int, files []legacyFile, alias
 			if err != nil {
 				return nil, err
 			}
+			observation := retirementIdentitySame
 			if witness.Size != recorded.Size || witness.Digest != recorded.Digest {
+				observation = retirementFileChanged
+			}
+			if kind.decide(observation) == retirementRefuse {
 				return nil, fmt.Errorf("%w: content digest of %q differs from the unlink receipt", errRetirementUnknown, name)
 			}
 			bound[i].Identity = witness.Identity

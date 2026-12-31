@@ -15,6 +15,170 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+type retirementReceiptKind uint8
+
+const (
+	retirementNewTarget retirementReceiptKind = iota
+	retirementDiscoveryWitness
+	retirementConvertedRetry
+	retirementTokenlessRetry
+	retirementRequiredAlias
+	retirementPartialUnlink
+	retirementRollbackIntent
+	retirementCancelledRemoval
+	retirementCompletedRemoval
+)
+
+type retirementIdentityObservation uint8
+
+const (
+	retirementIdentitySame retirementIdentityObservation = iota
+	retirementIdentityChanged
+	retirementIdentityUnknown
+	retirementIdentityDuplicate
+	retirementAliasChanged
+	retirementFileChanged
+	retirementIdentityObservationCount
+)
+
+type retirementIdentityAction uint8
+
+const (
+	retirementRefuse retirementIdentityAction = iota
+	retirementWitness
+	retirementVerifyAndUnlink
+	retirementRestore
+	retirementRemoveRecoveryLinks
+	retirementDropRetry
+)
+
+type retirementIdentityRule [retirementIdentityObservationCount]retirementIdentityAction
+
+var retirementIdentityRules = [...]retirementIdentityRule{
+	retirementNewTarget:        {retirementIdentitySame: retirementWitness},
+	retirementDiscoveryWitness: {retirementIdentitySame: retirementVerifyAndUnlink},
+	retirementConvertedRetry:   {retirementIdentitySame: retirementVerifyAndUnlink},
+	retirementTokenlessRetry:   {retirementIdentitySame: retirementWitness, retirementIdentityChanged: retirementDropRetry, retirementAliasChanged: retirementDropRetry},
+	retirementRequiredAlias:    {retirementIdentitySame: retirementVerifyAndUnlink},
+	retirementPartialUnlink:    {retirementIdentitySame: retirementRestore, retirementAliasChanged: retirementRestore},
+	retirementRollbackIntent:   {retirementIdentitySame: retirementRestore, retirementAliasChanged: retirementRestore},
+	retirementCancelledRemoval: {retirementIdentitySame: retirementRemoveRecoveryLinks, retirementAliasChanged: retirementRemoveRecoveryLinks},
+	retirementCompletedRemoval: {retirementIdentitySame: retirementRemoveRecoveryLinks, retirementAliasChanged: retirementRemoveRecoveryLinks},
+}
+
+func (kind retirementReceiptKind) decide(observation retirementIdentityObservation) retirementIdentityAction {
+	return retirementIdentityRules[kind][observation]
+}
+
+func (r retirementRemoval) identityKind(marked bool) retirementReceiptKind {
+	switch {
+	case r.Complete:
+		return retirementCompletedRemoval
+	case r.Canceled:
+		return retirementCancelledRemoval
+	case r.Restoring:
+		return retirementRollbackIntent
+	case marked:
+		return retirementPartialUnlink
+	case r.requiredAlias() != "":
+		return retirementRequiredAlias
+	case r.RequiredAlias != "":
+		return retirementConvertedRetry
+	default:
+		return retirementDiscoveryWitness
+	}
+}
+
+func (r retirementRemoval) requiredAlias() string {
+	if r.RequiredAlias == filepath.Base(r.DirectoryPath) {
+		return ""
+	}
+	return r.RequiredAlias
+}
+
+func observeRetirementToken(expected, live string, err error) retirementIdentityObservation {
+	switch {
+	case err != nil:
+		return retirementIdentityUnknown
+	case live != expected:
+		return retirementIdentityChanged
+	default:
+		return retirementIdentitySame
+	}
+}
+
+func observeRetirementAlias(matches bool, err error) retirementIdentityObservation {
+	switch {
+	case err != nil:
+		return retirementIdentityUnknown
+	case !matches:
+		return retirementAliasChanged
+	default:
+		return retirementIdentitySame
+	}
+}
+
+type retirementTargetClaims struct {
+	removals map[string]retirementRemoval
+	tokens   map[string]string
+	retries  map[retirementIdentity]retirementDirectoryRetry
+}
+
+func (c retirementTargetClaims) addRemoval(name string, removal retirementRemoval) error {
+	token := removal.DirectoryToken
+	if token == "" {
+		return nil
+	}
+	if prior, ok := c.tokens[token]; ok && prior != name &&
+		removal.identityKind(false).decide(retirementIdentityDuplicate) == retirementRefuse {
+		return fmt.Errorf("%w: pending retirement targets share a directory token (%s)", errRetirementUnknown, retirementPrivatePaths([]string{prior, name}))
+	}
+	c.tokens[token] = name
+	return nil
+}
+
+func (c retirementTargetClaims) observesRetry(checkout string, checkoutDir int, live retirementIdentity) (bool, error) {
+	if _, claimed := c.retries[live]; claimed {
+		return true, nil
+	}
+	for _, retry := range c.retries {
+		if filepath.Dir(retry.Path) != checkout {
+			continue
+		}
+		matches, err := retirementDirectoryEntryMatches(checkoutDir, filepath.Base(retry.Path), live, unix.AT_SYMLINK_NOFOLLOW)
+		if err != nil {
+			return false, fmt.Errorf("%w: inspect retirement retry entry %q: %v", errRetirementUnknown, retry.Path, err)
+		}
+		if matches {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (c retirementTargetClaims) checkDiscoveryAliases(checkoutDir int, path, token string, live retirementIdentity, tokenless bool) error {
+	for _, removal := range c.removals {
+		if token != "" && token == removal.DirectoryToken {
+			continue
+		}
+		aliases := []string{removal.requiredAlias()}
+		if tokenless {
+			aliases = append(aliases, removal.Aliases...)
+		}
+		for _, alias := range aliases {
+			if !validRetirementEntryName(alias) {
+				continue
+			}
+			matches, err := retirementDirectoryEntryMatches(checkoutDir, alias, live, 0)
+			if matches || err != nil {
+				return fmt.Errorf("%w: cannot separate %q from pending retirement alias (%s): %v",
+					errRetirementUnknown, path, retirementPrivatePaths([]string{alias}), err)
+			}
+		}
+	}
+	return nil
+}
+
 func excludeRetirementTokens(ctx context.Context, checkout string) error {
 	common, err := retirementGitDirectory(ctx, checkout)
 	if err != nil {
@@ -244,7 +408,7 @@ func syncRetirementDirectoryToken(dir int, expected string) error {
 	if err != nil {
 		return err
 	}
-	if token != expected {
+	if retirementDiscoveryWitness.decide(observeRetirementToken(expected, token, nil)) == retirementRefuse {
 		return errors.New("CodeGraph directory token changed before syncing the directory")
 	}
 	return syncDirectory(fmt.Sprintf("/proc/self/fd/%d", dir))
@@ -325,10 +489,11 @@ func matchRetirementDirectory(token string, paths []string) (observedRetirementD
 			return observedRetirementDirectory{}, fmt.Errorf("%w: inspect possible directory alias (%s): %w",
 				errRetirementUnknown, retirementPrivatePaths([]string{path}), privateRetirementError(err))
 		}
-		if observed.token != token {
+		if retirementDiscoveryWitness.decide(observeRetirementToken(token, observed.token, nil)) == retirementRefuse {
 			continue
 		}
-		if match.path != "" && match.identity != observed.identity {
+		if match.path != "" && match.identity != observed.identity &&
+			retirementDiscoveryWitness.decide(retirementIdentityDuplicate) == retirementRefuse {
 			return observedRetirementDirectory{}, fmt.Errorf("%w: duplicate directory token at two directories (%s)",
 				errRetirementUnknown, retirementPrivatePaths([]string{match.path, observed.path}))
 		}
@@ -410,7 +575,7 @@ func pendingRetirementAt(queue, checkout string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%w: inspect pending receipt %q: %v", errRetirementUnknown, name, privateRetirementError(err))
 		}
-		if record.CheckoutToken != target.token {
+		if retirementDiscoveryWitness.decide(observeRetirementToken(target.token, record.CheckoutToken, nil)) == retirementRefuse {
 			continue
 		}
 		if !record.validName(entry.Name()) {
@@ -569,6 +734,13 @@ func (r retirementDirectoryRetry) changed(checkout string) error {
 	return fmt.Errorf("%w: %w at %q via %q", errRetirementUnknown, errRetirementRetryTargetChanged, r.Path, filepath.Join(checkout, r.Alias))
 }
 
+func (r retirementDirectoryRetry) checkDirectory(checkout string, live retirementIdentity) error {
+	if r.Identity != live && retirementTokenlessRetry.decide(retirementIdentityChanged) == retirementDropRetry {
+		return r.changed(checkout)
+	}
+	return nil
+}
+
 func (r retirementDirectoryRetry) check(checkout string, dir int) error {
 	if filepath.Dir(r.Path) != checkout {
 		return r.changed(checkout)
@@ -583,10 +755,10 @@ func (r retirementDirectoryRetry) check(checkout string, dir int) error {
 			flags = 0
 		}
 		matches, err := retirementDirectoryEntryMatches(dir, name, r.Identity, flags)
-		if err != nil {
+		switch retirementTokenlessRetry.decide(observeRetirementAlias(matches, err)) {
+		case retirementRefuse:
 			return fmt.Errorf("%w: inspect retirement retry entry %q: %v", errRetirementUnknown, filepath.Join(checkout, name), err)
-		}
-		if !matches {
+		case retirementDropRetry:
 			return r.changed(checkout)
 		}
 	}
@@ -621,7 +793,7 @@ func retirementIndexPath(checkout, name string, removal retirementRemoval, recor
 			}
 			return "", "", fmt.Errorf("inspect index alias (%s): %w", retirementPrivatePaths([]string{candidate}), privateRetirementError(err))
 		}
-		if recorded && observed.token != removal.DirectoryToken {
+		if recorded && removal.identityKind(false).decide(observeRetirementToken(removal.DirectoryToken, observed.token, nil)) == retirementRefuse {
 			mismatched = path
 			continue
 		}
