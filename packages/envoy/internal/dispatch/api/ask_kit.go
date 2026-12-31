@@ -8,7 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -37,20 +39,20 @@ func (s *server) answerPartiesReached(ctx context.Context, actor model.Actor, as
 	if len(named) == 0 {
 		return named
 	}
-	writer := postWriter{author: actor}
+	writer := conversations.PostWriter{Author: actor}
 	ask, err := s.AskReads().AskUnchecked(ctx, askID)
 	if err != nil {
 		slog.Warn("dispatch: read the request an answer names its parties on; every party it names stands",
 			"ask", askID, "error", err)
 		return named
 	}
-	writer.issueKey, writer.artifactID = ask.IssueKey, ask.ArtifactID
+	writer.IssueKey, writer.ArtifactID = ask.IssueKey, ask.ArtifactID
 	reached := slices.DeleteFunc(named, func(target string) bool {
 		route, err := model.ParseRoute(target)
 		if err != nil || route.Kind != "role" {
 			return false
 		}
-		_, _, reached, err := s.roleReach(ctx, writer, route.ID)
+		_, _, reached, err := (&conversations.Server{Server: s.Server}).RoleReach(ctx, writer, route.ID)
 		if err != nil {
 			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed; the party this answer names stands",
 				"ask", askID, "role", route.ID, "error", err)
@@ -93,7 +95,7 @@ func (s *server) openIssueAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openDocumentAsk(w http.ResponseWriter, r *http.Request) {
-	if owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted); ok {
+	if owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.askRoutes().Create(w, r, s.AskOwner(owner))
 	}
 }
@@ -103,7 +105,7 @@ func (s *server) listDocumentAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	first := &pgx.Batch{}
-	id, err := queueDocumentAskOwner(first, r)
+	id, err := documents.QueueDocumentAskOwner(first, r)
 	if err == nil {
 		err = s.Deps.Store.Pool.SendBatchInOneTrip(r.Context(), first).Close()
 	}
@@ -121,7 +123,7 @@ func (s *server) openIssueAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
-	if owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted); ok {
+	if owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.askRoutes().CreateV2(w, r, s.AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r))
 	}
 }
@@ -143,7 +145,7 @@ func (s *server) listDocumentAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	owner := s.AskOwner(core.DocumentOwner(id))
 	owner.Held = func(b *pgx.Batch) error {
-		_, err := queueDocumentAskOwner(b, r)
+		_, err := documents.QueueDocumentAskOwner(b, r)
 		return err
 	}
 	s.askRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))

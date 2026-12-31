@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -168,7 +169,7 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 					}
 				}
 				reported := envelope
-				settledAs, err := attempt.Settle(*api.NewSendOutcomeForTest(api.SendOutcomeFieldsForTest{EnvelopeID: &reported, Queued: true}))
+				settledAs, err := attempt.Settle(*conversations.NewSendOutcomeForTest(conversations.SendOutcomeFieldsForTest{EnvelopeID: &reported, Queued: true}))
 				if err != nil {
 					t.Fatalf("settle the attempt: %v", err)
 				}
@@ -433,7 +434,7 @@ func TestARepeatedNoticeOfAKeptDeliveryIsWordedByItsFirstRecordedEndInEitherOrde
 					reported := envelope
 					settle := func() string {
 						t.Helper()
-						settledAs, err := attempt.Settle(*api.NewSendOutcomeForTest(api.SendOutcomeFieldsForTest{EnvelopeID: &reported, Queued: true}))
+						settledAs, err := attempt.Settle(*conversations.NewSendOutcomeForTest(conversations.SendOutcomeFieldsForTest{EnvelopeID: &reported, Queued: true}))
 						if err != nil {
 							t.Fatalf("settle the attempt: %v", err)
 						}
@@ -569,7 +570,7 @@ func TestAKeptDeliverysErrorNamesTheNoticesKeepTimeInEitherOrder(t *testing.T) {
 					reported := envelope
 					settle := func() string {
 						t.Helper()
-						settledAs, err := attempt.Settle(*api.NewSendOutcomeForTest(api.SendOutcomeFieldsForTest{EnvelopeID: &reported, Queued: true}))
+						settledAs, err := attempt.Settle(*conversations.NewSendOutcomeForTest(conversations.SendOutcomeFieldsForTest{EnvelopeID: &reported, Queued: true}))
 						if err != nil {
 							t.Fatalf("settle the attempt: %v", err)
 						}
@@ -667,7 +668,7 @@ func TestAKeptDeliverysAttemptSettledAfterItsForwardNoticeWasReadEndsSent(t *tes
 					t.Fatalf("commit the outbox's record: %v", err)
 				}
 				reported := envelope
-				settledAs, err := attempt.Settle(*api.NewSendOutcomeForTest(api.SendOutcomeFieldsForTest{EnvelopeID: &reported, Queued: true}))
+				settledAs, err := attempt.Settle(*conversations.NewSendOutcomeForTest(conversations.SendOutcomeFieldsForTest{EnvelopeID: &reported, Queued: true}))
 				if err != nil {
 					t.Fatalf("settle the attempt: %v", err)
 				}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -204,7 +205,7 @@ func TestASessionAcceptsAQueuedAttemptAsItsTurn(t *testing.T) {
 			accepted.Code, apitest.ResponseCode(t, accepted), accepted.Body.String())
 	}
 	took := apitest.DecodeBody[apitest.AcceptedAttempt](t, accepted)
-	if took.State != "queued" || took.AcceptedAs == nil || *took.AcceptedAs != api.AcceptedAsUserTurnForTest ||
+	if took.State != "queued" || took.AcceptedAs == nil || *took.AcceptedAs != conversations.AcceptedAsUserTurnForTest ||
 		took.Body != "Take this as your turn." {
 		t.Fatalf("the accepted attempt = %#v, want the queued attempt taken as a user turn", took)
 	}
@@ -668,9 +669,9 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 		t.Fatalf("liveness of a stopped holder = %#v, want fetched with no holder", liveness)
 	}
 
-	found := api.ServerResolveDeliveryTargetForTest(direct, ctx, *api.NewPostWriterForTest(api.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: "alice"}}), model.Route{Kind: "session", ID: "s1"}, "steer")
-	if api.DeliveryTargetSessionIDForTest(&found) != "s1" || api.DeliveryTargetResolveErrorForTest(&found) != "" {
-		t.Fatalf("a delivery resolved s1 as (%q, %q), want it resolved with no error", api.DeliveryTargetSessionIDForTest(&found), api.DeliveryTargetResolveErrorForTest(&found))
+	found := api.ServerResolveDeliveryTargetForTest(direct, ctx, *conversations.NewPostWriterForTest(conversations.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: "alice"}}), model.Route{Kind: "session", ID: "s1"}, "steer")
+	if conversations.DeliveryTargetSessionIDForTest(&found) != "s1" || conversations.DeliveryTargetResolveErrorForTest(&found) != "" {
+		t.Fatalf("a delivery resolved s1 as (%q, %q), want it resolved with no error", conversations.DeliveryTargetSessionIDForTest(&found), conversations.DeliveryTargetResolveErrorForTest(&found))
 	}
 }
 

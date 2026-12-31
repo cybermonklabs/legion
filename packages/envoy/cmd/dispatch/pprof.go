@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
+const pprofBodyLimit = 1 << 10
+
 func pprofAddress(env settingValues) (string, error) {
 	port, set, err := integerSetting(env, "DISPATCH_PPROF_PORT")
 	if err != nil || !set {
@@ -27,10 +29,9 @@ func pprofHandler() http.Handler {
 	mux.HandleFunc("/debug/pprof/", pprof.Index)
 	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
 	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	mux.Handle("/debug/vars", expvar.Handler())
-	return mux
+	return http.MaxBytesHandler(mux, pprofBodyLimit)
 }
 
 func publishRoomFigures(service *docs.Service) {

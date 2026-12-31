@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,9 +28,9 @@ const (
 
 var connectedOnlyPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
 
-func keptFor(found *api.DeliveryTargetForTest) string {
-	if redirect := api.DeliveryTargetRedirectForTest(found); redirect != nil {
-		return api.HandoffRedirectKeepForRoleForTest(redirect)
+func keptFor(found *conversations.DeliveryTargetForTest) string {
+	if redirect := conversations.DeliveryTargetRedirectForTest(found); redirect != nil {
+		return conversations.HandoffRedirectKeepForRoleForTest(redirect)
 	}
 	return ""
 }
@@ -302,18 +303,18 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			}
 			if r.connectedOnly {
 				roleTarget := "role:" + r.role
-				alice := *api.NewPostWriterForTest(api.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: "alice"}})
+				alice := *conversations.NewPostWriterForTest(conversations.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: "alice"}})
 				found := api.ServerResolveDeliveryTargetForTest(served, t.Context(), alice, model.Route{Kind: "role", ID: r.role}, "aside")
-				if keptFor(&found) != r.role || api.DeliveryTargetResolveErrorForTest(&found) != "" {
+				if keptFor(&found) != r.role || conversations.DeliveryTargetResolveErrorForTest(&found) != "" {
 					t.Fatalf("the role resolves to %+v, want it kept for %s", found, r.role)
 				}
-				resolved := api.NewResolvedDeliveryForTest(api.ResolvedDeliveryFieldsForTest{
-					Target: api.ResolvedMentionForTest(roleTarget, "aside", found), Route: roleTarget, Post: connectedOnlyPost,
+				resolved := conversations.NewResolvedDeliveryForTest(conversations.ResolvedDeliveryFieldsForTest{
+					Target: conversations.ResolvedMentionForTest(roleTarget, "aside", found), Route: roleTarget, Post: connectedOnlyPost,
 					Body: "Who holds this?", IdempotencyKey: "connected-only:aside",
 				})
-				*api.ResolvedDeliveryConnectedOnlyForTest(resolved) = true
-				outcome := api.ServerSendResolvedDeliveryForTest(served, t.Context(), *api.NewPreparedDeliveryForTest(*resolved))
-				if api.SendOutcomeFailureForTest(&outcome) != r.failure || api.SendOutcomeEnvelopeIDForTest(&outcome) != nil || api.SendOutcomeQueuedForTest(&outcome) {
+				*conversations.ResolvedDeliveryConnectedOnlyForTest(resolved) = true
+				outcome := api.ServerSendResolvedDeliveryForTest(served, t.Context(), *conversations.NewPreparedDeliveryForTest(*resolved))
+				if conversations.SendOutcomeFailureForTest(&outcome) != r.failure || conversations.SendOutcomeEnvelopeIDForTest(&outcome) != nil || conversations.SendOutcomeQueuedForTest(&outcome) {
 					t.Fatalf("the connected-only send = %+v, want it refused %q with nothing kept", outcome, r.failure)
 				}
 				if published := listener.Published(); len(published) != 0 {
@@ -322,18 +323,18 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 				return
 			}
 			if r.post.author.ID != "" {
-				fields := api.PostWriterFieldsForTest{Author: r.post.author, IssueKey: new(r.post.issue)}
+				fields := conversations.PostWriterFieldsForTest{Author: r.post.author, IssueKey: new(r.post.issue)}
 				if r.post.onDocument {
-					fields = api.PostWriterFieldsForTest{Author: r.post.author, ArtifactID: new(documents[r.post.issue])}
+					fields = conversations.PostWriterFieldsForTest{Author: r.post.author, ArtifactID: new(documents[r.post.issue])}
 				}
-				found := api.ServerResolveDeliveryTargetForTest(served, t.Context(), *api.NewPostWriterForTest(fields), model.Route{Kind: "role", ID: r.role}, "aside")
+				found := api.ServerResolveDeliveryTargetForTest(served, t.Context(), *conversations.NewPostWriterForTest(fields), model.Route{Kind: "role", ID: r.role}, "aside")
 				switch r.want {
 				case keptForTheRole:
-					if keptFor(&found) != r.role || api.DeliveryTargetResolveErrorForTest(&found) != "" {
+					if keptFor(&found) != r.role || conversations.DeliveryTargetResolveErrorForTest(&found) != "" {
 						t.Fatalf("the role resolves to %+v, want it kept for %s", found, r.role)
 					}
 				case failedAtTheRole:
-					if api.DeliveryTargetRedirectForTest(&found) != nil || api.DeliveryTargetResolveErrorForTest(&found) != r.failure {
+					if conversations.DeliveryTargetRedirectForTest(&found) != nil || conversations.DeliveryTargetResolveErrorForTest(&found) != r.failure {
 						t.Fatalf("the role resolves to %+v, want the listener's no-holder answer %q", found, r.failure)
 					}
 				default:

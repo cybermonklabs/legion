@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -45,7 +46,7 @@ func TestAReadTheRoleReachNeedsThatFailsIsRetriedAndNeverRefuses(t *testing.T) {
 	asking.RoleSender = &toldRoleSender{}
 	reading := testserver.DirectServer(asking)
 
-	writer := *api.NewPostWriterForTest(api.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: apitest.RestrictedCarol}})
+	writer := *conversations.NewPostWriterForTest(conversations.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: apitest.RestrictedCarol}})
 	route := model.Route{Kind: "role", ID: privateReachRole}
 	refused := listenerwire.NoRoleHolderError(privateReachRole)
 	for _, row := range []struct {
@@ -55,33 +56,33 @@ func TestAReadTheRoleReachNeedsThatFailsIsRetriedAndNeverRefuses(t *testing.T) {
 		retried bool
 	}{
 		{name: "the writer does not see the role's project", served: reading, want: refused},
-		{name: "the store answers nothing", served: broken, want: api.StoreReadPrefixForTest, retried: true},
+		{name: "the store answers nothing", served: broken, want: conversations.StoreReadPrefixForTest, retried: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			target := api.ServerResolveDeliveryTargetForTest(row.served, t.Context(), writer, route, "aside")
-			held := api.ResolvedMentionForTest("role:"+privateReachRole, "aside", target)
+			held := conversations.ResolvedMentionForTest("role:"+privateReachRole, "aside", target)
 			switch {
 			case row.retried && !strings.HasPrefix(held.ResolveError, row.want):
 				t.Fatalf("the attempt failed %q, want it to begin %q", held.ResolveError, row.want)
 			case !row.retried && held.ResolveError != row.want:
 				t.Fatalf("the attempt failed %q, want %q", held.ResolveError, row.want)
 			}
-			if !api.ResolvedMentionReachHeldForTest(&held) || held.SessionID != nil {
+			if !conversations.ResolvedMentionReachHeldForTest(&held) || held.SessionID != nil {
 				t.Errorf("the attempt is for session %q and holds the reach mark %v, want no session and the mark",
-					core.DerefForTest(held.SessionID), api.ResolvedMentionReachHeldForTest(&held))
+					core.DerefForTest(held.SessionID), conversations.ResolvedMentionReachHeldForTest(&held))
 			}
-			if retried := api.RetryableDeliveryFailureForTest(held.ResolveError); retried != row.retried {
+			if retried := conversations.RetryableDeliveryFailureForTest(held.ResolveError); retried != row.retried {
 				t.Errorf("a later pass retries %q: %v, want %v", held.ResolveError, retried, row.retried)
 			}
-			audience := api.NewResolvedDeliveryForTest(api.ResolvedDeliveryFieldsForTest{
+			audience := conversations.NewResolvedDeliveryForTest(conversations.ResolvedDeliveryFieldsForTest{
 				Target: held, Route: "role:" + privateReachRole,
 				Post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "m-reach"},
 			})
-			*api.ResolvedDeliveryProjectForTest(audience) = apitest.PrivateTestProject
+			*conversations.ResolvedDeliveryProjectForTest(audience) = apitest.PrivateTestProject
 			prepared, outcome := api.ServerPrepareDeliveryAudienceForTest(row.served, t.Context(), *audience)
-			if api.SendOutcomeFailureForTest(&outcome) != held.ResolveError || api.PreparedDeliveryThroughRoleServiceForTest(&prepared) {
+			if conversations.SendOutcomeFailureForTest(&outcome) != held.ResolveError || conversations.PreparedDeliveryThroughRoleServiceForTest(&prepared) {
 				t.Errorf("the send of the post is %+v (through the role service: %v), want it held at %q",
-					outcome, api.PreparedDeliveryThroughRoleServiceForTest(&prepared), held.ResolveError)
+					outcome, conversations.PreparedDeliveryThroughRoleServiceForTest(&prepared), held.ResolveError)
 			}
 		})
 	}
@@ -129,7 +130,7 @@ func TestAResumedAttemptForARoleAsksTheWriterRuleAgain(t *testing.T) {
 	apitest.SeedRestrictedCarol(t, handler, database, deps)
 	served := testserver.DirectServer(deps)
 	stored := listenerwire.NoRoleHolderError(privateReachRole)
-	target := api.ResolvedMention{Target: "role:" + privateReachRole, Delivery: "aside"}
+	target := conversations.ResolvedMention{Target: "role:" + privateReachRole, Delivery: "aside"}
 	for _, row := range []struct {
 		writer string
 		held   bool
@@ -140,13 +141,13 @@ func TestAResumedAttemptForARoleAsksTheWriterRuleAgain(t *testing.T) {
 		t.Run(row.writer, func(t *testing.T) {
 			pending := &model.CommentDelivery{Delivery: "aside", ResolveError: &stored}
 			resumed, failure := api.ServerMentionResolutionForForTest(served, t.Context(),
-				*api.NewPostWriterForTest(api.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: row.writer}}), target, pending)
+				*conversations.NewPostWriterForTest(conversations.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: row.writer}}), target, pending)
 			if core.DerefForTest(failure) != stored || resumed.ResolveError != stored || resumed.SessionID != nil {
 				t.Fatalf("the resumed attempt of %s is %q (failure %q, session %q), want the stored %q with no session",
 					row.writer, resumed.ResolveError, core.DerefForTest(failure), core.DerefForTest(resumed.SessionID), stored)
 			}
-			if api.ResolvedMentionReachHeldForTest(&resumed) != row.held {
-				t.Errorf("the resumed attempt of %s holds the reach mark %v, want %v", row.writer, api.ResolvedMentionReachHeldForTest(&resumed), row.held)
+			if conversations.ResolvedMentionReachHeldForTest(&resumed) != row.held {
+				t.Errorf("the resumed attempt of %s holds the reach mark %v, want %v", row.writer, conversations.ResolvedMentionReachHeldForTest(&resumed), row.held)
 			}
 		})
 	}
