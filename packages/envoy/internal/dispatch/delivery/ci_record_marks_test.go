@@ -79,11 +79,14 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 	storeMarksHead(t, ctx, pool, marksRepo, sentinelPull, watchH1, "open", watchSentinel)
 	storeMarksHead(t, ctx, pool, marksOtherRepo, unheldPull, watchH1, "open", "")
 	r := &recordWatchRig{t: t, ctx: ctx, pool: pool, url: url}
+	// An attach counts once the hook has returned, so a test that awaits it finds what between
+	// wrote already in the bucket, ahead of any write of its own: the watch applies a barrier
+	// written after it only once it has applied between's write.
 	hook := func() {
-		r.attaches.Add(1)
 		if between := r.between.Swap(nil); between != nil {
 			(*between)()
 		}
+		r.attaches.Add(1)
 	}
 	tuningFor(t).recordWatchAttached.Store(&hook)
 	return r
