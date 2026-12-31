@@ -127,6 +127,11 @@ function answerFor(
       return query.has("limit")
         ? response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 })
         : response([{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }]);
+    case "GET /api/v2/projects/CORE/issues":
+      return response({
+        items: [{ key: "CORE-1", eligible: true, blocked_by: [], open_asks: 0 }],
+        total: 1,
+      });
     case "POST /api/v1/delivery-rank":
       return response({
         order: [

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
@@ -17,7 +18,7 @@ import (
 func (s *server) readsWithItsListedProject(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, _ := core.AdmittedCallerOf(r)
-		if viewer, carried := core.ViewerFrom(r.Context()); carried && core.WritesByItsListAlone(caller.Credential) {
+		if viewer, carried := core.ViewerFrom(r.Context()); carried && access.WritesByItsListAlone(caller.Credential) {
 			listed, err := s.CallerProject(r)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
