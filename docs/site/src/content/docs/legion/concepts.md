@@ -88,8 +88,9 @@ cluster or a pane under tmux.
 A person reaches it through Dispatch.
 The daemon wakes it when something needs a judgment no tree owns:
 
-- a `triage` issue labelled `legion` by an agent session, to admit, park or leave to you (a
-  person's label is queued by the daemon: the issue moves to `todo` without the controller);
+- a `triage` issue with no parent or a parent of another project, labelled `legion` by an agent
+  session, to admit, park or leave to you (a person's label on such an issue is queued by the
+  daemon: the issue moves to `todo` without the controller);
 - a tree its own architect escalated, or one whose architect ran out of launches.
 
 The daemon also wakes it when an admission slot frees and on a timer, every
@@ -218,7 +219,10 @@ An ordinary dependent of a separately merging task waits for its delivery.
 A check or a join can use the reported revision before it merges.
 Use an explicit `joiner` task to combine multiple unmerged inputs and resolve conflicts at their recorded revisions.
 
-The document writer accepts `role`, `agent`, `model` and same-document `attests`.
+By default, this release of Dispatch refuses a write that brings `role`, `agent`, `model`, `fixes_defect` or `attests` into a document that holds none of that field.
+A document that holds one keeps it, and takes it on its other tasks too.
+Where the Dispatch servers of a deployment run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, an agent can write all five through the API.
+The next release takes them by default.
 The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
 Leave `workspace` and `pull_request` out of authored plans until the deployment supports writing and using them.
 
@@ -391,11 +395,11 @@ An issue gets the label in one of three ways:
 A free slot stays free until an issue gets the label one of these ways: the controller never takes
 one on its own.
 
-A child issue under a parent of its own project needs no label: it runs under its tree once the
-root is admitted. An issue under a parent of another project is the top of a tree of its own, and
-runs only with its own `legion` label, in its own project. Taking the label
-off a waiting root takes it out of line; a person or the controller taking it off a running tree
-stops the tree as a move to `backlog` does.
+A child issue needs its own `legion` label, as a root does: a child in `todo` without the label is
+not admitted, even under an admitted root, because the parent's label does not carry to it. An issue
+under a parent of another project is the top of a tree of its own, and runs in its own project.
+Taking the label off a waiting root takes it out of line; a person or the controller taking it off a
+running tree stops the tree as a move to `backlog` does.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
@@ -506,6 +510,10 @@ The handoff is available through `dispatch handoff-read` where the task records 
 
 An agent can report when the daemon is unavailable.
 When Dispatch is unavailable, the worker keeps the report pending until it can be delivered.
+A report that needs a pull request observation stays pending until Dispatch records the matching event.
+Dispatch can follow a rename when the launch, earlier evidence, or the project's saved record identifies the repository.
+If none establishes the repository ID, Dispatch uses a complete observation of the pull under the launch's repository name. A newer complete observation under that name from another repository keeps the report pending.
+After a rename, a new launch that names the current repository can report from the events under that name.
 Retrying an accepted report with the same identity returns its receipt.
 A report for a stopped or superseded attempt can remain readable as history without progressing the current work.
 
@@ -591,16 +599,18 @@ branch sets `PR_BODY`, and one that wants the title alone sets `BLANK`.
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
 bypasses none of them and waits for a review only a person can give. Where the base requires
-Dispatch's merge window, `merge-window`, the merger reads it before it merges or enqueues: the
-newest run of the App the base's rules require for it, or of any App while the rules name no App for
-it. A successful verdict lets the merge proceed.
+Dispatch's merge window, `Legion merge order` or `merge-window`, the merger reads it before it
+merges or enqueues: the latest `Legion merge order` run of the App the base's rules require for it,
+or of any App while the rules name no App for it, and the latest `merge-window` run the same way
+only where that read succeeds and finds no `Legion merge order` run. A successful verdict lets the
+merge proceed, and a head with no run of either name waits.
 Where the base leaves the check advisory, the merger does not wait for it.
 `action_required` means Dispatch could not judge the pull request with the facts it could read.
 When the check is required, the merger waits for it to pass or for the next read if GitHub did not answer.
 `Held by`, `Waiting for the queue cap:` and `Waiting for #` name a holder, a full queue and a lower stack layer respectively.
 A pull request already in the merge queue stays there.
-To see every settlement at the head commit through GitHub's REST API, use `check_name=merge-window&filter=all`.
-With `check_name=merge-window` alone, GitHub returns the latest result.
+To see every settlement of `Legion merge order` or `merge-window` at the head commit through GitHub's REST API, add `filter=all` to the read: `check_name=Legion%20merge%20order&filter=all` or `check_name=merge-window&filter=all`.
+With the check's name alone, GitHub returns the latest result by `completed_at`, which is the run the merger reads; the highest run id is not always the newest verdict.
 On an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review,
 the merger also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
@@ -934,7 +944,7 @@ Dispatch-routed human comment or answer reaches the live session.
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, Legion sends the next look to the role the check records.
 It starts that role if needed. It sends no look to another role.
-If a closed tree or a pod that needs operator action prevents the start, Legion tells the controller once for that check.
+If a closed tree prevents the start, Legion logs that the look ended without a report and tells nobody: no architect runs on the issue then, and the controller gets no notice of it.
 At each ordinary retry time, Legion checks whether the same condition still holds without opening a look.
 When it clears, the next retry opens a look. The start can use the usual wait for automatic pod replacement.
 The check still tries its last look at its bound.
@@ -942,7 +952,11 @@ A time less than 60 seconds ahead becomes 60 seconds ahead.
 A time at or after the check's own bound starts no look of its own, because the look at that bound already stands.
 Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
-A boot can reissue the current look if its only saved task cannot reach the role that reports it.
+A boot that runs another release than the project's last boot, or a release either boot did not record,
+can reissue the current look with a new look identifier: when the open look has none, as the first look
+of a check that an upgrade made from a saved wait has, or when a queued start of the check's role or a
+task that a claim holds is for the current look of this check but names no look identifier or an old
+one, or is held by a claim of another role, and no such start or task fits the current look.
 No time ends a look:
 it ends when its agent reports it, when the agent's claim fails, when its start is held as above,
 or when the check closes,
