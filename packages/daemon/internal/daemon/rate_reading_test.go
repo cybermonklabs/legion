@@ -137,13 +137,7 @@ func rateStandInWithAnswer(t *testing.T, listed map[string][]rateInstallation, a
 			}
 			entries := make([]string, 0, len(installations))
 			for _, installation := range installations {
-				permissions, _ := json.Marshal(listedPermissions(installation))
-				since := "null"
-				if installation.suspended {
-					since = `"2026-11-14T08:00:00Z"`
-				}
-				entries = append(entries, fmt.Sprintf(`{"id":%s,"app_slug":%q,"account":{"login":%q},"permissions":%s,"suspended_at":%s}`,
-					installation.id, rateSlugs[app], installation.owner, permissions, since))
+				entries = append(entries, rateInstallationObject(app, installation))
 			}
 			fmt.Fprintf(w, "[%s]", strings.Join(entries, ","))
 		case strings.HasPrefix(r.URL.Path, "/repos/") && strings.HasSuffix(r.URL.Path, "/installation"):
@@ -184,7 +178,14 @@ func rateStandInWithAnswer(t *testing.T, listed map[string][]rateInstallation, a
 			mintedToken(w, token, exchangeBody(t, r))
 		case strings.HasPrefix(r.URL.Path, "/app/installations/"):
 			id := strings.TrimPrefix(r.URL.Path, "/app/installations/")
-			fmt.Fprintf(w, `{"id":%s,"permissions":{"actions":"write","attestations":"read","checks":"write","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"write","statuses":"write","workflows":"write"},"suspended_at":null}`, id)
+			github.mu.Lock()
+			installation, known := github.byID[id]
+			github.mu.Unlock()
+			if !known {
+				githubtest.Unexpected(t, w, r)
+				return
+			}
+			fmt.Fprint(w, rateInstallationObject(jwtIssuer(t, r), installation))
 		default:
 			installation, ok := github.installationOf(r)
 			if !ok {
@@ -197,6 +198,16 @@ func rateStandInWithAnswer(t *testing.T, listed map[string][]rateInstallation, a
 		}
 	}})
 	return github
+}
+
+func rateInstallationObject(app string, installation rateInstallation) string {
+	permissions, _ := json.Marshal(listedPermissions(installation))
+	since := "null"
+	if installation.suspended {
+		since = `"2026-11-14T08:00:00Z"`
+	}
+	return fmt.Sprintf(`{"id":%s,"app_slug":%q,"account":{"login":%q},"permissions":%s,"suspended_at":%s}`,
+		installation.id, rateSlugs[app], installation.owner, permissions, since)
 }
 
 func (g *rateGitHub) list(app string, installations ...rateInstallation) {
