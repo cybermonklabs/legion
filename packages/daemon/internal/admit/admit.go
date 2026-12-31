@@ -3402,7 +3402,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		if err != nil {
 			return nil, err
 		}
-		for _, summary := range parentsFirst(held) {
+		for _, summary := range parentsFirst(held[:0]) {
 			var outcome summaryOutcome
 			if applied, found := withoutAdmission[summary.Key]; found {
 				if a.summaryOutdated(summary, applied) {
