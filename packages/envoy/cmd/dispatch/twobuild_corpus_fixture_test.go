@@ -182,7 +182,7 @@ func startCorpusPostgres(t *testing.T, fixture *corpusFixture) *store.Store {
 			t.Error(err)
 		}
 	})
-	command := exec.Command("bash", runfile(fixture.Launcher), "-c", "listen_addresses=", "-c", "unix_socket_directories="+work)
+	command := exec.CommandContext(t.Context(), "bash", runfile(fixture.Launcher), "-c", "listen_addresses=", "-c", "unix_socket_directories="+work)
 	command.Env = append(os.Environ(),
 		"PORT=5432", "TEST_TMPDIR="+work, "TEST_UNDECLARED_OUTPUTS_DIR=", "RUNFILES_DIR=/",
 		"POSTGRES="+runfile(fixture.Postgres), "LOCALE_CTYPE="+runfile(fixture.LocaleCType),
