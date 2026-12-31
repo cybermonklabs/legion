@@ -407,6 +407,7 @@ func inUserNamespaces(pid int, roles []unix.Stat_t) (descendant, bool, error) {
 	return process, in, err
 }
 
+// waitForGroup waits for the first process of a group, ends the others and waits until none is left.
 func waitForGroup(cmd *exec.Cmd) error {
 	group := cmd.Process.Pid
 	for {
@@ -416,5 +417,10 @@ func waitForGroup(cmd *exec.Cmd) error {
 		}
 	}
 	_ = syscall.Kill(-group, syscall.SIGKILL)
-	return cmd.Wait()
+	err := cmd.Wait()
+	for !errors.Is(syscall.Kill(-group, 0), syscall.ESRCH) {
+		_, _ = syscall.Wait4(-group, nil, syscall.WNOHANG, nil) // At the launcher's own end nothing else takes its orphans.
+		time.Sleep(10 * time.Millisecond)
+	}
+	return err
 }
