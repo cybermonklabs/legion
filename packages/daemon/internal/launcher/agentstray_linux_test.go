@@ -485,6 +485,40 @@ func failedStart(t *testing.T, unseen bool) *strayRig {
 	return a
 }
 
+// TestAPodsLauncherSaysThatAStartThatRanNoProgramHasEnded has the start of a role in a pod fail. No exit
+// names that start, and its task waits until the launcher says that nothing of it is left. A run that did
+// not ask for the end of its scope gets no such word.
+func TestAPodsLauncherSaysThatAStartThatRanNoProgramHasEnded(t *testing.T) {
+	t.Parallel()
+	const role = "a"
+	a := &strayRig{agentLive: newNamespacedAgentLive(t)}
+	order := a.order(role, strayGeneration)
+	order.TaskScope = true
+	order.Agent.SkillInstaller = filepath.Join(a.state, "installer")
+	if err := execfile.Write(order.Agent.SkillInstaller, []byte("#!/bin/sh\nstate="+a.state+"\n"+writer+
+		"\nsetsid /bin/sh -c \"$write\" \"$state/job\" </dev/null >/dev/null 2>&1 &\nuntil [ -s \"$state/job\" ]; do sleep 0.05; done; exit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if result := a.conn.start(order); result.OK || a.written(t, "job") == 0 {
+		t.Fatalf("the start was answered %#v and its installer's job wrote %d bytes, so this test shows nothing", result, a.written(t, "job"))
+	}
+	result := a.stopResult(t, strayGeneration, time.Second)
+	wrote := a.written(t, "job")
+	if !result.OK || !result.ScopeEnded {
+		t.Errorf("the stop of a start that ran no program was answered %#v, want the word that nothing of it is left", result)
+	}
+	time.Sleep(time.Second)
+	if now := a.written(t, "job"); now != wrote {
+		t.Errorf("the job of the failed start wrote %d bytes after the answer to the stop", now-wrote)
+	}
+	if result := a.conn.start(a.order(role, strayGeneration+1)); !result.OK {
+		t.Fatalf("the next start was answered %#v; the launcher's log:\n%s", result, a.log.String())
+	}
+	if result := a.stopResult(t, strayGeneration+1, time.Second); !result.OK || result.ScopeEnded {
+		t.Errorf("the stop of a run without the order to prove its scope was answered %#v, want OK alone", result)
+	}
+}
+
 // TestTheEndOfAFailedStartNeedsNoFurtherOrder has a start fail when the launcher can see no process. It
 // answers that it cannot tell what is left, and the daemon sends nothing more.
 func TestTheEndOfAFailedStartNeedsNoFurtherOrder(t *testing.T) {
@@ -609,6 +643,7 @@ func TestNothingThatARunLeftOutlivesTheWordThatItEnded(t *testing.T) {
 // TestAStopProvesNoEndWhileACommandIsStillToStart holds the start of a command of the run in the
 // kernel, as a disk does that does not give the command's file: a lease on the file, which breaks
 // after 45 seconds. The command starts after the order to stop, and leaves a writer.
+// A stopped launcher thread proves that group stop has begun even while the thread in vfork waits.
 func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 	t.Parallel()
 	a := newStrayRig(t, loggedIn(t, false))
@@ -618,13 +653,19 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	lease := func(command, kind int) int {
-		t.Helper()
-		held, err := unix.FcntlInt(file.Fd(), command, kind)
+	fdinfo := filepath.Join("/proc/self/fdinfo", strconv.FormatUint(uint64(file.Fd()), 10))
+	leaseBreaking := func() bool {
+		info, err := os.ReadFile(fdinfo)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return held
+		for _, line := range strings.Split(string(info), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 5 && fields[0] == "lock:" && fields[2] == "LEASE" && fields[3] == "BREAKING" && fields[4] == "READ" {
+				return true
+			}
+		}
+		return false
 	}
 	if _, err := unix.FcntlInt(file.Fd(), unix.F_SETLEASE, unix.F_WRLCK); err != nil {
 		t.Skipf("this kernel gives no lease on a file (%v), so nothing here can hold the start of a command", err)
@@ -633,8 +674,8 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 	// So the launcher can stand still from here on, and the test waits for none of its answers.
 	held := time.Now()
 	a.conn.send(shimwire.AgentSecretsEnrollment{ID: "enroll", Generation: strayGeneration, EnrollmentID: "enrollment"})
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return lease(unix.F_GETLEASE, 0) != unix.F_WRLCK }) {
-		t.Fatalf("the renewer was never started; the launcher's log:\n%s", a.log.String())
+	if !testwait.Holds(waitBound(t), testwait.Poll, leaseBreaking) {
+		t.Fatalf("the renewer never waited to open the leased executable; the launcher's log:\n%s", a.log.String())
 	}
 	for key, process := range a.agent {
 		if len(process.Args) > 3 && strings.HasSuffix(process.Args[3], "/orphan") {
@@ -643,14 +684,34 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 	}
 	a.orderStop(strayGeneration, time.Minute)
 	time.Sleep(agentEndBound + time.Second)
-	if err := syscall.Kill(a.launcher, syscall.SIGSTOP); err != nil {
+	tasks := filepath.Join("/proc", strconv.Itoa(a.launcher), "task")
+	threads, err := procPIDs(tasks)
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(a.launcher, syscall.SIGCONT) })
+	for _, tid := range threads {
+		if err := unix.Tgkill(a.launcher, tid, unix.SIGSTOP); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("stop launcher thread %d: %v", tid, err)
+		}
+	}
+	if !testwait.Holds(writersStopWithin, testwait.Poll, func() bool {
+		return slices.ContainsFunc(threads, func(tid int) bool {
+			state, _, _, ok := statStateParentAndGroup(tasks, tid)
+			return ok && state == "T"
+		})
+	}) {
+		t.Fatalf("no launcher thread stopped while the command waited on the lease:\n%s", a.log.String())
+	}
 	if took := time.Since(held); took > 44*time.Second {
 		t.Fatalf("%s went by, and the kernel breaks the lease after 45 seconds, so the command can have started and this test shows nothing", took)
 	}
-	lease(unix.F_SETLEASE, unix.F_UNLCK)
+	if written := a.written(t, "command"); !leaseBreaking() || written != 0 {
+		t.Fatalf("the renewer was no longer blocked on the executable when the launcher stopped (writer output %d bytes):\n%s", written, a.log.String())
+	}
+	if _, err := unix.FcntlInt(file.Fd(), unix.F_SETLEASE, unix.F_UNLCK); err != nil {
+		t.Fatal(err)
+	}
 	a.waitForLines(t, "command")
 	maps.Copy(a.agent, processesUnder(t, a.launcher))
 	if err := syscall.Kill(a.launcher, syscall.SIGCONT); err != nil {

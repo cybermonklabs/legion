@@ -74,7 +74,7 @@ func ParseEventListOptions(r *http.Request) (EventListOptions, error) {
 	if err != nil {
 		return EventListOptions{}, err
 	}
-	excludeTypes, err := parseEventExcludeTypes(query.Get("exclude_types"))
+	excludeTypes, err := parseEventExcludeTypes(strings.Split(query.Get("exclude_types"), ","))
 	if err != nil {
 		return EventListOptions{}, err
 	}
@@ -106,10 +106,15 @@ func (options EventListOptions) excludeTypesCondition(ctx context.Context, argum
 	if len(options.ExcludeTypes) == 0 {
 		return "", arguments
 	}
-	arguments = append(arguments, options.ExcludeTypes)
-	excluded := len(arguments)
+	kept, arguments := keptTypesSQL(ctx, options.ExcludeTypes, arguments)
+	return " and " + kept, arguments
+}
+
+func keptTypesSQL(ctx context.Context, excluded []string, arguments []any) (string, []any) {
+	arguments = append(arguments, excluded)
+	place := len(arguments)
 	shown, arguments := ShownEventTypeSQL(ctx, arguments)
-	return fmt.Sprintf(" and not (%s = any($%d))", shown, excluded), arguments
+	return fmt.Sprintf("not (%s = any($%d))", shown, place), arguments
 }
 
 var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
@@ -678,11 +683,10 @@ func parseEventIDs(raw string) ([]int64, error) {
 	return ids, nil
 }
 
-func parseEventExcludeTypes(raw string) ([]string, error) {
-	if strings.TrimSpace(raw) == "" {
+func parseEventExcludeTypes(parts []string) ([]string, error) {
+	if len(parts) == 0 || len(parts) == 1 && strings.TrimSpace(parts[0]) == "" {
 		return nil, nil
 	}
-	parts := strings.Split(raw, ",")
 	if len(parts) > 50 {
 		return nil, Errorf(apicode.InvalidQuery, "exclude_types must include at most 50 values")
 	}
