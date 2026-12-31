@@ -34,12 +34,6 @@ func (m *EventMarks) add(mark Mark) {
 	m.recent = append(m.recent, mark)
 }
 
-func (m *EventMarks) forget() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.recent = nil
-}
-
 func (m *EventMarks) candidates() []Mark {
 	m.mu.Lock()
 	defer m.mu.Unlock()
