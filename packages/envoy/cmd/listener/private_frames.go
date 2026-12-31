@@ -44,7 +44,7 @@ func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame 
 	held := m.privateScope(sessionID)
 	scope := checkedCopyScope(sessionID, origin, frame)
 	verdict := m.privateHeldVerdict(sessionID, held, scope)
-	if extra := held.extra(scope.text.Frame.Role != ""); len(extra) > 0 && verdict.action == frameDrop {
+	if extra := held.extra(scope.text.Role != ""); len(extra) > 0 && verdict.action == frameDrop {
 		if wider := m.privateHeldVerdict(sessionID, held.with(extra), scope); wider.action != frameDrop {
 			return frameGivesBack()
 		}

@@ -781,7 +781,7 @@ func (s *Server) storeArtifact(
 			return
 		}
 	}
-	written := OwnerForArtifact(artifact).Event("", actor, nil)
+	written := OwnerForArtifact(artifact).Event(actor)
 	if created {
 		artifact.Versions = []model.Version{version}
 		written = model.ArtifactCreated.New(written, actor, docs.ArtifactCreatedEventPayload(artifact, documentChanges))
@@ -1425,7 +1425,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 		var blocks *[]model.ArtifactBlock
 		if options.Blocks {
-			rendered, listed, err := docs.VersionBlocks(*stored)
+			rendered, listed, err := docs.VersionBlocks(artifact.ID, *stored)
 			if err == nil && options.TaskIdentities {
 				err = docs.AddVersionTaskIdentities(ctx, q, artifact.ID, artifact.RefKey, number, listed)
 			}
@@ -1454,6 +1454,14 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		answer := ArtifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.Text(&answer.MarkdownTree, markdown)
 		reader.Resolve()
+		if answer.MarkdownTree != nil {
+			stamped, err := pmdoc.VersionDisplayTree(artifact.ID, answer.MarkdownTree)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			answer.MarkdownTree = stamped
+		}
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
@@ -1506,7 +1514,7 @@ func (s *Server) CommitArtifactVersionEvent(
 	diff *string,
 ) (*model.Event, error) {
 	event, err := s.QueueStampedEvent(ledger, model.ArtifactVersion.New(
-		eventOwner.Event("", actor, nil), actor,
+		eventOwner.Event(actor), actor,
 		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {

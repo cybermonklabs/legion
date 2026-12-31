@@ -80,8 +80,10 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 		attempt  bool
 		reason   rolenotice.Reason
 		received bool
+		daemon   bool
 	}{
 		{name: "no session holds the role in the hour", cursor: unclaimed, at: past, reason: rolenotice.Expired},
+		{name: "no session holds the role in the hour, and a daemon sent it", daemon: true, cursor: unclaimed, at: past, reason: rolenotice.Expired},
 		{name: "no session holds the role, and the copy came from a former holder", cursor: unclaimed, at: past, taken: true, reason: rolenotice.Expired, received: true},
 		{name: "no session holds the role, and an earlier copy was handed over or has ended", cursor: unclaimed, at: past, again: true, reason: rolenotice.Expired, received: true},
 		{name: "an earlier copy ended after a publish attempt", cursor: unclaimed, at: past, again: true, attempt: true, reason: rolenotice.Expired, received: true},
@@ -109,8 +111,11 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 			if row.key != nil {
 				item.DedupeKey = row.key(item.DedupeKey)
 			}
+			if row.daemon {
+				item.SourceSession = daemonSession
+			}
 			stored := bus.StoredMessage{Sequence: sequence, Time: time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC), MsgID: bus.KeptMsgID(item.DedupeKey, role),
-				Keep: bus.Keep{Origin: contracts.RoleTopicPrefix + role, For: row.keepFor}}
+				Keep: bus.Keep{Origin: contracts.RoleTopicPrefix + role, For: row.keepFor, Receipts: row.daemon}}
 			if row.taken {
 				stored.MsgID, stored.Keep.Origin = takenFrameMsgID(item.DedupeKey, role, taken), formSubject(t, "PRIV", former)
 				item.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, taken)
@@ -132,8 +137,8 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 			if row.keepFor != 0 && (!strings.Contains(letter.PayloadSummary, "its three hours ended") || !strings.Contains(letter.Payload, "he three hours ended")) {
 				t.Errorf("the letter of a message kept for three hours does not say that they ended:\n%s\n%s", letter.PayloadSummary, letter.Payload)
 			}
-			if want := "envoy.dead-letter.letter-text.7"; msgID != want || letter.DedupeKey != want || letter.EventID != id.Keyed(want) {
-				t.Errorf("the letter has message id %q, key %q and event id %q, want %q and its keyed id: a listener of another build sends the same letter", msgID, letter.DedupeKey, letter.EventID, want)
+			if want := "envoy.dead-letter.letter-text.7"; row.daemon && (letter.Topic != "notifications.legion.EXAMPLE.reports" || msgID != want || letter.DedupeKey != want || letter.EventID != id.Keyed(want)) {
+				t.Errorf("the daemon's report goes to %s with message id %q, key %q and event id %q, want its report subject, %q and its keyed id: a listener of another build sends the same report", letter.Topic, msgID, letter.DedupeKey, letter.EventID, want)
 			}
 		})
 	}
