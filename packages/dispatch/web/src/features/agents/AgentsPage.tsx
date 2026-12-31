@@ -568,7 +568,7 @@ function lastPathSegment(dir: string): string {
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
  *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
  *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
-const machineLink = `dispatch-inline-link rounded underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const machineLink = `dispatch-inline-link rounded max-md:any-pointer-coarse:pt-1! underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /**
  * One session's row. Its groups, in this order: Who (the select box, the name that opens the row,
@@ -752,7 +752,7 @@ function AgentRow({
             nothing, which left the name untappable - the live link beside it took the press -
             and the directory unpainted. */}
         <span
-          className={`order-last basis-full text-xs [overflow-wrap:anywhere] max-md:any-pointer-coarse:mt-1 md:order-none md:min-w-0 md:flex-1 md:basis-40 md:truncate ${textMutedOnCanvas}`}
+          className={`order-last basis-full text-xs [overflow-wrap:anywhere] md:order-none md:min-w-0 md:flex-1 md:basis-40 md:truncate ${textMutedOnCanvas}`}
           data-agent-dir=""
           title={machineAndDir}
         >

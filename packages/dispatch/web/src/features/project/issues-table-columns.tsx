@@ -69,7 +69,7 @@ const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 
 const BOX_CELL =
-  "flex any-pointer-coarse:h-[min(44px,2.75rem)] any-pointer-coarse:items-center any-pointer-coarse:justify-center";
+  "flex any-pointer-coarse:h-11 any-pointer-coarse:items-center any-pointer-coarse:justify-center";
 
 const renderings = (
   userState: UserState | undefined,

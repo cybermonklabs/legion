@@ -840,6 +840,15 @@ for (const width of [390, 1280]) {
             )
             .toEqual([]);
         }
+        for (const box of [one, two]) {
+          const down = await box.evaluate((button) => {
+            const { height, top } = button.getBoundingClientRect();
+            return top + height / 2 - (button.closest("tr")?.getBoundingClientRect().top ?? 0);
+          });
+          expect
+            .soft(down, `the box goes down with the words of its row, font ${font} px`)
+            .toBeCloseTo((22 * font) / 16, 0);
+        }
         const folds = page.locator("[data-list-group-toggle]");
         await expect(folds).toHaveCount(query === "" ? 0 : 1);
         for (const fold of await folds.all()) {
