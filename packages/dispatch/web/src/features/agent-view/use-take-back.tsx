@@ -29,7 +29,8 @@ const newest = (applied: AgentConversation["applied"]) => Math.max(...Object.val
 
 export function useTakeBack(
   sessionId: string,
-  { applied, messages }: Pick<AgentConversation, "applied" | "messages">
+  { applied, messages }: Pick<AgentConversation, "applied" | "messages">,
+  say: (text: string) => void
 ): { readonly ask: (cursor: string) => void; readonly dialog: ReactNode } {
   const [question, setQuestion] = useState<{ cursor: string; seq?: number } | null>(null);
   const shown = useRef(applied);
@@ -105,6 +106,7 @@ export function useTakeBack(
                 if (answer?.outcome !== "taken_back") return;
                 setQuestion(null);
                 setUnmarked(answer.reason ?? null);
+                if (answer.reason === undefined) say("The message was taken back.");
               },
             }
           )

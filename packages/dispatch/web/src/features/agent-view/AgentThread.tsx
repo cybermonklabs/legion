@@ -87,7 +87,7 @@ import type { PostDeletion } from "../refs/post-marks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { ActivityPills } from "./ActivityPills";
+import { ActivityPills, firstWords } from "./ActivityPills";
 import type { Activity } from "./activity";
 import {
   AgentImagesPart,
@@ -242,6 +242,23 @@ function SendMark({
   );
 }
 
+function TakeBackButton({ onPress }: { onPress: () => void }): ReactNode {
+  const text = useAuiState((state) => {
+    const first = state.message.content.find((part) => part.type === "text");
+    return first?.type === "text" ? first.text : "";
+  });
+  const words = useMemo(() => firstWords(text), [text]);
+  return (
+    <Button
+      aria-label={words === "" ? undefined : `Take back: ${words}`}
+      onClick={onPress}
+      variant="secondary-compact"
+    >
+      Take back
+    </Button>
+  );
+}
+
 function UserMessage(): ReactNode {
   const turn = useTurnKey();
   const event = useAuiState((state) =>
@@ -311,9 +328,7 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
         )}
       </div>
       {takeBack === undefined || takeBackCursor === undefined ? null : (
-        <Button onClick={() => takeBack(takeBackCursor)} variant="secondary-compact">
-          Take back
-        </Button>
+        <TakeBackButton onPress={() => takeBack(takeBackCursor)} />
       )}
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
     </div>

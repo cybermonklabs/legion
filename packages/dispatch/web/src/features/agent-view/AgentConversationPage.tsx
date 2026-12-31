@@ -257,7 +257,7 @@ export function AgentConversationPage({
     status,
   } = useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
-  const announcement = useLiveAnnouncement(sessionId, label, {
+  const { announcement, say } = useLiveAnnouncement(sessionId, label, {
     conversation,
     replays,
     restored,
@@ -493,7 +493,7 @@ export function AgentConversationPage({
   const switchPending =
     sessionSwitch.pending ||
     (switchWrite.isPending && switchWrite.variables?.session === sessionId);
-  const { ask: takeBack, dialog: takeBackDialog } = useTakeBack(sessionId, conversation);
+  const { ask: takeBack, dialog: takeBackDialog } = useTakeBack(sessionId, conversation, say);
   const presence = shown === undefined ? undefined : STATUS[shown];
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   const footerRef = useRef<HTMLDivElement>(null);

@@ -7456,7 +7456,9 @@ function acpUserFrame(seq: number, text: string, takeBackCursor?: string, id = "
 }
 
 function takeBackButtons(): HTMLElement[] {
-  return within(screen.getByTestId("agent-thread")).queryAllByRole("button", { name: "Take back" });
+  return within(screen.getByTestId("agent-thread")).queryAllByRole("button", {
+    name: /^Take back/,
+  });
 }
 
 function takeBackDialog(): HTMLElement {
@@ -7495,7 +7497,12 @@ test("a person takes a message back after the page has said what goes with it", 
   const user = userEvent.setup();
   const answer = Promise.withResolvers<{ outcome: "taken_back" }>();
   const { asked } = renderAConversationToTakeBack(() => answer.promise);
-  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await waitFor(() =>
+    expect(takeBackButtons().map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Take back: Delete the old branch",
+      "Take back: And the tag",
+    ])
+  );
   const [first] = takeBackButtons();
   if (first === undefined) throw new Error("no Take back button");
   await user.click(first);
@@ -7509,6 +7516,9 @@ test("a person takes a message back after the page has said what goes with it", 
   expect(within(takeBackDialog()).getByRole("button", { name: "Taking back…" })).toBeDefined();
   answer.resolve({ outcome: "taken_back" });
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.getByTestId("agent-live-announcer")).toHaveTextContent(
+    "The message was taken back."
+  );
 });
 
 test("a message that comes while the question is open is taken back only after a refusal named it", async () => {

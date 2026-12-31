@@ -3,7 +3,14 @@ import {
   readAgentStreamToolKind,
   readAgentStreamToolStatus,
 } from "@legion/contracts/agent-stream-tools";
-import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { SUBAGENT_LOOKS } from "./ActivityLists";
 import { firstWords } from "./ActivityPills";
@@ -165,7 +172,7 @@ export function useLiveAnnouncement(
     restored,
     status,
   }: Pick<AgentStreamState, "conversation" | "replays" | "restored" | "status">
-): Announcement {
+): { readonly announcement: Announcement; readonly say: (text: string) => void } {
   const views = useLiveViews();
   const besideAnother = useSyncExternalStore(
     views.subscribe,
@@ -191,6 +198,11 @@ export function useLiveAnnouncement(
   useEffect(() => {
     memory.current.prefix = prefix;
   }, [prefix]);
+
+  const say = useCallback((words: string) => {
+    const text = `${memory.current.prefix}${words}`;
+    setAnnouncement((previous) => ({ count: previous.count + 1, text }));
+  }, []);
 
   useEffect(() => {
     const held = memory.current;
@@ -249,8 +261,7 @@ export function useLiveAnnouncement(
       if (words.length === 0) return false;
       if (current !== undefined) held.lastCurrent = current;
       if (said.endedTurn !== undefined) held.saidTurn = said.endedTurn;
-      const text = `${held.prefix}${words.join(" ")}`;
-      setAnnouncement((previous) => ({ count: previous.count + 1, text }));
+      say(words.join(" "));
       return true;
     };
     const pause = (): void => {
@@ -263,7 +274,7 @@ export function useLiveAnnouncement(
     };
     if (held.timer !== undefined) held.pending = merged(held.pending, news);
     else if (speak(news)) pause();
-  }, [conversation, replays, restored, status]);
+  }, [conversation, replays, restored, say, status]);
 
   useEffect(() => {
     const held = memory.current;
@@ -274,7 +285,7 @@ export function useLiveAnnouncement(
     };
   }, []);
 
-  return announcement;
+  return { announcement, say };
 }
 
 export function LiveAnnouncer({ count, text }: Announcement): ReactNode {
