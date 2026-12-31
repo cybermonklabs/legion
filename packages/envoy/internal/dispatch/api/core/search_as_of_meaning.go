@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -53,7 +54,7 @@ type searchAsOfCutArm struct {
 
 func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searchAsOfCutArm {
 	project := meaningOneProjectJoined.candidateProject
-	issueThen := searchAsOfIssueThen(cut, "key", "project_key", "title", "status", "created_by", "updated_at")
+	issueThen := asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "created_by", "updated_at")
 	issue := searchAsOfCutArm{present: meaningVectorIssueArm, prelude: searchAsOfHiddenItems("meaning_issue_hidden", "issue", seen),
 		columns: []meaningColumn{{"issue_key", "text"}, {"id", "text"}, {"issue_title", "text"}, {"issue_status", "text"}, {"updated_at", "timestamptz"}}}
 	issue.arm = searchAsOfArm(meaningVectorIssueArm, "meaning_issue_cut",
@@ -181,7 +182,7 @@ func searchAsOfKeptIssues(arm, cut, columns string) string {
           join public.issues present_issue on present_issue.key = keys.key
         offset 0
       ) present_issue` +
-		searchAsOfIssueThen(cut, "key", "title", "status", "updated_at") + `
+		asof.IssueThen("present_issue", cut, "i", "key", "title", "status", "updated_at") + `
   )
   select ` + columns + `, i.title as issue_title, i.status as issue_status,
          coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
