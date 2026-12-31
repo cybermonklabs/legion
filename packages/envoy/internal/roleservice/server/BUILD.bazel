@@ -5,6 +5,13 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # keep
 PLAIN_CASES = ["TestTheBuiltProgramsPassARoleSendOn"]
 
+# keep
+LOST_CASES = [
+    "TestALostProjectEndsWithItsLastToken",
+    "TestALostProjectEndsWithinTenMinutes",
+    "TestTheRoleServiceServesAgainOnceTheLoginDatabaseIsBack",
+]
+
 go_library(
     name = "server",
     srcs = [
@@ -51,6 +58,7 @@ go_test(
         "calls_test.go",
         "hub_rule_test.go",
         "hub_test.go",
+        "lost_cases_test.go",
         "metrics_test.go",
         "plain_cases_test.go",
         "rig_test.go",
@@ -60,7 +68,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES),
+        anchored(PLAIN_CASES + LOST_CASES),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":server"],
@@ -68,7 +76,13 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/natshold",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
@@ -99,6 +113,7 @@ go_test(
         "//packages/envoy/rolelease",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/topology",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//micro",
         "@com_github_stretchr_testify//require",
@@ -138,6 +153,35 @@ go_test_part(
         for command, label in {
             "broker": "//packages/envoy/cmd/cipherd",
             "envoy-listener": "//packages/envoy/cmd/listener",
+            "envoy-role-service": "//packages/envoy/cmd/role-service",
+        }.items()
+    ])},
+    services = ["postgres"],
+)
+
+# keep
+go_test_part(
+    name = "server_lost_cases_test",
+    size = "medium",
+    of = "server_test",
+    args = [
+        "-test.run",
+        anchored(LOST_CASES),
+    ],
+    data = [
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/role-service",
+    ],
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": command,
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath %s)" % label,
+            }],
+        }
+        for command, label in {
+            "broker": "//packages/envoy/cmd/cipherd",
             "envoy-role-service": "//packages/envoy/cmd/role-service",
         }.items()
     ])},
