@@ -105,14 +105,24 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var problems []error
 	var accepted strings.Builder
 	var lasting string
+	var checked map[column]string
 	for _, filename := range migrationOrder(strings.Split(string(bytes.TrimSuffix(paths, []byte{0})), "\x00")) {
 		sql, err := git("show", candidate+":"+filename)
 		if err != nil {
 			return err
 		}
-		part, err := classifyMigration(string(sql), lasting)
+		part, err := classifyMigrationAfter(string(sql), lasting, checked)
 		if lasting == "" && part.lasting != "" {
 			lasting = part.lasting + " in " + filename
+		}
+		if part.checked != nil {
+			checked = make(map[column]string, len(part.checked))
+			for c, origin := range part.checked {
+				if origin == "" {
+					origin = filename
+				}
+				checked[c] = origin
+			}
 		}
 		part.path = filename
 		part.record = recordFor(&accepted, filename, sql, previous)
@@ -170,6 +180,10 @@ type migration struct {
 	// lasting names the first refused statement, other than a CREATE TRIGGER or a SET, whose effect
 	// can last into later migrations.
 	lasting string
+	// checked maps each column that the candidate's new migrations through this one add with a
+	// CHECK, under its name after this one, to the path of the migration that adds it, or to "" for
+	// this one.
+	checked map[column]string
 }
 
 func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {

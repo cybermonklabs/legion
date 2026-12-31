@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
@@ -17,7 +18,10 @@ import (
 // sets it in its updates, so each row it inserts holds the column's default, or NULL where the
 // column has none. A CHECK that reads only that column then accepts those rows exactly when it is
 // true or unknown (SQL NULL) for that value. checkOnAddedColumn decides this from the migration's
-// text, or says why it cannot.
+// text, or says why it cannot. An AND whose part is false for the default is false for it, also
+// where the text cannot decide another part, since PostgreSQL then finds it false or fails; either
+// way it rejects the row. classifyMigration refuses, with no finding, a later change of the default
+// of a column that the candidate adds with a CHECK.
 //
 // The text decides it only where PostgreSQL compares the column with a literal by a pg_catalog
 // operator for exactly the operand types: a smallint, integer or bigint column with an integer
@@ -114,6 +118,51 @@ type undecided string
 
 func (u undecided) Error() string { return string(u) }
 
+// falseOrFails is why the text cannot decide a part of an AND whose other part is false for the
+// default. PostgreSQL then finds the AND false, or fails while it evaluates the undecided part, and
+// either way rejects the row, so the AND is false here too. A NOT or an OR of it is undecided.
+type falseOrFails struct{ reason error }
+
+func (f falseOrFails) Error() string { return f.reason.Error() }
+
+// andParts is the AND of parts, each a truth and the error that evaluating it gave. A part that
+// errs makes the AND undecided, unless another part is false, which makes it false or failing.
+func andParts(truths []sqlTruth, errs []error) (sqlTruth, error) {
+	var reason error
+	isFalse := false
+	for i, err := range errs {
+		var part falseOrFails
+		switch {
+		case errors.As(err, &part):
+			isFalse = true
+			err = part.reason
+		case err == nil:
+			isFalse = isFalse || truths[i] == truthFalse
+			continue
+		}
+		if reason == nil {
+			reason = err
+		}
+	}
+	switch {
+	case reason == nil:
+		return and(truths...), nil
+	case isFalse:
+		return truthFalse, falseOrFails{reason: reason}
+	}
+	return truthUnknown, reason
+}
+
+// decided is err where a NOT or an OR applies to the part that gave it: a false or failing part of
+// an AND is undecided there, since NOT makes false true and OR reads its other parts.
+func decided(err error) error {
+	var part falseOrFails
+	if errors.As(err, &part) {
+		return part.reason
+	}
+	return err
+}
+
 var integerBounds = map[string][2]int64{
 	"int2": {-1 << 15, 1<<15 - 1},
 	"int4": {-1 << 31, 1<<31 - 1},
@@ -122,9 +171,9 @@ var integerBounds = map[string][2]int64{
 
 // checkOnAddedColumn returns why the CHECK expression on the added column c can reject a row that
 // the previous daemon inserts, or "" when it cannot. falseForDefault says the CHECK evaluator decides,
-// with PostgreSQL's built-in types and operators, that the CHECK is false for the column's default;
-// undecided says the evaluator cannot decide it. Neither is set where the reason is what the CHECK's
-// text shows it reads.
+// with PostgreSQL's built-in types and operators, that the CHECK is false for the column's default,
+// also where an AND joins a false part with a part it cannot decide; undecided says the evaluator
+// cannot decide it. Neither is set where the reason is what the CHECK's text shows it reads.
 func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgquery.Node) (problem string, falseForDefault, undecided bool) {
 	if expr == nil {
 		return "whose expression the rollback check cannot read", false, false
@@ -136,10 +185,10 @@ func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgq
 	if err == nil {
 		var truth sqlTruth
 		truth, err = addedColumnCheck{column: c, defaultValue: value}.truth(expr)
+		if truth == truthFalse && (err == nil || errors.As(err, new(falseOrFails))) {
+			return "that is false for its default " + value.String(), true, false
+		}
 		if err == nil {
-			if truth == truthFalse {
-				return "that is false for its default " + value.String(), true, false
-			}
 			return "", false, false
 		}
 	}
@@ -281,27 +330,34 @@ type addedColumnCheck struct {
 }
 
 // truth evaluates a CHECK expression with PostgreSQL's three-valued logic. It decides comparisons,
-// IN, BETWEEN, IS [NOT] NULL, AND, OR and NOT over the column and literals, and nothing else.
+// IN, BETWEEN, IS [NOT] NULL, AND, OR and NOT over the column and literals, and nothing else. An
+// AND, a NOT IN or a BETWEEN with a false part is false, with a falseOrFails error, where another
+// part is undecided.
 func (e addedColumnCheck) truth(node *pgquery.Node) (sqlTruth, error) {
 	switch {
 	case node.GetBoolExpr() != nil:
 		expr := node.GetBoolExpr()
-		var args []sqlTruth
+		var truths []sqlTruth
+		var errs []error
 		for _, arg := range expr.GetArgs() {
 			truth, err := e.truth(arg)
+			truths = append(truths, truth)
+			errs = append(errs, err)
+		}
+		if expr.GetBoolop() == pgquery.BoolExprType_AND_EXPR {
+			return andParts(truths, errs)
+		}
+		for _, err := range errs {
 			if err != nil {
-				return truthUnknown, err
+				return truthUnknown, decided(err)
 			}
-			args = append(args, truth)
 		}
 		switch expr.GetBoolop() {
-		case pgquery.BoolExprType_AND_EXPR:
-			return and(args...), nil
 		case pgquery.BoolExprType_OR_EXPR:
-			return or(args...), nil
+			return or(truths...), nil
 		case pgquery.BoolExprType_NOT_EXPR:
-			if len(args) == 1 {
-				return args[0].not(), nil
+			if len(truths) == 1 {
+				return truths[0].not(), nil
 			}
 		}
 	case node.GetNullTest() != nil:
@@ -335,12 +391,22 @@ func (e addedColumnCheck) aExpr(expr *pgquery.A_Expr) (sqlTruth, error) {
 	}
 	list := expr.GetRexpr().GetList()
 	var right []sqlValue
+	var rightErrs []error
+	var listErr error
 	for _, item := range list.GetItems() {
 		value, err := e.value(item)
-		if err != nil {
-			return truthUnknown, err
-		}
 		right = append(right, value)
+		rightErrs = append(rightErrs, err)
+		if listErr == nil {
+			listErr = err
+		}
+	}
+	// part compares the column with the i-th listed value, or gives the error of reading it.
+	part := func(operator string, i int) (sqlTruth, error) {
+		if rightErrs[i] != nil {
+			return truthUnknown, rightErrs[i]
+		}
+		return compare(left, operator, right[i])
 	}
 	switch kind := expr.GetKind(); {
 	case kind == pgquery.A_Expr_Kind_AEXPR_OP && list == nil:
@@ -353,31 +419,35 @@ func (e addedColumnCheck) aExpr(expr *pgquery.A_Expr) (sqlTruth, error) {
 		}
 		return compare(left, operator, value)
 	case kind == pgquery.A_Expr_Kind_AEXPR_IN && (operator == "=" || operator == "<>") && len(right) > 0:
-		var parts []sqlTruth
-		for _, value := range right {
-			part, err := compare(left, operator, value)
+		truths := make([]sqlTruth, len(right))
+		errs := make([]error, len(right))
+		for i := range right {
+			truths[i], errs[i] = part(operator, i)
+		}
+		// NOT IN is an AND of <> parts, and IN an OR of = parts.
+		if operator == "<>" {
+			return andParts(truths, errs)
+		}
+		for _, err := range errs {
 			if err != nil {
 				return truthUnknown, err
 			}
-			parts = append(parts, part)
 		}
-		if operator == "<>" {
-			return and(parts...), nil
-		}
-		return or(parts...), nil
+		return or(truths...), nil
 	case (kind == pgquery.A_Expr_Kind_AEXPR_BETWEEN || kind == pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN) && len(right) == 2:
-		low, err := compare(left, ">=", right[0])
-		if err != nil {
-			return truthUnknown, err
-		}
-		high, err := compare(left, "<=", right[1])
-		if err != nil {
-			return truthUnknown, err
-		}
+		low, lowErr := part(">=", 0)
+		high, highErr := part("<=", 1)
+		truth, err := andParts([]sqlTruth{low, high}, []error{lowErr, highErr})
 		if kind == pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN {
-			return and(low, high).not(), nil
+			if err != nil {
+				return truthUnknown, decided(err)
+			}
+			return truth.not(), nil
 		}
-		return and(low, high), nil
+		return truth, err
+	}
+	if listErr != nil {
+		return truthUnknown, listErr
 	}
 	return truthUnknown, unknownOperator
 }
