@@ -5715,6 +5715,15 @@ export async function claudeTerminalsThatExchangeSessions(scenarios: Scenarios, 
   await terminalsThatExchangeSessions(scenarios, dir);
 }
 
+/**
+ * The calls of the plugin to its server by Claude Code's debug log. The first and the last ones
+ * tell whether a plugin that was replaced goes on asking.
+ */
+function callsOfThePlugin(lines: readonly string[]): { count: number; first: string[]; last: string[] } {
+  const calls = lines.filter((line) => line.includes("$.http.fetch (claude-envoy)")).map((line) => line.slice(0, 200));
+  return { count: calls.length, first: calls.slice(0, 40), last: calls.slice(40).slice(-30) };
+}
+
 /** The person types `/clear`, and a message shows in the session that follows. */
 async function nextSessionThatHears({ model, relay }: Scenarios, host: Host, own: string): Promise<string> {
   await host.prompt("/clear");
@@ -5817,6 +5826,7 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, which: Reload)
       .filter((line) => /claude-envoy|hooks module|\bmods?\b|reload/i.test(line))
       .map((line) => line.slice(0, 220))
       .slice(0, 40),
+    calls: callsOfThePlugin(logLines().slice(linesBefore)),
     servers,
     refusals: [...new Set(refusals)],
     messages: Object.fromEntries(
@@ -6052,6 +6062,7 @@ async function pluginUpdated(scenarios: Scenarios, dir: string, update: Update, 
     asked: registry.asked,
     logBefore: about(logLines().slice(0, linesAtTheReload)).slice(-15),
     log: about(logLines().slice(linesAtTheReload)).slice(0, 40),
+    calls: callsOfThePlugin(logLines().slice(linesAtTheReload)),
     refusals: [...new Set(refusals)],
     messages: Object.fromEntries(
       Object.entries(sent).map(([name, { words, at }]) => [
