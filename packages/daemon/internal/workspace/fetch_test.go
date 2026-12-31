@@ -2279,6 +2279,7 @@ const testCacheToken = "cache-token-of-acme-widgets"
 type fakeCache struct {
 	body           []byte
 	notReady, wide int
+	fetching       int
 	repo, tarRepo  string
 	verified       string
 	refusal        string
@@ -2286,6 +2287,7 @@ type fakeCache struct {
 	mu                sync.Mutex
 	healthAsked       int
 	healthCredentials []string
+	tips              []string
 	tarAsked          int
 }
 
@@ -2299,6 +2301,8 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if credential := r.Header.Get("Authorization"); credential != "" {
 			c.healthCredentials = append(c.healthCredentials, credential)
 		}
+		tip := r.URL.Query().Get("tip")
+		c.tips = append(c.tips, tip)
 		w.Header().Set(CacheRepositoryHeader, repo)
 		switch {
 		case c.healthAsked <= c.notReady:
@@ -2306,6 +2310,10 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"ready":false,"repo":"` + repo + `","bytes":0}`))
 		case c.healthAsked-c.notReady <= c.wide:
 			_, _ = w.Write([]byte(`{"ready":true,"repo":"` + repo + `","bytes":1}`))
+		case tip != "" && c.fetching > 0:
+			c.fetching--
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true,"repo":"` + repo + `","bytes":1,"fetching":"` + tip + `"}`))
 		default:
 			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true,"repo":"` + repo + `","bytes":1}`))
 		}

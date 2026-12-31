@@ -388,7 +388,7 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	case issue.cacheURL != "":
 		var err error
 		stream, err = StreamCache(ctx, run, CacheStream{
-			Repo: issue.repository, URL: issue.cacheURL, Token: issue.cacheToken,
+			Repo: issue.repository, URL: issue.cacheURL, Token: issue.cacheToken, Tip: listing.HeadID,
 			Log: issue.log, Clock: issue.clock, Bound: issue.bound, Steps: source.steps(), Start: issue.start,
 		}, gitDir)
 		logCacheSource(issue.log, stream)
