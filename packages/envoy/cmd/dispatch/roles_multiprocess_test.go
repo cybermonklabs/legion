@@ -2326,7 +2326,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobEventStoreMigrations, unitTests: []string{
 		"TestDispatchAppliesTheEventStoreAtBoot",
 		"TestRunTriesAgainUntilARunAppliesEveryMigration",
-		"TestRunStoresTheBootSnapshotAfterTheMigrations",
+		"TestAStoreWithNoSnapshotWaitsForTheMigrations",
 	}},
 	{job: jobOwedIndexBuild, seed: (*workerAloneRig).seedOwedIndex, check: workerAloneSQL(`select
 		exists (select from schema_migrations where version = 20261222175305)
