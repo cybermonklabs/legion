@@ -81,6 +81,11 @@ var repackTimeout = 2 * time.Hour
 
 var maxStreams = 32
 
+// Serve: the cache leaves an object in place for at least 30 minutes after the first switch that
+// leaves it outside both the clone and the listed set. A restarted cache starts that clock again
+// at its first switch. At retirement, Google Cloud Storage deletes by generation. Amazon S3
+// deletes by version ID after checking that the current object still matches the listing. The
+// cache leaves unversioned S3 objects in place. It retries failed deletions on the next refresh.
 func Serve(ctx context.Context, opts Options) error {
 	if err := opts.check(); err != nil {
 		return err
