@@ -5158,13 +5158,15 @@ const SLOW_SECONDS = Number(process.env.HOST_RECORDS_HOOK_SECONDS ?? "8");
 const HOOK_BESIDE = process.env.HOST_RECORDS_HOOK_BESIDE ?? "0";
 const HOOK_RESTART = process.env.HOST_RECORDS_HOOK_RESTART ?? "0";
 const HOOK_AGAIN = process.env.HOST_RECORDS_HOOK_AGAIN ?? "0";
+/** The plugin comes from a marketplace, and a newer version of it replaces the running server before the first change of session. */
+const HOOK_UPDATED = process.env.HOST_RECORDS_HOOK_UPDATED ?? "0";
 
 /**
  * A hook of the person runs for eight seconds at each start of a session, and the person changes the session in one terminal three times: by `/clear`,
  * `/resume` and `/branch`. The plugin may hear of its new session only after the hook, while its server knows it at once. A message that comes at
  * once and one that comes well after the hook show once, each in the session that the terminal has then.
  */
-async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Promise<void> {
+async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, registry?: ReturnType<typeof ownRegistry>): Promise<void> {
   if (!Number.isFinite(SLOW_SECONDS) || ![HOOK_BESIDE, HOOK_RESTART, HOOK_AGAIN].every((each) => ["0", "1"].includes(each)))
     throw new Refusal(`The row does not know this setting: ${process.env.HOST_RECORDS_HOOK_SECONDS} ${HOOK_BESIDE} ${HOOK_RESTART} ${HOOK_AGAIN}`);
   const { model, relay } = scenarios;
@@ -5173,9 +5175,33 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
   const host = scenarios.host(own, true);
   host.pluginData = PLUGIN_DIR_DATA;
   reportsItsSessions(host, own, SLOW_SECONDS);
+  const log = join(host.root, "claude-debug.log");
+  const linesOfTheServers = (): string[] =>
+    (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []).filter((line) => /Server stderr/.test(line) && /already serves|two processes|link to Claude Code|links? /.test(line)).map((line) => line.slice(0, 300));
+  if (registry !== undefined) {
+    hasThePluginFromAMarketplace(scenarios, host, registry, false);
+    registry.release(OLDER, scenarios.rig.plugin, false);
+  }
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const switches = (): Json[] => jsonl(readFileSync(join(own, SWITCHES), "utf8"));
+  if (registry !== undefined) {
+    const serversNow = (): Json[] => serversOf(host).map(({ pid, argv }) => ({ pid, script: argv.find((each) => each.endsWith("/envoy-channel.js")) ?? null, listens: serverStanding(pid)?.listens ?? [] }));
+    const servers = [{ afterMs: 0, now: serversNow() }];
+    registry.release(NEWER, scenarios.rig.plugin, false);
+    const commands = [await inAnotherTerminal(scenarios, host, ["marketplace", "update", MARKET]), await inAnotherTerminal(scenarios, host, ["update", INSTALLED])];
+    const typedAt = Date.now();
+    await host.prompt("/reload-plugins");
+    for (const end = typedAt + 20_000; Date.now() < end; await Bun.sleep(20)) {
+      const now = serversNow();
+      if (JSON.stringify(now) !== JSON.stringify(servers.at(-1)!.now)) servers.push({ afterMs: Date.now() - typedAt, now });
+    }
+    const update = { commands, servers, log: linesOfTheServers(), hasOverlap: servers.some(({ now }) => now.length > 1) };
+    record(join(dir, "updated-before-a-slow-hook.jsonl"), { at: Date.now(), ...update });
+    const last = servers.at(-1)!.now;
+    if (last.length !== 1 || !String(last[0]!.script).includes(`/${NEWER}/`)) throw new Refusal(`The newer version's server does not run alone after the update: ${JSON.stringify(update)}`);
+    await orRefuse("The terminal stays busy", async () => !(await isBusy(host)));
+  }
   const known = new Set([host.id]);
   const socketsAtFirst = serverStandings(host).flatMap(({ listens }) => listens);
   const hasBeside = HOOK_BESIDE === "1";
@@ -5252,6 +5278,16 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     };
     const sent: { name: string; words: string; at: number }[] = [];
     const ids = new Map<string, string>();
+    const onScreenAt = new Map<string, number>();
+    const looking = (async (): Promise<void> => {
+      for (; !isOver; await Bun.sleep(300)) {
+        const open = sent.filter(({ words }) => !onScreenAt.has(words));
+        if (open.length === 0) continue;
+        const screen = unspaced(await host.file("output"));
+        for (const { words } of open) if (screen.includes(words)) onScreenAt.set(words, Date.now());
+      }
+    })();
+    void looking.catch(() => undefined);
     const sends = async (when: string): Promise<void> => {
       const agent = { name: `${when}-of-an-agent`, words: tag(`${when}-of-an-agent-after-${name}`), at: Date.now() };
       const person = { name: `${when}-of-a-person`, words: tag(`${when}-of-a-person-after-${name}`), at: Date.now() };
@@ -5278,7 +5314,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     } finally {
       isOver = true;
     }
-    await watching;
+    await Promise.all([watching, looking]);
     await host.capture(`after-${name}`);
     if (toTheSecond.length > 0) await beside!.capture("after-the-resume");
     const of = session === host.id ? host : scenarios.host(join(own, `after-${name}`), true, session, undefined, host.root);
@@ -5323,6 +5359,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
         .slice(endsBefore)
         .map((at) => at - namedAt),
       sockets,
+      logOfTheServers: registry === undefined ? null : linesOfTheServers().slice(-12),
       socketsBefore,
       beside: beside === null ? null : serverStandings(beside),
       unread,
@@ -5331,6 +5368,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       messages: sent.map(({ name: which, words, at }) => ({
         which,
         sentAfterMs: at - namedAt,
+        onScreenAfterMs: onScreenAt.has(words) ? onScreenAt.get(words)! - at : null,
         readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - at,
         rows: transcript === "" ? 0 : matching(transcript, session, words).length,
         most: whatTheAgentHad(scenarios, words, asked),
@@ -5413,7 +5451,16 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
 
 export async function claudeSlowStartHook(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
   onlyInATerminal(isTerminal);
-  await changesWithASlowStartHook(scenarios, dir);
+  if (!["0", "1"].includes(HOOK_UPDATED)) throw new Refusal(`The row does not know this setting: HOST_RECORDS_HOOK_UPDATED=${HOOK_UPDATED}`);
+  if (HOOK_UPDATED === "0") return changesWithASlowStartHook(scenarios, dir);
+  const releases = mkdtempSync(join(tmpdir(), "hr-releases-"));
+  const registry = ownRegistry(releases);
+  try {
+    await changesWithASlowStartHook(scenarios, dir, registry);
+  } finally {
+    registry.stop();
+    rmSync(releases, { recursive: true, force: true });
+  }
 }
 
 /** A person's own Bun runs the plugin's server. This one names a refused connection otherwise than the Bun that the tests run on. */
@@ -5924,6 +5971,16 @@ function ownRegistry(folder: string): { url: string; asked: string[]; release: (
   return { url: `http://127.0.0.1:${server.port}`, asked, release, stop: () => void server.stop(true) };
 }
 
+/** The host installs the plugin from the product's own marketplace file, and the row's registry is its npm registry. */
+function hasThePluginFromAMarketplace({ rig }: Scenarios, host: Host, registry: ReturnType<typeof ownRegistry>, updatesItself: boolean): void {
+  host.pluginData = `plugins/data/claude-envoy-${MARKET}`;
+  host.startsOwnServer = true;
+  host.files["home/.npmrc"] = `registry=${registry.url}/\nallow-remote=all\nupdate-notifier=false\n`;
+  host.files["market/.claude-plugin/marketplace.json"] = readFileSync(join(rig.root, ".claude-plugin/marketplace.json"), "utf8");
+  host.marketplace = { folder: join(host.root, "market"), name: MARKET, plugin: INSTALLED, updatesItself };
+  host.environment = { ...host.environment, CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1", ...(updatesItself ? { FORCE_AUTOUPDATE_PLUGINS: "1" } : {}) };
+}
+
 /** The versions of the plugin that Claude Code has as installed for this configuration. */
 function installedVersions(host: Host): string[] {
   const file = join(host.root, "config/plugins/installed_plugins.json");
@@ -5954,12 +6011,7 @@ async function pluginUpdated(scenarios: Scenarios, dir: string, update: Update, 
   const older = update.hasTheSameMod ? rig.plugin : (rig.basePlugin ?? rig.plugin);
   const modOf = (plugin: string): string => readFileSync(join(plugin, "hooks/mod.ts"), "utf8");
   const host = scenarios.host(own, true);
-  host.pluginData = `plugins/data/claude-envoy-${MARKET}`;
-  host.startsOwnServer = true;
-  host.files["home/.npmrc"] = `registry=${registry.url}/\nallow-remote=all\nupdate-notifier=false\n`;
-  host.files["market/.claude-plugin/marketplace.json"] = readFileSync(join(rig.root, ".claude-plugin/marketplace.json"), "utf8");
-  host.marketplace = { folder: join(host.root, "market"), name: MARKET, plugin: INSTALLED, updatesItself: update.by === "itself" };
-  host.environment = { ...host.environment, CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1", ...(update.by === "itself" ? { FORCE_AUTOUPDATE_PLUGINS: "1" } : {}) };
+  hasThePluginFromAMarketplace(scenarios, host, registry, update.by === "itself");
   reportsItsSessions(host, own);
   const serversNow = (): Json[] =>
     serversOf(host).map(({ pid, started, argv }) => ({ pid, started, script: argv.find((each) => each.endsWith("/envoy-channel.js")) ?? null, listens: serverStanding(pid)?.listens ?? [] }));
