@@ -1085,6 +1085,7 @@ function ReadersTree({
         }
       },
       leave: (key: string) => linesNow.current.lines.leave(key),
+      holdDatePicker: (key, open) => linesNow.current.lines.holdDatePicker(key, open),
       typeNegative: (key: string, text: string) => linesNow.current.lines.setNegative(key, text),
       pickKind: (key: string, kind: LineKind) => pick(key, kind, ""),
       type: (key: string, text: string) => {
