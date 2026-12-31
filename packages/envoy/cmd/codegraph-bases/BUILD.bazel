@@ -36,5 +36,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/codegraphbases",
         "//packages/envoy/internal/codegraphbases/testguard",
+        "@com_google_cloud_go_storage//:storage",
     ],
 )

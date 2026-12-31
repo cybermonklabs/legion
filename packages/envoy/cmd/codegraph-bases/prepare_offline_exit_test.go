@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 
+	"cloud.google.com/go/storage"
+
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 )
 
@@ -118,15 +120,19 @@ func TestPrepareOfflineListedOutage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newConsumer := func(t *testing.T, root string, log io.Writer) codegraphbases.Consumer {
+	newConsumer := func(t *testing.T, root string, log io.Writer, retry ...storage.RetryOption) codegraphbases.Consumer {
 		t.Helper()
 		client, err := codegraphbases.NewClient(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = client.Close() })
+		if len(retry) != 0 {
+			client.SetRetry(retry...)
+		}
 		return codegraphbases.Consumer{Root: root, Buckets: pair, Objects: codegraphbases.Store{Client: client}, CodeGraph: codegraph, Log: log}
 	}
+	noRetry := storage.WithPolicy(storage.RetryNever)
 
 	engineStore := t.TempDir()
 	sealed := filepath.Join(engineStore, prepareOfflineRepo, "bases", prepareOfflineGeneration)
@@ -213,6 +219,7 @@ func TestPrepareOfflineListedOutage(t *testing.T) {
 	}
 
 	t.Run("index_outage_reports_base_missing", func(t *testing.T) {
+		t.Parallel()
 		setFault(t, everyBucketUnavailable)
 		root := newStore(t, verifiedList(listed))
 		var log bytes.Buffer
@@ -235,6 +242,7 @@ func TestPrepareOfflineListedOutage(t *testing.T) {
 	})
 
 	t.Run("command_exits_base_missing_when_indexes_refuse_connections", func(t *testing.T) {
+		t.Parallel()
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -303,7 +311,7 @@ func TestPrepareOfflineListedOutage(t *testing.T) {
 		})
 		root := newStore(t, verifiedList(listed))
 		var log bytes.Buffer
-		result, err := newConsumer(t, root, &log).Prepare(t.Context(), newCheckout(t))
+		result, err := newConsumer(t, root, &log, noRetry).Prepare(t.Context(), newCheckout(t))
 		if reads := readIndexes(); reads[fixtureWest] == 0 || reads[fixtureCentral] == 0 {
 			t.Fatalf("index reads per bucket = %v, want both buckets' index read", reads)
 		}
@@ -313,6 +321,30 @@ func TestPrepareOfflineListedOutage(t *testing.T) {
 		}
 		assertNoBase(t, root)
 		t.Logf("malformed index kept a distinct error: %v", err)
+	})
+
+	t.Run("missing_index_beside_outage_stays_distinct", func(t *testing.T) {
+		setFault(t, func(w http.ResponseWriter, r *http.Request, bucket, name string) bool {
+			if bucket == fixtureCentral && name == indexName {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":{"code":404,"message":"no such fixture index"}}`)
+				return true
+			}
+			prepareOfflineUnavailable(w, bucket)
+			return true
+		})
+		root := newStore(t, verifiedList(listed))
+		var log bytes.Buffer
+		result, err := newConsumer(t, root, &log, noRetry).Prepare(t.Context(), newCheckout(t))
+		if reads := readIndexes(); reads[fixtureWest] == 0 || reads[fixtureCentral] == 0 {
+			t.Fatalf("index reads per bucket = %v, want both buckets' index read", reads)
+		}
+		outage := "fixture outage of " + fixtureWest
+		if err == nil || errors.Is(err, codegraphbases.ErrBaseMissing) || !strings.Contains(err.Error(), outage) || result.Generation != "" {
+			t.Fatalf("offline prepare with %s unavailable and no index in %s = %+v, %v, want the outage error naming %q and not base-missing\nlog:\n%s", fixtureWest, fixtureCentral, result, err, outage, &log)
+		}
+		assertNoBase(t, root)
 	})
 
 	t.Run("object_integrity_stays_distinct", func(t *testing.T) {
@@ -339,7 +371,7 @@ func TestPrepareOfflineListedOutage(t *testing.T) {
 		})
 		root := newStore(t, verifiedList(listed))
 		var log bytes.Buffer
-		result, err := newConsumer(t, root, &log).Prepare(t.Context(), newCheckout(t))
+		result, err := newConsumer(t, root, &log, noRetry).Prepare(t.Context(), newCheckout(t))
 		if reads := readIndexes(); reads[fixtureWest] == 0 || reads[fixtureCentral] == 0 {
 			t.Fatalf("index reads per bucket = %v, want both buckets' index read", reads)
 		}
@@ -368,7 +400,7 @@ func TestPrepareOfflineListedOutage(t *testing.T) {
 		setFault(t, everyBucketUnavailable)
 		root := newStore(t, verifiedList(`[{"repo":"github.com/example/gadget","repositoryId":123456790,"defaultBranch":"main"}]`))
 		var log bytes.Buffer
-		result, err := newConsumer(t, root, &log).Prepare(t.Context(), newCheckout(t))
+		result, err := newConsumer(t, root, &log, noRetry).Prepare(t.Context(), newCheckout(t))
 		if !errors.Is(err, codegraphbases.ErrUnlisted) || errors.Is(err, codegraphbases.ErrBaseMissing) || result.Generation != "" {
 			t.Fatalf("offline prepare of a checkout the cached list does not name = %+v, %v, want unlisted\nlog:\n%s", result, err, &log)
 		}
@@ -384,7 +416,7 @@ func TestPrepareOfflineListedOutage(t *testing.T) {
 				filepath.Join(root, hash), listed, fixtureCentral, fixtureWest)
 		})
 		var log bytes.Buffer
-		result, err := newConsumer(t, root, &log).Prepare(t.Context(), newCheckout(t))
+		result, err := newConsumer(t, root, &log, noRetry).Prepare(t.Context(), newCheckout(t))
 		if err == nil || errors.Is(err, codegraphbases.ErrBaseMissing) || !strings.Contains(err.Error(), "source list requires listRevision") || result.Generation != "" {
 			t.Fatalf("offline prepare with an unverified cached list = %+v, %v, want the list refusal and not base-missing\nlog:\n%s", result, err, &log)
 		}
