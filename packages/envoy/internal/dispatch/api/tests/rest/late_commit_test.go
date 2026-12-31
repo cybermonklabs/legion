@@ -172,6 +172,35 @@ func TestAWriteWhoseSignInEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	}
 }
 
+func TestAWriteWhosePersonIsHeldWhileItWaitsForALockStoresNothing(t *testing.T) {
+	t.Parallel()
+	pair := testserver.NewCheckPair(t, 0)
+	deps := api.ServerDepsForTest(pair.B.Served)
+	membership := deps.Identity.(identity.CookieIdentity).Membership
+	membership.Rule = identity.DomainRule{Domain: "d.example"}
+	deps.Standing = membership
+	pair.CreateSpec(t)
+	claimed := apitest.CountRows(t, pair.Database, keysClaimed)
+	late := answeredBehindALock(t, pair, holdIssueInAnotherProcess, lockedTitle.request(pair.Cookie), func(t *testing.T) {
+		tag, err := pair.Database.Pool.Exec(t.Context(), `
+			update people set held_since = clock_timestamp()
+			where email = $1 and held_since is null
+			and signed_in_at < clock_timestamp()`, apitest.CheckPerson)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("place the admitted person on hold: %s, %v", tag, err)
+		}
+	})
+	if late.Code != http.StatusUnauthorized || apitest.GateRefusalOf(late).Code != "MEMBERSHIP_HELD" {
+		t.Errorf("the write was answered %d %s, want 401 MEMBERSHIP_HELD", late.Code, late.Body)
+	}
+	if stored := apitest.CountRows(t, pair.Database, lockedTitle.stored); stored != 0 {
+		t.Errorf("the held person's title is stored %d times, want none", stored)
+	}
+	if after := apitest.CountRows(t, pair.Database, keysClaimed); after != claimed {
+		t.Errorf("the refused write left %d keys claimed, want none", after-claimed)
+	}
+}
+
 // TestAReadMarkWhoseSignInEndsWhileItsDocumentIsHeldStoresNothing catches a request's write that the
 // pool commits by itself, which no credential check covers.
 func TestAReadMarkWhoseSignInEndsWhileItsDocumentIsHeldStoresNothing(t *testing.T) {
