@@ -99,6 +99,7 @@ type sent struct {
 }
 
 const (
+	goneAfter    = time.Hour
 	silentAfter  = 2 * time.Minute
 	gapPushes    = 5 * time.Minute
 	otherSession = "01a2a80a-e8ad-7241-9081-1218b905fdad"
@@ -120,7 +121,13 @@ type world struct {
 	of         map[string]*role
 	lastEpoch  uint64
 	leasesLost time.Time
-	seq        uint64
+	// ownUntil is how long the service refuses each claim in the name of the session and process that asks.
+	ownUntil time.Time
+	// claimsWait is how long the service tells each claim to wait.
+	claimsWait time.Time
+	// otherGone says that the other session has ended its process.
+	otherGone bool
+	seq       uint64
 
 	calls     int
 	count     map[string]int
@@ -252,8 +259,23 @@ type present struct {
 	began              map[string]time.Time
 	besideFrom         time.Time
 	steppedAt          time.Time
-	newerTold          int
-	pushedAt           time.Time
+	// ownSince is since when the service has answered the claims of a role with nothing but refusals in the name of this session
+	// and process: the host hears nothing of those, so the role stands still.
+	ownSince time.Time
+	// yields says that a soft claim still wins against the holder that the last answer named: he is not live, has handed the role
+	// back or is the last session of this process.
+	yields bool
+	// givenUp says that the last claim was refused because its live holder has handed the role back and still counts.
+	givenUp bool
+	// keeper says that a read has named a holder that keeps the role against the soft claim that waits: the word lost then ends the
+	// wish.
+	keeper bool
+	// keeperRead says that the last read since the host asked has named such a holder, and ifEpoch is what the last claim named.
+	keeperRead bool
+	ifEpoch    *uint64
+	toldAt     time.Time
+	newerTold  int
+	pushedAt   time.Time
 }
 
 type known struct {
@@ -524,7 +546,7 @@ func (w *world) givesUp(l string, handBack bool) {
 		w.of[l].period++
 	}
 	w.of[l].handsBack, w.of[l].modeAt = handBack, time.Now()
-	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear = "", "", false, false
+	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear, w.of[l].ownSince = "", "", false, false, time.Time{}
 	w.judgeGoes(l)
 }
 

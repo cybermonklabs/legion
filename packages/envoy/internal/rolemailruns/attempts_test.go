@@ -79,7 +79,28 @@ func in(process string, acts ...act) []act {
 	return acts
 }
 
-func waits(c *scripted) { c.patience = time.Minute }
+func waits(c *scripted) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.patience = time.Minute
+}
+
+// onRights keeps an act for the next change of the rights, and onPutOff for the next message that the host puts off.
+func onRights(do func(*scripted)) func(*scripted) {
+	return func(c *scripted) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.changed = do
+	}
+}
+
+func onPutOff(do func(*scripted)) func(*scripted) {
+	return func(c *scripted) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.putOff = do
+	}
+}
 
 func claims(mode string) func(*scripted) {
 	return func(c *scripted) {
@@ -115,9 +136,9 @@ func (c *scripted) reads(after uint64) {
 	body, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: c.held(), After: after})
 	sent := time.Now()
 	c.send(native.RoleCallVerbCatchup, body, err, func(raw []byte) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		if a, err := native.DecodeRoleCatchupAnswer(raw); err == nil && time.Since(sent) < c.patience {
-			c.mu.Lock()
-			defer c.mu.Unlock()
 			switch {
 			case a.GapAt > c.gap:
 				c.older, c.gap = c.gap, a.GapAt
@@ -475,7 +496,7 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 		{
 			"the host puts off two messages from before the break in one moment, and the read from the start goes out between them",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["off_late", "off_late"]}, {"at": 3, "do": "gap", "role": "b"}, {"at": 5, "do": "break"}]}`, nil,
-			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, givesAll}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}, {7200 * time.Millisecond, soft.do}, {9 * time.Second, func(c *scripted) { c.putOff = readsAnew }}, {16 * time.Second, tellsTheGap}},
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, givesAll}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}, {7200 * time.Millisecond, soft.do}, {9 * time.Second, onPutOff(readsAnew)}, {16 * time.Second, tellsTheGap}},
 			[]string{"it is up again", "host answers b1: not now", "host answers b2: not now", "host answers gap b", "catchup b epoch", "catchup b: page", "host gets a gap of b"},
 			"the read has not come as far as its place", false,
 		},
@@ -494,21 +515,21 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 		{
 			"the rights change three times in one moment, and a page of the first change brings a message",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain"]}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.25, "do": "rights", "rights": "narrow"}, {"at": 2.25, "do": "rights", "rights": "other"}]}`, nil,
-			[]act{soft, {time.Second, saysHeld}, {2 * time.Second, func(c *scripted) { c.changed = readsAnew }}, {2600 * time.Millisecond, gives}},
+			[]act{soft, {time.Second, saysHeld}, {2 * time.Second, onRights(readsAnew)}, {2600 * time.Millisecond, gives}},
 			[]string{"rights  other", "catchup b epoch", "rights  narrow", "rights  other", "catchup b: page", "host gets b1"},
 			"which no page brought in the present hold, connection and rights", true,
 		},
 		{
 			"the rights change three times in one moment, and a page of the first change reaches the place of a gap",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain", "plain"]}, {"at": 3, "do": "gap", "role": "b"}, {"at": 8, "do": "rights", "rights": "other"}, {"at": 8, "do": "rights", "rights": "narrow"}, {"at": 8, "do": "rights", "rights": "other"}]}`, nil,
-			[]act{soft, {time.Second, saysHeld}, {2200 * time.Millisecond, readsMail}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}, {7 * time.Second, func(c *scripted) { c.changed = readsAnew }}, {9 * time.Second, tellsTheGap}},
+			[]act{soft, {time.Second, saysHeld}, {2200 * time.Millisecond, readsMail}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}, {7 * time.Second, onRights(readsAnew)}, {9 * time.Second, tellsTheGap}},
 			[]string{"host answers gap b", "rights  other", "catchup b epoch", "rights  narrow", "rights  other", "catchup b: page", "host gets a gap of b"},
 			"the read has not come as far as its place", true,
 		},
 		{
 			"the rights change three times in one moment, and a page of the first change names a gap that a newer one replaces",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "gap", "role": "b"}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.25, "do": "rights", "rights": "narrow"}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.4, "do": "gap", "role": "b"}]}`, nil,
-			[]act{soft, {time.Second, saysHeld}, {2 * time.Second, func(c *scripted) { c.changed = readsAnew }}, {2600 * time.Millisecond, readsAnew}, {3 * time.Second, tellsTheGap}},
+			[]act{soft, {time.Second, saysHeld}, {2 * time.Second, onRights(readsAnew)}, {2600 * time.Millisecond, readsAnew}, {3 * time.Second, tellsTheGap}},
 			[]string{"rights  other", "catchup b epoch", "rights  narrow", "rights  other", "catchup b: page", "catchup b: page", "host gets a gap of b"},
 			"and not an older one that this session knows", false,
 		},
