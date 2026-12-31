@@ -66,6 +66,8 @@ var GoingAutoReviewVerdictForTest = goingAutoReviewVerdict
 
 var GoingAutoReviewWordsForTest = goingAutoReviewWords
 
+const GoingClaimWaitForTest = goingClaimWait
+
 var GoingAutoReviewAskedForTest = goingAutoReviewAsked
 
 func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row goingplan.Row, login string) ([]model.Event, error) {
@@ -190,8 +192,6 @@ const GoingReplyFrameForTest = GoingReplyFrame
 
 var GoingRequestBodyForTest = GoingRequestBody
 
-type GoingRosterForTest = goingRoster
-
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
@@ -242,8 +242,6 @@ func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
 	return &goingSource{id: f.Id, kind: f.Kind}
 }
 
-const QuestionReadToolForTest = questionReadTool
-
 const SourceAskForTest = sourceAsk
 
 const SourceCommentForTest = sourceComment
@@ -271,26 +269,6 @@ const GoingPartShapeForTest = goingPartShape
 const GoingPartWordsForTest = goingPartWords
 
 const GoingPartPlacedForTest = goingPartPlaced
-
-func NewPlanBackendForTest(f PlanBackendFieldsForTest) *PlanBackend {
-	return &PlanBackend{Writer: f.Writer, Holders: f.Holders}
-}
-
-func NewPlanHolderForTest(f PlanHolderFieldsForTest) *PlanHolder {
-	return &PlanHolder{judged: f.Judged, err: f.Err}
-}
-
-type PlanBackendFieldsForTest struct {
-	Writer  IssueWriter
-	Holders map[string]PlanHolder
-}
-
-type PlanHolderFieldsForTest struct {
-	Judged Judgement
-	Err    error
-}
-
-var AgentListenerReadPathForTest = (*AgentListener).readPath
 
 func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots }
 

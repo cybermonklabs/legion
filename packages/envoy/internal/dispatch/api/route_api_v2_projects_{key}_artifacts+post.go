@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -14,6 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.ArtifactUploadText + " " + core.ArtifactUploadPreconditionText + " " + core.ArtifactUploadAnswerText + " " +
 			core.ArtifactUploadRefusals("") + " " + core.DocumentLiveRefusalText + " 404 PROJECT_NOT_FOUND for a project that does " +
 			"not exist.",
+		Going:    goingapi.Declared{Row: "Upload a document to", Words: goingUploadWords},
 		Handler:  (&server{Server: s}).uploadProjectArtifactV2,
 		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: core.JsonArtifactUpload{}},

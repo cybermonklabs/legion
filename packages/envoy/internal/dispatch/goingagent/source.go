@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -89,10 +90,41 @@ func readFailed(path string, answer agentwire.CallAnswer) *agentwire.Error {
 		Message: fmt.Sprintf("read %s: status %d, cut %t", path, answer.Status, answer.Cut)}
 }
 
+func readCall(path string) (json.RawMessage, *agentwire.Error) {
+	refused := &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q is no read of this server", path)}
+	asked, err := url.Parse(path)
+	if err != nil || !strings.HasPrefix(asked.Path, "/api/") || asked.Host != "" || asked.Scheme != "" || asked.Fragment != "" {
+		return nil, refused
+	}
+	values, err := url.ParseQuery(asked.RawQuery)
+	if err != nil {
+		return nil, refused
+	}
+	call := goingapi.Call{Method: http.MethodGet, Path: asked.EscapedPath()}
+	for key, sent := range values {
+		if len(sent) != 1 {
+			return nil, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q sends %s more than once", path, key)}
+		}
+		if call.Query == nil {
+			call.Query = map[string]string{}
+		}
+		call.Query[key] = sent[0]
+	}
+	raw, err := call.Raw()
+	if err != nil {
+		return nil, refused
+	}
+	return raw, nil
+}
+
 func (w *Work) readAnswer(ctx context.Context, path string) (agentwire.CallAnswer, *agentwire.Error) {
 	defer w.took(&w.tool, w.a.now())
+	arguments, refused := readCall(path)
+	if refused != nil {
+		return agentwire.CallAnswer{}, refused
+	}
 	request := w.request(agentwire.KindRoute)
-	request.Read = path
+	request.Tool, request.Arguments = agentwire.ToolDispatch, arguments
 	answer, refusal := w.call(ctx, request)
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal

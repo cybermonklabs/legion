@@ -418,9 +418,10 @@ func TryGoingRuns(login string) Take {
 	return take(&GoingRuns, Tried, Transaction, login, login)
 }
 
-// LockGoingPlanWrites takes the lock of run's reviewed command calls and reversals.
-func LockGoingPlanWrites(run string) Take {
-	return take(&GoingPlanWrites, Exclusive, Transaction, run, run)
+// LockGoingPlanWrites takes the lock of run's reviewed command calls and reversals, for the
+// transaction it is sent in or, in the Session scope, for the session of its connection.
+func LockGoingPlanWrites(run string, scope Scope) Take {
+	return take(&GoingPlanWrites, Exclusive, scope, run, run)
 }
 
 // LockExternalLink takes the link lock of one GitHub issue, named by link: its repository in

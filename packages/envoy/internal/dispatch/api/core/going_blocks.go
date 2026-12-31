@@ -29,7 +29,7 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 		if result.Unread != "" || result.NotWhole != "" || result.Status/100 != 2 {
 			continue
 		}
-		if refusal := a.checkSavedRead(ctx, caller, request.Run, result.Tool, result.Arguments, result.Body, checked); refusal != nil {
+		if refusal := a.checkSavedRead(ctx, caller, request.Run, result.Tool, result.Arguments, checked); refusal != nil {
 			return agentwire.CallAnswer{}, refusal
 		}
 	}
