@@ -603,7 +603,7 @@ func TestARowSoonAfterALaterTurnIsWaitedFor(t *testing.T) {
 			pass(100 * time.Millisecond)
 			v.prompt("m-82", "Go on.")
 			pass(time.Hour)
-			wantPrompts(t, r, "Do it.", "Go on.")
+			wantPrompts(t, r, "Do it.", "Go on.", "What came in before this message, at the very end of your turn")
 			wantShown(t, r, "Use main.", 1)
 			v.wantStates("m-81", "saved")
 		})
@@ -782,22 +782,19 @@ func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 	}
 }
 
-// A turn that waits begins as soon as the last one ends, before the launcher has found a message from its very end.
+// The next turn begins before the launcher has found a message from the very end of the last one.
 func TestAMessageFoundOnlyInTheNextTurnGetsATurnUnlessThatOneReadIt(t *testing.T) {
 	t.Parallel()
 	const reads = "What came in before this message, at the very end of your turn"
 	for name, tc := range map[string]struct {
-		ends        agentruntest.Outcome
-		takes       time.Duration
-		late, reads bool
-		want        []string
+		takes time.Duration
+		reads bool
+		want  []string
 	}{
-		"it fails at once":                        {ends: agentruntest.Overloaded(), want: []string{"Do it.", "Go on.", reads}},
-		"it fails after a while":                  {ends: agentruntest.Overloaded(), takes: time.Minute, want: []string{"Do it.", "Go on.", reads}},
-		"the message comes in at its end":         {late: true, want: []string{"Do it.", "Go on.", reads}},
-		"the message comes in at its later end":   {late: true, takes: time.Minute, want: []string{"Do it.", "Go on.", reads}},
+		"it fails at once":                        {want: []string{"Do it.", "Go on.", reads}},
+		"it fails after a while":                  {takes: time.Minute, want: []string{"Do it.", "Go on.", reads}},
 		"it reads the message":                    {reads: true, want: []string{"Do it.", "Go on."}},
-		"it reads the message only after a while": {reads: true, takes: time.Minute, want: []string{"Do it.", "Go on."}},
+		"it reads the message only after a while": {takes: time.Minute, reads: true, want: []string{"Do it.", "Go on."}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -806,34 +803,28 @@ func TestAMessageFoundOnlyInTheNextTurnGetsATurnUnlessThatOneReadIt(t *testing.T
 				s.unseen.Store(!tc.reads)
 				r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 0
 				r.launch()
-				var steered string
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					switch turn.Text() {
 					case "Do it.":
-						steered = <-turn.Steers()
+						text := <-turn.Steers()
 						time.Sleep(10 * time.Millisecond)
-						if !tc.late {
-							turn.ShowSteered(steered)
-						}
-						return agentruntest.Outcome{}
+						turn.ShowSteered(text)
 					case "Go on.":
-						time.Sleep(10*time.Millisecond + tc.takes)
-						if tc.late {
-							turn.ShowSteered(steered)
+						time.Sleep(tc.takes)
+						if !tc.reads {
+							return agentruntest.Overloaded()
 						}
-						if tc.reads {
-							turn.ShowAnswer()
-						}
-						return tc.ends
+						turn.ShowAnswer()
 					}
 					return agentruntest.Outcome{}
 				}
 				v := r.viewAs(ana, "write")
 				r.turn("m-1", "Do it.").next()
-				v.prompt("m-83", "Go on.")
-				pass(time.Second)
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(20 * time.Millisecond)
+				v.wantStates("m-81")
+				v.prompt("m-83", "Go on.")
 				pass(time.Hour)
 				v.wantStates("m-81", "saved")
 				wantPrompts(t, r, tc.want...)
@@ -841,6 +832,43 @@ func TestAMessageFoundOnlyInTheNextTurnGetsATurnUnlessThatOneReadIt(t *testing.T
 			})
 		})
 	}
+}
+
+func TestNobodyLooksForAMessageThatTheRunningTurnReads(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, s := scripted(t)
+		var looks atomic.Int64
+		s.looks = func() { looks.Add(1) }
+		s.unseen.Store(true)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() != "Do it." {
+				return turn.Hold()
+			}
+			turn.ShowSteered(<-turn.Steers())
+			turn.Until(finish)
+			return agentruntest.Outcome{}
+		}
+		v := r.viewAs(ana, "write")
+		r.turn("m-1", "Do it.").next()
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		pass(time.Minute)
+		v.wantStates("m-81", "saved")
+		close(finish)
+		synctest.Wait()
+		v.prompt("m-83", "Go on.")
+		pass(10 * time.Second)
+		before := looks.Load()
+		pass(time.Hour)
+		if more := looks.Load() - before; before == 0 || more > 0 {
+			t.Errorf("the launcher looked %d times, and %d times more in the hour of a turn that has the message", before, more)
+		}
+		wantPrompts(t, r, "Do it.", "Go on.")
+	})
 }
 
 func afterRestart(t *testing.T, r *rig) *viewer {

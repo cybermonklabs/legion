@@ -113,6 +113,9 @@ func (r *runner) prove(id string, t *turn, line written) bool {
 func (r *runner) untilRead(id string) {
 	message := r.journal.Message(id)
 	for wait, late := firstLook, 0; late < missedLooks || !r.readsNow(id, message); wait = min(2*wait, slowestLook) {
+		if !r.journal.Message(id).Unread {
+			return
+		}
 		_, runs := r.journal.OpenTurn()
 		shown, _, read := r.shows(id, message.Conversation, message.Sent)
 		switch {
