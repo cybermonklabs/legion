@@ -257,16 +257,18 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 // fail (awaitsManualResults): R41 asks their decider for a new result or a carry, and the merger,
 // the decider when it made the merge, needs the kept carry to get its task
 // (forwardMergeAwaitsDecisions). A joined approval of the receipt at this head and an earlier base
-// ends too, and its row loses its scopes, so no approval resting on the missing result outlives it.
-// A merge in that state delivers the source's work through the carry, as for a delivery of one
-// task, and the joined inputs' work only once a read of the merge commit finds it there
-// (workflowstore.TaskWorkflow.UnheldJoinedInputs): the kept carry proves no joined input. The caller
-// has proved the carry again in the same transaction (recordTaskCarry). It answers whether a row
-// changed.
+// ends too, and its row loses its scopes and is withdrawn, so neither the approval nor its carry
+// outlives the missing result: such a row with no scopes that is not withdrawn would count at a
+// merge, and a later plan change, which ends rows with scopes or with carry_kept
+// (endChangedPlanApprovals), would not find it. A merge in that state delivers the source's work
+// through the carry kept at base, as for a delivery of one task, and the joined inputs' work only
+// once a read of the merge commit finds it there (workflowstore.TaskWorkflow.UnheldJoinedInputs):
+// the kept carry proves no joined input. The caller has proved the carry again in the same
+// transaction (recordTaskCarry). It answers whether a row changed.
 func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
-		set joined_scopes = null, joined_withdrawn = c.joined_withdrawn and c.base_sha <> $5,
+		set joined_scopes = null, joined_withdrawn = c.base_sha <> $5,
 		    carry_kept = c.carry_kept or c.base_sha = $5,
 		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
