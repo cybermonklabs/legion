@@ -7,8 +7,12 @@ import (
 
 func openLabelTestStore(t *testing.T) *Store {
 	t.Helper()
+	return seedLabelProject(t, openMigratedTestStore(t, latestVersion))
+}
+
+func seedLabelProject(t *testing.T, database *Store) *Store {
+	t.Helper()
 	ctx := context.Background()
-	database := openMigratedTestStore(t, latestVersion)
 	for _, statement := range []struct {
 		why string
 		sql string
@@ -17,7 +21,6 @@ func openLabelTestStore(t *testing.T) *Store {
 		{"seed the issue", `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			values ('LABL-1', 'LABL', 1, 'An issue to label', '{"kind":"user","id":"alice"}', '00000001')`},
-		{"record the fill finished", `update embeddings_project_key_backfill set done = true`},
 		{"take away the row the issue's trigger wrote", `delete from embeddings where kind = 'issue' and id = 'LABL-1'`},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql); err != nil {

@@ -55,7 +55,7 @@ func eventStoreListenerCases(t *testing.T) []telemetrytest.Case {
 			t.Fatal(err)
 		}
 		if other := slices.DeleteFunc(slices.Clone(caseRoutes(loaded)), func(route string) bool { return slices.Contains(listenerRoutes, route) }); len(other) > 0 {
-			t.Logf("%s: no listener route sends a publish of route %v; TestOneRecord sends it directly", filepath.Base(dir), other)
+			t.Logf("%s: no listener route sends a publish of route %v; the telemetry package's one-record tests send it directly", filepath.Base(dir), other)
 			return
 		}
 		cases = append(cases, loaded)
@@ -777,8 +777,8 @@ func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetr
 
 func (l *listenerSender) requireUncapturedRefused(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	topic := "notifications.envoy.refused_message_end.ses_" + id.New()
-	publish := telemetrytest.Publish{Route: "listener-publish", Topic: topic, Message: "refused message end", DedupeKey: "event-store-uncaptured", Payload: json.RawMessage(`{}`), Path: "uncaptured"}
+	topic := "notifications.uncaptured." + id.New()
+	publish := telemetrytest.Publish{Route: "listener-publish", Topic: topic, Message: "a message no stream subject captures", DedupeKey: "event-store-uncaptured", Payload: json.RawMessage(`{}`), Path: "uncaptured"}
 	status, answer := l.postPublish(t, publishRequest(t, publish, ""))
 	t.Logf("POST /v1/messages/publish to %s answered %d %s", topic, status, strings.TrimSpace(answer))
 	if status != http.StatusBadRequest || !strings.Contains(answer, "no stream subject captures") {

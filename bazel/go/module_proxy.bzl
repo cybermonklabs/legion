@@ -1,4 +1,4 @@
-"""go_module_proxy: the Go modules of this repository's workspace, as a GOPROXY=file:// tree.
+"""go_module_proxy: the Go modules a workspace's module files or go.sum files name, as a GOPROXY=file:// tree.
 
 The workspace Go tool (bazel/tools/defs.bzl) reads this tree. Bazel keys it on the
 workspace and module files that name the modules, and on the Go SDK.
@@ -31,22 +31,61 @@ each version a line pins with h1:, and the go.mod alone of each other. Its srcs 
 name the versions a move map's module_merge can read in its go mod tidy
 (tools/moves/registry/inputs.bzl), and may be files of another repository, which go at their paths
 in that repository.
+When these sums name no version, the output is an empty proxy tree and no module is downloaded.
 
-graph: the tree of //bazel/go:check_go_work_sum, which reads every module of the root
-workspace's build list, the worker image's (worker_drops), and each module's own.
-The action runs `go mod download all` in each, so the tree also holds modules that
-provide no package. Sync and tidy also read go.mod files selected by package imports. The
-action takes skeleton, the workspace's Go files cut after their imports (go_import_skeleton),
-and runs those two commands there as the check runs them on the sources, keeping what they fetch.
-The skeleton, not the sources, is its input, so an edit below a file's imports leaves its key, and
-the tree, as they were. That check's verdict is whether a download adds a sum or a command changes
-a go.mod, so the action keeps what go downloads whether or not the checked-in sums pin it, and
-fails only where a command fails: go still verifies each zip and .mod against those sums, or
-against sum.golang.org where they hold none.
+The action keeps its scratch in a directory it makes below its own working directory (a sandbox's
+execution root, or the execution root itself when the action runs unsandboxed) and points TMPDIR
+there, so the copy of the srcs and what module-proxy.sh and go write are not in the TMPDIR Bazel
+passes on from the client, or /tmp where the client sets none. Every mode keeps its Go module cache
+there, and graph mode also its GOCACHE and the pristine and worker trees. When Bazel cancels a build,
+on SIGINT or SIGTERM to the client or on another action's failure without --keep_going, it ends
+the running action with SIGKILL, which no trap catches; processwrapper-sandbox gives an action the
+host's TMPDIR, so a scratch tree there would stay after each cancelled build. Bazel removes
+what stays below the working directory itself: in a sandbox, when an action of the same mnemonic
+reuses the stashed sandbox, or in the first build that sets up sandboxing after its server starts
+again, which can delete it in the background; unsandboxed, when the next build plants the execution
+root's symlink forest again. --sandbox_debug keeps it, as it keeps each sandbox. The EXIT trap
+removes the tree when the action ends of itself.
+module-proxy.sh leaves GOPATH empty, so go takes $HOME/go, in the scratch, as GOPATH and keeps its
+checksum-database state below it (pkg/sumdb); GOMODCACHE is set to the scratch as well. Where the
+user's output base holds a colon, GOPATH's list separator, so does the scratch path: go then drops
+the GOPATH it took from HOME, but keeps that state below the part of the path before the colon,
+outside the scratch. module_cache.bzl sets GOPATH below its own scratch, and go fails at once on
+a set GOPATH that a colon splits, so that action fails with such an output base.
+
+The go commands read proxy.golang.org and sum.golang.org, and go does not try a read again when the
+network breaks it off. module-proxy.sh runs each such command through fetch, which runs it again
+when its error output shows a network break and no failed verification: at most three tries in
+all, GO_MODULE_PROXY_RETRY_WAIT seconds apart (5 by default). Each try is a new go process over the
+same GOMODCACHE, so it reads what the try before did not finish, and go verifies each zip and go.mod
+against the same sums. Each try's error output is passed on, and only the last try's standard
+output. A break is matched at the end of go's line where its words also end a parse error:
+"unexpected EOF" ends a broken read, but a go.mod with an open quote reads "unexpected EOF in
+string". fetch never tries a checksum mismatch again. For each module version go refused with one,
+fetch names the sums line, as <file>:<line> below the tree, that pins it with the hash go refused:
+go prints that hash on the line after "verifying <module>@<version>: checksum mismatch" and
+"downloaded:", as "<sums file>: h1:...". Another sums line may pin the same version with the hash
+go downloaded, and is not named.
+
+graph: no proxy, but what Go's module commands make of the workspace files, for
+//bazel/go:check_go_work_sum to compare with the committed ones. The action runs `go mod download
+all` in the root workspace, in the worker image's (worker_drops), which holds the files of the
+modules that stay and no others, and with GOWORK=off in each module. The modules are the go.mod
+files among the srcs, which hold those of TIDY_MODULES_OUTSIDE_WORK (tidy_modules.bzl): modules
+outside go.work that the check also holds to tidy. Then it runs `GOWORK=off go mod
+tidy -diff` in each module that has a go.sum, and `go work sync`. It keeps the go.work.sum of each
+workspace, the modules each uses, and each module's tidy diff and go.mod after the sync.
+Sync and tidy read go.mod files selected by package imports, so the action takes skeleton, the
+workspace's Go files cut after their imports (go_import_skeleton). The skeleton, not the sources,
+is its input, so an edit below a file's imports leaves its key as it was.
+The commands run here and not in the test because they need the modules: a test that ran them
+would take every module as an input. The action fails where a command cannot finish, since a cached
+result must never hold a failure of the network, and where a use path of go.work leaves the
+workspace.
 
 go_import_skeleton: that skeleton, written by tools/go-import-skeleton from srcs' .go
 files, at their paths, with each go.mod whole (a nested module's go.mod marks where its parent's
-packages end). //bazel/go:check_go_work_sum reads it in place of the sources too.
+packages end).
 
 go_module_proxy_repository: a repository whose one target, :proxy, is that tree. The target is a
 build action's all the same; it sits in a repository of its own so that its runfiles are outside
@@ -55,9 +94,13 @@ the main repository's, which bazel/sh/harness.sh copies whole into each harness'
 pinned_go_module_proxy is for a single module. Its repository rule acquires and verifies
 the module files; a sandboxed build action unpacks the archive. Bazel's repository
 contents cache lets a new worker restore that archive without contacting the Go origin.
+The downloader's TMPDIR there is the repository's own directory, and the downloader removes its
+scratch below it when it ends. Bazel deletes the directory, with the rest of the repository's,
+before it fetches the repository again, so scratch that a cancelled fetch leaves there goes then.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
+load(":tidy_modules.bzl", "TIDY_MODULES_OUTSIDE_WORK")
 
 _SCRIPT = """\
 set -euo pipefail
@@ -67,8 +110,10 @@ pinned=$PWD/$3
 downloader=$PWD/$4
 mode=$5
 shift 5
-work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy-srcs.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+work=$(mktemp -d "$PWD/go-module-proxy.XXXXXX")
+trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
+mkdir "$work/tmp"
+export TMPDIR=$work/tmp
 for pair in "$@"; do
   src=${pair%%=*}
   dest=$work/src/${pair#*=}
@@ -76,9 +121,8 @@ for pair in "$@"; do
   cp "$src" "$dest"
 done
 if [ -n "${GO_MODULE_PROXY_GRAPH:-}" ]; then
-  skeleton=${GO_MODULE_PROXY_SKELETON:+$PWD/$GO_MODULE_PROXY_SKELETON}
-  worker_drops=${GO_MODULE_PROXY_WORKER_DROPS:+$PWD/$GO_MODULE_PROXY_WORKER_DROPS}
-  bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy graph "$skeleton" "$worker_drops"
+  bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy graph \
+    "$PWD/$GO_MODULE_PROXY_SKELETON" "$PWD/$GO_MODULE_PROXY_WORKER_DROPS"
 else
   bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy "$mode"
 fi
@@ -106,14 +150,12 @@ def _go_module_proxy_impl(ctx):
     if ctx.attr.graph:
         if ctx.attr.mode != "workspace":
             fail("go_module_proxy %s: graph takes mode workspace" % ctx.label)
+        if not ctx.file.skeleton or not ctx.file.worker_drops:
+            fail("go_module_proxy %s: graph takes skeleton and worker_drops" % ctx.label)
         env["GO_MODULE_PROXY_GRAPH"] = "1"
-        for src, key in [
-            (ctx.file.skeleton, "GO_MODULE_PROXY_SKELETON"),
-            (ctx.file.worker_drops, "GO_MODULE_PROXY_WORKER_DROPS"),
-        ]:
-            if src:
-                env[key] = src.path
-                graph_inputs.append(src)
+        env["GO_MODULE_PROXY_SKELETON"] = ctx.file.skeleton.path
+        env["GO_MODULE_PROXY_WORKER_DROPS"] = ctx.file.worker_drops.path
+        graph_inputs = [ctx.file.skeleton, ctx.file.worker_drops]
     elif ctx.file.skeleton or ctx.file.worker_drops:
         fail("go_module_proxy %s: skeleton and worker_drops take graph = True" % ctx.label)
     ctx.actions.run_shell(
@@ -133,14 +175,14 @@ go_module_proxy = rule(
     attrs = {
         "mode": attr.string(default = "workspace", values = ["workspace", "sums"], doc = "module-proxy.sh's mode: workspace for this repository's own module files, sums for go.sum and go.work.sum files that name more than any go.mod among the srcs requires."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it. In sums mode, go.sum and go.work.sum files alone, at any path."),
-        "graph": attr.bool(doc = "The tree of a check that reads every module of each build list: `go mod download all`, and what go downloads is kept whether or not the srcs' sums pin it (the module docstring)."),
-        "skeleton": attr.label(allow_single_file = True, doc = "With graph, a go_import_skeleton of the modules' sources, where the action also runs go mod tidy -diff and go work sync (the module docstring)."),
+        "graph": attr.bool(doc = "Output what Go's module commands make of the srcs instead of a file proxy (the module docstring)."),
+        "skeleton": attr.label(allow_single_file = True, doc = "With graph, a go_import_skeleton of the modules' sources, where the action runs go mod tidy -diff and go work sync."),
         "worker_drops": attr.label(allow_single_file = True, doc = "With graph, the worker image's workspace -dropuse flags, one per line."),
         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True, doc = "This repository's Go module downloader, shared with dispatch_release_source."),
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the srcs' sums."),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The modules the srcs name, downloaded and verified against their go.sum entries, as a GOPROXY=file:// tree.",
+    doc = "The modules the srcs name, downloaded and verified by Go, as a file proxy; with graph, what Go's module commands make of the srcs.",
 )
 
 def _go_import_skeleton_impl(ctx):
@@ -173,6 +215,24 @@ go_import_skeleton = rule(
     doc = "The srcs' Go files, each cut after its imports, as one directory.",
 )
 
+_PROXY_SRCS = {
+    "workspace": [
+        "@@//:go_work",
+        "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
+    ],
+    "served": [
+        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
+        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
+    ],
+    "go_licenses": [
+        "@@//tools:pinned_go_licenses",
+    ],
+    "graph": ["@@//:go_work"] + ["@@//%s:module_files" % module for module in TIDY_MODULES_OUTSIDE_WORK],
+}
+
 def _go_module_proxy_repository_impl(rctx):
     # These inputs belong to the generated action, not repository setup. Bazel Diff treats a
     # repository attribute naming a main-workspace target as an input of repositories that can
@@ -188,17 +248,16 @@ go_module_proxy(
     visibility = ["//visibility:public"],
 )
 """.format(
-        srcs = json.encode(rctx.attr.srcs),
-        graph = rctx.attr.graph,
+        srcs = json.encode(_PROXY_SRCS[rctx.attr.kind]),
+        graph = rctx.attr.kind == "graph",
     ))
 
 go_module_proxy_repository = repository_rule(
     implementation = _go_module_proxy_repository_impl,
     attrs = {
-        "srcs": attr.string_list(mandatory = True, doc = "The labels of the main repository whose modules the tree holds, written canonical: @@//:go_work."),
-        "graph": attr.bool(doc = "go_module_proxy's graph."),
+        "kind": attr.string(mandatory = True, values = _PROXY_SRCS.keys(), doc = "Which source set the generated :proxy action reads; graph also gives it go_module_proxy's graph, skeleton and worker_drops."),
     },
-    doc = "A repository whose target :proxy is the go_module_proxy of srcs.",
+    doc = "A repository whose target :proxy is the go_module_proxy of the named source set.",
 )
 
 def _extract_go_module_proxy_impl(ctx):
@@ -253,7 +312,7 @@ def _pinned_go_module_proxy_impl(rctx):
             rctx.path("input"),
             rctx.path("files"),
             rctx.name,
-        ], environment = environment)
+        ], environment = dict(environment, TMPDIR = str(rctx.path("."))))
         if result.return_code:
             fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))
         rctx.delete("input")

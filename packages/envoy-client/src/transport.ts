@@ -13,6 +13,7 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
+  type TranscriptSources,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
@@ -26,8 +27,13 @@ import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt"
 import { machineID, machineLabel } from "./machine";
 import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
+import { tradeFailureReason } from "./trade-failure";
 
-export { isTaskSubagentAddress, taskSubagentAddress } from "./task-subagent-address";
+export {
+  isTaskSubagentAddress,
+  taskSubagentAddress,
+  taskSubagentParts,
+} from "./task-subagent-address";
 
 const ENVOY_URL_SETTING = "the configured Envoy URL";
 
@@ -52,13 +58,21 @@ const InterestWireSchema = z.object({
   warnings: z.array(z.string()).optional(),
 });
 
-const DeliveryAnswerWireSchema = z.object({
-  mode: z.literal("consumer"),
-  subject: z.string().min(1),
-  stream_id: z.string(),
-  gap: z.boolean(),
-  consumer_start: z.number().int().nonnegative().optional(),
+const GapKeyWireSchema = z.object({
+  stream_id: z.string().min(1),
+  sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 });
+
+const DeliveryAnswerWireSchema = z
+  .object({
+    mode: z.literal("consumer"),
+    subject: z.string().min(1),
+    stream_id: z.string(),
+    gap: z.boolean(),
+    consumer_start: z.number().int().nonnegative().optional(),
+    gap_key: GapKeyWireSchema.optional(),
+  })
+  .refine((answer) => answer.gap_key === undefined || answer.gap);
 
 const StringListWireSchema = z
   .array(z.string())
@@ -147,6 +161,7 @@ const PublishResponseSchema = /* @__PURE__ */ lazySchema("PublishResponseSchema"
 
 const READS_HEADER = "Envoy-Reads";
 const READS_KEY_TAKEN = "key-taken";
+const MAYBE_STORED = "maybe_stored";
 
 const KeyTakenWireSchema = /* @__PURE__ */ lazySchema("KeyTakenWireSchema", () =>
   z.object({
@@ -188,6 +203,7 @@ export type EnvoyClientConfig = {
   readonly fetch: EnvoyFetch;
   readonly timeoutMs?: number;
   readonly retry?: boolean;
+  readonly retryDelayMs?: number;
   readonly retryDraw?: () => number;
   readonly credential?: RequestCredential | undefined;
   readonly stopping?: () => boolean;
@@ -217,7 +233,7 @@ export function withoutCredentialOncePerSession(
 }
 
 function unmintedText(error: unknown): string {
-  return `this machine's Envoy credential could not be minted: ${messageFor(error)}`;
+  return `this machine's Envoy credential could not be minted: ${tradeFailureReason(error)}`;
 }
 
 export type Interest = z.infer<typeof InterestWireSchema>;
@@ -238,10 +254,17 @@ export interface ResumePoint {
   readonly seq: number;
 }
 
+export type EnvoyGapKey = {
+  readonly stream_id: string;
+  readonly sequence: number;
+};
+
 export interface DeliveryRequest {
   readonly consumer: true;
   readonly epoch: string;
   readonly resume?: ResumePoint;
+  readonly confirms_gap?: boolean;
+  readonly confirmed_gap?: EnvoyGapKey;
 }
 
 const DeliveryRefusalSchema = /* @__PURE__ */ lazySchema("DeliveryRefusalSchema", () =>
@@ -393,6 +416,7 @@ export type SubscribeInput = {
   readonly clientInstanceID?: string;
   readonly registrationProof?: string;
   readonly plugin: { readonly name: string; readonly version: string };
+  readonly transcriptSources: TranscriptSources;
   readonly place?: TmuxPlace;
   readonly fenced?: () => boolean;
 };
@@ -477,6 +501,7 @@ export type PublishInput = (AgentSourceInput | HumanSourceInput) &
 export type RoleClaimRetryState = {
   conditioned: boolean;
   legacy: boolean;
+  unanswered?: true;
   previousSessionID?: string;
 };
 
@@ -676,6 +701,25 @@ export type EnvoyClient = {
   readonly listSessions: (input?: ListSessionsInput) => Promise<readonly SessionInfo[]>;
 };
 
+export type TransportSessionList = {
+  readonly sessions: readonly SessionInfo[];
+  readonly notice?: string;
+};
+
+export async function listTransportSessions(
+  listener: Pick<EnvoyClient, "listSessions">,
+  isNativeSession: (session: SessionInfo) => boolean,
+  input?: ListSessionsInput
+): Promise<TransportSessionList> {
+  const sessions = await listener.listSessions(input);
+  return sessions.some(isNativeSession)
+    ? { sessions }
+    : {
+        sessions,
+        notice: "A session missing from this list can still be live on native delivery.",
+      };
+}
+
 export type EnvoyCall = keyof EnvoyClient | "handBack";
 
 const STOP_GATE: { readonly [Call in EnvoyCall]: "refused" | "sent" } = {
@@ -713,9 +757,28 @@ export class EnvoyUnansweredError extends Error {
   override readonly name = "EnvoyUnansweredError";
 }
 
+export class EnvoyNoAnswerError extends Error {
+  override readonly name = "EnvoyNoAnswerError";
+}
+
 export function mayHaveReachedListener(error: unknown): boolean {
   if (error instanceof EnvoyApiError) return mayHaveReachedServer(error.details.status);
   return error instanceof EnvoyUnansweredError;
+}
+
+export function lastAnswerOf(error: unknown): EnvoyApiError | undefined {
+  if (error instanceof Error && error.cause instanceof EnvoyApiError) return error.cause;
+  return error instanceof EnvoyApiError ? error : undefined;
+}
+
+type RetryEnd = "failed" | "was refused";
+
+function outlasting(earlier: unknown, retry: RetryEnd, error: unknown): unknown {
+  if (earlier instanceof Error) {
+    earlier.message += `; the retry ${retry}: ${messageFor(error)}`;
+    earlier.cause = error;
+  }
+  return earlier;
 }
 
 const handBacks = new WeakMap<EnvoyClient, (input: UnsubscribeInput) => Promise<void>>();
@@ -734,6 +797,7 @@ type RequestOptions = {
   readonly onNotSent?: () => void;
   readonly onAttempt?: () => void;
   readonly busUnansweredStands?: boolean;
+  readonly unansweredStands?: boolean;
   readonly actingSession?: string;
   readonly readsKeyTaken?: boolean;
   readonly lastWord?: boolean;
@@ -748,7 +812,9 @@ type AttemptOutcome =
   | { readonly notSent: unknown }
   | { readonly stopping: true };
 
-export function resolveCallTiming(config: Pick<EnvoyClientConfig, "timeoutMs" | "retry">): {
+export function resolveCallTiming(
+  config: Pick<EnvoyClientConfig, "timeoutMs" | "retry" | "retryDelayMs">
+): {
   timeoutMs: number;
   attempts: number;
   retryDelayMs: number;
@@ -756,7 +822,7 @@ export function resolveCallTiming(config: Pick<EnvoyClientConfig, "timeoutMs" | 
   return {
     timeoutMs: config.timeoutMs ?? LISTENER_CALL_TIMEOUT_MS,
     attempts: config.retry === false ? 1 : LISTENER_CALL_ATTEMPTS,
-    retryDelayMs: LISTENER_CALL_RETRY_DELAY_MS,
+    retryDelayMs: config.retryDelayMs ?? LISTENER_CALL_RETRY_DELAY_MS,
   };
 }
 
@@ -766,7 +832,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const retryDraw = config.retryDraw ?? Math.random;
 
   const credential = config.credential;
-  const sent = new SentTokens();
+  const sent = new SentTokens(5);
   const tokens = (): readonly string[] => sent.with(credential?.secret() ?? "");
 
   const shown = (url: string): string => requestForText(baseUrl, url, ENVOY_URL_SETTING);
@@ -829,6 +895,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         ...init,
         headers,
         signal: deadline,
+        keepalive: false,
         redirect: "manual",
       });
     } catch (error) {
@@ -838,10 +905,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     }
     withoutNotice?.();
     if (unminted !== undefined && response.status === 401) {
+      // Keep the mint error out of the cause: it can quote a setting's value.
       return {
         notSent: new Error(
-          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`,
-          { cause: unminted }
+          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`
         ),
       };
     }
@@ -872,10 +939,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let sent = false;
     let unanswered = options.afterUnanswered === true;
     let lastEnd: (() => unknown) | undefined;
+    let saidMaybeStored = false;
     let reachedNothingOnly = options.afterReached !== true;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
+      const standing = options.unansweredStands === true && unanswered ? lastEnd : undefined;
+      const ended = (retry: RetryEnd, end: () => unknown): (() => unknown) =>
+        standing === undefined ? end : () => outlasting(standing(), retry, end());
       const outcome = await attemptOnce(
         url,
         init,
@@ -890,6 +961,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       }
       reachedNothingOnly &&= "reachedNothing" in outcome;
       let end: () => unknown;
+      let saysMaybeStored = "unanswered" in outcome;
       if ("unanswered" in outcome) {
         unanswered = true;
         options.onUnanswered?.();
@@ -898,14 +970,16 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       } else if ("reachedNothing" in outcome) {
         end = () => {
           options.onNotSent?.();
-          return (
-            busUnanswered ??
-            noAnswer(
-              init.method,
-              url,
-              outcome.reachedNothing,
-              unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
-            )
+          if (busUnanswered !== undefined) return busUnanswered;
+          return noAnswer(
+            init.method,
+            url,
+            outcome.reachedNothing,
+            unanswered
+              ? EnvoyUnansweredError
+              : reachedNothingOnly
+                ? EnvoyUnreachedError
+                : EnvoyNoAnswerError
           );
         };
       } else if ("notSent" in outcome) {
@@ -937,7 +1011,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             roleClaim: call === "setRole",
           }
         );
-        if (!mayHaveReachedServer(response.status)) throw error;
+        if (!mayHaveReachedServer(response.status)) {
+          throw ended("was refused", () => error)();
+        }
+        saysMaybeStored = error.code === MAYBE_STORED;
         if (!error.notSent) {
           unanswered = true;
           options.onUnanswered?.();
@@ -946,7 +1023,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         if (options.busUnansweredStands === true && isBusUnanswered(error)) busUnanswered = error;
         end = () => (error.reason === undefined ? (busUnanswered ?? error) : error);
       }
-      lastEnd = end;
+      lastEnd = saysMaybeStored && !saidMaybeStored ? end : ended("failed", end);
+      saidMaybeStored ||= saysMaybeStored;
       if (!lastAttempt) {
         await waitForRetry(
           Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2),
@@ -954,7 +1032,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         );
         continue;
       }
-      throw end();
+      throw lastEnd();
     }
     throw new Error("Envoy request exhausted retries");
   };
@@ -994,6 +1072,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     ...(input.place === undefined ? {} : { tmux_place: input.place }),
     plugin: input.plugin.name,
     plugin_version: input.plugin.version,
+    transcript_sources: input.transcriptSources,
   });
 
   const removeTopics = async (
@@ -1134,9 +1213,12 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             ...messageMetadata(input),
             ...(input.keep === undefined ? {} : { keep: input.keep }),
           },
-          input.sourceSessionID === undefined || input.sourceSessionID === ""
-            ? {}
-            : { actingSession: input.sourceSessionID, readsKeyTaken: true }
+          {
+            unansweredStands: true,
+            ...(input.sourceSessionID === undefined || input.sourceSessionID === ""
+              ? {}
+              : { actingSession: input.sourceSessionID, readsKeyTaken: true }),
+          }
         ),
         "POST",
         "/v1/messages/publish"
@@ -1220,7 +1302,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           const deadline = performance.now() + 30_000;
           let wait = 250;
           let afterReached = false;
-          let afterUnanswered = conditioned;
+          let afterUnanswered = retryState.unanswered === true;
           for (;;) {
             let unanswered = false;
             let notSent = false;
@@ -1250,6 +1332,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             } catch (error) {
               afterReached ||= !(error instanceof EnvoyUnreachedError);
               afterUnanswered ||= unanswered;
+              if (unanswered) {
+                retryState.conditioned = true;
+                retryState.unanswered = true;
+              }
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
                 retryState.legacy = true;
                 retryState.conditioned = false;
@@ -1265,10 +1351,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 503) {
                 throw error;
               }
-              if (!conditioned && unanswered) {
-                conditioned = true;
-                retryState.conditioned = true;
-              }
+              conditioned ||= unanswered;
               const notWritten = error instanceof EnvoyApiError && error.notSent;
               if ((!unanswered && !notSent && !notWritten) || error instanceof EnvoyStoppingError) {
                 throw error;

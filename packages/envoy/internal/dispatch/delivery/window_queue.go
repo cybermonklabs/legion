@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -43,19 +44,15 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		cause := fmt.Sprintf("the read of the merge queue failed: %v", err)
 		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		rows, writeErr := r.pool.Query(writeCtx, `
+		marked, writeErr := duty.CollectFenced(writeCtx, r.pool, pgx.RowTo[int], `
 			update pull_request_window_facts
 			set `+unreadSet("$2", "$3", "$5")+`,
 				queue_retry_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
 			where repo = $1 and (queued or queue_request is not null)
 			returning number`,
 			repo.full, windowNames(mergewindow.UnreadQueue), windowNames(), delay.Milliseconds(), windowCauses(cause, mergewindow.UnreadQueue))
-		if writeErr == nil {
-			var marked []int
-			marked, writeErr = pgx.CollectRows(rows, pgx.RowTo[int])
-			for _, number := range marked {
-				cost.leftUnread(repo.full, number, cause, mergewindow.UnreadQueue)
-			}
+		for _, number := range marked {
+			cost.leftUnread(repo.full, number, cause, mergewindow.UnreadQueue)
 		}
 		err = errors.Join(err, writeErr)
 	}()
@@ -101,7 +98,7 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 			} `json:"repository"`
 		}
 		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner isPrivate defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+			windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
 		if err != nil {
 			return read, err
 		}
@@ -156,7 +153,7 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		}
 		return read, nil
 	}
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return read, err
 	}
@@ -280,7 +277,9 @@ func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time
 	if len(found) > 0 {
 		rows, err := tx.Query(ctx, `
 			select head_sha from merge_window_verdicts
-			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])`, repo, heads)
+			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])
+				and not starts_with(title, 'Not judged:')
+				and not starts_with(title, 'Could not judge')`, repo, heads)
 		if err != nil {
 			return err
 		}

@@ -61,7 +61,7 @@ const CORE_1_NAME = "CORE-1, In progress, Fix the thing";
 function expectMarkAndKey(element: Element | null): void {
   const mark = element?.querySelector("svg[data-status-glyph]");
   expect(mark).toHaveAttribute("aria-label", "In progress");
-  expect(mark).toHaveAttribute("data-status-glyph", "◐");
+  expect(mark).toHaveAttribute("data-status-glyph", "in_progress");
   expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
   expect(element?.textContent?.trim()).toBe("CORE-1");
 }
@@ -755,7 +755,13 @@ test("a role neither the registry nor the record's issue's collaborators record 
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
-          source={{ document: null, id: "message-2", issue: undefined, kind: "message" }}
+          source={{
+            authorKind: undefined,
+            document: null,
+            id: "message-2",
+            issue: undefined,
+            kind: "message",
+          }}
         />
       </div>
     </>,

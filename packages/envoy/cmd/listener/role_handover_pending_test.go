@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const heldHandoverLine = "listener held a handover: the replaced session has no known-session record"
@@ -225,6 +226,30 @@ func (rig *gateRig) storeUncopied(t *testing.T, sessionID string) {
 	}
 }
 
+func (rig *gateRig) storeOn(t *testing.T, subject string) {
+	t.Helper()
+	item := listenerTestEnvelope(subject, "stored-on-"+id.New())
+	if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatalf("store a message on %s: %v", subject, err)
+	}
+}
+
+func (rig *gateRig) storeOnBrokerLane(t *testing.T, sessionID, msgID string) {
+	t.Helper()
+	js := rig.harness.client.JS()
+	addStreamSubject(t, js, native.BrokerWakePrefix+">")
+	item := listenerTestEnvelope(contracts.LegacyAgentSubject(sessionID), "on-the-lane-"+id.New())
+	item.Source = "envoy"
+	msg := nats.NewMsg(brokerWakeOf(t, sessionID))
+	msg.Data = marshalListenerEnvelope(t, item)
+	if msgID != "" {
+		msg.Header.Set(nats.MsgIdHdr, msgID)
+	}
+	if _, err := js.PublishMsg(msg); err != nil {
+		t.Fatalf("store a message on the broker's lane for %s: %v", sessionID, err)
+	}
+}
+
 func (rig *gateRig) claimNaming(t *testing.T, token, claimant, role, replaced string) []string {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"session_id": claimant, "role": role, "previous_session_id": replaced})
@@ -311,13 +336,17 @@ var utcTimes = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z`)
 // that pages nobody. The other principal's record fails where it is handed over; the claim with
 // another principal's credential is the rule's control, and is refused; and a claim naming an id
 // with no record and no message, or one whose subject holds only a message no pass copies, fails
-// where it pages or counts. Of the two subjects that hold more messages no pass copies than a
-// pass's scan bound, the one with mail behind them fails where the check for mail stops at that
-// bound, or pages once and then passes the mail by, and the one with none fails where a check
-// that reaches the bound counts that as mail. The clean stop of the replaced session after its
-// record is removed with no delete marker, which the listener's copy still holds, fails where the
-// stop writes a record for it, which ends the handover's page. The case whose waiting pass moves
-// the record's end fails where the line or the message names another end than the moved one: the
+// where it pages or counts, and one whose only unread message is on Dispatch's form for it, or on
+// its agent subject under a project, fails where the check for mail reads its three-token agent
+// subject alone. A broker's wake for it pages under its writer's id, and fails where it pages
+// without one, as it does where the check for mail skips the lanes' rule. Of the two subjects that
+// hold more messages no pass copies than a pass's scan bound, the one with mail behind them fails
+// where the check for mail stops at that bound, or pages once and then passes the mail by, and the
+// one with none fails where a check that reaches the bound counts that as mail. The clean stop of
+// the replaced session after its record is
+// removed with no delete marker, which the listener's copy still holds, fails where the stop
+// writes a record for it, which ends the handover's page. The case whose waiting pass moves the
+// record's end fails where the line or the message names another end than the moved one: the
 // claim's alone, or the pass's own time plus the retention. The stalled mail check fails where a
 // check that runs out of time neither logs the line nor counts. The pass after the record's life
 // fails where the pass that finishes the record pages or tells the successor. The last case reads
@@ -511,9 +540,20 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 	for _, row := range []struct {
 		name   string
 		stores func(t *testing.T, rig *gateRig)
+		pages  int
 	}{
 		{name: "case: a claim naming an id with no record and no message stores a record and sends the one message, and counts nothing", stores: func(*testing.T, *gateRig) {}},
 		{name: "case: a claim naming an id whose subject holds only a message no pass copies sends the one message, and counts nothing", stores: func(t *testing.T, rig *gateRig) { rig.storeUncopied(t, gateReplaced) }},
+		{name: "case: a claim naming an id whose only unread message is on Dispatch's form for it pages at each pass", stores: func(t *testing.T, rig *gateRig) {
+			rig.storeOn(t, formSubject(t, contracts.NoProject, gateReplaced))
+		}, pages: 2},
+		{name: "case: a claim naming an id whose only unread message is on its agent subject of a project pages at each pass", stores: func(t *testing.T, rig *gateRig) {
+			rig.storeOn(t, contracts.AgentSubject("ACME", gateReplaced))
+		}, pages: 2},
+		{name: "case: a claim naming an id whose only unread message is a broker's wake under its writer's id pages at each pass", stores: func(t *testing.T, rig *gateRig) {
+			rig.storeOnBrokerLane(t, gateReplaced, writersID(t, native.BrokerWakeMessageID))
+		}, pages: 2},
+		{name: "case: a claim naming an id whose only unread message is one the lanes' rule refuses sends the one message, and counts nothing", stores: func(t *testing.T, rig *gateRig) { rig.storeOnBrokerLane(t, gateReplaced, "") }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newGateRig(t)
@@ -529,7 +569,7 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 
 			rig.requirePendingClaim(t, warnings, gateRole)
 			rig.requireOneNotice(t)
-			rig.requireHandoverPendingLines(t, rig.harness, "the listener", gateRole, 0)
+			rig.requireHandoverPendingLines(t, rig.harness, "the listener", gateRole, row.pages)
 		})
 	}
 

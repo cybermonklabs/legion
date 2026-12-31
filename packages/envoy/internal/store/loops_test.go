@@ -1,14 +1,8 @@
 package store
 
 import (
-	"bufio"
 	"context"
-	"fmt"
-	"io"
 	"log/slog"
-	"net"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -156,6 +150,35 @@ func TestTheRoleClaimReaperWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 	})
 }
 
+func TestARaiseOfTheHolderEpochsWaitsForItsScansHeldStop(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		roles := newHeldStopBucket(t, bus.RoleClaimBucket)
+		defer roles.end()
+		timers := clocktest.New(registryClockStart)
+		registry := &Registry{roleKV: roles.kv, log: slog.New(slog.DiscardHandler), now: timers.Now, timers: timers}
+		answered := make(chan error, 1)
+		go func() {
+			_, err := registry.RaiseHolderEpochs(context.Background())
+			answered <- err
+		}()
+		testwait.Receive(t, "the raise's scan to stop its watch", roles.entered)
+		synctest.Wait()
+		select {
+		case err := <-answered:
+			t.Fatalf("the raise returned (%v) while its scan's Stop was still held: raise-holder-epochs closes its client once the raise returns, so the scan's consumer delete would fail on a stopped client", err)
+		default:
+		}
+		roles.releaseStop()
+		if err := testwait.Receive(t, "the raise to return once its scan's Stop was released", answered); err != nil {
+			t.Fatalf("raise the holder epochs of a bucket with no claim: %v", err)
+		}
+		if !roles.stopReturned() {
+			t.Fatal("the raise returned before its scan's Stop returned")
+		}
+	})
+}
+
 type heldStopBucket struct {
 	kv   bus.KeyValue
 	conn *natsgo.Conn
@@ -169,7 +192,7 @@ type heldStopBucket struct {
 
 func newHeldStopBucket(t testing.TB, bucket string) *heldStopBucket {
 	t.Helper()
-	conn, err := natsgo.Connect(natsgo.DefaultURL, natsgo.InProcessServer(emptyKeyList{bucket: bucket}), natsgo.NoReconnect(), natsgo.Name(t.Name()))
+	conn, err := natsgo.Connect(natsgo.DefaultURL, natsgo.InProcessServer(emptyKeyList(bucket)), natsgo.NoReconnect(), natsgo.Name(t.Name()))
 	if err != nil {
 		t.Fatalf("connect to the stand-in of bucket %s: %v", bucket, err)
 	}
@@ -249,76 +272,11 @@ func (w *heldStopWatcher) Stop() error {
 	return nil
 }
 
-type emptyKeyList struct{ bucket string }
-
-func (s emptyKeyList) InProcessConn() (net.Conn, error) {
-	client, server := net.Pipe()
-	go serveEmptyKeyList(server, s.bucket)
-	return client, nil
-}
-
-func serveEmptyKeyList(conn net.Conn, bucket string) {
-	defer conn.Close()
-	const (
-		info    = `INFO {"server_id":"stand-in","version":"2.10.29","proto":1,"headers":true,"max_payload":1048576}` + "\r\n"
-		listed  = `{"total":0,"state":{"messages":0,"first_seq":0,"last_seq":0},"cluster":{"leader":"stand-in"}}`
-		refused = `{"error":{"code":503,"description":"the stand-in answers only the list of the bucket's keys"}}`
-	)
-	listing := "$JS.API.STREAM.INFO.KV_" + bucket
-	if _, err := io.WriteString(conn, info); err != nil {
-		return
-	}
-	lines := bufio.NewReader(conn)
-	subscriptions := map[string]string{}
-	for {
-		line, err := lines.ReadString('\n')
-		if err != nil {
-			return
+func emptyKeyList(bucket string) *testnats.PipeServer {
+	return testnats.NewPipeServer(func(subject string) (string, bool) {
+		if subject == "$JS.API.STREAM.INFO.KV_"+bucket {
+			return `{"total":0,"state":{"messages":0,"first_seq":0,"last_seq":0},"cluster":{"leader":"stand-in"}}`, true
 		}
-		fields := strings.Fields(line)
-		switch {
-		case len(fields) == 0:
-		case fields[0] == "PING":
-			if _, err := io.WriteString(conn, "PONG\r\n"); err != nil {
-				return
-			}
-		case fields[0] == "SUB" && len(fields) >= 3:
-			subscriptions[fields[1]] = fields[len(fields)-1]
-		case fields[0] == "PUB" && len(fields) >= 3:
-			size, err := strconv.Atoi(fields[len(fields)-1])
-			if err != nil {
-				return
-			}
-			if _, err := io.ReadFull(lines, make([]byte, size+len("\r\n"))); err != nil {
-				return
-			}
-			if len(fields) != 4 {
-				continue
-			}
-			reply := fields[2]
-			sid, subscribed := replySubscription(subscriptions, reply)
-			if !subscribed {
-				continue
-			}
-			answer := refused
-			if fields[1] == listing {
-				answer = listed
-			}
-			if _, err := fmt.Fprintf(conn, "MSG %s %s %d\r\n%s\r\n", reply, sid, len(answer), answer); err != nil {
-				return
-			}
-		}
-	}
-}
-
-func replySubscription(subscriptions map[string]string, reply string) (string, bool) {
-	for subject, sid := range subscriptions {
-		if subject == reply {
-			return sid, true
-		}
-		if prefix, wild := strings.CutSuffix(subject, ".*"); wild && strings.HasPrefix(reply, prefix+".") && !strings.Contains(reply[len(prefix)+1:], ".") {
-			return sid, true
-		}
-	}
-	return "", false
+		return `{"error":{"code":503,"description":"the stand-in answers only the list of the bucket's keys"}}`, true
+	})
 }

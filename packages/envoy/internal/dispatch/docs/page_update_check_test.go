@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -32,54 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func copyPageDocument(t *testing.T, state []byte, client crdt.ClientID) *crdt.Doc {
-	t.Helper()
-	doc := newDocumentCopy(crdt.WithClientID(client))
-	testcleanup.Add(t, doc.Destroy)
-	if len(state) > 0 {
-		if err := decodeStoredState(doc, state); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return doc
-}
-
-func elementOfType(t *testing.T, fragment *crdt.YXmlFragment, typ string) *crdt.YXmlElement {
-	t.Helper()
-	element := findElement(fragment, typ)
-	if element == nil {
-		t.Fatalf("fixture has no %s", typ)
-	}
-	return element
-}
-
-func findElement(fragment *crdt.YXmlFragment, typ string) *crdt.YXmlElement {
-	var pending []*crdt.YXmlFragment
-	pending = append(pending, fragment)
-	for len(pending) > 0 {
-		current := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		for _, child := range current.Children() {
-			if element, ok := child.(*crdt.YXmlElement); ok {
-				if element.NodeName == typ {
-					return element
-				}
-				pending = append(pending, &element.YXmlFragment)
-			}
-		}
-	}
-	return nil
-}
-
-func firstPageText(t *testing.T, fragment *crdt.YXmlElement) *crdt.YXmlText {
-	t.Helper()
-	text := crafted.FirstText(&fragment.YXmlFragment)
-	if text == nil {
-		t.Fatal("fixture has no text")
-	}
-	return text
-}
 
 const pageCheckSeed = "Earlier.\n\n:::requirement{#requirement}\nRequired.\n:::\n\n:::check{#check}\nChecked.\n:::\n"
 
@@ -203,20 +157,6 @@ func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedIte
 	b.handshake()
 	waitForLandedAppends(t, s, room)
 	return s, room, a, b, logs
-}
-
-func requirePageStillOpen(t *testing.T, p *statusFramePage) {
-	t.Helper()
-	statuses := len(p.statuses)
-	probe := newDocumentCopy()
-	testcleanup.Add(t, probe.Destroy)
-	m := probe.GetMap("page-check-barrier")
-	update := docspeer.Transact(probe, func(tx *crdt.Transaction) { m.Set(tx, "barrier", true) })
-	p.sendSync(ygsync.EncodeUpdate(update))
-	p.readUntil("page's barrier answer", func() bool { return len(p.statuses) > statuses })
-	if p.statuses[len(p.statuses)-1] != 1 {
-		t.Fatalf("barrier refused: %v", p.statuses)
-	}
 }
 
 func encodeSyncStep2Update(update []byte) []byte {
@@ -910,55 +850,6 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
-	t.Parallel()
-	verdicts := map[string]struct {
-		refuse bool
-		why    string
-	}{
-		"a tree the reader refuses":             {false, "an empty callout breaks only a count rule"},
-		"a tree only the renderer refuses":      {false, "a missing blockId is no inserted undeclared attribute"},
-		"a paragraph whose text holds an embed": {true, "a non-string embed belongs to no alphabet"},
-		"a mark nested past the bound":          {true, "mark payload nesting exceeds the read bound"},
-		"a mark on a code block's text":         {true, "strong is not a record mark"},
-		"a mark whose value is not an object":   {true, "mark payload is not an object"},
-	}
-	for _, corruption := range OutsideSchemaCorruptionsForTest {
-		t.Run(corruption.Name, func(t *testing.T) {
-			verdict, ok := verdicts[corruption.Name]
-			if !ok || verdict.why == "" {
-				t.Fatal("corruption has no membership verdict and reason")
-			}
-			db := storetest.Open(t)
-			artifact := createDocument(t, db, "Earlier.")
-			p := NewPgVersioned(db)
-			seed := newDocumentCopy()
-			testcleanup.Add(t, seed.Destroy)
-			seed.Transact(typeParagraph(seed, "Earlier."))
-			appendUpdates(t, p, artifact, crdt.EncodeStateAsUpdateV1(seed, nil))
-			before := storedRows(t, db, artifact)
-			if e := corruption.Corrupt(context.Background(), db, artifact); e != nil {
-				t.Fatal(e)
-			}
-			after := storedRows(t, db, artifact)
-			if len(after) != len(before)+1 {
-				t.Fatal("corruption did not write one fixture row")
-			}
-			live := copyPageDocument(t, before[0].update, 814)
-			fragment := live.GetXmlFragment(fragmentName)
-			live.SetApplyCheck(insertedMembershipCheck(fragment, nil, nil))
-			e := crdt.ApplyUpdateV1(live, after[len(after)-1].update, "page")
-			if errors.Is(e, crdt.ErrApplyCheck) != verdict.refuse {
-				t.Fatalf("%s: apply=%v, want refusal=%t", verdict.why, e, verdict.refuse)
-			}
-		})
-	}
-	if len(verdicts) != len(OutsideSchemaCorruptionsForTest) {
-		t.Fatal("verdict inventory contains a removed corruption")
-	}
-}
-
 func pageCheckPair(t *testing.T, base []byte) (deletion, list []byte) {
 	t.Helper()
 	deleter := copyPageDocument(t, base, 815)
@@ -1149,6 +1040,7 @@ func pageCheckRoomHeld(t *testing.T) (*Service, string, *statusFramePage, *statu
 	s.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		gate.release()
+		drainToGiveUp(t, s)
 		if err := s.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -1281,7 +1173,7 @@ func TestTheCheckJudgesOnlyWhatTheUpdateInserts(t *testing.T) {
 			})
 			live := copyPageDocument(t, state, 822)
 			count := 0
-			live.SetApplyCheck(insertedMembershipCheck(live.GetXmlFragment(fragmentName), nil, func(crdt.InsertedItem) { count++ }))
+			live.SetApplyCheck(insertedMembershipCheck(live.GetXmlFragment(fragmentName), nil, &serviceSeams{pageCheckJudged: func(crdt.InsertedItem) { count++ }}))
 			if e := crdt.ApplyUpdateV1(live, u, "page"); e != nil {
 				t.Fatal(e)
 			}
@@ -1491,9 +1383,9 @@ func sizeHoldRows() []struct {
 
 func requireSizeCreated(t *testing.T) {
 	t.Helper()
-	size := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "size"}
-	if versions, declared := size.Versions(); !declared || versions.CreatableSince > pmdoc.SchemaVersion() {
-		t.Fatalf("this build, at block schema %d, does not create %s (%+v)", pmdoc.SchemaVersion(), size, versions)
+	attributes, _ := pmdoc.BlockTypeAttributes("plan_task")
+	if size, declared := attributes.Lookup("size"); !declared || size.CreatableSince > pmdoc.SchemaVersion() {
+		t.Fatalf("this build, at block schema %d, does not create the size of a plan_task (%+v)", pmdoc.SchemaVersion(), size)
 	}
 }
 

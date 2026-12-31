@@ -16,14 +16,17 @@ const jtiRetentionMargin = time.Minute
 const proofSpendTimeout = 2 * time.Second
 
 type DPoPProofs struct {
-	pool    *store.Pool
-	judgeAt *time.Time
+	pool         *store.Pool
+	spendTimeout time.Duration
+	judgeAt      *time.Time
 }
 
-func NewDPoPProofs(pool *store.Pool) *DPoPProofs { return &DPoPProofs{pool: pool} }
+func NewDPoPProofs(pool *store.Pool) *DPoPProofs {
+	return &DPoPProofs{pool: pool, spendTimeout: proofSpendTimeout}
+}
 
 func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, exp time.Time) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, proofSpendTimeout)
+	ctx, cancel := context.WithTimeout(ctx, d.spendTimeout)
 	defer cancel()
 	var recorded bool
 	err := d.pool.QueryRow(ctx, `insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
@@ -39,10 +42,21 @@ func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 	return false, nil
 }
 
-func (d *DPoPProofs) Sweep(ctx context.Context) (int64, error) {
-	tag, err := d.pool.Exec(ctx, `delete from dpop_proofs where expires_at <= coalesce($1::timestamptz, now())`, d.judgeAt)
-	if err != nil {
-		return 0, fmt.Errorf("sweep DPoP proofs: %w", err)
+func (d *DPoPProofs) Sweep(ctx context.Context, stop func() bool) (int64, error) {
+	const batch = 1000
+	var deleted int64
+	for !stop() {
+		tag, err := d.pool.Exec(ctx, `delete from dpop_proofs where ctid in (
+			select ctid from dpop_proofs where expires_at <= coalesce($2::timestamptz, now()) limit $1
+		)`, batch, d.judgeAt)
+		if err != nil {
+			return deleted, fmt.Errorf("sweep DPoP proofs: %w", err)
+		}
+		rows := tag.RowsAffected()
+		deleted += rows
+		if rows < batch {
+			break
+		}
 	}
-	return tag.RowsAffected(), nil
+	return deleted, nil
 }

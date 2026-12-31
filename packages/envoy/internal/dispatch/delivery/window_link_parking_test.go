@@ -4,14 +4,16 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const parkedLinkRepo = "acme/widgets"
 const parkedLinkURL = "https://github.com/acme/widgets/pull/20"
+
+var parkLinkReads, _ = advisorystore.LockPullRequestLinkReads("", nil).SQL()
 
 func TestAParkedLinkReadRunsAfterReopen(t *testing.T) {
 	t.Parallel()
@@ -107,7 +109,7 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstParkingTestHead()) }()
 				testwait.Receive(t, "the first head write to reach its unpark statement", pause.paused)
 				if order == "link commits during first head write" {
-					linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
+					storeLinks(t, ctx, pool, "LINK-2", []string{parkedLinkURL})
 				}
 				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
 				r.pool = storetest.Traced(t, pool, backend, nil)
@@ -124,7 +126,7 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 					}
 				}
 			} else {
-				pause := &pauseAfterQuery{sql: refs.PullRequestHeadsLock, paused: make(chan struct{}), release: make(chan struct{})}
+				pause := &pauseAfterQuery{sql: parkLinkReads, paused: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(pause.release) })
 				r.pool = storetest.Traced(t, pool, pause, nil)
 				defer release()

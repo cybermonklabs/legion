@@ -1,80 +1,19 @@
+//go:build testhooks
+
 package api
 
 import (
-	"context"
 	"net/http"
-	"strings"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 )
 
-type slowWriteInput struct {
-	Method  string `json:"method" required:"true"`
-	Path    string `json:"path" required:"true"`
-	DelayMS int64  `json:"delay_ms"`
-}
+func slowWriteLayerCodes() []apicode.Code { return []apicode.Code{apicode.SlowWriteCutOff} }
 
-type slowWriteArm struct {
-	delay    time.Duration
-	released chan struct{}
-}
-
-func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
-	var input slowWriteInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+func (s *server) slowed(handler http.HandlerFunc) http.HandlerFunc {
+	if !s.Deps.TestHooks.Enabled {
+		return handler
 	}
-	if (input.Method != http.MethodPost && input.Method != http.MethodPatch) || !strings.HasPrefix(input.Path, "/") ||
-		input.DelayMS < 0 || input.DelayMS > contracts.IdempotencyRunLimit.Milliseconds() {
-		writeError(w, r, apicode.InvalidBody,
-			"want {method: POST or PATCH, path: a request path, delay_ms: 0 to disarm, at most the keyed handler's limit}")
-		return
-	}
-	route := input.Method + " " + input.Path
-	s.slowWritesArming.Lock()
-	held, armed := s.slowWrites.Load(route)
-	if input.DelayMS == 0 {
-		if armed {
-			s.slowWrites.Delete(route)
-			close(held.(*slowWriteArm).released)
-		}
-	} else {
-		released := make(chan struct{})
-		if armed {
-			released = held.(*slowWriteArm).released
-		}
-		s.slowWrites.Store(route, &slowWriteArm{delay: time.Duration(input.DelayMS) * time.Millisecond, released: released})
-	}
-	s.slowWritesArming.Unlock()
-	WriteJSON(w, http.StatusOK, testHookOK{OK: true})
-}
-
-func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		route := r.Method + " " + r.URL.Path
-		if held, armed := s.slowWrites.Load(route); armed {
-			if !s.waitSlowWrite(r.Context(), held.(*slowWriteArm)) {
-				writeError(w, r, apicode.SlowWriteCutOff,
-					"the slow-write test hook's wait was cut off before the handler ran")
-				return
-			}
-		}
-		handler(w, r)
-	}
-}
-
-func (s *server) waitSlowWrite(ctx context.Context, arm *slowWriteArm) bool {
-	timer := s.clock().NewTimer(arm.delay)
-	defer timer.Stop()
-	select {
-	case <-timer.C():
-		return true
-	case <-arm.released:
-		return true
-	case <-ctx.Done():
-		return false
-	}
+	return (&platform.Server{Server: s.Server}).SlowedByTestHook(handler)
 }

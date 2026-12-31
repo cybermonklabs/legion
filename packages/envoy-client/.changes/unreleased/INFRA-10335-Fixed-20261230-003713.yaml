@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `dispatch doc-read --version` reports whether the selected document version was approved.
+  It shows who approved it and when. A read without a version still reports the live document's approval state.
+time: 2026-12-30T00:37:13Z
+custom:
+  Issue: INFRA-10335

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -122,7 +123,7 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 	for i, target := range targets {
 		numbers[i], heads[i] = target.number, target.head
 	}
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := duty.ExecFenced(ctx, r.pool, `
 		insert into merge_window_mergeable_attempts (repo, number, head_sha, attempted_at)
 		select distinct on (target.number) $1, target.number, target.head, clock_timestamp()
 		from unnest($2::integer[], $3::text[]) as target(number, head)
@@ -132,12 +133,11 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 		repo.full, numbers, heads); err != nil {
 		return fmt.Errorf("record mergeability attempts: %w", err)
 	}
-	vars := map[string]any{"owner": repo.owner, "name": repo.name}
+	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 	var declared, fields strings.Builder
-	for i, target := range targets {
+	for i := range targets {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){number state headRefOid baseRefName mergeable}", i, i)
-		vars["n"+strconv.Itoa(i)] = target.number
 	}
 	var data windowDirectRead
 	started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
@@ -174,7 +174,7 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 }
 
 func (r *WindowReconcile) writeMergeableTarget(ctx context.Context, target windowMergeableTarget, answer string, started time.Time) error {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}

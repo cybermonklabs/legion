@@ -56,6 +56,7 @@ type unreadableLine struct {
 	SessionID         string `json:"session_id"`
 	PreviousSessionID string `json:"previous_session_id"`
 	Read              string `json:"read"`
+	Sequence          uint64 `json:"sequence"`
 	FromSequence      uint64 `json:"from_sequence"`
 	NewestSequence    uint64 `json:"newest_sequence"`
 	Since             string `json:"since"`
@@ -116,6 +117,11 @@ func TestEachStoredReadTheLeaderCannotServeLogsOneErrorLine(t *testing.T) {
 			_, err := s.client.NextStoredMessage(testwait.Context(t), subject, first)
 			return err
 		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first, NewestSequence: first}},
+		{"StoredCopyAt of a message on the second subject that its caller names", bustest.NextRead, agent, func(subject string) error {
+			s.reads.Fail(bustest.SequenceRead, "", -1)
+			_, err := s.client.StoredCopyAt(testwait.Context(t), first, contracts.LegacyAgentSubject(successor), subject)
+			return err
+		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first, NewestSequence: first}},
 		{"FirstStoredMessageSince of an agent subject", bustest.SinceRead, agent, func(subject string) error {
 			_, err := s.client.FirstStoredMessageSince(testwait.Context(t), subject, since)
 			return err
@@ -171,8 +177,17 @@ func TestEachStoredReadTheLeaderCannotServeLogsOneErrorLine(t *testing.T) {
 
 func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		t.Run(string(mode), func(t *testing.T) {
+	for _, row := range []struct {
+		name           string
+		mode           consumernames.Mode
+		subject, query string
+	}{
+		{"fixed", consumernames.ModeFixed, "notifications.agent.PRIV.ses_first_own_project", "notifications.agent.*.ses_first_own_project"},
+		{"fresh", consumernames.ModeFresh, "notifications.agent.PRIV.ses_first_own_project", "notifications.agent.*.ses_first_own_project"},
+		{"fixed, on Dispatch's form", consumernames.ModeFixed, "notifications.dispatch.agent.PRIV.ses_first_own_project", "notifications.dispatch.agent.*.ses_first_own_project"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			mode, subject, query := row.mode, row.subject, row.query
 			s := newUnreadableStream(t)
 			registry := metrics.New()
 			logs := &loggedLines{}
@@ -194,8 +209,6 @@ func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testi
 			}
 			const session = "ses_first_own_project"
 			const legacy = "notifications.agent.ses_first_own_project"
-			const subject = "notifications.agent.PRIV.ses_first_own_project"
-			const query = "notifications.agent.*.ses_first_own_project"
 			first := s.store(t, subject, 1)[0]
 			s.reads.Fail(bustest.NextRead, query, -1)
 			start, err := consumers.Ensure(ctx, session, []string{legacy}, 0)
@@ -204,15 +217,12 @@ func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testi
 				t.Errorf("the unreadable first own message created a consumer: %+v", start)
 			}
 			reads := s.reads.Reads()
-			if readsOf(reads, bustest.NextRead, legacy) != 1 ||
+			if readsOf(reads, bustest.NextRead, legacy) != 0 ||
 				readsOf(reads, bustest.NextRead, query) != 2 ||
 				readsOf(reads, bustest.LastRead, query) != 2 {
-				t.Errorf("the consumer's empty legacy lane and unreadable project lane produced reads %+v; want one legacy next, two project nexts and two project end reads", reads)
+				t.Errorf("the consumer's empty legacy lane and unreadable project lane produced reads %+v; want no legacy next, two project nexts and two project end reads", reads)
 			}
 			for _, read := range reads {
-				if read.Subject == legacy && read.Unread {
-					t.Errorf("the legacy lane was faulted rather than empty: %+v", read)
-				}
 				if read.Kind == bustest.LastRead && read.Subject == query && !read.NoHeader {
 					t.Errorf("the project end read asked for a full message: %+v", read)
 				}
@@ -263,7 +273,13 @@ func requireListenerUnreadableMetrics(t *testing.T, registry *metrics.Registry, 
 			fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, "listener_role", roleCount),
 			fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, "listener_session", sessionCount),
 		}
+		for _, series := range bus.ClientUnreadableSeries("listener") {
+			if series.Writer != "listener_role" && series.Writer != "listener_session" {
+				want = append(want, fmt.Sprintf("%s{stream=%q,writer=%q} 0", name, series.Stream, series.Writer))
+			}
+		}
 		slices.Sort(samples)
+		slices.Sort(want)
 		if !slices.Equal(samples, want) {
 			t.Errorf("the production metric handler serves %q; want only the bounded stream/writer series %q", samples, want)
 		}
@@ -488,6 +504,9 @@ func TestStoredHandoffOwnerRequiresAnExactSubjectAndNeverInfersWildcardIdentity(
 		{"shared wake", bus.LegionWakeTopic, bus.LegionWakeTopic, "subject", "", "listener_session"},
 		{"wildcard agent", "notifications.agent.ses_exact", "notifications.agent.*", "subject", "", "listener_session"},
 		{"unannotated project wildcard with literal session", "notifications.agent.PRIV.ses_exact", "notifications.agent.*.ses_exact", "subject", "", "listener_session"},
+		{"exact Dispatch form", "notifications.dispatch.agent.PRIV.ses_exact", "notifications.dispatch.agent.PRIV.ses_exact", "agent", "ses_exact", "listener_session"},
+		{"exact merge-state form", "notifications.github._._.merge_state.ses_exact.acme.widgets.7", "notifications.github._._.merge_state.ses_exact.acme.widgets.7", "agent", "ses_exact", "listener_session"},
+		{"project wildcard over a Dispatch form", "notifications.dispatch.agent.PRIV.ses_exact", "notifications.dispatch.agent.*.ses_exact", "subject", "", "listener_session"},
 		{"wildcard kept cursor", "notifications.envoy.kept.cursor.known-role", "notifications.envoy.kept.cursor.*", "subject", "", "listener_role"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

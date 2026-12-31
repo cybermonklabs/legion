@@ -3,19 +3,21 @@ package record
 import (
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
+
+	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 type MessagePost struct {
-	Body        string                  `json:"body"`
-	Artifact    *MessageArtifact        `json:"artifact,omitempty"`
-	HookPrompts *UndeliveredHookPrompts `json:"hook_prompts,omitempty"`
+	Body           string                  `json:"body"`
+	Artifact       *MessageArtifact        `json:"artifact,omitempty"`
+	HookPrompts    *UndeliveredHookPrompts `json:"hook_prompts,omitempty"`
+	NoticeFallback bool                    `json:"notice_fallback,omitempty"`
 }
 
 type UndeliveredHookPrompts struct {
@@ -52,7 +54,7 @@ func OutboxPublishKey(id int64, createdAt time.Time) string {
 	return outboxKeyPrefix + rowAt(id, createdAt)
 }
 
-// LegacyNoticeCopySource records physical notice-copy rows whose copied key has no timestamp.
+// LegacyNoticeCopySource marks each notice copy that an earlier release queued under a key with no timestamp, by the copy's row id.
 const LegacyNoticeCopySource = "outbox-notice-legacy-copy"
 
 // SendKey names an attempt, preserving an id-only copied key until its first recorded refusal.
@@ -80,6 +82,12 @@ func ParseOutboxKey(key string) (id int64, createdAt time.Time, refusals int, ok
 		return 0, time.Time{}, 0, false
 	}
 	return parseRowAt(rest)
+}
+
+const AnswerKeyPrefix = "legion-answer:"
+
+func IsDaemonSendKey(key string) bool {
+	return strings.HasPrefix(key, outboxKeyPrefix) || strings.HasPrefix(key, AnswerKeyPrefix) || strings.HasPrefix(key, updateAskKeyPrefix)
 }
 
 const refusalsMark = ":r"
@@ -143,122 +151,11 @@ func keyNumber(digits string) (int64, bool) {
 }
 
 func (m MessagePost) Posted(id int64) string {
-	return escapeParties(m.Body) + messageSeparator + MessageMarker(id)
+	return dispatchbody.EscapeNoticeParties(m.Body) + messageSeparator + MessageMarker(id)
 }
 
-var referenceSpan = regexp.MustCompile("(?:dispatch://|https?://(?:\\[[0-9A-Fa-f:.]+\\])?)[^\t\n\f\r \\p{Z}<>\"'`\\[\\]|]+")
-
-func escapeParties(body string) string {
-	for {
-		escaped := escapePartiesOnce(body)
-		if escaped == body {
-			return body
-		}
-		body = escaped
-	}
-}
-
-func escapePartiesOnce(body string) string {
-	var escaped strings.Builder
-	last := 0
-	for _, span := range referenceSpan.FindAllStringIndex(body, -1) {
-		if !partyAddress(body, span[0], span[1]) {
-			continue
-		}
-		escaped.WriteString(body[last:span[0]])
-		escaped.WriteString(`dispatch\://`)
-		last = span[0] + len("dispatch://")
-	}
-	if last == 0 {
-		return body
-	}
-	escaped.WriteString(body[last:])
-	return escaped.String()
-}
-
-func partyAddress(body string, start, end int) bool {
-	if namesParty(body, start, end) {
-		return true
-	}
-	if end == len(body) || body[end] != '\'' || !strings.HasSuffix(body[:start], "](") ||
-		!strings.HasPrefix(body[start:end], "dispatch://person/") {
-		return false
-	}
-	width := strings.IndexAny(body[end:], "():/ \t\r\n\\<>{}[]\"")
-	return width >= 0 && body[end+width] == ')' && namesParty(body, start, end+width)
-}
-
-func namesParty(body string, start, end int) bool {
-	raw, dispatch := strings.CutPrefix(body[start:end], "dispatch://")
-	if !dispatch {
-		return false
-	}
-	if strings.HasSuffix(body[:start], "](") {
-		raw = linkAddress(raw)
-	}
-	raw = trimReference(raw)
-	kind, id, _ := strings.Cut(raw, "/")
-	if len(id) > maxTargetBytes {
-		return false
-	}
-	switch kind {
-	case "agent":
-		return sessionID(id)
-	case "role":
-		return roleToken.MatchString(id)
-	case "person":
-		return personLogin.MatchString(id)
-	}
-	return false
-}
-
-const maxTargetBytes = 2048
-
-var (
-	roleToken   = regexp.MustCompile(`^[a-z0-9-]+$`)
-	personLogin = regexp.MustCompile(`^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
-)
-
-func sessionID(value string) bool {
-	return value != "" && !strings.ContainsFunc(value, func(r rune) bool {
-		return strings.ContainsRune(`/?#<>"'`+"`"+`[]|`, r) || r == '\ufeff' ||
-			unicode.IsSpace(r) || unicode.Is(unicode.Z, r) || unicode.IsControl(r)
-	})
-}
-
-func linkAddress(raw string) string {
-	depth := 0
-	for at := range len(raw) {
-		switch raw[at] {
-		case '(':
-			depth++
-		case ')':
-			if depth == 0 {
-				return raw[:at]
-			}
-			depth--
-		}
-	}
-	return raw
-}
-
-func trimReference(raw string) string {
-	opened, closed := strings.Count(raw, "("), strings.Count(raw, ")")
-	end := len(raw)
-walk:
-	for ; end > 0; end-- {
-		switch raw[end-1] {
-		case '.', ',', ';', ':', '!', '?', '*', '_', '~':
-		case ')':
-			if opened >= closed {
-				break walk
-			}
-			closed--
-		default:
-			break walk
-		}
-	}
-	return raw[:end]
+func (m MessagePost) RawPost(id int64) string {
+	return lineending.ToLF(m.Body + messageSeparator + MessageMarker(id))
 }
 
 func LongestPost(body string) string {

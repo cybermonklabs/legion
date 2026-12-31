@@ -292,7 +292,7 @@ func splitTreeOf(t testing.TB, r *gitx.Repo, rev string, m manifest.Manifest, wh
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded.Patches, loaded.BazelFormat = nil, false
+	loaded.Patches, loaded.BazelFormat, loaded.BiomeFormat = nil, false, false
 	split, err := transform.Apply(ctx, r, tree, loaded.Manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -366,6 +366,19 @@ func runCarryCommand(t *testing.T, bin, dir string, args ...string) outcome {
 
 func runCarryCmd(t *testing.T, cmd *exec.Cmd) outcome {
 	t.Helper()
+	home := t.TempDir()
+	cmd.Env = append(testrepo.Env(slices.DeleteFunc(cmd.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return strings.HasPrefix(name, "LEGION_") || strings.HasPrefix(name, "GH_") ||
+			strings.HasPrefix(name, "GITHUB_") || strings.HasPrefix(name, "OMP_SESSION_") ||
+			name == "SSH_AUTH_SOCK" || name == "SSH_AGENT_PID" || strings.HasPrefix(name, "SSH_ASKPASS")
+	})),
+		"HOME="+home,
+		"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
+		"GOENV=off",
+		"XDG_STATE_HOME="+filepath.Join(home, "state"),
+		"XDG_CACHE_HOME="+filepath.Join(home, "cache"),
+	)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	var exit *exec.ExitError
@@ -394,8 +407,8 @@ func runShell(t *testing.T, dir, bin, command string) {
 	t.Helper()
 	cmd := testrepo.Command(dir, "sh", "-c", command)
 	cmd.Env = append(cmd.Env, "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%s: %v\n%s", command, err, out)
+	if o := runCarryCmd(t, cmd); o.code != 0 {
+		t.Fatalf("%s:\n%s", command, o)
 	}
 }
 
@@ -585,8 +598,8 @@ func wholeFileMerges(t *testing.T) {
 		}
 		want := p[3]
 		for _, w := range twoMaps {
-			if out, err := testrepo.Try(s.dir, bin, "apply", "-C", s.dir, w.m.ID); err != nil {
-				t.Fatalf("legion-carry apply %s on the move's layout: %v\n%s", w.m.ID, err, out)
+			if o := runCarryCommand(t, bin, s.dir, "apply", "-C", s.dir, w.m.ID); o.code != 0 {
+				t.Fatalf("legion-carry apply %s on the move's layout:\n%s", w.m.ID, o)
 			}
 		}
 		if status := testrepo.Git(t, s.dir, "status", "--porcelain", "--untracked-files=all"); status != "" {
@@ -956,7 +969,7 @@ func TestCarrySplitWholePatchRecovery(t *testing.T) {
 		testrepo.Write(t, s.dir, map[string]string{
 			".git/info/attributes": splitShared + " -merge\n" + entryPath("alpha") + " merge=text\n",
 		})
-		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main", NoCommit: true})
+		o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "--no-commit", "main")
 		if o.err != nil || o.code != 2 {
 			t.Fatalf("whole patched file must conflict before recovery:\n%s", o)
 		}
@@ -1046,9 +1059,12 @@ func TestCarrySplitWholePatchRecovery(t *testing.T) {
 					testrepo.JJ(t, dir, "new", s.head)
 					onto = "main@origin"
 				}
-				o := runCarry(t, carry.Options{Dir: dir, Target: onto, NoCommit: true})
+				o := runCarryCommand(t, bin, dir, "-C", dir, "--no-commit", onto)
 				if o.err != nil || o.code != 2 {
 					t.Fatalf("whole patched file must conflict before recovery:\n%s", o)
+				}
+				if !bazelFormat && strings.Contains(o.stdout, "FORMATTING PENDING") {
+					t.Fatalf("a map with no formatter must not report FORMATTING PENDING on a patch conflict:\n%s", o.stdout)
 				}
 				if got := testrepo.Git(t, s.dir, "show-ref"); got != remoteBefore {
 					t.Fatalf("carry changed fixture refs:\nbefore %s\nafter %s", remoteBefore, got)
@@ -1283,6 +1299,7 @@ func TestCarrySplitWholePatchConflict(t *testing.T) {
 
 func TestCarrySplitWholePatchMergesOverTheMergeBaseNotPatchesBase(t *testing.T) {
 	t.Parallel()
+	bin := testrepo.LegionCarry(t, "../../cmd/legion-carry")
 	ctx := testrepo.Context(t.Context())
 	m := joinedGuideMap()
 	mainLine := edited(t, wholeGuide, "  value 2c\n", "  value 2c on main\n")
@@ -1314,7 +1331,7 @@ func TestCarrySplitWholePatchMergesOverTheMergeBaseNotPatchesBase(t *testing.T) 
 	s.head = testrepo.Commit(t, dir, map[string]string{splitShared: head}, nil, "branch work")
 	m = onMainPatched(t, &s, m, patchesBase, string(diff))
 
-	o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
+	o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "main")
 	if o.err != nil || o.code != 0 {
 		t.Fatalf("the carry did not merge clean:\n%s", o)
 	}

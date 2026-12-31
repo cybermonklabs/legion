@@ -59,20 +59,3 @@ func (j *interleavingJS) Update(ctx context.Context, key string, value []byte, r
 	}
 	return updated, err
 }
-
-func (kv *recordFieldsRequests) watching(inner jetstream.KeyValue) jetstream.KeyValue {
-	return &recordFieldsRequestsJS{KeyValue: inner, kv: kv}
-}
-
-type recordFieldsRequestsJS struct {
-	jetstream.KeyValue
-	kv *recordFieldsRequests
-}
-
-func (j *recordFieldsRequestsJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
-	revision, err := j.KeyValue.Put(ctx, key, value)
-	if err == nil && key == verifyKeyPrefix+"."+verifyRecordKey {
-		j.kv.puts.Add(1)
-	}
-	return revision, err
-}

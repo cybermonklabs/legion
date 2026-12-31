@@ -60,9 +60,11 @@ deployment has no broker connected. The agent's own output names the same page: 
 to approve it on the secrets broker: <url>`.
 
 A **Secret request** row is a link to the request's page on the broker,
-`<broker>/approve/<record>`. Click it. When you signed in to the broker within the last day (a
-sign-in lasts a day unless the deployment set it shorter) the page opens at once. Otherwise the
-broker sends you to sign in with your Workspace account and brings you back to the same request.
+`<broker>/approve/<record>`. Click it: the page opens in a new tab, and the Inbox stays where you
+left it. After you decide, go back to the Inbox's tab, which reads the list again and drops the
+row. When you signed in to the broker within the last day (a sign-in lasts a day unless the
+deployment set it shorter) the page opens at once. Otherwise the broker sends you to sign in with
+your Workspace account and brings you back to the same request.
 Signed in to that one Google account, you are asked nothing; signed in to several, Google shows
 its account chooser, and you choose the Workspace account.
 A **Secret request** row that is not a link, with nothing to open, comes from a broker older than

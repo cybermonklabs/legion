@@ -15,4 +15,4 @@
 +	b.WriteString("accounts {\n  AUTH {\n  }\n}\n")
  	b.WriteString("authorization {\n  users: [\n")
  	a.writeUsers(&b, "    ")
- 	block, tail := a.calloutParts()
+ 	block, tail, timeout := a.calloutParts()

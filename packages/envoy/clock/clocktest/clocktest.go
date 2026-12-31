@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,6 +30,22 @@ var _ clock.Clock = (*Fake)(nil)
 func New(start time.Time) *Fake { return &Fake{now: start} }
 
 func Held() *Fake { return &Fake{held: true} }
+
+// AfterSleep is noted as the clocks of a machine read it that slept for slept since: the wall clock went on, and the
+// monotonic one stood still. No other way to make a time moves one reading without the other.
+func AfterSleep(t *testing.T, noted time.Time, slept time.Duration) time.Time {
+	t.Helper()
+	now := noted.Add(slept)
+	(*struct {
+		wall uint64
+		ext  int64
+		loc  *time.Location
+	})(unsafe.Pointer(&now)).ext -= int64(slept)
+	if now.Sub(noted) != 0 || now.Round(0).Sub(noted.Round(0)) != slept {
+		t.Fatalf("UNKNOWN: the clocks say %s and %s after a sleep of %s, want none and all of it", now.Sub(noted), now.Round(0).Sub(noted.Round(0)), slept)
+	}
+	return now
+}
 
 func WithNow(c clock.Clock, now func() time.Time) clock.Clock {
 	return nowFrom{Clock: c, now: now}
@@ -80,6 +97,20 @@ func (c *Fake) Advance(d time.Duration) {
 func (c *Fake) Set(at time.Time) { c.moveTo(at) }
 
 func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, bool)) ([]time.Time, bool) {
+	return c.moveWhen(to, true)
+}
+
+// AdvanceWhen asks the same question as SetWhen, under the hold of the fake's lock that the
+// move begins with, but never moves the fake back. It fires every timer due by the target, even
+// when the target is no later than the fake's present. If the fake passes the target while a
+// timer's function runs, the move leaves it there.
+func (c *Fake) AdvanceWhen(to func(now time.Time, armed []time.Time) (time.Time, bool)) ([]time.Time, bool) {
+	return c.moveWhen(to, false)
+}
+
+// moveWhen asks to and begins the move under one hold of the lock. back is whether the move may
+// end before the fake's present.
+func (c *Fake) moveWhen(to func(now time.Time, armed []time.Time) (time.Time, bool), back bool) ([]time.Time, bool) {
 	c.mu.Lock()
 	armed := c.armedLocked()
 	target, move := to(c.nowLocked(), armed)
@@ -87,7 +118,7 @@ func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, boo
 		c.mu.Unlock()
 		return armed, false
 	}
-	c.moveLocked(target, true, sharedWait)
+	c.moveLocked(target, back, sharedWait)
 	return armed, true
 }
 

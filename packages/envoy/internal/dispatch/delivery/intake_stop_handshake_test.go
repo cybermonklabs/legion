@@ -14,8 +14,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -27,7 +27,7 @@ type stopRow struct {
 	server      *testnats.Server
 	uri         string
 	hold        *testnats.HandshakeHold
-	client      *bus.Client
+	client      *envoybustest.Client
 	conn        *natsgo.Conn
 	durable     *heldDurable
 	clock       *clocktest.Fake
@@ -41,9 +41,9 @@ type stopRow struct {
 func startStopRow(t *testing.T, key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage), createDurable bool) *stopRow {
 	t.Helper()
 	server, uri := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	hold := testnats.StartHandshakeHold(t, uri)
-	client := reconnectTestClient(t, hold.URL(), bus.WithPromptReconnect())
+	client := reconnectTestClient(t, hold.URL(), envoybustest.WithPromptReconnect())
 	t.Cleanup(hold.Restore)
 	t.Cleanup(hold.Release)
 	reconnected := make(chan struct{}, 8)
@@ -56,7 +56,7 @@ func startStopRow(t *testing.T, key func(*natsgo.Msg) (string, *contracts.Envelo
 	})
 	wanted := deliveryConsumerConfig(tuningFor(t))
 	if createDurable {
-		if _, err := client.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+		if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
 			t.Fatalf("create the delivery durable: %v", err)
 		}
 	}
@@ -322,11 +322,8 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		name string
 		make func(*intakeDelivery, intakeMessage)
 	}{
-		{"an acknowledgement begun before the stop", func(d *intakeDelivery, m intakeMessage) { d.acknowledge(m.msg) }},
+		{"an acknowledgement begun before the stop", func(d *intakeDelivery, m intakeMessage) { d.acknowledge(m.msg, eventline.AckAck) }},
 		{"a head-write hand-back begun before the stop", func(d *intakeDelivery, m intakeMessage) { d.handBackOwn(m.msg, headWriteRedeliverAfter) }},
-		{"a job acknowledgement begun before the stop", func(d *intakeDelivery, m intakeMessage) {
-			(&JobIntake{ctx: context.Background()}).deliver(d, m)
-		}},
 	} {
 		t.Run(answer.name, func(t *testing.T) {
 			entered := make(chan struct{}, 2)
@@ -354,7 +351,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 	}
 
 	t.Run("a live write leaves the drain waiting until the stop context ends", func(t *testing.T) {
-		tuningFor(t).callWait.Store(int64(bus.ConnLockWait))
+		tuningFor(t).callWait.Store(int64(envoybustest.ConnLockWait))
 		tuningFor(t).drainWait.Store(int64(time.Hour))
 		row, release := startBufferedDrainRow(t)
 		defer release()
@@ -387,11 +384,11 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 					t.Cleanup(release)
 					releases <- release
 				}
-				tuningFor(t).callWait.Store(int64(bus.ConnLockWait))
+				tuningFor(t).callWait.Store(int64(envoybustest.ConnLockWait))
 				taken <- err
 			})
 		}
-		delivery.beforeHandBackPublish.Store(&hook)
+		setBeforeHandBackPublish(t, delivery, &hook)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		stopped := row.startStop(ctx)
@@ -427,7 +424,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 
 	for _, ending := range []string{"the drain ends", "the drain deadline passes", "NATS reports a reconnect"} {
 		t.Run("a live write leaves the drain waiting until "+ending, func(t *testing.T) {
-			tuningFor(t).callWait.Store(int64(bus.ConnLockWait))
+			tuningFor(t).callWait.Store(int64(envoybustest.ConnLockWait))
 			tuningFor(t).drainWait.Store(int64(time.Hour))
 			row, release := startBufferedDrainRow(t)
 			defer release()
@@ -474,7 +471,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			}
 		}
 		tuning := tuningFor(t)
-		tuning.stopArmed.Store(&armed)
+		setStopArmed(t, tuning, &armed)
 		row.hold.HoldReconnectUntilEnded(t, row.conn)
 		stopped := row.stopPassingWaits(cancelled())
 		testwait.Receive(t, "the stop to arm its give-up (control)", reached)
@@ -482,7 +479,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		close(proceed)
 		passCallWait(t, row.callClock, callWait(t), "the stop's drain")
 		requireAnswered(t, "StopDelivering", row.hold.AnswersWithinAttempt(t, row.conn, "StopDelivering", stopped))
-		tuning.stopArmed.Store(nil)
+		setStopArmed(t, tuning, nil)
 		row.reconnect(t)
 		row.requireNoHandBack(t, delivery, naks)
 	})

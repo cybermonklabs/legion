@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The reply on a command that may have run before tells the person to ask the session first, since it
+  may have the output. Before, it told them only to send the command again.
+time: 2026-12-30T11:00:00Z
+custom:
+  Issue: INFRA-8612

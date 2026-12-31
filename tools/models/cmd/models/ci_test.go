@@ -7,9 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -50,6 +52,31 @@ func TestSelectEmitsMatrixInManifestOrder(t *testing.T) {
 		command(t, root, []string{"select", "--depth", depth, "--all"}, 0, out, "")
 	}
 	command(t, root, []string{"select", "--depth", "ci", "--model", "nope"}, 2, "", "select: unknown model nope\n")
+}
+
+func TestACommandChecksTheModelsItIsGiven(t *testing.T) {
+	root := ciRepo(t, strings.Replace(ciCatalog(), `"proofs":"Proofs.lean"`, `"proofs":"absent.lean"`, 1))
+	const refusal = "manifest: models[1] (lean).lean.proofs: file does not exist: absent.lean\n"
+	const lock = `[{"id":"lock","model":"lock","leg":"","kind":"quint","java":true,"lean":false,"fuzz":false,"postgres":false,"bun":false}]` + "\n"
+	for _, row := range []struct {
+		args     string
+		code     int
+		out, err string
+	}{
+		{"select --depth ci --model lock", 0, lock, ""},
+		{"run --depth ci --jobs 0 lock", 2, "", "run: --jobs must be a positive integer\n"},
+		{"build-go lock", 0, "", ""},
+		{"select --depth ci --model lean", 2, "", refusal},
+		{"select --depth ci", 2, "", refusal},
+		{"select --depth deep --lists --model lock", 2, "", refusal},
+		{"run --depth ci --all", 2, "", refusal},
+		{"build-go", 2, "", refusal},
+		{"validate", 2, "", refusal},
+	} {
+		t.Run(row.args, func(t *testing.T) {
+			command(t, root, strings.Fields(row.args), row.code, row.out, row.err)
+		})
+	}
 }
 
 func stubGit(t *testing.T, script string) {
@@ -135,6 +162,86 @@ type specNode struct {
 	} `yaml:"test"`
 }
 
+var faultPhrase = regexp.MustCompile(`(?i)\b(?:planted faults are|planted faults?|faults are)\b:?`)
+
+func citedFaults(lines []string) []string {
+	var names []string
+	for _, line := range lines {
+		for _, at := range faultPhrase.FindAllStringIndex(line, -1) {
+			names = append(names, faultsAt(line[at[1]:])...)
+		}
+	}
+	return names
+}
+
+func faultsAt(rest string) []string {
+	var names []string
+	for {
+		rest = strings.TrimLeft(rest, " \t")
+		var name string
+		if quoted, ok := strings.CutPrefix(rest, "`"); ok {
+			end := strings.IndexByte(quoted, '`')
+			if end < 0 {
+				end = len(quoted)
+			}
+			name, rest = quoted[:end], strings.TrimPrefix(quoted[end:], "`")
+		} else {
+			end := strings.IndexAny(rest, " \t,")
+			if end < 0 {
+				end = len(rest)
+			}
+			name, rest = strings.TrimRight(rest[:end], ".:;)"), rest[end:]
+			if !strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsLetter(r) }) {
+				return names
+			}
+		}
+		names = append(names, name)
+		rest = strings.TrimLeft(rest, " \t")
+		if after, ok := strings.CutPrefix(rest, ","); ok {
+			rest = strings.TrimPrefix(strings.TrimLeft(after, " \t"), "and ")
+		} else if after, ok := strings.CutPrefix(rest, "and "); ok {
+			rest = after
+		} else {
+			return names
+		}
+	}
+}
+
+func TestCitedFaultsReadsEachFormTheSpecWrites(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		want []string
+	}{
+		{"The planted fault ack-before-commit, in which the gateway acknowledges an input.", []string{"ack-before-commit"}},
+		{"The planted fault end-after-first-result ends the turn.", []string{"end-after-first-result"}},
+		{"The planted faults a-b, c-d and e-f-g, each a change of the model.", []string{"a-b", "c-d", "e-f-g"}},
+		{"The planted faults a-b and c-d, each a change.", []string{"a-b", "c-d"}},
+		{"The faults are a-b, c-d, and e-f.", []string{"a-b", "c-d", "e-f"}},
+		{"The planted faults are go-any-port and go-backslash.", []string{"go-any-port", "go-backslash"}},
+		{"Planted Faults Are: a-b, c-d.", []string{"a-b", "c-d"}},
+		{"The planted faults are each a change of the Go code.", nil},
+		{"The planted fault m-r-after, in which a driver marks may-have-run each call.", []string{"m-r-after"}},
+		{"Each planted fault of this property changes the Go code.", nil},
+		{"A rewrite that forwards the Cipher-Repository header.", nil},
+		{"Planted faults: `a-b` and `c-d`, each a change.", []string{"a-b", "c-d"}},
+		{"The planted fault a-b_v2, in which a driver stops.", []string{"a-b_v2"}},
+		{"The planted fault `ack-before-commit.v2` breaks it.", []string{"ack-before-commit.v2"}},
+		{"The planted fault ack-before-commit.v2 breaks it.", []string{"ack-before-commit.v2"}},
+		{"The planted fault ack-before-commit--v2 breaks it.", []string{"ack-before-commit--v2"}},
+		{"The planted fault ack-before-commit/v2 breaks it.", []string{"ack-before-commit/v2"}},
+		{"The planted fault no_guard, in which nothing guards the start.", []string{"no_guard"}},
+		{"The planted fault `drift` breaks it.", []string{"drift"}},
+		{"The planted fault drift breaks it.", nil},
+		{"Each planted fault must break the invariant and refute the property.", nil},
+		{"Run the case against each planted fault.", nil},
+		{"The planted fault checkpoint-splits-pair. In it a compaction covers the whole log.", []string{"checkpoint-splits-pair"}},
+	} {
+		if got := citedFaults([]string{c.line}); !slices.Equal(got, c.want) {
+			t.Errorf("citedFaults(%q) = %q, want %q", c.line, got, c.want)
+		}
+	}
+}
+
 // The spec lists the deep checks of Airlock and AgentSession. Each check names a real selector and
 // each planted fault of that property.
 func TestDeepSpecChecksMatchManifest(t *testing.T) {
@@ -207,6 +314,11 @@ func TestDeepSpecChecksMatchManifest(t *testing.T) {
 			for _, fault := range planted[node.ID] {
 				if !strings.Contains(strings.Join(node.FailingExample, "\n"), fault) {
 					t.Errorf("check %s: the failing example does not name the planted fault %s", node.ID, fault)
+				}
+			}
+			for _, fault := range citedFaults(append(append([]string{node.Claim}, node.ProcedureText...), node.FailingExample...)) {
+				if !slices.Contains(planted[node.ID], fault) {
+					t.Errorf("check %s: the spec names the planted fault %s, and the manifest gives %s no such fault", node.ID, fault, w.selector)
 				}
 			}
 		default:

@@ -5,6 +5,7 @@ import {
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import type { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
 
+import { logFields } from "../scripts/dispatch-log-line";
 import { baseUrl, getArtifactText } from "./api";
 import { type ClientClockRange, type DocumentFrame, documentFrame } from "./document-frames";
 import {
@@ -200,9 +201,10 @@ export function lastFrameIndexThrough(transport: DocumentTransport, socket: numb
 }
 
 export function refusalLogLines(target: DispatchProcess, room: string): string[] {
-  return processLogLines(target).filter(
-    (line) => line.includes(`msg="${REFUSAL_MESSAGE}"`) && line.includes(`room=${room}`)
-  );
+  return processLogLines(target).filter((line) => {
+    const fields = logFields(line);
+    return fields?.message === REFUSAL_MESSAGE && fields.room === room;
+  });
 }
 
 export async function servingCommits(): Promise<Record<DispatchProcess, string>> {

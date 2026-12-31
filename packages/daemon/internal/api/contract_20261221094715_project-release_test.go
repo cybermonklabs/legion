@@ -91,13 +91,10 @@ func TestProjectReleaseRefusalContractBoundary(t *testing.T) {
 		t.Fatalf("the release's refusal %+v names no pause", refused)
 	}
 	at := entryNumber(projectReleaseContract)
-	for _, contract := range []int{pauseContract, at - 1, at} {
+	for _, contract := range []int{ServingFloor, at - 1, at} {
 		if served, _ := shapeAnswer(AnswerRefusal, refused, contract, contract); !reflect.DeepEqual(served, refused) {
 			t.Errorf("refusal at %d = %+v, want the release's whole refusal %+v", contract, served, refused)
 		}
-	}
-	if older, _ := shapeAnswer(AnswerRefusal, refused, pauseContract-1, pauseContract-1); older != refused.Failure {
-		t.Errorf("refusal below pauseContract = %+v, want the Failure alone %+v", older, refused.Failure)
 	}
 }
 
@@ -220,7 +217,7 @@ func TestProjectReleaseWordsGolden(t *testing.T) {
 		Outcomes: []ReleaseOutcome{"waiting", "deleted_clean", "deleted_unread", "deleted_lost", "deleted_read_refused", "deleted", "left"},
 		EndedBy:  []store.ProjectReleaseEnder{"boot"},
 		Ended: []ReleasedClaimEnd{"queued", "launching", "shim_connected", "registered", "ready", "working", "idle",
-			"failed", "project_release", "unrecorded"},
+			"failed", "exhausted", "project_release", "unrecorded"},
 	}
 	if !reflect.DeepEqual(words, want) {
 		t.Fatalf("the project release's words = %q, want the wire words %q", words, want)

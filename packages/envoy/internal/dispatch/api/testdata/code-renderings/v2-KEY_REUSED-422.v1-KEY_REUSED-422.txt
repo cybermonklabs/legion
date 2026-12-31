@@ -1,0 +1,3 @@
+v1 v2 KEY_REUSED 422, v1 KEY_REUSED 422	422	application/json	{}	{"code":"KEY_REUSED","error":"m"}
+v2 problem v2 KEY_REUSED 422, v1 KEY_REUSED 422	422	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#key_reused","title":"Unprocessable Entity","status":422,"detail":"m","code":"KEY_REUSED","error":"m"}
+v2 v2 KEY_REUSED 422, v1 KEY_REUSED 422	422	application/json	{}	{"code":"KEY_REUSED","error":"m"}

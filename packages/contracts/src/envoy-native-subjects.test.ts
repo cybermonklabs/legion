@@ -12,11 +12,14 @@ import {
 import {
   AGENT_INPUT_CUT_SUBJECT,
   agentInputSubject,
+  brokerWakeSubject,
   contextSubject,
   copyFenceSubject,
   daemonReadSubject,
   daemonReplyPrefix,
   deadLetterSubject,
+  dispatchAgentSubject,
+  dispatchEndpointSubject,
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
@@ -36,19 +39,25 @@ import {
   isLegacySessionId,
   isNativeSessionId,
   mailboxFenceSubject,
+  mergeStateSubject,
+  noticeSubject,
   parseAgentInputSubject,
+  parseMergeStateSubject,
   parseRoleChainSubject,
   projectWakeSubject,
+  type RoleCallVerb,
   readNativeOrigin,
   repositoryAuthoritySubject,
-  roleCatchupSubject,
+  roleCallSubject,
   roleChainReplyPrefix,
   roleChainSubject,
   roleDeadLetterSubject,
+  roleHoldersSubject,
   roleMailboxSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionReplyPrefix,
+  sessionServiceReplyPrefix,
   sessionServiceSubject,
   transferKeySubject,
 } from "./envoy-native-subjects";
@@ -82,7 +91,9 @@ const subjects = vectors<{
   families: string[];
   builders: { fn: string; args: Args; want: string }[];
   refused: { fn: string; args: Args }[];
+  parsers: { fn: string; subject: string; want: string[] | null }[];
   sessionIds: { sid: string; native: boolean; legacy: boolean }[];
+  merge_state_bound: { fill: string; repeat: number; bytes: number; valid: boolean }[];
   wakes: { project: string; private: boolean; want?: string; refused?: boolean }[];
   session_id_bound: {
     native_max_bytes: number;
@@ -94,6 +105,7 @@ const subjects = vectors<{
     fill: string;
     native: BoundCase[];
     legacy: BoundCase[];
+    parsers: { fn: string; subject: string; want: string[] }[];
   };
   role_chain: {
     identity_max_bytes: number;
@@ -134,9 +146,12 @@ const builders: Record<string, (args: Args) => string> = {
   repositoryAuthoritySubject: (a) => repositoryAuthoritySubject(text(a, 0), text(a, 1)),
   contextSubject: (a) => contextSubject(text(a, 0), text(a, 1)),
   sessionServiceSubject: (a) => sessionServiceSubject(text(a, 0), text(a, 1), text(a, 2)),
-  roleCatchupSubject: (a) => roleCatchupSubject(text(a, 0), text(a, 1)),
+  roleCallSubject: (a) => roleCallSubject(text(a, 0) as RoleCallVerb, text(a, 1), text(a, 2)),
+  roleHoldersSubject: (a) => roleHoldersSubject(text(a, 0)),
+  sessionServiceReplyPrefix: (a) => sessionServiceReplyPrefix(text(a, 0), text(a, 1)),
   roleChainSubject: (a) => roleChainSubject(text(a, 0), text(a, 1)),
   roleChainReplyPrefix: (a) => roleChainReplyPrefix(text(a, 0), text(a, 1)),
+  dispatchEndpointSubject: (a) => dispatchEndpointSubject(text(a, 0), text(a, 1)),
   sessionReplyPrefix: (a) => sessionReplyPrefix(text(a, 0), text(a, 1)),
   copyFenceSubject: (a) => copyFenceSubject(a[0] as number),
   mailboxFenceSubject: (a) => mailboxFenceSubject(a[0] as number),
@@ -150,6 +165,8 @@ const builders: Record<string, (args: Args) => string> = {
   authorityIndexSubject: () => ENVOY_AUTHORITY_INDEX_SUBJECT,
   agentInputCutSubject: () => AGENT_INPUT_CUT_SUBJECT,
   catchupVisibilitySubject: () => ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+  brokerWakeSubject: (a) => brokerWakeSubject(text(a, 0)),
+  noticeSubject: (a) => noticeSubject(text(a, 0), text(a, 1)),
   presenceKeySubject: (a) => presenceKeySubject(text(a, 0), text(a, 1)),
   legacyPositionKeySubject: (a) => legacyPositionKeySubject(text(a, 0)),
   nativePositionKeySubject: (a) => nativePositionKeySubject(text(a, 0), text(a, 1)),
@@ -157,14 +174,18 @@ const builders: Record<string, (args: Args) => string> = {
   predecessorProgressKeySubject: (a) =>
     predecessorProgressKeySubject(text(a, 0), text(a, 1), text(a, 2)),
   agentInputSubject: (a) => agentInputSubject(text(a, 0), text(a, 1), text(a, 2)),
+  mergeStateSubject: (a) => mergeStateSubject(text(a, 0), text(a, 1), text(a, 2), text(a, 3)),
+  dispatchAgentSubject: (a) => dispatchAgentSubject(text(a, 0), text(a, 1)),
 };
 
 test("the shared vectors hold every section", () => {
-  expect(subjects.builders.length).toBeGreaterThanOrEqual(45);
-  expect(subjects.refused.length).toBeGreaterThanOrEqual(68);
+  expect(subjects.builders.length).toBeGreaterThanOrEqual(56);
+  expect(subjects.refused.length).toBeGreaterThanOrEqual(81);
+  expect(subjects.parsers.length).toBeGreaterThanOrEqual(48);
   expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(29);
-  expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(14);
-  expect(subjects.wakes.length).toBeGreaterThanOrEqual(7);
+  expect(subjects.merge_state_bound.length).toBeGreaterThanOrEqual(4);
+  expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(20);
+  expect(subjects.wakes.length).toBeGreaterThanOrEqual(8);
   expect(agentInput.build.length).toBeGreaterThanOrEqual(10);
   expect(agentInput.parse.length).toBeGreaterThanOrEqual(22);
   expect(agentInput.origin.length).toBeGreaterThanOrEqual(11);
@@ -176,7 +197,11 @@ test("each native builder writes its vector's subject and refuses each refused a
     if (build === undefined) throw new Error(`the vectors name a builder, ${fn}, with no twin`);
     expect({ fn, args, got: build(args) }).toEqual({ fn, args, got: want });
   }
-  for (const { fn, args } of subjects.refused) {
+  for (const { fn, args } of [
+    ...subjects.refused,
+    { fn: "mergeStateSubject", args: ["a\ud800b", "widgets", "7", "ses_a"] },
+    { fn: "mergeStateSubject", args: ["acme", "a\ud800b", "7", "ses_a"] },
+  ]) {
     const build = builders[fn];
     if (build === undefined) throw new Error(`the vectors name a builder, ${fn}, with no twin`);
     expect(() => build(args), `${fn}(${JSON.stringify(args)})`).toThrow();
@@ -196,7 +221,13 @@ test("each native family has a row of subjectProject, and each native subject na
   }
   for (const { fn, args, want } of subjects.builders) {
     const read = subjectProject(want);
-    if (
+    if (fn === "noticeSubject" || fn === "dispatchAgentSubject") {
+      expect({ want, project: read.project, ok: read.ok }).toEqual({
+        want,
+        project: text(args, 0),
+        ok: true,
+      });
+    } else if (
       want.startsWith("notifications.envoy.") ||
       want.startsWith(`$KV.${ENVOY_TRANSFERS_BUCKET}.`)
     ) {
@@ -337,7 +368,8 @@ const SESSION_ID_BUILDERS = [
   "deadLetterSubject",
   "sessionReplyPrefix",
   "sessionServiceSubject",
-  "roleCatchupSubject",
+  "roleCallSubject",
+  "sessionServiceReplyPrefix",
   "transferKeySubject",
   "presenceKeySubject",
   "nativePositionKeySubject",
@@ -346,6 +378,10 @@ const SESSION_ID_BUILDERS = [
   "agentInputSubject",
   "agentSubject",
   "legacyPositionKeySubject",
+  "brokerWakeSubject",
+  "noticeSubject",
+  "mergeStateSubject",
+  "dispatchAgentSubject",
 ];
 
 const bound = subjects.session_id_bound;
@@ -671,7 +707,7 @@ test("the chain identity bound is derived from both limits: at it every subject 
   });
 });
 
-test("a project's wake goes through legionProjectToken, and a private one keeps its prefix", () => {
+test("a public project's wake goes through legionProjectToken, and a private one is the shared wake behind the project's prefix", () => {
   for (const row of subjects.wakes) {
     const wake = () => projectWakeSubject(row.project, row.private);
     if (row.refused) {
@@ -681,6 +717,70 @@ test("a project's wake goes through legionProjectToken, and a private one keeps 
         project: row.project,
         got: row.want,
       });
+    }
+  }
+});
+
+test("a private project's wake subject takes the longest key that fits and refuses one byte more", () => {
+  const longest = "A".repeat(SUBJECT_MAX_BYTES - projectWakeSubject("A", true).length + 1);
+  expect(projectWakeSubject(longest, true)).toHaveLength(SUBJECT_MAX_BYTES);
+  expect(() => projectWakeSubject(`${longest}A`, true)).toThrow("longer than");
+});
+
+test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses every other subject", () => {
+  const rows = subjects.parsers.filter((row) => row.fn === "parseMergeStateSubject");
+  expect(rows.length).toBeGreaterThanOrEqual(17);
+  expect({
+    accepted: rows.some((row) => row.want !== null),
+    refused: rows.some((row) => row.want === null),
+  }).toEqual({ accepted: true, refused: true });
+  expect({
+    valid: subjects.merge_state_bound.some((row) => row.valid),
+    invalid: subjects.merge_state_bound.some((row) => !row.valid),
+  }).toEqual({ valid: true, invalid: true });
+  for (const { subject, want } of rows) {
+    const [owner, repo, pullRequest, sid] = want ?? [];
+    expect({ subject, got: parseMergeStateSubject(subject) }).toEqual({
+      subject,
+      got: want === null ? undefined : { owner, repo, pullRequest, sid },
+    });
+  }
+  for (const row of subjects.merge_state_bound) {
+    const repo = row.fill.repeat(row.repeat);
+    const subject = `notifications.github._._.merge_state.ses_a.acme.${repo}.7`;
+    expect(utf8Bytes(subject)).toBe(row.bytes);
+    const build = () => mergeStateSubject("acme", repo, "7", "ses_a");
+    if (row.valid) {
+      expect(build()).toBe(subject);
+    } else {
+      expect(build).toThrow();
+    }
+    expect(parseMergeStateSubject(subject), `${row.fill}: ${row.bytes} bytes`).toEqual(
+      row.valid ? { owner: "acme", repo, pullRequest: "7", sid: "ses_a" } : undefined
+    );
+  }
+});
+
+test("parseMergeStateSubject reads a session id at the native bound back and refuses one a byte longer", () => {
+  const rows = bound.parsers.filter((row) => row.fn === "parseMergeStateSubject");
+  expect(rows.length).toBeGreaterThanOrEqual(1);
+  for (const row of rows) {
+    for (const bytes of [
+      ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+      ENVOY_NATIVE_SESSION_ID_MAX_BYTES + 1,
+    ]) {
+      const sid = bound.fill.repeat(bytes);
+      const [owner, repo, pullRequest, read] = row.want.map((token) =>
+        token.replaceAll("{sid}", sid)
+      );
+      expect(
+        parseMergeStateSubject(row.subject.replaceAll("{sid}", sid)),
+        `${row.subject} with a ${bytes}-byte session id`
+      ).toEqual(
+        bytes <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES
+          ? { owner, repo, pullRequest, sid: read }
+          : undefined
+      );
     }
   }
 });

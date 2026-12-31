@@ -12,7 +12,7 @@ body: |-
   of a row builds the same key, and a re-held copy goes out under the key of the row it copies. The
   daemon keeps each key it publishes an architect's notice under for 72 hours from its latest publish
   attempt (`processed_events`, source `outbox-notice-published`), written again before each attempt,
-  and takes a listener's report of a failed forward under a key with a time as its own only where it
+  and takes a stored notice about a message under a key with a time as its own only where it
   kept that key. The controller's notice read-back takes both forms and answers `NOTICE_NOT_FOUND`
   for the row's id with another time (daemon API entry 20261219111956, controller-notice-key). The
   key form of a release before, `legion-outbox:<id>`, is still read as this store's row, for a row in

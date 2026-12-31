@@ -34,7 +34,7 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 	issueRoles := slices.Clone(claim.Roles)
 	roles := append(slices.Clone(issueRoles), claim.RoleController)
 	check := func(name string) error {
-		return CheckPod(operatorVolumePod(name), issueRoles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+		return CheckPod(operatorVolumePod(name), issueRoles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange, false)
 	}
 	for _, name := range []string{"launcher-implementer", "private-tester", "state-controller", "gh-architect", "agent-secrets-key-merger"} {
 		want := "runtime.kubernetes.pod.volumes[0].name " + name + " is a volume Legion puts in every pod"
@@ -186,9 +186,7 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	if handler, _, reason := g.r.LauncherResolver()(hello); handler == nil {
 		t.Errorf("the launcher of the slot implementer-2 was refused: %s", reason)
 	}
-	g.r.launchers.mu.Lock()
-	_, accepted := g.r.launchers.sessions[secondImplementer]
-	g.r.launchers.mu.Unlock()
+	accepted := launcherSessionOf(g, secondImplementer) != nil
 	if !accepted {
 		t.Errorf("the launcher of the slot implementer-2 is not held as %s", secondImplementer)
 	}
@@ -415,7 +413,7 @@ func TestTwoAgentsOfOneRoleRunAtOneTimeInTwoSlots(t *testing.T) {
 func TestCheckPodRefusesInvalidPhysicalSlotsBeforePodCreation(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{"probe-", "probe", "probe-2", "probe--2"} {
-		err := CheckPod(Pod{}, append(slices.Clone(claim.Roles), role), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+		err := CheckPod(Pod{}, append(slices.Clone(claim.Roles), role), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange, false)
 		if role == "probe-" {
 			if err == nil || !strings.Contains(err.Error(), "cannot name a physical slot") {
 				t.Fatalf("CheckPod(%s) = %v, want the Kubernetes slot refusal", role, err)

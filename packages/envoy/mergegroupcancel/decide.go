@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 type Run struct {
@@ -48,9 +50,9 @@ type Decision struct {
 }
 
 var (
-	queueBranch      = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]{7,64}$`)
+	queueBranch      = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]{7,}$`)
 	groupBranch      = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]+\n?$`)
-	replacementTitle = regexp.MustCompile(`^CI replacement: run ([0-9]+), work [a-z0-9_-]+, attempt [12], head ([0-9a-f]{40}|[0-9a-f]{64})$`)
+	replacementTitle = regexp.MustCompile(`^CI replacement: run ([0-9]+), work [a-z0-9_-]+, attempt [12], head ([0-9a-f]+)$`)
 )
 
 func DecideStarted(asking Asking, runs []Run) Decision {
@@ -151,7 +153,7 @@ func keptWhy(run Run, runs []Run) string {
 		return "the workflow_dispatch actor is not github-actions[bot], so this is no replacement"
 	}
 	title := replacementTitle.FindStringSubmatch(run.DisplayTitle)
-	if title == nil {
+	if title == nil || !commitid.Valid(title[2]) {
 		return "the whole workflow_dispatch title is not a replacement title"
 	}
 	if title[2] != run.HeadSha {

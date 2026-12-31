@@ -283,8 +283,12 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 class Proxy(socketserver.ThreadingTCPServer):
+    """The listener. socketserver's default backlog is 5: bun opens 64 tunnels at once, the kernel
+    drops each handshake past the backlog, and bun stalls on those connections for tens of seconds."""
+
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = socket.SOMAXCONN
 
     def handle_error(self, request, client_address) -> None:
         """One line, where the base class prints a traceback: a bug in this program must read as

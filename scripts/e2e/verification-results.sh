@@ -82,6 +82,7 @@ cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
+  signal_group "$dispatch_pid" KILL
   stop_pid "$dispatch_pid"
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
@@ -137,15 +138,15 @@ evidence=$work
 note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
-  dispatch_bin=$work/bin/envoy-dispatch
+  dispatch_bin=$work/bin/dispatchd-test
   go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
-  note "built envoy-dispatch from $root/packages/envoy"
+  note "built dispatchd-test (-tags testhooks) from $root/packages/envoy"
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
 if [ -z "$nats_bin" ]; then
   nats_bin=$work/bin/natsd
-  go -C "$root/packages/envoy" build -o "$nats_bin" ./internal/testnats/cmd/natsd ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$nats_bin" ./internal/testnats/cmd/natsd ||
     fail "./internal/testnats/cmd/natsd did not build"
 fi
 pass
@@ -206,13 +207,14 @@ verification_settings=(
   DISPATCH_IDENTITY=cookie
   DISPATCH_INSECURE_COOKIE=1
   DISPATCH_LISTEN_HOST=127.0.0.1
-  DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s
+  DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=250ms
   DISPATCH_TEST_HOOKS=1
   DISPATCH_TEST_RECONCILE_AT_START=1
   DISPATCH_WEB_DIST="$work/web-dist"
   ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
   ENVOY_URL="http://127.0.0.1:$envoy_port"
   NATS_URLS="$nats_url"
+  ENVOY_MACHINE_ID=dispatch-local
 )
 if [ -z "$dispatch_port" ]; then
   setting_flags "${verification_settings[@]}"
@@ -225,7 +227,7 @@ fi
 dispatch_url=http://127.0.0.1:$dispatch_port
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
-note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 2s"
+note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 250ms"
 pass
 
 check=cases
