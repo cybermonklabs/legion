@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -115,7 +116,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		if !proposed {
 			continue
 		}
-		address := strings.TrimPrefix(apitest.DecodeBody[api.ConstraintReadForTest](t, written).Address, "dispatch://")
+		address := strings.TrimPrefix(apitest.DecodeBody[issues.ConstraintReadForTest](t, written).Address, "dispatch://")
 		if state := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+apitest.NodePath(address, "state"),
 			map[string]any{"state": graphstore.StateProposed}, "alice"); state.Code != http.StatusOK {
 			t.Fatalf("propose HIDDEN's constraint: %d %s", state.Code, state.Body.String())
@@ -137,6 +138,8 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	seedHiddenRunReport(t, tour, f)
 	seedHiddenSnippet(t, tour, f)
 	seedHiddenWorkflowChange(t, tour, f)
+	f.WalkValues["GET /api/v1/people/{login}/nodes {login}"] = apitest.BrokerTestPerson
+	f.WalkValues["GET /api/v2/nodes ?"] = "person=" + apitest.BrokerTestPerson
 }
 
 func seedHiddenNearCopyCheck(t *testing.T, f *testserver.SightFixture) {

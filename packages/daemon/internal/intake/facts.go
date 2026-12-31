@@ -111,6 +111,8 @@ type DispatchIssue struct {
 
 	Listed bool
 
+	Recorded bool `json:"-"`
+
 	TodoMoveSeq int64
 
 	LabelSetter string

@@ -90,7 +90,7 @@ func (r *backlogReopenRig) restart() {
 	process.sup.store, process.sup.deps.Store, process.sup.deps.Specs = r.w.bootStore, r.w.bootStore, custodyPlacementSpecs{}
 	w := &workflowRuntime{pool: r.w.pool, bootStore: r.w.bootStore, dispatch: r.client, dispatchProject: r.w.dispatchProject,
 		projectID: r.w.projectID, log: quietLogger(), now: time.Now, records: record.NewStore(), outbox: &outbox{supervisor: process.sup}}
-	queue, err := newTaskIssueQueue(w, r.client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, r.client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		r.t.Fatal(err)
 	}
