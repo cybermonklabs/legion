@@ -298,7 +298,8 @@ refused` or `failed` the same way; a `pending` status, one whose delivery lists 
 branches none of which is at the commit, and a `status` delivery of any other webhook change no
 record. Dispatch's own CI record keeps every state of each status, `pending` included, and no
 creator (the [CI intake](/legion/dispatch/server/ci-intake/) guide).
-Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
+Body-derived string fields in these two lines have each credential of a known form replaced by
+`[redacted]`, and are then cut to their first 256 bytes, before quoting;
 `member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
 and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the

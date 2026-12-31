@@ -38,7 +38,7 @@ func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	for _, opt := range opts {
 		opt(&o)
 	}
-	logger := NewWithHandler(machineID, slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level}))
+	logger := NewWithHandler(machineID, slog.NewJSONHandler(credentialMask{w}, &slog.HandlerOptions{Level: o.level}))
 	if o.instance != "" {
 		logger.ids = append(logger.ids, slog.String("instance", o.instance))
 	}

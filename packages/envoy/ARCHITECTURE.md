@@ -1584,10 +1584,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The names of topics, roles, repositories, checks and statuses stay, and so do the ids of messages and sessions.
   A log line gives the error of a JSON decode through `contracts.DecodeFault`, which says what is wrong and, where the decoder names it, at which byte, because Go's own error quotes the number, the character or the time it stopped at.
   A number from GitHub that `internal/contracts` reads (`nestedNumberString`) is `not-a-number` where GitHub sent something else, because one that is absent or null reads empty, and a suite whose App id is empty counts as one that can hold a head (`contracts.GithubSuiteCanHold`).
-  The exception is a value that `githubIdentityValue` reads for the lines `github delivery identity`, `github published` and `github recorded`: where GitHub sent text, the line holds that text, cut by `githubLogBodyField`.
+  The exception is a value that `githubIdentityValue` reads for the lines `github delivery identity`, `github published` and `github recorded`: where GitHub sent text, the line holds that text, its credentials masked and then cut by `githubLogBodyField`.
   The tests hold this in the delivery harness (`newListenerDeliveryHarnessOver` in `cmd/listener/main_test.go`): the messages of `listenerTestEnvelope` carry a marked summary and payload, and the harness refuses a line of its log, read from debug up, that holds a mark.
   So a new line of a delivery is held once a test reaches it with such a message.
   A line that another logger writes, such as the webhooks' or the CI repairs', needs a test that gives that log to `requireNoLogText` (`cmd/listener/log_text_test.go`).
+
+- The listener writes its log in two ways: through `logging.New`, whose lines are JSON, and through the standard library's `log`, which `slog.Default` writes through too.
+  Both mask each credential whose form `internal/credentialform` lists: `logging.NewWithWriter` in the writer of its lines, and `main` with `logging.MaskText`, before any line can be written.
+  No mask finds a token that a cut left shorter than its form.
+  So a text that the listener cuts to a bound for its log is masked before the cut.
 
 - The listener never creates a bucket it copies (`bus.CopiedBuckets`), since recreating one under running writers loses writes the old bucket acknowledged.
   A missing copied bucket is named on `/healthz`, and the listener answers 503 for writes that need it.

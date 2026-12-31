@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -241,6 +242,7 @@ func noteRegistrationBody(w http.ResponseWriter, body listenerwire.SubscribeRequ
 }
 
 func censusSupplied(s string) string {
+	s, _ = credentialform.Mask(s)
 	cut := len(s)
 	if cut > censusSuppliedBytes {
 		cut = censusSuppliedBytes

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -153,6 +156,57 @@ func TestAdmissionWarningsKeepAMinuteForEachCaller(t *testing.T) {
 	for i, fields := range want {
 		fields["msg"], fields["credential"], fields["path"] = openAdmittedMessage, credentialNone, "/v1/sessions"
 		assertRecordFields(t, lines[i], fields)
+	}
+}
+
+func TestAnAdmissionWarningMasksTheCredentialOfAUserAgent(t *testing.T) {
+	t.Parallel()
+	served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	upToTheMark := strings.Repeat("a", admissionUserAgentBytes-len(" ")-len(credentialform.Mark))
+	for _, planted := range credentialformtest.Planteds(t) {
+		if strings.Contains(planted.Text, "\n") {
+			continue
+		}
+		for name, row := range map[string]struct{ agent, want string }{
+			"whole":              {"client/1 " + planted.Text + " (linux)", "client/1 " + credentialform.Mark + " (linux)"},
+			"across the cut":     {upToTheMark + " " + planted.Text, upToTheMark + " " + credentialform.Mark},
+			"behind a long text": {strings.Repeat("a", admissionUserAgentBytes) + " " + planted.Text, strings.Repeat("a", admissionUserAgentBytes)},
+		} {
+			var logged logtest.Buffer
+			handler := apiAuth(listenerAPIAuth{logger: logging.NewWithWriter("test-machine", &logged)}, served)
+			request := bearerRequest("/v1/sessions", "")
+			request.Header.Set("User-Agent", row.agent)
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, request)
+			if answer.Code != http.StatusNoContent {
+				t.Fatalf("the open listener answered %d %s", answer.Code, answer.Body)
+			}
+			var record map[string]any
+			if err := json.Unmarshal([]byte(logged.String()), &record); err != nil {
+				t.Fatalf("the warning is not one line of JSON: %q", logged.String())
+			}
+			if record["msg"] != openAdmittedMessage || record["user_agent"] != row.want {
+				t.Errorf("%s %s: the listener logs %q with the user agent %q, want %q", planted.Name, name, record["msg"], record["user_agent"], row.want)
+			}
+		}
+	}
+}
+
+func TestATextCutForTheLogHoldsNoPartOfACredential(t *testing.T) {
+	t.Parallel()
+	for name, cut := range map[string]func(text string) string{
+		"what a registration supplies": censusSupplied,
+		"a kept report's failure":      func(text string) string { return keptFailure(errors.New(text)) },
+	} {
+		for _, planted := range credentialformtest.Planteds(t) {
+			opening := planted.Text[:4]
+			for before := range 300 {
+				text := strings.Repeat("a", before) + " " + planted.Text + " " + strings.Repeat("a", 300)
+				if kept := cut(text); strings.Contains(kept, opening) || strings.Contains(kept, "Secret") {
+					t.Fatalf("%s: %s behind %d bytes is kept as %q", name, planted.Name, before, kept)
+				}
+			}
+		}
 	}
 }
 

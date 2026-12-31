@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -289,7 +290,8 @@ func (w *admissionWarnings) warn(logger *logging.Logger, kind string, line admis
 	if now.Sub(w.swept) >= admissionWarnEvery {
 		passed, w.swept = w.forgetPassed(now), now
 	}
-	line.remote, line.agent = callerPeer(r), r.UserAgent()
+	line.remote = callerPeer(r)
+	line.agent, _ = credentialform.Mask(r.UserAgent())
 	if len(line.agent) > admissionUserAgentBytes {
 		line.agent = strings.ToValidUTF8(line.agent[:admissionUserAgentBytes], "")
 	}

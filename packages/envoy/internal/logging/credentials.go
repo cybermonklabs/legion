@@ -22,6 +22,28 @@ func (m credentialMask) Write(line []byte) (int, error) {
 	return len(line), nil
 }
 
+// MaskText is a writer for lines of plain text, such as those of the standard library's log, each
+// written by one Write. credentialform.Mark stands in the place of each credential in a line, and
+// every other byte stays as it was, the newline behind a key that its text cuts included.
+func MaskText(w io.Writer) io.Writer { return textMask{w} }
+
+type textMask struct{ w io.Writer }
+
+func (m textMask) Write(line []byte) (int, error) {
+	text, end := string(line), ""
+	if before, ended := strings.CutSuffix(text, "\n"); ended {
+		text, end = before, "\n"
+	}
+	masked, held := credentialform.Mask(text)
+	if !held {
+		return m.w.Write(line)
+	}
+	if _, err := io.WriteString(m.w, masked+end); err != nil {
+		return 0, err
+	}
+	return len(line), nil
+}
+
 func maskLine(line string) (masked string, held bool) {
 	mayHold := credentialform.MayHold(line) || strings.Contains(line, `\u`)
 	var out strings.Builder

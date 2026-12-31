@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 )
 
 func TestGitHubDeliveryLogBodyFieldsAreBounded(t *testing.T) {
@@ -69,6 +70,19 @@ func TestGitHubDeliveryLogBodyFieldsAreBounded(t *testing.T) {
 				check("github delivery identity ", "object_id", "parent")
 			}
 		})
+	}
+}
+
+func TestATextOfGitHubCutForTheLogHoldsNoPartOfACredential(t *testing.T) {
+	t.Parallel()
+	for _, planted := range credentialformtest.Planteds(t) {
+		opening := planted.Text[:4]
+		for before := range 300 {
+			text := strings.Repeat("x", before) + " " + planted.Text + " " + strings.Repeat("y", 300)
+			if kept := githubLogBodyField(text); strings.Contains(kept, opening) || strings.Contains(kept, "Secret") {
+				t.Fatalf("%s behind %d bytes is logged as %q", planted.Name, before, kept)
+			}
+		}
 	}
 }
 
