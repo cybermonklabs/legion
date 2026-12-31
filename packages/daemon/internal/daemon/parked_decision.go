@@ -250,7 +250,7 @@ func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason
 			return err
 		}
 		var forgotten record.KeptDecisions
-		if first {
+		if !first {
 			if forgotten, err = r.forgottenFor(ctx, tx, reported.issue, key, *reported.notice.CatchUp); err != nil {
 				return err
 			}
