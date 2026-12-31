@@ -12,7 +12,7 @@ An operator changes them with one SQL statement, `update key_fill_control set du
 Where `watched_until` of that row holds a time, a program watches the fill and moves the time on.
 Once the time has passed, the job stops on purpose, and it goes on by itself after that program is repaired or restarted.
 Empty, the default, asks for no watch.
-Before each commit the job checks that the batch changed nothing but keys.
+Before each commit the job checks that the batch changed nothing but keys; the counts that the server's triggers add to `embeddings_write_counts` for each write of `embeddings` are no fault.
 A batch that would change anything else is rolled back, and the job pauses itself with the reason in `stopped_because` of that row, until somebody has repaired the cause and cleared the stop with `envoy-dispatch key-fill clear-stop`.
 A step whose statement fails at every try stops the job in the same way.
 The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.
@@ -211,6 +211,19 @@ The counts that it prints are those of its committed batches, also where its las
 If the connection ends while the last commit is answered, they can be one batch too low; `graph_copies_run` then holds the right counts, and the next start prints them.
 Where it cannot read what an earlier start had deleted, it prints no counts.
 Only the backup brings deleted rows back; no read needs them.
+
+### The recipients' catch-up pass
+
+A build before this one records no recipients, so this pass (`store.CatchUpRecipients`) writes a row for each session that such a build sent a person's event to: without it, an agent's answers read would not list those items.
+It is no release pass, because the build before keeps publishing until the roll ends, and publishes again after a rollback: each process with the role `api` runs it before it serves, and then every 5 seconds for its whole life.
+The first boot reads every published event of the types that the answers read lists, and a later one only those after the pass's cursor.
+A publish records its transaction's start as `published_at`, not its commit, so the cursor stops short of the oldest open transaction that can update `events`.
+That delays no other event's rows: the next passes read the same events again.
+An item of such a build is listed within about six seconds of its publish, and until then a read at a past cut can miss it too.
+While the start of such a transaction is hidden from Dispatch's database role, the cursor stays where it is and the log says so; the boot still serves.
+While no cursor exists, an item whose own publish has such a hidden start waits until a pass can read every start.
+A failure of the pass at boot ends the boot, so the build before keeps serving.
+A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 
 ### Backfilling the file text of uploaded files
 

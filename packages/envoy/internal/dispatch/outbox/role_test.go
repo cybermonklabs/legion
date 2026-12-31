@@ -813,6 +813,7 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 // echo: the route counts as reached and the event is published. The broker marks a session's own
 // event as one that notifies nobody (events.Broker.Notify), which leaves it no route at all, so the
 // row is marked to notify here: the echo is what keeps such a row from reaching its own actor.
+// Unmark it so the batch reads the injected notify value rather than committed recipients.
 func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T) {
 	t.Parallel()
 	t.Run("at listener", func(t *testing.T) {
@@ -841,6 +842,7 @@ func requireNoForwardToTheActor(t *testing.T, sender rolesend.Sender) {
 	if _, err := rig.database.Pool.Exec(context.Background(), `update events set notify = true where id = $1`, event.ID); err != nil {
 		t.Fatalf("mark the event to notify: %v", err)
 	}
+	unmark(t, rig.database, event.ID)
 
 	deps := rig.deps()
 	deps.RoleSender = sender
@@ -882,8 +884,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		t.Fatalf("connect the test's connection: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	// The test's own server: seedRoleHolders' registries create the role and session buckets they
-	// find missing, as newRoleRigOn's do, since no listener creates a copied bucket.
+	// Mark the connection so seedRoleHolders can create missing role and session buckets.
 	envoybustest.Fixture(conn)
 	rig := &roleRig{url: url, conn: conn, client: client, database: storetest.Open(t), broker: events.NewBroker()}
 	rig.silent(t, contracts.RoleTopicPrefix+">")

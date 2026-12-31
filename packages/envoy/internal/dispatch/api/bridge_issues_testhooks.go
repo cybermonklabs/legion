@@ -95,8 +95,6 @@ func ServerIssueStreamStatementTimeoutForTest(v *server) *time.Duration {
 
 var ServerListRouteRosterForTest = (*server).ListRouteRoster
 
-var ServerLoadIssueForTest = (*server).LoadIssue
-
 var ServerLoadIssueWithProgressForTest = (*server).LoadIssueWithProgress
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
@@ -148,7 +146,5 @@ var ServerScanIssueSummariesForTest = func(apiMoveServer *server, arg0 apiMoveCo
 var ServerShapeComponentsReasonsForTest = func(apiMoveServer *server, arg0 *apiMoveHttp.Request, arg1 []displaymodel.IssueSummary) {
 	(&apiissues.Server{Server: apiMoveServer.Server}).ShapeComponentsReasons(arg0, arg1)
 }
-
-var ServerSinceHorizonForTest = (*server).SinceHorizon
 
 var ServerWriteIssueForTest = (*server).WriteIssue
