@@ -295,9 +295,12 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		SlackChannels *[]string `json:"slack_channels"`
 	}
 	status, err := c.get(ctx, projectPath+url.PathEscape(project)+membershipSuffix, query, &wire)
+	whole, marked := orKeptPublic(ctx)
 	switch {
 	case err != nil && c.kept != nil && orKept(ctx) && Unanswered(err):
 		return c.keptProject(ctx, key, err)
+	case err != nil && c.kept != nil && marked && Unanswered(err):
+		return c.keptPublicForFull(whole, key, err)
 	case err != nil:
 		return Answer{}, err
 	case status == http.StatusNotFound:
