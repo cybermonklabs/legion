@@ -742,7 +742,7 @@ func CompleteTaskWorkflowImportCustody(ctx context.Context, pool TxPool, issue, 
 			}
 		}
 		for _, p := range processes {
-			custody, _, _, err := capturedProcessCustody(ctx, tx, p)
+			custody, _, err := capturedProcessCustody(ctx, tx, p)
 			if err != nil {
 				return err
 			}
@@ -1495,20 +1495,23 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		if p.Attempt != stage.PendingRun || p.Issue != issue || p.Generation != p.Launch {
 			return ErrTaskWorkflowImportSourceChanged
 		}
-		var locator []byte
-		var found bool
-		custody, locator, found, err = capturedProcessCustody(ctx, tx, *p)
+		var row *capturedClaimRow
+		custody, row, err = capturedProcessCustody(ctx, tx, *p)
 		if err != nil {
 			return err
 		}
-		if !found {
+		if row == nil {
 			return ErrTaskWorkflowImportSourceChanged
 		}
 		switch custody {
 		case CapturedProcessClosed:
 			return nil
 		case CapturedProcessHeld:
-			err = bindImportedTaskProcess(ctx, tx, *p, locator, nil)
+			held := *p
+			if row.generation != p.Generation {
+				held.Generation = 0
+			}
+			err = bindImportedTaskProcess(ctx, tx, held, row.locator, nil)
 		default:
 			err = endCapturedProcess(ctx, tx, *p, custody)
 		}
@@ -1549,6 +1552,7 @@ type CapturedClaim struct {
 	Generation     uint64
 	TreeArchitect  bool
 	Queued         bool
+	Launching      bool
 	ReleaseStopped bool
 	Located        bool
 	Over           bool
@@ -1557,7 +1561,8 @@ type CapturedClaim struct {
 // CapturedClaimOf reads a supervised claim as a staged task import reads its stored row.
 func CapturedClaimOf(c supervise.Claim) CapturedClaim {
 	return CapturedClaim{Session: c.Session, Generation: c.Generation, TreeArchitect: claim.IsTreeArchitect(c.Role, c.Issue, c.Tree),
-		Queued: c.State == supervise.StateQueued, ReleaseStopped: c.ProjectReleaseStopped, Located: c.Locator != nil, Over: c.Over}
+		Queued: c.State == supervise.StateQueued, Launching: c.State == supervise.StateLaunching, ReleaseStopped: c.ProjectReleaseStopped,
+		Located: c.Locator != nil, Over: c.Over}
 }
 
 // ReleaseEnd is what the project releases after a captured process's launch say of its end: Stop, the end the first
@@ -1595,10 +1600,14 @@ func (c CapturedClaim) released() bool {
 }
 
 // Answers says the claim still answers for a captured process: it is on the captured session, at the captured
-// generation or, released with no process, at a later one a refused release restart gave it. A claim that does not
-// answer moved on from the captured process.
+// generation or, with no process, at a later one that a refused release restart gave it or that a launch of the
+// session, which has not started its process, holds. A claim that does not answer moved on from the captured process.
 func (c CapturedClaim) Answers(p ImportedTaskProcess) bool {
-	return c.Session == p.Session && (c.Generation == p.Generation || c.Generation > p.Generation && c.released())
+	return c.Session == p.Session && (c.Generation == p.Generation || c.Generation > p.Generation && (c.released() || c.relaunching()))
+}
+
+func (c CapturedClaim) relaunching() bool {
+	return c.Launching && !c.ReleaseStopped && !c.Located
 }
 
 // ReadsReleaseEnd says a release's evidence decides the end of a captured process the claim answers for: the claim is
@@ -1639,7 +1648,12 @@ func (c CapturedClaim) Custody(p ImportedTaskProcess, end ReleaseEnd) CapturedPr
 	return CapturedProcessWaits
 }
 
-func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess) (CapturedProcessCustody, []byte, bool, error) {
+type capturedClaimRow struct {
+	generation uint64
+	locator    []byte
+}
+
+func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess) (CapturedProcessCustody, *capturedClaimRow, error) {
 	var (
 		held        supervise.Claim
 		generation  int64
@@ -1650,15 +1664,15 @@ func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProces
 		c.over is not false from claims c where c.issue = $1 and c.token = $2 for update`, p.Issue, p.Claim).
 		Scan(&held.Session, &generation, &role, &held.Issue, &held.Tree, &state, &held.ProjectReleaseStopped, &locator, &held.Over)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return CapturedProcessHeld, nil, false, nil
+		return CapturedProcessHeld, nil, nil
 	}
 	if err != nil {
-		return 0, nil, false, err
+		return 0, nil, err
 	}
 	held.Generation, held.Role, held.State = uint64(generation), claim.Role(role), supervise.ClaimState(state)
 	c := CapturedClaimOf(held)
 	c.Located = locator != nil
-	return c.Custody(p, p.ReleaseEnd), locator, true, nil
+	return c.Custody(p, p.ReleaseEnd), &capturedClaimRow{generation: held.Generation, locator: locator}, nil
 }
 
 func endCapturedProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess, custody CapturedProcessCustody) error {
