@@ -1314,7 +1314,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if !m.namespaced {
 		m.cleanExitedGeneration()
 	}
-	if !m.seesTheEnd() {
+	if m.namespaced {
 		m.endRoleCommands(active.generation) // The look below counts only those that are left.
 	}
 	sweepErr := m.endScope(active.generation)
@@ -1492,7 +1492,8 @@ func (m *manager) seesTheEnd() bool { return m.cfg.ReapOrphans || m.namespaced &
 // generation has ended comes from here. An older generation than the one begun last has nothing: it
 // was looked for before that one began. After an error the launcher owes the end and goes on by itself,
 // so no caller has to ask again. In a pod's own namespaces outside a microVM the kernel ends each of
-// them with its first process, and only a command that outlived its end is left.
+// them with its first process, and only a command that outlived its end is left. In a microVM such a
+// command can stand outside the namespaces.
 func (m *manager) endScope(generation uint64) error {
 	m.scopeMu.Lock()
 	defer m.scopeMu.Unlock()
@@ -1500,11 +1501,15 @@ func (m *manager) endScope(generation uint64) error {
 }
 
 func (m *manager) endScopeLocked(generation uint64) error {
-	if m.namespaced && !m.seesTheEnd() && m.commandsLeft.Load() > 0 {
-		return fmt.Errorf("%w: %w", errRoleMayRun, errCommandLeft)
-	}
-	if !m.seesTheEnd() || m.scope == 0 || generation < m.scope {
+	if generation < m.scope {
 		return nil
+	}
+	var left error
+	if m.namespaced && m.commandsLeft.Load() > 0 {
+		left = fmt.Errorf("%w: %w", errRoleMayRun, errCommandLeft)
+	}
+	if !m.seesTheEnd() || m.scope == 0 {
+		return left
 	}
 	m.cancelRoleCommands(m.scope)
 	var err error
@@ -1514,7 +1519,7 @@ func (m *manager) endScopeLocked(generation uint64) error {
 		m.mu.Lock()
 		spaces := slices.Collect(maps.Keys(m.spaces)) // No command that is not in it can start any more.
 		m.mu.Unlock()
-		err = m.endSpaces(spaces...)
+		err = cmp.Or(m.endSpaces(spaces...), left)
 	}
 	if err != nil && !m.endOwed {
 		m.logf("launcher: end generation %d of role %s: %v; it goes on", m.scope, m.role, err)
