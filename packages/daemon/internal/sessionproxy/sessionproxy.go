@@ -48,6 +48,7 @@ type Config struct {
 	Drain                     time.Duration
 	Log                       io.Writer
 	Admit                     func(Peer) error
+	RDS                       ompsessions.Database
 }
 
 type Signer struct {
@@ -60,10 +61,11 @@ type Peer struct {
 }
 
 type Proxy struct {
-	instance string
-	listener net.Listener
-	dialer   Dialer
-	admit    func(Peer) error
+	instance   string
+	listener   net.Listener
+	dialer     Dialer
+	connectRDS func(context.Context, net.Conn) (net.Conn, error)
+	admit      func(Peer) error
 
 	cancel   context.CancelFunc
 	inFlight sync.WaitGroup
@@ -83,6 +85,9 @@ type Proxy struct {
 func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	if !filepath.IsAbs(cfg.Socket) {
 		return nil, fmt.Errorf("sessionproxy: Socket %q is not an absolute path", cfg.Socket)
+	}
+	if cfg.RDS != (ompsessions.Database{}) {
+		return startRDSWithLogin(ctx, cfg)
 	}
 	if !ompsessions.ValidInstance(cfg.Instance) {
 		return nil, fmt.Errorf("sessionproxy: Instance %q is not the Cloud SQL instance's connection name, project:region:instance, or domain:project:region:instance for a domain-scoped project", cfg.Instance)
@@ -105,16 +110,9 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	case cfg.WriterTokenFile != "" && !filepath.IsAbs(cfg.WriterTokenFile):
 		return nil, fmt.Errorf("sessionproxy: WriterTokenFile %q is not an absolute path", cfg.WriterTokenFile)
 	}
-	if cfg.ProofTimeout <= 0 {
-		return nil, fmt.Errorf("sessionproxy: ProofTimeout %s is not positive", cfg.ProofTimeout)
-	}
-	if cfg.Drain < 0 {
-		return nil, fmt.Errorf("sessionproxy: Drain %s is negative", cfg.Drain)
-	}
-
-	listener, err := net.Listen("unix", cfg.Socket)
+	listener, err := listenSocket(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("sessionproxy: listen on %s: %w", cfg.Socket, err)
+		return nil, err
 	}
 
 	newDialer := cfg.NewDialer
@@ -146,7 +144,7 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		return nil, fmt.Errorf("sessionproxy: dial %s: %w", cfg.Instance, err)
 	}
 	_ = proof.Close()
-	listener.(*net.UnixListener).SetUnlinkOnClose(false)
+	listener.SetUnlinkOnClose(false)
 
 	p := &Proxy{
 		instance: cfg.Instance,
@@ -171,6 +169,20 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	return p, nil
 }
 
+func listenSocket(cfg Config) (*net.UnixListener, error) {
+	if cfg.ProofTimeout <= 0 {
+		return nil, fmt.Errorf("sessionproxy: ProofTimeout %s is not positive", cfg.ProofTimeout)
+	}
+	if cfg.Drain < 0 {
+		return nil, fmt.Errorf("sessionproxy: Drain %s is negative", cfg.Drain)
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: cfg.Socket, Net: "unix"})
+	if err != nil {
+		return nil, fmt.Errorf("sessionproxy: listen on %s: %w", cfg.Socket, err)
+	}
+	return listener, nil
+}
+
 func (p *Proxy) Close() error {
 	first := false
 	p.closeOnce.Do(func() {
@@ -179,8 +191,10 @@ func (p *Proxy) Close() error {
 		p.closing = true
 		p.connsMu.Unlock()
 		err := p.listener.Close()
-		if dialerErr := p.dialer.Close(); err == nil {
-			err = dialerErr
+		if p.dialer != nil {
+			if dialerErr := p.dialer.Close(); err == nil {
+				err = dialerErr
+			}
 		}
 		p.cancel()
 
@@ -257,10 +271,20 @@ func (p *Proxy) serve(ctx context.Context, client net.Conn) {
 	if p.admit != nil && !p.admitted(client) {
 		return
 	}
-	upstream, err := p.dialer.Dial(ctx, p.instance)
+	var upstream net.Conn
+	var err error
+	if p.connectRDS == nil {
+		upstream, err = p.dialer.Dial(ctx, p.instance)
+	} else {
+		upstream, err = p.connectRDS(ctx, client)
+	}
 	if err != nil {
 		_ = client.Close()
 		p.logf("sessionproxy: could not dial %s for a connection: %v", p.instance, err)
+		return
+	}
+	if upstream == nil {
+		_ = client.Close()
 		return
 	}
 	if !p.track(client, upstream) {

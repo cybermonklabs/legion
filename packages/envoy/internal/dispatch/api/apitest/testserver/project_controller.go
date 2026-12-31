@@ -81,7 +81,7 @@ func (rig *ControllerAPIRig) StoredControllerWrittenAt(t *testing.T, project str
 
 func (rig *ControllerAPIRig) Issue(t *testing.T, project, title string, fields map[string]any) model.Issue {
 	t.Helper()
-	return apitest.CreatedIssue(t, "file "+title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", apitest.ControllerIssueBody(project, title, fields)))
+	return apitest.CreatedIssue(t, "file "+title, rig.AsPerson(t, http.MethodPost, "/api/v2/issues", apitest.ControllerIssueBody(project, title, fields)))
 }
 
 func (rig *ControllerAPIRig) P0Cases(t *testing.T, parent, createTitleSuffix string) []apitest.ControllerP0Case {

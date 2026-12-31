@@ -293,7 +293,7 @@ func storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
 }
 
 func (m *storedMisreads) keptSpread(found misread, before, after *Node) bool {
-	if !found.spreadAlone || !m.spreads[found.id] {
+	if !found.spread || !m.spreads[found.id] {
 		return false
 	}
 	if m.before == nil {

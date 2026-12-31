@@ -1655,7 +1655,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	if read.routeStatus == "" {
 		var items []issueListItemV2
 		var total int
-		err := pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, func(tx pgx.Tx) error {
+		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)
 			if err != nil {
@@ -1688,7 +1688,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.InReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)
@@ -1731,7 +1731,7 @@ const plainReadWorkMem = "32MB"
 const PlainReadSettings = `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '` + plainReadWorkMem + `', true)`
 
 func (s *Server) InPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, func(tx pgx.Tx) error {
+	return s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, PlainReadSettings); err != nil {
 			return err
 		}
@@ -1959,7 +1959,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		var items []issueListItemV2
 		var through int64
 		var complete bool
-		err := pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, func(tx pgx.Tx) error {
+		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			text, err := read.text(false)
 			if err != nil {
 				return err
@@ -1986,7 +1986,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 
 	var through int64
 	var complete bool
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.InReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {
