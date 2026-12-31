@@ -639,3 +639,70 @@ func TestAPageOfAnswersTakesAFixedNumberOfTransactions(t *testing.T) {
 		}
 	})
 }
+
+// A list or a query that always fails must not take the only request of every pass. The object that
+// it went out for goes alone in the next pass, so each object is answered in the end, once.
+func TestAFailedGroupDoesNotTakeTheOnlyRequestOfEveryPass(t *testing.T) {
+	t.Parallel()
+	const objects, passes = 3, 6
+	eachAloneOnce := func(t *testing.T, alone map[string]int) {
+		t.Helper()
+		for asked, times := range alone {
+			if times != 1 {
+				t.Errorf("%s was asked for alone %d times, want once", asked, times)
+			}
+		}
+		if len(alone) != objects {
+			t.Errorf("%d objects were asked for alone, want each of the %d: %v", len(alone), objects, alone)
+		}
+	}
+	t.Run("a list", func(t *testing.T) {
+		t.Parallel()
+		rig, list, _ := newPageRig(t, objects)
+		rig.set(list, slices.Repeat([]needAnswer{{status: http.StatusBadGateway, body: `{"message":"Server Error"}`}}, passes)...)
+		if _, err := rig.step.Publisher.GitHub.RepositoryToken(t.Context(), "octo-org", "octo-repo"); err != nil {
+			t.Fatal(err)
+		}
+		rig.step.ReadsPerPass = 1
+		alone := map[string]int{}
+		for n := range passes {
+			got := rig.passAt(mins(29+n), time.Minute)
+			if len(got) > 1 {
+				t.Errorf("pass %d asked for %q, want at most one request", n, got)
+			}
+			for _, asked := range got {
+				if asked != list {
+					alone[asked]++
+				}
+			}
+			rig.applyWithReceipts()
+		}
+		if rig.left() != 0 {
+			t.Errorf("%d receipts are not answered after %d passes, which asked for %q", rig.left(), passes, rig.reads())
+		}
+		eachAloneOnce(t, alone)
+	})
+	t.Run("a query", func(t *testing.T) {
+		t.Parallel()
+		rig, acme := newBatchRig(t, objects, everyStatus, nil, nil)
+		rig.setGitHub(func(g *budgetGitHub) { g.failQuery = func(asked []string) bool { return len(asked) > 1 } })
+		rig.step.ReadsPerPass = 1
+		for n := range passes {
+			before := len(rig.queries())
+			rig.pass(t.Context())
+			if sent := len(rig.queries()) - before; sent > 1 {
+				t.Errorf("pass %d sent %d queries, want at most one", n, sent)
+			}
+		}
+		alone := map[string]int{}
+		for _, asked := range rig.queries() {
+			if len(asked) == 1 {
+				alone[asked[0]]++
+			}
+		}
+		if owed := rig.owed(acme.name, 0); owed != 0 {
+			t.Errorf("%d statuses are owed after %d passes, which asked for %q", owed, passes, rig.queries())
+		}
+		eachAloneOnce(t, alone)
+	})
+}

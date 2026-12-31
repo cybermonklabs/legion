@@ -651,6 +651,8 @@ The three share one module, which pins their dependency versions, and one image;
   `requestFor` in `repair_budget.go` decides which list goes out, and the model of the recovery's tests calls it too, so the tests judge the rule that the code follows.
   The page that a pass asks for is worked out from the ids that the record and the receipts hold, because GitHub names no page for an object: it lists check runs from the newest id and suites from the oldest.
   The runs of a commit are read before its check runs, because a job is answered from the list of check runs only where its run has one attempt: that list names no attempt, and a guess would store a job under the wrong one.
+  Where a list or a query fails with the last request of a pass, the object that it went out for goes alone in the next pass, before that list goes out again: a pass that has one request would otherwise send the same list each time and answer nothing.
+  The process keeps that object in memory, so after a restart the list can go out once more.
   An object that a list leaves out gives its claim back and goes alone in the same pass, and one whose answer cannot be prepared keeps its claim: without that the next pass would ask for it again before all others.
   The jobs of one run come 30 to a page, because GitHub answered 2 of 16 pages of 100 with a 502, and the suites too, because a page of 100 comes near the client's largest answer.
   A pass publishes the stored answers of earlier passes in portions until none is left: with one portion a pass would store more answers than the next one publishes.

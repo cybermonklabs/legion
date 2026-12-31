@@ -101,6 +101,7 @@ type RepairStep struct {
 	streamStops       streamStops
 	lastPass          time.Time
 	staleHolds        staleHolds
+	aloneNext         map[lanerepair.Object]bool
 	stopAfterStore    func() bool
 	turnTaken         func()
 	stopBeforePublish func() bool

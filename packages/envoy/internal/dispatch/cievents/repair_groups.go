@@ -21,6 +21,9 @@ const (
 )
 
 func (s *RepairStep) giveOut(ctx context.Context, sc *accountScan, j *readJob) (givenOut, error) {
+	if s.goesAloneNow(sc.reads, j.debt.object) {
+		return s.giveAlone(ctx, sc, j), nil
+	}
 	if j.debt.object.Kind == contracts.GithubStatusKind {
 		return s.gather(ctx, sc, j), nil
 	}
@@ -30,9 +33,29 @@ func (s *RepairStep) giveOut(ctx context.Context, sc *accountScan, j *readJob) (
 	if list, err := s.listFor(ctx, sc, j.debt); err != nil {
 		return noPlaceLeft, err
 	} else if list.request != readAlone {
-		return s.giveList(ctx, sc, list, j.interior)
+		return s.giveList(ctx, sc, list, j)
 	}
 	return s.giveAlone(ctx, sc, j), nil
+}
+
+func (s *RepairStep) goesAloneNow(r *installationReads, o lanerepair.Object) bool {
+	s.mu.Lock()
+	now := s.aloneNext[receiptObjectKey(o)]
+	s.mu.Unlock()
+	return now && (o.Kind != contracts.GithubStatusKind || s.mayReadStatusesAlone(r))
+}
+
+func (s *RepairStep) setAloneNext(o lanerepair.Object, next bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !next {
+		delete(s.aloneNext, receiptObjectKey(o))
+		return
+	}
+	if s.aloneNext == nil {
+		s.aloneNext = map[lanerepair.Object]bool{}
+	}
+	s.aloneNext[receiptObjectKey(o)] = true
 }
 
 func (s *RepairStep) gather(ctx context.Context, sc *accountScan, j *readJob) givenOut {
@@ -65,6 +88,7 @@ func (s *RepairStep) giveAlone(ctx context.Context, sc *accountScan, j *readJob)
 	if !ok {
 		return noPlaceLeft
 	}
+	s.setAloneNext(j.debt.object, false)
 	sc.reads.seen[receiptObjectKey(j.debt.object)] = true
 	j.ctx = reserved
 	sc.give(j)
@@ -83,7 +107,8 @@ func (s *RepairStep) sendGathered(ctx context.Context, sc *accountScan) {
 		return
 	}
 	counts, alone, failed := sc.reads.counts, jobs, true
-	if !counts.queryFailed.Load() {
+	asked := !counts.queryFailed.Load()
+	if asked {
 		alone, failed = s.readTogether(place, sc, jobs, readStatusContexts, false)
 	}
 	githubreads.Release(place)
@@ -91,7 +116,10 @@ func (s *RepairStep) sendGathered(ctx context.Context, sc *accountScan) {
 		counts.queryFailed.Store(true)
 		sc.unsee(alone)
 		for i, j := range alone {
-			if s.giveAlone(ctx, sc, sc.again(j)) != onItsWay {
+			if given := s.giveAlone(ctx, sc, sc.again(j)); given != onItsWay {
+				if asked && i == 0 && given == noPlaceLeft {
+					s.setAloneNext(j.debt.object, true)
+				}
 				sc.leave(alone[i:]...)
 				return
 			}
@@ -99,11 +127,13 @@ func (s *RepairStep) sendGathered(ctx context.Context, sc *accountScan) {
 	}
 }
 
-func (s *RepairStep) goAlone(ctx context.Context, sc *accountScan, jobs []*readJob, byRun bool) error {
+func (s *RepairStep) goAlone(ctx context.Context, sc *accountScan, jobs []*readJob, byRun bool, askedFor lanerepair.Object) error {
 	sc.unsee(jobs)
+	went := false
 	for i, j := range jobs {
 		o := j.debt.object
 		if sc.reads.seen[receiptObjectKey(o)] {
+			went = true
 			continue
 		}
 		given, err := onItsWay, error(nil)
@@ -113,11 +143,15 @@ func (s *RepairStep) goAlone(ctx context.Context, sc *accountScan, jobs []*readJ
 			given = s.giveAlone(ctx, sc, sc.again(j))
 		}
 		if err != nil || given != onItsWay {
+			if err == nil && !went && slices.ContainsFunc(jobs, func(j *readJob) bool { return j.debt.object == askedFor }) {
+				s.setAloneNext(askedFor, true)
+			}
 			sc.leave(slices.DeleteFunc(slices.Clone(jobs[i:]), func(j *readJob) bool {
 				return sc.reads.seen[receiptObjectKey(j.debt.object)]
 			})...)
 			return err
 		}
+		went = true
 	}
 	return nil
 }

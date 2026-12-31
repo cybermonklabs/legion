@@ -263,7 +263,7 @@ func (sc *accountScan) jobFor(d receiptDebt, interior bool) *readJob {
 	return &readJob{debt: d, interior: interior, at: at}
 }
 
-func (s *RepairStep) giveList(ctx context.Context, sc *accountScan, list objectList, interior bool) (givenOut, error) {
+func (s *RepairStep) giveList(ctx context.Context, sc *accountScan, list objectList, askedFor *readJob) (givenOut, error) {
 	place, ok := sc.reserveInTurn(ctx, 1)
 	if !ok {
 		return noPlaceLeft, nil
@@ -272,7 +272,7 @@ func (s *RepairStep) giveList(ctx context.Context, sc *accountScan, list objectL
 	jobs := make([]*readJob, len(list.shows))
 	for i, d := range list.shows {
 		key := receiptObjectKey(d.object)
-		jobs[i] = sc.jobFor(d, interior)
+		jobs[i] = sc.jobFor(d, askedFor.interior)
 		sc.reads.seen[key], sc.reads.grouped[key] = true, true
 	}
 	if !sc.readsEnded(ctx) || !sc.mayRead(ctx, jobs[0]) {
@@ -288,11 +288,11 @@ func (s *RepairStep) giveList(ctx context.Context, sc *accountScan, list objectL
 		for _, j := range alone {
 			list.shows = append(list.shows, j.debt)
 		}
-		if given, err := s.giveList(ctx, sc, list, interior); err != nil || given == onItsWay {
+		if given, err := s.giveList(ctx, sc, list, askedFor); err != nil || given == onItsWay {
 			return onItsWay, err
 		}
 	}
-	return onItsWay, s.goAlone(ctx, sc, alone, !failed && list.request == listChecks)
+	return onItsWay, s.goAlone(ctx, sc, alone, !failed && list.request == listChecks, askedFor.debt.object)
 }
 
 func (sc *accountScan) noteRuns() {
