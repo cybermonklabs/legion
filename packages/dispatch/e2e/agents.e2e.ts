@@ -1001,11 +1001,12 @@ test("on a phone the open composer keeps its height budget at forty recipients, 
     const sideways = () => chips.evaluate((element) => element.scrollWidth > element.clientWidth);
     expect(await sideways()).toBe(false);
     const more = chips.getByRole("button", { name: "+39, show all 40 agents" });
-    const [moreBox, firstBox] = [
-      await more.boundingBox(),
-      await chips.getByRole("button", { name: /^Planner 01/ }).boundingBox(),
-    ];
-    expect(Math.abs((moreBox?.y ?? Infinity) - (firstBox?.y ?? 0))).toBeLessThan(1);
+    const middleOf = async (control: Locator) => {
+      const box = await control.boundingBox();
+      return box === null ? Number.NaN : box.y + box.height / 2;
+    };
+    const first = chips.getByRole("button", { name: /^Planner 01/ });
+    expect(Math.abs((await middleOf(more)) - (await middleOf(first)))).toBeLessThan(1);
     await more.click();
     const last = chips.getByRole("button", { name: /^Planner 40/ });
     await last.scrollIntoViewIfNeeded();
