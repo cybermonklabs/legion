@@ -1043,7 +1043,7 @@ That count is a statement of its own, because the check of a batch lets the batc
 An answer of the command bar about an issue that an agent held waits for good where no source names that agent, and the expected keys of its row do not know that rule.
 So the fill, which walks a table until no row differs from its expected keys, gives the row its project, then passes over it and counts it (`unnamedHolderWaits`).
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
-The pause, the watch and the pace also hold the worker of the session tuple marks, below, while everything is public; a direct call of `Store.FillKeys` reads none of them.
+The pause, the watch and the pace also hold the worker of the session tuple marks, below, while nobody is a limited member; a direct call of `Store.FillKeys` reads none of them.
 A batch may take half of the server's `deadlock_timeout`, 500 ms by default, and one row of `search_items` that needs longer may take 5 seconds (`FillRowLimit` in `row_security_classes.go`, which says when a table may have one).
 
 The fill changes nothing but keys, and it checks that in each of its transactions before it commits (`key_fill_guard.go`).
@@ -1063,7 +1063,8 @@ The runner itself never queues for its key: it tries, and sleeps up to a second 
 So the fill and the workers of the session tuple marks share one turn in the whole cluster, and nobody begins a batch until the rest has passed that the pace asks for after the last one (`rest_until`, `rest_by`).
 Whoever wrote the batch pauses at least as long too, so a `duty` above 0.5 has no further effect.
 During the fill the runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
-While anything is private, a session tuple worker takes neither turn nor key, because a mark that waits for a migration would show or hide its rows wrongly for that long.
+While a person is a limited member, a session tuple worker takes neither turn nor key, because a mark that waits for a migration would show or hide its rows wrongly for that long.
+A private project alone changes nothing here, because the server's own checks hold what it answers and no answer reads these keys yet.
 
 A transaction that fails the check of its rows is rolled back, and the whole fill stops: the server sets `paused` and writes the reason, with the table, into `stopped_because` and the log, and `store.KeyFillsDone` answers false.
 A step whose statement fails at three tries stops the fill in the same way, with the step and its SQLSTATE as the reason, unless the error can pass: a lock, a deadlock, a limit of time, memory or disk, a server that stops, or a broken connection.
@@ -1141,9 +1142,10 @@ A request records its session's use before it writes anything, because a row tha
 A session that the caller's token proves is recorded before the route's own checks.
 A session that the body names is recorded only where the request goes on as that session, so a check that still refuses it records none.
 A name longer than 1,024 bytes is no session that Dispatch records.
-While everything is public, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
+While nobody is a limited member, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
 What that request writes can keep the session alone as its owner, so each case is a warning, `dispatch: a session's use was not recorded, so the request goes on without the record`, with its `reason` (`lock`, `time` or `error`) and the `count` of such cases with that reason since the server started.
-Once a project is private or a person is a limited member, such a request is refused instead.
+Once a person is a limited member, such a request is refused instead.
+A private project refuses none, so a record that cannot be written holds up no agent of another project.
 
 A change that adds a step to the fill is released before the fill starts, or its migration sets `paused = true` in `key_fill_control`.
 After the fill has ended the row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would begin the new step at once, with nobody watching it.

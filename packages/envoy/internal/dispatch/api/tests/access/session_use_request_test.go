@@ -75,12 +75,13 @@ func breakSessionUse(t *testing.T, database *store.Store, fault, session string)
 	return nil
 }
 
-func TestSessionTransportUseFailureKeepsKnownPublicBehavior(t *testing.T) {
+func TestAnUnrecordedSessionUseChangesNoAnswerBesideAPrivateProject(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: clocktest.New(time.Now()), Logger: logger})
-	testserver.SeedSessionProjects(t, rig.Database, apitest.BrokerTestProject)
+	testserver.SeedSessionProjects(t, rig.Database, apitest.BrokerTestProject, "OTHER")
 	issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that sessions write on", "")
+	apitest.SeedExec(t, rig.Database, "make another project private", `update projects set visibility = 'private', owner = 'carol' where key = 'OTHER'`)
 	caller := testserver.NewBrokerCaller(t)
 	agent := apitest.MintPersonalToken(t, rig.Handler, "alice", "agent", nil).Token
 	person := apitest.MintPersonalToken(t, rig.Handler, "alice", "person", []string{model.ScopePerson}).Token
@@ -211,7 +212,7 @@ func TestSessionTransportUseFailureKeepsKnownPublicBehavior(t *testing.T) {
 	})
 }
 
-func TestAnUnrecordedSessionUseIsRefusedUnlessTheDeploymentIsKnownPublic(t *testing.T) {
+func TestAnUnrecordedSessionUseIsRefusedOnlyBesideALimitedMember(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	testserver.SeedSessionProjects(t, rig.Database, apitest.BrokerTestProject, "OTHER")
@@ -225,27 +226,37 @@ func TestAnUnrecordedSessionUseIsRefusedUnlessTheDeploymentIsKnownPublic(t *test
 		return caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", "token-of-"+session, map[string]any{"body": "A note."})
 	}
 	const written = `select (select count(*) from comments where author ->> 'id' = $1) + (select count(*) from session_owners where session_id = $1)`
-	for index, mode := range []struct{ name, begin, end string }{
-		{"a private project", `update projects set visibility = 'private', owner = 'alice' where key = 'OTHER'`, `update projects set visibility = 'public' where key = 'OTHER'`},
-		{"a limited member", `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`, `update people set member_kind = 'full' where email = 'limited@example.com'`},
-		{
-			"a closing project",
-			`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('OTHER', 1, 'preparing', 'alice', now())`,
-			`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('OTHER', 2, 'cancelled', 'alice', now())`,
-		},
-		{"an unread status", `alter table project_privacy_preparations rename to test_unread_preparations`, `alter table test_unread_preparations rename to project_privacy_preparations`},
+	limit := func(t *testing.T, kind model.MemberKind) {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, "make a person a "+string(kind)+" member", `insert into people (email, member_kind) values ('limited@example.com', $1)
+			on conflict (email) do update set member_kind = excluded.member_kind`, string(kind))
+	}
+	for index, mode := range []struct {
+		name, begin, end string
+		refused          bool
+	}{
+		{name: "a limited member", refused: true, begin: `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`,
+			end: `update people set member_kind = 'full' where email = 'limited@example.com'`},
+		{name: "a private project", begin: `update projects set visibility = 'private', owner = 'alice' where key = 'OTHER'`,
+			end: `update projects set visibility = 'public' where key = 'OTHER'`},
+		{name: "a closing project",
+			begin: `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('OTHER', 1, 'preparing', 'alice', now())`,
+			end:   `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('OTHER', 2, 'cancelled', 'alice', now())`},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			mend := breakSessionUse(t, rig.Database, useWriteRefused, "")
 			defer mend()
 			apitest.SeedExec(t, rig.Database, "begin "+mode.name, mode.begin)
-			refused := fmt.Sprintf("ses_refused_%d", index)
-			response := rig.Serve(request(t, refused))
-			if response.Code != http.StatusInternalServerError {
-				t.Errorf("with %s an unrecorded use answered %d %s, want 500", mode.name, response.Code, response.Body.String())
+			session, code, rows := fmt.Sprintf("ses_unrecorded_%d", index), http.StatusCreated, int64(2)
+			if mode.refused {
+				code, rows = http.StatusInternalServerError, 0
 			}
-			if rows := apitest.CountRows(t, rig.Database, written, refused); rows != 0 {
-				t.Errorf("with %s a refused use left %d rows, want none", mode.name, rows)
+			response := rig.Serve(request(t, session))
+			if response.Code != code {
+				t.Errorf("with %s an unrecorded use answered %d %s, want %d", mode.name, response.Code, response.Body.String(), code)
+			}
+			if left := apitest.CountRows(t, rig.Database, written, session); left != rows {
+				t.Errorf("with %s an unrecorded use left %d comments and ties, want %d", mode.name, left, rows)
 			}
 			apitest.SeedExec(t, rig.Database, "end "+mode.name, mode.end)
 			if public := rig.Serve(request(t, fmt.Sprintf("ses_public_%d", index))); public.Code != http.StatusCreated {
@@ -255,7 +266,7 @@ func TestAnUnrecordedSessionUseIsRefusedUnlessTheDeploymentIsKnownPublic(t *test
 	}
 	t.Run("a held row is waited for", func(t *testing.T) {
 		const session = "ses_waits"
-		apitest.SeedExec(t, rig.Database, "make another project private", `update projects set visibility = 'private', owner = 'alice' where key = 'OTHER'`)
+		limit(t, model.MemberRestricted)
 		release := holdSessionUse(t, rig.Database, session)
 		waiting := request(t, session)
 		answered := make(chan *httptest.ResponseRecorder, 1)
@@ -294,12 +305,11 @@ func TestAnUnrecordedSessionUseIsRefusedUnlessTheDeploymentIsKnownPublic(t *test
 		t.Run(wait.name+" cannot outlive the transaction bound", func(t *testing.T) {
 			for _, restricted := range []bool{false, true} {
 				t.Run(fmt.Sprintf("restricted=%t", restricted), func(t *testing.T) {
-					visibility, rows, user := "public", wait.publicRows, wait.publicUser
+					kind, rows, user := model.MemberFull, wait.publicRows, wait.publicUser
 					if restricted {
-						visibility, rows, user = "private", 0, "alice"
+						kind, rows, user = model.MemberRestricted, 0, "alice"
 					}
-					apitest.SeedExec(t, rig.Database, "set whether the deployment is restricted",
-						`update projects set visibility = $1, owner = 'alice' where key = 'OTHER'`, visibility)
+					limit(t, kind)
 					session := fmt.Sprintf("ses_%s_waits_%t", strings.ReplaceAll(wait.name, " ", "_"), restricted)
 					hold, err := rig.Database.Pool.Begin(t.Context())
 					if err != nil {
