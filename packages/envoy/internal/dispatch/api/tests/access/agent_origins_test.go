@@ -117,6 +117,7 @@ func (rig *originRig) write(t *testing.T) {
 			"options": []map[string]string{apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait.")}}))
 		testserver.CreatedID(t, rig.as(t, session, http.MethodPost, comments, map[string]any{"body": "The crane answers it.", "ask_id": ask}))
 		testserver.CreatedID(t, rig.as(t, session, http.MethodPost, "/api/v1/artifacts/"+rig.document+"/comments", map[string]any{"body": "The plan holds."}))
+		testserver.CreatedID(t, rig.as(t, session, http.MethodPost, "/api/v2/issues/"+rig.issue+"/messages", map[string]any{"body": "The quay is mended."}))
 		for _, added := range []struct{ document, text string }{
 			{berths, ":::callout{#" + placeOf(session) + " kind=\"note\" title=\"\"}\nIt is dry.\n:::"},
 			{cranes, "One stands at " + berthsAddress + "#b-" + placeOf(session) + "."},
@@ -202,6 +203,8 @@ func (rig *originRig) reads() []originRead {
 	}
 	reads := []originRead{
 		{path: "/api/v2/issues/" + rig.issue + "/tree?view=conversation", names: everyone},
+		{path: "/api/v2/issues/" + rig.issue + "/comment-threads", names: everyone},
+		{path: "/api/v2/issues/" + rig.issue + "/message-threads", names: everyone},
 		{path: fmt.Sprintf("/api/v1/events/log?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: fmt.Sprintf("/api/v2/events?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: "/api/v2/events/pages?issue=" + rig.issue, names: everyone, events: true, wholeLog: true},
