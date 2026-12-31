@@ -133,6 +133,19 @@ def is_broker_input(path):
     }
 
 
+PROOF_SELECTION_PACKAGES = {
+    'packages/daemon/internal/daemon', 'packages/daemon/internal/runtime/sandbox',
+    'packages/daemon/internal/runtime/tmux', 'packages/envoy/cmd/dispatch', 'scripts/e2e/lib',
+}
+
+
+def is_proof_selection_input(path):
+    """Whether `path` holds a live test or a selection that //scripts:proof_selection_test reads."""
+    parent, _, name = path.rpartition('/')
+    return parent in PROOF_SELECTION_PACKAGES and (name.endswith(('.bzl', '_test.go')) or (
+        parent != 'scripts/e2e/lib' and (name == 'BUILD.bazel' or name.endswith('.sh'))))
+
+
 def changed_inputs(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
@@ -163,6 +176,8 @@ def changed_inputs(base, head):
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
+        if is_proof_selection_input(path):
+            script_tests.add('proof_selection_test')
         if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
             script_tests.add('check_biome_design')
             if PurePosixPath(path).name in DESIGN_CONFIGS:
