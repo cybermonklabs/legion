@@ -233,15 +233,129 @@ func (tour *RouteTour) Project(t *testing.T) string {
 
 func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	t.Helper()
+	measure := captureTourFixture(t.Name())
+	var before, projectRows tourFixtureRows
+	if measure {
+		before = snapshotTourFixture(t, tour.Database)
+	}
+	project := tour.Project(t)
+	if measure {
+		projectRows = snapshotTourFixture(t, tour.Database)
+	}
 	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"project": tour.Project(t), "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.",
+		"project": project, "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.",
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create issue: %d %s", created.Code, created.Body.String())
 	}
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
 	AwaitSettled(t, tour.Database, issue.Document)
+	if measure {
+		settled := snapshotTourFixture(t, tour.Database)
+		logTourFixtureDelta(t, "project", project, issue.Key, before, projectRows)
+		logTourFixtureDelta(t, "issue", project, issue.Key, projectRows, settled)
+	}
 	return issue
+}
+
+func captureTourFixture(name string) bool {
+	_, short, ok := strings.Cut(name, "TestV2RouteTour/")
+	if !ok {
+		return false
+	}
+	phase, route, _ := strings.Cut(short, "/")
+	if phase != "contract" && phase != "unknown-keys" {
+		return false
+	}
+	switch route {
+	case "DELETE_/api/v2/artifacts/{id}", "GET_/api/v2/issues/{key}/events",
+		"GET_/api/v2/near-copy-checks/{id}", "PUT_/api/v2/results/{id}/supersession":
+		return true
+	}
+	return false
+}
+
+type tourFixtureRows map[string]map[string]int
+
+func snapshotTourFixture(t *testing.T, database *store.Store) tourFixtureRows {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("start the tour fixture snapshot: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	catalog, err := tx.Query(ctx, `select tablename from pg_catalog.pg_tables where schemaname = 'public' order by tablename`)
+	if err != nil {
+		t.Fatalf("list the tour fixture tables: %v", err)
+	}
+	tables, err := pgx.CollectRows(catalog, pgx.RowTo[string])
+	if err != nil || len(tables) == 0 {
+		t.Fatalf("read the tour fixture catalog, %d tables: %v", len(tables), err)
+	}
+	queries := make([]string, len(tables))
+	args := make([]any, len(tables))
+	snapshot := make(tourFixtureRows, len(tables))
+	for index, name := range tables {
+		args[index] = name
+		queries[index] = fmt.Sprintf("select $%d::text as name, to_jsonb(r)::text as row from %s r", index+1, pgx.Identifier{"public", name}.Sanitize())
+		snapshot[name] = map[string]int{}
+	}
+	rows, err := tx.Query(ctx, strings.Join(queries, " union all "), args...)
+	if err != nil {
+		t.Fatalf("read the tour fixture rows: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, row string
+		if err := rows.Scan(&name, &row); err != nil {
+			t.Fatalf("scan a tour fixture row: %v", err)
+		}
+		snapshot[name][row]++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("finish reading the tour fixture rows: %v", err)
+	}
+	return snapshot
+}
+
+func logTourFixtureDelta(t *testing.T, action, project, issue string, before, after tourFixtureRows) {
+	t.Helper()
+	deltas := map[string]map[string]int{}
+	if len(before) != len(after) {
+		t.Fatalf("the public catalog changed size from %d to %d", len(before), len(after))
+	}
+	for table, oldRows := range before {
+		newRows, ok := after[table]
+		if !ok {
+			t.Fatalf("the tour fixture lost the public table %s", table)
+		}
+		delta := map[string]int{}
+		for row, count := range oldRows {
+			if change := newRows[row] - count; change < 0 {
+				delta[row] = change
+			}
+		}
+		for row, count := range newRows {
+			if change := count - oldRows[row]; change > 0 {
+				delta[row] = change
+			}
+		}
+		if len(delta) > 0 {
+			deltas[table] = delta
+		}
+	}
+	if len(deltas["projects"]) == 0 || (action == "issue" && len(deltas["issues"]) == 0) {
+		t.Fatalf("the observed %s setup did not write the expected rows for %s", action, project)
+	}
+	record, err := json.Marshal(map[string]any{
+		"test": t.Name(), "operation": action, "project": project, "issue": issue,
+		"public_tables": len(before), "rows_changed": deltas,
+	})
+	if err != nil {
+		t.Fatalf("encode the tour fixture delta: %v", err)
+	}
+	t.Logf("TOUR_FIXTURE_DELTA %s", record)
 }
 
 func (tour *RouteTour) Ask(t *testing.T, issue apitest.TourIssue) string {
