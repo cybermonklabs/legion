@@ -120,7 +120,7 @@ func (s *Store) AskedForReport(ctx context.Context, launch claim.TaskLaunch, tur
 		if err != nil {
 			return err
 		}
-		return still()
+		return nil
 	})
 	if err != nil {
 		return false, fmt.Errorf("keep that the agent of attempt %s is asked for its report: %w", attempt, err)
