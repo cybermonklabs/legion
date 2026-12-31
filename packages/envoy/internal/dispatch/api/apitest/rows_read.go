@@ -180,6 +180,42 @@ var ReadVerbs = map[string]bool{"select": true, "with": true, "values": true, "t
 
 const SqlstateReadOnly = "25006"
 
+var quotedOrEnd = regexp.MustCompile(`(?s)'[^']*'|"[^"]*"|--[^\n]*|/\*.*?\*/|;`)
+
+func commandTexts(sql string) []string {
+	var texts []string
+	text, start := sql+"\n;", 0
+	for _, at := range quotedOrEnd.FindAllStringIndex(text, -1) {
+		if text[at[0]] != ';' {
+			continue
+		}
+		if command := strings.TrimSpace(text[start:at[0]]); command != "" {
+			texts = append(texts, command)
+		}
+		start = at[1]
+	}
+	return texts
+}
+
+// EachCommand is statements, with a text of several commands as one statement for each command. PostgreSQL runs such a
+// text only without parameters, and prepares none.
+func EachCommand(statements []storetest.SentStatement) []storetest.SentStatement {
+	var each []storetest.SentStatement
+	for _, statement := range statements {
+		texts := commandTexts(statement.SQL)
+		if len(texts) < 2 || statement.ArgumentBytes() > 0 {
+			each = append(each, statement)
+			continue
+		}
+		for _, text := range texts {
+			command := statement
+			command.SQL = text
+			each = append(each, command)
+		}
+	}
+	return each
+}
+
 func MeasureRequest(t testing.TB, database *store.Store, statements []storetest.SentStatement) RequestReads {
 	t.Helper()
 	ctx := context.Background()
@@ -189,7 +225,7 @@ func MeasureRequest(t testing.TB, database *store.Store, statements []storetest.
 	}
 	defer connection.Release()
 	measured := RequestReads{Custom: PlanReads{}, Generic: PlanReads{}}
-	for number, statement := range statements {
+	for number, statement := range EachCommand(statements) {
 		read := statementReads{Sql: statement.SQL, Custom: PlanReads{}, Generic: PlanReads{}}
 		switch verb := StatementVerb(statement.SQL); {
 		case statement.SQL == storetest.PoolPing:

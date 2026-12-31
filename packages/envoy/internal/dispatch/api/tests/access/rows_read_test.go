@@ -100,6 +100,34 @@ func TestTheRowsReadMeasureCountsRowsAFilterDiscarded(t *testing.T) {
 			})
 	})
 
+	t.Run("each command of one text", func(t *testing.T) {
+		sent := &storetest.SentStatements{}
+		recorded := storetest.SentStore(t, database, sent)
+		text := `select 'one;two' /* three;four */ where ';' <> ''; -- five;six
+			select issue_key from user_issue_state where login = '` + person.Login + `' and seq < 0::bigint;`
+		if _, err := recorded.Pool.Exec(ctx, text); err != nil {
+			t.Fatalf("run a text of two commands: %v", err)
+		}
+		var statements []storetest.SentStatement
+		for _, statement := range sent.Statements() {
+			if statement.SQL == text {
+				statements = append(statements, statement)
+			}
+		}
+		if len(statements) != 1 {
+			t.Fatalf("the recorder holds %d runs of the text, want 1", len(statements))
+		}
+		reads := apitest.MeasureRequest(t, database, statements)
+		if len(reads.Statements) != 2 || reads.Statements[0].Skipped != "" || reads.Statements[1].Skipped != "" {
+			t.Fatalf("the measure holds %+v, want the text's two commands, both measured", reads.Statements)
+		}
+		for _, plan := range reads.Plans() {
+			if got := plan.Reads.Heap("user_issue_state"); got < len(person.IssueMarks) {
+				t.Errorf("the %s counts %d heap rows of user_issue_state, want the %d or more that the text's second command read", plan.Name, got, len(person.IssueMarks))
+			}
+		}
+	})
+
 	t.Run("an index-only scan's heap fetches over ten loops", func(t *testing.T) {
 		const reader = "control-reader"
 		sessions := []string{}
