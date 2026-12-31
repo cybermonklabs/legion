@@ -693,6 +693,16 @@ def notified_refusals(notified):
 NOTICE_COUNTS = ('refusals_found', 'job_log_scan_refusals', 'job_log_scans_unavailable')
 
 
+SESSION_ID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+
+
+def envoy_send_command(recipient):
+    """A lower-case session UUID gets a direct message; any other recipient is a topic."""
+    if SESSION_ID.fullmatch(recipient):
+        return ['session', 'send', recipient]
+    return ['topic', 'publish', recipient]
+
+
 def notify_exception(slot, recipient, evidence_prefix):
     path = slot / 'actions-report.json'
     stamped = slot / 'actions-notified.json'
@@ -727,7 +737,7 @@ def notify_exception(slot, recipient, evidence_prefix):
                f"{counts['job_log_scan_refusals']} structured refusal records. "
                f"{counts['job_log_scans_unavailable']} job-log scans unavailable. "
                f"{result['charged_requests']} charged requests. Report {link}\n")
-    sent = subprocess.run(['envoy', 'send', '--message-file', '-', recipient],
+    sent = subprocess.run(['envoy', *envoy_send_command(recipient), '--message-file', '-', '--json'],
                           input=message, capture_output=True, text=True, timeout=30)
     if sent.returncode:
         raise RuntimeError(f'Actions exception notification exited {sent.returncode}')

@@ -1150,6 +1150,8 @@ Pass each recognized owner name with its own `--observed-owner` flag: a line tha
 The collector refuses a blank owner name, which would match every line.
 Preserve check publisher display names with `--publisher-app ID=NAME`.
 Keep the current `--recipient` and `--evidence-prefix` together where the supervisor sends exception notices.
+A `--recipient` that is a lower-case session UUID gets each notice as a direct message (`envoy session send SESSION --message-file -`); any other recipient is a topic (`envoy topic publish TOPIC --message-file -`).
+Both need the Go `envoy` on the supervisor's `PATH`: the bash `envoy` has neither command, so each notice fails, and the collector logs the failure and tries that hour's notice once more an hour later.
 Replace only the collector process.
 The Dispatch report writer is a separate process that writes each hour's `report.json` and shares the collector's ledger.
 Keep it running: the collector merges its Actions section into that file, and only then sends the exception notice and clears the hour's deferred record.
