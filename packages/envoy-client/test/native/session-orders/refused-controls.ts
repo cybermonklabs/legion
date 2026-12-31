@@ -150,8 +150,7 @@ export const REFUSED_CONTROLS: readonly Control[] = [
         "  if (isLower && !isClosed(pace, turn.now))",
       ],
     ],
-    expects:
-      /^silence: the host hears of a standstill, and nothing has stood still for two minutes/,
+    expects: /^silence: the host hears that its receipts stand still, and none has for two minutes/,
   },
   {
     name: "240 a sign-in that is owed waits in the pause of a list that was too long",
