@@ -33,7 +33,7 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 				t.Errorf("the last mail by the old path came %s after the change, want one after it and within %s", last.Sub(changed), cutBound)
 			}
 			s.awaitCutOf(t, number)
-			s.requireLogged(t, "session/"+p.name, "path_changed", "n3")
+			s.requireLogged(t, "session/"+p.name, "path_changed", "n3", number)
 		})
 	})
 	t.Run("a-changed-path-of-a-session-on-native", func(t *testing.T) {
@@ -55,7 +55,7 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 			number := s.changePath(t, p.name, back)
 			requireCutInTime(t, conn, changed, p.name)
 			s.awaitCutOf(t, number)
-			s.requireLogged(t, "session/"+p.name, "path_changed", "n3")
+			s.requireLogged(t, "session/"+p.name, "path_changed", "n3", number)
 		})
 	})
 	t.Run("a-move-that-waits-for-the-end-of-the-old-path", func(t *testing.T) {
@@ -116,7 +116,7 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 				t.Errorf("the other pod of the service lost its connection: %v", err)
 			}
 			requireServiceIn(t, url, s.podToken(t, good), "the good pod's next connection")
-			s.requireLogged(t, "jsread/"+cutReader, "pod_ended", "n1")
+			s.requireLogged(t, "jsread/"+cutReader, "pod_ended", "n1", number)
 			s.requireActLogged(t, map[string]any{"act": "pod_ended", "pod_uid": bad}, at)
 		})
 	})

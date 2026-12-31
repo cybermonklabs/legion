@@ -562,14 +562,15 @@ func requireCutInTime(t *testing.T, conn *nats.Conn, since time.Time, whose stri
 	t.Logf("the connection of %s was cut %s after its right ended", whose, time.Since(since).Round(time.Millisecond))
 }
 
-func (s *cutStand) requireLogged(t *testing.T, user, cause, server string) {
+func (s *cutStand) requireLogged(t *testing.T, user, cause, server string, ends ...int64) {
 	t.Helper()
 	testwait.WithinPolling(t, soon, 50*time.Millisecond, fmt.Sprintf("an auth process to log that it cut %s at %s for %s", user, server, cause), func() bool {
 		return slices.ContainsFunc(s.brokers, func(broker *brokerProcess) bool {
 			return slices.ContainsFunc(recordsWith(broker.Log(), cutOfOne, map[string]any{"user": user, "cause": cause, "server": server, "outcome": "cut"}), func(line map[string]any) bool {
 				_, numbered := line["connection"].(float64)
 				_, sized := line["pending_bytes"].(float64)
-				return numbered && sized
+				of, _ := line["ends"].([]any)
+				return numbered && sized && !slices.ContainsFunc(ends, func(end int64) bool { return !slices.Contains(of, any(float64(end))) })
 			})
 		})
 	})
