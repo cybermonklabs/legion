@@ -363,26 +363,43 @@ func TestRegisterPlanNamesTheIssueBindingOfAPositionalTask(t *testing.T) {
 		return PlanReason{Task: id, Reason: "task " + id + " binds workflow " + reference + ", and a task that binds a workflow names one role, not steps: " +
 			"give task " + id + " one role in place of its steps, and name its prerequisites in needs."}
 	}
-	client.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 3, Slug: "plan-md"}
+	client.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 4, Slug: "plan-md"}
 	client.givePlan(planDoc, 1, taskBlock("change", "implementer reviewer"), bound("child", "dispatch://LEGION-209"))
 	client.givePlan(planDoc, 2, bound("first", "dispatch://LEGION-209"), bound("second", "dispatch://LEGION-210"))
-	many := make([]dispatch.DocumentBlock, 0, plan.MostReasons+2)
-	manyReasons := make([]PlanReason, 0, plan.MostReasons+1)
-	for i := 1; i <= plan.MostReasons+2; i++ {
-		n := plan.MostReasons + 3 - i
+	const limit, submitted = 20, 22
+	many := make([]dispatch.DocumentBlock, 0, submitted)
+	firstTwenty := make([]PlanReason, 0, limit)
+	for i := range submitted {
+		n := submitted - i
 		id, reference := fmt.Sprintf("t%02d", n), fmt.Sprintf("dispatch://LEGION-%d", 300+n)
 		many = append(many, bound(id, reference))
-		if i <= plan.MostReasons {
-			manyReasons = append(manyReasons, named(id, reference))
+		if i < limit {
+			firstTwenty = append(firstTwenty, named(id, reference))
 		}
 	}
-	manyReasons = append(manyReasons, PlanReason{Reason: "Legion leaves out 2 more of the tasks that bind another issue's workflow: this answer names the first 20."})
-	client.givePlan(planDoc, 3, many...)
+	client.givePlan(planDoc, 3, many[:limit]...)
+	client.givePlan(planDoc, 4, many...)
+	withOmissions := append(slices.Clone(firstTwenty), PlanReason{
+		Reason: "Legion leaves out 2 more of the tasks that bind another issue's workflow: this answer names the first 20.",
+	})
 
 	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 1), named("child", "dispatch://LEGION-209"))
 	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 2),
 		named("first", "dispatch://LEGION-209"), named("second", "dispatch://LEGION-210"))
-	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 3), manyReasons...)
+	for _, row := range []struct {
+		name    string
+		version int
+		want    []PlanReason
+	}{
+		{"twenty-references", 3, firstTwenty},
+		{"twenty-two-references", 4, withOmissions},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answer := registerPlan(h, grant, issue, planDoc, row.version)
+			t.Logf("HTTP %d %s", answer.Code, answer.Body)
+			assertPlanRefused(t, answer, row.want...)
+		})
+	}
 	if client.writes != 0 || client.snapshot.Plan != nil {
 		t.Fatalf("refused positional submissions selected %+v after %d writes", client.snapshot.Plan, client.writes)
 	}
