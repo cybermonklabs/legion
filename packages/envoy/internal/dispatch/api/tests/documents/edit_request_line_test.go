@@ -4,6 +4,8 @@ package documents_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -84,6 +86,13 @@ func createEditedIssue(t *testing.T, handler http.Handler, project string) (key,
 		t.Fatalf("the edit before the measured one = %d: %s", response.Code, response.Body.String())
 	}
 	return issue.Key, issue.PrimaryArtifactID
+}
+
+func openDocument(ctx context.Context, documents *docs.Service, artifactID string) error {
+	if _, err := documents.SuggestionKind(ctx, artifactID, "absent"); !errors.Is(err, docs.ErrAnchorMissing) {
+		return fmt.Errorf("look for an absent suggestion in the open document: %w", err)
+	}
+	return nil
 }
 
 func editLineFields(line string) map[string]string {
@@ -368,7 +377,7 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 				body["precondition"] = apitest.UploadBase(t, handler, artifactID)
 			}
 			if test.open {
-				if _, err := documents.BlockForQuote(t.Context(), artifactID, "Second."); err != nil {
+				if err := openDocument(t.Context(), documents, artifactID); err != nil {
 					t.Fatalf("open the document before the edit: %v", err)
 				}
 			}
@@ -381,7 +390,7 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 				}
 			}
 			open := func() {
-				if _, err := documents.BlockForQuote(context.Background(), artifactID, "Second."); err != nil {
+				if err := openDocument(context.Background(), documents, artifactID); err != nil {
 					t.Errorf("open the page during a load: %v", err)
 				}
 			}
@@ -570,7 +579,7 @@ func TestAnEditGoesOnWithoutAHistorySizeThatTakesTooLong(t *testing.T) {
 		t.Fatalf("the edit that prepares the read = %d: %s", response.Code, response.Body.String())
 	}
 	// An edit of an open document loads nothing before that read, so the lock below holds up the read alone.
-	if _, err := deps.Docs.(*docs.Service).BlockForQuote(t.Context(), artifactID, "Second."); err != nil {
+	if err := openDocument(t.Context(), deps.Docs.(*docs.Service), artifactID); err != nil {
 		t.Fatalf("open the document before the edit: %v", err)
 	}
 	before := len(apitest.AccessLines(t, logged))
