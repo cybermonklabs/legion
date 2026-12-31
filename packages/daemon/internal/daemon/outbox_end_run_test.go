@@ -87,20 +87,29 @@ func (r *lateEndRig) wantMovedFirst(t *testing.T) {
 	}
 }
 
+// lateEndSenders are the senders of an end decided on the claim's run in the tree its issue left. waits marks a
+// sender whose refused end answers that the row runs again (wait.ErrWaiting) rather than that it is done: the
+// rest of execute's end_session, which carries no tree, read the claim before the move and names the run it read.
 func lateEndSenders() []struct {
-	name string
-	stop func(t *testing.T, r *lateEndRig) error
+	name  string
+	waits bool
+	stop  func(t *testing.T, r *lateEndRig) error
 } {
 	return []struct {
-		name string
-		stop func(t *testing.T, r *lateEndRig) error
+		name  string
+		waits bool
+		stop  func(t *testing.T, r *lateEndRig) error
 	}{
-		{"a start in the issue's tree that stops its claims elsewhere (stopElsewhereWhile)", func(t *testing.T, r *lateEndRig) error {
+		{"a start in the issue's tree that stops its claims elsewhere (stopElsewhereWhile)", false, func(t *testing.T, r *lateEndRig) error {
 			return r.runner.stopElsewhereWhile(t.Context(), record.Issue{Key: lateEndKey, Tree: lateEndKey}, nil)
 		}},
-		{"an end of the tree the issue left (stopInLeftTree)", func(t *testing.T, r *lateEndRig) error {
+		{"an end of the tree the issue left (stopInLeftTree)", false, func(t *testing.T, r *lateEndRig) error {
 			return r.runner.execute(t.Context(), mustOutboxRow(t, lateEndKey, record.SuperviseRequest{Op: "end_session", Tree: lateEndOldTree,
 				Role: claim.RoleImplementer, Generation: 1, Reason: "the stop queued before the tree changed", CutsTurn: true}, time.Now()))
+		}},
+		{"an end with no tree that read the claim before the move (execute's end_session)", true, func(t *testing.T, r *lateEndRig) error {
+			return r.runner.execute(t.Context(), mustOutboxRow(t, lateEndKey, record.SuperviseRequest{Op: "end_session",
+				Role: claim.RoleImplementer, Generation: 1, Reason: "the stop read the claim before the move", CutsTurn: true}, time.Now()))
 		}},
 	}
 }
@@ -112,8 +121,8 @@ func TestALateEndOfAClaimsRunInTheTreeItLeftEndsNotItsRunInTheIssuesTree(t *test
 			t.Parallel()
 			r := newLateEndRig(t, lateEndKey)
 			r.armed.Store(true)
-			if err := sender.stop(t, r); err != nil {
-				t.Fatalf("the stop of the claim's run in tree %s = %v, want it done: the claim runs in the issue's tree now", lateEndOldTree, err)
+			if err := sender.stop(t, r); err != nil && !(sender.waits && errors.Is(err, wait.ErrWaiting)) {
+				t.Fatalf("the stop of the claim's run in tree %s = %v, want it done (or, for a stop with no tree, waiting to decide again): the claim runs in the issue's tree now", lateEndOldTree, err)
 			}
 			r.wantMovedFirst(t)
 			c := r.machine.Claim()
