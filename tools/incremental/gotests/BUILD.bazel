@@ -115,12 +115,12 @@ go_test(
 go_test_part(
     name = "gotests_common_wrong_keeps_test",
     size = "medium",
+    of = "gotests_test",
     args = [
         "-test.run",
         "^TestRunsAgainAfter",
     ],
     deadline = 300,
-    of = "gotests_test",
     shared = True,
     tags = [
         "cpu:3",

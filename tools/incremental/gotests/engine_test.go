@@ -15,6 +15,7 @@ var given = []string{
 	"CC", "CGO_ENABLED", "CPATH", "LD_LIBRARY_PATH",
 	"GOCACHE", "GOENV", "GOFLAGS", "GOMODCACHE", "GOPATH", "GOPROXY", "GOROOT", "GOSUMDB", "GOTOOLCHAIN", "GOWORK",
 	"HTTP_PROXY", "OWN_CACHE", "PROJECT_NAME", "PROJECT_ROOT", "READER_ACTION", "READER_EARLY", "READER_LATE", "READER_WORDS",
+	"PROJECT_WORD",
 }
 
 // engine runs the plug-in under the engine's own program, which INCREMENTAL_ENGINE names. It gives the
