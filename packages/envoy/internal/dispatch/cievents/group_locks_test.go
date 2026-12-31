@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -113,5 +114,22 @@ func TestABatchLocksMergeGroupsInTheOrderOfTheirWriters(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// TestABatchTakesTheRowsOfEachKindInTheStoresOrder: a stamp takes the rows of several CI tables in the order of their
+// LockOrder, so a batch that locks them has to take them in that one too.
+func TestABatchTakesTheRowsOfEachKindInTheStoresOrder(t *testing.T) {
+	t.Parallel()
+	byKind := map[string][]Message{"another kind": nil}
+	for kind, table := range lockedTables {
+		if store.RowSecurityClasses[table].LockOrder == 0 {
+			t.Errorf("%s has no place in the store's lock order", table)
+		}
+		byKind[kind] = nil
+	}
+	want := []string{contracts.GithubWorkflowRun, contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubStatusKind, contracts.GithubWorkflowJob, "another kind"}
+	if kinds := batchLockKinds(byKind); !slices.Equal(kinds, want) {
+		t.Errorf("a batch locks %q, want %q", kinds, want)
 	}
 }

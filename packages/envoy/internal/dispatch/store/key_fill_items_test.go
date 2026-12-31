@@ -2,9 +2,12 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func storedByAnEarlierRelease(t *testing.T, database *Store, statement string) {
@@ -76,6 +79,52 @@ func TestTheFillSettlesThePullRequestsStoredBeforeTheirItems(t *testing.T) {
 			}
 		}
 		changeRow(t, database, `delete from key_fills`)
+	}
+}
+
+// TestTheFillEndsOnANameThatEndsInGitTwice: the item of acme/free.git.git#14 is acme/free.git#14, and the fill settles that
+// one. If it took off a second ending, the row would stay owed in every walk, and the fill would never end.
+func TestTheFillEndsOnANameThatEndsInGitTwice(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	fillClock(t, database)
+	storePullRequest(t, database, "acme/free.git.git", 14, "", true)
+	storedByAnEarlierRelease(t, database, `delete from pull_request_item_heads; delete from pull_request_items;
+		update pull_request_heads set item_claim_issue_keys = null, item_claims_unread = null, item_own_claimed = null, item_words_unread = null, target_project_keys = null`)
+	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, itemClaimFills()); err != nil {
+		t.Fatal(err)
+	}
+	var items string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(i.repo || '#' || i.number || ' ' || (h.item_claims_unread is not null), '; '), 'none')
+		from pull_request_items i left join pull_request_heads h on h.number = i.number`).Scan(&items); err != nil {
+		t.Fatal(err)
+	}
+	if want := "acme/free.git#14 true"; items != want {
+		t.Errorf("the fill left the items %q, want %q", items, want)
+	}
+}
+
+// TestALiveUpdateStampsARowOnceItsFillHasStarted: a row that an earlier release stored has no keys. An update leaves it so
+// until the fill of its table starts, and stamps it from then on: the update can move the row behind the fill's cursor.
+func TestALiveUpdateStampsARowOnceItsFillHasStarted(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/default", 902, "VISA-1", false)
+	changeRow(t, database, `insert into merge_window_events (repo, number, head, kind, source, event_at) values ('acme/default', 902, 'head', 'push', 'github', now())`)
+	storedByAnEarlierRelease(t, database, `delete from key_fills where table_name = 'merge_window_events';
+		update merge_window_events`+unfillRepositoryKeys)
+	for _, started := range []bool{false, true} {
+		if started {
+			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('merge_window_events', now())`)
+		}
+		changeRow(t, database, `update merge_window_events set head = $1`, fmt.Sprint("started ", started))
+		var stamped bool
+		if err := database.Pool.QueryRow(t.Context(), `select target_project_keys is not null and source_rule_required is not null and words_unread is not null from merge_window_events`).Scan(&stamped); err != nil {
+			t.Fatal(err)
+		}
+		if stamped != started {
+			t.Errorf("with the fill started=%t an update stamps the row=%t, want both alike", started, stamped)
+		}
 	}
 }
 

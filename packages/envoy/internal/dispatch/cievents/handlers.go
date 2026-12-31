@@ -1,11 +1,13 @@
 package cievents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -94,28 +96,23 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 	return nil
 }
 
+var lockedTables = map[string]string{
+	contracts.GithubWorkflowRun: "ci_workflow_runs",
+	contracts.GithubCheckRun:    "ci_check_runs",
+	contracts.GithubCheckSuite:  "ci_check_suites",
+	contracts.GithubStatusKind:  "ci_commit_statuses",
+	contracts.GithubWorkflowJob: "ci_workflow_jobs",
+}
+
 func batchLockKinds(byKind map[string][]Message) []string {
 	place := func(kind string) int {
-		switch kind {
-		case contracts.GithubWorkflowRun:
-			return 0
-		case contracts.GithubCheckRun:
-			return 1
-		case contracts.GithubCheckSuite:
-			return 2
-		case contracts.GithubStatusKind:
-			return 3
-		case contracts.GithubWorkflowJob:
-			return 4
-		default:
-			return 5
+		if table, locked := lockedTables[kind]; locked {
+			return store.RowSecurityClasses[table].LockOrder
 		}
+		return math.MaxInt
 	}
 	return slices.SortedFunc(maps.Keys(byKind), func(a, b string) int {
-		if difference := place(a) - place(b); difference != 0 {
-			return difference
-		}
-		return strings.Compare(a, b)
+		return cmp.Or(cmp.Compare(place(a), place(b)), strings.Compare(a, b))
 	})
 }
 

@@ -416,6 +416,29 @@ func TestTheRepositoryListsReadNoNamingRowWhileTheyHideNothing(t *testing.T) {
 	}
 }
 
+func readByFullMember(t *testing.T, database *Store, projects, table, row, where string) []string {
+	t.Helper()
+	predicate, err := RowSecurityPredicate(repositoryEventRegistry, table, "t", requestRowViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read []string
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_open', 'true', true)`, projects); err != nil {
+			return err
+		}
+		rows, err := tx.Query(t.Context(), `select t.`+row+`::text from public.`+table+` t where `+where+` and `+predicate+` order by 1`)
+		if err != nil {
+			return err
+		}
+		read, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		t.Fatalf("read %s as a member who sees %s: %v", table, projects, err)
+	}
+	return read
+}
+
 // TestARowOfALinkedPullRequestThatNobodyStoredStaysClosed: an issue of HIDE links acme/default#900, which Dispatch never
 // stored, and VISA opens the repository. A reader who does not see HIDE finds no row about that pull request, whether the
 // row or the link came first. The row about a pull request of the same repository that nobody claims shows that the
@@ -434,26 +457,45 @@ func TestARowOfALinkedPullRequestThatNobodyStoredStaysClosed(t *testing.T) {
 			settleItems(t, database)
 		}
 		for _, table := range []string{"merge_window_events", "pull_request_reviews"} {
-			predicate, err := RowSecurityPredicate(repositoryEventRegistry, table, "t", requestRowViewer)
-			if err != nil {
-				t.Fatal(err)
-			}
 			for projects, want := range map[string][]string{"VISA": {"902"}, "HIDE,VISA": {"900", "901", "902"}} {
-				tx, err := database.Pool.Begin(t.Context())
-				if err != nil {
-					t.Fatal(err)
+				if read := readByFullMember(t, database, projects, table, "number", "t.repo = 'acme/default'"); !slices.Equal(read, want) {
+					t.Errorf("a reader of %s reads the rows of %s about %q with the links settled=%t, want %q", projects, table, read, settled, want)
 				}
-				defer tx.Rollback(t.Context())
-				if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_open', 'true', true)`, projects); err != nil {
-					t.Fatal(err)
-				}
-				rows, err := tx.Query(t.Context(), `select number::text from public.`+table+` t where t.repo = 'acme/default' and `+predicate+` order by number`)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if read, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(read, want) {
-					t.Errorf("a reader of %s reads the rows of %s about %q (%v) with the links settled=%t, want %q", projects, table, read, err, settled, want)
-				}
+			}
+		}
+	}
+}
+
+// TestARepositoryNameThatEndsInGitIsClosedAlike: HIDE alone names acme/closed. A row that a client stored under
+// acme/closed.git is closed to a reader who does not see HIDE, as the one under the bare name, and one of acme/free.git is not.
+func TestARepositoryNameThatEndsInGitIsClosedAlike(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by)
+		select repo, 'web', repeat('0', 40), now(), 'route', '{}' from unnest(array['acme/closed.git', 'acme/free.git']) named(repo)`)
+	const named = `t.repo in ('acme/closed', 'acme/closed.git', 'acme/free', 'acme/free.git')`
+	for projects, want := range map[string][]string{
+		"VISA":      {"acme/free", "acme/free.git"},
+		"HIDE,VISA": {"acme/closed", "acme/closed.git", "acme/free", "acme/free.git"},
+	} {
+		if read := readByFullMember(t, database, projects, "deploys", "repo", named); !slices.Equal(read, want) {
+			t.Errorf("a reader of %s reads the deploys of %q, want %q", projects, read, want)
+		}
+	}
+}
+
+// TestAReaderOfEveryProjectReadsARowThatNeedsThemAll: a row whose projects nobody knows yet asks for every project. A
+// member who sees each one reads it, and one who misses a project does not.
+func TestAReaderOfEveryProjectReadsARowThatNeedsThemAll(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/free", 903, "", false)
+	changeRow(t, database, `insert into merge_window_events (repo, number, head, kind, source, event_at) values ('acme/free', 903, 'head', 'push', 'github', now())`)
+	for _, target := range []string{"{}", "{" + EveryProjectTarget + "}"} {
+		storedByAnEarlierRelease(t, database, `update merge_window_events set target_project_keys = '`+target+`'`)
+		for projects, reads := range map[string]bool{"VISA": target == "{}", "HIDE,VISA": true} {
+			if read := readByFullMember(t, database, projects, "merge_window_events", "number", "true"); (len(read) == 1) != reads {
+				t.Errorf("a reader of %s reads the row for %s: %q, want it read: %t", projects, target, read, reads)
 			}
 		}
 	}

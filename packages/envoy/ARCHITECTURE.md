@@ -780,6 +780,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every stamp takes a shared lock on its commit before it looks, so the worker tries the same lock first: once it gets it, each write that could not see the landing has ended.
   It holds that lock until its stamps are committed, so a write that names the commit waits for the landing and cannot come between its rows.
   A commit whose stamps fail holds up no other: the worker goes on with the next one and tries the failed one again.
+  A merge group stays after it has ended, with the time of its end (`destroyed_at`), because the runs and deploys of its commit take their pull requests from it.
   Where a write is still open, or holds a row of the commit for longer than 200 ms, it gives everything back and comes again a second later.
 
 - Direct head writes, stored-attribution passes, observed-word head stores, parent credit moves, default-branch corrections and task-plan saves take the shared delivery-evidence lock before repository, head or issue-owner locks.
