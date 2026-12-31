@@ -1307,6 +1307,50 @@ test("the search Filter leaves the box while a run is open", async () => {
   }
 });
 
+test("a new issue's assignee has its label over it like Project and Parent, and says (default) when the words named nobody", async () => {
+  const bar = openBar();
+  const filed = (row: number, body: Record<string, unknown>) =>
+    planRow(row, {
+      after: {
+        assignee: "ana@example.com",
+        parent: "DEMO-1",
+        priority: 1,
+        title: `Child ${row + 1}`,
+      },
+      arguments: { body, method: "POST", path: "/api/v2/issues" },
+      before: null,
+      class: "create_plain",
+      fields: ["issue"],
+      issue: undefined,
+      item: "DEMO",
+    });
+  const line = (row: number) =>
+    planRowElement(row).querySelector<HTMLElement>("[data-plan-field-line]")?.textContent;
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        filed(0, { parent: "DEMO-1", priority: 1, project: "DEMO", title: "Child 1" }),
+        filed(1, {
+          assignee: "ana@example.com",
+          parent: "DEMO-1",
+          priority: 1,
+          project: "DEMO",
+          title: "Child 2",
+        }),
+      ])
+    );
+    expect(line(0)).toBe(
+      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneeana@example.com(default)Priority: P1"
+    );
+    expect(line(1)).toBe(
+      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneeana@example.comPriority: P1"
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a new issue's title box is as wide as its words, and a crowded line shortens the parent to its key", async () => {
   const bar = openBar();
   const filed = (row: number, title: string, more: Record<string, unknown> = {}) =>
@@ -1428,7 +1472,7 @@ test("a new issue's title stands on the baseline of its project and parent, and 
     expect(measure?.parentElement?.className.split(" ")).toContain("basis-full");
     const line = planRowElement(0).querySelector<HTMLElement>("[data-plan-field-line]");
     expect(line?.textContent).toBe(
-      "ProjectDEMOParentDEMO-1Footnotes in documentsPriority: P1Assignee: bo@example.com"
+      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneebo@example.comPriority: P1"
     );
     expect(
       line?.contains(

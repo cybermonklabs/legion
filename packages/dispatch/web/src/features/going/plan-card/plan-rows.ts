@@ -76,7 +76,12 @@ export interface RowView {
   readonly kept: boolean;
   readonly needs: readonly number[];
   readonly newIssue:
-    | { readonly parent: readonly Part[]; readonly project: string; readonly title: string }
+    | {
+        readonly assigneeDefault: boolean;
+        readonly parent: readonly Part[];
+        readonly project: string;
+        readonly title: string;
+      }
     | undefined;
   readonly quote: string | undefined;
   readonly row: number;
@@ -498,6 +503,12 @@ export function rowView(
   return { ...classView(row, plan, edits, valueEdits), kept: cannotUndo(row) };
 }
 
+function namesAssignee(call: unknown): boolean {
+  if (typeof call !== "object" || call === null || !("body" in call)) return true;
+  const { body } = call;
+  return typeof body !== "object" || body === null || "assignee" in body;
+}
+
 function classView(
   row: PlanRow,
   plan: Pick<ChangePlan, "rows" | "titles">,
@@ -549,7 +560,12 @@ function classView(
         return {
           ...base,
           chips,
-          newIssue: { parent, project: row.item, title: reader.newTitle(row) },
+          newIssue: {
+            assigneeDefault: !namesAssignee(row.arguments),
+            parent,
+            project: row.item,
+            title: reader.newTitle(row),
+          },
           sentence: [text("File a new issue in"), text(row.item)],
         };
       }
