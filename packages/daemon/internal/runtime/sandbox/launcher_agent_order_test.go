@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -194,10 +195,13 @@ func TestAnUnknownAgentConversationUsesTheMissingSessionRestart(t *testing.T) {
 	spec := agentOrderSpec(t)
 	spec.Generation = 2
 	spec.ResumeSessionFile = claudeTranscript(claim.RoleImplementer)
-	session := r.launchers.accept(spec.Claim, spec.Issue, time.Time{},
+	session := r.launchers.Accept(spec.Claim, spec.Issue, time.Time{},
 		shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "launcher-1", AgentPrograms: []string{shimwire.AgentProgramClaudeCode}})
-	session.state.LastExit = &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitConversationUnknown}
-	close(session.ready)
+	launcher, _ := serveLauncherPipe(t, session)
+	sendFrame(t, launcher, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitConversationUnknown}})
+	if _, err := r.launchers.Await(t.Context(), spec.Claim, "pod-1"); err != nil {
+		t.Fatal(err)
+	}
 	prev := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: spec.Claim, Incarnation: runtime.SandboxIncarnation("pod-1", 1),
 		Sandbox: &runtime.SandboxLocator{Namespace: "test", PodUID: "pod-1", Generation: 1, Name: "old-pod", Container: "roles"}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -224,7 +228,7 @@ func TestARunOfTheNewWayKeepsTheOwnerCredentialRouteWhereCipherRoleSessionsAreOn
 				g.agentPrograms = []string{shimwire.AgentProgramClaudeCode}
 				o.Pod.ServiceAccount = "fixture-worker"
 				o.AgentSecrets = &AgentSecrets{URL: testBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, GitHubRoleSessions: true}
-				o.AgentRuns = &tellingAgentRuns{}
+				o.AgentRuns = waitingAgentRuns{}
 			})
 			spec := agentOrderSpec(t)
 			spec.AgentProgram = tc.program
@@ -240,3 +244,60 @@ func TestARunOfTheNewWayKeepsTheOwnerCredentialRouteWhereCipherRoleSessionsAreOn
 		})
 	}
 }
+
+func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, agent := range []bool{true, false} {
+		name := "the new way refuses before confirming"
+		if !agent {
+			name = "the old way still confirms"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := agentOrderSpec(t)
+			if !agent {
+				spec.AgentProgram = ""
+			}
+			g.launcher(spec.Claim)
+			var confirmed bool
+			refused := errors.New("the task confirmation refused")
+			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+				confirmed = true
+				return refused
+			}
+			_, err := g.r.Spawn(g.ctx, spec)
+			if agent {
+				if confirmed || err == nil || !strings.Contains(err.Error(), shimwire.AgentProgramClaudeCode) {
+					t.Fatalf("unsupported program: confirmed %t, error %v; want refusal before confirmation", confirmed, err)
+				}
+			} else if !confirmed || !errors.Is(err, refused) {
+				t.Fatalf("legacy start: confirmed %t, error %v; want the confirmation refusal", confirmed, err)
+			}
+			if commands := commandsOf(g.sent(spec.Claim)); commands != "" {
+				t.Fatalf("a refused start sent commands %q", commands)
+			}
+		})
+	}
+}
+
+// waitingAgentRuns is a daemon side of agent runs that asks each task start to wait. The route
+// test needs only a launch of the new way, not what the run answers.
+type waitingAgentRuns struct{}
+
+func (waitingAgentRuns) Ordered(context.Context, claim.Token, string, uint64, string) error {
+	return nil
+}
+
+func (waitingAgentRuns) StartTask(context.Context, claim.Token, string, shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
+	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskWait}
+}
+
+func (waitingAgentRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
+	return nil
+}
+
+func (waitingAgentRuns) SendReport(context.Context, claim.Token, json.RawMessage) (int, string, error) {
+	return 0, "", errors.New("this test sends no reports")
+}
+
+func (waitingAgentRuns) AgentStateTold(claim.Token, string, uint64, shimwire.LauncherChild) {}
