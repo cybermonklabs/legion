@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/poolguard"
@@ -517,5 +518,151 @@ func TestAForcePushThatCannotBeRecordedLeavesTheRepairReadingTheQueue(t *testing
 	}
 	if marked, owed := state(); marked != 1 || owed != 0 {
 		t.Fatalf("after the pass with the record writable: %d records and %d owed; want one and none", marked, owed)
+	}
+}
+
+// A pass applies the force push owed to each of its repositories before it reads GitHub for any of
+// them, and again at each repository's turn before that repository's reads. So a pass whose time
+// ends during the first repository's queue read still drops the file list on the second
+// repository's force-pushed branch, though it never starts that repository's read; and a force
+// push parked for the second repository while the pass reads the first is applied at the second
+// one's turn, though GitHub fails that repository's queue read.
+//
+// The first row fails where a pass applies a repository's owed force push only at that
+// repository's turn: the pass ends before acme/other's turn, the force push stays owed with no
+// record, and acme/other#7's list stays current. The second row fails where the attempt at the
+// repository's turn is gone and only the attempt at the pass's start is left.
+func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		parkedDuring bool
+		want         string
+		before       int
+	}{
+		{name: "owed_before_a_pass_whose_time_ends_at_the_first_repository", want: "merge window acme/other: not started: ", before: 1},
+		{name: "parked_during_the_first_repository_and_the_second_queue_read_GitHub_fails", parkedDuring: true, want: "merge window acme/other: queue: "},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
+			onInstallationTwo(t, r, fake)
+			ctx := t.Context()
+			if _, err := r.pool.Exec(ctx, `
+				insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+				values ('acme/other', 7, 'head-7', 'main', '{a.go}', '', clock_timestamp() - interval '1 hour')`); err != nil {
+				t.Fatal(err)
+			}
+			park := func() error {
+				_, err := parkWindowEvent(ctx, r.pool, "acme/other", 0, windowRepairNotApplied,
+					&windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}, "main")
+				return err
+			}
+			state := func() (marked, owed int, current bool) {
+				t.Helper()
+				if err := r.pool.QueryRow(ctx, `select
+					(select count(*) from merge_window_base_force_pushes where repo = 'acme/other' and base_ref = 'main'),
+					(select count(*) from merge_window_base_moves_owed where repo = 'acme/other'),
+					exists (select from merge_window_current_file_lists where repo = 'acme/other' and number = 7)`).Scan(&marked, &owed, &current); err != nil {
+					t.Fatal(err)
+				}
+				return marked, owed, current
+			}
+			if !row.parkedDuring {
+				if err := park(); err != nil {
+					t.Fatalf("park acme/other's force push: %v", err)
+				}
+			}
+			if marked, owed, current := state(); marked != 0 || owed != row.before || !current {
+				t.Fatalf("control: before the pass, acme/other's force-push records = %d, owed base moves = %d, #7's list current = %t; want none, %d and current", marked, owed, current, row.before)
+			}
+			clock := r.clock.(*clocktest.Fake)
+			var parked atomic.Bool
+			fake.mu.Lock()
+			fake.beforeQueueOf = func(ctx context.Context, repo string) {
+				switch {
+				case repo == "acme/widgets" && row.parkedDuring:
+					if err := park(); err != nil {
+						t.Errorf("park acme/other's force push while acme/widgets' queue is read: %v", err)
+					}
+					parked.Store(true)
+				case repo == "acme/widgets":
+					clock.Advance(windowPassTimeout)
+					<-ctx.Done()
+				case repo == "acme/other":
+					fake.mu.Lock()
+					fake.queueRefused = true
+					fake.mu.Unlock()
+				}
+			}
+			fake.mu.Unlock()
+			err := r.Pass(ctx)
+			if err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("the pass = %v; want a failure naming %q", err, row.want)
+			}
+			if marked, owed, current := state(); parked.Load() != row.parkedDuring || marked != 1 || owed != 0 || current {
+				t.Fatalf("after the pass, parked during it %t; acme/other's force-push records = %d, owed base moves = %d, #7's list current = %t; want parked during it %t, one record, none owed and #7's list read again",
+					parked.Load(), marked, owed, current, row.parkedDuring)
+			}
+		})
+	}
+}
+
+// A refresh applies the force push owed to each of its repositories before it reads GitHub, as a
+// pass does, so a force push parked between passes drops the branch's file lists at the next wake
+// rather than at the next pass, and a queue read that GitHub fails does not keep it owed.
+//
+// Fails where only a pass applies owed force pushes: at the refresh's first GitHub query the force
+// push is still owed with no record, and #9's list on release stays current after the refresh.
+func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 9, "release")
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+		values ('acme/widgets', 9, 'head-9', 'release', '{a.go}', '', clock_timestamp() - interval '1 hour')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied,
+		&windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}, "release"); err != nil {
+		t.Fatalf("park the release force push: %v", err)
+	}
+	if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
+		`{"kind":"pr","action":"enqueued","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main","draft":"false"}`); err != nil {
+		t.Fatalf("record #7's queue move: %v", err)
+	}
+	state := func() (marked, owed int, current bool, err error) {
+		err = r.pool.QueryRow(ctx, `select
+			(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'release'),
+			(select count(*) from merge_window_base_moves_owed where repo = 'acme/widgets'),
+			exists (select from merge_window_current_file_lists where repo = 'acme/widgets' and number = 9)`).Scan(&marked, &owed, &current)
+		return marked, owed, current, err
+	}
+	if marked, owed, current, err := state(); err != nil || marked != 0 || owed != 1 || !current {
+		t.Fatalf("control: before the refresh, release force-push records = %d, owed base moves = %d, #9's list current = %t, error %v; want none, one and current", marked, owed, current, err)
+	}
+	var atQuery string
+	fake.mu.Lock()
+	fake.queueRefused = true
+	fake.beforeQuery = sync.OnceFunc(func() {
+		marked, owed, current, err := state()
+		fake.mu.Lock()
+		atQuery = fmt.Sprintf("force-push records = %d, owed base moves = %d, #9's list current = %t, error %v", marked, owed, current, err)
+		fake.mu.Unlock()
+	})
+	fake.mu.Unlock()
+	err := r.Refresh(ctx)
+	if want := "merge window queue acme/widgets: "; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the refresh whose queue read GitHub fails: %v, want a failure naming %q", err, want)
+	}
+	fake.mu.Lock()
+	queried := atQuery
+	fake.mu.Unlock()
+	if want := "force-push records = 1, owed base moves = 0, #9's list current = false, error <nil>"; queried != want {
+		t.Fatalf("at the refresh's first GitHub query: %q; want %q: the owed force push is applied before the refresh asks GitHub anything", queried, want)
+	}
+	if marked, owed, current, err := state(); err != nil || marked != 1 || owed != 0 || current {
+		t.Fatalf("after the refresh: release force-push records = %d, owed base moves = %d, #9's list current = %t, error %v; want one record, none owed and #9's list read again", marked, owed, current, err)
 	}
 }
