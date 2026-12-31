@@ -682,10 +682,77 @@ func TestReceiptMultipleLogs(t *testing.T) {
 
 	observed := packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail")+caseLog(newPackage, skippedCase, "skip"))
 	omitted := packageLog(newPackage, "pass", caseLog(newPackage, passedCase, "pass"))
-	rows, files, _ = compareFixture(t, 1, defaultMap(), observed, omitted)
-	wantOutcomes(t, rows, "FAIL", "failed", "SKIP", "skipped")
+	rows, files, _ = compareFixture(t, 2, defaultMap(), observed, omitted)
+	wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "UNKNOWN", "ambiguous-observation")
 	wantCurrentOmission(t, rows[0], failedCase, files)
 	wantCurrentOmission(t, rows[1], skippedCase, files)
+}
+
+func TestReceiptSelectedOmissionLeavesNegativeUnresolved(t *testing.T) {
+	for _, observed := range []struct {
+		action, packageAction, verdict, status string
+	}{
+		{"fail", "fail", "FAIL", "failed"},
+		{"skip", "pass", "SKIP", "skipped"},
+	} {
+		for _, count := range []int{1, 2} {
+			for _, omissionFirst := range []bool{false, true} {
+				for _, selection := range []struct {
+					name, flag, pattern string
+					omitsSelected       bool
+				}{
+					{name: "full", omitsSelected: true},
+					{"run selects", "-run", "^(" + failedCase + "|" + skippedCase + ")$", true},
+					{"run excludes", "-run", "^" + skippedCase + "$", false},
+					{"skip excludes", "-skip", "^" + failedCase + "$", false},
+				} {
+					name := fmt.Sprintf("%s/count=%d/omission-first=%t/%s", observed.action, count, omissionFirst, selection.name)
+					t.Run(name, func(t *testing.T) {
+						var logs []string
+						for index := range count {
+							logs = append(logs, packageLog(newPackage, observed.packageAction, caseLog(newPackage, failedCase, observed.action)+
+								caseLog(newPackage, skippedCase, "pass")+outputEvent(newPackage, fmt.Sprintf("observation %d\n", index))))
+						}
+						omitted := packageLog(newPackage, "pass", caseLog(newPackage, skippedCase, "pass"))
+						omissionIndex := len(logs)
+						if omissionFirst {
+							omissionIndex = 0
+						}
+						logs = slices.Insert(logs, omissionIndex, omitted)
+						args, files := comparisonArgs(t, defaultMap(), logs...)
+						command := []string{"go", "test", "-json", "-count=1"}
+						args, records := fixtureRunEvidence(t, args, append(slices.Clone(command), "./..."))
+						if selection.flag != "" {
+							records[omissionIndex].Args = append(command, selection.flag, selection.pattern, "./...")
+						}
+						exit, verdict, status := 1, observed.verdict, observed.status
+						if selection.omitsSelected {
+							exit, verdict, status = 2, "UNKNOWN", "ambiguous-observation"
+						}
+						rows, _ := invokeRaw(t, exit, withRunEvidence(t, args, records)...)
+						wantOutcomes(t, rows, verdict, status, "PASS", "passed")
+						var observedFiles, terminals []any
+						for index, file := range files {
+							if index != omissionIndex {
+								observedFiles = append(observedFiles, file)
+								terminals = append(terminals, map[string]any{"test": failedCase, "file": file, "line": float64(4), "verdict": observed.verdict})
+							}
+						}
+						if selection.omitsSelected {
+							wantCurrentOmission(t, rows[0], failedCase, files)
+						} else if rows[0]["missing_current_tests"] != nil || !reflect.DeepEqual(rows[0]["current_files"], observedFiles) {
+							t.Fatalf("an explicit exclusion was reported as missing: %v", rows[0])
+						}
+						if selection.omitsSelected || count == 2 {
+							if got := rows[0]["observed_current_terminals"]; !reflect.DeepEqual(got, terminals) {
+								t.Fatalf("terminal evidence = %v, want %v", got, terminals)
+							}
+						}
+					})
+				}
+			}
+		}
+	}
 }
 
 func TestReceiptMalformedAndReusedInput(t *testing.T) {
