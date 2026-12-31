@@ -165,6 +165,11 @@ class Listener(Protocol):
         need not be told. For a load the same holds for all that lies outside of the project."""
         ...
 
+    def is_of_host(self, path: str) -> bool:
+        """Whether this lies where the host keeps its own. That it changes there is told, and
+        neither what the change needs nor who makes it."""
+        ...
+
     def makes_inside(self, path: str) -> bool:
         """Of a file that is not there: whether it goes into a directory that the stage made, and
         nothing but that it makes it is to be told. Then it is told with that."""
@@ -602,7 +607,7 @@ def _hear(
             if there(path, follow=False) is None:
                 _tell_right(told, folder_of(path))
                 told.make(path)
-                if _asker().startswith(own):
+                if not told.is_of_host(path) and _asker().startswith(own):
                     told.makes_place(path)
             else:
                 _fails(told, path)
@@ -614,7 +619,7 @@ def _hear(
             if event == "os.link" and there(made, follow=False) is not None:
                 _fails(told, made)
                 return
-            if told.hears_all or not _asker().startswith(own):
+            if told.hears_all or not (told.is_of_host(source) or _asker().startswith(own)):
                 told.hand_on(source)
             _tell_right(told, folder_of(made))
             told.write(made, anew=True, source=source)
@@ -710,7 +715,8 @@ def _fails(told: Listener, path: str) -> None:
 
 def _tell_right(told: Listener, folder: str) -> None:
     """The stage changes the names in this directory, and not every user may."""
-    if not told.has_made(folder) and not _asker(3).startswith(own):
+    is_told = told.has_made(folder) or told.is_of_host(folder + "/")
+    if not is_told and not _asker(3).startswith(own):
         told.may(folder, "write")
 
 

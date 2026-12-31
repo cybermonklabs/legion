@@ -801,6 +801,52 @@ def test_what_the_host_keeps_does_not_count(root: pathlib.Path, stage: Finish) -
     assert used(stage((root / ".host/state").read_text, aside=(".host",))) == {}
 
 
+@pytest.mark.parametrize("where", ["host", "."], ids=["the host", "the stage"])
+def test_what_changes_where_the_host_keeps_its_own_is_told_without_a_look_there(
+    where: str, root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record is the one that it is with all looks. A host makes each output there first."""
+    source = """
+import os
+def use():
+    os.mkdir('.host/new'), open('.host/new/a', 'w').close(), os.listdir('.host/new')
+    os.rename('.host/new/a', '.host/new/b'), os.chmod('.host/new/b', 0o600)
+    os.symlink('b', '.host/new/c'), os.link('.host/new/b', '.host/new/d')
+    os.rename('.host/new/b', 'outputs/b'), os.rename('.host/new/d', '.host/d')
+    os.remove('.host/new/c'), os.rmdir('.host/new'), os.rename('.host/old', '.host/kept')
+    os.rename('words.txt', '.host/words.txt'), os.listdir('.host'), os.remove('.host/d')
+"""
+    code: dict[str, Callable[[], object]] = {}
+    exec(compile(source, str(root / where / "code.py"), "exec"), code)
+    looks, names = [], _stage._names
+    monkeypatch.setattr(_stage, "_names", lambda *given: looks.append(given[0]) or names(*given))
+
+    def record() -> dict[str, object]:
+        for name in ("outputs", ".host"):
+            shutil.rmtree(root / name, ignore_errors=True)
+            (root / name).mkdir()
+            os.utime(root / name, (1, 1))
+        (root / ".host/old").write_text("x")
+        os.utime(root / ".host", (1, 1))
+        (root / "words.txt").write_text("x")
+        os.utime(root / "words.txt", (1, 1))
+        looks.clear()
+        found = stage(code["use"], aside=(".host",))
+        return {
+            key: value for key, value in found.items() if key not in {"began", "ended", "as_of"}
+        }
+
+    record()  # the first stage of a process says so
+    short = record()
+    assert str(root / ".host") not in looks
+    monkeypatch.setattr(_places.Places, "is_own", lambda self, path: False)
+    assert record() == short
+    assert str(root / ".host") in looks
+    assert short["wrote_in"] == [".", ".host", ".host/new", "outputs"]
+    assert short["may"] == ({} if where == "host" else {"outputs": {"write": True}})
+    assert short["left"] == ([] if where == "host" else ["words.txt"])
+
+
 def test_what_the_host_itself_uses_does_not_count(root: pathlib.Path, stage: Finish) -> None:
     (root / "words.txt").write_text("old")
     os.utime(root / "words.txt", (1, 1))

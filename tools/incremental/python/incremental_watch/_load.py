@@ -214,6 +214,9 @@ class _Load:
         self._looks_at = path, (below := self._from_root(path))
         return below is None
 
+    def is_of_host(self, path: str) -> bool:
+        return False
+
     def makes_inside(self, path: str) -> bool:
         return False
 

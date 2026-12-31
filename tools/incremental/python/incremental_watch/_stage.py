@@ -608,6 +608,9 @@ class Seen:
     def has_made(self, path: str) -> bool:
         return path in self.folders
 
+    def is_of_host(self, path: str) -> bool:
+        return _places.is_own(path)
+
     def makes_inside(self, path: str) -> bool:
         folder = path.rpartition("/")[0]
         if folder not in self.stands:
@@ -682,6 +685,9 @@ class Seen:
         folder = path.rpartition("/")[0] or "/"
         if folder not in self.names:
             is_listed = folder in self.lists or folder in self.by_host
+            if not is_listed and _places.is_own(path):  # nobody asks which names it had
+                self.names[folder] = None
+                return
             found = None if folder == tempfile.tempdir else there(folder)
             is_known = (
                 found is not None
@@ -852,6 +858,9 @@ class _Forked:
     def makes_place(self, path: str) -> None: ...
 
     def has_made(self, path: str) -> bool:
+        return False
+
+    def is_of_host(self, path: str) -> bool:
         return False
 
     def makes_inside(self, path: str) -> bool:
