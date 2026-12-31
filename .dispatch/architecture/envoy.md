@@ -8,24 +8,31 @@ depends_on:
   contracts: build
   daemon: build
   daemon-api: runtime
+  daemon-identity: runtime
   design: runtime
+  dispatch-api: runtime
   dispatch-app: runtime
+  dispatch-auth: runtime
   dispatch-broadcast: build
   dispatch-delivery: build
+  dispatch-events: runtime
   dispatch-github: build
   dispatch-graph: build
   dispatch-lib: runtime
   dispatch-loadtest: runtime
+  dispatch-model: runtime
   dispatch-platform: build
-  dispatch-pmdoc: runtime
+  dispatch-store: runtime
   dispatch-telemetry: build
-  dispatch-web: build
+  dispatch-web: runtime
   envoy-ci-evidence: build
-  envoy-client: build
+  envoy-client: runtime
   envoy-eventline: build
   envoy-infra: runtime
   envoy-intake: build
   envoy-listener: build
+  envoy-read-service: build
+  envoy-role-service: build
   pgmigrate: build
   pi-envoy: runtime
   pi-legion: runtime

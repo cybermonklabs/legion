@@ -102,7 +102,7 @@ func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testin
 	}
 }
 
-func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
+func countedApprovalRequest(t *testing.T, handler http.Handler, mount, artifactID string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"actor": apitest.SessionActor()})
 	if err != nil {
@@ -110,7 +110,7 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 	}
 	ctx := context.WithValue(context.Background(), apitest.CountedRead{}, true)
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost,
-		"/api/v1/artifacts/"+artifactID+"/approval-requests", bytes.NewReader(body))
+		mount+"/artifacts/"+artifactID+"/approval-requests", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
@@ -123,6 +123,16 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 // includes detached display-tree stores, so it waits for them before reading the counter.
 func TestApprovalRequestsCostAtMostTwentyFourRoundTrips(t *testing.T) {
 	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			approvalRequestsCostAtMostTwentyFourRoundTrips(t, "/api/"+version)
+		})
+	}
+}
+
+func approvalRequestsCostAtMostTwentyFourRoundTrips(t *testing.T, mount string) {
+	t.Helper()
 	database := storetest.Open(t)
 	counter := &testserver.RoundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
@@ -147,7 +157,7 @@ func TestApprovalRequestsCostAtMostTwentyFourRoundTrips(t *testing.T) {
 	measure := func(label, artifactID string) []string {
 		t.Helper()
 		counter.Take()
-		response := countedApprovalRequest(t, handler, artifactID)
+		response := countedApprovalRequest(t, handler, mount, artifactID)
 		api.ServerDetachedForTest(served).Wait()
 		counted := apitest.WithoutViewerResolve(t, counter.Take())
 		if response.Code != http.StatusCreated {
