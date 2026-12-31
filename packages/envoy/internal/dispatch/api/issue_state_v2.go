@@ -164,7 +164,8 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]issueStateCheck),
 	}
-	contentions, lookups, stale := 0, 0, false
+	contentions, lookups := 0, 0
+	var stale error
 	for {
 		answer, discovery, err := run.attempt(ctx, preparation)
 		if err == nil && discovery == nil {
@@ -188,7 +189,8 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			}
 			continue
 		case errors.Is(err, core.ErrStaleCloseChecks):
-			preparation.checks, preparation.reading, stale = make(map[string]issueStateCheck), true, true
+			core.ForgetFailedCloseLookups(ctx)
+			preparation.checks, preparation.reading, stale = make(map[string]issueStateCheck), true, err
 		case err != nil && preparation.reading:
 			preparation.reading = false
 		case err != nil:
@@ -198,15 +200,18 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			continue
 		}
 		if lookups == core.CloseCheckAttempts {
-			if stale || discovery.checksChanged {
-				return core.StatusChangeAnswer{}, core.CloseCheckInputsChanged(run.key)
+			if stale != nil || discovery.checksChanged {
+				return core.StatusChangeAnswer{}, core.CloseChecksChanged(run.key, stale)
 			}
 			return core.StatusChangeAnswer{}, run.planContended()
 		}
-		lookups, stale = lookups+1, false
+		if !run.change.DryRun {
+			ctx = core.WithCloseRequest(ctx)
+		}
+		lookups, stale = lookups+1, nil
 		for _, key := range discovery.keys {
 			projection := discovery.projections[key]
-			read, err := run.server.ReadProjectedCloseChecks(ctx, key, nil, run.change.DryRun, projection)
+			read, err := run.server.ReadProjectedCloseChecks(ctx, key, nil, (&apiissues.Server{Server: run.server.Server}).StepCloseAuthority(run.writer, key, run.change.DryRun), projection)
 			if err != nil {
 				return core.StatusChangeAnswer{}, err
 			}
@@ -401,7 +406,7 @@ func (run *issueStateRun) plan(
 	if change.DryRun {
 		for _, step := range steps {
 			if checked, held := preparation.checks[step.Key]; held {
-				if _, err := s.ConfirmCloseCheckRead(ctx, tx, step.Key, checked.read); err != nil {
+				if err := s.ConfirmDryRunClose(ctx, tx, step.Key, checked.read); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -562,10 +567,11 @@ func (run *issueStateRun) apply(
 	opened := core.OpenedIssueWrite{Tx: tx, Ledger: ledger, DocumentCtx: documentCtx}
 	adapter := &apiissues.StatusChangeRun{
 		Server: s.Server, Key: run.key, Writer: run.writer, Change: run.change, CallerName: run.callerName,
-		Outliving: run.outliving, AdviceRoute: run.adviceRoute, CloseReads: make(map[string]*core.CloseCheckRead),
+		Outliving: run.outliving, AdviceRoute: run.adviceRoute,
+		CloseReads: make(map[string]*core.CloseCheckRead), Settled: make(map[string]bool),
 	}
 	for _, step := range planned.plan.Steps {
-		adapter.CloseReads[step.Key] = planned.checks[step.Key].read
+		adapter.CloseReads[step.Key], adapter.Settled[step.Key] = planned.checks[step.Key].read, true
 		call := adapter.Call(step, nil, nil)
 		read, err := core.ReadIssueWrite(ctx, tx, call)
 		if err != nil {

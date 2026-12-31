@@ -37,7 +37,7 @@ func (r *repoScan) targets() []any { return []any{&r.Own, &r.Resolved, &r.TooDee
 
 func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 	if r.TooDeep {
-		return nil, nil, fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops", key, ParentDepthCap)
+		return nil, nil, fmt.Errorf("resolve the repository of %s: %w", key, refs.ErrIssueRepoTooDeep)
 	}
 	return r.Own, r.Resolved, nil
 }

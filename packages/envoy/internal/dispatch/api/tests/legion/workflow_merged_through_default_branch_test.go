@@ -88,7 +88,7 @@ func TestAMergedThroughDeliveryIsHeldWhileItsDefaultBranchRowIsMissing(t *testin
 		}
 		return slots
 	}
-	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	close := testserver.VerifiedCloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 
 	held := stored()
 	if got := held.DeliveryMerge(held.Pull(apitest.SettlementRepo, apitest.SettlementPull)); got != "" {

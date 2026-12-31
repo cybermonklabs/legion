@@ -2139,23 +2139,23 @@ func TestABranchAnswerAlreadyStoredSurvivesAnUnreadableRepository(t *testing.T) 
 	branches := &Branches{}
 	asked := time.Now()
 
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "", landedCommit, asked, nil); answer != BranchCarries {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", "", landedCommit, asked, nil); answer != BranchCarries {
 		t.Fatalf("a commit on the default branch of a readable repository = %v, want %v", answer, BranchCarries)
 	}
 
 	readable = false
 	later := asked.Add(BranchCommitStaleAfter + time.Minute)
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "", landedCommit, later, nil); answer != BranchCarries {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", "", landedCommit, later, nil); answer != BranchCarries {
 		t.Fatalf("a stored yes while the repository is unreadable = %v, want %v", answer, BranchCarries)
 	}
 	if _, read := branches.DefaultBranchOf(ctx, client, nil, "acme/widgets", later); read != RepositoryUnseen {
 		t.Fatalf("DefaultBranchOf while the App cannot read the repository = %v, want %v", read, RepositoryUnseen)
 	}
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "", unaskedCommit, later, nil); answer != BranchUnknown {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", "", unaskedCommit, later, nil); answer != BranchUnknown {
 		t.Fatalf("a commit with no stored answer while the repository is unreadable = %v, want %v", answer, BranchUnknown)
 	}
 
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/hidden", "", landedCommit, later, nil); answer != BranchUnknown {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/hidden", "", landedCommit, later, nil); answer != BranchUnknown {
 		t.Fatalf("a commit of a repository no read ever named a branch for = %v, want %v", answer, BranchUnknown)
 	}
 }
@@ -2182,14 +2182,14 @@ func TestAStaleCompareCannotOverwriteStoredBranchMembership(t *testing.T) {
 	})
 	branches := &Branches{}
 	client := fake.newTestClient()
-	if got := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, repo, branch, landedCommit, asked, nil); got != BranchDoesNotCarry {
+	if got, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, repo, branch, landedCommit, asked, nil); got != BranchDoesNotCarry {
 		t.Fatalf("in-flight compare = %v, want its stale no", got)
 	}
 	stored, held, err := readBranchCommit(ctx, pool, repo, branch, landedCommit)
 	if err != nil || !held || !stored.OnBranch {
 		t.Fatalf("stored branch membership after a stale no = %+v, held %t, error %v; want the concurrent yes", stored, held, err)
 	}
-	if got := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, repo, branch, landedCommit, asked.Add(time.Minute), nil); got != BranchCarries {
+	if got, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, repo, branch, landedCommit, asked.Add(time.Minute), nil); got != BranchCarries {
 		t.Fatalf("next branch read = %v, want carries", got)
 	}
 	if got := compares.Load(); got != 1 {
@@ -2228,7 +2228,7 @@ func TestARepositoryReadThatFailedHoldsOnlyTheStepsOfItsOwnRead(t *testing.T) {
 	if branch, read := branches.DefaultBranchOf(ctx, client, nil, "acme/widgets", later); branch != "main" || read != RepositoryReadFailed {
 		t.Fatalf("the read GitHub answers 500 = %q, %v; want main, the name it held, and %v", branch, read, RepositoryReadFailed)
 	}
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchUnknown {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchUnknown {
 		t.Fatalf("a commit of the default branch after the failed read = %v, want %v", answer, BranchUnknown)
 	}
 	if reads, compared := repoReads.Load(), compares.Load(); reads != 2 || compared != 0 {
@@ -2240,7 +2240,7 @@ func TestARepositoryReadThatFailedHoldsOnlyTheStepsOfItsOwnRead(t *testing.T) {
 	if branch, read := branches.ReadDefaultBranchOf(ctx, client, &carry, "acme/widgets", later); branch != "main" || read != RepositoryReadFailed {
 		t.Fatalf("a read-only read's read of the repository = %q, %v; want main and %v", branch, read, RepositoryReadFailed)
 	}
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, &carry, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchUnknown {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, &carry, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchUnknown {
 		t.Fatalf("the read-only read's walk after its failed read = %v, want %v", answer, BranchUnknown)
 	}
 	if reads, compared := repoReads.Load(), compares.Load(); reads != 3 || compared != 0 {
@@ -2251,7 +2251,7 @@ func TestARepositoryReadThatFailedHoldsOnlyTheStepsOfItsOwnRead(t *testing.T) {
 	if branch, read := branches.DefaultBranchOf(ctx, client, nil, "acme/widgets", later); branch != "main" || read != RepositoryReadable {
 		t.Fatalf("the read after GitHub recovered = %q, %v; want main, %v", branch, read, RepositoryReadable)
 	}
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchDoesNotCarry {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", unaskedCommit, later, nil); answer != BranchDoesNotCarry {
 		t.Fatalf("a commit of the default branch once GitHub answers = %v, want %v", answer, BranchDoesNotCarry)
 	}
 	if reads, compared := repoReads.Load(), compares.Load(); reads != 4 || compared != 1 {
@@ -2332,7 +2332,7 @@ func TestAMergeRecordedUnderGitHubsSpellingIsAnsweredForTheLowercasedName(t *tes
 		fmt.Fprint(w, `{"message":"Not Found"}`)
 	})
 	branches := &Branches{}
-	answer := branches.ApplyCommitOnBranch(ctx, pool, fake.newTestClient(), HeadAnswers{}, nil, "acme/widgets", base, mergeCommit, time.Now(), nil)
+	answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, fake.newTestClient(), HeadAnswers{}, nil, "acme/widgets", base, mergeCommit, time.Now(), nil)
 	if answer != BranchCarries {
 		t.Fatalf("the merge commit on %s, asked for under the lowercased name = %v, want %v", base, answer, BranchCarries)
 	}
@@ -2458,11 +2458,11 @@ func TestACompareReadGitHubFailedToAnswerHoldsNothing(t *testing.T) {
 	branches := &Branches{}
 	asked := time.Now()
 
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, mergeCommit, asked, nil); answer != BranchUnknown {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, mergeCommit, asked, nil); answer != BranchUnknown {
 		t.Fatalf("a commit of a branch GitHub answered 500 about = %v, want %v", answer, BranchUnknown)
 	}
 	soon := asked.Add(time.Second)
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, mergeCommit, soon, nil); answer != BranchDoesNotCarry {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, mergeCommit, soon, nil); answer != BranchDoesNotCarry {
 		t.Fatalf("the same commit a second later, GitHub answering = %v, want %v", answer, BranchDoesNotCarry)
 	}
 	if got := compares.Load(); got != 2 {
@@ -2485,17 +2485,17 @@ func TestACancelledCompareReadHoldsNothing(t *testing.T) {
 	branches := &Branches{}
 	asked := time.Now()
 
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", landedCommit, asked, nil); answer != BranchCarries {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", landedCommit, asked, nil); answer != BranchCarries {
 		t.Fatalf("warming the installation token: a commit the branch carries = %v, want %v", answer, BranchCarries)
 	}
 
 	abandoned, leave := context.WithCancel(ctx)
 	leave()
-	if answer := branches.ApplyCommitOnBranch(abandoned, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, mergeCommit, asked, nil); answer != BranchUnknown {
+	if answer, _, _ := branches.ApplyCommitOnBranch(abandoned, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, mergeCommit, asked, nil); answer != BranchUnknown {
 		t.Fatalf("a compare read whose caller went away = %v, want %v", answer, BranchUnknown)
 	}
 	soon := asked.Add(time.Second)
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, mergeCommit, soon, nil); answer != BranchCarries {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, mergeCommit, soon, nil); answer != BranchCarries {
 		t.Fatalf("the same pair for a caller that stayed = %v, want %v", answer, BranchCarries)
 	}
 	if got := compares.Load(); got != 2 {
@@ -2523,7 +2523,7 @@ func TestACompareReadRefusedOnTheDefaultBranchHoldsNothing(t *testing.T) {
 	asked := time.Now()
 
 	for _, sha := range []string{mergeCommit, unaskedCommit} {
-		if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", DefaultBranch, sha, asked, nil); answer != BranchUnseen {
+		if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", DefaultBranch, sha, asked, nil); answer != BranchUnseen {
 			t.Fatalf("a commit GitHub answers 404 about on the default branch = %v, want %v", answer, BranchUnseen)
 		}
 	}
@@ -2553,17 +2553,17 @@ func TestARefusalUnderTheDefaultBranchsOwnNameHoldsNothing(t *testing.T) {
 	branches := &Branches{}
 	asked := time.Now()
 
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", mergeCommit, asked, nil); answer != BranchUnseen {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", mergeCommit, asked, nil); answer != BranchUnseen {
 		t.Fatalf("a commit GitHub answers 404 about, asked for under the default branch's own name = %v, want %v", answer, BranchUnseen)
 	}
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", DefaultBranch, unaskedCommit, asked, nil); answer != BranchUnseen {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", DefaultBranch, unaskedCommit, asked, nil); answer != BranchUnseen {
 		t.Fatalf("another commit of that branch, asked for as the default branch = %v, want %v", answer, BranchUnseen)
 	}
 	if got := compares.Load(); got != 2 {
 		t.Fatalf("compare reads = %d, want one for each commit", got)
 	}
 
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", landedCommit, asked, nil); answer != BranchUnseen {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", landedCommit, asked, nil); answer != BranchUnseen {
 		t.Fatalf("a third commit under the name, the default branch resolved by now = %v, want %v", answer, BranchUnseen)
 	}
 	if got := compares.Load(); got != 3 {
@@ -2602,7 +2602,7 @@ func TestTheDefaultBranchSpelledOutIsGatedByTheRepositoryRead(t *testing.T) {
 	branches := &Branches{}
 	asked := time.Now()
 
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", DefaultBranch, landedCommit, asked, nil); answer != BranchCarries {
+	if answer, _, _ := branches.ApplyCommitOnBranch(ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", DefaultBranch, landedCommit, asked, nil); answer != BranchCarries {
 		t.Fatalf("a commit on the default branch of a readable repository = %v, want %v", answer, BranchCarries)
 	}
 	spent := compares.Load()
@@ -2612,8 +2612,9 @@ func TestTheDefaultBranchSpelledOutIsGatedByTheRepositoryRead(t *testing.T) {
 	const walked = 10
 	answers := make([]BranchAnswer, 0, walked)
 	for commit := range walked {
-		answers = append(answers, branches.ApplyCommitOnBranch(
-			ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", fmt.Sprintf("%040x", commit), later, nil))
+		answer, _, _ := branches.ApplyCommitOnBranch(
+			ctx, nil, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", fmt.Sprintf("%040x", commit), later, nil)
+		answers = append(answers, answer)
 	}
 	if got := compares.Load() - spent; got != 0 {
 		t.Fatalf("compare reads of %d commits named against the lost repository's own default branch = %d, want none: the gate answers before any is spent", walked, got)

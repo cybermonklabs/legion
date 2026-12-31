@@ -57,7 +57,7 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			apitest.RequireTaken(t, "a person moves the child from its former parent",
 				rig.AsPerson(t, http.MethodPatch, path, map[string]any{"parent": parent}), http.StatusOK)
 			rig.PublishRoles(t, child, testserver.ArchitectOf(childArchitect))
-			proof := testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}, Issue: child}
+			proof := testserver.VerifiedCloseRig{RouteTour: &testserver.RouteTour{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}, Issue: child}
 			checks := []string{"remaining-check", "independent-check"}
 			proof.ApproveVerification(t, apitest.CheckStatesBlock(checks[0], apitest.CiCheckOrdinary, "The first command exits successfully.")+
 				"\n"+apitest.CheckStatesBlock(checks[1], apitest.CiCheckOrdinary, "The independent command exits successfully."))

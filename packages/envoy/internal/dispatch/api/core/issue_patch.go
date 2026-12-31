@@ -109,6 +109,7 @@ type IssueWriteCallStep struct {
 	Claim       *RequestKeyClaim                                                       `json:"-" dispatch:"private"`
 	Leaves      func(ctx context.Context, q Queryer, before model.Issue) (bool, error) `json:"-" dispatch:"private"`
 	Moved       func(before model.Issue) StatusChangeMove                              `json:"-" dispatch:"private"`
+	ReadClose   func(ctx context.Context) (*CloseCheckRead, error)                     `json:"-" dispatch:"private"`
 	SweepsLater bool                                                                   `json:"-" dispatch:"private"`
 }
 
@@ -219,7 +220,7 @@ type OpenedIssueWrite struct {
 	Tx           pgx.Tx          `json:"-" dispatch:"private"`
 	Ledger       *docs.Ledger    `json:"-" dispatch:"private"`
 	DocumentCtx  context.Context `json:"-" dispatch:"private"`
-	verified     *verifiedCloseCheckRead
+	verified     *VerifiedCloseCheckRead
 	ownersLocked func() error
 }
 
@@ -409,12 +410,33 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 	return read, nil
 }
 
+func (s *Server) closeAuthority(call IssueWriteCall, read issueWriteRead) CloseAuthority {
+	ordinary := func(ctx context.Context) error {
+		return s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, read)
+	}
+	if call.Close == nil {
+		return ordinary
+	}
+	return func(ctx context.Context) error {
+		pool, err := s.ReadyPool()
+		if err != nil {
+			return err
+		}
+		return call.Close.authorizeAgain(ctx, pool, call.Writer, call.Key, ordinary)
+	}
+}
+
 func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ IssueWriteResult, attemptErr error) {
 	requestCtx := ctx
 	if call.closeRetry != nil && call.closeRetry.ctx != nil {
 		ctx = call.closeRetry.ctx
 	}
 	readingClose := true
+	defer func() {
+		if errors.Is(attemptErr, errCloseRequestAnswered) {
+			attemptErr = nil
+		}
+	}()
 	defer func() {
 		if readingClose && call.closeRetry != nil && call.closeRetry.ctx != nil && call.closeRetry.ctx.Err() != nil &&
 			requestCtx.Err() == nil && errors.Is(attemptErr, context.DeadlineExceeded) {
@@ -482,7 +504,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		return IssueWriteResult{}, err
 	}
 	if verifiedRead != nil {
-		err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.deploys)
+		err = lockCloseDeploys(ctx, tx, verifiedRead.Close.Deploys)
 	} else {
 		err = LockCloseReads(ctx, tx, call.CloseRead)
 	}
@@ -509,7 +531,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	})
 }
 
-func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *IssueWriteCall, read issueWriteRead) (*verifiedCloseCheckRead, error) {
+func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *IssueWriteCall, read issueWriteRead) (*VerifiedCloseCheckRead, error) {
 	if !read.ordinaryClose() {
 		return nil, nil
 	}
@@ -519,10 +541,9 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 	if err := refuseP0BeforeSettlement(ctx, q, call.Writer, call.Key, read.p0()); err != nil {
 		return nil, err
 	}
-	if !call.Close.needsManagingParent() {
-		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, *call, read); err != nil {
-			return nil, err
-		}
+	authorize := s.closeAuthority(*call, read)
+	if err := authorize(ctx); err != nil {
+		return nil, err
 	}
 	if call.Close != nil {
 		settleCtx := call.Outliving
@@ -530,7 +551,7 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 			settleCtx = ctx
 		}
 		s.SettleIssueBeforeClose(settleCtx, call.Key)
-		return s.ReadVerifiedCloseChecks(ctx, call.Key)
+		return s.readVerifiedCloseChecks(ctx, call.Key, authorize, call.Close)
 	}
 	if call.CloseRead != nil {
 		return nil, nil
@@ -539,10 +560,18 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 	if err != nil {
 		return nil, err
 	}
-	if call.CloseRead, err = s.ReadCloseChecks(ctx, call.Key, edit, false); err != nil {
+	if call.Step != nil && call.Step.ReadClose != nil {
+		call.CloseRead, err = call.Step.ReadClose(ctx)
+	} else {
+		call.CloseRead, err = s.ReadCloseChecks(ctx, call.Key, edit, authorize)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if call.CloseRead != nil && call.CloseRead.Refusal == nil {
+		if err := authorize(ctx); err != nil {
+			return nil, err
+		}
 		s.SettleIssueBeforeClose(call.Outliving, call.Key)
 		if s.AfterCloseSettlement != nil {
 			s.AfterCloseSettlement(ctx, call.Key)
@@ -1129,14 +1158,14 @@ func (s *Server) PrepareIssueWrite(
 			changed = true
 		}
 		if recheckCloseBasis {
-			after, err := s.readCloseCheckInputs(ctx, tx, key)
+			after, _, err := s.ReadCloseCheckInputs(ctx, tx, key, false)
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
-			if after.artifact != "" && !call.CloseRead.inputs.basis.equal(after.basis) {
+			if after.artifact != "" && !call.CloseRead.Inputs.basis.equal(after.basis) {
 				return IssueWriteResult{}, closeBasisChanged(key)
 			}
-			if after.artifact != "" && !call.CloseRead.inputs.equalBesideApproval(after) {
+			if after.artifact != "" && !call.CloseRead.Inputs.equalBesideApproval(after) {
 				return IssueWriteResult{}, ErrStaleCloseChecks
 			}
 		}

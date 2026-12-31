@@ -145,9 +145,9 @@ func TestAHeadThatGitHubCouldNotBeReadForReadsUnread(t *testing.T) {
 	issue := testserver.IssueInRepository(t, handler, "RESGU", "acme/widgets", "GitHub unread")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+
 		apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciMapOldJob+`"`))
-	storeCIJobMap(t, database, ciMapUnit, ciMapRace)
+	storeCIJobMap(t, database, ciMapUnit, apitest.CiMapRace)
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
-	fake.Set(apitest.HeadCommit, apitest.CompletedRun(21, apitest.CiCheckRun, "success"), apitest.CompletedRun(22, ciMapUnit, "success"), apitest.CompletedRun(23, ciMapRace, "success"))
+	fake.Set(apitest.HeadCommit, apitest.CompletedRun(21, apitest.CiCheckRun, "success"), apitest.CompletedRun(22, ciMapUnit, "success"), apitest.CompletedRun(23, apitest.CiMapRace, "success"))
 	fake.Deliver(t, 7, apitest.HeadCommit)
 
 	fake.FailWith(http.StatusInternalServerError)

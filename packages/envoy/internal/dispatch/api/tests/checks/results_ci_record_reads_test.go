@@ -3,8 +3,6 @@
 package checks_test
 
 import (
-	"context"
-	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -13,10 +11,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -93,18 +90,6 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 	}
 }
 
-var errNoCIEvidence = errors.New("the database did not answer")
-
-type failingCIEvidence struct{}
-
-func (failingCIEvidence) Read(context.Context, string, string) (cievents.Head, error) {
-	return cievents.Head{}, errNoCIEvidence
-}
-
-func (failingCIEvidence) ReadHeads(context.Context, []cievents.HeadRef) ([]cievents.Head, error) {
-	return nil, errNoCIEvidence
-}
-
 // TestAFailedReadOfTheRecordReadsUnreadInBothRoutes: a read Dispatch could not make is no verdict.
 // On a server whose every read of its CI record fails (Deps.CIEvidence), c1, a check CI proves at
 // #70's head, reads unread for read_failed in both routes, its detail naming the head and the
@@ -115,7 +100,7 @@ func TestAFailedReadOfTheRecordReadsUnreadInBothRoutes(t *testing.T) {
 	t.Parallel()
 	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
-	options.CiEvidence = failingCIEvidence{}
+	options.CiEvidence = apitest.FailingCIEvidence{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	testserver.ProbeGitHubOf(t, served, "acme/widgets")
 	issue := testserver.IssueInRepository(t, handler, "RESCU", "acme/widgets", "A record that cannot be read")
@@ -215,7 +200,7 @@ func TestAResultsReadLogsTheCIHeadsItRead(t *testing.T) {
 	t.Run("a head whose record read fails", func(t *testing.T) {
 		options, _ := testserver.ResultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 			func(string, string) (int, string) { return http.StatusOK, "diverged" })
-		options.CiEvidence = failingCIEvidence{}
+		options.CiEvidence = apitest.FailingCIEvidence{}
 		handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
 		issue := testserver.IssueInRepository(t, handler, "RESCF", "acme/widgets", "A failed read of the record")
 		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))

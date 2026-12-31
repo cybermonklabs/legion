@@ -89,7 +89,7 @@ internal/dispatch/delivery.fanOutBatch
 internal/dispatch/delivery.inRepositoryBranchWrite
 internal/dispatch/delivery.recordDeployedEvent
 internal/dispatch/delivery.recordWindowObservation
-internal/dispatch/delivery.upsertPullRequestHead
+internal/dispatch/delivery.writePullRequestHead
 internal/dispatch/delivery.writeWindowFacts
 internal/dispatch/docs.(*DecisionStep).catchUpAsk
 internal/dispatch/docs.(*DecisionStep).restoreIssue

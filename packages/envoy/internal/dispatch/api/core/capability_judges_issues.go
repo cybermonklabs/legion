@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -71,7 +72,7 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 	if err := originalIssueReferencesReadable(ctx, q, caller, read.parentKey, read.targets); err != nil {
 		return nil, err
 	}
-	var closeEdit *CloseBasisEdit
+	var closeEdit *delivery.CloseBasisEdit
 	if read.ordinaryClose() {
 		if err := probeEqualMove(ctx, q, call); err != nil {
 			return nil, err
@@ -315,7 +316,7 @@ func closeMoveAtCall(call IssueWriteCall) *RuleAtCall {
 		"so only the call decides whether the plan refuses the move")
 }
 
-func (s *Server) closeSettlesAtCall(ctx context.Context, q Queryer, key string, edit *CloseBasisEdit) (*RuleAtCall, error) {
+func (s *Server) closeSettlesAtCall(ctx context.Context, q Queryer, key string, edit *delivery.CloseBasisEdit) (*RuleAtCall, error) {
 	read, err := s.startCloseCheckRead(ctx, q, key, edit)
 	if err != nil || read == nil || read.Refusal != nil {
 		return nil, err
@@ -324,7 +325,7 @@ func (s *Server) closeSettlesAtCall(ctx context.Context, q Queryer, key string, 
 		"moves the sequence; failing close checks stop that save, and the call then answers ISSUE_CHECKS_NOT_PASSING"), nil
 }
 
-func (s *Server) CloseChecksAtCall(ctx context.Context, q Queryer, key string, edit *CloseBasisEdit) (*RuleAtCall, error) {
+func (s *Server) CloseChecksAtCall(ctx context.Context, q Queryer, key string, edit *delivery.CloseBasisEdit) (*RuleAtCall, error) {
 	read, err := s.startCloseCheckRead(ctx, q, key, edit)
 	if err != nil || read == nil {
 		return nil, err
@@ -332,17 +333,17 @@ func (s *Server) CloseChecksAtCall(ctx context.Context, q Queryer, key string, e
 	if read.Refusal != nil {
 		return nil, read.Refusal
 	}
-	if read.inputs.artifact == "" {
+	if read.Inputs.artifact == "" {
 		return nil, nil
 	}
 	const outside = "the close's check results read GitHub-derived state (deploys, default branches, " +
 		"commit attribution and CI discovery) on the call's own pool, which only the call reads"
-	if version := read.inputs.approvedVersion; version != 0 {
-		checks, err := ApprovedCheckBlocks(ctx, q, read.inputs.artifact, version, "", nil)
+	if version := read.Inputs.approvedVersion; version != 0 {
+		checks, err := ApprovedCheckBlocks(ctx, q, read.Inputs.artifact, version, "", nil)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := LoadCheckResults(ctx, q, read.inputs.artifact); err != nil {
+		if _, err := LoadCheckResults(ctx, q, read.Inputs.artifact); err != nil {
 			return nil, err
 		}
 		if len(checks) == 0 {

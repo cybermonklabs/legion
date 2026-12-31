@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -56,4 +57,8 @@ func CloseCheckStatus(t *testing.T, database *store.Store, issue, wantStatus str
 	if status != wantStatus || closed != wantClosed {
 		t.Errorf("%s: status = %q, closed_at set = %t; want %q, %t", issue, status, closed, wantStatus, wantClosed)
 	}
+}
+
+func AnyCloseCaller(context.Context) error {
+	return nil
 }

@@ -30,7 +30,7 @@ type closeLockRetry struct {
 }
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
-	ctx = MarkDependencyWrites(ctx)
+	ctx = MarkDependencyWrites(WithCloseRequest(ctx, call.Key))
 	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
@@ -41,22 +41,27 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 			retry.stop()
 		}
 	}()
-	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil && (retry.ctx == nil || retry.ctx.Err() == nil); {
-		written, err := s.writeIssueWithRank(ctx, call)
-		switch {
-		case errors.Is(err, errCloseLocksContended):
-			_ = s.Clock().Sleep(retry.ctx, closeLockRetryDelay)
-		case errors.Is(err, ErrStaleCloseChecks):
-			changed++
-		default:
-			return written, s.RefuseWriteConflict(ctx, err)
-		}
-		call.CloseRead = nil
-	}
-	if err := ctx.Err(); err != nil {
-		return IssueWriteResult{}, err
-	}
-	return IssueWriteResult{}, CloseCheckInputsChanged(call.Key)
+	var written IssueWriteResult
+	err := s.CloseWindows(ctx, []string{call.Key}, map[string]*CloseCheckRead{call.Key: call.CloseRead}, CloseCheckAttempts, NewCloseWindowCounts(),
+		func(ctx context.Context, _ string, read *CloseCheckRead) error {
+			for {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if retry.ctx != nil && retry.ctx.Err() != nil {
+					return CloseChecksChanged(call.Key, errCloseChecksUnconfirmed)
+				}
+				var err error
+				call.CloseRead = read
+				written, err = s.writeIssueWithRank(ctx, call)
+				if !errors.Is(err, errCloseLocksContended) {
+					return err
+				}
+				_ = s.Clock().Sleep(retry.ctx, closeLockRetryDelay)
+				read = nil
+			}
+		})
+	return written, s.RefuseWriteConflict(ctx, err)
 }
 
 func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {

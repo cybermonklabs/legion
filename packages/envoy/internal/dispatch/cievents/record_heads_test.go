@@ -11,7 +11,8 @@ import (
 )
 
 // Each head of one read keeps its own rows and gaps, whichever table they come from, and more heads send no more statements.
-// A seeded row without a source time counts as made before the lane's activation.
+// A seeded row without a source time counts as made before the lane's activation. A capture of the heads in one statement holds what the
+// read answers.
 func TestAReadOfManyHeadsAnswersEachAsAReadOfItAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -73,8 +74,13 @@ func TestAReadOfManyHeadsAnswersEachAsAReadOfItAlone(t *testing.T) {
 		{"a whole head asked for again", HeadRef{testRepo, whole}, []int64{80100}, nil, nil},
 	}
 	refs := make([]HeadRef, len(rows))
+	repos, shas := make([]string, len(rows)), make([]string, len(rows))
 	for i, row := range rows {
-		refs[i] = row.ref
+		refs[i], repos[i], shas[i] = row.ref, row.ref.Repo, row.ref.SHA
+	}
+	captured, err := DecodeHeadRecords(captureHeads(t, w.pool, repos, shas))
+	if err != nil {
+		t.Fatal(err)
 	}
 	counter := &storetest.StatementCounter{}
 	reader := StoreReader{Queryer: storetest.TracedStore(t, database, counter).Pool}
@@ -108,6 +114,9 @@ func TestAReadOfManyHeadsAnswersEachAsAReadOfItAlone(t *testing.T) {
 		}
 		if alone := readHead(t, w.pool, row.ref.Repo, row.ref.SHA); !reflect.DeepEqual(heads[i], alone) {
 			t.Errorf("%s: read with others\n%+v\nalone\n%+v", row.name, heads[i], alone)
+		}
+		if held, ok := captured.Head(row.ref.Repo, row.ref.SHA); !ok || !reflect.DeepEqual(held, heads[i]) {
+			t.Errorf("%s: captured (held %t)\n%+v\nread\n%+v", row.name, ok, held, heads[i])
 		}
 	}
 	if _, twice := read(slices.Concat(refs, refs, refs)); twice != sent {

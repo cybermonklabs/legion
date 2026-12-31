@@ -874,6 +874,28 @@ The four share one module, which pins their dependency versions, and one image; 
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
+- A close of an issue with a merged pull request is decided twice by the same code when its checks decide it: over the live read, and over one captured view of the stored facts together with the basis that the write proposes.
+  A fold, and a verified `POST /close` that its first read of the blockers refuses or cancels for its reason, take no second decision.
+  The second decision reaches no server, database or request, and a fact that its view should hold and lacks is a miss.
+  From the live read it takes whether one commit holds another where storage has no answer, since that cannot change.
+  What the checks of a close never read from the database comes from there too, such as the default branch and the listener's own CI records.
+  A refusal is also confirmed with the other answers that the request holds and storage lacks; a pass never rests on those.
+  The verified POST asks for each exact branch again right before its transaction.
+
+- A closing transaction calls GitHub for nothing and writes no delivery evidence: the close fetches and stores what it lacks before the transaction.
+  It locks the advisory deploy keys of the programs its checks read, then the deployment's dependency lock and the issue tree that it changes, and then the owners of the issue, its parent and the issues that wait for it.
+  The verified POST stores a change of the issue it closes only where a check needs it, and leaves each other change to the ordinary writer.
+  That write adds events to the issue, so the first one goes through only at the caller's `expected_revision`, each later one at the revision that the one before it reached, and the close then asks for the last of these.
+  A close that is refused after it keeps what it stored.
+  A status change of a group confirms every member before its first commit.
+
+- A close answers 503 `ISSUE_CHECKS_CHANGED` when, in each of its attempts, an input changed or answers that all pass could not be confirmed against what is stored.
+  It leaves the issue open, and a retry reads the facts again.
+  A check that refuses the close on a fact of GitHub's that storage does not keep refuses it all the same.
+  A refusal stands only while every branch answer that its live read took from storage, or stored, is still the stored one, whatever the second decision says.
+  A status change that its first read of the checks refuses, and that no later read lets pass, answers its last refusal instead.
+  A dry run stores nothing and decides no check again over the stored facts, so it can answer 200 where the close answers 503.
+
 - A close of a Verification that nobody approved, where the close does not write that document itself, starts from the block index and only takes results away.
   Where the document is what its latest version holds and that version is indexed, each check keeps its row.
   Otherwise a check keeps its row only where its text is the row's, differs from it in `branches` alone, or is one that the settlement's rule takes for another renderer's spelling; no recorded result counts for any other check.

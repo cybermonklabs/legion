@@ -58,12 +58,15 @@ func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
 	if err == nil && change.Status == "done" {
+		if !change.DryRun {
+			ctx = core.WithCloseRequest(ctx)
+		}
 		err = run.readClosingChecks(ctx, plan.Steps)
 	}
 	if err == nil && plan.Conflict != nil {
 		err = plan.Conflict
 	}
-	if err == nil && !change.DryRun && len(run.CloseReads) != 0 {
+	if err == nil && !change.DryRun && change.Status == "done" && slices.ContainsFunc(plan.Steps, core.StatusChangeStep.Closes) {
 		err = run.settleClosingChecks(ctx, plan.Steps)
 	}
 	if err == nil && change.DryRun {
@@ -290,6 +293,9 @@ type StatusChangeRun struct {
 	namedRan    bool
 	Moved       []core.StatusChangeMove         `json:"-" dispatch:"private"`
 	CloseReads  map[string]*core.CloseCheckRead `json:"-" dispatch:"private"`
+	closing     []string
+	Settled     map[string]bool `json:"-" dispatch:"private"`
+	counts      *core.CloseWindowCounts
 }
 
 func (run *StatusChangeRun) steps(ctx context.Context, steps []core.StatusChangeStep) ([]core.StatusChangeEntry, error) {
@@ -304,7 +310,17 @@ func (run *StatusChangeRun) steps(ctx context.Context, steps []core.StatusChange
 		claim = &held
 	}
 	for index, step := range steps {
-		written, err := s.WriteIssue(ctx, run.Call(step, fence, claim))
+		group := len(ran) == 0 && len(run.closing) > 1
+		if group {
+			if err := run.confirmAgain(ctx); err != nil {
+				return ran, err
+			}
+		}
+		call := run.Call(step, fence, claim)
+		if group && step.Closes() {
+			call.Step.ReadClose = run.readAgainInGroup(step.Key)
+		}
+		written, err := s.WriteIssue(ctx, call)
 		if err != nil {
 			return ran, err
 		}
@@ -471,7 +487,7 @@ func (run *StatusChangeRun) Call(step core.StatusChangeStep, fence *core.IssueWr
 	call := core.IssueWriteCall{
 		Writer:      run.Writer,
 		Key:         step.Key,
-		CloseRead:   run.CloseReads[step.Key],
+		CloseRead:   run.settledRead(step.Key),
 		Outliving:   run.Outliving,
 		AdviceRoute: run.AdviceRoute,
 		Step: &core.IssueWriteCallStep{
@@ -512,6 +528,13 @@ func (run *StatusChangeRun) Call(step core.StatusChangeStep, fence *core.IssueWr
 		}
 	}
 	return call
+}
+
+func (run *StatusChangeRun) settledRead(key string) *core.CloseCheckRead {
+	if !run.Settled[key] {
+		return nil
+	}
+	return run.CloseReads[key]
 }
 
 func StatusChangeCallerName(actor model.Actor) string {

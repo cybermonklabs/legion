@@ -47,10 +47,7 @@ func (c *ComparisonReader) attributedHeads(ctx context.Context, issueKey string)
 	if heads, held := c.issueHeads[issueKey]; held {
 		return heads, nil
 	}
-	heads, err := c.server.Deps.Attributor.HeadsAttributedTo(ctx, c.server.Deps.Store.Pool, issueKey, c.answers, nil, nil)
-	if err == nil && c.gateHeads != nil {
-		heads, err = c.gateHeads.Heads(ctx, c.server, issueKey, heads)
-	}
+	heads, err := c.facts.Heads(ctx, issueKey)
 	if err == nil {
 		c.issueHeads[issueKey] = heads
 	}
@@ -80,12 +77,7 @@ func (c *ComparisonReader) headBases(ctx context.Context, check displaymodel.Che
 		}
 	}
 	hadHeads := len(heads) != 0
-	if scope == "" {
-		heads = slices.Clone(heads)
-	}
-	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
-		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
-	})
+	heads = c.applicableHeads(issueKey, check.BlockID, heads)
 	if len(heads) == 0 && unread == "" && (len(check.Branches) != 0 || hadHeads) {
 		return noBases(model.ReasonNoPullRequestOnBranches)
 	}
@@ -100,6 +92,16 @@ func (c *ComparisonReader) headBases(ctx context.Context, check displaymodel.Che
 		return c.noHeadBases(ctx, issueKey, unread)
 	}
 	return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
+}
+
+func (c *ComparisonReader) applicableHeads(issueKey, blockID string, heads []delivery.AttributedHead) []delivery.AttributedHead {
+	var applying []delivery.AttributedHead
+	for _, head := range heads {
+		if slices.Contains(c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch()), blockID) {
+			applying = append(applying, head)
+		}
+	}
+	return applying
 }
 
 func (c *ComparisonReader) noHeadBases(ctx context.Context, issueKey, unread string) comparison {
@@ -124,7 +126,7 @@ func (c *ComparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 	for index, head := range heads {
 		rows[index] = head.MergeTime()
 	}
-	return c.server.fillMergeTimes(ctx, c.fills, rows)
+	return c.fillMergeTimes(ctx, rows)
 }
 
 func repositoryHeads(heads []delivery.AttributedHead, repo string) []delivery.AttributedHead {

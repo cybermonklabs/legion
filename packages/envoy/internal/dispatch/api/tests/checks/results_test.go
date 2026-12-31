@@ -80,26 +80,6 @@ func TestAResultTakesItsRoleFromTheBySessionSet(t *testing.T) {
 	}
 }
 
-func writeKnownBranchLanding(t *testing.T, database *store.Store, number int, from, to, head, merge string) {
-	t.Helper()
-	apitest.WriteKnownMergeOnBase(t, database, "acme/widgets", number, head, "", to, merge)
-	if _, err := database.Pool.Exec(context.Background(),
-		`update pull_request_heads set head_ref = $2 where repo = 'acme/widgets' and number = $1`, number, from); err != nil {
-		t.Fatalf("name the branch landing in pull request %d: %v", number, err)
-	}
-}
-
-func writeBranchAnswer(t *testing.T, database *store.Store, repo, branch, sha string, onBranch bool) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
-		values (lower($1), $2, $3, $4, now())
-		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
-	`, repo, branch, sha, onBranch); err != nil {
-		t.Fatalf("store whether %s@%s is on %s: %v", repo, sha, branch, err)
-	}
-}
-
 // The pull-request body line carries the reading the role recorded, because that is the record
 // a reader of the pull request cannot see anywhere else: the check's own words are on the
 // issue, and a pass and a fail would carry them alike. A reading over the budget is cut at a
@@ -1200,7 +1180,7 @@ func TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere(t *testing.
 	issue := testserver.IssueInRepository(t, handler, "RESJ", "acme/widgets", "Trunk check of an integration-branch issue")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.AfterMergeAndDefaultChecks)
 	apitest.WriteKnownMergeOnBase(t, database, "acme/widgets", 42, apitest.HeadCommit, issue.Key, "integration/x", apitest.IntegrationCommit)
-	writeKnownBranchLanding(t, database, 142, "integration/x", "main", apitest.IntegrationCommit, apitest.MergeCommit)
+	apitest.WriteKnownBranchLanding(t, database, 142, "integration/x", "main", apitest.IntegrationCommit, apitest.MergeCommit)
 
 	onIntegration := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k5", "pass", apitest.IntegrationCommit, nil)))
 	onTrunk := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k5", "pass", apitest.MergeCommit, nil)))
@@ -1391,7 +1371,7 @@ func TestDefaultBranchResultUsesTheLandingOfADeletedSideBranch(t *testing.T) {
 	issue := testserver.IssueInRepository(t, handler, "RESD2", "acme/widgets", "Merged into a branch since deleted")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.AfterMergeAndDefaultChecks)
 	apitest.RecordMerge(t, database, "acme/widgets", 48, issue.Key, "integration/x")
-	writeKnownBranchLanding(t, database, 148, "integration/x", "main", apitest.BaseMergeCommit, apitest.MergeCommit)
+	apitest.WriteKnownBranchLanding(t, database, 148, "integration/x", "main", apitest.BaseMergeCommit, apitest.MergeCommit)
 
 	onTrunk := testserver.RecordStored(t, handler, issue.Key, "k5", apitest.MergeCommit)
 	merge := testserver.RecordStored(t, handler, issue.Key, "k5", apitest.BaseMergeCommit)
@@ -1491,7 +1471,7 @@ func TestAfterMergeResultIsUnknownWithNoGitHubReader(t *testing.T) {
 	issue := testserver.IssueInRepository(t, handler, "RESD5", "acme/widgets", "Merged, no App key")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	apitest.RecordMerge(t, database, "acme/widgets", 53, issue.Key, "integration/x")
-	writeBranchAnswer(t, database, "acme/widgets", "integration/x", apitest.StrayCommit, false)
+	apitest.WriteBranchAnswer(t, database, "acme/widgets", "integration/x", apitest.StrayCommit, false)
 
 	merge := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.BaseMergeCommit, nil)))
 	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.StrayCommit, nil)))

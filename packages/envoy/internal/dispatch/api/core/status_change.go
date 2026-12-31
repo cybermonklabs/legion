@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -71,9 +72,9 @@ type StatusChangeConflict struct {
 type StatusChange struct {
 	Status string `json:"-" dispatch:"private"`
 	statusChangeOptions
-	DryRun      bool   `json:"-" dispatch:"private"`
-	ExpectedSeq *int64 `json:"-" dispatch:"private"`
-	closeEdit   *CloseBasisEdit
+	DryRun      bool                     `json:"-" dispatch:"private"`
+	ExpectedSeq *int64                   `json:"-" dispatch:"private"`
+	CloseEdit   *delivery.CloseBasisEdit `json:"-" dispatch:"private"`
 }
 
 func ParseStatusChange(input StatusChangeInput) (StatusChange, error) {
@@ -100,7 +101,7 @@ func ParseStatusChange(input StatusChangeInput) (StatusChange, error) {
 		},
 		DryRun:      input.DryRun,
 		ExpectedSeq: input.ExpectedSeq,
-		closeEdit:   edit,
+		CloseEdit:   edit,
 	}, nil
 }
 
@@ -109,6 +110,10 @@ type StatusChangeStep struct {
 	Option         string `json:"-" dispatch:"private"`
 	LastSeq        int    `json:"-" dispatch:"private"`
 	ProvenSessions bool   `json:"-" dispatch:"private"`
+}
+
+func (step StatusChangeStep) Closes() bool {
+	return step.ChangesStatus() && *step.StatusAfter == "done"
 }
 
 type StatusChangeRead struct {

@@ -707,7 +707,7 @@ A different observation cannot answer the disposition check.
 		t.Helper()
 		// Read the live checks and settle their document events before taking
 		// the sequence used by the status write.
-		if _, err := api.ServerReadCloseChecksForTest(rig.Served, t.Context(), issue, nil, false); err != nil {
+		if _, err := api.ServerReadCloseChecksForTest(rig.Served, t.Context(), issue, nil, apitest.AnyCloseCaller); err != nil {
 			t.Fatal(err)
 		}
 		testserver.SettledResultsCut(t, rig.Database, rig.Served)

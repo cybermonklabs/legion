@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The descriptions of the issue PATCH, the status-change, status-writes and legion-outages
+  routes, and of the tool that updates an issue, say that Dispatch answers 503
+  ISSUE_CHECKS_CHANGED also when it could not confirm the check answers against stored
+  state, that 409 ISSUE_CLOSE_BASIS_CHANGED also covers a change of the repository the
+  issue resolves to, and that a status change's dry run can answer 200 where the change is
+  then refused. The description of the verified POST /close says the same of the 503. No
+  code or status changes.
+time: 2026-12-27T12:06:00Z
+custom:
+  Issue: INFRA-8661

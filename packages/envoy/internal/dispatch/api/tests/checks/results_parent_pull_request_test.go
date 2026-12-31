@@ -29,7 +29,7 @@ import (
 func TestAPassAtAParentPullRequestsHeadStands(t *testing.T) {
 	t.Parallel()
 	appKey := apitest.FixtureAppPEM(t)
-	atParent := fmt.Sprintf("pull request 22415 at %.7s of %s", apitest.HeadCommit, parityParentRepo)
+	atParent := fmt.Sprintf("pull request 22415 at %.7s of %s", apitest.HeadCommit, apitest.ParityParentRepo)
 
 	t.Run("a a stored parent row", func(t *testing.T) {
 		t.Parallel()
@@ -59,7 +59,7 @@ func TestAPassAtAParentPullRequestsHeadStands(t *testing.T) {
 		pair := newParityPair(t, appKey)
 		issue := pair.Issue(t, "RPB", parityBeforeMergeCheck)
 		pair.Record(t, issue, "k1", apitest.HeadCommit)
-		pair.github.namesParentPulls(apitest.HeadCommit, parityParentPull(22415, apitest.HeadCommit, issue))
+		pair.github.namesParentPulls(apitest.HeadCommit, apitest.ParityParentPull(22415, apitest.HeadCommit, issue))
 
 		read := pair.Read(t, issue, "the first read")
 		standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], atParent)
@@ -68,11 +68,11 @@ func TestAPassAtAParentPullRequestsHeadStands(t *testing.T) {
 		}
 		var readVia *string
 		if err := pair.writer.rig.Database.Pool.QueryRow(context.Background(),
-			`select read_via from pull_request_heads where repo = $1 and number = 22415`, parityParentRepo).Scan(&readVia); err != nil {
-			t.Fatalf("read the writer's row of %s#22415: %v", parityParentRepo, err)
+			`select read_via from pull_request_heads where repo = $1 and number = 22415`, apitest.ParityParentRepo).Scan(&readVia); err != nil {
+			t.Fatalf("read the writer's row of %s#22415: %v", apitest.ParityParentRepo, err)
 		}
 		if readVia == nil || *readVia != parityRepo {
-			t.Fatalf("the writer stored %s#22415 read via %v, want %s", parityParentRepo, readVia, parityRepo)
+			t.Fatalf("the writer stored %s#22415 read via %v, want %s", apitest.ParityParentRepo, readVia, parityRepo)
 		}
 		read.Calls(t, parityPulls, 1)
 	})
@@ -97,7 +97,7 @@ func TestAPassTheReleaseBeforeRecordedAtAParentsHeadDuringTheRollStands(t *testi
 	pair := newParityPair(t, apitest.FixtureAppPEM(t))
 	issue := pair.Issue(t, "RPR", parityBeforeMergeCheck)
 	learned := pair.clock.Now().Add(-time.Hour)
-	atParent := fmt.Sprintf("pull request 22415 at %.7s of %s", apitest.HeadCommit, parityParentRepo)
+	atParent := fmt.Sprintf("pull request 22415 at %.7s of %s", apitest.HeadCommit, apitest.ParityParentRepo)
 	pair.each(func(stack *parityStack) {
 		storeParityParentHead(t, stack.rig.Database, 22415, apitest.HeadCommit, issue, learned)
 	})
@@ -122,7 +122,7 @@ func layInTheReleaseBeforesCommitRepo(t *testing.T, pair *parityPair) {
 	t.Helper()
 	pair.each(func(stack *parityStack) {
 		if _, err := stack.rig.Database.Pool.Exec(context.Background(),
-			`update check_results set commit_repo = $1 where id = $2::uuid`, parityParentRepo, stack.ids[0]); err != nil {
+			`update check_results set commit_repo = $1 where id = $2::uuid`, apitest.ParityParentRepo, stack.ids[0]); err != nil {
 			t.Fatalf("lay in the release before's commit_repo on %s's stack: %v", stack.who, err)
 		}
 	})
@@ -149,8 +149,8 @@ func TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit(t 
 	pair.Record(t, issue, "k1", apitest.HeadCommit)
 	pair.each(func(stack *parityStack) {
 		if _, err := stack.rig.Database.Pool.Exec(context.Background(),
-			`update pull_request_heads set head_sha = $1 where repo = $2 and number = 22415`, movedHead, parityParentRepo); err != nil {
-			t.Fatalf("move the head of %s#22415 on %s's stack: %v", parityParentRepo, stack.who, err)
+			`update pull_request_heads set head_sha = $1 where repo = $2 and number = 22415`, movedHead, apitest.ParityParentRepo); err != nil {
+			t.Fatalf("move the head of %s#22415 on %s's stack: %v", apitest.ParityParentRepo, stack.who, err)
 		}
 	})
 	otherCommitOfOwn := func(read parityRead, what string) {

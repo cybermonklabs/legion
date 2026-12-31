@@ -456,6 +456,10 @@ var ServerQueueIssueCommentForTest = (*server).QueueIssueComment
 
 var ServerReadCloseChecksForTest = (*server).ReadCloseChecks
 
+var ServerReadVerifiedCloseStateForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string) (*apiMoveCore.VerifiedCloseCheckRead, error) {
+	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadVerifiedCloseState(arg0, arg1)
+}
+
 var ServerReadCommentListBasisForTest = (*server).ReadCommentListBasis
 
 var ServerReadDecisionNodeForTest = (*server).ReadDecisionNode

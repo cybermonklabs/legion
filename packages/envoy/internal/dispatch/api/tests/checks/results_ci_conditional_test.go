@@ -37,14 +37,14 @@ func TestTheSecondCheckRunReadOfAnUnchangedHeadIsANotModified(t *testing.T) {
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
 		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", Handler: checkRuns})
 
-	names := map[string]struct{}{"go-checks": {}}
 	for i := range 2 {
-		read := api.ServerReadCIRunsForTest(served, t.Context(), delivery.NewestHead{Repo: "acme/widgets", HeadSHA: head}, names)
-		if core.CiHeadReadErrForTest(&read) != nil {
-			t.Fatalf("check-run read %d: %v", i+1, core.CiHeadReadErrForTest(&read))
+		listing := api.ServerReadCIRunsForTest(served, t.Context(), delivery.NewestHead{Repo: "acme/widgets", HeadSHA: head})
+		if core.CiListingErrForTest(&listing) != nil {
+			t.Fatalf("check-run read %d: %v", i+1, core.CiListingErrForTest(&listing))
 		}
-		if run := core.CiHeadReadByIDForTest(&read)[81]; run == nil || core.CiRunNameForTest(run) != "go-checks" {
-			t.Fatalf("check-run read %d answered %+v, want go-checks run 81", i+1, core.CiHeadReadByIDForTest(&read))
+		listed := core.CiListingListedForTest(&listing)
+		if len(listed) != 1 || core.CiRunIDForTest(listed[0]) != 81 || core.CiRunNameForTest(listed[0]) != "go-checks" {
+			t.Fatalf("check-run read %d answered %+v, want go-checks run 81", i+1, core.CiListingRunsForTest(&listing))
 		}
 	}
 	mu.Lock()

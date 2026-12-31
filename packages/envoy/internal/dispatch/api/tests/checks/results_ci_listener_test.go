@@ -4,7 +4,6 @@ package checks_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -52,26 +51,13 @@ func readBridgeGateChecks(t *testing.T, served *api.ServerForTest, repo string, 
 	return body, readErr
 }
 
-func legacyBridgeRun(sha string, held ...map[string]any) apitest.GitHubRoute {
-	return apitest.GitHubRoute{
-		Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs",
-		Handler: func(w http.ResponseWriter, r *http.Request) {
-			runs := []map[string]any{}
-			if r.PathValue("sha") == sha {
-				runs = append(runs, held...)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": runs, "total_count": len(runs)})
-		},
-	}
-}
-
 func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	f := &apitest.ListenerBridgeFixture{Commit: apitest.HeadCommit}
 	options := testserver.ResultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		legacyBridgeRun(apitest.HeadCommit, apitest.WithFields(apitest.CompletedRun(2, "other", "failure"), map[string]any{
+		apitest.LegacyBridgeRun(apitest.HeadCommit, apitest.WithFields(apitest.CompletedRun(2, "other", "failure"), map[string]any{
 			"check_suite": map[string]any{"id": 100}, "started_at": apitest.CiRunStartedAt,
 		})))
 	options.CiRecords = f
@@ -394,7 +380,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			t.Parallel()
 			const repo = "acme/widgets"
 			f := &apitest.ListenerBridgeFixture{}
-			absent := settledBridgeFixture("")
+			absent := apitest.SettledBridgeFixture("")
 			f.Set(absent, true, nil)
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIEVICT", repo, "Keep CI authority after an old head leaves the bucket")
@@ -446,7 +432,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 				}
 			}
 			if row.conclusion != "" {
-				first := settledBridgeFixture(row.conclusion)
+				first := apitest.SettledBridgeFixture(row.conclusion)
 				f.Set(first, true, nil)
 				var got string
 				switch row.source {
@@ -474,7 +460,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 					if row.conclusion == "failure" {
 						conclusion, want = "success", model.PassStandsYes
 					}
-					state := settledBridgeFixture(conclusion)
+					state := apitest.SettledBridgeFixture(conclusion)
 					run := state.Checks["runme"]
 					run.CheckRunID++
 					state.Checks["runme"] = run
@@ -510,7 +496,7 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 	const repo = "acme/widgets"
 	const attrs = `negative_control="Make the fixture fail." ci_check="runme"`
 	f := &apitest.ListenerBridgeFixture{}
-	absent := settledBridgeFixture("")
+	absent := apitest.SettledBridgeFixture("")
 	f.Set(absent, true, nil)
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 	issue := testserver.IssueInRepository(t, handler, "CIWORDS", repo, "Keep CI authority through a branch-only edit")
@@ -536,7 +522,7 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 	if check.Version == result.CheckVersion || check.SHA256 == result.CheckSHA256 || check.PassStands.Answer != model.PassStandsYes {
 		t.Errorf("the fallback did not stand across the branch-only edit: %+v", check)
 	}
-	f.Set(settledBridgeFixture("failure"), true, nil)
+	f.Set(apitest.SettledBridgeFixture("failure"), true, nil)
 	settler := *apiMoveDelivery.NewCheckStatesSettlerForTest2(apiMoveDelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, CiRecords: f, StagedCI: true})
 	if _, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
@@ -577,7 +563,7 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			f := &apitest.ListenerBridgeFixture{}
-			f.Set(settledBridgeFixture(""), true, nil)
+			f.Set(apitest.SettledBridgeFixture(""), true, nil)
 			handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIFRESH", repo, "Fresh CI authority includes unseen historical versions")
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
@@ -666,7 +652,7 @@ func testCIRunLeavesTheAgentResultInCharge(t *testing.T, repo string) {
 	f := &apitest.ListenerBridgeFixture{Repository: repo}
 	options := testserver.ResultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		legacyBridgeRun(apitest.HeadCommit, apitest.CompletedRun(23, "ci", "success")))
+		apitest.LegacyBridgeRun(apitest.HeadCommit, apitest.CompletedRun(23, "ci", "success")))
 	options.CiRecords = f
 	options.StagedCI = true
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
@@ -738,27 +724,14 @@ func testCIRunLeavesTheAgentResultInCharge(t *testing.T, repo string) {
 	assertStanding(model.PassStandsYes, failed)
 }
 
-func settledBridgeFixture(conclusion string) cirecord.State {
-	state := cirecord.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: apitest.HeadCommit, RunsWhole: true}
-	if conclusion != "" {
-		state.Checks = map[string]cirecord.Check{"runme": {
-			Name: "runme", AppID: contracts.GithubActionsAppID, SuiteID: "100", CheckRunID: 23, Status: "completed", Conclusion: conclusion,
-			StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
-		}}
-		state.SuiteFacts = apitest.BridgeSuiteFacts()
-	}
-	state.SettledHash = state.Hash()
-	return state
-}
-
 func TestSkippedCIStillReadsSkippedBeforeAnyFallbackIsRecorded(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	f := &apitest.ListenerBridgeFixture{}
-	f.Set(settledBridgeFixture("skipped"), true, nil)
+	f.Set(apitest.SettledBridgeFixture("skipped"), true, nil)
 	options := testserver.ResultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		legacyBridgeRun(apitest.HeadCommit, apitest.WithFields(apitest.CompletedRun(23, "runme", "skipped"), map[string]any{
+		apitest.LegacyBridgeRun(apitest.HeadCommit, apitest.WithFields(apitest.CompletedRun(23, "runme", "skipped"), map[string]any{
 			"check_suite": map[string]any{"id": 100}, "started_at": apitest.CiRunStartedAt,
 		})))
 	options.CiRecords = f
@@ -789,7 +762,7 @@ func TestReadOnlyResultsReportAFailureWithoutStoringSupersession(t *testing.T) {
 			t.Parallel()
 			const repo = "acme/widgets"
 			listener := &apitest.ListenerBridgeFixture{}
-			listener.Set(settledBridgeFixture(""), true, nil)
+			listener.Set(apitest.SettledBridgeFixture(""), true, nil)
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: listener, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIRO", repo, "Read-only access must not supersede a stored result")
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
@@ -817,7 +790,7 @@ func TestReadOnlyResultsReportAFailureWithoutStoringSupersession(t *testing.T) {
 				}
 			}
 			stored(0, 0, false)
-			listener.Set(settledBridgeFixture("failure"), true, nil)
+			listener.Set(apitest.SettledBridgeFixture("failure"), true, nil)
 			path := "/api/v1/issues/" + issue.Key + "/results"
 			if version == "v2" {
 				path = "/api/v2/issues/" + issue.Key + "/checks"
@@ -882,7 +855,7 @@ func TestSparseRetainedCIAtAMergedHeadReadsUnreadAfterEviction(t *testing.T) {
 			t.Parallel()
 			const repo = "acme/widgets"
 			f := &apitest.ListenerBridgeFixture{}
-			f.Set(settledBridgeFixture(""), true, nil)
+			f.Set(apitest.SettledBridgeFixture(""), true, nil)
 			handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIMERGE", repo, "Judge a final merged head after CI retention expires")
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
@@ -892,18 +865,18 @@ func TestSparseRetainedCIAtAMergedHeadReadsUnreadAfterEviction(t *testing.T) {
 				t.Fatalf("record at an absent job: %d %s", response.Code, response.Body.String())
 			}
 			if row.mark {
-				f.Set(settledBridgeFixture(row.conclusion), true, nil)
+				f.Set(apitest.SettledBridgeFixture(row.conclusion), true, nil)
 				settler := *apiMoveDelivery.NewCheckStatesSettlerForTest2(apiMoveDelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, CiRecords: f, StagedCI: true})
 				if _, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 					t.Fatal(err)
 				}
 			}
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "merged", issue.Key)
-			if err := delivery.RecordMergedHeadCI(t.Context(), database.Pool, repo, 70, apitest.HeadCommit, settledBridgeFixture("failure"), "settlement"); err != nil {
+			if err := delivery.RecordMergedHeadCI(t.Context(), database.Pool, repo, 70, apitest.HeadCommit, apitest.SettledBridgeFixture("failure"), "settlement"); err != nil {
 				t.Fatal(err)
 			}
 			if row.conclusion == "success" {
-				rerun := settledBridgeFixture("success")
+				rerun := apitest.SettledBridgeFixture("success")
 				run := rerun.Checks["runme"]
 				run.CheckRunID++
 				rerun.Checks["runme"] = run
@@ -927,21 +900,21 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	f := &apitest.ListenerBridgeFixture{}
-	absent70 := settledBridgeFixture("")
+	absent70 := apitest.SettledBridgeFixture("")
 	absent70.Checks = map[string]cirecord.Check{"other": {
 		Name: "other", AppID: contracts.GithubActionsAppID, SuiteID: "100", CheckRunID: 2,
 		Status: "completed", Conclusion: "failure", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt,
 	}}
 	absent70.SuiteFacts = apitest.BridgeSuiteFacts()
 	absent70.SettledHash = absent70.Hash()
-	absent71 := settledBridgeFixture("")
+	absent71 := apitest.SettledBridgeFixture("")
 	absent71.Number = "71"
 	absent71.SettledHash = absent71.Hash()
 	f.Set(absent70, true, nil)
 	f.SetNumber("71", absent71)
 	options := testserver.ResultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		legacyBridgeRun(apitest.HeadCommit, apitest.WithFields(apitest.CompletedRun(2, "other", "failure"), map[string]any{
+		apitest.LegacyBridgeRun(apitest.HeadCommit, apitest.WithFields(apitest.CompletedRun(2, "other", "failure"), map[string]any{
 			"check_suite": map[string]any{"id": 100}, "started_at": apitest.CiRunStartedAt,
 		})))
 	options.CiRecords = f
@@ -982,7 +955,7 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	if !found {
 		t.Fatal("settler did not judge the shared commit H")
 	}
-	failed71 := settledBridgeFixture("failure")
+	failed71 := apitest.SettledBridgeFixture("failure")
 	failed71.Number = "71"
 	failed71.SettledHash = failed71.Hash()
 	f.SetNumber("71", failed71)
@@ -1010,7 +983,7 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	if !found {
 		t.Fatal("settler did not judge the shared commit H")
 	}
-	ambiguous := settledBridgeFixture("success")
+	ambiguous := apitest.SettledBridgeFixture("success")
 	first := ambiguous.Checks["runme"]
 	first.CheckRunID, first.SuiteID, first.Conclusion = 31, "200", "failure"
 	second := first
@@ -1022,7 +995,7 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 		Attempts: []cirecord.Attempt{{Number: 2, StartedAt: apitest.CiSuiteStartedAt}},
 	}}
 	ambiguous.SettledHash = ambiguous.Hash()
-	missingSuite := settledBridgeFixture("success")
+	missingSuite := apitest.SettledBridgeFixture("success")
 	missingSuite.Number = "71"
 	run := missingSuite.Checks["runme"]
 	run.SuiteID = "300"
@@ -1132,7 +1105,7 @@ func TestLegacyListedRunSupersedesAnAbsentJobResult(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			f := &apitest.ListenerBridgeFixture{}
-			record := settledBridgeFixture("")
+			record := apitest.SettledBridgeFixture("")
 			record.Checks = map[string]cirecord.Check{"other": {
 				Name: "other", AppID: contracts.GithubActionsAppID, SuiteID: "100", CheckRunID: 2,
 				Status: "completed", Conclusion: "success", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt,
@@ -1167,7 +1140,7 @@ func TestLegacyListedRunSupersedesAnAbsentJobResult(t *testing.T) {
 			}
 			options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{repo: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" },
-				legacyBridgeRun(apitest.HeadCommit, run(2, "other", "success"), listed))
+				apitest.LegacyBridgeRun(apitest.HeadCommit, run(2, "other", "success"), listed))
 			options.CiRecords, options.StagedCI = f, true
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 			workflows := map[string]string{}

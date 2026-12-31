@@ -766,3 +766,23 @@ func ResultRowsOn(t *testing.T, database *store.Store, key string) int {
 	}
 	return count
 }
+
+func WriteBranchAnswer(t *testing.T, database *store.Store, repo, branch, sha string, onBranch bool) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
+		values (lower($1), $2, $3, $4, now())
+		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
+	`, repo, branch, sha, onBranch); err != nil {
+		t.Fatalf("store whether %s@%s is on %s: %v", repo, sha, branch, err)
+	}
+}
+
+func WriteKnownBranchLanding(t *testing.T, database *store.Store, number int, from, to, head, merge string) {
+	t.Helper()
+	WriteKnownMergeOnBase(t, database, "acme/widgets", number, head, "", to, merge)
+	if _, err := database.Pool.Exec(context.Background(),
+		`update pull_request_heads set head_ref = $2 where repo = 'acme/widgets' and number = $1`, number, from); err != nil {
+		t.Fatalf("name the branch landing in pull request %d: %v", number, err)
+	}
+}

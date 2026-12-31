@@ -8,6 +8,9 @@ import (
 )
 
 type ServerWriteState struct {
+	CloseConfirming  func(ctx context.Context, key string) (done func()) `json:"-" dispatch:"private"`
+	ClosePreRunBound int                                                 `json:"-" dispatch:"private"`
+
 	AfterIssueLoad                                         func(ctx context.Context, key string) `json:"-" dispatch:"private"`
 	AfterControllerAdmitted                                func(ctx context.Context)             `json:"-" dispatch:"private"`
 	InboxStatementBound                                    time.Duration                         `json:"-" dispatch:"private"`

@@ -103,7 +103,7 @@ func TestSupersessionChecksTheForkWithoutRecheckingAnotherRepositoryAtTheSameCom
 	// Older writers stored the parent on fork results. The linked result is an observation
 	// of another repository that independently carries the same commit.
 	if _, err := database.Pool.Exec(t.Context(), `
-		update check_results set commit_repo = $1 where id in ($2, $3)`, parityParentRepo, fail.ID, pass.ID); err != nil {
+		update check_results set commit_repo = $1 where id in ($2, $3)`, apitest.ParityParentRepo, fail.ID, pass.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update check_results set commit_repo = $1 where id = $2`, linked, other.ID); err != nil {

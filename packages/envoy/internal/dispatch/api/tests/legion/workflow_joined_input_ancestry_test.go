@@ -198,7 +198,7 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 			r.writeFact(t, aPull, "input-a", aHead, "closed", "")
 			r.writeFact(t, bPull, "input-b", bHead, "closed", "")
 
-			closer := testserver.CloseRig{RouteTour: r.RouteTour, Project: core.LegionProjectOfForTest(r.Issue.Key), Issue: r.Issue.Key, Daemon: r.Daemon}
+			closer := testserver.VerifiedCloseRig{RouteTour: r.RouteTour, Project: core.LegionProjectOfForTest(r.Issue.Key), Issue: r.Issue.Key, Daemon: r.Daemon}
 			before := r.Workflow(t)
 			if got := apitest.TaskAttemptIn(t, before, joined.Run); got.Delivered || got.Report == nil || got.Report.ID != joined.ID {
 				t.Fatalf("a joined merge that no carry and no post-merge read proves counts as delivered: %+v", got)

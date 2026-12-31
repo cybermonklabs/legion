@@ -4,7 +4,9 @@ package apitest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"sync"
 
 	"github.com/sjawhar/envoy/cirecord"
@@ -14,8 +16,8 @@ import (
 type ListenerBridgeFixture struct {
 	Mu         sync.Mutex
 	State      cirecord.State
-	held       bool
-	err        error
+	Held       bool
+	Err        error
 	ErrNumber  string
 	GapNumber  string
 	Gap        error
@@ -28,7 +30,7 @@ type ListenerBridgeFixture struct {
 func (f *ListenerBridgeFixture) Set(state cirecord.State, held bool, err error) {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
-	f.State, f.held, f.err = state, held, err
+	f.State, f.Held, f.Err = state, held, err
 }
 
 func (f *ListenerBridgeFixture) SetNumber(number string, state cirecord.State) {
@@ -78,7 +80,7 @@ func (f *ListenerBridgeFixture) Head(ctx context.Context, owner, repo, number, s
 	if number != "70" {
 		return cirecord.State{}, false, nil
 	}
-	return f.State, f.held, f.err
+	return f.State, f.Held, f.Err
 }
 
 func BridgeSuiteFacts() map[string]cirecord.SuiteFacts {
@@ -86,6 +88,32 @@ func BridgeSuiteFacts() map[string]cirecord.SuiteFacts {
 		"100": {
 			Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: "100",
 			Attempts: []cirecord.Attempt{{Number: 1, StartedAt: CiSuiteStartedAt}},
+		},
+	}
+}
+
+func SettledBridgeFixture(conclusion string) cirecord.State {
+	state := cirecord.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: HeadCommit, RunsWhole: true}
+	if conclusion != "" {
+		state.Checks = map[string]cirecord.Check{"runme": {
+			Name: "runme", AppID: contracts.GithubActionsAppID, SuiteID: "100", CheckRunID: 23, Status: "completed", Conclusion: conclusion,
+			StartedAt: CiRunStartedAt, CompletedAt: CiRunCompletedAt, ObservedAt: CiRunCompletedAt,
+		}}
+		state.SuiteFacts = BridgeSuiteFacts()
+	}
+	state.SettledHash = state.Hash()
+	return state
+}
+
+func LegacyBridgeRun(sha string, held ...map[string]any) GitHubRoute {
+	return GitHubRoute{
+		Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs",
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			runs := []map[string]any{}
+			if r.PathValue("sha") == sha {
+				runs = append(runs, held...)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": runs, "total_count": len(runs)})
 		},
 	}
 }

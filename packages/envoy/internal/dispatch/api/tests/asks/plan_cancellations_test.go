@@ -243,14 +243,14 @@ func TestCancelAllTaskPlanKeepsAnAgreedPendingCheckOpen(t *testing.T) {
 	}
 }
 
-func prepareCancelAllClose(t *testing.T, rig testserver.CloseRig) {
+func prepareCancelAllClose(t *testing.T, rig testserver.VerifiedCloseRig) {
 	t.Helper()
 	rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 	rig.ProtectedMerge(t, 70)
 	rig.SeedAttempt(t, "delivered", uuid.NewString(), uuid.NewString(), `{"repository":"`+apitest.CloseRepo+`","number":70}`)
 }
 
-func selectCancelAllPlan(t *testing.T, rig testserver.CloseRig) {
+func selectCancelAllPlan(t *testing.T, rig testserver.VerifiedCloseRig) {
 	t.Helper()
 	prior, plan := uuid.NewString(), uuid.NewString()
 	apitest.WantStatus(t, "select the two remaining tasks", rig.PutPlan(t, prior, map[string]any{

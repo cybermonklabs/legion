@@ -231,10 +231,10 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 			Want: "approved at 0",
 		},
 		{
-			Name: "fallbackMarkedVersionsSQL",
+			Name: "fallbackMarksSQL",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				var before, now string
-				err := tx.QueryRow(ctx, core.FallbackMarkedVersionsSQLForTest, []string{document.ID}, []string{kept}, []string{"acme/widgets"}, []string{textsCommit}, []int32{3}).
+				err := tx.QueryRow(ctx, core.FallbackMarksSQLForTest("$1", "$2", "$3", "$4", "$5"), []string{document.ID}, []string{kept}, []string{"acme/widgets"}, []string{textsCommit}, []int32{3}).
 					Scan(nil, nil, nil, &before, &now, nil, nil, nil, nil)
 				return before + "\n" + now, err
 			},

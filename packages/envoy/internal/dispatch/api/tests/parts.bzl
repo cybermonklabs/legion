@@ -186,6 +186,18 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:9600"],
     ),
+    "close_differential_cold_test": _part(
+        ["close_differential_cold"],
+        check = _SKIPS_CHECK,
+    ),
+    "close_differential_paths_test": _part(
+        ["close_differential_paths"],
+        check = _SKIPS_CHECK,
+    ),
+    "close_differential_warm_test": _part(
+        ["close_differential_warm"],
+        check = _SKIPS_CHECK,
+    ),
     "contracts_test": _part(
         ["contracts"],
         check = _SKIPS_CHECK,

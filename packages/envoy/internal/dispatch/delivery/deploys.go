@@ -33,8 +33,7 @@ func scanDeploy(row pgx.Row, extra ...any) (model.Deploy, error) {
 }
 
 func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]model.Deploy, error) {
-	rows, err := q.Query(ctx, `select distinct on (program) `+deployColumns+` from deploys
-		where repo = $1 order by program, deployed_at desc, id desc`, repo)
+	rows, err := q.Query(ctx, currentDeploysSQL("$1"), repo)
 	if err != nil {
 		return nil, err
 	}
@@ -48,6 +47,36 @@ func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]model.
 		deploys = append(deploys, deploy)
 	}
 	return deploys, rows.Err()
+}
+
+func currentDeploysSQL(repo string) string {
+	return `select distinct on (program) ` + deployColumns + ` from deploys
+		where repo = ` + repo + ` order by program, deployed_at desc, id desc`
+}
+
+// CurrentDeploysSQL is a scalar jsonb expression of CurrentDeploys' answer for each repository of
+// repos, an SQL text[] expression, keyed by the repository as repos names it, for a caller that
+// reads it in its own statement; DecodeCurrentDeploys reads its value.
+func CurrentDeploysSQL(repos string) string {
+	return `(select coalesce(jsonb_object_agg(wanted.repo, (
+			select coalesce(jsonb_agg(jsonb_build_object('id', held.id, 'repo', held.repo, 'program', held.program,
+				'commit', held.commit_sha, 'deployed_at', held.deployed_at, 'source', held.source, 'run_id', held.run_id,
+				'run_attempt', held.run_attempt, 'url', held.url, 'recorded_at', held.recorded_at, 'recorded_by', held.recorded_by,
+				'generation', held.generation, 'image_digest', held.image_digest, 'config_fingerprint', held.config_fingerprint)
+				order by held.program), '[]'::jsonb)
+			from (` + currentDeploysSQL("wanted.repo") + `) held
+		)), '{}'::jsonb)
+		from (select distinct unnest(` + repos + `::text[]) as repo) wanted)`
+}
+
+// DecodeCurrentDeploys is CurrentDeploys' answer for each repository from a value of
+// CurrentDeploysSQL.
+func DecodeCurrentDeploys(raw []byte) (map[string][]model.Deploy, error) {
+	var deploys map[string][]model.Deploy
+	if err := json.Unmarshal(raw, &deploys); err != nil {
+		return nil, fmt.Errorf("read the current deploys: %w", err)
+	}
+	return deploys, nil
 }
 
 func currentDeploy(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {

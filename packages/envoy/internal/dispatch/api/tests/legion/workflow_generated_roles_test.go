@@ -579,7 +579,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	if pin := confirmed.Placement; pin == nil || pin.Repository != apitest.SettlementRepo || pin.PullRequest != first.number || pin.Revision != first.landed {
 		t.Fatalf("production launch placement %+v does not pin the protected delivery", confirmed.Placement)
 	}
-	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	close := testserver.VerifiedCloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 	observe(first, firstAttempt)
 	if fault != omitReviewerDelivery {
 		observe(second, secondAttempt)

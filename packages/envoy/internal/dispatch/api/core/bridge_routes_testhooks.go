@@ -166,7 +166,7 @@ const KindLogForTest = KindLogForAPI
 
 const KindStreamForTest = KindStreamForAPI
 
-var MarkCISupersessionForTest = markCISupersession
+var MarkCISupersessionForTest = MarkCISupersession
 
 const MaxEventIDsForTest = MaxEventIDs
 
@@ -178,8 +178,8 @@ func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts 
 	return &CallerKindFacts{Auth: f.Auth, code: f.Code, LateGate: f.LateGate, LateRefuses: f.LateRefuses, LateRefusesUnlisted: f.LateRefusesUnlisted, Message: f.Message, Name: f.Name, OwnSession: f.OwnSession, Refuses: f.Refuses, RefusesUnlisted: f.RefusesUnlisted, Services: f.Services}
 }
 
-func NewCiSupersedingRunForTest(f CiSupersedingRunFieldsForTest) *ciSupersedingRun {
-	return &ciSupersedingRun{Id: f.Id, outcome: f.Outcome}
+func NewCiSupersedingRunForTest(f CiSupersedingRunFieldsForTest) *CiSupersedingRun {
+	return &CiSupersedingRun{Id: f.Id, outcome: f.Outcome}
 }
 
 func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptions {

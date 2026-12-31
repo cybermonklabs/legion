@@ -164,10 +164,13 @@ export const issueFieldWrites = ({
         "Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
         "and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
         "longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
-        "closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
+        "closes as before. A status change's dry run does not confirm its answers against stored state, so it can answer 200 where the status change then refuses. A real status change checks all " +
         "issues it would close before changing any status. Document versions settled before a recheck are saved even " +
-        "if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
-        "409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks; " +
+        "if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED: on every attempt an input of the checks changed while Dispatch " +
+        "read it, such as a check result, a deploy or a pull request, or Dispatch could not confirm the check answers against " +
+        "stored state. " +
+        "409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks, or the " +
+        "repository the issue resolves to while those pull requests stay the same; " +
         "save the links, repository, or parent first, then retry. " +
         "The example is for the CLI. The version 1 catalogue forwards arguments as supplied. Its PATCH takes a nested rank object and structured external_links. " +
         "To change children, use --include-children or --unlink-children, not both. " +

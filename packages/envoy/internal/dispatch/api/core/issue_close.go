@@ -160,6 +160,14 @@ type issueCloseRequest struct {
 	sees       func(project string) bool
 	byToken    bool
 	Record     *IssueCloseRecord `json:"-" dispatch:"private"`
+	revision   *delivery.IssueRevision
+}
+
+func (c *issueCloseRequest) reached() int64 {
+	if c.revision == nil {
+		return c.Expected
+	}
+	return c.revision.At
 }
 
 func (c *issueCloseRequest) needsManagingParent() bool {
@@ -173,6 +181,36 @@ func (c *issueCloseRequest) authorize(ctx context.Context, q Queryer, writer Iss
 	return authorizeManagingParentClose(ctx, q, writer, key, project, parent)
 }
 
+var errCloseRequestAnswered = errors.New("another copy of the close request already answered it")
+
+func (c *issueCloseRequest) authorizeAgain(ctx context.Context, q Queryer, writer IssueWriter, key string, ordinary CloseAuthority) error {
+	var project string
+	var parent *string
+	if err := q.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	held, found, err := c.readHeld(ctx, q, key)
+	if err != nil {
+		return err
+	}
+	if !found {
+		if c.parentOnly {
+			return authorizeManagingParentClose(ctx, q, writer, key, project, parent)
+		}
+		return ordinary(ctx)
+	}
+	if err := c.authorize(ctx, q, writer, key, project, parent, held, true); err != nil {
+		return err
+	}
+	if err := c.refuseChangedRequest(held); err != nil {
+		return err
+	}
+	c.Record = &held
+	return errCloseRequestAnswered
+}
+
 func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
 	if c == nil {
 		return &model.IssueCloseMark{Disposition: model.IssueCloseOrdinary, Actor: actor}
@@ -184,7 +222,7 @@ func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
 }
 
 func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model.Issue, c *issueCloseRequest,
-	read *verifiedCloseCheckRead, writer IssueWriter,
+	read *VerifiedCloseCheckRead, writer IssueWriter,
 ) (bool, error) {
 	held, found, err := c.readHeld(ctx, tx, before.Key)
 	if err != nil {
@@ -205,7 +243,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	switch {
 	case before.Status == "done" && (c.reason == "" || c.Expected == record.Revision):
 		record.Outcome = closeOutcomeAlreadyClosed
-	case c.Expected != record.Revision:
+	case c.reached() != record.Revision:
 		result := "stays open"
 		if before.Status == "done" {
 			result = "is already closed"
@@ -213,7 +251,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		record.refuse(apicode.CloseRevisionStale, fmt.Sprintf("%s %s: its revision is %d, not the %d this close expected. "+
 			"Read the issue again and close it at its current revision under a new request_id.", before.Key, result, record.Revision, c.Expected))
 	default:
-		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.sees, c.Inclusions)
+		blockers, err := s.verifiedCloseBlockers(ctx, tx, before, read, c.sees, c.Inclusions)
 		if err != nil {
 			return false, err
 		}
@@ -270,15 +308,16 @@ func (c *issueCloseRequest) queueClosed(b *store.WriteBatch, key string) {
 	})
 }
 
-type closeBlock struct {
+type CloseBlock struct {
 	code          apicode.Code
 	keys          []string
 	count         int
 	reason        string
 	reasonDetails []closeReasonDetail
+	ofChecks      bool
 }
 
-func (block closeBlock) Blocker() IssueCloseBlocker {
+func (block CloseBlock) Blocker() IssueCloseBlocker {
 	keys := block.keys
 	if keys == nil {
 		keys = []string{}
@@ -297,17 +336,17 @@ func namedAndCounted(keys []string, hidden int) string {
 	return fmt.Sprintf("%s and %d more it cannot name", named, hidden)
 }
 
-func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []displaymodel.CheckBlock, sees func(string) bool,
+func CloseBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []displaymodel.CheckBlock, sees func(string) bool,
 	inclusions map[workflowstore.MergeInclusion]bool,
-) ([]closeBlock, error) {
-	var blocks []closeBlock
+) ([]CloseBlock, error) {
+	var blocks []CloseBlock
 	children, err := openChildren(ctx, q, before.Key)
 	if err != nil {
 		return nil, err
 	}
 	if len(children) > 0 {
 		reason, named := CloseChildReason(before.Key, children, sees)
-		blocks = append(blocks, closeBlock{code: apicode.CloseChildOpen, keys: named, count: len(children), reason: reason, reasonDetails: children})
+		blocks = append(blocks, CloseBlock{code: apicode.CloseChildOpen, keys: named, count: len(children), reason: reason, reasonDetails: children})
 	}
 	workflow, err := workflowstore.ReadTaskWorkflowForClose(ctx, q, before.Key, inclusions)
 	if err != nil {
@@ -335,25 +374,25 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 		}
 	}
 	if len(open) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open, count: len(open),
+		blocks = append(blocks, CloseBlock{code: apicode.ClosePullRequestOpen, keys: open, count: len(open),
 			reason: fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))})
 	}
 	missing, deliveryReasons := undeliveredPlannedMerges(workflow)
-	var deliveryBlock *closeBlock
+	var deliveryBlock *CloseBlock
 	switch {
 	case len(missing) > 0:
-		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: missing, count: len(missing),
+		deliveryBlock = &CloseBlock{code: apicode.CloseDeliveryMissing, keys: missing, count: len(missing),
 			reason: fmt.Sprintf("%s stays open: %s", before.Key, strings.Join(deliveryReasons, " "))}
 	case protected:
 	case len(intermediate) > 0:
-		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: intermediate, count: len(intermediate),
+		deliveryBlock = &CloseBlock{code: apicode.CloseDeliveryMissing, keys: intermediate, count: len(intermediate),
 			reason: fmt.Sprintf("%s stays open: delivery is pending.", before.Key)}
 		if len(unprotected) > 0 {
 			deliveryBlock.reason = fmt.Sprintf("%s stays open: %s have no recorded merge commit into their repositories' default branches.",
 				before.Key, strings.Join(unprotected, ", "))
 		}
 	case len(checks) == 0:
-		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing,
+		deliveryBlock = &CloseBlock{code: apicode.CloseDeliveryMissing, ofChecks: true,
 			reason: fmt.Sprintf("%s stays open: no pull request of it merged into its repository's default branch with a merge commit, "+
 				"and it has no Verification check that can deliver document-only work.", before.Key)}
 	}
@@ -378,11 +417,11 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	failed, pending := closeCheckVerdicts(checks)
 	closeProductionChecks(workflow, &failed, &pending)
 	if len(failed.keys) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys),
+		blocks = append(blocks, CloseBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys), ofChecks: true,
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
 	}
 	if len(pending.keys) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys, count: len(pending.keys),
+		blocks = append(blocks, CloseBlock{code: apicode.CloseCheckPending, keys: pending.keys, count: len(pending.keys), ofChecks: true,
 			reason: fmt.Sprintf("%s stays open: its checks %s have no standing pass.", before.Key, strings.Join(pending.named, ", "))})
 	}
 	lateResults, err := RetainedCheckDefectIDs(ctx, q, before.Key, nil, false)
@@ -390,7 +429,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 		return nil, err
 	}
 	if defects := closeDefectRule(workflow, lateResults); len(defects) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.CloseDefectOpen, keys: defects, count: len(defects),
+		blocks = append(blocks, CloseBlock{code: apicode.CloseDefectOpen, keys: defects, count: len(defects),
 			reason: fmt.Sprintf("%s stays open: its defects %s still need tasks. Every task naming a defect must be delivered or cancelled with a recorded reason.", before.Key, strings.Join(defects, ", "))})
 	}
 	asks, err := closeAskRule(ctx, q, before.Key)
@@ -398,7 +437,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 		return nil, err
 	}
 	if len(asks) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.CloseAskOpen, keys: asks, count: len(asks),
+		blocks = append(blocks, CloseBlock{code: apicode.CloseAskOpen, keys: asks, count: len(asks),
 			reason: fmt.Sprintf("%s stays open: its asks %s are neither answered nor resolved.", before.Key, strings.Join(asks, ", "))})
 	}
 	return blocks, nil
@@ -672,47 +711,33 @@ func CloseChildReason(issue string, children []closeReasonDetail, sees func(stri
 	return fmt.Sprintf("%s stays open: its children %s are not done.", issue, namedAndCounted(named, hidden)), named
 }
 
-type verifiedCloseCheckRead struct {
-	inputs       closeCheckInputs
-	comparisons  closeCheckComparisons
-	exactCommits map[[3]string]delivery.BranchAnswer
-	checks       []displaymodel.CheckBlock
+type VerifiedCloseCheckRead struct {
+	Close        *CloseCheckRead                     `json:"-" dispatch:"private"`
+	ExactCommits map[[3]string]delivery.BranchAnswer `json:"-" dispatch:"private"`
+	Checks       []displaymodel.CheckBlock           `json:"-" dispatch:"private"`
+	mainRefused  bool
 }
 
-func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (*verifiedCloseCheckRead, error) {
-	pool, err := s.ReadyPool()
+func (s *Server) VerifiedCloseChecksOf(ctx context.Context, pool *store.Pool, issueKey string) (closeCheckInputs, []displaymodel.CheckBlock, error) {
+	inputs, artifact, err := s.ReadCloseCheckInputs(ctx, pool, issueKey, true)
+	if err != nil || artifact.ID == "" || (inputs.approvalRequired && inputs.approvedVersion == 0) {
+		return inputs, nil, err
+	}
+	projection, err := s.closeVerification(ctx, inputs)
 	if err != nil {
-		return nil, err
+		return inputs, nil, err
 	}
-	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(pool)); err != nil || !open {
-		return nil, err
-	}
-	inputs, artifact, err := s.closeCheckInputsFor(ctx, pool, issueKey, true)
-	if err != nil {
-		return nil, err
-	}
-	read := &verifiedCloseCheckRead{inputs: inputs}
-	if artifact.ID == "" || (inputs.approvalRequired && inputs.approvedVersion == 0) {
-		return read, nil
-	}
-	var projection *IssueStateVerification
-	var checks []displaymodel.CheckBlock
-	if inputs.approvedVersion != 0 {
-		checks, err = ApprovedCheckBlocks(ctx, pool, artifact.ID, inputs.approvedVersion, "", nil)
-	} else if projection, err = liveVerification(ctx, s.Deps.Docs, artifact.ID); err == nil {
-		checks, err = projectedCheckBlocks(ctx, pool, projection, nil)
-	}
+	checks, err := preparedCheckBlocks(ctx, pool, artifact, nil, projection, inputs.approvedVersion)
 	if err != nil || len(checks) == 0 {
-		return read, err
+		return inputs, nil, err
 	}
-	addressChecks(checks, artifact)
 	results, err := LoadCheckResults(ctx, pool, artifact.ID)
 	if err != nil {
-		return nil, err
+		return inputs, nil, err
 	}
 	retractions, err := LoadCheckResultRetractions(ctx, pool, artifact.ID)
 	if err != nil {
-		return nil, err
+		return inputs, nil, err
 	}
 	for i := range checks {
 		checks[i].Results = results[checks[i].BlockID]
@@ -723,59 +748,124 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 			}
 		}
 	}
+	return inputs, checks, nil
+}
+
+func (s *Server) VerifiedCloseReader(ctx context.Context, issueKey string, inputs closeCheckInputs) (context.Context, *ComparisonReader, func(), error) {
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
+	release := func() {}
 	if s.Deps.ResultsGitHubForAPI() != nil {
 		if err := s.TakeResultsRead(ctx); err != nil {
-			return nil, err
+			return ctx, nil, release, err
 		}
-		defer func() { <-s.ResultsReads }()
+		release = func() { <-s.ResultsReads }
 	}
 	var repo *string
 	if inputs.basis.repo != "" {
 		repo = &inputs.basis.repo
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
 	reader := NewComparisonReader(s, NoCommitNamed, true, map[string]RepositoryAnswer{issueKey: {Repo: repo, answered: true}})
-	if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
-		return nil, err
-	}
-	reader.learn(ctx, checks)
-	reader.headCI, err = s.DeriveCIResults(ctx, reader, issueKey, checks, nil)
+	return store.WithoutBeforeCommit(ctx), reader, release, nil
+}
+
+func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, authorize CloseAuthority, request *issueCloseRequest) (*VerifiedCloseCheckRead, error) {
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
 	}
-	for i := range checks {
-		if err := reader.answer(ctx, &checks[i]); err != nil {
+	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(pool)); err != nil || !open {
+		return nil, err
+	}
+	inputs, checks, err := s.VerifiedCloseChecksOf(ctx, pool, issueKey)
+	if err != nil {
+		return nil, err
+	}
+	read := &VerifiedCloseCheckRead{Close: &CloseCheckRead{Inputs: inputs, Verified: true, authorize: authorize}}
+	if len(checks) == 0 {
+		return read, nil
+	}
+	ctx, reader, release, err := s.VerifiedCloseReader(ctx, issueKey, inputs)
+	defer release()
+	if err != nil {
+		return nil, err
+	}
+	reader.Live().trace = &factTrace{blocks: cloneCheckBlocks(checks)}
+	if request.revision == nil {
+		request.revision = &delivery.IssueRevision{Issue: issueKey, At: request.Expected}
+	}
+	reader.Live().revision = request.revision
+	reader.asked = &closeKeySet{}
+	if _, err := DecideChecks(ctx, reader, issueKey, checks, nil); err != nil {
+		return nil, err
+	}
+	read.Checks = checks
+	read.ExactCommits = maps.Clone(reader.ExactCommits)
+	read.Close.Deploys = CheckedDeployReads(checks, reader.Deploys)
+	read.Close.Containing = reader.ContainingMerges
+	read.Close.Branches = maps.Clone(reader.Live().Observed)
+	read.Close.Refusal = closeChecksRefusal(issueKey, IssueCheckResults{Checks: checks})
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	before, err := s.LoadIssue(ctx, tx, issueKey)
+	if err != nil {
+		return nil, err
+	}
+	if int64(before.LastSeq) != request.reached() {
+		return nil, nil
+	}
+	blockers, err := CloseBlockers(ctx, tx, before, checks, request.sees, request.Inclusions)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		return nil, err
+	}
+	if len(blockers) > 0 {
+		read.mainRefused = true
+		if err := authorize(ctx); err != nil {
 			return nil, err
 		}
+		reader.Live().markRefusedPullsUnread(ctx, issueKey, blockers)
+		return read, nil
 	}
-	read.checks = checks
-	read.comparisons = closeCheckComparisonsOf(reader, checks)
-	read.exactCommits = reader.exactCommits
+	flushed, err := s.runCloseChecks(ctx, pool, issueKey, read.Close, reader, checks)
+	if err != nil {
+		return nil, err
+	}
+	if flushed != nil {
+		return nil, flushed
+	}
 	return read, nil
 }
 
-func (read *verifiedCloseCheckRead) readsExactBranches() bool {
-	return read != nil && len(read.exactCommits) != 0
+func (read *VerifiedCloseCheckRead) readsExactBranches() bool {
+	return read != nil && len(read.ExactCommits) != 0
 }
 
-func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *verifiedCloseCheckRead) error {
+func (s *Server) exactBranchAnswer(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
+	contains, err := s.ExactResultCommitOnBranch(ctx, repo, branch, sha)
+	switch {
+	case err != nil:
+		return delivery.BranchUnknown
+	case contains:
+		return delivery.BranchCarries
+	}
+	return delivery.BranchDoesNotCarry
+}
+
+func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *VerifiedCloseCheckRead) error {
 	ctx, cancel := s.Clock().WithTimeout(ctx, githubapp.RequestTimeout)
 	defer cancel()
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
-	for key, before := range read.exactCommits {
-		after := delivery.BranchUnknown
-		if contains, err := s.ExactResultCommitOnBranch(ctx, key[0], key[1], key[2]); err == nil {
-			after = delivery.BranchDoesNotCarry
-			if contains {
-				after = delivery.BranchCarries
-			}
-		}
-		if after != before {
+	for key, before := range read.ExactCommits {
+		if s.exactBranchAnswer(ctx, key[0], key[1], key[2]) != before {
 			return ErrStaleCloseChecks
 		}
 	}
@@ -794,13 +884,13 @@ func (read closeDeployRead) selectPrograms(rows []model.Deploy) []model.Deploy {
 	if read.implicit {
 		return rows
 	}
-	return slices.DeleteFunc(rows, func(deploy model.Deploy) bool {
+	return slices.DeleteFunc(slices.Clone(rows), func(deploy model.Deploy) bool {
 		return !slices.Contains(read.programs, deploy.Program)
 	})
 }
 
-// The close owns the reader's deployment snapshot after comparison is complete.
-func checkedDeployReads(checks []displaymodel.CheckBlock, answers map[string]currentDeploysAnswer) closeDeployReads {
+// CheckedDeployReads holds, for each repository, the deploys of answers that a check of checks reads.
+func CheckedDeployReads(checks []displaymodel.CheckBlock, answers map[string]currentDeploysAnswer) closeDeployReads {
 	if len(answers) == 0 {
 		return nil
 	}
@@ -838,7 +928,7 @@ func LockCloseReads(ctx context.Context, tx pgx.Tx, reads ...*CloseCheckRead) er
 	closes := make([]closeDeployReads, 0, len(reads))
 	for _, read := range reads {
 		if read != nil && read.Refusal == nil {
-			closes = append(closes, read.comparisons.deploys)
+			closes = append(closes, read.Deploys)
 		}
 	}
 	return lockCloseDeploys(ctx, tx, closes...)
@@ -878,38 +968,93 @@ func lockCloseDeploys(ctx context.Context, tx pgx.Tx, closes ...closeDeployReads
 	return nil
 }
 
-func (reads closeDeployReads) confirm(ctx context.Context, q Queryer) error {
-	for repo, before := range reads {
+func (read closeDeployRead) stillCurrent(current []model.Deploy) bool {
+	return slices.EqualFunc(read.before, read.selectPrograms(current), func(a, b model.Deploy) bool {
+		return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
+	})
+}
+
+// Confirm answers ErrStaleCloseChecks where a repository's current deploys are not those of its read.
+func (reads closeDeployReads) Confirm(ctx context.Context, q Queryer) error {
+	for repo, read := range reads {
 		current, err := delivery.CurrentDeploys(ctx, q, repo)
 		if err != nil {
 			return err
 		}
-		if !slices.EqualFunc(before.before, before.selectPrograms(current), func(a, b model.Deploy) bool {
-			return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
-		}) {
+		if !read.stillCurrent(current) {
 			return ErrStaleCloseChecks
 		}
 	}
 	return nil
 }
 
-func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *verifiedCloseCheckRead,
+func (s *Server) verifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *VerifiedCloseCheckRead,
 	sees func(string) bool, inclusions map[workflowstore.MergeInclusion]bool,
-) ([]closeBlock, error) {
+) ([]CloseBlock, error) {
 	if read == nil {
 		return nil, ErrStaleCloseChecks
 	}
-	inputs, _, err := s.closeCheckInputsFor(ctx, q, issue.Key, true)
+	stale := s.confirmVerifiedCloseRead(ctx, q, issue.Key, read)
+	if stale != nil && !errors.Is(stale, ErrStaleCloseChecks) {
+		return nil, stale
+	}
+	blockers, err := CloseBlockers(ctx, q, issue, read.Checks, sees, inclusions)
 	if err != nil {
 		return nil, err
 	}
-	if !read.inputs.equal(inputs) {
+	if stale != nil {
+		blockers = slices.DeleteFunc(blockers, func(block CloseBlock) bool { return block.ofChecks })
+	}
+	switch {
+	case len(blockers) > 0:
+		return blockers, nil
+	case read.mainRefused:
 		return nil, ErrStaleCloseChecks
 	}
-	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
-		return nil, err
+	return nil, stale
+}
+
+func (s *Server) confirmVerifiedCloseRead(ctx context.Context, q pgx.Tx, key string, read *VerifiedCloseCheckRead) error {
+	if !read.mainRefused {
+		if _, err := s.ConfirmCloseCheckRead(ctx, q, key, read.Close); err != nil {
+			return err
+		}
+		return nil
 	}
-	return closeBlockers(ctx, q, issue, read.checks, sees, inclusions)
+	return s.ConfirmLiveCloseRead(ctx, q, key, read.Close)
+}
+
+// ConfirmLiveCloseRead answers ErrStaleCloseChecks where the stored inputs, deploys, branch answers or
+// containing merges that the live read of key's checks took are no longer the stored ones.
+func (s *Server) ConfirmLiveCloseRead(ctx context.Context, q Queryer, key string, read *CloseCheckRead) error {
+	inputs, _, err := s.ReadCloseCheckInputs(ctx, q, key, read.Verified)
+	if err != nil {
+		return err
+	}
+	if !read.Inputs.Equal(inputs) {
+		return ErrStaleCloseChecks
+	}
+	if err := read.Deploys.Confirm(ctx, q); err != nil {
+		return err
+	}
+	if err := s.confirmStoredBranches(ctx, q, read.Branches); err != nil {
+		return err
+	}
+	return ConfirmContainingMerges(ctx, q, read.Containing)
+}
+
+func (s *Server) confirmStoredBranches(ctx context.Context, q Queryer, read map[delivery.CloseBranchQuery]delivery.BranchAnswer) error {
+	now := s.ResultsNow()
+	for key, before := range read {
+		current, err := delivery.StoredBranchAnswer(ctx, q, key.Repo, key.Branch, key.Commit, now)
+		if err != nil {
+			return err
+		}
+		if current != before {
+			return ErrStaleCloseChecks
+		}
+	}
+	return nil
 }
 
 type closeCheckList struct {

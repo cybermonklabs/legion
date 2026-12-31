@@ -340,7 +340,7 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 	t.Parallel()
 	const repo, block, job = "acme/widgets", "fixture", "runme"
 	listener := &apitest.ListenerBridgeFixture{}
-	listener.Set(settledBridgeFixture(""), true, nil)
+	listener.Set(apitest.SettledBridgeFixture(""), true, nil)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: listener, StagedCI: true})
 	rig := apitest.NewCIRecordRig(t)
 	rig.Attach(database.Pool)
@@ -397,7 +397,7 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 		t.Fatalf("the later pass did not replace the failure marker: marker=%d run=%d err=%v", marked, supersedingRun, err)
 	}
 	apitest.WriteHead(t, database, repo, 71, apitest.HeadCommit, "closed", issue.Key)
-	if err := delivery.RecordMergedHeadCI(t.Context(), database.Pool, repo, 70, apitest.HeadCommit, settledBridgeFixture("success"), "settlement"); err != nil {
+	if err := delivery.RecordMergedHeadCI(t.Context(), database.Pool, repo, 70, apitest.HeadCommit, apitest.SettledBridgeFixture("success"), "settlement"); err != nil {
 		t.Fatal(err)
 	}
 	rig.ActionsRun(repo, apitest.HeadCommit, job, 24, 24, "in_progress", "", later.Add(time.Hour).Format(time.RFC3339), "")
@@ -448,7 +448,7 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) {
 		t.Parallel()
 		f := &apitest.ListenerBridgeFixture{}
-		f.Set(settledBridgeFixture(""), true, nil)
+		f.Set(apitest.SettledBridgeFixture(""), true, nil)
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 		issue := testserver.IssueInRepository(t, handler, "CIGATE", repo, "Gate keeps record gaps distinct from read errors")
 		apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
@@ -477,7 +477,7 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
 			t.Errorf("hard listener read error with fallback: %+v (%v); want Read=false, failing [%s], not record_undecided", got, err, block)
 		}
-		pending := settledBridgeFixture("")
+		pending := apitest.SettledBridgeFixture("")
 		pending.Checks = map[string]cirecord.Check{job: {
 			Name: job, AppID: contracts.GithubActionsAppID, SuiteID: "100", CheckRunID: 25,
 			Status: "in_progress", StartedAt: apitest.CiRunStartedAt, ObservedAt: apitest.CiRunCompletedAt,
@@ -542,7 +542,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 				rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: apitest.HeadCommit, ID: 301, AppID: ciCodeQLAppID,
 					AppSlug: ciCodeQLAppSlug, Count: 1, StartedAt: apitest.CiTime(t, apitest.CiSuiteStartedAt)})
 			} else {
-				state := settledBridgeFixture("")
+				state := apitest.SettledBridgeFixture("")
 				state.Checks = map[string]cirecord.Check{"CodeQL": {
 					Name: "CodeQL", AppID: "57789", SuiteID: "301", CheckRunID: 31,
 					Status: "completed", Conclusion: "skipped", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
@@ -602,7 +602,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 				}
 				eventView.repo, eventView.sha, eventView.saved = repo, apitest.HeadCommit, &saved
 			} else {
-				failed := settledBridgeFixture("")
+				failed := apitest.SettledBridgeFixture("")
 				failed.Checks = map[string]cirecord.Check{"CodeQL": {
 					Name: "CodeQL", AppID: "57789", SuiteID: "302", CheckRunID: 32,
 					Status: "completed", Conclusion: "failure", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
@@ -613,7 +613,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 				if _, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 					t.Fatal(err)
 				}
-				skipped := settledBridgeFixture("")
+				skipped := apitest.SettledBridgeFixture("")
 				skipped.Checks = map[string]cirecord.Check{"CodeQL": {
 					Name: "CodeQL", AppID: "57789", SuiteID: "301", CheckRunID: 31,
 					Status: "completed", Conclusion: "skipped", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,

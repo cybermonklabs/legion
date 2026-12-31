@@ -3,7 +3,11 @@
 package apitest
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,5 +109,75 @@ func (tc matchingMergeHeadCase) Seed(t *testing.T, database *store.Store, repo, 
 	}
 	if tc.otherRepo != "" {
 		WriteHeadOnBase(t, database, tc.otherRepo, number+1, tc.Merge, "open", "", "main")
+	}
+}
+
+const (
+	MergedOrderF70 = "7070707070707070707070707070707070707070"
+	MergedOrderF71 = "7171717171717171717171717171717171717171"
+	MergedOrderM70 = "a070a070a070a070a070a070a070a070a070a070"
+	MergedOrderM71 = "a071a071a071a071a071a071a071a071a071a071"
+	MergedOrderT1  = "2026-11-20T11:00:00Z"
+	MergedOrderT2  = "2026-11-20T12:00:00Z"
+)
+
+type MergedOrderPulls struct {
+	mu    sync.Mutex
+	Pulls map[string]map[string]any
+}
+
+func (p *MergedOrderPulls) Set(number int, pull map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.Pulls[fmt.Sprint(number)] = pull
+}
+
+func (p *MergedOrderPulls) Serve(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	pull, held := p.Pulls[r.PathValue("number")]
+	p.mu.Unlock()
+	if !held {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+		return
+	}
+	body, err := json.Marshal(pull)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(body)
+}
+
+func MergedPull(issue string, number int, head, merge, mergedAt string) map[string]any {
+	const repo = "acme/widgets"
+	repositoryID, pullID := TestPullIDs(repo, number)
+	repository := map[string]any{"id": repositoryID, "full_name": repo}
+	return map[string]any{
+		"id": pullID, "number": number, "title": issue + ": a change", "body": "",
+		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
+		"user":     map[string]any{"login": "alice"}, "labels": []any{},
+		"state": "closed", "merged": true, "merged_at": mergedAt, "merge_commit_sha": merge,
+		"created_at": "2026-11-20T09:00:00Z", "updated_at": mergedAt,
+		"head": map[string]any{"ref": "legion/" + issue, "sha": head, "repo": repository},
+		"base": map[string]any{"ref": "main", "repo": repository},
+	}
+}
+
+func WriteMergeWithNoTime(t *testing.T, database *store.Store, number int, head, issueKey string) {
+	t.Helper()
+	attributed := issueKey
+	if err := delivery.UpsertPullRequestHead(context.Background(), database.Pool, nil, WithTestPullIDs(delivery.PullRequestHead{
+		Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: "legion/" + issueKey,
+		BaseRef: "main", State: "merged", IssueKey: &attributed, AttributionSource: "title",
+		AttributionComplete: true, Title: issueKey + ": a change",
+		URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+	})); err != nil {
+		t.Fatalf("store the merge of acme/widgets#%d: %v", number, err)
+	}
+	if _, err := database.Pool.Exec(context.Background(),
+		`update pull_request_heads set attribution_rule = $3 where repo = $1 and number = $2`,
+		"acme/widgets", number, delivery.AttributionRuleVersion-1); err != nil {
+		t.Fatalf("judge acme/widgets#%d by the rule before this build's: %v", number, err)
 	}
 }

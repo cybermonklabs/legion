@@ -36,7 +36,75 @@ type CheckStateSubject struct {
 	Current      bool                    `json:"-" dispatch:"private"`
 }
 
+type checkStateOpenPull struct {
+	repo            string
+	number          int
+	branch, rowRepo string
+}
+
+type checkStateFormer struct {
+	pull checkStateOpenPull
+	head string
+}
+
+func checkStateOpenPulls(heads []delivery.AttributedHead) []checkStateOpenPull {
+	var pulls []checkStateOpenPull
+	for _, head := range heads {
+		if head.Open {
+			pulls = append(pulls, checkStateOpenPull{repo: head.Repo, number: head.Number, branch: head.ApplicabilityBranch(), rowRepo: head.RowRepo()})
+		}
+	}
+	return pulls
+}
+
+func formerHeadsSQL(pulls string) string {
+	return `with pulls as (
+			select p.repo, p.number, p.branch, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
+			from ` + pulls + ` as p (repo, number, branch, row_repo)
+		)
+		select p.repo, p.number, f.head_sha, p.branch, p.row_repo
+		from pulls p
+		join pull_request_former_heads f on lower(f.repo) = any(p.spellings) and f.number = p.number
+		cross join lateral (
+			select max(greatest(h.closed_at, h.opened_at)) as cutoff
+			from pull_request_heads h where lower(h.repo) = any(p.spellings) and h.number = p.number
+		) lifetime
+		where lifetime.cutoff is null or (f.event_at is not null and f.event_at > lifetime.cutoff)
+		order by p.repo, p.number, f.head_sha`
+}
+
+func readFormerHeads(ctx context.Context, q Queryer, pulls []checkStateOpenPull) ([]checkStateFormer, error) {
+	if len(pulls) == 0 {
+		return nil, nil
+	}
+	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
+	branches, rowRepos := make([]string, len(pulls)), make([]string, len(pulls))
+	for index, pull := range pulls {
+		repos[index], numbers[index], branches[index], rowRepos[index] = pull.repo, pull.number, pull.branch, pull.rowRepo
+	}
+	rows, err := q.Query(ctx, formerHeadsSQL(`unnest($1::text[], $2::int[], $3::text[], $4::text[])`), repos, numbers, branches, rowRepos)
+	if err != nil {
+		return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
+	}
+	formers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (checkStateFormer, error) {
+		var f checkStateFormer
+		return f, row.Scan(&f.pull.repo, &f.pull.number, &f.head, &f.pull.branch, &f.pull.rowRepo)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
+	}
+	return formers, nil
+}
+
 func CheckStateSubjects(ctx context.Context, q Queryer, heads []delivery.AttributedHead) ([]CheckStateSubject, error) {
+	formers, err := readFormerHeads(ctx, q, checkStateOpenPulls(heads))
+	if err != nil {
+		return nil, err
+	}
+	return checkStateSubjectsOf(heads, formers), nil
+}
+
+func checkStateSubjectsOf(heads []delivery.AttributedHead, formers []checkStateFormer) []CheckStateSubject {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*CheckStateSubject{}
 	var order []subjectKey
@@ -56,48 +124,13 @@ func CheckStateSubjects(ctx context.Context, q Queryer, heads []delivery.Attribu
 		subject.PullRequests = append(subject.PullRequests, pr)
 		subject.Current = subject.Current || !pr.IsFormer
 	}
-	var repos, branches, rowRepos []string
-	var numbers []int
 	for _, head := range heads {
 		if head.Open {
-			branch, rowRepo := head.ApplicabilityBranch(), head.RowRepo()
-			add(head.Repo, head.HeadSHA, checkStatePullRequest{Number: head.Number, Branch: branch, RowRepo: rowRepo, WholeRead: head.CIReadWholeSHA, WholeAsks: head.CIReadWholeAsks})
-			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
-			branches, rowRepos = append(branches, branch), append(rowRepos, rowRepo)
+			add(head.Repo, head.HeadSHA, checkStatePullRequest{Number: head.Number, Branch: head.ApplicabilityBranch(), RowRepo: head.RowRepo(), WholeRead: head.CIReadWholeSHA, WholeAsks: head.CIReadWholeAsks})
 		}
 	}
-	if len(repos) > 0 {
-		rows, err := q.Query(ctx, `
-			with pulls as (
-				select p.repo, p.number, p.branch, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
-				from unnest($1::text[], $2::int[], $3::text[], $4::text[]) as p (repo, number, branch, row_repo)
-			)
-			select p.repo, p.number, f.head_sha, p.branch, p.row_repo
-			from pulls p
-			join pull_request_former_heads f on lower(f.repo) = any(p.spellings) and f.number = p.number
-			cross join lateral (
-				select max(greatest(h.closed_at, h.opened_at)) as cutoff
-				from pull_request_heads h where lower(h.repo) = any(p.spellings) and h.number = p.number
-			) lifetime
-			where lifetime.cutoff is null or (f.event_at is not null and f.event_at > lifetime.cutoff)
-			order by p.repo, p.number, f.head_sha`, repos, numbers, branches, rowRepos)
-		if err != nil {
-			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
-		}
-		type former struct {
-			repo, head, branch, rowRepo string
-			number                      int
-		}
-		formers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (former, error) {
-			var f former
-			return f, row.Scan(&f.repo, &f.number, &f.head, &f.branch, &f.rowRepo)
-		})
-		if err != nil {
-			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
-		}
-		for _, f := range formers {
-			add(f.repo, f.head, checkStatePullRequest{Number: f.number, Branch: f.branch, RowRepo: f.rowRepo, IsFormer: true})
-		}
+	for _, f := range formers {
+		add(f.pull.repo, f.head, checkStatePullRequest{Number: f.pull.number, Branch: f.pull.branch, RowRepo: f.pull.rowRepo, IsFormer: true})
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
 		if byRepo := strings.Compare(a.repo, b.repo); byRepo != 0 {
@@ -113,7 +146,7 @@ func CheckStateSubjects(ctx context.Context, q Queryer, heads []delivery.Attribu
 		})
 		subjects = append(subjects, *subject)
 	}
-	return subjects, nil
+	return subjects
 }
 
 func ReadReviewCIEvidence(ctx context.Context, q store.Queryer, repo, head string) (workflowstore.ReviewCIEvidence, error) {

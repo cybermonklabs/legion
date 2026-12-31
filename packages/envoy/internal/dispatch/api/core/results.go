@@ -79,13 +79,15 @@ type ResultsView struct {
 	Standing      bool   `json:"-" dispatch:"private"`
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
-	QueueWriters  bool   `json:"-" dispatch:"private"`
+	closeChecks   bool
+	selected      *closeCheckInputs
+	QueueWriters  bool `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
 	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
-		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.wholeReads); flushErr != nil {
+		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.wholeReads()); flushErr != nil {
 			return IssueCheckResults{}, nil, flushErr
 		}
 	}
@@ -115,15 +117,21 @@ func (s *Server) discoverIssueChecks(
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
+	if view.selected != nil && (!held || artifact.ID != view.selected.artifact) {
+		return IssueCheckResults{}, nil, ErrStaleCloseChecks
+	}
 	body := IssueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
 		return body, nil, nil
 	}
 	var checks []displaymodel.CheckBlock
-	if atCut {
+	switch {
+	case atCut:
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
-	} else {
-		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
+	case projection != nil:
+		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, artifact, trees, projection, view.selected.approvedVersion)
+	default:
+		checks, err = CheckBlocksOf(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees)
 	}
 	if err != nil {
 		return IssueCheckResults{}, nil, err
@@ -168,22 +176,23 @@ func (s *Server) discoverIssueChecks(
 		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
 			return IssueCheckResults{}, reader, err
 		}
+		live := reader.Live()
+		if view.closeChecks {
+			live.trace = &factTrace{blocks: cloneCheckBlocks(checks)}
+			reader.asked = &closeKeySet{}
+		}
 		if gate != nil {
-			reader.gateHeads = gate.Heads
+			live.gateHeads = gate.Heads
 		}
 		reader.learn(ctx, checks)
 		if finishLearning != nil {
 			finishLearning()
 		}
-		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
-		if err != nil {
-			return IssueCheckResults{}, nil, err
-		}
-		reader.headCI = headCI
-		for index := range checks {
-			if err := reader.answer(ctx, &checks[index]); err != nil {
-				return IssueCheckResults{}, reader, err
+		if ciDerived, err := decideLearnedChecks(ctx, reader, issueKey, checks, gate); err != nil {
+			if !ciDerived {
+				return IssueCheckResults{}, nil, err
 			}
+			return IssueCheckResults{}, reader, err
 		}
 	}
 	if view.Check != "" {
@@ -229,6 +238,25 @@ func SwitchedRunBranch(run string) string {
 
 func ValidResultRunBranch(branch string) bool {
 	return branch != "" && branch != "HEAD" && !commitid.Valid(branch) && !strings.ContainsFunc(branch, unicode.IsSpace)
+}
+
+func DecideChecks(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (ciDerived bool, err error) {
+	reader.learn(ctx, checks)
+	return decideLearnedChecks(ctx, reader, issueKey, checks, gate)
+}
+
+func decideLearnedChecks(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (ciDerived bool, err error) {
+	headCI, err := deriveCIResults(ctx, reader, issueKey, checks, gate)
+	if err != nil {
+		return false, err
+	}
+	reader.headCI = headCI
+	for index := range checks {
+		if err := reader.answer(ctx, &checks[index]); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
 }
 
 func keepStandingResults(check *displaymodel.CheckBlock) {
@@ -339,9 +367,13 @@ func (input CheckResultInput) Refusal() error {
 	return nil
 }
 
-var VerificationDocumentQuery = `select ` + docs.ArtifactColumns +
-	RoleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "$1", model.ArtifactRoleVerification) + `
-		and ($2 = '' or slug = $2)` + RoleHolderFirst
+var VerificationDocumentQuery = verificationDocumentSQL(docs.ArtifactColumns, "$1", "$2")
+
+func verificationDocumentSQL(columns, issue, slug string) string {
+	return `select ` + columns +
+		RoleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, issue, model.ArtifactRoleVerification) + `
+		and (` + slug + ` = '' or slug = ` + slug + `)` + RoleHolderFirst
+}
 
 var verificationDocumentQueryAtCut = `
 		select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + `

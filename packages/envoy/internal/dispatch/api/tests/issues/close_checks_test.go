@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,11 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func closeCheckPatch(t *testing.T, handler http.Handler, issue, status string) *httptest.ResponseRecorder {
@@ -1141,6 +1144,201 @@ func TestAStatusChangeDryRunStoresNoHeadItDiscovers(t *testing.T) {
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
 }
 
+// A dry run answers from its one read and confirms nothing, so inputs that change while a close
+// would confirm leave its answer as its read gave it.
+func TestAStatusChangeDryRunConfirmsNothing(t *testing.T) {
+	t.Parallel()
+	handler, database, served, fake := testserver.ReadThroughGitHub(t, apitest.CloseCheckRepo)
+	issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A dry run answers from its one read").Key
+	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+	apitest.CloseCheckStoredMerge(t, database, issue)
+	testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.HeadCommit)
+	fake.Answers(apitest.OpenPullAt(91, issue))
+	testserver.ForgetCommitPullReads(t, served)
+	var confirmations atomic.Int64
+	(*api.ServerCloseConfirmingForTest(served)) = func(context.Context, string) func() {
+		confirmations.Add(1)
+		testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.HeadCommit)
+		return nil
+	}
+	preview := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(issue),
+		map[string]any{"status": "done", "dry_run": true}, "alice")
+	apitest.RequireTaken(t, "a dry run whose inputs change at each confirmation", preview, http.StatusOK)
+	if got := confirmations.Load(); got != 0 {
+		t.Errorf("the dry run confirmed %d reads, want none", got)
+	}
+	apitest.CloseCheckStatus(t, database, issue, "triage", false)
+}
+
+// A status change confirms every issue it closes before it writes any: once one issue's read
+// again stores a pull request that other issues' reads can read, each issue confirmed before that
+// store is confirmed again before the first write.
+func TestAStatusChangeConfirmsEachClosingIssueAgainAfterAnotherStoresAHead(t *testing.T) {
+	t.Parallel()
+	handler, database, served, fake := testserver.ReadThroughGitHub(t, apitest.CloseCheckRepo)
+	parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A group close whose named issue stores a head again").Key
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "CLOSE", "title": "The child the group close closes first", "parent": parent}, "alice")
+	apitest.RequireTaken(t, "create the child", created, http.StatusCreated)
+	child := apitest.DecodeBody[model.Issue](t, created).Key
+	apitest.CloseCheckDocument(t, handler, parent, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+	apitest.CloseCheckStoredMerge(t, database, parent)
+	testserver.CloseCheckResult(t, handler, parent, "k1", "pass", apitest.HeadCommit)
+	fake.Answers(apitest.OpenPullAt(91, parent))
+	testserver.ForgetCommitPullReads(t, served)
+	var mu sync.Mutex
+	confirmed := map[string]int{}
+	(*api.ServerCloseConfirmingForTest(served)) = func(_ context.Context, key string) func() {
+		mu.Lock()
+		confirmed[key]++
+		first := key == parent && confirmed[key] == 1
+		mu.Unlock()
+		if first {
+			testserver.CloseCheckResult(t, handler, parent, "k1", "pass", apitest.HeadCommit)
+			apitest.SeedExec(t, database, "the named issue's discovered head goes before its first confirmation", `
+				delete from pull_request_heads where repo = $1 and number = 91
+			`, apitest.CloseCheckRepo)
+			testserver.ForgetCommitPullReads(t, served)
+		}
+		return nil
+	}
+	childAtFirstWrite := -1
+	(*api.ServerStatusChangeAfterStepForTest(served)) = func(_ context.Context, index int) {
+		if index == 0 {
+			mu.Lock()
+			childAtFirstWrite = confirmed[child]
+			mu.Unlock()
+		}
+	}
+	answer := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(parent),
+		map[string]any{"status": "done", "include_children": true}, "alice")
+	apitest.RequireTaken(t, "the group close", answer, http.StatusOK)
+	mu.Lock()
+	atFirstWrite := childAtFirstWrite
+	mu.Unlock()
+	if atFirstWrite != 3 {
+		t.Errorf("the child was confirmed %d times when its write committed, want 3: before the named issue's read again "+
+			"stored #91, after it, and in its write", atFirstWrite)
+	}
+	apitest.CloseCheckStatus(t, database, child, "done", true)
+	apitest.CloseCheckStatus(t, database, parent, "done", true)
+	if got := apitest.CountRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`, apitest.CloseCheckRepo, parent); got != 1 {
+		t.Errorf("the reads stored %d heads #91 of %s, want one", got, parent)
+	}
+}
+
+// A fact the close's snapshot does not hold moves the stored decision only towards not known: a
+// landing set no statement read is unread rather than empty, a read of another issue's facts or
+// of the newest head fails, and a commit no statement asked about reads as a discovery that
+// failed. Such a miss alone keeps the decision from agreeing with any answers, so the close fills
+// it and decides again.
+func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
+	t.Parallel()
+	const issue, other, branch = "CLOSE-1", "CLOSE-2", "integration/work"
+	lacking := func() *core.ViewFactsForTest {
+		view := &core.CloseViewForTest{}
+		return core.CloseViewFactsOfForTest(view, issue, false, false, nil, nil, time.Now())
+	}
+	t.Run("a landing set", func(t *testing.T) {
+		t.Parallel()
+		facts := lacking()
+		if pulls, err := facts.Landings(t.Context(), apitest.CloseCheckRepo, branch); !errors.Is(err, core.ErrCloseFactMissingForTest) || pulls != nil {
+			t.Errorf("the landings of a set no statement read = %v, %v; want the set unread", pulls, err)
+		}
+		if core.CloseKeySetSizeForTest((*core.CloseMissesKeysForTest(core.ViewFactsMissesForTest(facts)))) != 1 {
+			t.Errorf("the read recorded misses %+v, want the one landing set", (*core.CloseMissesKeysForTest(core.ViewFactsMissesForTest(facts))))
+		}
+		reader := core.NewReaderForTest(core.NoCommitNamedForTest, lacking(), map[string]core.RepositoryAnswerForTest{})
+		if _, state := core.ComparisonReaderLandingOfForTest(reader, t.Context(), apitest.CloseCheckRepo, branch, apitest.HeadCommit); state != core.MergeUnknownForTest {
+			t.Errorf("the landing on a branch whose set no statement read is %v, want not known (%v)", state, core.MergeUnknownForTest)
+		}
+	})
+	t.Run("another issue's facts and the newest head", func(t *testing.T) {
+		t.Parallel()
+		facts := lacking()
+		reads := map[string]error{}
+		_, reads["Heads"] = facts.Heads(t.Context(), other)
+		_, reads["Merges"] = facts.Merges(t.Context(), other)
+		_, reads["MergesIn"] = facts.MergesIn(t.Context(), other, apitest.CloseCheckRepo)
+		_, reads["LinkedRepositories"] = facts.LinkedRepositories(t.Context(), other)
+		_, _, reads["NewestHead"] = facts.NewestHead(t.Context(), issue)
+		for read, err := range reads {
+			if !errors.Is(err, core.ErrCloseFactMissingForTest) {
+				t.Errorf("%s answered %v, want the snapshot's missing fact", read, err)
+			}
+		}
+		if !(*core.CloseMissesOtherForTest(core.ViewFactsMissesForTest(facts))) {
+			t.Error("the reads recorded no miss")
+		}
+	})
+	t.Run("a commit's discovery", func(t *testing.T) {
+		t.Parallel()
+		facts := lacking()
+		if answer := facts.Predicate(t.Context(), apitest.CloseCheckRepo, apitest.HeadCommit, issue); !core.PredicateAnswerFailedForTest(&answer) {
+			t.Errorf("the discovery at a commit no statement asked about = %+v, want failed", answer)
+		}
+		if core.CloseKeySetSizeForTest((*core.CloseMissesKeysForTest(core.ViewFactsMissesForTest(facts)))) != 1 {
+			t.Errorf("the read recorded misses %+v, want the one commit", (*core.CloseMissesKeysForTest(core.ViewFactsMissesForTest(facts))))
+		}
+		askedFacts := delivery.CloseFacts{Predicates: []delivery.CloseHeadFact{{Repo: apitest.CloseCheckRepo, Commit: apitest.HeadCommit}}}
+		key := [2]string{strings.ToLower(apitest.CloseCheckRepo), apitest.HeadCommit}
+		for _, row := range []struct {
+			name   string
+			remote *core.CloseRemoteForTest
+			want   core.PredicateAnswerForTest
+		}{
+			{"no live discovery", nil, *core.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Failed: true})},
+			{"a live discovery that failed", core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Predicates: map[[2]string]core.PredicateAnswerForTest{key: *core.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Failed: true})}}), *core.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Failed: true})},
+			{"a live discovery that answered", core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Predicates: map[[2]string]core.PredicateAnswerForTest{key: {}}}), core.PredicateAnswerForTest{}},
+			{"a live discovery that learned the head", core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Predicates: map[[2]string]core.PredicateAnswerForTest{key: *core.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Learned: true})}}), core.PredicateAnswerForTest{}},
+		} {
+			view := core.NewCloseViewForTest(core.CloseViewFieldsForTest{CloseStatement: *core.NewCloseStatementForTest(core.CloseStatementFieldsForTest{Snapshot: delivery.CloseSnapshot{Stored: askedFacts}})})
+			asked := core.CloseViewFactsOfForTest(view, issue, false, false, row.remote, nil, time.Now())
+			if answer := asked.Predicate(t.Context(), apitest.CloseCheckRepo, apitest.HeadCommit, issue); answer != row.want {
+				t.Errorf("the discovery at an asked commit storage holds no head of, with %s, = %+v, want %+v", row.name, answer, row.want)
+			}
+		}
+	})
+	t.Run("a decision whose answers all pass", func(t *testing.T) {
+		t.Parallel()
+		decided := *core.NewStoredDecisionForTest(core.StoredDecisionFieldsForTest{Answers: map[string]string{"k1": model.PassStandsYes}})
+		if !core.StoredDecisionAgreesForTest(decided, map[string]string{"k1": model.PassStandsYes}) {
+			t.Error("a decision with no miss whose every answer is yes refused")
+		}
+		(*core.CloseMissesOtherForTest(core.StoredDecisionMissesForTest(&decided))) = true
+		if core.StoredDecisionAgreesForTest(decided, map[string]string{"k1": model.PassStandsYes}) {
+			t.Error("a decision with a miss agreed")
+		}
+		(*core.CloseMissesOtherForTest(core.StoredDecisionMissesForTest(&decided))) = false
+		core.StoredDecisionAnswersForTest(&decided)["k2"] = model.PassStandsUnknown
+		if core.StoredDecisionAgreesForTest(decided, map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes}) {
+			t.Error("a decision with a check not known passed")
+		}
+	})
+}
+
+// A closing read whose live refusal is dropped, as done-reads-checks' failing-check control drops
+// it, still does not close: the confirmation requires every stored answer to be yes, so the stored
+// decision, which still refuses, sends the close to read again.
+func TestTheStoredDecisionRefusesAClosingReadWhoseLiveRefusalIsDropped(t *testing.T) {
+	t.Parallel()
+	options, _ := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main", closeRequestDiverged)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+	issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Merged with a failing check whose live refusal is dropped").Key
+	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+	testserver.CloseCheckResult(t, handler, issue, "k1", "fail", apitest.CloseCheckStoredMerge(t, database, issue))
+	ctx := core.WithCloseRequest(t.Context())
+	read, err := api.ServerReadCloseChecksForTest(served, ctx, issue, nil, apitest.AnyCloseCaller)
+	if err != nil || read == nil || (*core.CloseCheckReadRunForTest(read)) == nil || core.CloseCheckReadRefusalForTest(read) == nil {
+		t.Fatalf("the close's read = %+v, %v; want a refusal with a stored run", read, err)
+	}
+	read.Refusal = nil
+	if _, err := served.ConfirmCloseCheckRead(ctx, database.Pool, issue, read); !errors.Is(err, core.ErrStaleCloseChecks) {
+		t.Fatalf("the confirmation of a read whose live answers %v do not pass, with its refusal dropped, answered %v; want the close to read again",
+			core.CloseRunAnswersForTest((*core.CloseCheckReadRunForTest(read))), err)
+	}
+}
+
 type closeCheckBeforeSettlementDocs struct {
 	docs.API
 	before func(string)
@@ -1249,6 +1447,200 @@ func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
 	testserver.CloseCheckResult(t, handler, issue, "k1", "pass", fmt.Sprintf("%040d", 13))
 	apitest.RequireTaken(t, "close with each check passed at its compared head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
+}
+
+func closeCheckHoldDiscovery(t *testing.T, served *api.ServerForTest, issue, repo, sha string) func() {
+	t.Helper()
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	var armed atomic.Bool
+	armed.Store(true)
+	(*api.ServerResultsClaimedForTest(served)) = func(ctx context.Context, readRepo, readSHA string) {
+		if readRepo == repo && readSHA == sha && armed.CompareAndSwap(true, false) {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}
+	ctx := testwait.Context(t)
+	leader := make(chan error, 1)
+	go func() {
+		_, _, err := api.ServerReadIssueChecksForTest(served, poolguard.WithTransactionTracking(ctx), issue, core.NoCommitNamed, false, nil, nil)
+		leader <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-leader:
+		t.Fatalf("leader did not hold the discovery: %v", err)
+	case <-ctx.Done():
+		t.Fatal("leader did not reach the discovery")
+	}
+	return func() {
+		resume()
+		if err := testwait.Receive(t, "the held results read", leader); err != nil {
+			t.Errorf("finish the held discovery: %v", err)
+		}
+	}
+}
+
+func TestACloseIgnoresAHeldDiscoveryOutsideItsChecksRepository(t *testing.T) {
+	t.Parallel()
+	const linked = "acme/tools"
+	handler, database, served, fake := testserver.ReadThroughGitHub(t, apitest.CloseCheckRepo, linked)
+	issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "An unused repository's discovery changes no check").Key
+	other := testserver.IssueInRepository(t, handler, "TOOLS", linked, "Another issue owns the unrelated pull request").Key
+	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary+` ci_repo="`+apitest.CloseCheckRepo+`"`))
+	merged := apitest.CloseCheckStoredMerge(t, database, issue)
+	testserver.CloseCheckResult(t, handler, issue, "k1", "pass", merged)
+	testserver.CloseCheckResult(t, handler, issue, "k1", "fail", apitest.HeadCommit)
+	apitest.SeedExec(t, database, "the old result belongs to the other repository", `
+		update check_results set commit_repo = $1 where commit_sha = $2
+	`, linked, apitest.HeadCommit)
+	apitest.CloseCheckDocument(t, handler, other, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+	testserver.CloseCheckResult(t, handler, other, "k1", "pass", apitest.HeadCommit)
+	fake.Answers(func(repo, sha string) string {
+		if repo == linked && sha == apitest.HeadCommit {
+			return apitest.OpenPullAt(91, other)(repo, sha)
+		}
+		return "[]"
+	})
+	testserver.ForgetCommitPullReads(t, served)
+	finish := closeCheckHoldDiscovery(t, served, other, linked, apitest.HeadCommit)
+	released := false
+	defer func() {
+		if !released {
+			finish()
+		}
+	}()
+	if stored, unattributed, err := delivery.HeadStoredAt(t.Context(), database.Pool, linked, apitest.HeadCommit, issue, delivery.HeadAnswers{}); err != nil || stored || unattributed {
+		t.Fatalf("durable unrelated discovery predicate = %t, %t, %v; want false, false, nil", stored, unattributed, err)
+	}
+	if check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1"); check.PassStands.Answer != "yes" ||
+		len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.Commit != merged {
+		t.Fatalf("the scoped check consumed the unrelated head: %+v", check)
+	}
+	if got := apitest.CountRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91`, linked); got != 0 {
+		t.Fatalf("held discovery stored %d unrelated heads, want none", got)
+	}
+	apitest.RequireTaken(t, "first close with an unused request-local head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	apitest.CloseCheckStatus(t, database, issue, "done", true)
+	released = true
+	finish()
+	if got := apitest.CountRows(t, database, `
+		select count(*) from pull_request_heads
+		where repo = $1 and number = 91 and head_sha = $2 and state = 'open' and attribution_complete and issue_key = $3
+	`, linked, apitest.HeadCommit, other); got != 1 {
+		t.Fatalf("released discovery stored %d complete unrelated heads for %s, want one", got, other)
+	}
+}
+
+var closeCheckOverlays = []struct {
+	name       string
+	storeFails bool
+}{{"store fails", true}, {"held claim", false}}
+
+func closeCheckArmOverlay(t *testing.T, database *store.Store, served *api.ServerForTest, storeFails bool, issue, repo, sha string, number int) func() {
+	t.Helper()
+	testserver.ForgetCommitPullReads(t, served)
+	if storeFails {
+		apitest.RefuseHeadWrites(t, database, number)
+		return func() {}
+	}
+	return closeCheckHoldDiscovery(t, served, issue, repo, sha)
+}
+
+func closeCheckRefuseWrites(t *testing.T, database *store.Store, table, when string) {
+	t.Helper()
+	closeCheckLoseWrites(t, database, table, when, `raise exception 'this test refuses the write';`)
+}
+
+func closeCheckLoseWrites(t *testing.T, database *store.Store, table, when, effect string) {
+	t.Helper()
+	for _, statement := range []string{
+		`create function refuse_` + table + `_write() returns trigger language plpgsql as $$
+		begin
+			` + effect + `
+		end $$`,
+		`create trigger refuse_` + table + `_write before insert or update on ` + table + `
+			for each row when (` + when + `) execute function refuse_` + table + `_write()`,
+	} {
+		apitest.SeedExec(t, database, "refuse the writes of "+table, statement)
+	}
+}
+
+func TestACloseRechecksALinkedMergeThatEndsADefaultBranchCheckWithoutMerges(t *testing.T) {
+	t.Parallel()
+	const (
+		tools       = "acme/tools"
+		gadgets     = "acme/gadgets"
+		parentHead  = "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
+		parentMerge = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+		toolsHead   = "a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8"
+		toolsMerge  = "a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9"
+		gadgetsHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		passed      = "abababababababababababababababababababab"
+	)
+	for _, row := range []struct {
+		name, scope string
+	}{
+		{name: "issue repository"},
+		{name: "linked repository", scope: gadgets},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, served := testserver.ResultsGitHubServed(t, map[string]bool{apitest.CloseCheckRepo: true, tools: true, gadgets: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A linked merge lands while the close reads no merge").Key
+			attributes := apitest.CiCheckOrdinary + ` when="default_branch"`
+			placed := apitest.CloseCheckRepo
+			if row.scope != "" {
+				attributes += ` ci_repo="` + row.scope + `"`
+				placed = row.scope
+			}
+			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", attributes))
+			apitest.SeedExec(t, database, "the issue's only merged pull request is its fork parent's, read through the issue's repository", `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, read_via,
+					merge_commit_sha, merged_at, attribution_rule, event_at, checked_at)
+				values ($1, 12, $2, 'legion/work', 'main', 'merged', $3, $4, $5, '2026-11-20T12:00:00Z', $6, now(), now())
+			`, apitest.ParityParentRepo, parentHead, issue, apitest.CloseCheckRepo, parentMerge, delivery.AttributionRuleVersion)
+			apitest.WriteHead(t, database, tools, 71, toolsHead, "closed", "")
+			apitest.SeedExec(t, database, "the linked pull request is read through the issue's repository", `
+				update pull_request_heads set read_via = $1 where repo = $2 and number = 71
+			`, apitest.CloseCheckRepo, tools)
+			links := []string{"https://github.com/acme/tools/pull/71"}
+			if row.scope != "" {
+				apitest.WriteHead(t, database, gadgets, 5, gadgetsHead, "open", "")
+				links = append(links, "https://github.com/acme/gadgets/pull/5")
+			}
+			apitest.LinkPullRequests(t, handler, issue, links...)
+			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", passed)
+			if row.scope != "" {
+				apitest.SeedExec(t, database, "the pass is of the linked repository", `
+					update check_results set commit_repo = $1 where commit_sha = $2
+				`, row.scope, passed)
+			}
+			apitest.WriteBranchAnswer(t, database, placed, "main", passed, true)
+			if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
+				t.Fatalf("comparison with no merge stands %+v, want yes", stands)
+			}
+			settlement := &afterCloseSettlementDocs{API: (*api.ServerDepsForTest(served)).Docs}
+			(*api.ServerDepsForTest(served)).Docs = settlement
+			settlement.after = func() {
+				if _, err := database.Pool.Exec(context.Background(), `
+					update pull_request_heads set state = 'merged', base_ref = 'main', merge_commit_sha = $1,
+						merged_at = '2026-11-21T12:00:00Z', attribution_rule = $2
+					where repo = $3 and number = 71
+				`, toolsMerge, delivery.AttributionRuleVersion, tools); err != nil {
+					t.Errorf("merge the linked pull request while the close reads: %v", err)
+				}
+			}
+
+			apitest.CloseCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no")
+			apitest.CloseCheckStatus(t, database, issue, "triage", false)
+		})
+	}
 }
 
 func TestACloseUnderAParentAtTheDepthCapIsRefusedAsTheMoveIs(t *testing.T) {

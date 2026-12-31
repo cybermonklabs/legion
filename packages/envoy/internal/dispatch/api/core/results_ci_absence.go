@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (d Deps) StoredCIEvidence() bool {
@@ -75,7 +74,7 @@ func EventAbsenceDetail(answer cichecks.Answer) string {
 	return "Dispatch has no complete CI event record that proves the job is absent."
 }
 
-func EventBridgeMarker(answer cichecks.Answer) ciSupersedingRun {
+func EventBridgeMarker(answer cichecks.Answer) CiSupersedingRun {
 	var id int64
 	if answer.Case == "" && cievidence.Conclusion(answer.Conclusion).Ended() && !cievidence.Conclusion(answer.Conclusion).RanNothing() {
 		for _, run := range answer.Runs {
@@ -83,20 +82,20 @@ func EventBridgeMarker(answer cichecks.Answer) ciSupersedingRun {
 		}
 	}
 	if id == 0 {
-		return ciSupersedingRun{}
+		return CiSupersedingRun{}
 	}
 	switch delivery.ProofOfCheckRun(answer.Conclusion).Verdict {
 	case model.CIStateFail:
-		return ciSupersedingRun{Id: id, outcome: ciSupersededFailure}
+		return CiSupersedingRun{Id: id, outcome: ciSupersededFailure}
 	case model.CIStatePass:
-		return ciSupersedingRun{Id: id, outcome: ciSupersededPass}
+		return CiSupersedingRun{Id: id, outcome: ciSupersededPass}
 	default:
-		return ciSupersedingRun{Id: id, outcome: ciSupersededOther}
+		return CiSupersedingRun{Id: id, outcome: ciSupersededOther}
 	}
 }
 
-func EventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, selected cichecks.Answer, runs map[int64]*CiRun,
-	check displaymodel.CheckBlock, name string, at delivery.NewestHead, rememberCI bool, supersessions *ciSupersessionReads, words LineWords, unreadCase string,
+func EventBridgeCIAnswer(ctx context.Context, verified bool, selected cichecks.Answer, runs map[int64]*CiRun,
+	check displaymodel.CheckBlock, name string, at delivery.NewestHead, supersessions ciFallbackAuthority, words LineWords, unreadCase string,
 ) (CheckStateCI, error) {
 	if cichecks.IsWholeSuiteJob(name) {
 		if verified {
@@ -105,8 +104,8 @@ func EventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 		return bridgeUnreadCase(check, name, at, EventAbsenceDetail(selected), words, unreadCase), nil
 	}
 	if !eventSelectionAbsent(selected) {
-		if marker := EventBridgeMarker(selected); rememberCI && marker.Id != 0 {
-			if err := markCISupersession(ctx, pool, &check, strings.ToLower(at.Repo), at.HeadSHA, marker); err != nil {
+		if marker := EventBridgeMarker(selected); marker.Id != 0 {
+			if err := supersessions.Remember(ctx, &check, strings.ToLower(at.Repo), at.HeadSHA, marker); err != nil {
 				return CheckStateCI{}, err
 			}
 		}
@@ -121,7 +120,7 @@ func EventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 	})
 	if !superseded {
 		var err error
-		superseded, err = supersessions.superseded(ctx, pool, &check, at.Repo, at.HeadSHA)
+		superseded, err = supersessions.Superseded(ctx, &check, at.Repo, at.HeadSHA)
 		if err != nil {
 			return CheckStateCI{}, err
 		}
@@ -132,8 +131,8 @@ func EventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 	return CheckStateCI{}, nil
 }
 
-func BridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket HeadCIRecords, check displaymodel.CheckBlock,
-	name string, at delivery.NewestHead, ciMap cichecks.Map, keepExpired, rememberCI bool, supersessions *ciSupersessionReads, words LineWords, unreadCase string,
+func BridgeCIAnswer(ctx context.Context, bucket HeadCIRecords, check displaymodel.CheckBlock,
+	name string, at delivery.NewestHead, ciMap cichecks.Map, keepExpired bool, supersessions ciFallbackAuthority, words LineWords, unreadCase string,
 ) (CheckStateCI, error) {
 	if bucket.ReadErr != nil {
 		unreadCase = CiCaseReadFailed
@@ -157,19 +156,19 @@ func BridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket HeadCIRecords,
 		}
 		return answer, nil
 	}
-	answer, err := EventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at, rememberCI, supersessions, words, unreadCase)
+	answer, err := EventBridgeCIAnswer(ctx, bucket.settled, selected, runs, check, name, at, supersessions, words, unreadCase)
 	if selected.Case == cichecks.CaseAmbiguous && selected.AttemptsUnrecorded {
 		answer.cannotDecide = selected
 	}
 	return answer, err
 }
 
-func (s *Server) bridgeCIHeads(ctx context.Context, issue string, reader *ComparisonReader) (map[ciHeadKey]CheckStateHead, error) {
-	attributed, err := reader.attributedHeads(ctx, issue)
+func bridgeCIHeads(ctx context.Context, source ciSource, attribution ciAttribution) (map[ciHeadKey]CheckStateHead, error) {
+	attributed, err := attribution(ctx)
 	if err != nil {
 		return nil, err
 	}
-	subjects, err := CheckStateSubjects(ctx, s.Deps.Store.Pool, attributed)
+	subjects, err := source.subjects(ctx, attributed)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +198,7 @@ func (s *Server) bridgeCIHeads(ctx context.Context, issue string, reader *Compar
 	return heads, nil
 }
 
-func (s *Server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]HeadCIRecords, subject CheckStateHead, at ciAtHead,
+func readBridgeCIAt(ctx context.Context, source ciSource, cache map[ciHeadKey]HeadCIRecords, subject CheckStateHead, at ciAtHead,
 	check displaymodel.CheckBlock, name string, head delivery.NewestHead, listed bool, supersessions *ciSupersessionReads, words LineWords, unreadCase string,
 ) (CheckStateCI, error) {
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
@@ -208,17 +207,17 @@ func (s *Server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]HeadCIR
 		if at.bucket != nil {
 			bucket = *at.bucket
 		} else {
-			bucket = ReadHeadCIRecords(ctx, s.Deps.CIRecords, subject)
+			bucket = ReadHeadCIRecords(ctx, source.recordReader(), subject)
 		}
 		cache[key] = bucket
 	}
 	if listed && !cichecks.IsWholeSuiteJob(name) {
 		selected := at.answers[name]
 		if !eventSelectionAbsent(selected) || !selected.AbsenceEligible {
-			return EventBridgeCIAnswer(ctx, s.Deps.Store.Pool, false, selected, at.read.byID, check, name, head, false, supersessions, words, unreadCase)
+			return EventBridgeCIAnswer(ctx, false, selected, at.read.byID, check, name, head, supersessions, words, unreadCase)
 		}
 	}
-	return BridgeCIAnswer(ctx, s.Deps.Store.Pool, bucket, check, name, head, at.ciMap, subject.KeepExpired, false, supersessions, words, unreadCase)
+	return BridgeCIAnswer(ctx, bucket, check, name, head, at.ciMap, subject.KeepExpired, supersessions, words, unreadCase)
 }
 
 func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*model.CheckCI) {

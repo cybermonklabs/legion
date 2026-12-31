@@ -103,7 +103,7 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 				}
 				return slots
 			}
-			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			close := testserver.VerifiedCloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 			if tc.subject == "" {
 				if slots := productionSlots(); len(slots) != 0 {
 					t.Fatalf("an input with no proven protected delivery yielded production duties %+v", slots)

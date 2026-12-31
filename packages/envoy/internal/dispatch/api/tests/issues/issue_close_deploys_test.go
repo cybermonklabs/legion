@@ -598,7 +598,7 @@ func TestARefusedCloseWaitsForItsOwnerWithoutHoldingOffDeploys(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newCloseDeployRig(t, "", false, false)
-			read, err := rig.Served.ReadCloseChecks(t.Context(), rig.Key, nil, false)
+			read, err := api.ServerReadCloseChecksForTest(rig.Served, t.Context(), rig.Key, nil, nil)
 			if err != nil || read == nil || read.Refusal == nil {
 				t.Fatalf("the close read %+v, %v, want a check refusal", read, err)
 			}
