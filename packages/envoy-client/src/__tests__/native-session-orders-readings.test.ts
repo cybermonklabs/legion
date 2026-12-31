@@ -148,6 +148,18 @@ const orders = [
     order:
       "list is answered → the host ends the session → list is answered late, and its topics have to wait → the log and the records are restored → an older mail is answered → the connection breaks → all is healed",
   },
+  {
+    name: "a receipt goes no further than the reading that a page from the start began, also once a read has found no list",
+    start: "a refusal beside a mailbox that came and went",
+    order:
+      "a message gets a second number → heartbeat is answered by another copy of the service → heartbeat is answered by another copy of the service → mail is answered with more → the host follows the name of its subagent → list is refused as malformed → the session moves on its path → all is healed",
+  },
+  {
+    name: "a page of a full record ends each try of its read, and the page of a newer try may be dropped",
+    start: "reads without an answer beside a place that is answered lower",
+    order:
+      "mail is answered late → mail is answered from a full record → mail gets its late answer → all is healed",
+  },
 ];
 
 for (const { name, start, order } of orders) {
