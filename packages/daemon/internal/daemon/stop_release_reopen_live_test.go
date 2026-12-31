@@ -26,6 +26,7 @@ func checkStoppedTaskReopens(t *testing.T, restart bool) {
 	t.Helper()
 	natsURL := workflowNATS(t)
 	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
+	t.Cleanup(func() { r57LogDaemon(t, r) })
 	root := r.key
 	if status, body := r.registerPlan(r.document("plan.md", implementedThenReviewed(root)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
@@ -33,8 +34,9 @@ func checkStoppedTaskReopens(t *testing.T, restart bool) {
 	r.openTaskGate()
 	implementer := r.launched(r.taskLaunchOf(root, claim.RoleImplementer, 0), root, claim.RoleImplementer, false)
 	implementer.take()
+	r57Task(r, root, "initial launch")
 
-	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	r57Move(r, root, "backlog")
 	testwait.Eventually(t, "the release of "+string(implementer.token), func() bool {
 		_, releases := processEnds(r.rt, implementer.token)
 		return releases > 0
@@ -45,14 +47,18 @@ func checkStoppedTaskReopens(t *testing.T, restart bool) {
 		stopped = r.taskSlotOf(root, "a")
 		return stopped.ClosedAt != nil
 	})
+	r57Task(r, root, "after Backlog")
+	stops, releases := processEnds(r.rt, implementer.token)
+	t.Logf("launcher claim=%s stops=%d releases=%d", implementer.token, stops, releases)
 	from := len(r.rt.Calls())
 	if restart {
 		r.d.stop()
 		r.reboot()
+		r57SameClose(t, stopped, r57Task(r, root, "after daemon restart, before Todo"))
+		r57CountLaunches(r, root, 0, 0)
 		from = 0
 	}
-
-	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
+	r57Move(r, root, "todo")
 	testwait.Eventually(t, "the re-admission of "+root+" on its person's todo", func() bool {
 		got, ok := r.d.state().Issues[root]
 		return ok && got.Phase != phase.Done
@@ -68,6 +74,9 @@ func checkStoppedTaskReopens(t *testing.T, restart bool) {
 		t.Fatalf("%s's task a after its todo and its implementer's launch = closed at %v, attempt %q; want it open again under a new attempt, not %q",
 			root, got.ClosedAt, got.Attempt, stopped.Attempt)
 	}
+	r57Task(r, root, "after Todo")
+	r.d.stop()
+	r57CountLaunches(r, root, from, 1)
 }
 
 func (r *ownerStepsRig) taskSlotOf(issue, id string) dispatch.WorkflowTaskSlot {
