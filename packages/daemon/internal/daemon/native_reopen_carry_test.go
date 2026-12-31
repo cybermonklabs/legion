@@ -122,7 +122,7 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 
 	setDispatchStatus(t, board.base, issue, "todo")
 	todo := eventAfter("issue.updated", closeHint.Revision)
-	todo.Lifecycle = true
+	todo.Lifecycle = false
 	if updated := documents.writeDocument(issue, "plan.md", delivered+successor); updated != artifact {
 		t.Fatalf("the new plan is on document %s, want the original document %s", updated, artifact)
 	}
