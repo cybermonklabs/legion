@@ -34,8 +34,7 @@
 // facts row of each issue Legion worked with the project's whole-read record, and the filings
 // Legion's sessions made, whose sessions write their events, titled, in the event log. Those
 // figures are production's own, per issue Legion worked: they are sized so that the Legion facts
-// consumer's admission page of the project at --scale 1 is at least production INFRA's
-// (sizes.admissionPage).
+// consumer's admission page of the project at --scale 1 is at least production INFRA's.
 //
 // Every connection the seed opens runs with no statement_timeout: the URL it gives store.Open
 // carries statement_timeout=0 as a startup parameter (openSeedStore), which overrides the role's
@@ -182,7 +181,7 @@ type Options struct {
 // server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
 // measurement needs: the "before" side migrates from the release before this one and seeds with
 // this tool, and that release's schema may hold no search_items or none of the indexes this
-// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex).
+// release builds on it.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -213,8 +212,7 @@ func Seed(ctx context.Context, options Options) error {
 		}
 	}
 	return withBlockTextViews(ctx, database, func() error {
-		_, err := seed(ctx, database, options.Sizes, out)
-		return err
+		return seed(ctx, database, options.Sizes, out)
 	})
 }
 
@@ -280,17 +278,14 @@ func seedSizes(profile string, scale float64, inboxReader string) sizes {
 	return newSizes(scale)
 }
 
-func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer) (*seedRun, error) {
+func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer) error {
 	if sizes.expertPress {
 		fmt.Fprintln(out, "dispatch-seed: profile", expertPressProfile)
 	}
 	fmt.Fprintf(out, "dispatch-seed: scale %g, random seed %d, base time %s, server URL %s\n",
 		sizes.Scale, randomSeed, baseTime.Format(time.RFC3339), serverURL)
 	run := &seedRun{database: database, sizes: sizes, out: out, started: time.Now()}
-	if err := run.do(ctx); err != nil {
-		return nil, err
-	}
-	return run, nil
+	return run.do(ctx)
 }
 
 var seedTables = []string{"projects", "issues"}

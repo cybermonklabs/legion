@@ -44,8 +44,6 @@ type seedRun struct {
 type subjects struct {
 	Model          string
 	QueryVectorRow string
-	RareWord       string
-	RareHits       int
 }
 
 const (

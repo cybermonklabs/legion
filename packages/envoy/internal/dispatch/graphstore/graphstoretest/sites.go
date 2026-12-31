@@ -201,13 +201,14 @@ func StoreWriteCallSites() map[string]string {
 		// rendered version's removals ride in its block index's own write (refs.PlanBlocks' beside);
 		// an unrendered one's are queued here.
 		"docs/removed_by.go#queueRemovals": "docs#TestAPersonsRemovalOfAnAnsweredAskTakesTheStoreLockOrder",
-		// The seed's comments, with their author's person node and each comment's authored_by
-		// tuple, which its one batch write states as a seeded database's own writer, the session
-		// nodes of the followers its ask batch copies, and its issues', asks' and messages' nodes,
-		// each written in the batch that copies their rows, in its project, before any row of it.
+		// The session nodes of the followers the seed's ask batch copies, and its issues', asks'
+		// and messages' nodes, each written in the batch that copies their rows, in its project,
+		// before any row of it.
+		// The seed's comment batch writes its nodes and their tuples through Write before
+		// inserting the comment rows. The lock-order test for Write covers that graph write.
 		"cmd/dispatch-seed/write_core.go#writeIssues":         "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeAsks":          "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
-		"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
+		"cmd/dispatch-seed/write_items.go#writeComments":      "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 		"going/eval/write.go#writeComment":                    "going/eval#TestTheSeededStoreHoldsTheSeed",

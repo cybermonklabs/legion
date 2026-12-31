@@ -41,7 +41,7 @@ func TestInboxReaderSeedsTheReadersInbox(t *testing.T) {
 	database := storetest.Open(t)
 	output := seedOutputFile(t, 1)
 	var report bytes.Buffer
-	if _, err := seed(ctx, database, small, io.MultiWriter(&report, output)); err != nil {
+	if err := seed(ctx, database, small, io.MultiWriter(&report, output)); err != nil {
 		t.Fatalf("seed: %v\n%s", err, report.String())
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, reader); err != nil {
