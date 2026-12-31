@@ -190,6 +190,10 @@ _PARTS = {
         ["ci_failures"],
         check = _SKIPS_CHECK,
     ),
+    "child_views_test": _part(
+        ["child_views"],
+        check = _SKIPS_CHECK,
+    ),
     "contracts_test": _part(
         ["contracts"],
         check = _SKIPS_CHECK,
@@ -233,6 +237,10 @@ _PARTS = {
     ),
     "issue_create_scope_test": _part(
         ["issue_create_scope"],
+        check = _SKIPS_CHECK,
+    ),
+    "independent_attestation_test": _part(
+        ["independent_attestation"],
         check = _SKIPS_CHECK,
     ),
     # A change of cmd/listener runs this part and no shard.
