@@ -954,9 +954,10 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
 	o.outboxSweep = 100 * time.Millisecond
 	o.outboxNow = clock.Now
+	var sup *supervisor
 	var apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
-	o.supervising = func(_ *supervisor, facts func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
-		apply = facts
+	o.supervising = func(s *supervisor, facts func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		sup, apply = s, facts
 	}
 	d := startDaemon(t, cfg, o)
 	setDispatchStatus(t, board.base, issue.Key, "todo")
@@ -1191,6 +1192,47 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		}
 		worker.shim.send(shimwire.AgentEnd{})
 		worker.shim.send(shimwire.PromptResult{ID: worker.prompt.ID, AgentInvoked: true})
+	}
+	var aState supervise.ClaimState
+	var aPending *supervise.Delivery
+	var aWait *report.TaskWait
+	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool {
+		aClaim, found, err := built.store.ReadClaim(ctx, a.request.ClaimToken)
+		if err != nil || !found {
+			t.Fatalf("read A's claim %s: found %t, error %v", a.request.ClaimToken, found, err)
+		}
+		aState, aPending = aClaim.State, aClaim.Pending
+		snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
+		if err != nil {
+			t.Fatalf("read the workflow of %s: %v", issue.Key, err)
+		}
+		aWait = nil
+		for _, wait := range snapshot.TaskWaits() {
+			if wait.ID == waitID {
+				aWait = &wait
+			}
+		}
+		return aState == supervise.StateIdle && aPending != nil && aPending.ID == a.prompt.DeliveryID &&
+			!aPending.ConfirmedAt.IsZero() && aPending.Ran &&
+			aWait != nil && aWait.Current && aWait.EndedAt == nil && aWait.Attempt == a.launch.Attempt && aWait.Launch == a.launch.Launch
+	}) {
+		pending := "none"
+		if aPending != nil {
+			pending = fmt.Sprintf("%s confirmed %s ran %t", aPending.ID, aPending.ConfirmedAt, aPending.Ran)
+		}
+		t.Fatalf("A did not become idle with the result of its delivery %s recorded while its wait %s stands and B works: claim %s, pending delivery %s, wait %+v",
+			a.prompt.DeliveryID, waitID, aState, pending, aWait)
+	}
+	aMachine, found := sup.Machine(a.request.ClaimToken)
+	if !found {
+		t.Fatalf("A's claim %s has no machine in the supervisor", a.request.ClaimToken)
+	}
+	testwait.Returns(t, "A's machine's decisions in flight to end", aMachine.Wait)
+	status, body = d.request(http.MethodPost, "/legion/v1/claims/task",
+		api.ClaimTaskRequest{ClaimToken: a.request.ClaimToken, SessionID: a.request.SessionID, Secret: a.request.Secret}, false)
+	var asked api.ClaimTaskResponse
+	if status != http.StatusOK || json.Unmarshal(body, &asked) != nil || asked.Task != "" || asked.DeliveryID != "" {
+		t.Fatalf("A's ask for its task while its wait %s stands and B still works = %d %s, want 200 with no task and no delivery id", waitID, status, body)
 	}
 	finishWork(b)
 	if held, err := readSlot(); err != nil || held != original {
