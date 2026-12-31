@@ -10,6 +10,6 @@
 -		if each.turning {
 -			continue
 -		}
- 		finished, err := each.finished(now)
+ 		finished, _, err := each.finished(now)
  		if err != nil {
  			return nil, err

@@ -9,6 +9,6 @@
  	facts.StoreChanged = numbers.MailboxID != "" && numbers.MailboxID != r.At.Mailboxes.Name
  	facts.GapsOpen, facts.LateOpen, facts.ReplayOpen = len(numbers.Gaps) != 0, len(numbers.Late) != 0, numbers.GivenAgain != nil
 -	facts.UnseenOpen = len(mailrules.UnseenLosses(numbers, r.Session, r.reader)) != 0
+ 	butForQuestions = mailrules.MailboxFinished(facts)
  	facts.Now, facts.MustAsk = now, numbers.MustAsk
- 	return mailrules.MailboxFinished(facts), nil
- }
+ 	return mailrules.MailboxFinished(facts), butForQuestions, nil

@@ -28,6 +28,9 @@ const (
 // again is judged before it too: one that is hidden then takes no place on the page, and a call that finds none to give
 // lets the next one of this replica go on behind it.
 //
+// A page has at most 64 mailboxes of replaced sessions, the newest unfinished ones. One that only waits for a copy that was
+// told as missing gets room there after all others, since it can stand for 72 hours and bring nothing.
+//
 // A session that has woken reads on from its own place, whatever others have handled since. A stretch that is given again
 // waits until fan-out's row names all of it, since a receipt for one copy settles all lower ones. A late copy that only
 // this reader may not see stays in the record until it ends, for a reader with other rights.
@@ -158,38 +161,60 @@ func putting(numbers mailrules.MailboxNumbers) func(*stores.Session) error {
 const replacedMax = native.SessionMaxMailboxes - 1
 
 func (m *mailCall) replacedMailboxes(ctx context.Context, at lists.State) (boxes []*mailbox, more uint64, err error) {
+	picked, more, err := m.pick(ctx, at)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, each := range picked {
+		if each.At.State, err = m.settings.Keeper.Cut(ctx, m.store, each.At.State, nil); err != nil {
+			return nil, 0, err
+		}
+		m.remembers(each.At.State)
+		box, err := newMailbox(each.At.State, false)
+		if err != nil {
+			return nil, 0, err
+		}
+		box.replaced = each
+		boxes = append(boxes, box)
+	}
+	return boxes, more, nil
+}
+
+func (m *mailCall) pick(ctx context.Context, at lists.State) (picked []replaced, more uint64, err error) {
 	names, err := m.newestFirst(ctx, at)
-	for err == nil && len(names) != 0 && len(boxes) < replacedMax {
-		next := names[:min(len(names), replacedMax-len(boxes))]
+	if err != nil {
+		return nil, 0, err
+	}
+	onlyAsked := map[string]bool{}
+	for len(names) != 0 && len(picked)-len(onlyAsked) < replacedMax {
+		next := names[:min(len(names), replacedMax-len(picked)+len(onlyAsked))]
 		names = names[len(next):]
-		var read []replaced
-		if read, err = m.settleReplaced(ctx, m.store, at, next); err != nil {
-			break
+		read, err := m.settleReplaced(ctx, m.store, at, next)
+		if err != nil {
+			return nil, 0, err
 		}
 		m.here = append(m.here, leadingHere(read)...)
 		for _, each := range read {
-			finished, err := each.finished(m.settings.Clock.Now().UnixMilli())
+			finished, butForQuestions, err := each.finished(m.settings.Clock.Now().UnixMilli())
 			if err != nil {
 				return nil, 0, err
 			}
 			if finished {
 				continue
 			}
-			cut, err := m.settings.Keeper.Cut(ctx, m.store, each.At.State, nil)
-			if err != nil {
-				return nil, 0, err
+			picked = append(picked, each)
+			if butForQuestions {
+				onlyAsked[each.Session] = true
 			}
-			m.remembers(cut)
-			each.At.State = cut
-			box, err := newMailbox(cut, false)
-			if err != nil {
-				return nil, 0, err
-			}
-			box.replaced = each
-			boxes = append(boxes, box)
 		}
 	}
-	return boxes, uint64(len(names)), err
+	for i := len(picked) - 1; len(picked) > replacedMax; i-- {
+		if onlyAsked[picked[i].Session] {
+			picked = slices.Delete(picked, i, i+1)
+			more++
+		}
+	}
+	return picked, more + uint64(len(names)), nil
 }
 
 func (m *mailCall) replacedNames(ctx context.Context) (lists.Names, error) {

@@ -235,21 +235,22 @@ func (r replaced) arrival() mailrules.MailboxFinishFacts {
 	return facts
 }
 
-func (r replaced) finished(now int64) (bool, error) {
+func (r replaced) finished(now int64) (finished, butForQuestions bool, err error) {
 	if !r.Here {
-		return true, nil
+		return true, true, nil
 	}
 	numbers, err := forms.Numbers(r.Session, r.At.Record)
 	if err != nil || !r.Passed {
-		return false, err
+		return false, false, err
 	}
 	facts := r.arrival()
 	facts.Place, facts.Newest = numbers.PlaceFor(true).Seq, newestIn(r.At.State)
 	facts.StoreChanged = numbers.MailboxID != "" && numbers.MailboxID != r.At.Mailboxes.Name
 	facts.GapsOpen, facts.LateOpen, facts.ReplayOpen = len(numbers.Gaps) != 0, len(numbers.Late) != 0, numbers.GivenAgain != nil
 	facts.UnseenOpen = len(mailrules.UnseenLosses(numbers, r.Session, r.reader)) != 0
+	butForQuestions = mailrules.MailboxFinished(facts)
 	facts.Now, facts.MustAsk = now, numbers.MustAsk
-	return mailrules.MailboxFinished(facts), nil
+	return mailrules.MailboxFinished(facts), butForQuestions, nil
 }
 
 func looked(read []replaced, now int64) (map[string]bool, error) {
@@ -258,7 +259,7 @@ func looked(read []replaced, now int64) (map[string]bool, error) {
 		if each.turning {
 			continue
 		}
-		finished, err := each.finished(now)
+		finished, _, err := each.finished(now)
 		if err != nil {
 			return nil, err
 		}

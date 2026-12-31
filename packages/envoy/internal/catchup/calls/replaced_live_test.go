@@ -128,6 +128,48 @@ func TestTheOwnMailWaitsAMinuteForReplacedSessions(t *testing.T) {
 	require.Equal(t, uint64(65-replacedMax), got.MoreMailboxes)
 }
 
+func TestAMailboxThatIsOnlyAskedForLeavesItsRoomToUnreadMail(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	for _, count := range []int{65, 1000} {
+		session := fmt.Sprintf("ses_reader_%d", count)
+		s.signIn(session, ownTopic)
+		names, known := make([]string, count), make([]map[string]any, count)
+		for i := range names {
+			names[i] = fmt.Sprintf("ses_old_%d_%03d", count, i)
+			known[i] = map[string]any{"session": names[i], "since": 1}
+			s.plant(names[i], s.handover(names[i], session, 0))
+			s.changeRecord(names[i], func(record *stores.Session) {
+				record.Place, record.NotedLost = stores.CopyPosition{Seq: 1, LogSeq: 1}, [][2]uint64{{1, 1}}
+				record.MustAsk = json.RawMessage(fmt.Sprintf(`[{"seq":1,"since":%d}]`, r.clock.Now().UnixMilli()))
+			})
+		}
+		newer, last := names[1], names[count-1]
+		unread := map[string][]uint64{}
+		for _, name := range []string{last, newer} {
+			s.changeRecord(name, func(record *stores.Session) {
+				record.Place, record.NotedLost, record.MustAsk = stores.CopyPosition{}, nil, nil
+			})
+			unread[name] = []uint64{s.holds(name, nil).Seq}
+		}
+		body, err := json.Marshal(map[string]any{"v": 1, "sessions": known, "left_out": 0})
+		require.NoError(t, err)
+		s.put(recordsBucket+"replaced."+session, body)
+		s.changeRecord(session, func(record *stores.Session) { record.Unfinished = names })
+		s.fanoutPasses(s.lastNumber())
+
+		began := testwait.Now()
+		page := s.mail(session, nil)
+		took := testwait.Now().Sub(began)
+		t.Logf("a page of %d names took %s", count, took)
+		require.Less(t, took, readsFor)
+		require.Equal(t, unread, seqsOf(page))
+		require.Equal(t, newer, page.Copies[0].Session, "the order stays")
+		require.Equal(t, append(append([]string{}, names[:replacedMax-1]...), last, session), keysOf(page.Through), "the newest questions take what room is left")
+		require.EqualValues(t, count-replacedMax, page.MoreMailboxes)
+	}
+}
+
 func TestAMailboxIsReadOnlyWhileItsChainLeadsHere(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
