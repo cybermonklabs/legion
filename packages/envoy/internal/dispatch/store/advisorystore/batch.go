@@ -96,10 +96,10 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // sender may send the part's queued queries, in their order, as several pgx batches on one
 // transaction, each under the context that Send hands it: a take whose statement a later one runs
 // is timed and recorded there, and a take whose statement has not run when its transaction ends,
-// or when the returned results close, is not (TraceBatchEnd). Such a sender sends a part that
-// holds a statement over keys as one pgx batch: the registry refuses a statement over keys that
-// goes out after a callback of its part ran, before pgx sends anything of its pgx batch, and the
-// statement answers ErrNotRun.
+// or when the returned results close, is not (TraceBatchEnd). A statement over keys answers by
+// its own pgx batch there: its probe tells whether it ran only where the probe answers in that pgx
+// batch, and where the probe went out in an earlier one, the statement is the first of its pgx
+// batch, and its own result is its answer (Batch.QueueKeys).
 // Close the returned results as usual. Close alone reads the results of a part that holds a
 // statement over keys: their Exec, Query and QueryRow, and the readers of a QueuedTake given them,
 // read nothing and answer an error.
@@ -169,7 +169,7 @@ type sentPart struct {
 	arm      clockArm
 	clockArg [1]any
 	failed   error
-	began    bool
+	calls    int
 	opened   openedRows
 	open     bool
 }
@@ -212,14 +212,14 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added, callbacks int) []*pgx
 			continue
 		case a.take.waits():
 			extra[0].SQL = SaveStatementTimeout
-			extra[1] = pgx.QueuedQuery{SQL: liftWithClock, Fn: a.readLift}
+			extra[1] = pgx.QueuedQuery{SQL: liftWithClock, Fn: a.liftCallback}
 			extra[2].SQL = RestoreStatementTimeout
 			sent = append(sent, &extra[0], &extra[1], q, &extra[2])
 			p.prepares[0].arm(sent[len(sent)-4:])
 			p.prepares = p.prepares[1:]
 			extra = extra[3:]
 		default:
-			extra[0] = pgx.QueuedQuery{SQL: clockSQL, Fn: a.readStart}
+			extra[0] = pgx.QueuedQuery{SQL: clockSQL, Fn: a.startCallback}
 			sent = append(sent, &extra[0], q)
 			extra = extra[1:]
 		}
@@ -231,7 +231,7 @@ func (p *sentPart) queue(queued []*pgx.QueuedQuery, added, callbacks int) []*pgx
 
 func (p *sentPart) callback(fn func(pgx.BatchResults) error) func(pgx.BatchResults) error {
 	return func(results pgx.BatchResults) error {
-		p.began = true
+		p.called()
 		if p.failed != nil {
 			_, err := results.Exec()
 			return err
@@ -264,6 +264,12 @@ func (p *sentPart) fail(err error) {
 }
 
 func (p *sentPart) failing() bool { return p != nil && p.failed != nil }
+
+func (p *sentPart) called() {
+	if p != nil {
+		p.calls++
+	}
+}
 
 func (p *sentPart) read(a *attempt, err error) error {
 	if p == nil {
@@ -299,7 +305,7 @@ func (p *sentPart) releaseClock() {
 }
 
 func (p *sentPart) t0Callback(results pgx.BatchResults) error {
-	p.began = true
+	p.called()
 	return p.readT0(results)
 }
 
@@ -586,6 +592,16 @@ func (a *attempt) readLift(results pgx.BatchResults) error {
 
 func (a *attempt) readStart(results pgx.BatchResults) error {
 	return results.QueryRow().Scan(&a.serverStart)
+}
+
+func (a *attempt) liftCallback(results pgx.BatchResults) error {
+	a.sent.called()
+	return a.readLift(results)
+}
+
+func (a *attempt) startCallback(results pgx.BatchResults) error {
+	a.sent.called()
+	return a.readStart(results)
 }
 
 type waitedRows struct {
