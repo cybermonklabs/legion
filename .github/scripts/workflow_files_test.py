@@ -85,6 +85,25 @@ class WorkflowFilesTest(unittest.TestCase):
         self.assertTrue(actions(ROOT))
         self.assertEqual([], findings(ROOT), RULES)
 
+    def test_build_service_steps_receive_only_a_presence_flag(self):
+        flag = "LEGION_BUILD_SERVICE"
+        presence = re.compile(r"\$\{\{\s*secrets\.BUILD_SERVICE\s*!=\s*''\s*\}\}")
+        checked = 0
+        for path in workflows(ROOT):
+            workflow = yaml.safe_load(path.read_text())
+            for job, settings in workflow["jobs"].items():
+                for index, step in enumerate(settings.get("steps", []), 1):
+                    if not re.search(rf"\b{flag}\b", str(step)):
+                        continue
+                    checked += 1
+                    with self.subTest(workflow=path.name, job=job, step=index):
+                        value = (step.get("env") or {}).get(flag)
+                        self.assertTrue(
+                            isinstance(value, str) and presence.fullmatch(value) is not None,
+                            f"{flag} must receive the Boolean build-service presence flag",
+                        )
+        self.assertGreater(checked, 0, f"no workflow steps use {flag}")
+
     def test_stalled_checkouts_return_to_the_action_for_retry(self):
         for filename in ("ci.yaml", "main-cache.yaml"):
             workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
