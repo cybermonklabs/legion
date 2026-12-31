@@ -2428,11 +2428,13 @@ func CommitStoredNothing(err error) bool {
 
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
+type requestWriteCommitObserverKey struct{}
 
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, ordinary))
+	observer, _ := ctx.Value(requestWriteCommitObserverKey{}).(BeforeCommit)
+	return chainBeforeCommit(chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, ordinary)), observer)
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
@@ -2459,9 +2461,18 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
 }
 
+// WithRequestWriteCommitObserver observes each transaction after its ordinary BeforeCommit steps.
+// The observer must not change the transaction. An error refuses COMMIT and rolls the transaction
+// back. WithoutRequestWriteCommit omits the observer on an independent side effect.
+func WithRequestWriteCommitObserver(ctx context.Context, observer BeforeCommit) context.Context {
+	earlier, _ := ctx.Value(requestWriteCommitObserverKey{}).(BeforeCommit)
+	return context.WithValue(ctx, requestWriteCommitObserverKey{}, chainBeforeCommit(earlier, observer))
+}
+
 // WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
 // It leaves the fence's step (WithFenceStep) too.
 func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, requestWriteCommitObserverKey{}, BeforeCommit(nil))
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
 

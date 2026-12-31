@@ -38,24 +38,49 @@ type CommandWitness struct {
 
 func NewCommandWitness(t *testing.T) CommandWitness {
 	t.Helper()
-	return NewCookieCommandWitness(t, storetest.Open(t), false)
+	return newCommandWitnessOn(t, TestServerOptions{Store: storetest.Open(t)})
 }
 
 func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {
 	t.Helper()
+<<<<<<< your-branch-moved
+	return newCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
+}
+
+func newCommandWitnessOn(t *testing.T, serving TestServerOptions) CommandWitness {
+	t.Helper()
+	db := serving.Store
+||||||| 6f25d3605582cfccab602b80b4294306b7961f85
+=======
 	return newCookieCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
 }
 
 func newCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandWitness {
 	t.Helper()
 	db := options.Store
+>>>>>>> the-move
 	people := peoplestore.NewPgPeopleStore(db.Pool, apitest.TestSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
+<<<<<<< your-branch-moved
+	serving.Identity = identity.CookieIdentity{
+		SigningKey: apitest.TestSigningKey, Sessions: sessions,
+||||||| 6f25d3605582cfccab602b80b4294306b7961f85
+	mux, _, _, served := NewRegisteredTestServer(t, TestServerOptions{Store: db, TestHooks: testHooks, Identity: identity.CookieIdentity{
+		SigningKey: apitest.TestSigningKey, Sessions: sessions,
+=======
 	options.Identity = identity.CookieIdentity{
 		SigningKey: apitest.TestSigningKey, Sessions: sessions, Principals: people,
+>>>>>>> the-move
 		Membership: &identity.Membership{People: people},
+<<<<<<< your-branch-moved
+	}
+	mux, _, _, served := NewRegisteredTestServer(t, serving)
+||||||| 6f25d3605582cfccab602b80b4294306b7961f85
+	}})
+=======
 	}
 	mux, _, _, served := NewRegisteredTestServer(t, options)
+>>>>>>> the-move
 	signIn := func(login string) (*http.Cookie, http.Handler) {
 		t.Helper()
 		run, err := people.SignInPrincipal(t.Context(), login, "fixture-refresh-token", login, auth.Principal{Issuer: "https://issuer.example", Subject: login})

@@ -88,7 +88,7 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 			return contracts.DispatchReadOnlyToken
 		}
 		name := route.Method + " " + route.Pattern
-		read := testserver.DeclaredClass(route)
+		read := route.Read
 		switch {
 		case read.Writes != core.ReadWritesNothingForTest:
 			return contracts.DispatchReadOnlyToken
@@ -178,6 +178,7 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served))
 
 	for _, token := range tokens {
+		visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
 		var tally readOnlyTally
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
@@ -221,6 +222,7 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 					t.Errorf("%s: %s %s, want 403 %s", token.Name, name, why, want)
 				}
 			}
+			visits.Add(route)
 			tally.Count(want)
 		}
 

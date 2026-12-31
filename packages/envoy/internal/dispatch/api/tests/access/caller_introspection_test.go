@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -320,9 +321,17 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("refusals-name-the-routes", func(t *testing.T) {
-		rig := testserver.NewBrokerTokenRig(t)
+		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 		caller := testserver.NewBrokerCaller(t)
 		routeNames := regexp.MustCompile(`(?:GET|POST|PUT|PATCH|DELETE) /[^ ,;)]+`)
+		routes, mounted := testserver.ServedRoutes(rig.Served), api.ServerRoutesForTest(rig.Served)
+		place := func(route core.ApiRouteForTest) int {
+			return slices.IndexFunc(mounted, func(each core.ApiRouteForTest) bool {
+				return each.Method == route.Method && each.Pattern == route.Pattern
+			})
+		}
+		// A refusal names the routes in the order its server mounts them.
+		slices.SortStableFunc(routes, func(a, b core.ApiRouteForTest) int { return cmp.Compare(place(a), place(b)) })
 		for _, row := range []struct {
 			name, code, prefix string
 			answer             ciphertoken.Introspection
@@ -342,13 +351,16 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				rig.Broker.Says(row.name, row.answer)
 				var listed, introspection []string
-				for _, route := range api.ServerRoutesForTest(rig.Served) {
+				visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool { return row.listed(route) || route.CallerIntrospection })
+				for _, route := range routes {
 					name := route.Method + " " + route.Pattern
 					if row.listed(route) {
 						listed = append(listed, name)
+						visits.Add(route)
 					}
 					if route.CallerIntrospection {
 						introspection = append(introspection, name)
+						visits.Add(route)
 					}
 				}
 				var wantDeployMessage string

@@ -480,6 +480,7 @@ The three share one module, which pins their dependency versions, and one image;
   A step that changes something outside Dispatch's database stores a recovery point before it calls out, because no transaction of ours can say afterwards whether the change landed.
   A stored success removes the point, and a stored refusal removes it only where the same attempt stored it and knows that it changed nothing outside.
   So a point that is left means that an attempt may have landed: a step with no stored answer asks again when it is repeated, and a step with a stored refusal repeats that refusal.
+  A stop that its session answered puts the messages it withdrew in the point's place, because the session tells them once: a repeat records them from there and does not ask again.
 
 - An issue-state PUT prepares the complete status plan, pending documents, decision withdrawals, comments and optional reason before applying the plan in one joined ledger transaction.
   The completed recovery point commits with those writes, so a retry returns the final answer without repeating the status or reason.
@@ -530,6 +531,9 @@ The three share one module, which pins their dependency versions, and one image;
   A process that freezes while publishing keeps the session lock until its connection ends; the idle-transaction limit does not release it.
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
+
+- A keyed Stop records the session's reported withdrawals and the press time before writing the withdrawal rows, so a retry can finish those writes without asking the session to stop again.
+  Recovery keeps only valid, distinct message IDs in their reported order.
 
 - Package `api`'s refusals write through `internal/dispatch/apirefusal`, as `{code, error}` or as an RFC 9457 problem, in the form their route declares (`RefusalForm`).
   Every `/api/v2` route takes the plain form from its module's defaults until its declaration states the problem form, and only a row the rules of `/api/v2` bind may state it.

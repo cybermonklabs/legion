@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
@@ -112,10 +113,11 @@ func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 
 func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	bob := "bob"
 	writes := 0
-	for _, route := range api.ServerRoutesForTest(served) {
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool { return route.Method != http.MethodGet })
+	for _, route := range testserver.ServedRoutes(served) {
 		if route.Method == http.MethodGet {
 			continue
 		}
@@ -149,6 +151,7 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), status, code)
 			}
 		}
+		visits.Add(route)
 	}
 	if writes == 0 {
 		t.Fatal("the routes table holds no write route")

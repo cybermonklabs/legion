@@ -149,9 +149,10 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				query = "?" + url.Values{core.AsOfParameterForTest: {pass.asOf}}.Encode()
 			}
 			walked, answered, present, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0, 0
+			visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
 			for _, route := range table {
 				name := route.Method + " " + route.Pattern
-				entry := testserver.DeclaredClass(route)
+				entry := route.Read
 				recorder := &apitest.CutRecorder{}
 				route.Handler = recorder.Handler
 				callerRow := name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest
@@ -173,6 +174,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
 				response := httptest.NewRecorder()
 				api.ServerRouteHandlerForTest(rig.Served, route).ServeHTTP(response, request)
+				visits.Add(route)
 
 				missingScope := ""
 				for _, scope := range api.CallerRuleScopesForTest(route.Caller) {

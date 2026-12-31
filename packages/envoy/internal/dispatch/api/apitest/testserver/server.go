@@ -140,7 +140,7 @@ func RunTests(m *testing.M) int {
 	}
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {
-		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
+		fmt.Fprintln(os.Stderr, "UNKNOWN: the servers of this run mounted no mutating route left undeclared WritesContent, so no route was looked for among its requests")
 	} else {
 		fmt.Fprintf(os.Stderr, "%d of the %d mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached %d routes:\n",
 			len(unreached), undeclared, reached)
@@ -426,6 +426,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		register = api.RegisterForTest
 	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	noteMountedWrites(served)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)

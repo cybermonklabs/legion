@@ -668,7 +668,7 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 			t.Errorf("%s: ran the handler %d times and answered %d %s; want %d runs and %d",
 				c.name, ran, got.Code, strings.TrimSpace(got.Body.String()), c.ran, c.status)
 		}
-		if c.status == http.StatusNotFound && !testserver.RefusedByTheGate(testserver.TableRoute(t, c.route), got) {
+		if c.status == http.StatusNotFound && !testserver.RefusedByTheGate(apptest.TableRoute(t, c.route), got) {
 			t.Errorf("%s: answered %d %s, want the gate's own 404 of a row nobody holds", c.name, got.Code, strings.TrimSpace(got.Body.String()))
 		}
 	}
