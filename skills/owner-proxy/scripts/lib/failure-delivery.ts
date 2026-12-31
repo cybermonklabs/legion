@@ -51,17 +51,21 @@ async function postFailure(
     await attempt.recordRefusal(outcome.code);
     throw new DispatchCreateRefused(outcome.code);
   }
-  const receipt =
-    outcome.status === "created" || outcome.status === "replayed"
-      ? directReceipt(outcome.receipt, attempt.body, attempt.actor.id)
-      : "";
-  if (outcome.status === "committed_no_receipt" || receipt) await attempt.recordCommitted();
+  if (outcome.status === "created" || outcome.status === "replayed") {
+    await attempt.recordCommitted();
+    return {
+      attempt,
+      outcome,
+      receipt: directReceipt(outcome.receipt, attempt.body, attempt.actor.id),
+    };
+  }
+  if (outcome.status === "committed_no_receipt") await attempt.recordCommitted();
   if (outcome.status === "uncertain" && result.code === 77) {
     const current = await dispatchCreateAttempt(path, key, body);
     if (current.refusal) throw new DispatchCreateRefused(current.refusal);
     if (current.committed || current.confirmed) return { attempt: current };
   }
-  return { attempt, outcome, receipt };
+  return { attempt, outcome };
 }
 
 export async function sendFailure(delivery: ReportDelivery): Promise<string | false> {
