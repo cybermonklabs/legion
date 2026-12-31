@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -357,5 +358,28 @@ func TestAnUndoWhoseReadIsRefusedSaysItCouldNotCheckTheChangeAndTakesItBackWhenA
 				t.Errorf("Undo asked again answers %+v, want the comment taken back", again.Fields)
 			}
 		})
+	}
+}
+
+func TestANewIssueUndoneIsPlannedAgainWhenTheConversationAsksForItAgain(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry refit")
+	words := "File an issue to paint the hull"
+	first, client := w.ParkProposal(t, words, walkCall(t, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": apitest.CommandWitnessProject, "title": "Paint the hull"}))
+	path := apitest.CommandBarRuns + "/" + first
+	apitest.RequireCommandStatus(t, "approve the new issue", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, first, []int{0})
+	line := undoLineOf(t, w.Undo(t, path, http.StatusOK), 0)
+	if len(line.Fields) != 2 || line.Fields[0].Field != "status" || !line.Fields[0].OK || line.Fields[1].Field != "issue" || line.Fields[1].OK {
+		t.Fatalf("control: the Undo of the new issue answers %+v, want its status taken back and the issue named as staying beside it", line.Fields)
+	}
+	again := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Continues: first,
+		Context: &apiMoveGoing.GoingContextInputForTest{Path: "/issues/" + apitest.CommandWitnessProject + "-1", Project: apitest.CommandWitnessProject}}, "")
+	apitest.RequireCommandStatus(t, "ask for the issue again", again, http.StatusCreated)
+	_, run := testserver.E4Claim(t, w.Server, apitest.DecodeBody[struct{ ID string }](t, again).ID)
+	if len(run.Earlier) != 1 || run.Earlier[0].Words != words || run.Earlier[0].Done || !run.Earlier[0].Dropped {
+		t.Errorf("the planner of the request asked again reads the earlier turns as %+v, want the first dropped and not done: its Undo took back the change it made, so already_done leaves it out and the request is planned again", run.Earlier)
 	}
 }
