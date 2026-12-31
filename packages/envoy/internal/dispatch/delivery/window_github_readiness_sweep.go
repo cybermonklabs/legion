@@ -555,20 +555,22 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	var held *mergewindow.GitHubReadiness
 	var fence *windowReadinessFence
 	var invalidated *time.Time
-	var settlement []byte
-	var checkVersion *int64
+	var settlement, view []byte
+	var checkVersion, viewVersion *int64
 	var policyAt *time.Time
 	observed := ""
 	if o != nil {
 		observed = o.Head
 	}
 	if err := tx.QueryRow(ctx, `
-		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
+		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version, e.settlement, e.version,
 			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo)
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
+		left join pull_request_event_window_checks e
+			on e.repo = f.repo and e.number = f.number and e.head_sha = $3 and not e.unread and (select serving from ci_lane_serving)
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
+		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &view, &viewVersion, &policyAt); err != nil {
 		return false, err
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
@@ -612,7 +614,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			}
 			fence.applyChecks(o, recent)
 		}
-		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
+		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement, view) {
 			o.HeadChecks = nil
 		}
 	}
@@ -636,13 +638,15 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		with checks as materialized (
 			select $3 = '' or $4::bigint is not distinct from (
 				select version from pull_request_window_checks
-				where repo = $1 and number = $2 and head_sha = $3 and not unread) as unchanged
+				where repo = $1 and number = $2 and head_sha = $3 and not unread) and $7::bigint is not distinct from (
+				select version from pull_request_event_window_checks
+				where repo = $1 and number = $2 and head_sha = $3 and not unread and (select serving from ci_lane_serving)) as unchanged
 		), written as (
 			update pull_request_window_facts f set github_readiness = $5, github_readiness_fence = $6
 			from checks where f.repo = $1 and f.number = $2 and checks.unchanged
 				and (f.github_readiness is distinct from $5 or f.github_readiness_fence is distinct from $6)
 		)
-		select unchanged from checks`, repo.full, p.Number, checkHead, checkVersion, o, fence).Scan(&checksUnchanged)
+		select unchanged from checks`, repo.full, p.Number, checkHead, checkVersion, o, fence, viewVersion).Scan(&checksUnchanged)
 	if err != nil {
 		return false, err
 	}

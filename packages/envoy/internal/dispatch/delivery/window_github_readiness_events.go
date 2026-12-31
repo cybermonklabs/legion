@@ -553,12 +553,14 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if h.o == nil {
 				continue
 			}
-			var settlement []byte
+			var settlement, view []byte
 			if err := tx.QueryRow(ctx, `select (select settlement from pull_request_window_checks
-				where repo = $1 and number = $2 and head_sha = $3)`, source.repo, h.number, h.head).Scan(&settlement); err != nil {
+				where repo = $1 and number = $2 and head_sha = $3), (select settlement from pull_request_event_window_checks
+				where repo = $1 and number = $2 and head_sha = $3 and (select serving from ci_lane_serving))`,
+				source.repo, h.number, h.head).Scan(&settlement, &view); err != nil {
 				return err
 			}
-			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement) {
+			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement, view) {
 				continue
 			}
 			h.o.HeadChecks = nil

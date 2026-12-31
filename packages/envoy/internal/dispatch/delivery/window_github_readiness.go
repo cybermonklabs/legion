@@ -12,7 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -360,11 +362,11 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 	return repositoryID, pullID
 }
 
-func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement []byte) bool {
-	if checks == nil || rules == nil || len(settlement) == 0 {
+func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte) bool {
+	if checks == nil || rules == nil {
 		return true
 	}
-	runs, err := windowSettlementAppRuns(settlement)
+	runs, err := readinessRecordRuns(settlement, view)
 	if err != nil {
 		return false
 	}
@@ -384,4 +386,29 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 		}
 	}
 	return true
+}
+
+func readinessRecordRuns(settlement, view []byte) ([]cistore.CheckRunRef, error) {
+	var runs []cistore.CheckRunRef
+	if len(settlement) != 0 {
+		held, err := windowSettlementAppRuns(settlement)
+		if err != nil {
+			return nil, err
+		}
+		runs = held
+	}
+	if len(view) != 0 {
+		var held cievents.WindowChecks
+		if err := json.Unmarshal(view, &held); err != nil {
+			return nil, err
+		}
+		for _, run := range held.AppRuns {
+			ref := cistore.CheckRunRef{Name: run.Name, ID: uint64(run.ID), AppID: uint64(run.AppID)}
+			if run.Status == string(cievidence.RunCompleted) {
+				ref.Conclusion = run.Conclusion
+			}
+			runs = append(runs, ref)
+		}
+	}
+	return runs, nil
 }
