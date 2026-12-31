@@ -5,6 +5,9 @@ package routes_test
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"maps"
 	"net/http"
 	"os"
@@ -13,16 +16,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
 func callerFragmentOf(mounts ...callerMountAnswers) callerAnswers {
-	return callerAnswers{BaseCommit: strings.Repeat("a1", 20), Command: callerCaptureCommand(""), Callers: callerEntries()[:1], Mounts: mounts}
+	return callerAnswers{BaseCommit: strings.Repeat("a1", 20), Command: callerCaptureCommand(""), Mounts: mounts}
 }
 
 func callerRefusedMount(pattern string) callerMountAnswers {
-	return callerMountAnswers{Method: http.MethodGet, Pattern: pattern, Hooks: callerSetting(false), Answers: map[string]string{capturedCallers[0].id: "401"}}
+	return callerMountAnswers{Method: http.MethodGet, Pattern: pattern, Hooks: callerfixture.CallerSetting(false), Answers: map[string]string{callerfixture.CapturedCallers[0].Id: "401"}}
 }
 
 func callerFragmentFolder(t *testing.T, files map[string]callerAnswers) string {
@@ -79,10 +80,12 @@ func TestTwoCallerFragmentsMayNotHoldOneMount(t *testing.T) {
 		{"the same mount with another caller's answer", func(mount *callerMountAnswers) { mount.Answers = map[string]string{"cookie": "200"} }, true},
 		{"another version", func(mount *callerMountAnswers) { mount.Pattern = "/api/v1/asks" }, false},
 		{"another method", func(mount *callerMountAnswers) { mount.Method = http.MethodPost }, false},
-		{"test hooks on", func(mount *callerMountAnswers) { mount.Hooks = callerSetting(true) }, false},
-		{"projects public", func(mount *callerMountAnswers) { mount.Projects = callerServer{public: true}.projectsSetting() }, false},
+		{"test hooks on", func(mount *callerMountAnswers) { mount.Hooks = callerfixture.CallerSetting(true) }, false},
+		{"projects public", func(mount *callerMountAnswers) {
+			mount.Projects = callerServerProjectsSetting(callerfixture.CallerServer{Public: true})
+		}, false},
 		{"issue-create scope on", func(mount *callerMountAnswers) {
-			mount.IssueCreateScope = callerServer{issueCreateScope: true}.issueCreateScopeSetting()
+			mount.IssueCreateScope = callerServerIssueCreateScopeSetting(callerfixture.CallerServer{IssueCreateScope: true})
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -109,15 +112,40 @@ func TestTwoCallerFragmentsMayNotHoldOneMount(t *testing.T) {
 	}
 }
 
+func TestAMountStandsInTheFileOfItsModule(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		module, file string
+		misplaced    bool
+	}{
+		{"asks", "asks", false},
+		{"asks", "posts", true},
+		{"asks", core.ModuleAPI, true},
+		{core.ModuleAPI, core.ModuleAPI, false},
+		{core.ModuleAPI, "posts", false},
+		{core.ModuleAPI, callerFrozenFile, true},
+		{core.ModuleV1Legacy, callerFrozenFile, false},
+		{core.ModuleV1Legacy, "posts", true},
+	} {
+		held := callerRefusedMount("/api/v2/asks")
+		mount := callerfixture.CallerMount{Method: held.Method, Pattern: held.Pattern}
+		mount.Route.Ref.Module = row.module
+		path := row.file + ".json"
+		misplaced := callerRecording{{path, callerFragmentOf(held)}}.misplaced([]callerfixture.CallerMount{mount})
+		if row.misplaced != (len(misplaced) == 1) || row.misplaced && !strings.HasPrefix(misplaced[0], path+" holds "+held.mounted().String()) {
+			t.Errorf("a route of module %s in %s is misplaced as %q, want %t", row.module, path, misplaced, row.misplaced)
+		}
+	}
+}
+
 func TestCallerFragmentsNeedNotComeFromOneCapture(t *testing.T) {
 	t.Parallel()
 	asks, checks, posts := callerRefusedMount("/api/v2/asks"), callerRefusedMount("/api/v2/checks"), callerRefusedMount("/api/v2/comments")
-	checks.Answers, posts.Answers = map[string]string{capturedCallers[0].id: "403"}, map[string]string{capturedCallers[0].id: "404"}
+	checks.Answers, posts.Answers = map[string]string{callerfixture.CapturedCallers[0].Id: "403"}, map[string]string{callerfixture.CapturedCallers[0].Id: "404"}
 	module, moved := callerFragmentOf(checks), callerFragmentOf(posts)
 	module.BaseCommit, module.Command = strings.Repeat("b2", 20), callerCaptureCommand("checks")
 	moved.BaseCommit = strings.Repeat("c3", 20)
 	moved.Command = strings.Replace(callerCaptureCommand("posts"), callerCapturePackage, "./internal/dispatch/api/another/", 1)
-	moved.Callers = append(moved.Callers, callerEntry{ID: "retired", What: "a caller the test no longer sends"})
 	recording, err := callerRecordingOf(callerFragmentFolder(t, map[string]callerAnswers{
 		"asks.json": callerFragmentOf(asks), "checks.json": module, "posts.json": moved,
 	}))
@@ -156,11 +184,7 @@ func TestACallerFragmentThatNamesNoCaptureIsRefused(t *testing.T) {
 			fragment.Command = strings.TrimSuffix(fragment.Command, callerCaptureFlag)
 		}},
 		{"the capture of another module", func(fragment *callerAnswers) { fragment.Command = callerCaptureCommand("asks") }},
-		{"an answered caller it does not describe", func(fragment *callerAnswers) { fragment.Callers = nil }},
-		{"an answered caller described another way", func(fragment *callerAnswers) { fragment.Callers[0].What = "another credential" }},
-		{"a caller described twice", func(fragment *callerAnswers) { fragment.Callers = slices.Repeat(fragment.Callers, 2) }},
 		{"an answer to a caller the test does not send", func(fragment *callerAnswers) {
-			fragment.Callers = append(fragment.Callers, callerEntry{ID: "retired", What: "a caller the test no longer sends"})
 			fragment.Mounts[0].Answers["retired"] = "401"
 		}},
 	} {
@@ -193,7 +217,7 @@ func TestACaptureOfOneModuleWritesItsFileAlone(t *testing.T) {
 	if err := os.WriteFile(postsPath, kept, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	asks.Answers, posts.Answers = map[string]string{capturedCallers[0].id: "404"}, map[string]string{capturedCallers[0].id: "403"}
+	asks.Answers, posts.Answers = map[string]string{callerfixture.CapturedCallers[0].Id: "404"}, map[string]string{callerfixture.CapturedCallers[0].Id: "403"}
 	captured := func(mounts ...callerMountAnswers) callerAnswers {
 		table := callerFragmentOf(mounts...)
 		table.BaseCommit, table.Command = strings.Repeat("b2", 20), callerCaptureCommand("asks")
@@ -216,7 +240,7 @@ func TestACaptureKeepsEachMountInItsFileAndRefusesOneNoFileHolds(t *testing.T) {
 	t.Parallel()
 	asks, checks, posts := callerRefusedMount("/api/v2/asks"), callerRefusedMount("/api/v2/checks"), callerRefusedMount("/api/v2/comments")
 	folder := callerFragmentFolder(t, map[string]callerAnswers{"posts.json": callerFragmentOf(posts), "asks.json": callerFragmentOf(asks)})
-	asks.Answers, posts.Answers = map[string]string{capturedCallers[0].id: "404"}, map[string]string{capturedCallers[0].id: "403"}
+	asks.Answers, posts.Answers = map[string]string{callerfixture.CapturedCallers[0].Id: "404"}, map[string]string{callerfixture.CapturedCallers[0].Id: "403"}
 	captured := func(mounts ...callerMountAnswers) callerAnswers {
 		table := callerFragmentOf(mounts...)
 		table.BaseCommit = strings.Repeat("b2", 20)
@@ -270,9 +294,9 @@ func TestACaptureKeepsEachMountInItsFileAndRefusesOneNoFileHolds(t *testing.T) {
 }
 
 func TestACaptureNamesTheCommitOfItsOwnCheckout(t *testing.T) {
-	other, otherGit := apitest.ResultGitFixture(t)
+	other, otherGit := apitest.GitFixture(t)
 	otherGit("commit", "-q", "--allow-empty", "-m", "another repository")
-	checkout, git := apitest.ResultGitFixture(t)
+	checkout, git := apitest.GitFixture(t)
 	write := func(path, content string) {
 		t.Helper()
 		path = filepath.Join(checkout, filepath.FromSlash(path))

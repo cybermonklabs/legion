@@ -120,7 +120,7 @@ var stepsStillTaken = []string{
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
-	tour := witnessedTour(t)
+	tour := witnessed(t, testserver.NewRouteTourServing(t, apptest.RegisterModules))
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string
 	for _, step := range testserver.TourSteps() {
@@ -681,6 +681,11 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	route := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/tour-inventions", Version: core.ApiV2, Sight: routing.SightFiltered}
 	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{route}); !slices.Equal(refused, []string{"POST /api/v2/tour-inventions"}) {
 		t.Errorf("the start refuses %v, want the write that nobody judged", refused)
+	}
+	states := route
+	states.KeptAnswer = routing.KeptNoProject
+	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{states}); len(refused) != 0 {
+		t.Errorf("the start refuses %v, want none: the route states what its kept answer names", refused)
 	}
 	recovers := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/issues", Version: core.ApiV2, Sight: routing.SightFiltered, Resumes: true}
 	if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{route, recovers}); !slices.Equal(refused, []string{"POST /api/v2/issues"}) {
