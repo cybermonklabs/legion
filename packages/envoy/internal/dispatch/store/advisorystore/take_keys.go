@@ -291,7 +291,7 @@ var keyStatements = func() map[keyForm]string {
 			case Tried:
 				statements[keyForm{row, exclusiveTry}] = tryKeysSQL("pg_try_advisory_xact_lock", first, second)
 			case Exclusive, Shared:
-				if !row.takesKeysByText || row.Name != "" {
+				if !row.takesKeysByText {
 					statements[keyForm{row, keyWait}] = waitKeysSQL(first, second)
 				}
 			}
@@ -475,7 +475,6 @@ func (a *KeyAnswer) read(results pgx.BatchResults) error {
 	}
 	if a.part.failedBefore(err) {
 		a.listed, a.granted = nil, nil
-		a.ran, a.err = true, errors.Join(ErrNotRun, err)
 		if a.part.ended(err) {
 			a.attempt.cancel(state)
 		} else {
@@ -501,7 +500,7 @@ func (a *KeyAnswer) finish(state *connection) {
 	end := time.Now()
 	base, anchor := a.clocks()
 	if base.IsZero() {
-		if p := a.part; p == nil || !p.timed || p.timed {
+		if p := a.part; p == nil || !p.timed {
 			noWriteClock([]string{a.statement.row.Name})
 		}
 		t.metrics = nil
@@ -518,7 +517,7 @@ func (a *KeyAnswer) finish(state *connection) {
 }
 
 func (a *KeyAnswer) clocks() (base, anchor time.Time) {
-	if p := a.part; p != nil && p.timed && p.t0.IsZero() {
+	if p := a.part; p != nil && p.timed {
 		return p.at, p.t0
 	}
 	if a.clock != nil {
