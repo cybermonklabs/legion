@@ -26,8 +26,8 @@ func scanIssueGatedSteps(rows pgx.Rows) ([]string, error) {
 // ApprovalGate returns the approval gate of an issue read with IssueReadParts.ApprovalGate.
 func (read IssueRead) ApprovalGate() []displaymodel.ApprovalGateLine {
 	line := func(id string) displaymodel.ApprovalGateLine {
-		for _, artifact := range read.Artifacts {
-			if artifact.ID == id {
+		for index := range read.Artifacts {
+			if artifact := &read.Artifacts[index]; artifact.ID == id {
 				return displaymodel.ApprovalGateLine{ArtifactID: &artifact.ID, Approval: core.ArtifactApprovalWithTree(artifact.Approval)}
 			}
 		}

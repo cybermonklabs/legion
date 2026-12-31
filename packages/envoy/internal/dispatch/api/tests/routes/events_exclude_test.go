@@ -277,6 +277,8 @@ func TestTheEventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 		"?exclude_types=comment.created",
 		"?exclude_types=issue.created",
 		"?exclude_types=comment.created,issue.created",
+		"?exclude_types=message.created",
+		"?exclude_types=access_group.changed",
 	} {
 		etag := etagOf(query)
 		for earlier, held := range distinct {
