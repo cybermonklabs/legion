@@ -9,6 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -159,5 +163,36 @@ func TestInvocationFirstClaimWaitsForItsMetadataLock(t *testing.T) {
 	response := testwait.Receive(t, "the expired invocation's locked rebind", answers)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("rebind after lock release: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestAReportStepKeepsADecisionOfItsOwn(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewReportProviderReplayFixture(t, apitest.SettlementPull+3, http.StatusNotFound)
+	key, invocation := uuid.NewString(), "report-invocation-"+uuid.NewString()
+	apitest.RequireRefused(t, f.Serve(f.Request(t, key)), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	f.CheckKeptRefusals(t, key, 1)
+
+	f.AnswerPull(http.StatusOK)
+	step := func() *http.Request {
+		request := f.Request(t, key)
+		request.Header.Set(contracts.DispatchInvocationIDHeader, invocation)
+		request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+		return request
+	}
+	first := apitest.WantStatus(t, "a step with the text of the refused plain key", f.Serve(step()), http.StatusOK)
+	receipt := apitest.DecodeBody[report.Receipt](t, first)
+	if apitest.Replayed(first) || receipt.Status != report.Accepted {
+		t.Fatalf("the step answered %s with headers %v, want an acceptance of its own", first.Body, first.Header())
+	}
+	again := apitest.WantStatus(t, "repeat the step", f.Serve(step()), http.StatusOK)
+	if !apitest.Replayed(again) || again.Header().Get(contracts.IdempotencyKeyHeader) != key ||
+		apitest.DecodeBody[report.Receipt](t, again).ID != receipt.ID {
+		t.Errorf("the repeated step answered %s with headers %v, want its receipt %s under its own key", again.Body, again.Header(), receipt.ID)
+	}
+	plain := f.Serve(f.Request(t, key))
+	apitest.RequireRefused(t, plain, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if !apitest.Replayed(plain) {
+		t.Errorf("the plain key lost its kept refusal: %v", plain.Header())
 	}
 }

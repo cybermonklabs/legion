@@ -78,7 +78,7 @@ func newTypedPlanRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
 	r := newTasksPodRig(t, &proof, false)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
