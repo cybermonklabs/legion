@@ -91,7 +91,7 @@ func (d *decider) unattestedWhenMade(a *workflowstore.TaskAttempt, task workflow
 	var unattested []string
 	for _, name := range task.Attests {
 		work := d.workflow.PlanTask(name)
-		if work == nil {
+		if work == nil || work.ChildIssue != "" {
 			continue
 		}
 		if !slices.ContainsFunc(a.Inputs, func(edge workflowstore.AttemptInput) bool {

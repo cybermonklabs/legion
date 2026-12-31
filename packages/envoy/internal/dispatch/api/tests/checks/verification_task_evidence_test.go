@@ -399,13 +399,13 @@ func TestTheVerificationDecisionCountsAnAcceptanceLaunchedAsTheDaemonLaunchesIt(
 		r.Issue.Key, attempt).Scan(&placement); err != nil {
 		t.Fatal(err)
 	}
-	gated, decided := r.gated(t), r.decided(t)
-	t.Logf("placement %s; gate passes %t: %+v; decision %+v", placement, gatePasses(gated), gated, decided)
-	if !gatePasses(gated) {
-		t.Fatalf("the merge gate does not pass: %+v", gated)
+	if strings.Contains(placement, "pull_request") {
+		t.Fatalf("accept's launch is placed %s; want the repository alone, as the daemon sends it", placement)
 	}
-	if !decided.Pass {
-		t.Fatalf("the gate passes and the decision fails: missing %+v", decided.Missing)
+	gated, decided := r.gated(t), r.decided(t)
+	if !gatePasses(gated) || !decided.Pass || len(countedKinds(decided, "acceptance")) != 1 {
+		t.Fatalf("with accept launched on no pull request: the gate answers %+v and the decision %+v; want both passing, with accept's report counted",
+			gated, decided)
 	}
 }
 
@@ -424,12 +424,14 @@ func TestTheVerificationDecisionCountsNoReviewThatNamesAnotherPullRequest(t *tes
 	r.join(t)
 	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "review"))
 	reviewer := r.Worker(t, "session-review")
-	r.reports71(t, attempt, r.ConfirmAt(t, attempt, reviewer, taskVerificationHead), reviewer, "{}")
+	reported := r.reports71(t, attempt, r.ConfirmAt(t, attempt, reviewer, taskVerificationHead), reviewer, "{}")
 	r.accept(t)
 	gated, decided := r.gated(t), r.decided(t)
-	t.Logf("gate passes %t: %+v; decision %+v", gatePasses(gated), gated, decided)
-	if decided.Pass || len(countedKinds(decided, "attestation")) != 0 {
-		t.Fatalf("a review that reports #71 counts for #70: %+v", decided)
+	want := []verificationMissing{{Kind: "attestation", Detail: "task review (reviewer): report " + reported.ID + " names " +
+		apitest.SettlementRepo + "#71, not #70"}}
+	if !gatePasses(gated) || decided.Pass || !slices.Equal(decided.Missing, want) || len(countedKinds(decided, "attestation")) != 0 {
+		t.Fatalf("with review reporting #71: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting no attestation and missing %+v",
+			gated, decided, want)
 	}
 }
 
@@ -443,9 +445,10 @@ func TestTheVerificationDecisionCountsNoAcceptanceThatNamesAnotherPullRequest(t 
 	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "accept"))
 	r.reports71(t, attempt, r.ConfirmAt(t, attempt, owner, taskVerificationHead), owner, "")
 	gated, decided := r.gated(t), r.decided(t)
-	t.Logf("gate passes %t: %+v; decision %+v", gatePasses(gated), gated, decided)
-	if decided.Pass || len(countedKinds(decided, "acceptance")) != 0 {
-		t.Fatalf("an acceptance that reports #71 counts for #70: %+v", decided)
+	if !gatePasses(gated) || decided.Pass || !slices.Equal(decided.Missing, []verificationMissing{noTaskAcceptance}) ||
+		len(countedKinds(decided, "acceptance")) != 0 {
+		t.Fatalf("with accept reporting #71: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting no acceptance and missing %+v",
+			gated, decided, noTaskAcceptance)
 	}
 }
 
@@ -469,24 +472,16 @@ func TestTheVerificationDecisionCountsNoReviewForWorkItDidNotAttest(t *testing.T
 	})
 	r.join(t)
 	r.review(t, "review")
-	attempt, _, _ := r.review(t, "second")
+	_, second, _ := r.review(t, "second")
 	r.accept(t)
-	before := r.decided(t)
-	t.Logf("before the plan change: decision %+v", before)
-	for _, a := range r.Workflow(t).Attempts {
-		if a.ID == attempt {
-			t.Logf("second's inputs: %+v", a.Inputs)
-		}
+	if before := r.decided(t); !before.Pass {
+		t.Fatalf("before the plan change: the decision %+v; want a pass", before)
 	}
 	selectPlan(t, r.TaskSettlementFixture, 2, map[string]any{"id": "second", "role": "reviewer", "attests": []string{"join"}})
 	gated, decided := r.gated(t), r.decided(t)
-	t.Logf("after it: gate passes %t: %+v; decision %+v", gatePasses(gated), gated, decided)
-	for _, record := range countedKinds(decided, "attestation") {
-		if strings.Contains(record.Detail, "task second") {
-			t.Fatalf("second's report, made when it attested nothing, counts as %q", record.Detail)
-		}
-	}
-	if decided.Pass {
-		t.Fatalf("the decision passes though second never attested join: %+v", decided)
+	want := []verificationMissing{{Kind: "attestation", Detail: "task second (reviewer): report " + second.ID + " was made by a task that did not attest join"}}
+	if !gatePasses(gated) || decided.Pass || !slices.Equal(decided.Missing, want) {
+		t.Fatalf("with second made to attest join: the gate answers %+v and the decision %+v; want the gate passing and the decision missing %+v",
+			gated, decided, want)
 	}
 }
