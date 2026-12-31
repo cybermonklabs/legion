@@ -600,6 +600,9 @@ static int hear_python(const char *event, void *args, void *data) {
     (void)data;
     unsigned now = 0;
     int first = 0, second = -1, dir = -1;  // the places of what it names, and of the number of a directory
+    // From Python 3.14 on each call by ctypes is announced, those of the hooks too: between what Python announced before
+    // it and that call, and in a fork before they said that they know of it.
+    if (event[0] == 'c' && !strcmp(event, "ctypes.call_function")) return 0;
     if (is_unknown_fork && in_stage) {
         is_unknown_fork = 0;
         static const char text[] = "a process that C code forked: Python there does not know of it";

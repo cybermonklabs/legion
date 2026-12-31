@@ -1453,7 +1453,9 @@ def test_a_look_of_python_is_left_out_where_somebody_tells_of_it(
     """
     (notes, _), _ = host(library, tmp_path, look.replace("TOLD", str(is_told)))
     asked = [] if is_told else ["d", "d/n", "d/no", "d/none", "d/none.txt", "d/plugin.py"]
-    assert sorted({n[1] for n in notes if n[0] in "sl"}) == [str(tmp_path / name) for name in asked]
+    # The import system tells nobody: `ctypes` of Python 3.14 imports a part of itself only when it needs it.
+    looks = {n[1] for n in notes if n[0] in "sl" and n[1].startswith(str(tmp_path))}
+    assert sorted(looks) == [str(tmp_path / name) for name in asked]
 
 
 @uses("access", "watch_told_look", "watch_looks")

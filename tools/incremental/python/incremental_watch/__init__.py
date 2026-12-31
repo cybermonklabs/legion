@@ -98,7 +98,8 @@ Nothing names these:
 - a call of the kernel whose number C code computes, or that is another one than `openat`:
   `syscall(SYS_openat2, ...)`;
 - the line of a class: `Table.__firstlineno__`;
-- what a thread does when its stage is over.
+- what a thread does when its stage is over, for that stage: it counts for the one that is at work
+  then, and for each later one of the process.
 
 One thing counts that the stage does not use: the name that it gives to `open` beside an `opener`,
 as a path from the working directory, whatever the opener takes it for.

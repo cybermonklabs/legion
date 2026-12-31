@@ -449,18 +449,19 @@ OF_THE_SYSTEM = {
     "mmap": "/dev/zero, where a system has no other way",
     "select": "/dev/poll, which Linux has not",
     "sys": "the map for `perf`, which it writes",
+    "_remote_debugging": "the memory of another process, and `maps` in its place in /proc",
     "_imp": "the modules that are imported: `test_watch_load.py` and the host",
 }
 # In the source of these there is no call that opens or looks for a file.
 NO_FILE = (
     "_abc _ast _asyncio _bisect _blake2 _bz2 _codecs _codecs_cn _codecs_hk _codecs_iso2022 "
     "_codecs_jp _codecs_kr _codecs_tw _collections _contextvars _csv _curses_panel _decimal "
-    "_elementtree _functools _hashlib _heapq _interpchannels _interpqueues _interpreters _json "
+    "_elementtree _functools _hashlib _heapq _hmac _interpchannels _interpqueues _interpreters _json "
     "_lsprof _lzma _md5 _multibytecodec _opcode _operator _pickle _queue _random _sha1 _sha2 "
     "_sha3 _signal _sre _stat _statistics _string _struct _suggestions _symtable _sysconfig "
     "_ctypes_test _testbuffer _testexternalinspection _testimportmultiple _testinternalcapi "
-    "_testmultiphase _testsinglephase _thread _tokenize _tracemalloc _typing _warnings _weakref _xxtestfuzz "
-    "_zoneinfo array atexit binascii builtins cmath errno faulthandler fcntl gc itertools marshal "
+    "_testmultiphase _testsinglephase _thread _tokenize _tracemalloc _types _typing _warnings _weakref _xxtestfuzz "
+    "_zoneinfo _zstd array atexit binascii builtins cmath errno faulthandler fcntl gc itertools marshal "
     "math pyexpat resource termios unicodedata xxsubtype zlib "
 ).split()
 # Functions of the C library with a path, or a name, that the library does not stand in for.
