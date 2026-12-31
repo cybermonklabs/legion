@@ -52,7 +52,9 @@ async function deploymentChanged(): Promise<boolean> {
   }
   const { items, total } = JSON.parse(body) as Partial<PageOfDashboardBuildV2>;
   const newest = total === 1 ? items?.[0]?.entry : undefined;
-  return newest !== undefined && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running;
+  return (
+    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
+  );
 }
 
 let leavingPage = false;

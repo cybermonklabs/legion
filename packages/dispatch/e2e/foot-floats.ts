@@ -1,3 +1,5 @@
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
+
 import { createIssue, createProject, patchIssue } from "./api";
 import { pendingWrites } from "./keyed-writes";
 import { expect, type Locator, type Page } from "./test";
@@ -14,7 +16,7 @@ export async function serveNextBuild(page: Page): Promise<void> {
         limit: 50,
         offset: 0,
         total: 1,
-      },
+      } satisfies PageOfDashboardBuildV2,
     })
   );
 }

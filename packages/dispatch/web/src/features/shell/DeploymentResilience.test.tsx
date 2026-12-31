@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
@@ -416,7 +417,7 @@ test("a chunk that fails while online is a real failure, not a network blip", as
   });
 });
 
-function buildsServed(serving: string, ...others: string[]) {
+function buildsServed(serving: string, ...others: string[]): PageOfDashboardBuildV2 {
   const items = [serving, ...others].sort().map((entry) => ({ entry, serving: entry === serving }));
   return { items, limit: 50, offset: 0, total: items.length };
 }
@@ -1338,6 +1339,28 @@ const noNotice: [string, { status: number; body: unknown } | "network failure"][
       status: 200,
       body: buildsServed("/assets/index-new.js", "/assets/index-current.js"),
     },
+  ],
+  [
+    "two builds are live, the other one first in the list",
+    {
+      status: 200,
+      body: buildsServed("/assets/index-another.js", "/assets/index-current.js"),
+    },
+  ],
+  [
+    "the answer has the form of /api/v1",
+    { status: 200, body: { live: ["/assets/index-new.js"], serving: "/assets/index-new.js" } },
+  ],
+  [
+    "no build is live",
+    {
+      status: 200,
+      body: { items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2,
+    },
+  ],
+  [
+    "the one live build has no name",
+    { status: 200, body: { items: [{ entry: null }], limit: 50, offset: 0, total: 1 } },
   ],
   [
     "the one live build is the tab's own",

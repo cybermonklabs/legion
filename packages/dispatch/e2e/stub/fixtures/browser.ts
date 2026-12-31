@@ -1,3 +1,4 @@
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Page } from "@playwright/test";
 
 import { isLiveSocketUrl } from "../../live-socket-watch";
@@ -11,7 +12,12 @@ export async function answerTheBuildPoll(page: Page, origin = ""): Promise<void>
       return script === null ? "" : new URL(script.src).pathname;
     });
     await route.fulfill({
-      json: { items: [{ entry, serving: true }], limit: 50, offset: 0, total: 1 },
+      json: {
+        items: [{ entry, serving: true }],
+        limit: 50,
+        offset: 0,
+        total: 1,
+      } satisfies PageOfDashboardBuildV2,
     });
   });
 }
