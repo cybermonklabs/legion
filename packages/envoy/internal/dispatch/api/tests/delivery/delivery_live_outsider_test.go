@@ -1008,7 +1008,7 @@ func TestAPullRequestThatMovesBeforeItIsJudgedStaysOut(t *testing.T) {
 	world.makeVault(t, model.ProjectPrivate)
 	world.hearNotices(t)
 	moved := make(chan error, 1)
-	gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, "as given(number)") },
+	gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, "split_part(substring(lower(link.url)") },
 		func(ctx context.Context, _ *pgx.Conn) {
 			var deliveries, heads int
 			err := world.rig.Database.Pool.QueryRow(ctx, `
