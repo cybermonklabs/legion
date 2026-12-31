@@ -173,6 +173,16 @@ func (f ItemRowFixture) AnchorBlockID(t *testing.T, commentID string) string {
 	return *blockID
 }
 
+func (f ItemRowFixture) AskAnchorArtifactID(t *testing.T, askID string) string {
+	t.Helper()
+	var artifactID string
+	if err := f.Database.Pool.QueryRow(context.Background(),
+		`select anchor->>'artifact_id' from asks where id = $1`, askID).Scan(&artifactID); err != nil {
+		t.Fatalf("read the document the ask's anchor names: %v", err)
+	}
+	return artifactID
+}
+
 func OneConnectionStore(t *testing.T, deps core.Deps) (*store.Store, uint32) {
 	t.Helper()
 	return apitest.OneConnectionStoreOn(t, deps.Store.Pool.Config())
