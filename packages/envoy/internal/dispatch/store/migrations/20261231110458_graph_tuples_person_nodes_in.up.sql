@@ -10,10 +10,10 @@
 -- end nor `asserted`, so a read through it visits the table once for each tie. The two alternatives
 -- are the read's own tests of kinds: a tie of any other kind has no row here.
 --
--- The index is built concurrently before the deploy that applies this migration, by one builder at a
--- time, and that deploy starts only when it is valid. Where no one built it, the background job does,
--- and until then the list reads the table. A changed definition gets an index of a new name, since
--- `if not exists` keeps this one as it is.
+-- A deployment can build this index concurrently before the deploy that applies this migration. Where
+-- none did, the background job builds it once a process serves, and until then the list reads the
+-- table. A changed definition gets an index of a new name, since `if not exists` keeps this one as it
+-- is.
 create index concurrently if not exists graph_tuples_person_nodes_in on graph_tuples (to_kind, to_id, kind, from_kind, from_id, seq desc)
     include (asserted)
     where (to_kind = 'session' and kind = 'delivered_to')
