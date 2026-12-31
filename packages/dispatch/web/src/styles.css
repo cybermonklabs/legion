@@ -1282,3 +1282,6 @@ html[data-issue-page-drawn]
 .dispatch-doc code::after {
   content: none;
 }
+
+/* INFRA-9347 plant p9-add-row-audit-after-read: a fault the stub rows must catch. */
+[data-testid="issue-advances"] button[aria-label^="Add a priority"] { padding-right: 13px; }
