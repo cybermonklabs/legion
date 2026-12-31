@@ -158,62 +158,6 @@ func (s restoredStart) awaitRegistered(t *testing.T) {
 	})
 }
 
-func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
-	t.Parallel()
-	t.Run("a project made private since the backup", func(t *testing.T) {
-		t.Parallel()
-		restored := newRestoredStart(t, "ONE")
-		process, first := restored.start(t, restored.nats)
-		first.require(t, process, http.StatusNotFound)
-		process.requireReadsAsMissing(t, "ONE")
-		process.waited(t, comparedLine)
-		process.awaitLoggedLine(t, process.listeningWant())
-		if compared, listening := process.logIndex(comparedLine), process.logIndex(process.listeningWant()); listening < compared {
-			t.Errorf("Dispatch logged that it listens at line %d, before the comparison's line %d:\n%s", listening, compared, process.Output.String())
-		}
-	})
-	t.Run("a process of the api role alone", func(t *testing.T) {
-		t.Parallel()
-		restored := newRestoredStart(t, "ONE")
-		restored.roles = apiRole.String()
-		process, first := restored.start(t, restored.nats)
-		first.require(t, process, http.StatusNotFound)
-		process.waited(t, comparedLine)
-	})
-	t.Run("the list's connection comes up after the rest of the start", func(t *testing.T) {
-		t.Parallel()
-		restored := newRestoredStart(t, "ONE")
-		relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
-		process, first := restored.start(t, relay.url)
-		restored.awaitRegistered(t)
-		select {
-		case <-time.After(500 * time.Millisecond):
-		case early := <-first.answered:
-			t.Fatalf("Dispatch answered %d %s before the list's connection came up", early.status, early.body)
-		}
-		relay.release()
-		first.require(t, process, http.StatusNotFound)
-		process.waited(t, comparedLine)
-	})
-	t.Run("a project created since the backup", func(t *testing.T) {
-		t.Parallel()
-		restored := newRestoredStart(t, "LOST")
-		process, first := restored.start(t, restored.nats)
-		first.require(t, process, http.StatusOK)
-		process.requireReadsAsMissing(t, "LOST")
-		created := process.send(t, http.MethodPost, "/api/v1/projects", `{"key":"LOST","name":"Mine now"}`, asUser(privateStartMember))
-		var refusal struct {
-			Code string `json:"code"`
-		}
-		if err := json.Unmarshal(created.body, &refusal); err != nil || created.status != http.StatusConflict || refusal.Code != "PROJECT_EXISTS" {
-			t.Errorf("a full member's create of LOST = %d %s, want 409 PROJECT_EXISTS", created.status, created.body)
-		}
-		if answer := process.send(t, http.MethodGet, "/api/v2/projects/LOST/access", "", asUser(privateStartAdmin)); answer.status != http.StatusOK {
-			t.Errorf("the administrator who owns LOST reads %d %s, want 200", answer.status, answer.body)
-		}
-	})
-}
-
 func TestASwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
 	t.Parallel()
 	restored := newRestoredStart(t)
@@ -284,6 +228,62 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 		})
 		if answer, _ := switchTo(t, process); answer.status != http.StatusOK {
 			t.Errorf("the switch sent once more answers %d %s, want 200", answer.status, answer.body)
+		}
+	})
+}
+
+func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
+	t.Parallel()
+	t.Run("a project made private since the backup", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t, "ONE")
+		process, first := restored.start(t, restored.nats)
+		first.require(t, process, http.StatusNotFound)
+		process.requireReadsAsMissing(t, "ONE")
+		process.waited(t, comparedLine)
+		process.awaitLoggedLine(t, process.listeningWant())
+		if compared, listening := process.logIndex(comparedLine), process.logIndex(process.listeningWant()); listening < compared {
+			t.Errorf("Dispatch logged that it listens at line %d, before the comparison's line %d:\n%s", listening, compared, process.Output.String())
+		}
+	})
+	t.Run("a process of the api role alone", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t, "ONE")
+		restored.roles = apiRole.String()
+		process, first := restored.start(t, restored.nats)
+		first.require(t, process, http.StatusNotFound)
+		process.waited(t, comparedLine)
+	})
+	t.Run("the list's connection comes up after the rest of the start", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t, "ONE")
+		relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
+		process, first := restored.start(t, relay.url)
+		restored.awaitRegistered(t)
+		select {
+		case <-time.After(500 * time.Millisecond):
+		case early := <-first.answered:
+			t.Fatalf("Dispatch answered %d %s before the list's connection came up", early.status, early.body)
+		}
+		relay.release()
+		first.require(t, process, http.StatusNotFound)
+		process.waited(t, comparedLine)
+	})
+	t.Run("a project created since the backup", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t, "LOST")
+		process, first := restored.start(t, restored.nats)
+		first.require(t, process, http.StatusOK)
+		process.requireReadsAsMissing(t, "LOST")
+		created := process.send(t, http.MethodPost, "/api/v1/projects", `{"key":"LOST","name":"Mine now"}`, asUser(privateStartMember))
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(created.body, &refusal); err != nil || created.status != http.StatusConflict || refusal.Code != "PROJECT_EXISTS" {
+			t.Errorf("a full member's create of LOST = %d %s, want 409 PROJECT_EXISTS", created.status, created.body)
+		}
+		if answer := process.send(t, http.MethodGet, "/api/v2/projects/LOST/access", "", asUser(privateStartAdmin)); answer.status != http.StatusOK {
+			t.Errorf("the administrator who owns LOST reads %d %s, want 200", answer.status, answer.body)
 		}
 	})
 }
