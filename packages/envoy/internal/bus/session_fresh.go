@@ -311,11 +311,8 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 				*lowered = loweredStart{lowered: true, asked: startSeq, floor: floor, start: floor + 1}
 				return consumernames.Start{Seq: floor + 1}, nil
 			}
-			if recorded {
-				return consumernames.Start{Seq: startSeq}, nil
-			}
 		case recorded:
-			return consumernames.Start{Seq: floor + 1}, nil
+			first = floor + 1
 		case wasStopped:
 			return consumernames.Start{Seq: state.firstStart()}, nil
 		default:
