@@ -87,7 +87,7 @@ export const ARTIFACT_STORED_TEXT_RULE =
   "The command checks how Dispatch stores inline Markdown, including --content-file. Markdown from --path skips the spelling check. " +
   "Use line feeds, not carriage returns. Dispatch adds a missing final line feed. " +
   `${ARTIFACT_ATTRIBUTE_SPELLING_RULE} ` +
-  "The command refuses other spelling changes and shows the first difference. " +
+  "The command refuses other spelling changes and lists each line that differs. " +
   "Resend the displayed text only if it is complete. If it is cut, correct the original and resend the full text. " +
   `To preserve the original bytes, upload with ${PATH_KEEPS_BYTES}.`;
 
