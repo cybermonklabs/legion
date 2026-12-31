@@ -78,7 +78,7 @@ func settleCommittedItemClaimMarks(ctx context.Context, system *Pool, writer str
 }
 
 func endedAlone(err error) bool {
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok && false {
 		return !slices.ContainsFunc(joined.Unwrap(), func(one error) bool { return !endedAlone(one) })
 	}
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)

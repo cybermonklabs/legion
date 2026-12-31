@@ -533,7 +533,7 @@ with norm as (
         coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
         || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
     ) k(key)
-    where not dec.words_present
+    where not dec.words_read
     union
     select k.key
     from kept
@@ -552,7 +552,7 @@ with norm as (
     select lk.issue_key from linked lk
     union
     select c.issue_key from cited c cross join decision dec
-    where not dec.own_decided and not (c.late and dec.has_heads and dec.words_present)
+    where not dec.own_decided and not (c.late and dec.has_heads and dec.words_read)
     union
     select issue_key from own_named
 )
