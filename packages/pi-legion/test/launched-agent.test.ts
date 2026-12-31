@@ -41,8 +41,9 @@ const REPORT_WINDOW_NS = 2_000_000_000n;
 const FILLER = "FILL";
 
 const notLinux = process.platform !== "linux";
-// The new installed reaper, by absolute path. The rows that start it are skipped when it is unset.
-const reaper = process.env.LEGION_TEST_OMP_REAPER;
+// The installed reaper, by absolute path, as the image Job names it. The rows that start it are
+// skipped when it is unset.
+const reaper = process.env.LEGION_TEST_SUBREAPER;
 const noReaper = notLinux || reaper === undefined;
 const production = realpathSync(resolve(import.meta.dir, "../preload/not-dumpable.ts"));
 const CAPTURE = realpathSync(join(import.meta.dir, "launched-agent-capture.ts"));
@@ -447,7 +448,7 @@ async function launch(start: Start): Promise<Launch> {
   let filled = 0;
   if (start.reaper !== undefined) {
     if (reaper === undefined || !isAbsolute(reaper)) {
-      throw new Error(`LEGION_TEST_OMP_REAPER is ${JSON.stringify(reaper)}, not an absolute path`);
+      throw new Error(`LEGION_TEST_SUBREAPER is ${JSON.stringify(reaper)}, not an absolute path`);
     }
     dataFile = join(root, `launch-data-${randomUUID()}`);
     writeFileSync(dataFile, encodeLaunchData(subjectEnv));
