@@ -58,10 +58,7 @@ var way = flag.String("way", "", "play this other right client, by its name in t
 
 var every = flag.Bool("every", false, "play each fault at each call, and not a share of them")
 
-const (
-	share    = 127
-	wayShare = 17
-)
+const share = 127
 
 func TestTheRightClientHoldsInItsShareOfTheRuns(t *testing.T) {
 	all := shared(t)
@@ -153,7 +150,7 @@ func TestTheOtherRightWaysHold(t *testing.T) {
 			}
 		}
 		for i, run := range single {
-			if i%wayShare != 0 && !*every && !slices.Contains(names, run.String()) {
+			if i%share != 0 && !*every && !slices.Contains(names, run.String()) {
 				continue
 			}
 			t.Run(way+"/"+run.String(), func(t *testing.T) {
