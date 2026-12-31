@@ -73,10 +73,16 @@ func renderingProblem(service *Service, write *liveWrite) string {
 	if fresh == nil {
 		return ""
 	}
-	if !write.rendered.tree.EqualWithBlockIDs(fresh) {
+	kept := write.rendered.tree
+	if kept == nil {
+		if kept, err = withReadBlocks(write.rendered.document, fresh); err != nil {
+			return err.Error()
+		}
+	}
+	if !kept.EqualWithBlockIDs(fresh) {
 		return "the write's tree is not its state's"
 	}
-	held, err := json.Marshal(write.rendered.tree)
+	held, err := json.Marshal(kept)
 	if err != nil {
 		return fmt.Sprintf("encode the write's tree: %v", err)
 	}
@@ -98,6 +104,20 @@ func renderingProblem(service *Service, write *liveWrite) string {
 		return fmt.Sprintf("the write's %d block offsets are not its state's %d", len(write.rendered.offsets), len(offsets))
 	}
 	return ""
+}
+
+func withReadBlocks(document *pmdoc.SparseDocument, fresh *pmdoc.Node) (*pmdoc.Node, error) {
+	if document.Blocks() != len(fresh.Children) {
+		return nil, fmt.Errorf("the write's document holds %d blocks, and its state's %d", document.Blocks(), len(fresh.Children))
+	}
+	out := *fresh
+	out.Children = slices.Clone(fresh.Children)
+	for index := range out.Children {
+		if block, read := document.Block(index); read {
+			out.Children[index] = block
+		}
+	}
+	return &out, nil
 }
 
 func writeStateTreeForCheck(service *Service, write *liveWrite) (*pmdoc.Node, error) {

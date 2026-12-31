@@ -528,15 +528,28 @@ func (d ValidSparseDocument) DeleteTableColumn(blockID string, index int) (*Spar
 	return d.doc.derived(out), err
 }
 
-// MoveBlock is ValidDocument.MoveBlock over a sparse document: the moved block's slot is marked
-// moved (markMoved), so the runs of the batch re-create that block rather than one it passed.
-func (d ValidSparseDocument) MoveBlock(blockID string, target Range, after bool, kept *WrittenReadBack) (*SparseDocument, error) {
-	out, err := d.valid.MoveBlock(blockID, target, after, kept)
+// MoveBlock is ValidDocument.MoveBlock over a sparse document, without the read-back of the lists
+// that the move changed: where it changed any, first and last are the blocks between which the
+// moved document differs, and else last is below first. The moved block's slot is marked moved
+// (markMoved), so the runs of the batch re-create that block rather than one it passed.
+func (d ValidSparseDocument) MoveBlock(blockID string, target Range, after bool) (moved *SparseDocument, first, last int, err error) {
+	before := d.valid.doc
+	out, lists, err := d.valid.moveBlock(blockID, target, after)
 	if err != nil {
-		return nil, err
+		return nil, 0, -1, err
 	}
-	d.doc.markMoved(d.valid.doc, out, blockID)
-	return d.doc.derived(out), nil
+	d.doc.markMoved(before, out, blockID)
+	if len(lists) == 0 {
+		return d.doc.derived(out), 0, -1, nil
+	}
+	first, last = 0, len(out.Children)-1
+	for first < len(before.Children) && first <= last && out.Children[first] == before.Children[first] {
+		first++
+	}
+	for old := len(before.Children) - 1; old >= first && last >= first && out.Children[last] == before.Children[old]; old-- {
+		last--
+	}
+	return d.doc.derived(out), first, last, nil
 }
 
 func (d *SparseDocument) markMoved(before, after *Node, blockID string) {

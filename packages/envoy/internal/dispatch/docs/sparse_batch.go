@@ -144,6 +144,10 @@ func (b *sparseBatch) fillRange(doc *pmdoc.SparseDocument, target pmdoc.Range) e
 	if err != nil {
 		return err
 	}
+	return b.fillBetween(doc, first, last)
+}
+
+func (b *sparseBatch) fillBetween(doc *pmdoc.SparseDocument, first, last int) error {
 	for index := first; index <= last && index < doc.Blocks(); index++ {
 		if _, read := doc.Block(index); read {
 			continue

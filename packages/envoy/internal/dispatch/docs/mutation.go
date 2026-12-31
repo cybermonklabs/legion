@@ -2475,6 +2475,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 			return writtenOperation{}, err
 		}
 	}
+	var started *layoutRendering
 	if layout == nil {
 		if err := sparse.fillAll(); err != nil {
 			return writtenOperation{}, err
@@ -2486,11 +2487,13 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 		_, cause := write.spliceInto()
 		done := write.wholeRenderAt("batch rendering", cause)
 		write.countWholeRender()
-		sparse.markdown, _, sparse.layout, err = documentRenderingWithLayout(whole)
+		var offsets []pmdoc.BlockOffset
+		sparse.markdown, offsets, sparse.layout, err = documentRenderingWithLayout(whole)
 		done()
 		if err != nil {
 			return writtenOperation{}, err
 		}
+		started = layoutRenderingWith(sparse.layout.Schema(), sparse.markdown, offsets, sparse.layout)
 		if err := measuredEditRendering(sparse.doc, sparse.markdown, sparse.layout); err != nil {
 			return writtenOperation{}, err
 		}
@@ -2595,6 +2598,9 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 		return writtenOperation{unchanged: true}, nil
 	}
 	held, missing := write.spliceInto()
+	if started != nil {
+		held = started
+	}
 	rendered, cause := spliceWritten(held, missing, sparse, batch.tree)
 	if rendered == nil {
 		if err := sparse.fillAll(); err != nil {
