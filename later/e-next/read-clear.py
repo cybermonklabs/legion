@@ -19,7 +19,9 @@ B = f"/legion/scratch/tmp/tester/cfinal/run-{sys.argv[1]}/"
 for f in sorted(glob.glob(B + "**/server-away-after-a-clear.jsonl", recursive=True)):
     for line in open(f):
         r = json.loads(line)
-        print("==", r["awayMs"])
+        if "afterARestart" not in r:
+            continue
+        print("==", r.get("moved"), r["awayMs"], "tookMailBetween", r.get("tookMailBetween"))
         for k in ("cameByItself", "isStarted", "sessions", "servers", "registry", "notSent", "takesMailAfterMs", "cameAfterMs"):
             print("  ", k, json.dumps(r.get(k))[:900])
         print("   socket names by session:", {n: socket_of(s) for n, s in r["sessions"].items()})
