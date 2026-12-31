@@ -5,14 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -197,4 +202,80 @@ func TestDeploysByGeneration(t *testing.T) {
 			read[s.name] = got
 		})
 	}
+}
+
+const deployReceiptsMigration = "20261229064715_deploy_receipts"
+
+func TestDeployPointerRefusesADatabaseWithAMigrationStillToApplyAndAppliesNone(t *testing.T) {
+	t.Parallel()
+	down, err := fs.ReadFile(store.Migrations(), "migrations/"+deployReceiptsMigration+".down.sql")
+	if err != nil {
+		t.Fatalf("read %s.down.sql: %v", deployReceiptsMigration, err)
+	}
+	t.Run("check on a migrated database", func(t *testing.T) {
+		t.Parallel()
+		var out, errOut bytes.Buffer
+		code := deployPointerCommand(testwait.Context(t), []string{"check"}, databaseURLOf(t, storetest.Open(t)), &out, &errOut)
+		if code != 0 || !strings.Contains(out.String(), "pairs agree with their latest deploy") {
+			t.Errorf("deploy-pointer check on a migrated database exited %d and wrote\n%s%s\nwant 0 and the count of pairs that agree", code, &out, &errOut)
+		}
+	})
+	pending := []string{deployReceiptsMigration + ".up.sql"}
+	for _, args := range [][]string{{"check"}, {"check", "--reconcile"}, {"switch", "--reconcile"}} {
+		mode := strings.Join(args, " ")
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := storetest.Open(t)
+			if _, err := database.Pool.Exec(ctx, string(down)); err != nil {
+				t.Fatalf("run %s.down.sql: %v", deployReceiptsMigration, err)
+			}
+			databaseURL := databaseURLOf(t, database)
+			if owed := migrationsStillToApply(t, databaseURL); !slices.Equal(owed, pending) {
+				t.Fatalf("after %s.down.sql the database has %v still to apply, want %v", deployReceiptsMigration, owed, pending)
+			}
+			before := schemaMigrationRows(t, database)
+			var out, errOut bytes.Buffer
+			code := deployPointerCommand(ctx, args, databaseURL, &out, &errOut)
+			if code != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), pending[0]+" still to apply") {
+				t.Errorf("deploy-pointer %s exited %d and wrote\n%s%s\nwant 1 and a refusal naming %s, still to apply", mode, code, &out, &errOut, pending[0])
+			}
+			if after := schemaMigrationRows(t, database); !slices.Equal(after, before) {
+				t.Errorf("after deploy-pointer %s schema_migrations holds\n%s\nwant it as before\n%s", mode, strings.Join(after, "\n"), strings.Join(before, "\n"))
+			}
+			if owed := migrationsStillToApply(t, databaseURL); !slices.Equal(owed, pending) {
+				t.Errorf("after deploy-pointer %s the database has %v still to apply, want %v", mode, owed, pending)
+			}
+			var table *string
+			if err := database.Pool.QueryRow(ctx, `select to_regclass('deploy_current')::text`).Scan(&table); err != nil {
+				t.Fatalf("look up deploy_current: %v", err)
+			}
+			if table != nil {
+				t.Errorf("after deploy-pointer %s the table %s stands, which only %s creates", mode, *table, pending[0])
+			}
+		})
+	}
+}
+
+func migrationsStillToApply(t *testing.T, databaseURL string) []string {
+	t.Helper()
+	check, err := store.CheckVersions(testwait.Context(t), databaseURL)
+	if err != nil {
+		t.Fatalf("read the migrations the database has still to apply: %v", err)
+	}
+	return check.Pending
+}
+
+func schemaMigrationRows(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(testwait.Context(t), `select format('%s %s %s %s', version, name, checksum, applied_checksum)
+		from schema_migrations order by version`)
+	if err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	recorded, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	return recorded
 }
