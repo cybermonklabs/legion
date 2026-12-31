@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "also_references": {
+      "type": "boolean"
+    },
     "artifact": {
       "anyOf": [
         {

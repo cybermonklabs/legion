@@ -36,7 +36,7 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 	nextHead := w.h.Commit(w.head, "push another change to the pull request", map[string]string{"p.txt": "p2\n"})
 	w.h.Push(1, nextHead)
 	w.h.Approve(1, nextHead)
-	w.h.CI.Failed(nextHead, "pr-title", "private-names")
+	w.h.CI.Failed(nextHead, "pr-title")
 	w.h.Settle(1, nextHead)
 	w.h.Reconcile()
 	w.h.Pass()
