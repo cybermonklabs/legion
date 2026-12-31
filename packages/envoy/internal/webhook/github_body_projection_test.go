@@ -569,8 +569,12 @@ func TestTheRouteProjectsTheFieldsCTXListedOfIssuesAndComments(t *testing.T) {
 			case "sub_issue":
 				absent = append(absent, "parent_issue", "parent_issue_id")
 			}
-			if _, ok := ctxPick(raw, "sub_issue_repo"); ok {
-				absent = append(absent, "sub_issue_repo")
+			// Unread fields that only some deliveries hold: the sub-issue's repository, and the
+			// variant's installation node id and pull request url.
+			for _, path := range []string{"sub_issue_repo", "installation.node_id", side + ".pull_request.url"} {
+				if _, ok := ctxPick(raw, path); ok {
+					absent = append(absent, path)
+				}
 			}
 			for _, path := range absent {
 				if _, ok := ctxPick(raw, path); !ok {
