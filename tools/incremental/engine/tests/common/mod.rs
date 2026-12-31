@@ -44,9 +44,14 @@ pub struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn new() -> Self {
+        Self::in_dir(&std::env::temp_dir())
+    }
+
+    /// A scratch directory in this one, in place of the system's directory for temporary files.
+    pub fn in_dir(parent: &Path) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let name = format!("incremental-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = std::env::temp_dir().join(name);
+        let dir = parent.join(name);
         fs::create_dir_all(dir.join("project")).unwrap();
         Self(dir)
     }
