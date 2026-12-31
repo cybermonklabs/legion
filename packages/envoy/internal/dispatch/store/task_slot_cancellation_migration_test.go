@@ -9,8 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const taskSlotCancellationVersion = 20261229185330
@@ -18,20 +16,10 @@ const taskSlotCancellationVersion = 20261229185330
 // TestTheTaskSlotCancellationMigrationBindsOnlyOneToOneRecords holds migration 20261229185330 on
 // slots cancelled before it: a slot holds the pair of a recorded cancellation only where that record
 // and that slot name each other alone, by issue, task id and reason. Every other cancelled slot holds
-// none and is named in a warning. Its down file removes the columns, the check, the trigger and its
-// function, and the migration then runs again.
+// none and is named in a warning.
 func TestTheTaskSlotCancellationMigrationBindsOnlyOneToOneRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	var migration pgmigrate.Migration
-	for _, shipped := range shippedMigrations(t) {
-		if shipped.Version == taskSlotCancellationVersion {
-			migration = shipped
-		}
-	}
-	if migration.Down == "" {
-		t.Fatalf("migration %d needs its down file", taskSlotCancellationVersion)
-	}
 	database := openMigratedTestStore(t, migrationBefore(t, taskSlotCancellationVersion))
 	const (
 		unique  = "11111111-1111-4111-8111-111111111111"
@@ -173,36 +161,11 @@ func TestTheTaskSlotCancellationMigrationBindsOnlyOneToOneRecords(t *testing.T) 
 	if got := columns(); len(got) != 0 {
 		t.Fatalf("before the migration the schema holds %v, want none of its objects", got)
 	}
-	up("the first run")
+	up("the run")
 	if got := columns(); !slices.Equal(got, shape) {
 		t.Errorf("after the migration the schema holds %v, want %v", got, shape)
 	}
-	check("after the first run")
-
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	for _, statement := range pgmigrate.Statements(migration.Down) {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("run the down file of %d: %v", taskSlotCancellationVersion, err)
-		}
-	}
-	if _, err := tx.Exec(ctx, `delete from schema_migrations where version = $1`, taskSlotCancellationVersion); err != nil {
-		t.Fatalf("remove the recorded version: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the down file: %v", err)
-	}
-	if got := columns(); len(got) != 0 {
-		t.Errorf("after the down file the schema holds %v, want none of the migration's objects", got)
-	}
-	up("the run after the down file")
-	if got := columns(); !slices.Equal(got, shape) {
-		t.Errorf("after the migration runs again the schema holds %v, want %v", got, shape)
-	}
-	check("after the run after the down file")
+	check("after the run")
 }
 
 // heldOrNone prints a nullable cancellation column, naming an absent one.

@@ -17,6 +17,12 @@
 -- during a roll the route lists a cancellation that that release makes only where its write named the
 -- task.
 --
+-- It has no down file: rolling back past it is an image rollback alone. The release before neither
+-- reads nor writes the table, which has no trigger and no foreign key, so it serves beside the table
+-- as it stands, and the next boot of this release finds the history that it kept. Dropping the table
+-- would lose history that no other table holds: once a later plan restores a task, its removal
+-- without a reason is recorded only here.
+--
 -- dispatch_reader reads every column: none holds a credential.
 create table workflow_task_cancellations (
     issue_key text not null,

@@ -24,6 +24,12 @@
 --
 -- The release that ships this reads and writes both columns (internal/dispatch/store/README.md,
 -- "Rolling releases"), and the check is NOT VALID, for that section: the stored rows all meet it.
+--
+-- It has no down file: rolling back past it is an image rollback alone. After the rollback the
+-- release before writes slots as it does during the roll (above): it names neither column, so each
+-- row that it writes meets the check, and the trigger clears the pair when it restores a slot.
+-- Dropping the columns would lose the pair of each slot that this release cancelled: the backfill
+-- below gives a pair back only to a slot that one recorded cancellation names alone.
 alter table workflow_task_slots
   add column cancellation_plan_id uuid,
   add column cancellation_plan_version bigint;
