@@ -55,6 +55,13 @@ var staleContentCallers = []staleContentCaller{
 	{name: "an earlier page", build: apitest.EarlierPageBuild, code: "EARLIER_PAGE_REFUSED", words: docs.EarlierPageRefusedMessage},
 }
 
+func (caller staleContentCaller) refusal(sent, document int64) (status int, code, words string) {
+	if sent > document && caller.build != apitest.EarlierPageBuild {
+		return http.StatusBadRequest, "DELETE_COUNT_NOT_READ", docs.DeleteCountNotReadError{Sent: sent, Document: document}.Error()
+	}
+	return http.StatusConflict, caller.code, caller.words
+}
+
 func markDeletedAndRestored(t *testing.T, handler http.Handler, database *store.Store, artifactID string, want int64) {
 	t.Helper()
 	for _, action := range []string{"mark", "clear"} {
@@ -243,7 +250,7 @@ func (f *contentWriteFixture) requireStored(what string, route contentWriteRoute
 	}
 }
 
-func (f *contentWriteFixture) requireRefused(what string, route contentWriteRoute, caller staleContentCaller, before apitest.PageWriteState, response *httptest.ResponseRecorder, words string) {
+func (f *contentWriteFixture) requireRefused(what string, route contentWriteRoute, caller staleContentCaller, sent int64, before apitest.PageWriteState, response *httptest.ResponseRecorder, words string) {
 	f.t.Helper()
 	if after := apitest.ReadPageWriteState(f.t, f.database, route.document); after != before {
 		f.t.Fatalf("%s: %s from %s answered %d and left the document's history at %+v, want %+v as it stood: nothing of the write is in doc_updates",
@@ -255,9 +262,10 @@ func (f *contentWriteFixture) requireRefused(what string, route contentWriteRout
 	if version := f.newestVersion(route.document); strings.Contains(version, words) {
 		f.t.Fatalf("%s: the newest version after %s from %s holds the write: %q", what, route.name, caller.name, version)
 	}
-	if code, text := testserver.RefusalOf(f.t, response); response.Code != http.StatusConflict || code != caller.code || text != caller.words {
-		f.t.Fatalf("%s: %s from %s answered %d %s, want 409 %s with the words its caller shows",
-			what, route.name, caller.name, response.Code, response.Body.String(), caller.code)
+	status, code, text := caller.refusal(sent, f.counts[route.document])
+	if got, said := testserver.RefusalOf(f.t, response); response.Code != status || got != code || said != text {
+		f.t.Fatalf("%s: %s from %s answered %d %s, want %d %s with the words its caller shows",
+			what, route.name, caller.name, response.Code, response.Body.String(), status, code)
 	}
 }
 
@@ -276,8 +284,11 @@ func (f *contentWriteFixture) restore(documents ...string) {
 // build without the capability. A write that names no count is made at 0: stored at count 0,
 // refused at count 1. Stale - made at 0, sent once a delete and a restore (the safe delete's hook)
 // raised the count to 1 - is refused 409 DOCUMENT_DELETED_SINCE_READ to the first two and 409
-// EARLIER_PAGE_REFUSED to the earlier page, and nothing of it is in doc_updates, in a room loaded
-// from Postgres, or in the newest version; each /api/v2 operation lists both codes. Current - made
+// EARLIER_PAGE_REFUSED to the earlier page. Above - naming a count one above the document's, at
+// count 0 and at count 1, which no read printed - is refused 400 DELETE_COUNT_NOT_READ, with words
+// that name both counts, to the first two and 409 EARLIER_PAGE_REFUSED to the earlier page. Nothing
+// of a refused write is in doc_updates, in a room loaded from Postgres, or in the newest version;
+// each /api/v2 operation lists the three codes. Current - made
 // at 1 - is stored. Race: a write paused once its request is read, while a delete and a restore
 // commit, is refused when it goes on and stores nothing, since its transaction reads the count
 // under the lock the delete takes. An accepted suggestion applies text the server already holds,
@@ -286,6 +297,12 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 	t.Parallel()
 	f := newContentWriteFixture(t)
 	count := func(n int64) *int64 { return &n }
+	above := func(route contentWriteRoute, caller staleContentCaller) {
+		t.Helper()
+		sent := f.counts[route.document] + 1
+		words, before := f.words(), apitest.ReadPageWriteState(t, f.database, route.document)
+		f.requireRefused(fmt.Sprintf("above, naming count %d at count %d", sent, sent-1), route, caller, sent, before, f.Send(route, caller, words, count(sent)), words)
+	}
 	clauses := []string{"Alpha clause", "Beta clause", "Gamma clause"}
 	for _, clause := range clauses {
 		if written := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.spec+"/edits", map[string]any{
@@ -317,6 +334,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 				words, before := f.words(), apitest.ReadPageWriteState(t, f.database, route.document)
 				f.requireStored(what+" from "+caller.name, route, before, f.Send(route, caller, words, made), words)
 			}
+			above(route, caller)
 		}
 	}
 
@@ -329,15 +347,18 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 					what = "naming no count at count 1"
 				}
 				words, before := f.words(), apitest.ReadPageWriteState(t, f.database, route.document)
-				f.requireRefused(what, route, caller, before, f.Send(route, caller, words, made), words)
+				f.requireRefused(what, route, caller, 0, before, f.Send(route, caller, words, made), words)
 			}
+			above(route, caller)
 			words, before := f.words(), apitest.ReadPageWriteState(t, f.database, route.document)
 			f.requireStored("current, made at 1 from "+caller.name, route, before, f.Send(route, caller, words, count(f.counts[route.document])), words)
 		}
 		if route.operation != "" {
-			for _, code := range []string{"DOCUMENT_DELETED_SINCE_READ", "EARLIER_PAGE_REFUSED"} {
-				if listed := f.committed.Paths[route.operation][strings.ToLower(route.method)].RefusalCodes[code]; listed != float64(http.StatusConflict) {
-					t.Errorf("%s %s lists %s at %v in its x-refusal-codes, want 409", route.method, route.operation, code, listed)
+			for code, status := range map[string]int{
+				"DOCUMENT_DELETED_SINCE_READ": http.StatusConflict, "EARLIER_PAGE_REFUSED": http.StatusConflict, "DELETE_COUNT_NOT_READ": http.StatusBadRequest,
+			} {
+				if listed := f.committed.Paths[route.operation][strings.ToLower(route.method)].RefusalCodes[code]; listed != float64(status) {
+					t.Errorf("%s %s lists %s at %v in its x-refusal-codes, want %d", route.method, route.operation, code, listed, status)
 				}
 			}
 		}
@@ -349,8 +370,9 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 		if armed := apitest.DispatchRequest(t, f.handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
 			t.Fatalf("arm the write pause of %s: %d %s", route.name, armed.Code, armed.Body.String())
 		}
+		made := f.counts[route.document]
 		words, before := f.words(), apitest.ReadPageWriteState(t, f.database, route.document)
-		request := f.Request(route, capable, words, count(f.counts[route.document]))
+		request := f.Request(route, capable, words, count(made))
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			response := httptest.NewRecorder()
@@ -364,7 +386,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 		if released := apitest.DispatchRequest(t, f.handler, http.MethodDelete, pause, nil, "alice"); released.Code != http.StatusOK {
 			t.Fatalf("release the write pause of %s: %d %s", route.name, released.Code, released.Body.String())
 		}
-		f.requireRefused("race, made at the count before a delete and a restore that committed while it waited", route, capable, before,
+		f.requireRefused("race, made at the count before a delete and a restore that committed while it waited", route, capable, made, before,
 			testwait.Receive(t, "the paused "+route.name, answered), words)
 	}
 
