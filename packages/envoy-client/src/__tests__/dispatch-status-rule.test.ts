@@ -152,6 +152,8 @@ let statusDryRun: Answer = dryRun;
 let patchAnswer: Answer | undefined;
 let createAnswer: Answer | undefined;
 let noteRecipients: unknown;
+let stateAnswer: Answer | undefined;
+const postedReasons: string[] = [];
 
 const systemComment = {
   id: COMMENT_ID,
@@ -199,6 +201,13 @@ const server = Bun.serve({
       ) {
         return answer(createAnswer);
       }
+      const state = pathname.match(/^\/api\/v2\/issues\/(ACME-\d+)\/state$/);
+      if (state !== null && request.method === "PUT" && stateAnswer !== undefined) {
+        if (stateAnswer.status === 200 && body?.reason !== undefined) {
+          postedReasons.push(body.reason);
+        }
+        return answer(stateAnswer);
+      }
       const status = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/status-change$/);
       if (status !== null && request.method === "POST") {
         if (statusChange === "no route") {
@@ -211,6 +220,7 @@ const server = Bun.serve({
       }
       const messages = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/messages$/);
       if (messages !== null && request.method === "POST") {
+        postedReasons.push(body.body);
         return Response.json(
           {
             id: MESSAGE_ID,
@@ -253,6 +263,8 @@ beforeEach(() => {
   patchAnswer = undefined;
   createAnswer = undefined;
   noteRecipients = undefined;
+  stateAnswer = undefined;
+  postedReasons.length = 0;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -324,6 +336,23 @@ describe("dispatch issue-update closes with a reason", () => {
   const issuePath = "/api/v1/issues/ACME-4";
   const dryRunPath = `${issuePath}/status-change`;
   const close = ["issue-update", "--issue", "ACME-4", "--status", "done", "--reason", "Shipped."];
+
+  test.each([
+    ["with a title change", ["--title", "Ready to ship"]],
+    ["with its children", ["--include-children"]],
+  ] as const)("a close %s leaves no reason if the final write is refused", async (_case, flags) => {
+    const message = "The release check stopped passing.";
+    const refusal = { status: 409, body: { code: "ISSUE_CHECKS_NOT_PASSING", error: message } };
+    patchAnswer = refusal;
+    statusChange = refusal;
+    stateAnswer = refusal;
+
+    const { code, stdout } = await run([...close, ...flags]);
+
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(`ISSUE_CHECKS_NOT_PASSING: ${message}`);
+    expect(postedReasons).toEqual([]);
+  });
 
   test.each([
     [409, "ISSUE_CHECKS_NOT_PASSING"],
