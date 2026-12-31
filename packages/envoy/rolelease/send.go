@@ -73,7 +73,13 @@ type SendDecision struct {
 // the message as far as its lease says. A repeat gets the answer of its outcome, as long as the mailbox
 // is the one that the outcome was written for. A message that is in the mailbox already is never
 // refused.
+//
+// A send through a listener whose ceiling leaves the role's project out is refused before all of that and
+// leaves no outcome. Else such a listener could settle what a session hears of a message that it never sent.
 func Send(in SendInput) SendDecision {
+	if !in.By.within(in.Lease.Role.Project) {
+		return SendDecision{Answer: refuseSend(SendNotInProject, nil)}
+	}
 	var answer SendAnswer
 	recorded := in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox
 	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
