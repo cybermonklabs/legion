@@ -166,7 +166,9 @@ func (s stoppableAPI) Stop() error {
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := storetest.OpenFilled(t, phraseFilled(t))
+	filled := phraseFilled(t)
+	filled.Snapshot = false // PLANT: use a template filled during this test.
+	database := storetest.OpenFilled(t, filled)
 	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
 		if err := searchcorpus.FromArchive(ctx, database); err != nil {
 			t.Fatal(err)
