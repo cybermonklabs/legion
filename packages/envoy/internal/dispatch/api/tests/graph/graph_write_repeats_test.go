@@ -25,11 +25,12 @@ import (
 // an author of its own. With every project public, a repeat of a graph write answers
 // ANSWER_NOT_KEPT at the first answer's status, naming nothing of the node, where a fresh read
 // refuses its caller a node the kept answer names: one the other session reserved for its author,
-// whichever part of the answer names it, or one taken to gone or dropped from its document after
-// the write. A kept refusal goes back to the session that got it and to its person's sign-in
-// alone. A repeat gets the kept answer where a fresh read gives every node it names: the writer's
-// own, a lens on a recorded result among them, the other session's of a node the project sees, a
-// person's of the lens her own write took to gone, and a sign-in's of what her session wrote.
+// whichever part of the answer names it, or one taken to gone, dropped from its document or removed
+// after the write. A refused write keeps no answer, so its repeat runs again for its own caller
+// and answers what a fresh request answers. A repeat gets the kept answer where a fresh read gives
+// every node it names: the writer's own, a lens on a recorded result among them, the other
+// session's of a node the project sees, a person's of the lens her own write took to gone, and a
+// sign-in's of what her session wrote.
 func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -125,12 +126,12 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 			t.Fatalf("%s: status=%d body=%s, want 400 %s", what, first.Code, first.Body.String(), apicode.VisibilityWiderThanParent.V1Name())
 		}
 	}
-	requireKeptRefusal := func(t *testing.T, what string, first, repeat *httptest.ResponseRecorder) {
+	requireRunAgain := func(t *testing.T, what string, fresh, repeat *httptest.ResponseRecorder) {
 		t.Helper()
-		wantCode, wantText := testserver.RefusalOf(t, first)
-		if code, text := testserver.RefusalOf(t, repeat); repeat.Code != first.Code || !apitest.Replayed(repeat) || code != wantCode || text != wantText {
-			t.Fatalf("%s: status=%d replayed=%t body=%s, want the kept %d %s, replayed",
-				what, repeat.Code, apitest.Replayed(repeat), repeat.Body.String(), first.Code, first.Body.String())
+		wantCode, _ := testserver.RefusalOf(t, fresh)
+		if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != fresh.Code || apitest.Replayed(repeat) || code != wantCode {
+			t.Fatalf("%s: status=%d replayed=%t body=%s, want what a fresh request answers, not replayed: %d %s",
+				what, repeat.Code, apitest.Replayed(repeat), repeat.Body.String(), fresh.Code, fresh.Body.String())
 		}
 	}
 	lensAddress := func(t *testing.T, response *httptest.ResponseRecorder) string {
@@ -165,9 +166,9 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		}
 		return *report.Lens.Address
 	}
-	convert := func(t *testing.T, name, key string, firstRiskChecks ...string) (path string, body map[string]any, first *httptest.ResponseRecorder) {
+	convert := func(t *testing.T, name, key string, firstRiskChecks ...string) (document apitest.UploadedArtifact, path string, body map[string]any, first *httptest.ResponseRecorder) {
 		t.Helper()
-		document := apitest.UploadDocument(t, rig.Handler, under, name, apitest.ReadPremortemCapture(t).Document.Markdown)
+		document = apitest.UploadDocument(t, rig.Handler, under, name, apitest.ReadPremortemCapture(t).Document.Markdown)
 		entries := make([]map[string]any, 0, 11)
 		for risk := range 11 {
 			checks, reason := []string{}, fmt.Sprintf("No check of this tree covers risk %d.", risk)
@@ -179,7 +180,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		path, body = under+"/artifacts/"+document.Artifact.Slug+"/premortem-convert", map[string]any{"prevented_by": entries}
 		first = writer(t, http.MethodPost, path, key, body)
 		apitest.RequireTaken(t, "the writing session's conversion of "+name, first, http.StatusOK)
-		return path, body, first
+		return document, path, body, first
 	}
 
 	for _, row := range []struct {
@@ -252,26 +253,57 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		})
 	}
 
-	t.Run("the other session's repeat of the writer's kept refusal", func(t *testing.T) {
-		const key = "repeat-refusal"
+	t.Run("the other session's repeat of the writer's refused finding", func(t *testing.T) {
+		const key = "repeat-refused-finding"
 		reserved := lens(t, "trade-off", graphstore.VisibilityAuthor)
 		path := under + apitest.NodePath(graphstore.KindLens+"/"+reserved.ID, "findings")
 		body := map[string]any{"text": "Every reader of the project would see this.", "visibility": graphstore.VisibilityProject}
 		first := writer(t, http.MethodPost, path, key, body)
 		refusedWider(t, "the writing session's project finding under its own lens", first)
-		apitest.RequireTaken(t, "the other session's read of "+reserved.Address, read(t, other, reserved.Address), http.StatusNotFound)
-		requireWithheld(t, "the other session's repeat", first, other(t, http.MethodPost, path, key, body), reserved.ID)
-		requireKeptRefusal(t, "the writer's repeat", first, writer(t, http.MethodPost, path, key, body))
+		fresh := other(t, http.MethodPost, path, "", body)
+		apitest.RequireTaken(t, "the other session's fresh request", fresh, http.StatusNotFound)
+		repeat := other(t, http.MethodPost, path, key, body)
+		requireRunAgain(t, "the other session's repeat", fresh, repeat)
+		_, freshText := testserver.RefusalOf(t, fresh)
+		if _, text := testserver.RefusalOf(t, repeat); text != freshText {
+			t.Fatalf("the other session's repeat answers %s, want its fresh request's %s", repeat.Body.String(), fresh.Body.String())
+		}
+		if strings.Contains(repeat.Body.String(), reserved.Address+"#") || strings.Contains(repeat.Body.String(), apicode.VisibilityWiderThanParent.V1Name()) {
+			t.Fatalf("the other session's repeat names the refused finding under %s: %s", reserved.Address, repeat.Body.String())
+		}
+		requireRunAgain(t, "the writer's repeat", first, writer(t, http.MethodPost, path, key, body))
 	})
 
-	t.Run("a sign-in's repeat of her session's kept refusal", func(t *testing.T) {
-		const key = "repeat-her-refusal"
-		reserved := lensOf(t, hers, "inversion", graphstore.VisibilityAuthor)
-		path := under + apitest.NodePath(graphstore.KindLens+"/"+reserved.ID, "findings")
-		body := map[string]any{"text": "Every reader of the project would see this too.", "visibility": graphstore.VisibilityProject}
-		first := hers(t, http.MethodPost, path, key, body)
-		refusedWider(t, "the person's session's project finding under its own lens", first)
-		requireKeptRefusal(t, "the person's sign-in's repeat", first, person(t, http.MethodPost, path, key, body))
+	t.Run("a refused settle repeated once its lens is proposed", func(t *testing.T) {
+		const key = "repeat-refused-settle"
+		proposed := graphstore.KindLens + "/" + lens(t, "botec", graphstore.VisibilityProject).ID
+		path := under + apitest.NodePath(proposed, "settle")
+		first := writer(t, http.MethodPost, path, key, map[string]any{})
+		if code, _ := testserver.RefusalOf(t, first); first.Code != http.StatusConflict || code != apicode.NodeNotProposed.V1Name() {
+			t.Fatalf("the writing session's settle of a live lens: status=%d body=%s, want 409 %s", first.Code, first.Body.String(), apicode.NodeNotProposed.V1Name())
+		}
+		apitest.RequireTaken(t, "the writing session proposes its lens",
+			writer(t, http.MethodPost, under+apitest.NodePath(proposed, "state"), "", map[string]any{"state": graphstore.StateProposed}), http.StatusOK)
+		again := writer(t, http.MethodPost, path, key, map[string]any{})
+		if again.Code != http.StatusOK || apitest.Replayed(again) {
+			t.Fatalf("the writing session's repeat of the settle once its lens is proposed: status=%d replayed=%t body=%s, want 200, not replayed",
+				again.Code, apitest.Replayed(again), again.Body.String())
+		}
+		if state := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, again).Node.State; state != graphstore.StateSettled {
+			t.Fatalf("the repeat of the settle leaves the lens %s, want %s", state, graphstore.StateSettled)
+		}
+	})
+
+	t.Run("the other session's repeat of a lens whose finding a person then takes to gone", func(t *testing.T) {
+		const key, text = "repeat-finding-gone", "The heathmoor index drifts by a day."
+		path, body := under+"/lenses", map[string]any{"on": spec, "kind": "inversion", "visibility": graphstore.VisibilityProject, "findings": []string{text}}
+		first := writer(t, http.MethodPost, path, key, body)
+		apitest.RequireTaken(t, "the writing session's lens with a finding", first, http.StatusCreated)
+		requireKept(t, "the other session's repeat while the finding stands", first, other(t, http.MethodPost, path, key, body), lensAddress)
+		invoked := apitest.DecodeBody[issues.LensInvokedForTest](t, first)
+		takeToGone(t, invoked.Findings[0].Address)
+		apitest.RequireTaken(t, "the other session's read of the lens once its finding is gone", read(t, other, invoked.Address), http.StatusOK)
+		requireWithheld(t, "the other session's repeat once the finding is gone", first, other(t, http.MethodPost, path, key, body), text)
 	})
 
 	t.Run("the other session's repeat of a project lens that the writer's own lens triggered", func(t *testing.T) {
@@ -348,7 +380,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 
 	t.Run("the pre-mortem conversion", func(t *testing.T) {
 		const key = "repeat-conversion"
-		path, body, first := convert(t, "graph-premortem.md", key)
+		_, path, body, first := convert(t, "graph-premortem.md", key)
 		requireKept(t, "the other session's repeat while the lens stands", first, other(t, http.MethodPost, path, key, body), converted)
 		lensID := strings.TrimPrefix(converted(t, first), "dispatch://"+graphstore.KindLens+"/")
 		takeToGone(t, graphstore.KindLens+"/"+lensID)
@@ -357,7 +389,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 
 	t.Run("the pre-mortem conversion whose risk a person then takes to gone", func(t *testing.T) {
 		const key = "repeat-conversion-risk"
-		path, body, first := convert(t, "graph-premortem-risk.md", key)
+		_, path, body, first := convert(t, "graph-premortem-risk.md", key)
 		requireKept(t, "the other session's repeat while its risks stand", first, other(t, http.MethodPost, path, key, body), converted)
 		risks := apitest.DecodeBody[conversion](t, first).Risks
 		if len(risks) == 0 || risks[0].Address == nil {
@@ -372,10 +404,19 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	t.Run("the pre-mortem conversion whose check a new version then drops", func(t *testing.T) {
 		const key = "repeat-conversion-check"
 		check, drop := checkOf(t, "The work whose check a conversion names")
-		path, body, first := convert(t, "graph-premortem-check.md", key, check)
+		_, path, body, first := convert(t, "graph-premortem-check.md", key, check)
 		requireKept(t, "the other session's repeat while the check stands", first, other(t, http.MethodPost, path, key, body), converted)
 		drop(t)
 		requireWithheld(t, "the other session's repeat once the check is dropped", first, other(t, http.MethodPost, path, key, body),
+			strings.TrimPrefix(converted(t, first), "dispatch://"+graphstore.KindLens+"/"))
+	})
+
+	t.Run("the pre-mortem conversion whose document is then removed", func(t *testing.T) {
+		const key = "repeat-conversion-removed"
+		document, path, body, first := convert(t, "graph-premortem-removed.md", key)
+		requireKept(t, "the other session's repeat while the document stands", first, other(t, http.MethodPost, path, key, body), converted)
+		apitest.RemoveAsTheReleaseBefore(t, rig.Database, document.Artifact)
+		requireWithheld(t, "the other session's repeat once the document is removed", first, other(t, http.MethodPost, path, key, body),
 			strings.TrimPrefix(converted(t, first), "dispatch://"+graphstore.KindLens+"/"))
 	})
 
