@@ -3610,7 +3610,8 @@ async function endedWithoutAServer(scenarios: Scenarios, dir: string): Promise<v
   const running = (): string[] =>
     owned((environment) => environment.includes(`HOST_RECORDS_RUN=${host.run}`))
       .map(({ argv }) => argv.join(" ").slice(0, 200))
-      .filter((each) => /^\S*(claude|bun|node)\b/.test(each));
+      // The row's own driver holds the terminal and lives on.
+      .filter((each) => /^\S*(claude|bun|node)\b/.test(each) && !/\/host-records-agent\.ts\b/.test(each));
   await killServers(host);
   const killedAt = Date.now();
   await Bun.sleep(FIRST_SEARCH_MS);
