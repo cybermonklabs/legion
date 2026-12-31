@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns } from "../../__tests__/fake-clock";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import type {
@@ -17,7 +18,6 @@ import type {
   Ask,
   AskRead,
   Definition,
-  Priorities,
   PriorityRow,
 } from "../../api/types";
 import { PeoplePicker } from "../../components/PeoplePicker";
@@ -289,14 +289,10 @@ function priority(id: string, title: string): PriorityRow {
   };
 }
 
-export const priorities: Priorities = {
-  priorities: [
-    priority("evals-now", "Evals collecting data now"),
-    priority("rocq-lean", "Rocq and Lean speed work restarted"),
-  ],
-  priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-  work_under_no_priority: { by_project: {}, count: 0, issues: [] },
-};
+export const priorities = prioritiesAnswer([
+  priority("evals-now", "Evals collecting data now"),
+  priority("rocq-lean", "Rocq and Lean speed work restarted"),
+]);
 
 export const architecture: ArchitectureTree = {
   components: [

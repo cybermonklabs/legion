@@ -1,0 +1,3 @@
+v1 v2 CHECK_RUN_NOT_SHOWN 403, v1 CHECK_RUN_NOT_SHOWN 403	403	application/json	{}	{"code":"CHECK_RUN_NOT_SHOWN","error":"m"}
+v2 problem v2 CHECK_RUN_NOT_SHOWN 403, v1 CHECK_RUN_NOT_SHOWN 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#check_run_not_shown","title":"Forbidden","status":403,"detail":"m","code":"CHECK_RUN_NOT_SHOWN","error":"m"}
+v2 v2 CHECK_RUN_NOT_SHOWN 403, v1 CHECK_RUN_NOT_SHOWN 403	403	application/json	{}	{"code":"CHECK_RUN_NOT_SHOWN","error":"m"}

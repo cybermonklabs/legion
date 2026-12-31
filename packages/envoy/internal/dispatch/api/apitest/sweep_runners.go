@@ -36,14 +36,14 @@ func RunSweep(t *testing.T, run func(ctx context.Context)) {
 type SweepWait struct {
 	At    time.Time
 	Armed bool
-	Pages int
+	Count int
 }
 
 func SweepWaitAfterPage(t *testing.T, what string, waits *testwait.Stream[SweepWait], pages int) SweepWait {
 	t.Helper()
-	report := testwait.Next(t, "the loop's wait after "+what, waits, func(w SweepWait) bool { return w.Pages >= pages })
-	if report.Pages != pages {
-		t.Fatalf("the loop had run %d pages after %s; want %d", report.Pages, what, pages)
+	report := testwait.Next(t, "the loop's wait after "+what, waits, func(w SweepWait) bool { return w.Count >= pages })
+	if report.Count != pages {
+		t.Fatalf("the loop had run %d pages after %s; want %d", report.Count, what, pages)
 	}
 	return report
 }
@@ -59,7 +59,7 @@ func MoveToArmedPass(t *testing.T, what string, waits *testwait.Stream[SweepWait
 	t.Helper()
 	want := fake.Now().Add(gap)
 	report := testwait.Next(t, "the timer for "+what, waits, func(w SweepWait) bool { return w.Armed })
-	if report.Pages != pages || !report.At.Equal(want) {
+	if report.Count != pages || !report.At.Equal(want) {
 		t.Fatalf("the loop reported %+v for %s; want %d pages and a timer for %v", report, what, pages, want)
 	}
 	armed, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {

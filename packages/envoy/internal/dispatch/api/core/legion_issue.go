@@ -62,7 +62,7 @@ type legionIssueRead struct {
 }
 
 func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.Issue) (LegionIssueResponse, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return LegionIssueResponse{}, err
 	}

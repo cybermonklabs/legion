@@ -57,9 +57,9 @@ func TestARepairsUpdateWaitsForItsOwnWriterBehindAnotherWritersSlot(t *testing.T
 		service.finishSuppressedPersistence(ahead, published)
 		service.recordSuppressedCommit(own, repaired)
 		consumed := startConsume(service, repaired)
-		requireParked(t, consumed, "the repair's update, before its own writer finished")
+		requireWaiting(t, consumed, "the repair's update, before its own writer finished")
 		service.finishSuppressedPersistence(own, repaired)
-		if !takenOnceFinished(t, consumed, "the repair's update, once its own writer finished") {
+		if !endsAtOnce(t, consumed, "the repair's update, once its own writer finished") {
 			t.Fatal("the repair's update went by as no writer's: it did not take its own writer's slot")
 		}
 		if taken, _ := service.consumeSuppressedPersistence("room", published); !taken {
@@ -76,11 +76,11 @@ func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
 		firstUpdate, secondUpdate := []byte("the first writer's update"), []byte("the second writer's update")
 		first, second := service.prepareSuppressedPersistence("room"), service.prepareSuppressedPersistence("room")
 		consumed := startConsume(service, []byte("a browser's update"))
-		requireParked(t, consumed, "the browser's update, before either writer finished")
+		requireWaiting(t, consumed, "the browser's update, before either writer finished")
 		service.finishSuppressedPersistence(second, secondUpdate)
-		requireParked(t, consumed, "the browser's update, once the second slot was finished and before the first")
+		requireWaiting(t, consumed, "the browser's update, once the second slot was finished and before the first")
 		service.finishSuppressedPersistence(first, firstUpdate)
-		if takenOnceFinished(t, consumed, "the browser's update, once the first writer finished") {
+		if endsAtOnce(t, consumed, "the browser's update, once the first writer finished") {
 			t.Fatal("a browser's update took a writer's slot")
 		}
 		requireSlotsQueued(t, service, "room", 2)
@@ -102,25 +102,25 @@ func startConsume(service *Service, update []byte) <-chan bool {
 	return consumed
 }
 
-func requireParked(t *testing.T, consumed <-chan bool, what string) {
+func requireWaiting[T any](t testing.TB, ends <-chan T, what string) {
 	t.Helper()
-	testwait.Idle(t, time.Minute, "a wait on a slot that also ended on a timer of its own would let the update go by within the minute")
+	testwait.Idle(t, time.Minute, "a wait that looks again, or gives up, on a timer of its own ends within the minute")
 	select {
-	case taken := <-consumed:
-		t.Fatalf("%s: it went by (took a slot: %t)", what, taken)
+	case end := <-ends:
+		t.Fatalf("%s: the wait ended with %v", what, end)
 	default:
 	}
 }
 
-func takenOnceFinished(t *testing.T, consumed <-chan bool, what string) bool {
+func endsAtOnce[T any](t testing.TB, ends <-chan T, what string) T {
 	t.Helper()
 	synctest.Wait()
 	select {
-	case taken := <-consumed:
-		return taken
+	case end := <-ends:
+		return end
 	default:
-		t.Fatalf("%s: it still waits before any time has passed, so the writer's end does not wake it", what)
-		return false
+		t.Fatalf("%s: it still waits before any time has passed, so what it waited for does not wake it", what)
+		panic("unreachable")
 	}
 }
 
