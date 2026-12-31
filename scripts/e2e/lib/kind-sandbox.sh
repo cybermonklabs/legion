@@ -21,7 +21,7 @@ kind_k() { kubectl --kubeconfig "$kind_kubeconfig" --context "$kind_context" "$@
 kind_sandbox_deadline() {
   local limit=$1 started=$SECONDS status=0
   shift
-  timeout -k 10 --foreground --verbose "$limit" "$@" || status=$?
+  timeout -k 10 --foreground --verbose -- "$limit" "$@" || status=$?
   if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $((SECONDS - started)) -ge "$limit" ]; }; then
     printf '%s did not finish within %ss\n' "$*" "$limit" >&2
   fi

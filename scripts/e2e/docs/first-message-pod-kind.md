@@ -51,7 +51,7 @@ If that container fails, the script removes it by name, and the run fails and na
 ## Deadlines
 
 Every Docker, kind and kubectl command of the script and of the libraries it sources has a deadline, the driver and the cluster setup included, and so has every download and Bun command of the setup.
-Each runs through [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_deadline`, `timeout -k 10 --foreground --verbose`, or its `kind_k_within` for `kubectl`;
+Each runs through [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_deadline`, `timeout -k 10 --foreground --verbose --`, or its `kind_k_within` for `kubectl`;
 the broker's `/healthz` checks are `curl --max-time 5` instead.
 A command past its deadline gets TERM and, 10 seconds later, KILL.
 It fails with a message that names the command and the deadline, and the cleanup runs as after any other failure.
@@ -79,10 +79,10 @@ The teardown has a deadline for each command, so a hung read of the cluster's fa
 `bash scripts/first-message-pod-kind.test.sh` runs the script against stand-in `docker`, `kind`, `kubectl` and `timeout` commands, with no Docker.
 It keeps the real teardown and log helpers of `lib/kind-sandbox.sh` and `lib/kind-broker.sh`.
 Bazel runs it as `//scripts:first_message_pod_kind_test`.
-The stand-in `timeout` records the deadline of each call and whether it has `--foreground`, and waits at most a few seconds.
+The stand-in `timeout` records the deadline of each call, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
 The test checks that:
 
-- a passing run gives every Docker, kind and kubectl command a deadline with `--foreground`, the driver 7200 seconds, writes both env files with mode 600, proves both containers gone by an exact-name listing, and deletes the cluster and the work directory;
+- a passing run gives every Docker, kind and kubectl command a deadline with `--foreground` and `--`, the driver 7200 seconds, writes both env files with mode 600, proves both containers gone by an exact-name listing, and deletes the cluster and the work directory;
 
 - an evidence directory that cannot be made and a failed driver each leave no work directory, container or cluster;
 

@@ -40,9 +40,10 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_deadline LIMIT COMMAND…`
 
-  runs `COMMAND` under `timeout -k 10 --foreground --verbose LIMIT`: past `LIMIT` seconds `COMMAND` gets TERM and, 10 seconds later, KILL.
+  runs `COMMAND` under `timeout -k 10 --foreground --verbose -- LIMIT`: past `LIMIT` seconds `COMMAND` gets TERM and, 10 seconds later, KILL.
   The call then fails with the status `timeout` gives, 124 or 137, and prints `COMMAND… did not finish within LIMITs` on standard error.
   `--foreground` keeps `COMMAND` in the caller's process group, so an INT or TERM to that group reaches it at once and the caller's trap runs then, not at the deadline.
+  The `--` ends `timeout`'s options, so `timeout` and the source scan of `lib/start-settings.test.ts` both read `LIMIT` as the duration and `COMMAND` as the program, though `LIMIT` is not literal text.
   The deadline signals `COMMAND` alone, not the processes it started; a node or container a killed `kind` or `docker` leaves is the caller's cleanup's to remove
 
 - `kind_k_within LIMIT ARGS…`

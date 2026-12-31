@@ -177,7 +177,7 @@ The run also fails, and names the cluster, if `kind get clusters` fails or still
 Last, the cleanup removes the work directory, and the run fails if it cannot.
 
 Each Docker, kind and kubectl command of the script and of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh) has a deadline, the cluster setup and its downloads included.
-Each runs through that library's `kind_sandbox_deadline`, `timeout -k 10 --foreground --verbose`, or its `kind_k_within` for `kubectl`.
+Each runs through that library's `kind_sandbox_deadline`, `timeout -k 10 --foreground --verbose --`, or its `kind_k_within` for `kubectl`.
 A command past its deadline gets TERM and, 10 seconds later, KILL.
 It fails with a message that names the command and the deadline.
 The script's own deadlines are:
@@ -219,7 +219,7 @@ No production database, pod or session is used.
 `bash scripts/host-records-pod-kind.test.sh` runs the script against stand-in `docker`, `kind`, `kubectl`, `bun`, `git` and `timeout` commands, with no Docker.
 It keeps the real teardown helper of `lib/kind-sandbox.sh`.
 Bazel runs it as `//scripts:host_records_pod_kind_test`.
-The stand-in `timeout` records the deadline of each call and whether it has `--foreground`, and waits at most a few seconds.
+The stand-in `timeout` records the deadline of each call, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
 The test checks that:
 
 - the image preflight makes six reads for both hosts, three for Oh My Pi and four for Claude Code, each of the image ID with `--cpus 1 --memory 512m` and a 120-second deadline;
@@ -228,7 +228,7 @@ The test checks that:
 
 - a hung read or pull ends at its deadline;
 
-- a passing run gives every Docker, kind and kubectl command a deadline with `--foreground`, `kind load docker-image` 1800 seconds, writes the env file with mode 600, proves the PostgreSQL container gone by an exact-name listing, and deletes the cluster and the work directory;
+- a passing run gives every Docker, kind and kubectl command a deadline with `--foreground` and `--`, `kind load docker-image` 1800 seconds, writes the env file with mode 600, proves the PostgreSQL container gone by an exact-name listing, and deletes the cluster and the work directory;
 
 - a `docker rm` that fails, leaves the container or ignores TERM, and a container listing that fails, fail the run and name the container;
 

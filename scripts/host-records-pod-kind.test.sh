@@ -170,13 +170,23 @@ if [ "${3:-}" = --foreground ]; then
   set -- "$kill_flag" "$kill_after" "$@"
 fi
 if [ "$#" -lt 5 ] || [ "$1" != -k ] || [ "$2" != 10 ] || [ "$3" != --verbose ]; then
-  echo "timeout stand-in: want -k 10 [--foreground] --verbose LIMIT COMMAND, got: $*" >&2
+  echo "timeout stand-in: want -k 10 [--foreground] --verbose [--] LIMIT COMMAND, got: $*" >&2
   exit 125
 fi
-asked=$4
-shift 4
+shift 3
+ends=none
+if [ "$1" = -- ]; then
+  ends=--
+  shift
+fi
+if [ "$#" -lt 2 ]; then
+  echo "timeout stand-in: want a LIMIT and a COMMAND after the options, got: $*" >&2
+  exit 125
+fi
+asked=$1
+shift
 { printf '%s|' "$asked"; printf '%s' "$*" | tr '\n' ' '; echo; } >>"$FIXTURE/timeout.log"
-printf '%s|%s\n' "${foreground:-none}" "$1" >>"$FIXTURE/foreground.log"
+printf '%s|%s|%s\n' "${foreground:-none}" "$ends" "$1" >>"$FIXTURE/foreground.log"
 limit=$asked
 if [ "$limit" -gt "$FIXTURE_SHORT" ]; then limit=$FIXTURE_SHORT; fi
 exec "$REAL_TIMEOUT" -k 1 $foreground --verbose "$limit" env BOUNDED_LIMIT="$asked" "$@"
@@ -376,6 +386,8 @@ bounded_calls=$(lines "$fx/foreground.log" '.')
 if [ "$bounded_calls" -eq 0 ]; then echo "UNKNOWN: no bounded call was logged in $fx/foreground.log"; fi
 check "full run: every deadline lets INT and TERM reach the call (--foreground)" \
   "$([ "$bounded_calls" -gt 0 ] && [ "$(lines "$fx/foreground.log" '^--foreground|')" -eq "$bounded_calls" ] && echo true || echo false)"
+check "full run: every deadline ends timeout's options with -- before the limit" \
+  "$([ "$bounded_calls" -gt 0 ] && [ "$(lines "$fx/foreground.log" '^[^|]*|--|')" -eq "$bounded_calls" ] && echo true || echo false)"
 check "full run: the work directory is gone" "$(no_work_dir)"
 check "full run: the teardown ran under 600s" "$(is "$(lines "$fx/kind.log" '^600|delete cluster --name host-records-[0-9]* ')" 1)"
 
