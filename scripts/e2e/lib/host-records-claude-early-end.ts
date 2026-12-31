@@ -5378,6 +5378,23 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
       }
     })();
     void looking.catch(() => undefined);
+    // A server may look at a file often while a message waits. This tells what that costs, beside the seconds after the hook.
+    const load: { afterMs: number; first: number; second: number | null }[] = [];
+    const measuring = (async (): Promise<void> => {
+      while (!isOver) {
+        const from = Date.now();
+        const other = beside;
+        const used = { first: processorMsOf(host), second: other === null ? null : processorMsOf(other) };
+        await Bun.sleep(5_000);
+        const over = Date.now() - from;
+        load.push({
+          afterMs: from - namedAt,
+          first: (processorMsOf(host) - used.first) / over,
+          second: other === null || used.second === null ? null : (processorMsOf(other) - used.second) / over,
+        });
+      }
+    })();
+    void measuring.catch(() => undefined);
     const sends = async (when: string): Promise<void> => {
       const agent = { name: `${when}-of-an-agent`, words: tag(`${when}-of-an-agent-after-${name}`), at: Date.now() };
       const person = { name: `${when}-of-a-person`, words: tag(`${when}-of-a-person-after-${name}`), at: Date.now() };
@@ -5452,6 +5469,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
         .slice(endsBefore)
         .map((at) => at - namedAt),
       sockets,
+      load,
       logOfTheServers: registry === undefined ? null : linesOfTheServers().slice(-12),
       socketsBefore,
       beside: beside === null ? null : serverStandings(beside),
@@ -5513,6 +5531,8 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, regi
       assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${which} twice after ${name}: ${said}`);
       assert(isDone, `${which} shows after ${name} and is never settled: ${said}`);
     }
+    for (const terminal of ["first", "second"] as const)
+      assert(!load.some((each, at) => at > 0 && Math.min(each[terminal] ?? 0, load[at - 1]![terminal] ?? 0) >= 0.2), `The ${terminal} terminal's server is busy without a pause after ${name}: ${said}`);
     if (unread !== null) throw new Refusal(`The second terminal's conversation cannot be read: ${said}`);
     for (const { which, rows, readAfterMs, most, isDone, screens: shown, wasOnTheFirstScreen } of ofTheSecond) {
       assert(rows.first === 0 && !wasOnTheFirstScreen, `A message to the second terminal's session shows in the first one (${which}): ${said}`);
