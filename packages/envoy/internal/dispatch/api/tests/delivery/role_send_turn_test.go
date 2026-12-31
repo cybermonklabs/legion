@@ -298,8 +298,6 @@ func TestACallThatRecordsNothingNamesNobody(t *testing.T) {
 	}
 }
 
-// At listener an attempt names the session before its send goes to it, so that session may have the post, and
-// an answer of the role's next holder does not take its right to reply.
 // Dispatch stops during a send at the role service, and after the turn once more, right after it recorded that
 // the listener did not say who holds the role.
 func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
@@ -335,6 +333,8 @@ func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
 	}
 }
 
+// At listener an attempt names the session before its send goes to it, so that session may have the post, and
+// an answer of the role's next holder does not take its right to reply.
 func TestAtListenerAPendingAttemptKeepsItsName(t *testing.T) {
 	t.Parallel()
 	const first, next = "s-role-holder", "s-role-next"
