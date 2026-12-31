@@ -217,7 +217,7 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		check := func(at time.Time, quiet bool, created int64) []ciGap {
 			t.Helper()
 			reading.now, reading.quiet, reading.consumerCreated = at, quiet, created
-			_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
+			_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context, ciPosition) (ciStreamReading, error) {
 				return reading, nil
 			}, at)
 			if err != nil {
@@ -280,7 +280,7 @@ func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 	check := func(at time.Time, quiet bool) {
 		t.Helper()
 		reading.now, reading.quiet = at, quiet
-		if _, _, err := watchCIPosition(ctx, pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
+		if _, _, err := watchCIPosition(ctx, pool, "dispatch-ci", func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at); err != nil {
 			t.Fatal(err)

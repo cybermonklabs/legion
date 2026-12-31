@@ -14,13 +14,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -63,7 +66,8 @@ func storedOn(t *testing.T, rig *ciLaneRig, subject, delivery string) []contract
 // subject. The control is a delivery with no failure.
 func TestARetriedDeliverysBodyCopyCarriesTheIdentityOfTheEnvelopeTheStreamHolds(t *testing.T) {
 	t.Parallel()
-	rig := newCILaneRig(t, nil)
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	rig := newCILaneRigOn(t, reads.URL(), nil)
 	budget := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	production := func() Publisher {
 		return ghrename.Publishing(rig.client, ghrename.Renames{}, logging.New("test"))
@@ -92,6 +96,7 @@ func TestARetriedDeliverysBodyCopyCarriesTheIdentityOfTheEnvelopeTheStreamHolds(
 		t.Errorf("the retry's body copy carries event_id %q, trace_id %q, issued_at %d and key %q; the envelope the stream holds %q, %q, %d and %q",
 			copy.EventID, copy.TraceID, copy.IssuedAt, copy.DedupeKey, original.EventID, original.TraceID, original.IssuedAt, original.DedupeKey)
 	}
+	reads.RequireNoSearch(t)
 
 	control := newCILaneRig(t, nil)
 	handler := GitHubHandler("s", "@legion", "", ghrename.Publishing(control.client, ghrename.Renames{}, logging.New("test")), &mockRecorder{}, budget, WithBodies(true))
@@ -102,6 +107,33 @@ func TestARetriedDeliverysBodyCopyCarriesTheIdentityOfTheEnvelopeTheStreamHolds(
 	own, copies = storedOn(t, control, openedPullRequestSubject, controlDelivery), storedOn(t, control, openedPullRequestBody, controlDelivery)
 	if len(own) != 1 || len(copies) != 1 || copies[0].EventID != own[0].EventID || copies[0].TraceID != own[0].TraceID {
 		t.Fatalf("control: the stream holds %d envelopes on %s and %d on %s, want one each with one event id and trace id", len(own), openedPullRequestSubject, len(copies), openedPullRequestBody)
+	}
+}
+
+func TestARetriedDeliveryWhoseStoredMessageIsOnAnotherSubjectIsAnswered503AndStoresNoBodyCopy(t *testing.T) {
+	t.Parallel()
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	rig := newCILaneRigOn(t, reads.URL(), nil)
+	delivery := uuid.NewString()
+	first := contracts.Envelope{
+		EventID: uuid.NewString(), TraceID: uuid.NewString(), Source: "github", SourceEventID: delivery,
+		Topic: openedPullRequestSubject, DedupeKey: "github." + delivery, IssuedAt: time.Now().UnixMilli(),
+	}
+	data, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.js.PublishMsg(&nats.Msg{Subject: "notifications.github.scrubbed-login-1.Hello-World.pr.3", Data: data,
+		Header: nats.Header{nats.MsgIdHdr: []string{bus.StoredMsgID(first)}}}, nats.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("store the first attempt: %v", err)
+	}
+	handler := GitHubHandler("s", "@legion", "", ghrename.Publishing(rig.client, ghrename.Renames{}, logging.New("test")), &mockRecorder{},
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
+	rec := serveSigned(handler, "pull_request", delivery, githubFixtureBody(t, "recorded/pull_request-opened.json"), "", "")
+	reads.RequireNoSearch(t)
+	if own, copies := storedOn(t, rig, openedPullRequestSubject, delivery), storedOn(t, rig, openedPullRequestBody, delivery); rec.Code != http.StatusServiceUnavailable || len(own) != 0 || len(copies) != 0 {
+		t.Errorf("GitHub's retry: HTTP %d %q, with %d envelopes on %s and %d on %s; want 503 with none on either",
+			rec.Code, rec.Body.String(), len(own), openedPullRequestSubject, len(copies), openedPullRequestBody)
 	}
 }
 

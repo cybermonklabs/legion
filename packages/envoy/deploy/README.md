@@ -194,46 +194,83 @@ Drain the writers before replacing the stream so Dispatch can account for the de
 3. From the system account, send the request `$SYS.REQ.SERVER.PING.JSZ` with the body `{"accounts":true,"streams":true}` and collect every server's reply. Each reply lists the streams its server holds under `data.account_details[].stream_detail[]`, each with its `name` and `created`.
 4. Wait until every server of the cluster has replied and each one that lists `ENVOY_CI_COPIES` shows the new stream's `created`. Then set `ENVOY_GITHUB_CI_COPIES=on` again and restart the webhook listeners.
 
-A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read answered the epoch of a stream that a newer one had replaced before the read was sent. It sees such an answer only when a read also answers the newer epoch.
-After a recreation that skipped the steps above, or after that line, wait until neither the `ENVOY_CI_COPIES.dispatch-ci` consumer nor the `ENVOY_CI_RECEIPTS.dispatch-ci-receipts` consumer has pending or unacknowledged messages.
-A receipt that Dispatch has not read from `ENVOY_CI_RECEIPTS` is not a debt yet, so the listing below would miss it.
-Then, in one `psql` session, keep the open debts that name an earlier epoch than the one Dispatch's copy reader holds in a temporary table, and list them:
+A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read sent more than 200 ms after a newer stream was created answered the epoch of the stream that the newer one replaced. It sees such an answer only when a read also answers the newer epoch. The line names the smaller of the two epochs `stale_epoch`, and a replacement's `created` can be earlier than that of the stream it replaced, so take stream identities from the servers, as below. After a recreation that skipped the steps above, or after that line, clear the open debts of each retired stream with these steps. They keep the copies on: [ci-lane.md](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/server/ci-lane.md#a-planned-shutdown-of-the-copies) says what turning them off needs. Do not delete or create `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS` from step 1 until step 7 ends.
 
-```sql
-create temporary table stale_copy_debts as
-select u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.delivery_guid,
-       u.stream_epoch, u.raw_seq, u.received_at
-from ci_receipt_uncovered u
-where u.raw_stream = 'ENVOY_CI_COPIES'
-  and u.stream_epoch <> (select stream_epoch from ci_event_positions
-                         where durable = 'dispatch-ci-copies' and worker = 0);
-select * from stale_copy_debts;
-```
+1. From the system account, send `$SYS.REQ.SERVER.PING.JSZ` with the body `{"accounts":true,"streams":true}`, as in the recreation steps above. Step 1 passes when every server of the cluster has replied, at least one server lists `ENVOY_CI_COPIES` and all that list it show the same `created`, and at least one server lists `ENVOY_CI_RECEIPTS` and all that list it show the same `created`. These are the live streams. Until step 1 passes, wait and read again: a server that does not reply can come back still holding a retired stream. A receipt names a retired epoch only when a server that still holds the retired stream answers the listener's read of the stream before the receipt is stored, and a `copy_accepted` receipt only when such a server also answers the epoch read after the copy (`internal/webhook/ci_copy.go`). So once no server holds it, only a request that read the epoch before this step can still publish such a receipt.
+2. List the epochs of the open copy debts. An epoch is a stream's `created` in Unix microseconds.
 
-No stream holds the copy of a listed delivery. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not restore the copy, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first, then clear the debts.
+   ```sql
+   select stream_epoch, count(*) as debts, min(received_at) as first_received
+   from ci_receipt_uncovered
+   where raw_stream = 'ENVOY_CI_COPIES'
+   group by stream_epoch
+   order by stream_epoch;
+   ```
 
-The trigger `ci_receipt_version_rule` puts back the old `answered_through` of a row that names a status version (`status_created_at` is set) unless the same transaction says it follows the status-version rule. So run the update in one transaction after that statement; without it, the update reports its rows and a status receipt stays owed.
-The update clears only the rows of `stale_copy_debts` that are still owed, so a receipt that Dispatch stored after the listing stays owed until you list it and compare it with GitHub.
-Run the update in the session that made the table: another session has no such table, so there the update fails and clears nothing:
+   Each epoch other than that of the live `ENVOY_CI_COPIES` is retired: after step 1, no server holds its stream, so its copies are gone. Do not pick retired epochs by their order. Clear one retired epoch at a time with steps 3 to 7, each time in a new `psql` session. Stop when this list holds no retired epoch, or when, for each retired epoch that it still holds, step 5 lists no debt except those that you keep open in step 6. Step 5 leaves out a debt whose delivery Dispatch holds or will try again, until Dispatch applies that delivery, which settles the debt, or marks it poison, after which step 5 lists it. So when only such debts are left, check again later with steps 1 to 5. Dispatch tries such a delivery again, waiting at most an hour between tries, once its release handles that kind, and marks it poison after 24 tries that end in a retry (`internal/dispatch/cievents/handlers.go`).
+3. Start step 3 at least one minute after step 1 passes. A webhook request reads the epoch and publishes its receipt within one 15-second deadline (`githubHandleDeadline` in `internal/webhook/github.go`), so after that minute every receipt that names a retired epoch is stored, and the sequence that you read next includes it. Read `state.last_seq` from the stream info of `ENVOY_CI_RECEIPTS`, and then from that of `ENVOY_CI_COPIES`, in that order. A listener stores its receipt before the copy and its `copy_accepted` receipt after the copy, all within that deadline, so both sequences include every receipt and copy of a request that named a retired epoch. Wait until the consumer `dispatch-ci` of `ENVOY_CI_COPIES` shows an `ack_floor.stream_seq` at or past the copy sequence. Dispatch keeps a copy that it holds in progress and hands back a copy that it must try again, so neither is acknowledged yet (`internal/dispatch/delivery/ci_event_intake.go`).
+4. Start a new `psql` session for this epoch. Until step 7's update commits, if a statement fails, start again at step 4 in a new session. Set the retired epoch from step 2, the two live `created` values from step 1, and the two sequences from step 3, then make the fence. The fence prints the retired epoch only while Dispatch's copy reader reads the live `ENVOY_CI_COPIES`, its receipt reader reads the live `ENVOY_CI_RECEIPTS`, both have passed the sequences of step 3, and the retired epoch is not the live one. It drops the digits of `created` past the microsecond, as the epoch does. Continue only when it prints the retired epoch. While it prints no row, wait, and run its last line again. To see which condition fails, compare the values you set with `select durable, stream_epoch, last_applied_seq from ci_event_positions where worker = 0 and durable in ('dispatch-ci-copies', 'dispatch-ci-receipts');`.
 
-```sql
-begin;
-select set_config('dispatch.ci_receipt_rule', 'status_version', true);
-update ci_receipt_debts d set answered_through = d.raw_seq
-from ci_receipt_uncovered u
-where (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
-    = (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
-  and (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
-      in (select repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid from stale_copy_debts);
-commit;
-```
+   ```sql
+   \set retired_epoch 1798495804517302
+   \set copies_created '2026-12-29T05:33:19.123456789Z'
+   \set receipts_created '2026-12-20T09:14:52.004211Z'
+   \set receipts_last 81
+   \set copies_last 640
+   create temp view receipt_clear_fence as
+   with expected as (
+     select :'retired_epoch'::bigint as retired_epoch,
+            extract(epoch from regexp_replace(:'copies_created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz) * 1000000 as live_epoch,
+            extract(epoch from regexp_replace(:'receipts_created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz) * 1000000 as receipt_epoch
+   )
+   select e.retired_epoch
+   from expected e
+   join ci_event_positions c on c.durable = 'dispatch-ci-copies' and c.worker = 0 and c.stream_epoch = e.live_epoch
+   join ci_event_positions r on r.durable = 'dispatch-ci-receipts' and r.worker = 0 and r.stream_epoch = e.receipt_epoch
+   where e.retired_epoch <> e.live_epoch
+     and c.last_applied_seq >= :'copies_last'::bigint
+     and r.last_applied_seq >= :'receipts_last'::bigint;
+   select retired_epoch from receipt_clear_fence;
+   ```
 
-Then run the listing's `select` from `ci_receipt_uncovered` again, without its first line (`create temporary table stale_copy_debts as`).
-A cleared debt is no longer in `ci_receipt_uncovered`, so it lists none of the debts the update cleared.
-A row it still lists comes from a receipt that Dispatch stored after the first listing.
-For those rows, drop the table with `drop table stale_copy_debts;`, then repeat the listing, the comparison with GitHub and the update.
+5. In the same session, keep the open debts of the retired epoch in the table `listed`, and list them. The list leaves out a debt whose delivery Dispatch has set aside to try again (`ci_event_parked` with the reason `no_handler` or `lock_conflict`), as its own repair does, and a debt whose delivery Dispatch holds (`ci_event_held`): that copy can still apply.
 
-When Dispatch holds no position for `dispatch-ci-copies`, or its `stream_epoch` is null, the listing matches no row, so the table is empty and the update clears nothing: check that row first. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
+   ```sql
+   create temp table listed as
+   select u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.delivery_guid,
+          u.stream_epoch, u.raw_seq, u.received_at
+   from ci_receipt_uncovered u
+   join receipt_clear_fence f on f.retired_epoch = u.stream_epoch
+   where u.raw_stream = 'ENVOY_CI_COPIES'
+     and not exists (select 1 from ci_event_held h where h.delivery_id = u.delivery_guid and h.effect = 'ci_' || u.kind)
+     and not exists (select 1 from ci_event_parked k where k.delivery = u.delivery_guid and k.kind = u.kind
+                       and k.reason in ('no_handler', 'lock_conflict'));
+   select * from listed order by received_at;
+   ```
+
+6. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not apply the delivery, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first. To keep a debt open, delete its row from `listed`. If `listed` is then empty, end this pass here. The clear does not touch a debt of the live stream: Dispatch settles such a debt from an applied copy of the same delivery when it has one, and otherwise repairs it as usual.
+7. Do step 1 again. If it does not pass with the same two live `created` values, start again at step 1 in a new session. Otherwise clear the debts that are still in `listed`. The trigger `ci_receipt_version_rule` puts back the old `answered_through` of a row that names a status version (`status_created_at` is set) unless the same transaction says that it follows the status-version rule, so run the update in one transaction after that statement. Without it, the update prints such a row, but the row stays owed. The update clears the listed debts that are still open and not held or set aside, only while the fence still prints the retired epoch, and prints each debt that it cleared. If you do not see its result, for example because the connection dropped, start again at step 4 in a new session: step 5 does not list a debt that the update cleared.
+
+   ```sql
+   begin;
+   select set_config('dispatch.ci_receipt_rule', 'status_version', true);
+   update ci_receipt_debts d set answered_through = d.raw_seq
+   from listed l
+   join receipt_clear_fence f on f.retired_epoch = l.stream_epoch
+   join ci_receipt_uncovered u
+     on (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
+      = (l.repo, l.head_sha, l.kind, l.object_id, l.context, l.attempt, l.stream_epoch, l.delivery_guid)
+   where (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
+       = (l.repo, l.head_sha, l.kind, l.object_id, l.context, l.attempt, l.stream_epoch, l.delivery_guid)
+     and d.raw_stream = 'ENVOY_CI_COPIES' and d.answered_through < d.raw_seq
+     and not exists (select 1 from ci_event_held h where h.delivery_id = d.delivery_guid and h.effect = 'ci_' || d.kind)
+     and not exists (select 1 from ci_event_parked k where k.delivery = d.delivery_guid and k.kind = d.kind
+                       and k.reason in ('no_handler', 'lock_conflict'))
+   returning d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.delivery_guid, d.stream_epoch, d.raw_seq;
+   commit;
+   ```
+
+The fence, the list and the clear match no row when Dispatch holds no position for `dispatch-ci-copies` or `dispatch-ci-receipts`, or when a position's `stream_epoch` is not the live epoch that you set. The clear changes only debts that step 5 listed, that are still open and that name the retired epoch, never a debt of the live stream. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
 
 ## Recreating a listener's durable
 
