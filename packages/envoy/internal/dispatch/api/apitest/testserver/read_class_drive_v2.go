@@ -22,7 +22,7 @@ func init() {
 	}
 	for _, path := range []string{
 		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
-		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
+		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/spec-form", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
@@ -113,12 +113,14 @@ func init() {
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/ask-threads", "/issues/$issue/ask-threads", `\bfrom\s+comments\s+c\s+where\s+c\.ask_id\s*=\s*a\.id\b`)
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
+	read("/issues/{key}/comment-threads", "/issues/$issue/comment-threads", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	copyRead("/issues/{key}/handoffs/bodies", "/issues/{key}/handoffs/bodies", "")
 	copyRead("/projects/{key}/spec-check-results", "/projects/{key}/results", "/projects/$project/spec-check-results?commit=0123456789abcdef0123456789abcdef01234567")
 	read("/projects/{key}/spec-check-run-reads", "/projects/$project/spec-check-run-reads?commit=0123456789abcdef0123456789abcdef01234567", `\bfrom\s+spec_check_run_reads\s+where\s+project_key\b`)
 	copyRead("/merge-window/tail", "/merge-window/repos/{owner}/{name}/tail", "/merge-window/tail?repo=$windowOwner/$windowRepo")
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
+	read("/issues/{key}/message-threads", "/issues/$issue/message-threads", `\bfrom\s+entries\s+e\s+join\s+messages\s+m\b`)
 	read("/issues/{key}/pull-requests", "/issues/$pullRequestIssue/pull-requests", `\bfrom\s+pull_request_heads\s+h\b`)
 	read("/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`)
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)

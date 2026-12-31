@@ -303,7 +303,7 @@ type ApiRoute struct {
 	RouteRow      `dispatch:"private"`
 	Version       ApiVersion
 	Successor     Successor
-	TestHook      bool
+	TestHook      TestHookMark
 	StoresNothing bool       `json:"-" dispatch:"private"`
 	Columns       bool       `json:"-" dispatch:"private"`
 	Ref           RouteRef   `json:"-" dispatch:"private"`

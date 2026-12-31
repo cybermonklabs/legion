@@ -480,7 +480,12 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending
 		if merge == nil || revision == "" {
 			continue
 		}
-		attempt := workflow.TaskResultAttempt(check)
+		// After a reopen the check of a merge an earlier generation delivered stays that
+		// generation's (MergeProductionCheck), and it is named by its own slot.
+		attempt := workflow.MergeProductionCheck(key, merge.ID)
+		if attempt != nil {
+			key = attempt.TaskKey
+		}
 		checksMerge := attempt != nil && attempt.Report != nil && attempt.Report.Commit == revision &&
 			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
 		switch {
