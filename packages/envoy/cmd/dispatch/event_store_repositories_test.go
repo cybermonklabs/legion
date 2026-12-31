@@ -198,7 +198,7 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	worker := func() *telemetry.Snapshot {
 		t.Helper()
 		cfg := telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}
-		if !telemetry.Run(ctx, cfg, telemetry.Unlocked, clock.Real(), time.Hour) {
+		if !telemetry.Run(ctx, cfg, telemetrytest.Unlocked, clock.Real(), time.Hour) {
 			t.Fatal("a worker's boot did not end its migrations")
 		}
 		return telemetry.NewSnapshot(cfg)

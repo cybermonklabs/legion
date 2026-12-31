@@ -257,7 +257,7 @@ func fixedSearchProblems(route string, cut asof.Cut, world *testserver.AsOfWorld
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut))
 	}
 	absent := apitest.AbsentPointers(answer.Header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := asof.ValidAbsent(route, testserver.DeclaredAbsent(route), absent); err != nil {
+	if err := testserver.ValidAbsent(route, testserver.DeclaredAbsent(route), absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	doc, err := apitest.DecodeAsOfBody(answer.Body)

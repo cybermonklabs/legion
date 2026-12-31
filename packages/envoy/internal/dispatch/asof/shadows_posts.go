@@ -29,10 +29,6 @@ func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
 
 var commentReceiptTypes = []string{"comment.delivery"}
 
-// CommentReceiptTypes are the event types the comment_deliveries shadow reads an attempt's
-// receipts from, in the order of the predicate of events_comment_receipts.
-func CommentReceiptTypes() []string { return slices.Clone(commentReceiptTypes) }
-
 // commentRewriteTypes and messageRewriteTypes are the events of a post's edit and of its delete.
 // From the time post_body_history began (postHistoryBegan), the transaction of each one writes one
 // post_body_history row, which keeps the body that the edit or the delete replaced.
@@ -43,8 +39,8 @@ var (
 
 // The type lists of the posts' shadows as SQL lists (sqlList), each quoted once.
 var (
-	commentStateList   = sqlList(commentStateTypes)
-	messageStateList   = sqlList(messageStateTypes)
+	commentStateList   = sqlList(CommentStateTypes())
+	messageStateList   = sqlList(MessageStateTypes())
 	commentRewriteList = sqlList(commentRewriteTypes)
 	messageRewriteList = sqlList(messageRewriteTypes)
 	commentReceiptList = sqlList(commentReceiptTypes)
@@ -298,7 +294,7 @@ func commentsShadow(cut string) string {
 //   - Every other column: the row's, which no write changes after the insert. replies_to_quote and
 //     replies_to_occurrence (20261125133328) are among them: the reply's insert writes them beside
 //     replies_to_block, and no edit changes them. A direct Send's request key is not in messages: a
-//     read at a cut reads it from message_send_request_keys (CutReadTables). The shadow does not
+//     read at a cut reads it from message_send_request_keys. The shadow does not
 //     answer the old column of the key that a database which ran the first text of 20261204090404
 //     keeps, which nothing reads (20261206082611).
 func messagesShadow(cut string) string {

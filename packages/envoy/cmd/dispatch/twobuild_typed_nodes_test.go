@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -86,7 +87,7 @@ func (r typedNodesReads) ties(kind, id, tuple string) []string {
 
 func (r typedNodesReads) value(address, attribute string) string {
 	r.t.Helper()
-	value, _, err := graphstore.CurrentValue(context.Background(), r.builds.database.Pool, refs.BlockNodeKind, address, attribute)
+	value, _, err := graphstoretest.CurrentValue(context.Background(), r.builds.database.Pool, refs.BlockNodeKind, address, attribute)
 	if err != nil {
 		r.t.Fatalf("read %s of %s: %v", attribute, address, err)
 	}

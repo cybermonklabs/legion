@@ -57,14 +57,6 @@ func continueTaskRuns(number int, ids []string, previous map[string]int) map[str
 	return starts
 }
 
-func TaskRunStarts(number int, markdown string, previous map[string]int) (map[string]int, error) {
-	ids, err := taskIDs(markdown)
-	if err != nil {
-		return nil, err
-	}
-	return continueTaskRuns(number, ids, previous), nil
-}
-
 func ReadTaskRunStarts(ctx context.Context, q Querier, artifactID string, number int) (starts map[string]int, legacy bool, err error) {
 	var document bool
 	err = q.QueryRow(ctx, `
