@@ -28,9 +28,7 @@ import {
 import { PaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
 import { rowPaneKeys } from "../../components/row-pane-keys";
-import { holdingText, releaseText, settleTextIn } from "../../components/text-hold";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -55,12 +53,11 @@ import { PaneDivider } from "../inbox/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_READER_MOVE } from "../inbox/pane-placement";
 import {
-  arrive,
   INBOX_REPLY_BOX,
-  landingIn,
   PANE_SCROLLER_SELECTOR,
   READING_VIEW_SCROLLER,
   type ReadingViewTarget,
+  usePaneLanding,
 } from "../inbox/ReadingView";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
 import { type InboxSection, sectionOf } from "../inbox/sections";
@@ -236,19 +233,23 @@ function useSingleView(
   >(undefined);
   const placed = useRef<string | undefined>(undefined);
   const left = useRef<string | undefined>(undefined);
-  const landing = useLeavingWatch<{
-    holding: boolean;
-    readonly record: string;
-    readonly target: ReadingViewTarget;
-    readonly waitsAt: (at: Node | null) => boolean;
-  }>();
+  const landing = usePaneLanding({
+    openId: record,
+    prepare: (view) => {
+      if (single && focusFell()) {
+        view.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR)?.focus({ preventScroll: true });
+      }
+    },
+    shown,
+    view: () => {
+      const view = box === null ? null : single ? box : box.querySelector<HTMLElement>(PANE);
+      return view?.querySelector(PANE_SCROLLER_SELECTOR) == null ? null : view;
+    },
+  });
   useLayoutEffect(() => {
     if (box === null) return;
     const was = left.current;
     left.current = record;
-    if (was !== record && landing.held()?.record !== record && landing.take()?.holding === true) {
-      releaseText();
-    }
     if (record === undefined) {
       placed.current = undefined;
       const back = listPlace.current;
@@ -287,52 +288,15 @@ function useSingleView(
       placed.current = record;
       box.scrollIntoView({ block: "start" });
     }
-  }, [box, landing, phone, record, single]);
-  useLayoutEffect(() => {
-    const want = landing.held();
-    if (box === null || want === undefined) return;
-    if (want.record !== record || !shown) return;
-    const land = (): boolean => {
-      if (landing.held() !== want) return true;
-      const view = single ? box : box.querySelector<HTMLElement>(PANE);
-      const scroller = view?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-      if (view === null || scroller == null) return false;
-      if (holdingText(document.activeElement)) want.holding = true;
-      else if (want.holding) {
-        landing.take();
-        return true;
-      }
-      if (single && focusFell()) scroller.focus({ preventScroll: true });
-      if (!want.holding && !focusFell() && !want.waitsAt(document.activeElement)) {
-        landing.take();
-        return true;
-      }
-      const place = landingIn(view, want.record, want.target);
-      if (place === null) {
-        if (!want.holding || !settleTextIn(view)) return false;
-        landing.take();
-        return true;
-      }
-      landing.take();
-      arrive(place);
-      return true;
-    };
-    if (land()) return;
-    const observer = new MutationObserver(() => {
-      if (land()) observer.disconnect();
-    });
-    observer.observe(box, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, [box, landing, record, shown, single]);
+  }, [box, phone, record, single]);
   return {
     land: (threadId, target = READING_VIEW_SCROLLER) => {
-      const waitsAt = (at: Node | null) => {
+      landing.start(threadId, target, (at) => {
         if (!(at instanceof Element)) return false;
-        if (holdingText(at) || (single && at.matches(PANE_SCROLLER_SELECTOR))) return true;
+        if (single && at.matches(PANE_SCROLLER_SELECTOR)) return true;
         const row = closestMatching(at, ROW_SELECTOR);
         return row !== null && row.getAttribute("data-inbox-row") === rowOfNow.current(threadId);
-      };
-      landing.start({ holding: false, record: threadId, target, waitsAt }, waitsAt);
+      });
     },
     openedBy: (element) => {
       opener.current =

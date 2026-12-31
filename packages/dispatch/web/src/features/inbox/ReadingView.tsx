@@ -160,55 +160,66 @@ export function useAnswerFocusAcrossInboxSplit(
   });
 }
 
-export function useReadingViewLanding({
-  columns,
-  open,
+interface Wanted {
+  holding: boolean;
+  readonly id: string;
+  readonly target: ReadingViewTarget;
+  readonly waitsAt: (at: Node | null) => boolean;
+}
+
+export interface PaneLanding {
+  readonly start: (
+    id: string,
+    target: ReadingViewTarget,
+    waitsAt: (at: Node | null) => boolean
+  ) => void;
+}
+
+export function usePaneLanding({
   openId,
-  viewRef,
+  prepare,
+  shown = true,
+  view,
 }: {
-  columns: boolean;
-  open: (id: string) => void;
   openId: string | undefined;
-  viewRef: RefObject<HTMLElement | null>;
-}): (id: string, target?: ReadingViewTarget) => void {
-  const pending = useLeavingWatch<{
-    holding: boolean;
-    id: string;
-    target: ReadingViewTarget;
-    scroller?: HTMLElement;
-  }>();
-  const [, requestLanding] = useState(0);
+  prepare?: (view: HTMLElement) => void;
+  shown?: boolean;
+  view: () => HTMLElement | null;
+}): PaneLanding {
+  const pending = useLeavingWatch<Wanted>();
+  const [asked, ask] = useState<Wanted | undefined>(undefined);
+  const page = useRef({ prepare, view });
+  const left = useRef(openId);
+  useLayoutEffect(() => {
+    page.current = { prepare, view };
+  });
+  useLayoutEffect(() => {
+    const was = left.current;
+    left.current = openId;
+    if (was !== openId && pending.held()?.id !== openId && pending.take()?.holding === true) {
+      releaseText();
+    }
+  }, [openId, pending]);
   useLayoutEffect(() => {
     const want = pending.held();
-    const view = viewRef.current;
-    if (want === undefined) return;
-    if (want.id !== openId) {
-      pending.take();
-      if (want.holding) releaseText();
-      return;
-    }
-    if (view === null) return;
+    if (want === undefined || want !== asked || want.id !== openId || !shown) return;
     const land = (): boolean => {
       if (pending.held() !== want) return true;
-      const active = document.activeElement;
-      if (holdingText(active)) want.holding = true;
+      const into = page.current.view();
+      if (into === null) return false;
+      if (holdingText(document.activeElement)) want.holding = true;
       else if (want.holding) {
         pending.take();
         return true;
       }
-      if (
-        !want.holding &&
-        active !== null &&
-        active !== document.body &&
-        active !== want.scroller &&
-        closestMatching(active, ROW_SELECTOR) === null
-      ) {
+      page.current.prepare?.(into);
+      if (!want.holding && !focusLost() && !want.waitsAt(document.activeElement)) {
         pending.take();
         return true;
       }
-      const landing = landingIn(view, want.id, want.target);
+      const landing = landingIn(into, want.id, want.target);
       if (landing === null) {
-        if (!want.holding || !settleTextIn(view)) return false;
+        if (!want.holding || !settleTextIn(into)) return false;
         pending.take();
         return true;
       }
@@ -220,9 +231,31 @@ export function useReadingViewLanding({
     const observer = new MutationObserver(() => {
       if (land()) observer.disconnect();
     });
-    observer.observe(view, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true });
     return () => observer.disconnect();
-  });
+  }, [asked, openId, pending, shown]);
+  return {
+    start: (id, target, waitsAt) => {
+      const stays = (at: Node | null) => holdingText(at) || waitsAt(at);
+      const want: Wanted = { holding: false, id, target, waitsAt: stays };
+      pending.start(want, stays);
+      ask(want);
+    },
+  };
+}
+
+export function useReadingViewLanding({
+  columns,
+  open,
+  openId,
+  viewRef,
+}: {
+  columns: boolean;
+  open: (id: string) => void;
+  openId: string | undefined;
+  viewRef: RefObject<HTMLElement | null>;
+}): (id: string, target?: ReadingViewTarget) => void {
+  const landing = usePaneLanding({ openId, view: () => viewRef.current });
   return (id, target = READING_VIEW_SCROLLER) => {
     if (!columns || target.kind === "option") {
       const active = document.activeElement;
@@ -234,16 +267,12 @@ export function useReadingViewLanding({
         viewRef.current?.contains(active)
           ? active
           : undefined;
-      pending.start({ holding: false, id, target, scroller }, (node) => {
-        if (node === scroller || holdingText(node)) return true;
+      landing.start(id, target, (node) => {
+        if (node === scroller) return true;
         const row = node instanceof Element ? closestMatching(node, ROW_SELECTOR) : null;
         return row !== null && (!columns || row.getAttribute("data-inbox-row") === id);
       });
     }
-    if (target.kind === "option" && id === openId) {
-      requestLanding((revision) => revision + 1);
-      return;
-    }
-    open(id);
+    if (target.kind !== "option" || id !== openId) open(id);
   };
 }
