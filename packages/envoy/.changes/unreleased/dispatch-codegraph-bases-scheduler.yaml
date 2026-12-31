@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   Dispatch can run the CodeGraph base scheduler as a standalone role. Operators can register sources and engines, withdraw generations, and request fetch probes on test sources from the Dispatch CLI.
-  With a GitHub read profile, the scheduler reads its listed private repositories only through the secrets broker's airlock proxy, under its own pod identity, and holds no GitHub App key or token.
+  The scheduler reads GitHub only with a credential: the primary GitHub App, or the secrets broker. For the broker, set `DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILES` to comma-separated `owner=PROFILE` entries that map repository owners to broker profiles. With these profiles, the scheduler reads repositories only through the broker's airlock proxy, with the profile of each repository's owner, and logs in to the broker with its own Kubernetes ServiceAccount token. It then holds no GitHub App key or token. If a repository's owner has no entry, the scheduler makes no call for it and treats it as unreadable. With neither the App key nor the profiles, the scheduler refuses to start unless `DISPATCH_CODEGRAPH_DISCOVERY_ONLY` is `1`. `dispatch codegraph-engine add` refuses any setting name other than the three engine settings below, without sending a request or running the engine. In the `GET /api/v1/codegraph-engine/registration` response, `settings` lists the settings saved in the engine row as `NAME=VALUE` strings sorted by name, and is an empty list (`[]`) when the row saves none.
   Engines accept `CODEGRAPH_AMBIGUOUS_NAME_CEILING` beside `CODEGRAPH_PARSE_TIMEOUT_MS` and `CODEGRAPH_VALUE_REFS`, in the CLI, the API and the builder alike.
 time: 2026-12-29T04:18:12Z
 custom:
