@@ -6,16 +6,23 @@
 // was sent back to todo is waiting again rather than still running. The Legion start history
 // (legion.ChildStartHistory) answers the other question — whether the child ever started — and
 // these tests hold it apart from the permission: the requeued child reads started there and is
-// refused here.
+// refused here. The close route takes the same unadmitted child when the request gives a reason,
+// and TestTheManagingParentCancelsAChildWaitingInTodoAndKeepsItsAdmission holds that half.
 package issues_test
 
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -44,6 +51,38 @@ func childStatusAndSeq(t *testing.T, rig *testserver.LegionStatusRig, key string
 		t.Fatalf("read the status of %s: %v", key, err)
 	}
 	return fmt.Sprintf("%s/%d", status, seq)
+}
+
+// parentHold is what Dispatch holds of an admitted parent while a child closes: its issue row
+// without the four fields any new event of it moves, its sequence, and the types of its events
+// after the sequence since. A child's status change appends child.status to its parent.
+type parentHold struct {
+	row    string
+	seq    int64
+	events []string
+}
+
+func parentHoldOf(t *testing.T, rig *testserver.LegionStatusRig, key string, since int64) parentHold {
+	t.Helper()
+	var hold parentHold
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select (to_jsonb(i) - 'last_seq' - 'updated_at' - 'last_event_at' - 'last_event_at_seq')::text, i.last_seq,
+			coalesce((select array_agg(e.type order by e.seq) from events e where e.issue_key = i.key and e.seq > $2), '{}')
+		from issues i where i.key = $1`, key, since).Scan(&hold.row, &hold.seq, &hold.events); err != nil {
+		t.Fatalf("read the parent %s: %v", key, err)
+	}
+	return hold
+}
+
+// requireParentHeld fails unless the parent's row is as before and the events written to it since
+// are exactly want, in order.
+func requireParentHeld(t *testing.T, rig *testserver.LegionStatusRig, key string, before parentHold, want ...string) {
+	t.Helper()
+	after := parentHoldOf(t, rig, key, before.seq)
+	if after.row != before.row || !slices.Equal(after.events, want) {
+		t.Fatalf("the parent %s moved: row %s and events %v after %d, want row %s and events %v",
+			key, after.row, after.events, before.seq, before.row, want)
+	}
 }
 
 // TestManagingParentCannotParkAnUnadmittedChild is the refusal the park permission exists to keep:
@@ -85,6 +124,85 @@ func TestManagingParentCannotParkAnUnadmittedChild(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheManagingParentCancelsAChildWaitingInTodoAndKeepsItsAdmission is the close route's half of
+// the unadmitted child: the park above is refused, and a close request with a reason is not. The
+// child reached its parent by a person's reparent, so the former parent's request is refused first,
+// then the current parent's request without a reason; neither changes an issue or an event. With a
+// reason the child is done, its close is a cancellation that carries the reason, the parent's own
+// close no longer counts it as an open child, and a dependent stays blocked, as a cancellation
+// delivers nothing. The parent's admission slot is the daemon's; what Dispatch holds of it is the
+// parent's own row, which the cancellation leaves as it was: the one event it writes to the parent
+// is the child's status change.
+func TestTheManagingParentCancelsAChildWaitingInTodoAndKeepsItsAdmission(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	apitest.EnablePlannedBlockerDelivery(t, rig.Database)
+	const formerArchitect = "ses-former-parent-architect"
+	former := rig.Issue(t, []string{"legion"}, "", "in_progress")
+	rig.PublishRoles(t, former, testserver.ArchitectOf(formerArchitect))
+	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
+	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
+	waiting := rig.Issue(t, nil, former, "todo")
+	apitest.RequireTaken(t, "a person moves the waiting child to another parent",
+		rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+waiting, map[string]any{"parent": parent}), http.StatusOK)
+	dependent := rig.Issue(t, []string{"legion"}, "", "todo")
+	apitest.RequireTaken(t, "a person makes the dependent wait on the child",
+		rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+dependent, map[string]any{"blocked_by": []string{waiting}}), http.StatusOK)
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+waiting+" waiting in todo", dependent, false, []string{waiting})
+
+	managing := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+	path := "/api/v2/issues/" + waiting + "/close"
+	const reason = "The parent no longer needs this work."
+	request := func(reason string) map[string]any {
+		body := map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, rig.Database, waiting)}
+		if reason != "" {
+			body["reason"] = reason
+		}
+		return body
+	}
+	keys := []string{waiting, parent, former}
+	before := childStatusSnapshotOf(t, rig, keys...)
+	testserver.WantCloseError(t, rig.ProvenSession(t, formerArchitect).Send(t, http.MethodPost, path, request(reason)), apicode.CloseCallerForbidden)
+	testserver.WantCloseError(t, managing.Send(t, http.MethodPost, path, request("")), apicode.CloseCallerForbidden)
+	requireChildStatusUnchanged(t, rig, before, keys...)
+	openChildren := func() []string {
+		t.Helper()
+		read := apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close of "+parent,
+			rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+parent+"/close", nil), http.StatusOK))
+		for _, blocker := range read.Blockers {
+			if blocker.Rule == apicode.CloseChildOpen.Name() {
+				return blocker.Keys
+			}
+		}
+		return nil
+	}
+	if open := openChildren(); !slices.Equal(open, []string{waiting}) {
+		t.Fatalf("premise: the close of %s counts the open children %v, want %s", parent, open, waiting)
+	}
+
+	parentBefore := parentHoldOf(t, rig, parent, 0)
+	record := testserver.WantClosed(t, managing.Send(t, http.MethodPost, path, request(reason)), core.CloseOutcomeClosedForTest)
+	if record.Reason != reason || record.Actor.ID != apitest.ChildStatusArchitect {
+		t.Fatalf("the cancellation answered %+v, want the reason %q of %s", record, reason, apitest.ChildStatusArchitect)
+	}
+	(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, waiting, "done", parent)
+	mark := apitest.NewestEventPayload[map[string]any](t, rig.Database, "issue.closed", waiting)["close"].(map[string]any)
+	if mark["disposition"] != model.IssueCloseCancelled || mark["reason"] != reason || mark["request_id"] != record.RequestID {
+		t.Fatalf("the close event of %s marks %v, want a cancellation by request %s with %q", waiting, mark, record.RequestID, reason)
+	}
+	state := rig.AsPerson(t, http.MethodGet, path, nil)
+	apitest.RequireTaken(t, "read the close of "+waiting, state, http.StatusOK)
+	if read := apitest.DecodeBody[map[string]any](t, state); read["state"] != "closed" || read["disposition"] != model.IssueCloseCancelled ||
+		read["close_request_id"] != record.RequestID {
+		t.Fatalf("the close read of %s is %+v, want closed as a cancellation by request %s", waiting, read, record.RequestID)
+	}
+	testserver.RequireListedEligibility(t, rig.Handler, "with "+waiting+" cancelled", dependent, false, []string{waiting})
+	if open := openChildren(); len(open) != 0 {
+		t.Fatalf("the close of %s counts the open children %v after %s was cancelled, want none", parent, open, waiting)
+	}
+	requireParentHeld(t, rig, parent, parentBefore, "child.status")
 }
 
 // TestManagingParentCannotParkAChildRequeuedAfterItStarted is the past-start trap written down: a
