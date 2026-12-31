@@ -10,6 +10,9 @@ body: |-
   off: `403` for a session at the edge, else `400` naming `topic`. Before, the check answered `400` and
   advised source `agent`, which this route refuses there as well.
   Each of these publishes was refused before too, and none was ever stored.
+  With the source check on, the endpoint `sends_resolve` for Dispatch (`ENVOY_DISPATCH_ENDPOINTS=on`)
+  answers `bad_request` for the senders that `/v1/messages/send` refuses. Before, it handed their
+  message to the Legion daemon of a stopped agent, or woke for it.
 time: 2026-12-30T22:30:00Z
 custom:
     Issue: INFRA-9529
