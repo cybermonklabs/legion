@@ -1,5 +1,5 @@
-import type { ApprovalRequestResponse, Artifact, SpecFormRead } from "@legion/contracts";
-import type { DispatchClient } from "../dispatch-http";
+import type { ApprovalRequestResponse, SpecFormRead } from "@legion/contracts";
+import type { DispatchClient, DocumentArtifact } from "../dispatch-http";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -97,7 +97,7 @@ function termLines(form: SpecFormRead): string[] {
   ];
 }
 
-function playsSpecOrVerification(artifact: Artifact): boolean {
+function playsSpecOrVerification(artifact: DocumentArtifact): boolean {
   if (artifact.kind !== "doc" || typeof artifact.issue_key !== "string") return false;
   return (
     artifact.primary ||
@@ -108,7 +108,7 @@ function playsSpecOrVerification(artifact: Artifact): boolean {
 
 async function latestForm(
   client: DispatchClient,
-  artifact: Artifact
+  artifact: DocumentArtifact
 ): Promise<SpecFormRead | undefined> {
   try {
     return await client.specForm(artifact.id);
@@ -120,8 +120,8 @@ async function latestForm(
 
 async function coveredForms(
   client: DispatchClient,
-  artifacts: readonly Artifact[]
-): Promise<{ readonly artifact: Artifact; readonly form: SpecFormRead | undefined }[]> {
+  artifacts: readonly DocumentArtifact[]
+): Promise<{ readonly artifact: DocumentArtifact; readonly form: SpecFormRead | undefined }[]> {
   return Promise.all(
     artifacts
       .filter(playsSpecOrVerification)
