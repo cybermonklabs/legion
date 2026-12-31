@@ -93,7 +93,7 @@ describe.skipIf(!dispatchStackEnabled)(
         work: directories.stack,
         env: { ENVOY_URL: `http://127.0.0.1:${listener.port}` },
       });
-      await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
+      await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();

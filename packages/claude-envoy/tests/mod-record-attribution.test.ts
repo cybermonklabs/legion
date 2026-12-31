@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test"
 import { addCardMarks, readCardMarks } from "@legion/envoy-client/host/card-correlation"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { until } from "@legion/test-fixtures/wait"
 import {
   MOD_MIN_CLAUDE_VERSION,
+  MOD_ROUTE_ROW_ATTRIBUTION,
   MOD_TURN_PROMPT_CLAUDE_VERSION,
   type ModCallArguments,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
-import { modSession } from "../src/mod-session"
+import { MessageStopped, type ModSession, modSession } from "../src/mod-session"
+import { comesWithinAMinute, heldClock, holdsRequest, startMod } from "./started-mod"
 
 const cardOf = (mark: string): string => `envoy:\n  mark: ${mark}\n  id: event`
 
@@ -27,6 +30,7 @@ function host() {
       return { text }
     },
     rowStands: async () => undefined,
+    placeOf: async () => undefined,
     async storeGet(key) {
       return releasedRows[key]
     },
@@ -211,7 +215,7 @@ test.each([
       message: { kind: "card", text },
       ...(recordName === undefined ? {} : { recordName }),
     })
-    writer.responded()
+    writer.responded("answer")
     writer.modelAnswered()
     await writer.turnEnded("busy", "aborted")
     expect(read).toEqual([])
@@ -320,11 +324,11 @@ async function handedOver(
     },
     warn: () => undefined,
   })
-  let isStopped = false
+  let stopped: Error | undefined
   const input = {
     content: [],
     mayWrite: async () => {
-      if (isStopped) throw new Error("a Stop ended this message")
+      if (stopped !== undefined) throw stopped
     },
     text: cardOf("mark"),
   }
@@ -342,8 +346,8 @@ async function handedOver(
   return {
     end,
     session,
-    stop: () => {
-      isStopped = true
+    stop: (error = new Error("a Stop ended this message")) => {
+      stopped = error
     },
     token,
   }
@@ -361,6 +365,21 @@ test.each(["card", "person's message"] as const)(
     await expect(end).rejects.toThrow("Claude Code refused the message's row")
   },
 )
+
+test.each([
+  ["this server", "refused"],
+  ["the server before it", "taken"],
+] as const)("a person's message that the mod gave back to %s is %s here", async (to, outcome) => {
+  const { end, session, token } = await handedOver("person's message")
+  session.observe({
+    kind: "rows-given-back",
+    uuids: [],
+    messageIds: ["message-1"],
+    tokens: [to === "this server" ? token : "another"],
+  })
+  session.observe({ kind: "rows-read", uuids: ["held-1"] })
+  expect(await end?.catch(() => "refused" as const)).toBe(outcome)
+})
 
 const promptOf = (token: string) =>
   ({ token, uuid: "row-1", door: "prompt", submitted: true, phase: "before-next" }) as const
@@ -380,7 +399,7 @@ test.each(["card", "person's message"] as const)(
 )
 
 test.each(["card", "person's message"] as const)(
-  "a %s that Claude Code lets in after its Stop gets no line, also where its row was saved before",
+  "a %s that Claude Code lets in after its Stop may not keep its words, also where its row was saved before",
   async (kind) => {
     const late = await handedOver(kind)
     late.stop()
@@ -394,7 +413,7 @@ test.each(["card", "person's message"] as const)(
   },
 )
 
-test("a prompt whose Stop ends while its row is being saved gets no line", async () => {
+test("a prompt whose Stop ends while its row is being saved may not keep its words", async () => {
   const release = Promise.withResolvers<void>()
   const late = await handedOver("person's message", () => release.promise)
   const answer = late.session.attributeRow(promptOf(late.token))
@@ -402,6 +421,16 @@ test("a prompt whose Stop ends while its row is being saved gets no line", async
   late.stop()
   release.resolve()
   expect(await answer).toEqual(REFUSED)
+})
+
+test("the mod is told that a person took a message back only where a Stop refused its line", async () => {
+  const answers: unknown[] = []
+  for (const error of [new MessageStopped(), new Error("another process holds the session")]) {
+    const { session, stop, token } = await handedOver("person's message")
+    stop(error)
+    answers.push(await session.attributeRow(promptOf(token)))
+  }
+  expect(answers).toEqual([{ ...REFUSED, stopped: true }, REFUSED])
 })
 
 const markedCard = (eventId: string): string =>
@@ -565,3 +594,115 @@ test("a line that comes while the server is asked about a card goes first, and t
     ["before-write", false],
   ])
 })
+
+const WORDS = "Not that file."
+
+async function lineWaitsForItsSave() {
+  const { clock, passes } = heldClock()
+  const rig = await startMod({
+    clock,
+    observe: (event) => own.session.observe(event),
+    attribute: (row) => own.session.attributeRow(row),
+    submit: async ({ text }) => ({ text }),
+  })
+  const own: { session: ModSession } = {
+    session: modSession({ link: rig.server, warn: () => undefined }),
+  }
+  const sends = () =>
+    own.session.deliver({
+      text: WORDS,
+      messageId: "m1",
+      content: [{ type: "text", text: WORDS }],
+      eventId: "e1",
+      saveAttempt: async () => undefined,
+      attribute: async () => undefined,
+    })
+  await rig.run("session.start", { cwd: rig.directory, isInteractive: true })
+  await rig.run("turn.start", { text: "go", turnId: "turn" })
+  const { end } = await sends()
+  const save = holdsRequest(rig.engine, MOD_ROUTE_ROW_ATTRIBUTION, rig.server.socketPath)
+  const line = rig.enters({ text: WORDS, uuid: "line" })
+  await until("the line to wait for its save", save.isHeld)
+  return {
+    ...rig,
+    end,
+    line,
+    save,
+    sends,
+    unread: async () => (await own.session.stopState(30_000)).unread,
+    async startsAgain<Answer>(asks: () => Promise<Answer>): Promise<Answer> {
+      await rig.server.close()
+      const next = await rig.startServer()
+      own.session = modSession({ link: next, warn: () => undefined })
+      const answer = asks()
+      expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+      return await answer
+    },
+    async turnEnds(): Promise<void> {
+      await rig.run("turn.complete", {
+        answer: "",
+        durationMs: 1,
+        isAborted: false,
+        reason: "answer",
+        turnId: "turn",
+      })
+    },
+  }
+}
+
+test("a message that the next server repeats while its line waits for its save goes back to Envoy from that server", async () => {
+  const { events, line, save, sends, startsAgain, turnEnds } = await lineWaitsForItsSave()
+  const { end } = await startsAgain(sends)
+  let ended = "never"
+  void end?.then(
+    (as) => {
+      ended = as
+    },
+    () => {
+      ended = "goes back"
+    },
+  )
+  save.goesOn()
+  const hasWords = (await line).includes(WORDS)
+  await turnEnds()
+  await until("the mod to give the message back", () =>
+    events.some(({ kind }) => kind === "rows-given-back"),
+  )
+  await settled()
+  expect({ hasWords, waited: end !== undefined, ended }).toEqual({
+    hasWords: false,
+    waited: true,
+    ended: "goes back",
+  })
+})
+
+test("the next server hears that a message whose line waits for its save is unread", async () => {
+  useRowGuard(30_000)
+  const { line, save, startsAgain, unread } = await lineWaitsForItsSave()
+  const waiting = await startsAgain(unread)
+  save.goesOn()
+  await line
+  expect(waiting).toEqual(["m1"])
+}, 30_000)
+
+test("a message is unread until the save of its line is answered, and that line is then read once", async () => {
+  useRowGuard(30_000)
+  const { end, events, line, request, save, submits, turnEnds, unread } =
+    await lineWaitsForItsSave()
+  const waiting = await unread()
+  save.goesOn()
+  const text = await line
+  const left = await unread()
+  await request("turn")
+  await turnEnds()
+  const ended = await end
+  const read = events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
+  expect({ waiting, text, left, ended, read, prompts: submits.length }).toEqual({
+    waiting: ["m1"],
+    text: WORDS,
+    left: [],
+    ended: "taken",
+    read: ["line"],
+    prompts: 1,
+  })
+}, 30_000)
