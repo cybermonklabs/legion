@@ -34,7 +34,9 @@ type projectArtifactStream struct {
 	controller   *http.ResponseController
 	line         accesslog.Stream
 	body         *bufio.Writer
+	origins      *streamOrigins
 	artifactJSON bytes.Buffer
+	artifacts    *json.Encoder
 	versionJSON  bytes.Buffer
 	versionRows  []projectArtifactVersion
 	nextObject   byte
@@ -49,7 +51,9 @@ func (s *server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, 
 	stream := projectArtifactStream{
 		ctx: ctx, w: w, controller: http.NewResponseController(w),
 		line: accesslog.StartStream(r.Context()), nextObject: '[',
+		origins: s.streamOriginsFor(ctx, w),
 	}
+	stream.artifacts = json.NewEncoder(&stream.artifactJSON)
 	setListStreamDeadline(stream.controller, stream.line, deadline)
 	stream.body = bufio.NewWriterSize(&stream, projectArtifactBuffer)
 	err := s.readProjectArtifactStream(&stream, query, project, texttrees.Wanted(r))
@@ -158,17 +162,26 @@ func (s *server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 	reads := core.ArtifactReads(ctx, artifacts, reader)
 	reader.ResolveInSnapshot(tx)
 
+	var shown [][]byte
+	if stream.origins != nil {
+		var err error
+		if shown, err = stream.withoutHiddenOrigins(tx, reads, versions); err != nil {
+			return err
+		}
+	}
+
 	lastPage := len(versions) < firstPage
-	artifactEncoder := json.NewEncoder(&stream.artifactJSON)
 	for i := range reads {
 		read := &reads[i]
-		read.Versions = []model.Version{}
-		stream.artifactJSON.Reset()
-		if err := artifactEncoder.Encode(read); err != nil {
-			return fmt.Errorf("encode project artifact %s: %w", read.ID, err)
+		var encoded []byte
+		if stream.origins != nil {
+			encoded = shown[i]
+		} else {
+			var err error
+			if encoded, err = stream.encodeRead(read); err != nil {
+				return err
+			}
 		}
-		encoded := stream.artifactJSON.Bytes()
-		encoded = encoded[:len(encoded)-1]
 		start, end, found := core.TopLevelMember(encoded, "versions")
 		if !found || string(encoded[start:end]) != "[]" {
 			return fmt.Errorf("project artifact %s has no empty versions array to stream", read.ID)
@@ -204,7 +217,7 @@ func (s *server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 			}
 			first = false
 			version := versions[0]
-			if _, err := stream.body.Write(stream.versionJSON.Bytes()[version.start:version.end]); err != nil {
+			if _, err := stream.body.Write(version.text); err != nil {
 				return err
 			}
 			versions = versions[1:]
@@ -216,8 +229,39 @@ func (s *server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 	return nil
 }
 
+func (stream *projectArtifactStream) encodeRead(read *core.ArtifactRead) ([]byte, error) {
+	read.Versions = []model.Version{}
+	stream.artifactJSON.Reset()
+	if err := stream.artifacts.Encode(read); err != nil {
+		return nil, fmt.Errorf("encode project artifact %s: %w", read.ID, err)
+	}
+	return stream.artifactJSON.Bytes()[:stream.artifactJSON.Len()-1], nil
+}
+
+func (stream *projectArtifactStream) withoutHiddenOrigins(tx pgx.Tx, reads []core.ArtifactRead, versions []projectArtifactVersion) ([][]byte, error) {
+	texts := make([][]byte, 0, len(reads)+len(versions))
+	for i := range reads {
+		encoded, err := stream.encodeRead(&reads[i])
+		if err != nil {
+			return nil, err
+		}
+		texts = append(texts, bytes.Clone(encoded))
+	}
+	for _, version := range versions {
+		texts = append(texts, version.text)
+	}
+	if err := stream.origins.hide(stream.ctx, tx, texts); err != nil {
+		return nil, fmt.Errorf("hide the origins of agents in a project's artifacts: %w", err)
+	}
+	for i := range versions {
+		versions[i].text = texts[len(reads)+i]
+	}
+	return texts[:len(reads)], nil
+}
+
 type projectArtifactVersion struct {
 	artifact, start, end int
+	text                 []byte
 }
 
 func (stream *projectArtifactStream) fetchVersions(tx pgx.Tx, artifacts []model.Artifact) ([]projectArtifactVersion, error) {
@@ -225,7 +269,12 @@ func (stream *projectArtifactStream) fetchVersions(tx pgx.Tx, artifacts []model.
 	if err != nil {
 		return nil, fmt.Errorf("fetch project artifact versions: %w", err)
 	}
-	return stream.collectVersions(rows, artifacts)
+	versions, err := stream.collectVersions(rows, artifacts)
+	if err != nil || stream.origins == nil {
+		return versions, err
+	}
+	_, err = stream.withoutHiddenOrigins(tx, nil, versions)
+	return versions, err
 }
 
 func (stream *projectArtifactStream) collectVersions(rows pgx.Rows, artifacts []model.Artifact) ([]projectArtifactVersion, error) {
@@ -247,6 +296,10 @@ func (stream *projectArtifactStream) collectVersions(rows pgx.Rows, artifacts []
 	stream.line.Fetched()
 	if err != nil {
 		return nil, fmt.Errorf("shape project artifact versions: %w", err)
+	}
+	encoded := stream.versionJSON.Bytes()
+	for i := range versions {
+		versions[i].text = encoded[versions[i].start:versions[i].end]
 	}
 	stream.versionRows = versions
 	if len(versions) > 0 {

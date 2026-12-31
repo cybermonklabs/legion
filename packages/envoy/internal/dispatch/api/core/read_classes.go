@@ -33,6 +33,9 @@ type Read struct {
 	WriteNote      string
 	AsOf           AsOfKind
 	AtACut         string
+	// HidesOriginsByBlock says that the route sends a list in blocks and takes the origins of the
+	// agents its caller does not see out of each block itself, so that no layer holds the whole list.
+	HidesOriginsByBlock bool
 }
 
 const DocsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
