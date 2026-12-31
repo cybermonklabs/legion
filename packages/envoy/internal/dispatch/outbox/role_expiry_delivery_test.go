@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1126,75 +1128,183 @@ func refusesKeptDeliveryKey(t *testing.T, database *store.Store, envelope, role 
 	}
 }
 
-// A role of 2,645 bytes of random text is within native.RoleMaxBytes, and the attempts of a
-// comment's mention of it, keyed by "role:"+role, and of a message to it, whose target an index
-// holds, are each within an index entry, but the key of kept_delivery_expiries and of
-// kept_delivery_forwards, which holds the copy's envelope id beside the role, is not (more than
-// 2704 bytes, SQLSTATE 54000): PostgreSQL's compression does not shrink random text. So PostgreSQL
-// refuses the outbox's record of an expiry or a forward notice of a copy kept for that role. The
-// outbox rolls the record back to its savepoint, passes the notice over, leaves the copy's
-// attempts queued and moves its cursor past the notice, and the next notice, of a copy kept for
-// another role, settles. With the savepoint taken away, the refused record fails the pass, and the
-// cursor stays below the notice.
-func TestAKeptDeliverysNoticeWhoseRecordPostgreSQLRefusesForItsIndexEntryHoldsNoLaterNoticeBack(t *testing.T) {
-	const refusedRoleBytes = 2645
-	const holder, nextRole = "ses_kept_delivery_refused_record_holder", "kept-delivery-after-a-refused-record"
+// keptRecordRoles is the role column of each row of kept_delivery_forwards where forwarded, and
+// of kept_delivery_expiries otherwise, by the row's envelope id.
+func keptRecordRoles(t *testing.T, database *store.Store, forwarded bool) map[string]string {
+	t.Helper()
+	query := `select envelope_id, role from kept_delivery_expiries`
+	if forwarded {
+		query = `select envelope_id, role from kept_delivery_forwards`
+	}
+	rows, err := database.Pool.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("read the roles of the kept deliveries' records: %v", err)
+	}
+	defer rows.Close()
+	roles := map[string]string{}
+	for rows.Next() {
+		var envelope, role string
+		if err := rows.Scan(&envelope, &role); err != nil {
+			t.Fatalf("scan the role of a kept delivery's record: %v", err)
+		}
+		roles[envelope] = role
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the roles of the kept deliveries' records: %v", err)
+	}
+	return roles
+}
+
+// roleDigest is the key that the record of a copy kept for role holds for a role longer than
+// store.KeptDeliveryRoleKeyMaxBytes, written here apart from store.KeptDeliveryRoleKey.
+func roleDigest(role string) string {
+	sum := sha256.Sum256([]byte(role))
+	return "role-digest." + hex.EncodeToString(sum[:])
+}
+
+// A copy kept for a role of any length the wire allows has its expiry or its forward recorded, and
+// its attempt settled, for a comment and for a message: failed for an expiry, sent to the holder for
+// a forward. The record holds the role by store.KeptDeliveryRoleKey: a role of
+// store.KeptDeliveryRoleKeyMaxBytes bytes as itself, and a role one byte longer, or of 2,645 bytes,
+// as "role-digest." and its SHA-256. A role of 2,645 bytes of random text is within
+// native.RoleMaxBytes, and the attempts of a comment's mention of it, keyed by "role:"+role, and of
+// a message to it, whose target an index holds, are each within an index entry, but a key that
+// held the whole role beside the copy's envelope id is not (more than 2704 bytes, SQLSTATE 54000,
+// which the case checks first): PostgreSQL's compression does not shrink random text. Each case's
+// next notice, of a copy kept for a short role, settles too, and the cursor moves past both. With
+// the whole role as the key, the record of the 2,645-byte role is refused, its notice is passed
+// over and its attempt stays queued, and the role one byte past the bound is recorded as itself.
+func TestAKeptDeliverysNoticeOfARoleOfAnyLengthIsRecordedUnderABoundedKeyAndSettlesItsAttempt(t *testing.T) {
+	const holder, nextRole = "ses_kept_delivery_role_key_holder", "kept-delivery-after-a-long-role"
 	for _, kind := range keptDeliveryKinds {
 		for _, notice := range []string{"an expiry notice", "a forward notice"} {
-			t.Run(kind.post+", "+notice, func(t *testing.T) {
-				forwarded := notice == "a forward notice"
-				role := randomRole(t, refusedRoleBytes)
-				rig := newRoleRig(t)
-				seedIssue(t, rig.database, "T-1", nil)
-				post := seedRolePost(t, rig.database, kind.post, role)
-				kept := keepDelivery(t, rig, role, post)
-				carried := roleAttempt{
-					attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
-					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
-				}
-				seedRoleAttempts(t, rig.database, post, role, carried)
-				refusesKeptDeliveryKey(t, rig.database, carried.envelope, role, post)
-				next := seedRolePost(t, rig.database, kind.post, nextRole)
-				nextCopy := keepDelivery(t, rig, nextRole, next)
-				queued := roleAttempt{
-					attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, nextCopy).EventID,
-					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
-				}
-				seedRoleAttempts(t, rig.database, next, nextRole, queued)
-				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-				wantNext := expiredAttempt(queued, nextRole)
-				cursor, lastSubject := expiryCursor, envoybustest.KeptExpiredSubject(nextRole)
-				if forwarded {
-					forward(t, rig.client, role, holder, kept)
-					forward(t, rig.client, nextRole, holder, nextCopy)
-					wantNext = deliveredAttempt(queued, holder)
-					cursor, lastSubject = forwardCursor, envoybustest.KeptForwardedSubject(nextRole)
-				} else {
-					expire(t, rig.client, role, kept)
-					expire(t, rig.client, nextRole, nextCopy)
-				}
-				last := lastNotice(t, rig, lastSubject)
-
-				passExpiries(t, outbox)
-
-				if got := roleAttempts(t, rig.database, post); !slices.Equal(got, []roleAttempt{carried}) {
-					t.Fatalf("the attempts of the copy whose record PostgreSQL refuses are %+v, want them as they were, %+v", got, carried)
-				}
-				if got := roleAttempts(t, rig.database, next); !slices.Equal(got, []roleAttempt{wantNext}) {
-					t.Fatalf("the attempts of the next copy are %+v, want %+v: the notice before it held it back", got, wantNext)
-				}
-				if at := cursor(t, rig.database); at != int64(last) {
-					t.Fatalf("the notices' cursor is %d, want it at the next notice's sequence %d", at, last)
-				}
-				if forwarded {
-					if records := forwardRecords(t, rig.database); !maps.Equal(records, map[string]string{queued.envelope: holder}) {
-						t.Fatalf("the forward records are %v, want only the next copy %s reaching %s", records, queued.envelope, holder)
+			for _, length := range []struct {
+				name  string
+				bytes int
+				// itself says the record holds the role as itself, not its digest.
+				itself bool
+				// refused says PostgreSQL refuses a key that holds the whole role.
+				refused bool
+			}{
+				{"a role of the bound", store.KeptDeliveryRoleKeyMaxBytes, true, false},
+				{"a role one byte past the bound", store.KeptDeliveryRoleKeyMaxBytes + 1, false, false},
+				{"a role whose whole key PostgreSQL refuses", 2645, false, true},
+			} {
+				t.Run(kind.post+", "+notice+", "+length.name, func(t *testing.T) {
+					forwarded := notice == "a forward notice"
+					role := randomRole(t, length.bytes)
+					wantKey := roleDigest(role)
+					if length.itself {
+						wantKey = role
 					}
-				} else if ends := keptDeliveryEnds(t, rig.database); len(ends) != 1 || ends[queued.envelope].post != next.ID {
-					t.Fatalf("the recorded ends of kept deliveries are %+v, want only the next copy's", ends)
-				}
-			})
+					rig := newRoleRig(t)
+					seedIssue(t, rig.database, "T-1", nil)
+					post := seedRolePost(t, rig.database, kind.post, role)
+					kept := keepDelivery(t, rig, role, post)
+					carried := roleAttempt{
+						attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+						state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+					}
+					seedRoleAttempts(t, rig.database, post, role, carried)
+					if length.refused {
+						refusesKeptDeliveryKey(t, rig.database, carried.envelope, role, post)
+					}
+					next := seedRolePost(t, rig.database, kind.post, nextRole)
+					nextCopy := keepDelivery(t, rig, nextRole, next)
+					queued := roleAttempt{
+						attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, nextCopy).EventID,
+						state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+					}
+					seedRoleAttempts(t, rig.database, next, nextRole, queued)
+					outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+					want, wantNext := expiredAttempt(carried, role), expiredAttempt(queued, nextRole)
+					cursor, lastSubject := expiryCursor, envoybustest.KeptExpiredSubject(nextRole)
+					if forwarded {
+						forward(t, rig.client, role, holder, kept)
+						forward(t, rig.client, nextRole, holder, nextCopy)
+						want, wantNext = deliveredAttempt(carried, holder), deliveredAttempt(queued, holder)
+						cursor, lastSubject = forwardCursor, envoybustest.KeptForwardedSubject(nextRole)
+					} else {
+						expire(t, rig.client, role, kept)
+						expire(t, rig.client, nextRole, nextCopy)
+					}
+					last := lastNotice(t, rig, lastSubject)
+
+					passExpiries(t, outbox)
+
+					if got := roleAttempts(t, rig.database, post); !slices.Equal(got, []roleAttempt{want}) {
+						t.Fatalf("the attempts of the copy kept for a role of %d bytes are %+v, want %+v", len(role), got, want)
+					}
+					if got := roleAttempts(t, rig.database, next); !slices.Equal(got, []roleAttempt{wantNext}) {
+						t.Fatalf("the attempts of the next copy are %+v, want %+v", got, wantNext)
+					}
+					if at := cursor(t, rig.database); at != int64(last) {
+						t.Fatalf("the notices' cursor is %d, want it at the next notice's sequence %d", at, last)
+					}
+					wantRoles := map[string]string{carried.envelope: wantKey, queued.envelope: nextRole}
+					if roles := keptRecordRoles(t, rig.database, forwarded); !maps.Equal(roles, wantRoles) {
+						t.Fatalf("the records hold the roles %v, want %v: a role of %d bytes recorded as itself is %t",
+							roles, wantRoles, len(role), length.itself)
+					}
+				})
+			}
 		}
+	}
+}
+
+// A row that the release before this one recorded for a copy kept for a role longer than
+// store.KeptDeliveryRoleKeyMaxBytes stands under the whole role, where its key fit. The API's read
+// of the copy's end (store.ReadKeptDeliveryExpiry), made when an attempt's send reports after the
+// notice, finds that row during a roll, and finds the row under the role's key once this release
+// records one, which it then prefers. With only the key read, the first read finds nothing.
+func TestAReadOfAKeptDeliverysEndFindsTheRowOfTheReleaseBeforeUnderTheWholeRole(t *testing.T) {
+	rig := newRoleRig(t)
+	ctx := context.Background()
+	role := randomRole(t, 1500)
+	seedIssue(t, rig.database, "T-1", nil)
+	post := seedRolePost(t, rig.database, listenerwire.DispatchPostMessage, role)
+	copyOf := store.KeptDeliveryCopy{EnvelopeID: strings.Repeat("e", 32), Role: role, PostKind: post.Kind, PostID: post.ID}
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, cause, keep_for)
+		values ($1, $2, $3, $4, 'expired', '2h0m0s')
+	`, copyOf.EnvelopeID, role, post.Kind, post.ID); err != nil {
+		t.Fatalf("record the end as the release before records it, under the whole role: %v", err)
+	}
+	read := func(step string) (store.KeptDeliveryEnd, bool) {
+		t.Helper()
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin: %v", step, err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		end, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, copyOf)
+		if err != nil {
+			t.Fatalf("%s: read the copy's end: %v", step, err)
+		}
+		return end, found
+	}
+	if end, found := read("the row under the whole role"); !found || end.KeepFor != "2h0m0s" {
+		t.Fatalf("the read of a copy's end that the release before recorded under the whole role found %t with %+v, want the row and its keep time 2h0m0s", found, end)
+	}
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordKeptDeliveryExpiry(ctx, tx, copyOf, store.KeptDeliveryEnd{KeepFor: "3h0m0s"}); err != nil {
+		t.Fatalf("record the end under the role's key: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if end, found := read("both rows"); !found || end.KeepFor != "3h0m0s" {
+		t.Fatalf("the read of a copy's end recorded under the whole role and under its key found %t with %+v, want the row under the key and its keep time 3h0m0s", found, end)
+	}
+	var underRole, underKey int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select count(*) filter (where role = $2), count(*) filter (where role = $3)
+		from kept_delivery_expiries where envelope_id = $1
+	`, copyOf.EnvelopeID, role, roleDigest(role)).Scan(&underRole, &underKey); err != nil || underRole != 1 || underKey != 1 {
+		t.Fatalf("the copy's rows under the whole role and under its digest number %d and %d (%v), want 1 and 1", underRole, underKey, err)
 	}
 }
 

@@ -14,13 +14,15 @@ import (
 // save on a post a later release wrote, where the outbox records the forward under no such lock
 // and settles nothing, and the release that wrote the post settles its own attempts from this
 // record. A copy recorded already keeps the session its first record names: a listener stores one
-// notice for each copy, and a repeat of that notice names the same holder.
+// notice for each copy, and a repeat of that notice names the same holder. The row records the
+// role by its key (KeptDeliveryRoleKey), so the key fits a btree entry for every role the wire
+// allows. The release before this one neither reads nor writes the table, so only the key is read.
 func RecordKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDeliveryCopy, session string) error {
 	_, err := tx.Exec(ctx, `
 		insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id)
 		values ($1, $2, $3, $4, $5)
 		on conflict (envelope_id, role, post_kind, post_id) do nothing
-	`, kept.EnvelopeID, kept.Role, kept.PostKind, kept.PostID, session)
+	`, kept.EnvelopeID, KeptDeliveryRoleKey(kept.Role), kept.PostKind, kept.PostID, session)
 	return err
 }
 
@@ -34,7 +36,7 @@ func ReadKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDeliveryCo
 	err = tx.QueryRow(ctx, `
 		select session_id from kept_delivery_forwards
 		where envelope_id = $1 and role = $2 and post_kind = $3 and post_id = $4
-	`, kept.EnvelopeID, kept.Role, kept.PostKind, kept.PostID).Scan(&session)
+	`, kept.EnvelopeID, KeptDeliveryRoleKey(kept.Role), kept.PostKind, kept.PostID).Scan(&session)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}

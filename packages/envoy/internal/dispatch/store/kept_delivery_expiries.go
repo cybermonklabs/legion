@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"time"
 
@@ -18,6 +20,51 @@ type KeptDeliveryCopy struct {
 	Role       string
 	PostKind   string
 	PostID     string
+}
+
+// KeptDeliveryRoleKeyMaxBytes is the longest role that a kept_delivery_expiries or
+// kept_delivery_forwards row records as itself (KeptDeliveryRoleKey). A role holds up to
+// native.RoleMaxBytes, 3,997 bytes, and the key of either table holds the role beside the copy's
+// envelope id, its post kind and its post id, in one btree entry of at most 2704 bytes: PostgreSQL
+// refuses a longer entry (SQLSTATE 54000), as it refuses the key of a role of more than about 2,630
+// bytes of random text, which its compression does not shrink. The outbox passes over a notice
+// whose envelope id is longer than 32 bytes before its transaction (keptEnvelopeIDMaxBytes in
+// internal/dispatch/outbox), a post kind is comment or message, and a post id is a uuid of 16
+// bytes, so a key whose role holds at most this bound is at most about 1,120 bytes, whatever its
+// text.
+const KeptDeliveryRoleKeyMaxBytes = 1024
+
+// keptDeliveryRoleDigestPrefix begins the key of a role longer than KeptDeliveryRoleKeyMaxBytes.
+// It holds a '.', which no role that the two tables record holds: the outbox records a notice's
+// role only where roles.Valid takes it (letters, digits, '_' and '-'), and the API reads the role
+// of a role route (model.RoleRoutePattern: letters, digits and '-'). So no role's key is another
+// role.
+const keptDeliveryRoleDigestPrefix = "role-digest."
+
+// KeptDeliveryRoleKey is what the role column of the kept_delivery_expiries and
+// kept_delivery_forwards rows of a copy kept for role records: role itself where it holds at most
+// KeptDeliveryRoleKeyMaxBytes, and otherwise keptDeliveryRoleDigestPrefix and the hexadecimal
+// SHA-256 of role, 76 bytes. Every record and read of the two tables takes the role through it, so
+// a copy kept for a role of any length that the wire allows is recorded, and is read back by the
+// role that its attempts name (role:<role>), which keep the whole role.
+func KeptDeliveryRoleKey(role string) string {
+	if len(role) <= KeptDeliveryRoleKeyMaxBytes {
+		return role
+	}
+	sum := sha256.Sum256([]byte(role))
+	return keptDeliveryRoleDigestPrefix + hex.EncodeToString(sum[:])
+}
+
+// keptDeliveryRoleKeys is each role column under which a kept_delivery_expiries row of a copy kept
+// for role can stand: its key (KeptDeliveryRoleKey), and, for a role longer than
+// KeptDeliveryRoleKeyMaxBytes, the role itself, under which the release before this one records
+// such a role where its row fits, so that a read during a roll finds that row too. A read prefers
+// the row under the key.
+func keptDeliveryRoleKeys(role string) []string {
+	if key := KeptDeliveryRoleKey(role); key != role {
+		return []string{key, role}
+	}
+	return []string{role}
 }
 
 // KeptDeliveryEnd is the end of a copy the listener kept of a delivery for a role, as a
@@ -75,14 +122,16 @@ func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliver
 				then excluded.delivery_mode else kept_delivery_expiries.delivery_mode end,
 			keep_for = coalesce(kept_delivery_expiries.keep_for, excluded.keep_for)
 		returning forward_unconfirmed, cause, delivery_mode, keep_for
-	`, expiry.EnvelopeID, expiry.Role, expiry.PostKind, expiry.PostID, end.ForwardUnconfirmed, end.Cause, end.Mode, end.KeepFor))
+	`, expiry.EnvelopeID, KeptDeliveryRoleKey(expiry.Role), expiry.PostKind, expiry.PostID, end.ForwardUnconfirmed, end.Cause, end.Mode, end.KeepFor))
 }
 
 func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy) (end KeptDeliveryEnd, found bool, err error) {
 	end, err = scanKeptDeliveryEnd(tx.QueryRow(ctx, `
 		select forward_unconfirmed, cause, delivery_mode, keep_for from kept_delivery_expiries
-		where envelope_id = $1 and role = $2 and post_kind = $3 and post_id = $4
-	`, expiry.EnvelopeID, expiry.Role, expiry.PostKind, expiry.PostID))
+		where envelope_id = $1 and role = any($2::text[]) and post_kind = $3 and post_id = $4
+		order by role = $5 desc
+		limit 1
+	`, expiry.EnvelopeID, keptDeliveryRoleKeys(expiry.Role), expiry.PostKind, expiry.PostID, KeptDeliveryRoleKey(expiry.Role)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return KeptDeliveryEnd{}, false, nil
 	}

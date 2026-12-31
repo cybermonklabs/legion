@@ -194,12 +194,14 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 //     it in no index (TestNoIndexHoldsAKeptNoticesDedupeKey), so a key within the bound is never
 //     refused for its length (SQLSTATE 54000).
 //
-// TestTheBoundsOnAKeptNoticesIdentitiesAreTheLongestEnvoyMints holds both bounds to those mints. A
-// notice within the bounds can still name a role whose index entry is longer than PostgreSQL
-// stores, 2704 bytes (SQLSTATE 54000), as the key of kept_delivery_expiries and of
-// kept_delivery_forwards is for a role of random text of more than about 2,630 bytes beside a
-// copy's envelope id. The outbox writes the record of each notice in a savepoint
-// (inKeptNoticeSavepoint), and passes over a notice whose record PostgreSQL refuses so.
+// TestTheBoundsOnAKeptNoticesIdentitiesAreTheLongestEnvoyMints holds both bounds to those mints.
+// The records of a delivery's copy, kept_delivery_expiries and kept_delivery_forwards, key the role
+// by store.KeptDeliveryRoleKey, so beside an envelope id within its bound each such key fits a
+// btree entry, 2704 bytes, for every role within its bound. outbox_role_copy_expiries, the record
+// of an outbox event's copy, keys the whole role, and PostgreSQL refuses that key for a role of
+// random text whose entry is longer (SQLSTATE 54000). The outbox writes the record of each notice
+// in a savepoint (inKeptNoticeSavepoint), and passes over a notice whose record PostgreSQL refuses
+// so: the event is not kept again for that role, and no attempt of Dispatch's waits on it.
 const (
 	keptEnvelopeIDMaxBytes = 32
 	keptDedupeKeyMaxBytes  = len(bus.PublishDedupePrefix) + len("00000000-0000-0000-0000-000000000000") +
@@ -232,8 +234,8 @@ const keptNoticeSavepoint = "kept_notice_record"
 
 // inKeptNoticeSavepoint runs record, the writes of the record of a kept-lane notice on tx, in a
 // savepoint. Where PostgreSQL refuses one of them for an index entry longer than a btree entry
-// holds (SQLSTATE 54000, program_limit_exceeded), as it refuses the key of a role of random text
-// near native.RoleMaxBytes beside a copy's envelope id, the savepoint is rolled back, which leaves
+// holds (SQLSTATE 54000, program_limit_exceeded), as it refuses the key of outbox_role_copy_expiries
+// for a role of random text near native.RoleMaxBytes, the savepoint is rolled back, which leaves
 // tx open and as it was before record, and the refusal is answered: the caller passes the notice
 // over and moves its cursor past it, so no notice stops the cursor at its record. record writes on
 // tx itself, not on a pgx.Tx nested in it, since a write that it queues to the commit (a
