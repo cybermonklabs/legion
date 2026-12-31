@@ -119,7 +119,10 @@ func newParkedDecisionCase(t *testing.T, status string, kind parkedDecisionKind)
 				return err
 			}
 		}
-		return nil
+		if kind != parkedPrimaryApproval {
+			return nil
+		}
+		return record.NewStore().PutGate(ctx, tx, record.DesignGate{Issue: root.Key, ArtifactID: root.PrimaryArtifactID, LatestVersion: 1})
 	}); err != nil {
 		t.Fatalf("record the parked tree: %v", err)
 	}
@@ -153,6 +156,35 @@ func (p *parkedDecisionCase) save() {
 		event = r.newestEvent(p.owner.Key, "ask.answered", nil)
 	}
 	r.acknowledgedDecision(p.owner.Key, event)
+	if p.kind == parkedPrimaryApproval {
+		p.requireApprovalOnTheGate()
+	}
+}
+
+// requireApprovalOnTheGate waits for the parked root's spec gate to hold the person's approval: the
+// approval reached the gate the case seeded, while the root stayed parked.
+func (p *parkedDecisionCase) requireApprovalOnTheGate() {
+	r := p.r
+	t := r.t
+	t.Helper()
+	var held record.DesignGate
+	testwait.Eventually(t, fmt.Sprintf("%s's spec gate to hold the person's approval of version %d", p.root.Key, p.approvalVersion), func() bool {
+		var gates map[record.DesignStep]record.DesignGate
+		if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			gates, err = record.NewStore().GatesOf(ctx, tx, p.root.Key)
+			return err
+		}); err != nil {
+			return false
+		}
+		for _, gate := range gates {
+			if gate.ArtifactID == p.root.PrimaryArtifactID {
+				held = gate
+			}
+		}
+		return held.ApprovedVersion != nil && *held.ApprovedVersion == p.approvalVersion
+	})
+	t.Logf("%s's spec gate holds the person's approval while the root is %s: %+v", p.root.Key, p.status, held)
 }
 
 func (p *parkedDecisionCase) restart(launches func() int, firstTask func() storedTask) string {
@@ -335,6 +367,11 @@ func (p *parkedDecisionCase) checkCopies() {
 		if strings.Contains(sent.Message, "parked-decision") || strings.Contains(sent.Message, parkedAnswerText) ||
 			(ask != "" && strings.Contains(sent.Message, ask)) {
 			t.Errorf("the listener received a copy of the parked decision: %q on %s", sent.Message, sent.Topic)
+		}
+	}
+	for _, line := range loggedMessages(t, r.logs.String(), "outbox notice queued") {
+		if line["issue"] == root && line["kind"] == "design-approved" {
+			t.Errorf("the daemon queued a design-approved notice on %s, which only a root in the workflow gets for an approval: %v", root, line)
 		}
 	}
 	for _, key := range []string{root, owner} {
