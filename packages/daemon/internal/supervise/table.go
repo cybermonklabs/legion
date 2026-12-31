@@ -1984,7 +1984,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			}
 		}
 	}
-	if !spawn.Exempt {
+	if !spawn.Exempt && spawn.ReleaseStart == nil {
 		if err := m.stopHeldStart("spawn"); err != nil {
 			return err
 		}
