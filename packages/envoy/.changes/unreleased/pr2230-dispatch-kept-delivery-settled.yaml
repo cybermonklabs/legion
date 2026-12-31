@@ -10,23 +10,28 @@ body: |-
   when this Dispatch presents no identity, and with an identity neither is retried on the shared
   token.
   The attempt records `queued` while the listener keeps the copy. When the listener's expiry
-  notice of that copy arrives - its keep time ended with no session taking it, or the role's live
-  holder does not take its delivery mode - the outbox settles every attempt of that post to that
-  role the copy carried that nobody answered (`queued`, no session pinned, no reply) as `failed`,
-  with the error "The listener deferred the message for <keep time>, and no live session was the
-  holder of role:<token> in that time." and no envelope, so the dashboard offers Retry, and
-  appends one `comment.delivery` or `message.delivery` receipt for each, written by the outbox's
-  own system actor. The keep time is the one the notice names (`keep_for`), in hours where it is a
-  whole number of hours ("for two hours") and in minutes otherwise ("for 90 minutes"), with
-  counts up to thirteen in words, or "for one hour", the listener's default window, where the
-  notice names none. Where Dispatch does not know the keep time - the notice names one no read
-  takes, or the end was recorded before Dispatch recorded keep times - the error names none: "The
-  listener deferred the message. No live session was the holder of role:<token> before the
-  message expired." A copy whose forward the listener began and never confirmed may have reached
-  the role's holder, which its notice says (`forward_unconfirmed`): the attempt is then settled
-  with the error "The listener deferred the message, and its forward to the holder of
-  role:<token> was not confirmed. The holder may already have the message.", whose last sentence
-  is `KEPT_FORWARD_UNCONFIRMED_CAUSE` (generated into Go as `contracts.KeptForwardUnconfirmedCause`),
+  notice of that copy arrives, the outbox settles every attempt of that post to that role the
+  copy carried that nobody answered (`queued`, no session pinned, no reply) as `failed`, with an
+  error that says why the copy ended and no envelope, so the dashboard offers Retry, and appends
+  one `comment.delivery` or `message.delivery` receipt for each, written by the outbox's own
+  system actor. Where the copy's keep time ended with no session taking it (cause `expired`, or a
+  notice that names no cause), the error is "The listener deferred the message for <keep time>,
+  and no live session was the holder of role:<token> in that time." The keep time is the one the
+  notice names (`keep_for`), in hours where it is a whole number of hours ("for two hours") and in
+  minutes otherwise ("for 90 minutes"), with counts up to thirteen in words, or "for one hour",
+  the listener's default window, where the notice names none. Where Dispatch does not know the
+  keep time - the notice names one no read takes, or the end was recorded before Dispatch recorded
+  keep times - the error names none: "The listener deferred the message. No live session was the
+  holder of role:<token> before the message expired." A cause Dispatch does not know reads as
+  such an end. Every other cause keeps its own text, which names no keep time: the role's live
+  holder does not take the delivery mode (`delivery_mode`), the Envoy hub already stores another
+  role's message under the copy's id (`key_conflict`), the copy is too large for the message bus
+  (`too_large`), and a forward not confirmed. A copy whose forward the listener began and never
+  confirmed may have reached the role's holder, which its notice says (`forward_unconfirmed`): the
+  attempt is then settled with the error "The listener deferred the message, and its forward to
+  the holder of role:<token> was not confirmed. The holder may already have the message.", whose
+  last sentence is `KEPT_FORWARD_UNCONFIRMED_CAUSE` (generated into Go as
+  `contracts.KeptForwardUnconfirmedCause`),
   one of the causes the dashboard warns of a second delivery on (`POSSIBLY_DELIVERED_CAUSES`): its
   card says beside Retry that sending it in a different mode delivers it again. An attempt a
   session already answered is left as it is, a repeated notice settles nothing twice, and a notice
@@ -37,11 +42,20 @@ body: |-
   A notice can be read before the API has recorded the attempt `queued`, while the attempt is
   still `pending`. The outbox then settles nothing and moves its cursor past the notice, and
   records the end of the copy in the new `kept_delivery_expiries` table, keyed by the copy's
-  envelope id, the role and the post, with the copy's keep time; the API's settle, which takes the
-  same owner lock, reads that record before it writes `queued` and settles the attempt `failed`
-  with the same error, its receipt saying so. The attempt ends settled in either order, and no
-  pending attempt holds the outbox's cursor back. A row of that table is kept for 73 hours after
-  the outbox recorded it.
+  envelope id, the role and the post, with the copy's cause, mode and keep time; the API's settle,
+  which takes the same owner lock, reads that record before it writes `queued` and settles the
+  attempt `failed` with the same error, its receipt saying so. The attempt ends settled in either
+  order, and no pending attempt holds the outbox's cursor back. A repeated notice of the copy
+  keeps the end first recorded and adds only a forward not confirmed, and the outbox words its
+  settle by the recorded end, as the API does, so one copy reads the same in either order also
+  when a repeat names another keep time, cause or mode. The outbox records each text of the notice
+  in one form that PostgreSQL stores: a keep time as a Go duration (`2h0m0s`), and a keep time no
+  read takes, or a cause Dispatch does not know, as `unknown`; a mode PostgreSQL does not store
+  (such as one that holds a NUL) as none, so the error names the attempt's own mode. A notice
+  whose envelope id or dedupe key, or a forward notice whose session or envelope id, holds text
+  PostgreSQL does not store names no copy or session Dispatch recorded, and is passed over with one
+  Error line. So no notice stops the outbox's cursor. A row of that table is kept for 73 hours
+  after the outbox recorded it.
   The 73 hours are the listener's default keep window of one hour (`roleholder.KeptRoleWindow`)
   plus a margin of 72 hours for a Dispatch outage, and they are the same for a copy of every keep
   time: they count from the record, which the outbox writes after the copy ended. The margin is
@@ -56,11 +70,13 @@ body: |-
   a listener of an earlier release, which ignores the post, the publish is answered `404` and the
   attempt fails with the listener's text, as before. Migration
   `20261231015501_kept_delivery_expiry_keep_for` adds the nullable `keep_for` column, which holds
-  the keep time the notice named, or `1h0m0s` where it named none, and grants `dispatch_reader`
-  its read. It writes the catalog alone; a row stored before it, or recorded by the release
-  before it, holds no keep time, which reads as unknown. The release before it names no
-  `keep_for`, so a rolling update runs that release over the new schema unchanged, and a rollback
-  past it is an image rollback alone.
+  the keep time the notice named, `1h0m0s` where it named none, or `unknown` where no read takes
+  it, and grants `dispatch_reader` its read. It writes the catalog alone. It waits at most 3 s for
+  its ACCESS EXCLUSIVE lock on `kept_delivery_expiries`, which it holds until its transaction
+  commits, and the migration runner runs it again after a lock timeout. A row stored before it, or
+  recorded by the release before it, holds no keep time, which reads as unknown. The release
+  before it names no `keep_for`, so a rolling update runs that release over the new schema
+  unchanged, and a rollback past it is an image rollback alone.
 time: 2026-11-27T05:43:46.000000000Z
 custom:
     Issue: pr2230

@@ -21,8 +21,12 @@ body: |-
     names its cause in the optional `cause` field (`expired`, `delivery_mode` with the mode in
     `mode`, `key_conflict`, or `too_large`), and Dispatch records it (store migration
     `20261224234618_kept_delivery_expiry_causes`) and words by it the attempt's failure and the
-    comment about the post that ended undelivered; a notice with no cause reads as the end of the
-    hour. An attempt whose copy's forward to the holder may
+    comment about the post that ended undelivered; a notice with no cause, or with a cause
+    Dispatch does not know, which it records as `unknown`, reads as the end of the copy's keep
+    time. Each of the store migrations `20261224234618`, `20261224234619` and `20261224234620`
+    adds nullable columns to one table: it waits at most 3 s for that table's ACCESS EXCLUSIVE
+    lock, which it holds until its transaction commits, and the migration runner runs it again
+    after a lock timeout. An attempt whose copy's forward to the holder may
     have reached it fails with `The listener deferred the message, and its forward to the holder
     of role:<token> was not confirmed. The holder may already have the message.` The dashboard
     reads a queued attempt for a role as `Queued for <role>. No live session is its holder. The
