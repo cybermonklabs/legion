@@ -391,3 +391,40 @@ func TestTheEndOfAStartThatRanNoProgramIsProven(t *testing.T) {
 		t.Errorf("the stop was answered %+v, want the proof that nothing of the run is left", stopped)
 	}
 }
+
+// The number of a group that is gone can be given to another process at any time. The wait for the end of a
+// program must not take that process and its group for what the program left.
+func TestAProcessWithTheNumberOfAGroupThatIsGoneIsNotWhatTheGroupLeft(t *testing.T) {
+	if !inAnAdopter(t) {
+		return
+	}
+	start := func(argv ...string) (*exec.Cmd, int) {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd, cmd.Process.Pid
+	}
+	other, number := start("/bin/sleep", "600")
+	if groupLeft(number) {
+		t.Errorf("process %d has the number of the group, and the group counts as left", number)
+	}
+	_ = other.Process.Kill()
+	_ = other.Wait()
+
+	first, group := start("/bin/sh", "-c", "sleep 600 &")
+	if err := first.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !groupLeft(group) {
+		t.Error("the first process ended, its child runs, and the group does not count as left")
+	}
+	_ = syscall.Kill(-group, syscall.SIGKILL)
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		_, _ = syscall.Wait4(-group, nil, syscall.WNOHANG, nil)
+		return !groupLeft(group)
+	}) {
+		t.Error("the child was killed and taken, and the group still counts as left")
+	}
+}
