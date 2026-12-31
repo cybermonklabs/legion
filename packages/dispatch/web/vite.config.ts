@@ -203,6 +203,12 @@ export default defineConfig({
       "importPanelParts"
     ),
     nativeImport(
+      "./src/features/refs/date-mention-picker-loader.ts",
+      "./src/features/refs/DateMentionPicker.tsx",
+      "DateMentionPicker",
+      "importDateMentionPicker"
+    ),
+    nativeImport(
       "./src/features/shell/dialog-parts-loader.ts",
       "./src/features/shell/dialog-parts.ts",
       "dialog-parts",
