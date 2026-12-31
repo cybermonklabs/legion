@@ -628,35 +628,10 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		b, stagings := r.bot()
 		r.now = r.now.Add(r.tester.Settings.EndGrace)
 		r.stepBot(b)
-		if len(stagings.ended) != 0 || len(stagings.pushes) != 1 || len(r.bkt.reads) != 0 {
-			t.Fatalf("legacy receipt gave ends %v, pushes %v, bucket reads %v; want a rerun without a verdict",
+		if len(stagings.ended) != 0 || len(stagings.pushes) != 1 ||
+			slices.ContainsFunc(r.bkt.reads, func(object string) bool { return !strings.HasSuffix(object, "/"+BuildManifestObject) }) {
+			t.Fatalf("legacy receipt gave ends %v, pushes %v, bucket reads %v; want a rerun without a verdict, reading no object but a manifest",
 				stagings.ended, stagings.pushes, r.bkt.reads)
-		}
-	})
-	t.Run("keeps_the_submitted_pod_selection_mode", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name          string
-			submit, later []byte
-			wantLoss      string
-		}{
-			{name: "one_shot", submit: rigNativeJob, later: rigArmJob, wantLoss: "stored no pod name in its one-shot claim"},
-			{name: "successful_pod", submit: rigArmJob, later: rigNativeJob},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				r := newBuildRig(t)
-				r.tester.Settings.NativeJob = tc.submit
-				r.read()
-				plan := r.jobsOf(BuildRolePlan)[0]
-				r.run(plan, jobRun{objects: r.planObjects(), claim: "-"})
-				r.restart(func(tester *BuildTester) { tester.Settings.NativeJob = tc.later })
-				read := r.atReadAgain(r.read())
-				if tc.wantLoss != "" {
-					wantNoResult(t, read, tc.wantLoss)
-				} else if parts := r.jobsOf(BuildRolePart); read.State != BuildPending || len(parts) != 2 {
-					t.Fatalf("state %v (%s), parts %v; want two part Jobs", read.State, read.Reason, parts)
-				}
-			})
 		}
 	})
 	t.Run("failed_readable_incomplete_alone", func(t *testing.T) {

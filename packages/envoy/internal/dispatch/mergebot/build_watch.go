@@ -460,11 +460,10 @@ func (t *BuildTester) retire(s Staging) {
 	}
 }
 
-func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, time.Time, map[string]map[string]buildObserved, bool) {
+func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, time.Time, map[string]map[string]buildObserved) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	w := t.watchedLocked()
-	listed := t.workersListedLocked(w)
 	observed := make(map[string]map[string]buildObserved, len(run.jobs))
 	for name, j := range run.jobs {
 		for cluster, seen := range w.worker[j.token] {
@@ -484,25 +483,13 @@ func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, t
 		due = due || w.changed[j.token]
 	}
 	if !due {
-		return false, mark.again, observed, listed
+		return false, mark.again, observed
 	}
 	for _, j := range run.jobs {
 		delete(w.changed, j.token)
 	}
 	w.reads[key] = buildReadMark{listed: w.listed}
-	return true, time.Time{}, observed, listed
-}
-
-func (t *BuildTester) changedSinceDue(run buildRunState) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	w := t.watchedLocked()
-	for _, j := range run.jobs {
-		if w.changed[j.token] {
-			return true
-		}
-	}
-	return false
+	return true, time.Time{}, observed
 }
 
 func (t *BuildTester) readAgain(key string) {
@@ -519,15 +506,6 @@ func (t *BuildTester) setReadAgainAt(key string, at time.Time) {
 		mark.again = at
 		w.reads[key] = mark
 	}
-}
-
-func (t *BuildTester) workersListedLocked(w *buildWatched) bool {
-	for cluster := range t.Workers {
-		if !w.workerLists[buildListKey(cluster, BuildWatchJobs)] || !w.workerLists[buildListKey(cluster, BuildWatchPods)] {
-			return false
-		}
-	}
-	return true
 }
 
 func (t *BuildTester) completedManagerJob(j *buildJobState) (BuildJob, bool) {
