@@ -1,6 +1,18 @@
 load("//bazel/go:defs.bzl", "go_test", "model_go_case_cap")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
+_MODEL = "//tests/models:delivery-promise/delivery_promise.qnt"
+_QUINT_DEADLINE = 42
+
+genrule(
+    name = "delivery_promise_typecheck",
+    srcs = [_MODEL],
+    outs = ["delivery-promise.typechecked"],
+    cmd = "timeout --verbose --signal=KILL %d $(location //bazel/tools:quint) typecheck $(location %s) && touch \"$@\"" % (_QUINT_DEADLINE, _MODEL),
+    tags = ["block-network"],
+    tools = ["//bazel/tools:quint"],
+)
+
 # keep
 _OUTCOME_TRACES = [
     "deliveredTrace",
@@ -18,16 +30,16 @@ _OUTCOME_TRACES = [
         name = "outcome_trace_" + module,
         srcs = [
             "outcome-traces.sh",
-            "//tests/models:delivery-promise/delivery_promise.qnt",
+            _MODEL,
         ],
         outs = ["outcome-traces/%s.tar" % module],
         cmd = " ".join([
-            "timeout --verbose --signal=KILL %d bash $(location outcome-traces.sh)" % (300 // len(_OUTCOME_TRACES)),
+            "timeout --verbose --signal=KILL %d bash $(location outcome-traces.sh)" % _QUINT_DEADLINE,
             "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
             "$(location //bazel/tools:quint)",
             "$(location //bazel/tools:quint_home)",
             "$(location //bazel/tools:jq)",
-            "$(location //tests/models:delivery-promise/delivery_promise.qnt)",
+            "$(location %s)" % _MODEL,
             "0x51a7 300 60 $@",
         ]),
         tags = ["block-network"],
@@ -51,7 +63,7 @@ filegroup(
 go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
-    data = [":outcome_traces"],  # keep
+    data = [":delivery_promise_typecheck", ":outcome_traces"],  # keep
     env = {"LEGION_TEST_DELIVERY_PROMISE_TRACES": "$(rlocationpaths :outcome_traces)"},  # keep
     shared_inner = True,  # keep
     tags = ["block-network"],  # keep
@@ -86,11 +98,12 @@ _REPLAY = model_go_case_cap("formal_model_delivery_promise", None)
             "//tests/models:delivery_promise_model_reads",
             "//tools/models/cmd/models",
         ] + ([
+            ":delivery_promise_typecheck",
             ":deliverypromise_test_inner",
             ":outcome_traces",
             "//:bazel_pins",
             "//bazel/go:test2json",
-            "//tests/models:delivery-promise/delivery_promise.qnt",
+            _MODEL,
         ] + _REPLAY.data if model == "delivery-promise" else []),
         deadline = 300,
         env = {
