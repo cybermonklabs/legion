@@ -798,7 +798,7 @@ func RecoveryNotices(dir, issue string) ([]string, error) {
 		if readErr != nil {
 			return notices, errors.Join(err, readErr)
 		}
-		if body != replay+"\n" {
+		if !strings.HasPrefix(replay+"\n", body) {
 			return notices, errors.Join(err, fmt.Errorf("the file archive record in %s disagrees with its journal name %s", dir, replay))
 		}
 		journal := filepath.Join(jj.Name(), replay)

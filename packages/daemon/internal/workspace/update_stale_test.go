@@ -1711,3 +1711,73 @@ func saveRecoveryEditorFile(t *testing.T, dir, path, body string) {
 		t.Fatal(err)
 	}
 }
+
+func TestRecoveryNoticesFindsArchiveAfterInterruptedMarkerWrite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		body           func(string) string
+		pendingCleared bool
+	}{
+		{name: "empty", body: func(string) string { return "" }},
+		{name: "partial", body: func(name string) string { return name[:len(name)/2] }},
+		{name: "empty after an earlier retry cleared pending", body: func(string) string { return "" }, pendingCleared: true},
+		{name: "complete", body: func(name string) string { return name + "\n" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			copy, jj, issue := recoveryReplayFixture(t, map[string]string{"tracked.txt": "original tracked file\n"})
+			before := commitOf(t, copy.ws.Dir, "@")
+			kept := recoveryReplaySnapshot(t, copy.ws, before, func(dir string) {
+				writeFiles(t, dir, map[string]string{"tracked.txt": "saved recovery snapshot\n"})
+			})
+			operation, err := copy.checkoutOperation()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending := pendingStaleUpdate{operation: operation, before: before, nonce: "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+			if !tc.pendingCleared {
+				body := pending.operation + "\n" + pending.before + "\n" + pending.nonce + "\n"
+				if err := writeRecoveryFile(jj, pendingWorkspaceRecovery, body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replay := stageRecoveryTestPatch(t, copy, jj, pending, before, kept)
+			journal := filepath.Base(replay)
+			archived := filepath.Join(replay, "removed", "0")
+			const first = "first editor save, available only in the archive\n"
+			const second = "second editor save, at the live path\n"
+			live := filepath.Join(copy.ws.Dir, "tracked.txt")
+			saveRecoveryEditorFile(t, copy.ws.Dir, "tracked.txt", first)
+			if err := os.Rename(live, archived); err != nil {
+				t.Fatal(err)
+			}
+			saveRecoveryEditorFile(t, copy.ws.Dir, "tracked.txt", second)
+			if err := syncReplayTree(replay); err != nil {
+				t.Fatal(err)
+			}
+			marker := workspaceArchivePrefix + strings.TrimPrefix(journal, replayWorkspaceRecovery)
+			if err := writeRecoveryFile(jj, marker, tc.body(journal)); err != nil {
+				t.Fatal(err)
+			}
+			if err := updateRetainedWorkspace(t.Context(), copy.run, copy.ws, StepsOf(nil)); err != nil {
+				t.Fatalf("retry refused the existing workspace: %v", err)
+			}
+			if actual := commitOf(t, copy.ws.Dir, "@"); actual != before {
+				t.Errorf("retry moved the checkout from %s to %s", before, actual)
+			}
+			if _, err := os.Lstat(filepath.Join(jj.Name(), pendingWorkspaceRecovery)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("recovery left a pending marker: %v", err)
+			}
+			for path, want := range map[string]string{live: second, archived: first} {
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Errorf("%s contains %q (%v), want %q", path, got, err, want)
+				}
+			}
+			notices, err := RecoveryNotices(copy.ws.Dir, issue)
+			if err != nil || len(notices) != 1 || !strings.Contains(notices[0], filepath.Dir(archived)) {
+				t.Errorf("the next role cannot locate the surviving editor save in %s: %q (%v)", archived, notices, err)
+			}
+		})
+	}
+}
