@@ -237,12 +237,10 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err != nil {
 		return nil, err
 	}
-	return core.WithClaimHolders(ctx, s.Server, func(ctx context.Context, holders map[string]core.PlanHolder) (*goingplan.Plan, error) {
-		return s.keepGoingReviewOn(ctx, limit, id, person, signIn, input, lost, holders, sights)
-	}, core.ErrPlanClaimContended)
+	return s.keepGoingReviewOn(ctx, limit, id, person, signIn, input, lost, sights)
 }
 
-func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input goingReviewInput, lost bool, holders map[string]core.PlanHolder, sights goingplan.Sights) (*goingplan.Plan, error) {
+func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input goingReviewInput, lost bool, sights goingplan.Sights) (*goingplan.Plan, error) {
 	login := model.CanonicalLogin(person.ID)
 	caller := core.GoingBarCaller(model.Actor{Kind: "user", ID: login, Credential: core.PersonCredential, Proven: true}, true, id)
 	tx, err := s.Begin(ctx)
@@ -282,7 +280,6 @@ func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	if err != nil {
 		return nil, err
 	}
-	reader.Holders = holders
 	reader.Lookups.Sights = sights
 	if err := reader.Release(ctx, plan); err != nil {
 		return nil, err
@@ -298,9 +295,6 @@ func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		next.Version, err = goingplan.Version(next)
 	} else {
 		next, refreshed, err = goingplan.Review(ctx, *plan, input.Rows, reader)
-	}
-	if len(reader.Unjudged) != 0 {
-		return nil, core.PlanClaimsUnjudged{Claims: reader.Unjudged}
 	}
 	if err != nil {
 		return nil, err
