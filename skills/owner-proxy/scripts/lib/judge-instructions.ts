@@ -2,14 +2,12 @@ import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { captureCommand, dispatchApiAnswer } from "./commands.ts";
 import type { Principles, ProxyConfig } from "./config.ts";
+import { UnreadableDispatchFact } from "./dispatch-ask.ts";
 import type { ProxyEntry } from "./entry.ts";
-import {
-  requireDispatchReadAnswer,
-  UnreadableJudgeFact,
-  withJudgeRead,
-} from "./judge-read-failures.ts";
+import { type JudgeArchitectureSource, readRepositoryArchitecture } from "./judge-architecture.ts";
+import { requireDispatchReadAnswer, withJudgeRead } from "./judge-read-failures.ts";
+import { type JudgeReplayGuidance, readJudgeSpecGuidance } from "./judge-spec-guidance.ts";
 import type { JudgeWork } from "./judge-work.ts";
-import { timestampMicros } from "./timestamp.ts";
 
 async function principleText(
   value: Principles,
@@ -29,7 +27,9 @@ async function principleText(
         .text()
         .catch((error: NodeJS.ErrnoException) => {
           if (error.code === "ENOENT")
-            throw new UnreadableJudgeFact(`The required principles file is missing at ${source}`);
+            throw new UnreadableDispatchFact(
+              `The required principles file is missing at ${source}`
+            );
           throw error;
         });
     } else {
@@ -40,7 +40,9 @@ async function principleText(
         result.code === 1 &&
         /^document "[^\r\n]*" not found by slug; this (?:issue|project)'s /m.test(result.stdout)
       ) {
-        throw new UnreadableJudgeFact(`The required principles document was not found at ${name}`);
+        throw new UnreadableDispatchFact(
+          `The required principles document was not found at ${name}`
+        );
       }
       text = requireDispatchReadAnswer(
         name,
@@ -50,51 +52,69 @@ async function principleText(
       );
     }
     if (typeof text !== "string" || !text.trim())
-      throw new UnreadableJudgeFact(`The required principles are unreadable at ${name}`);
+      throw new UnreadableDispatchFact(`The required principles are unreadable at ${name}`);
     return text;
   };
   return { source, text: work ? await withJudgeRead(config, work, name, read) : await read() };
+}
+
+export interface JudgeGuidanceReceipt {
+  missing_approved_specs?: string[];
+  missing_architecture?: string;
 }
 
 export async function writeJudgeInstructions(
   directory: string,
   config: ProxyConfig,
   project: string,
-  records: ProxyEntry[],
+  _records: ProxyEntry[],
   asOf?: string,
-  work?: JudgeWork
-): Promise<void> {
+  work?: JudgeWork,
+  replayGuidance?: JudgeReplayGuidance,
+  repository?: JudgeArchitectureSource
+): Promise<JudgeGuidanceReceipt> {
   const local = config.projects[project];
   const override = local?.principles ?? config.principles;
-  const cut = timestampMicros(asOf);
-  const atCut = (entry: ProxyEntry) => {
-    if (!asOf) return true;
-    const time = timestampMicros(entry.at);
-    return time !== undefined && cut !== undefined && time <= cut;
+  const { documents, missing } = await readJudgeSpecGuidance(config, project, {
+    guidanceAt: replayGuidance?.guidanceAt ?? asOf ?? new Date().toISOString(),
+    work,
+    replayPins: replayGuidance?.replayPins,
+  });
+  const readArchitecture = () => repository ? readRepositoryArchitecture(repository) : Promise.resolve([]);
+  const architecture = documents.length || !repository
+    ? []
+    : work
+      ? await withJudgeRead(config, work, `ARCHITECTURE.md in ${repository.repo}`, readArchitecture)
+      : await readArchitecture();
+  const receipt: JudgeGuidanceReceipt = {
+    ...(missing.length ? { missing_approved_specs: missing } : {}),
+    ...(repository && documents.length === 0 && architecture.length === 0
+      ? { missing_architecture: repository.repo }
+      : {}),
   };
-  const retired = new Set(
-    records
-      .filter((entry) => entry.type === "principle_retired" && atCut(entry))
-      .map((entry) => entry.principle_id)
-  );
-  const learned = records.filter(
-    (entry) =>
-      entry.type === "principle_line" &&
-      (entry.project === undefined || entry.project === project) &&
-      atCut(entry) &&
-      !retired.has(entry.id)
-  );
   const instructions = {
     skill: await Bun.file(join(import.meta.dir, "../../SKILL.md")).text(),
     mandatory_holds: await Bun.file(
       join(import.meta.dir, "../../references/never-decide.md")
     ).text(),
     instructions: local?.instructions ?? config.instructions,
-    principles: override ? await principleText(override, config, asOf, work) : undefined,
+    guidance: documents.map(({ ref, artifact, version, markdown }) => ({
+      ref,
+      artifact,
+      version,
+      markdown,
+    })),
+    missing_approved_specs: missing,
+    ...receipt,
+    ...(architecture.length ? { architecture } : {}),
+    principles:
+      documents.length === 0 && override
+        ? await principleText(override, config, asOf, work)
+        : undefined,
     always_ask: config.always_ask,
-    learned,
   };
   await writeFile(join(directory, "instructions.json"), JSON.stringify(instructions), {
     mode: 0o600,
   });
+  return receipt;
 }

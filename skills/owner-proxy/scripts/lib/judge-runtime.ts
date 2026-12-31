@@ -11,6 +11,7 @@ import {
   UnreadableJudgeFact,
   withJudgeRead,
 } from "./judge-read-failures.ts";
+import type { JudgeReplayGuidance } from "./judge-spec-guidance.ts";
 import {
   JUDGE_TIMEOUT_MS,
   type JudgeJob,
@@ -123,7 +124,8 @@ export async function startJudge(
   config: ProxyConfig,
   preparePackets?: PreparePackets,
   ledgerOverride?: string,
-  started = new Date().toISOString()
+  started = new Date().toISOString(),
+  replayGuidance?: JudgeReplayGuidance
 ): Promise<RunningJudge> {
   const work = readWork(input);
   if (work.kind === "approvals" || work.kind === "questions") {
@@ -170,6 +172,7 @@ export async function startJudge(
       ? { standaloneLedgerBase: normalizeLedgerRef(config.ledger) }
       : {}),
     started,
+    ...(replayGuidance ? { replayGuidance } : {}),
   };
   await prepareJudgePacket(
     job,

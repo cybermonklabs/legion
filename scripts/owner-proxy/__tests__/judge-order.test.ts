@@ -335,21 +335,28 @@ test("a quoted late hold keeps the model's category spelling", async () => {
   });
 });
 
+const expectedAttribution = "Written by the owner's proxy, an agent that acts for the owner.";
+
 test.each([
   {
-    name: "inline disclosure",
+    name: "inline legacy disclosure",
     input: "Keep the queue. The owner's proxy wrote this.",
-    expected: "Keep the queue.\n\nThe owner's proxy wrote this.",
+    expected: `Keep the queue.\n\n${expectedAttribution}`,
   },
   {
     name: "standalone disclosure",
-    input: "Keep the queue.\nThe owner's proxy wrote this.",
-    expected: "Keep the queue.\nThe owner's proxy wrote this.",
+    input: `Keep the queue.\n${expectedAttribution}`,
+    expected: `Keep the queue.\n\n${expectedAttribution}`,
   },
   {
     name: "missing disclosure",
     input: "Keep the queue.",
-    expected: "Keep the queue.\n\nThe owner's proxy wrote this.",
+    expected: `Keep the queue.\n\n${expectedAttribution}`,
+  },
+  {
+    name: "repeated disclosures and a trailing END line",
+    input: `${expectedAttribution}\nThe owner's proxy wrote this.\nKeep the queue.\nEND\n \t`,
+    expected: `Keep the queue.\nEND\n\n${expectedAttribution}`,
   },
 ])("the first and late act parsers format $name", ({ input, expected }) => {
   const raw = { verdict: "act", action: "answer", act_text: input, evidence };
@@ -376,8 +383,12 @@ test.each([
   { name: "an unknown action", fields: { action: "merge" } },
   { name: "an approval on a question", fields: { action: "approve" } },
   {
-    name: "text that consists of the disclosure",
+    name: "text that consists of the legacy disclosure",
     fields: { act_text: "The owner's proxy wrote this." },
+  },
+  {
+    name: "text that consists of the current and legacy disclosures",
+    fields: { act_text: `${expectedAttribution}\nThe owner's proxy wrote this.` },
   },
 ])("refuses $name in either judgement stage", async ({ fields }) => {
   const reply = { ...after, action: "answer", ...fields };

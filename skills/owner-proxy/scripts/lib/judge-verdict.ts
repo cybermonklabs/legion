@@ -3,12 +3,11 @@ import { asObject, field, stringField } from "./json.ts";
 import { JUDGE_ACTIONS, type JudgeActionKind, type JudgeArgumentChoices } from "./judge-actions.ts";
 import type { Evidence, JudgeVerdict } from "./judge-stages.ts";
 
-export const ATTRIBUTION = "The owner's proxy wrote this.";
+export const ATTRIBUTION = "Written by the owner's proxy, an agent that acts for the owner.";
+const LEGACY_ATTRIBUTION = "The owner's proxy wrote this.";
 
 export function withAttribution(value: string): string {
-  const text = value.trim();
-  if (text === ATTRIBUTION || text.endsWith(`\n${ATTRIBUTION}`)) return text;
-  const body = text.endsWith(ATTRIBUTION) ? text.slice(0, -ATTRIBUTION.length).trimEnd() : text;
+  const body = value.replaceAll(ATTRIBUTION, "").replaceAll(LEGACY_ATTRIBUTION, "").trim();
   return body ? `${body}\n\n${ATTRIBUTION}` : ATTRIBUTION;
 }
 
@@ -90,13 +89,13 @@ export function parseVerdict(
   const evidence = readEvidence(raw.evidence);
   switch (raw.verdict) {
     case "act": {
-      const text = stringField(raw, "act_text").trim();
+      const text = withAttribution(stringField(raw, "act_text"));
       const action = stringField(raw, "action");
       const actions: readonly string[] = restrictions?.kind
         ? JUDGE_ACTIONS[restrictions.kind]
         : allActions;
       if (!actions.includes(action)) throw new Error("The action is not allowed for this item");
-      if (!text.replaceAll(ATTRIBUTION, "").trim() || evidence.length === 0)
+      if (text === ATTRIBUTION || evidence.length === 0)
         throw new Error("An act requires text beyond its disclosure and evidence");
       const selected = raw.selected;
       if (selected !== undefined) {
@@ -121,7 +120,7 @@ export function parseVerdict(
         verdict: "act",
         action,
         evidence,
-        act_text: withAttribution(text),
+        act_text: text,
         ...(selected === undefined ? {} : { selected: selected as string[] }),
       };
     }

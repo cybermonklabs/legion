@@ -2,6 +2,7 @@ import type { Mode } from "./config.ts";
 import { type ProxyEntry, utcTime } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { Revision } from "./judge-packet.ts";
+import type { JudgeReplayGuidance } from "./judge-spec-guidance.ts";
 import { sameRequestInstance } from "./request-binding.ts";
 
 export { stopIsCurrent } from "./ledger.ts";
@@ -34,6 +35,7 @@ export interface JudgeJob {
   started: string;
   standalone: boolean;
   standaloneLedgerBase?: string;
+  replayGuidance?: JudgeReplayGuidance;
 }
 
 export function readWork(value: unknown): JudgeWork {

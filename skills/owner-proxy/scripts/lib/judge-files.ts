@@ -220,20 +220,23 @@ export async function prepareJudgeInputs(
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
   if (facts.cannotRead) return { item, facts };
+  const decisionAsOf = job.replayGuidance ? decisionEvidenceCut(item) : new Date().toISOString();
   const instructionsAsOf =
     !job.standalone && (item.kind === "questions" || item.kind === "approvals")
       ? undefined
       : item.kind === "approvals"
         ? decisionEvidenceCut(item)
         : item.evidence_at;
+  let guidanceReceipt: Awaited<ReturnType<typeof writeJudgeInstructions>>;
   try {
-    await writeJudgeInstructions(
+    guidanceReceipt = await writeJudgeInstructions(
       directory,
       config,
       job.work.project,
       records,
       instructionsAsOf,
-      job.work
+      job.work,
+      job.replayGuidance
     );
   } catch (error) {
     if (!(error instanceof PersistentJudgeReadFailure || error instanceof UnreadableDispatchFact))
@@ -250,6 +253,7 @@ export async function prepareJudgeInputs(
       join(directory, "decision-request.json"),
       JSON.stringify({
         item,
+        as_of: decisionAsOf,
         owner: config.owner.email,
         checkout: job.checkout,
         model: config.model,
@@ -258,7 +262,7 @@ export async function prepareJudgeInputs(
       { mode: 0o600 }
     ),
   ]);
-  return { item, facts };
+  return { item, facts, guidanceReceipt };
 }
 
 function parseJudgeArgument(text: string, work: JudgeJob["work"]): ArgumentFile {

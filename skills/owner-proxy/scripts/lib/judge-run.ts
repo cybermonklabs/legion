@@ -2,7 +2,7 @@ import { appendFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { effectiveMode } from "./config.ts";
 import { newEntry } from "./entry.ts";
-import { field, stringField } from "./json.ts";
+import { field, isStrings, stringField } from "./json.ts";
 import { DECISION_READ_FAILURE_FILE } from "./judge-context.ts";
 import {
   prepareJudgeInputs,
@@ -109,6 +109,12 @@ async function runJudge(session: string) {
           ? prepareJudgeInputs(directory, job, config, records)
           : readJudgeFacts(job))
       : undefined;
+    const savedMissing = first?.missing_approved_specs;
+    const savedArchitecture = first?.missing_architecture;
+    const guidanceReceipt = (inputs && "guidanceReceipt" in inputs ? inputs.guidanceReceipt : undefined) ?? {
+      ...(isStrings(savedMissing) ? { missing_approved_specs: savedMissing } : {}),
+      ...(typeof savedArchitecture === "string" ? { missing_architecture: savedArchitecture } : {}),
+    };
     const useModel = mayPrompt && inputs && !inputs.facts.cannotRead;
     const decisionFailurePath = join(directory, DECISION_READ_FAILURE_FILE);
     if (useModel) await rm(decisionFailurePath, { force: true });
@@ -166,6 +172,7 @@ async function runJudge(session: string) {
         latest = await ledger.append(
           newEntry({
             ...fields,
+            ...guidanceReceipt,
             type: "verdict_before",
             state: "judging",
             verdict_before: verdict,
@@ -234,6 +241,7 @@ async function runJudge(session: string) {
       newEntry({
         ...fields,
         ...prior,
+        ...guidanceReceipt,
         ...finalVerdict,
         type: "verdict",
         state: "final",

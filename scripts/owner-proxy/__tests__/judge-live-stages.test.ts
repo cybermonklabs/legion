@@ -31,10 +31,12 @@ const sensitive = "The proposed step opens an outside account.";
 const title = "Build queue selection";
 const currentPrinciple = "Prefer the existing build queue while it has capacity.";
 const alwaysAsk = "approve a purchase over the configured limit";
+const missingSpec = "dispatch://TEST/artifact/spec-queue-md";
+const missingSpecId = "01222222-1111-4222-8333-555555555555";
 const answer = {
   verdict: "act",
   action: "answer",
-  act_text: "Keep the existing build queue.\n\nThe owner's proxy wrote this.",
+  act_text: "Keep the existing build queue.\n\nWritten by the owner's proxy, an agent that acts for the owner.",
   evidence: [{ link: issue, quote: title }],
 };
 const hold = {
@@ -288,6 +290,8 @@ test.each(fixtures)(
         JSON.stringify({
           owner: { email: "owner@example.test", github: "fixture-owner" },
           model: "fixture/model",
+          report_to: "file:./notices.jsonl",
+          ...(fixture.name === "ordinary question" ? { specs: { TEST: [missingSpec] } } : {}),
           principles: { document: "dispatch://TEST-43/artifact/principles" },
           kinds: {
             approvals: approval ? "shadow" : "off",
@@ -343,6 +347,15 @@ case "$1:$2:$3" in
     else
       printf '%s' ${shellText(currentPrinciple)}
     fi
+    ;;
+  'api:--path:/api/v1/projects/TEST/artifacts/spec-queue-md?'*)
+    ${shellJson({
+      id: missingSpecId, project: "TEST", issue_key: null,
+      kind: "doc", slug: "spec-queue-md", name: "spec-queue.md",
+    })}
+    ;;
+  'api:--path:/api/v1/artifacts/${missingSpecId}/events?'*)
+    ${shellJson([])}
     ;;
   'api:--path:/api/v1/asks/${askId}'|'api:--path:/api/v1/asks/${askId}?'*)
     ${change === "edit" || fixture.wording ? details : shellJson({ ask })}
@@ -857,6 +870,11 @@ try {
         (read: { name: string }) => read.name === "owner_proxy_instructions"
       ).value;
       expect(instructions.principles.text).toBe(currentPrinciple);
+      if (fixture.name === "ordinary question") {
+        expect(instructions.missing_approved_specs).toEqual([missingSpec]);
+        expect(before.missing_approved_specs).toEqual([missingSpec]);
+        expect(final.missing_approved_specs).toEqual([missingSpec]);
+      }
       const late = reads.find((read: { name: string }) => read.name === "owner_proxy_argument");
       expect(JSON.stringify(firstPacket)).not.toContain(sensitive);
       expect(JSON.stringify(firstPacket)).toContain(title);

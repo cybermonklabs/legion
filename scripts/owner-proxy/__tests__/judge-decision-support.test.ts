@@ -55,6 +55,7 @@ test("decision support passes only the factual question and issue to a fresh ski
           await tools.get("decision_read_skill").execute("test-read", {uri});
         }
         await Bun.write("reader-input.json", request.message);
+        await Bun.write("reader-cutoff.txt", process.env.OWNER_PROXY_READER_CUT ?? "");
         const reply = ["\x60\x60\x60json", JSON.stringify(${JSON.stringify([priorAnswer])}), "\x60\x60\x60", "I used the dated records."].join("\\n");
         console.log(JSON.stringify({type: "message_end", message: {role: "assistant", content: [{type: "text", text: reply}]}}));
         console.log(JSON.stringify({type: "prompt_result", id: request.id, status: "completed"}));
@@ -71,18 +72,19 @@ test("decision support passes only the factual question and issue to a fresh ski
         },
       ],
     };
+    const asOf = "2026-01-03T04:00:00.000Z";
     const module = new URL(
       "../../../skills/owner-proxy/scripts/lib/judge-context.ts",
       import.meta.url
     );
     const context = await runInPrivateJudgeWorker<DecisionContext>(
       `import { decisionContext } from ${JSON.stringify(module.href)};
-const { work, facts, directory } = workerData;
+const { work, facts, directory, asOf } = workerData;
 parentPort.postMessage(await decisionContext(work, facts, "owner@example.test", directory, {
-  directory, model: "test-model", timeoutMs: 3_000,
+  directory, model: "test-model", timeoutMs: 3_000, asOf,
 }));`,
       privateJudgeEnvironment(directory, { OWNER_PROXY_OMP: launcher }),
-      { work, facts, directory }
+      { work, facts, directory, asOf }
     );
     expect(context.records).toEqual([priorAnswer]);
     const input = await readFile(
@@ -90,6 +92,8 @@ parentPort.postMessage(await decisionContext(work, facts, "owner@example.test", 
       "utf8"
     );
     expect(JSON.parse(input)).toEqual({ question: facts.subject, issue: "TEST-42" });
+    expect(context.as_of).toBe(asOf);
+    expect(await readFile(join(directory, "decision-support", context.session, "reader-cutoff.txt"), "utf8")).toBe(asOf);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

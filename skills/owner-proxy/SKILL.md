@@ -36,7 +36,7 @@ Judge one item using the owner's instructions, principles and recorded decisions
 
    | Verdict | Record |
    | --- | --- |
-   | `act` | The proposed act for this kind and its text. Quote and link the supporting evidence. Put `The owner's proxy wrote this.` on its own line. If a revised question answer includes `selected`, require one or more distinct, exact labels offered in the late argument. For a choose-one question, allow at most one label. |
+   | `act` | The proposed act for this kind and its text. Quote and link the supporting evidence. If a revised question answer includes `selected`, require one or more distinct, exact labels offered in the late argument. For a choose-one question, allow at most one label. |
    | `hold` | The matching mandatory hold category or the exact `always_ask` entry, with the evidence for it. |
    | `cannot_judge` | The runtime records this verdict for the required-read outcomes above or a deployment rule with no clause. Leave the item to the owner and report the verdict. |
 
