@@ -88,8 +88,7 @@ func (r *outbox) startMessage(issue string, payload record.SuperviseRequest, tas
 
 func (r *outbox) stoppedByCommand(start record.OwedHolder) bool {
 	held := start.Run.Claim
-	return held.StopHolds() && r.supervisor != nil && r.supervisor.deps.TaskByCommand != nil &&
-		r.supervisor.deps.TaskByCommand(supervise.Claim{Token: start.Token, Role: held.Role, Generation: held.Launch, Pending: held.Pending})
+	return held.StopHolds()
 }
 
 func (r *outbox) queueNewsMessage(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, start record.OwedHolder, request record.SuperviseRequest) error {
@@ -212,7 +211,7 @@ func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, facts record.NewsFact
 		})
 		openings = slices.DeleteFunc(openings, func(owed record.DeliveryOpening) bool {
 			return slices.ContainsFunc(news.Openings, func(opening record.DeliveryOpening) bool {
-				return opening.Issue == owed.Issue && opening.Audience == owed.Audience && opening.Agent == owed.Agent && opening.Seq == owed.Seq
+				return opening.Issue == owed.Issue && opening.Audience == owed.Audience && opening.Agent == owed.Agent
 			})
 		})
 	}
