@@ -113,7 +113,7 @@ async function reported(host: Host, reports: readonly string[]): Promise<void> {
   await settle();
   expect(FORMS.map(host.listed)).toEqual([false, false]);
   expect(topicsOf(host)).not.toContain(TOPIC);
-  expect(followsIn(host.journal().rows)?.topics).toEqual([]);
+  expect(followsIn(host.journal().rows)?.topics).toEqual([RECORDED_AGENT]);
 }
 
 async function killed(host: Host): Promise<ConfirmedJournal> {
@@ -289,7 +289,7 @@ describe("a person's unsubscribe", () => {
         raw: "",
         record: hostRecord(binding, "follow-change", change as FollowPayload, 0),
       }));
-      expect(savedFollows({ records }).state?.topics).toEqual([TEAM]);
+      expect(savedFollows({ records }).state?.topics).toEqual([RECORDED_AGENT, TEAM]);
 
       const copied: JournalRow[] = JSON.parse(
         JSON.stringify(kept.rows).replaceAll(RECORDED_SESSION, "ses_parent")

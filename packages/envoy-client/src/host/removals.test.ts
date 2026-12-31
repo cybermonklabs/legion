@@ -269,7 +269,7 @@ describe("an unsubscribe request", () => {
     await settled();
     expect(f.followed).toEqual(new Set([other]));
     expect(f.steps.filter((step) => step.startsWith("unfollow"))).toEqual([UNFOLLOW]);
-    expect(reports(f.steps).toSorted()).toEqual(["report dispatch-6", "report dispatch-7"]);
+    expect([...reports(f.steps)].sort()).toEqual(["report dispatch-6", "report dispatch-7"]);
   });
 
   test.each(["Dispatch's answer", "the save"] as const)(
