@@ -38,7 +38,7 @@ func TestASendPastAWithdrawnFrameReadsInAWindowOfItsOwn(t *testing.T) {
 	rig.deps.handoff = &legionHandoff{client: rig.deps.client, registry: rig.deps.registry, sessions: rig.deps.sessions, agents: wrapped, logger: logging.New("late-window")}
 	rig.deps.delivery.handoff = rig.deps.handoff
 
-	_, _, first := heldLateForwardAnswer(t, rig, a, "", role, message, true)
+	_, first := heldLateForwardAnswer(t, rig, rig.mux, keyedRoleMessage(t, role, crashSender, message), a, "", role, message, true)
 	var answer handedPublishAnswer
 	if err := json.Unmarshal(first.Body.Bytes(), &answer); err != nil || first.Code != http.StatusOK || answer.Kept || answer.Recipient != agent {
 		t.Fatalf("the send past the withdrawal answered %d %s, want 200 handing the message off to %s: its hand-off reads in a window of its own",

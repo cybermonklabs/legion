@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -319,6 +320,7 @@ type Client struct {
 	callDeadline    clock.Deadline
 	logger          *slog.Logger
 	sessionCopyForm subjectnames.SessionCopyForm
+	testHooks       clientTestHooks
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -350,24 +352,6 @@ func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow}
 // of the listener's text (apirefusal.LogFields).
 func (e callWindowError) RefusalLogFields() []any { return []any{"call_window", e.window} }
 
-// EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
-// where err holds the call's window error, or is a request's transport failure whose wording
-// dropped it, which windowNamed carries, as a read's and an unsubscribe's do. A window that ends
-// while a response body is read, which its caller formats with %v, is not read back. It is
-// Dispatch's own bound, so a log line may name it, where the call's error may carry the listener's
-// text.
-func EndedWindow(err error) (string, bool) {
-	var named windowNamed
-	if errors.As(err, &named) {
-		return named.window, true
-	}
-	var ended callWindowError
-	if errors.As(err, &ended) {
-		return ended.window, true
-	}
-	return "", false
-}
-
 type windowNamed struct {
 	error
 	window string
@@ -377,6 +361,15 @@ func (e windowNamed) Unwrap() error { return e.error }
 
 // RefusalLogFields is the window that ended the call, as callWindowError gives it.
 func (e windowNamed) RefusalLogFields() []any { return []any{"call_window", e.window} }
+
+func undecoded(what string, err error) error {
+	failure := fmt.Errorf("%w: decode %s: %v", ErrUnavailable, what, err)
+	var ended callWindowError
+	if errors.As(err, &ended) {
+		return windowNamed{error: failure, window: ended.window}
+	}
+	return failure
+}
 
 // Timeout is true: the window is a timeout, as http.Client.Timeout's end was (net.Error).
 func (e callWindowError) Timeout() bool { return true }
@@ -450,25 +443,25 @@ func WithToken(token string) Option {
 // token as ciphertoken.AccountToken does, at most 30 seconds, and presents none within 10 seconds
 // of its own exp, so a token the kubelet did not rewrite in time is never sent to earn a 401. A
 // call whose token could not be read, or that the listener answered 401, reads the file again and
-// is made once more (do). It is presented in WithToken's bearer's place, which is then presented
-// only on a call that is no send (a read, an unsubscribe) and whose account token the listener did
-// not take on two tries, and it is what lets a send carry the source dispatch and its role mark
-// (SendInput.Role): a client with neither it nor WithGoogleIdentity makes no send
+// is made once more (listenerCall.Do). It is presented in WithToken's bearer's place, which is then
+// presented only on a call that is no send (a read, an unsubscribe) and whose account token the
+// listener did not take on two tries, and it is what lets a send carry the source dispatch and its
+// role mark (SendInput.Role): a client with neither it nor WithGoogleIdentity makes no send
 // (ErrNoListenerIdentity).
 func WithAccountTokenFile(path string) Option {
-	return func(c *Client) { c.identity = newFileIdentity(path) }
+	return func(c *Client) { c.identity = fileIdentity{ciphertoken.NewAccountToken(accountTokenFileSetting, path)} }
 }
 
 // WithGoogleIdentity makes every listener call present Dispatch's own identity as the service
 // account of the Google Cloud machine it runs on (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE): an
 // identity token for audience, the listener's ENVOY_OIDC_GOOGLE_AUDIENCE, which the metadata server
 // mints (googleidentity.Token) and the client holds as it holds the token of WithAccountTokenFile
-// (ciphertoken.GoogleAccount), and drops when the listener refuses it (do). A mint that failed is
-// that call's failure (ErrAccountToken), which the delivery tries again; whether the machine has a
-// metadata server at all is decided at Dispatch's start (CheckGoogleIdentity). It and
+// (ciphertoken.GoogleAccount), and drops when the listener refuses it (listenerCall.Do). A mint that
+// failed is that call's failure (ErrAccountToken), which the delivery tries again; whether the
+// machine has a metadata server at all is decided at Dispatch's start (CheckGoogleIdentity). It and
 // WithAccountTokenFile are one identity each; cmd/dispatch refuses both at once.
 func WithGoogleIdentity(audience string) Option {
-	return func(c *Client) { c.identity = newGoogleIdentity(audience) }
+	return func(c *Client) { c.identity = ciphertoken.NewGoogleAccount(audience) }
 }
 
 // WithSessionCopyForm configures whether Send names a project on each send so the listener stores
@@ -480,8 +473,7 @@ func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
 // New returns a client for an Envoy listener's HTTP control API. It sends through an HTTP client on
 // a transport of its own (listenerTransport) that keeps listenerIdleConnections idle connections to
 // the listener, each for listenerconn.ClientIdleLimit.
-// That transport is built once every option has run, so its timeouts read the final window, clock and
-// call deadline.
+// That transport is built once every option has run, so its timeouts are the final window.
 func New(baseURL string, options ...Option) *Client {
 	client := &Client{
 		baseURL: strings.TrimSuffix(baseURL, "/"),
@@ -508,13 +500,15 @@ func (c *Client) listenerTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = listenerIdleConnections
 	transport.IdleConnTimeout = listenerconn.ClientIdleLimit
-	if c.clock != clock.Real() || !c.callDeadline.IsZero() {
-		return transport
-	}
-	transport.DialContext = (&net.Dialer{Timeout: c.window, KeepAlive: defaultDialKeepAlive}).DialContext
+	transport.DialContext = c.listenerDialer().DialContext
 	transport.TLSHandshakeTimeout = c.window
 	transport.ResponseHeaderTimeout = c.window
+	c.testHooks.afterTimeouts(transport, c.clock, c.callDeadline)
 	return transport
+}
+
+func (c *Client) listenerDialer() *net.Dialer {
+	return &net.Dialer{Timeout: c.window, KeepAlive: defaultDialKeepAlive}
 }
 
 func (c *Client) roundTrip(request *http.Request) (*http.Response, error) {
@@ -586,7 +580,7 @@ func (call *listenerCall) outcome(err error) (*listenerclient.Refusal, error) {
 	}
 	var unread *listenerclient.UnreadError
 	if errors.As(err, &unread) {
-		return nil, fmt.Errorf("%w: decode %s: %v", ErrUnavailable, call.answers, unread.Err)
+		return nil, undecoded(call.answers, unread.Err)
 	}
 	if err != nil && !call.sent {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -650,7 +644,7 @@ func (call *listenerCall) Do(request *http.Request) (*http.Response, error) {
 		return response, err
 	}
 	closeBody(response)
-	c.identity.forget()
+	c.identity.Forget()
 	if response, err = tryIdentity(); !identityNotTaken(response, err) {
 		return response, err
 	}
@@ -1142,7 +1136,8 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // took the send and the send names no source session, its 404 with the code role_not_kept
 // (listenerwire.CodeRoleNotKept), which is ErrRoleNotKept and never ErrNotFound. A 404 whose body
 // names no reason is ErrUnavailable, and no other refusal matches ErrNotFound. A send for a role
-// that the listener kept for the role's next holder is its 202, which names the kept copy
+// that nobody holds and no session can claim is its 400, which fails the send for good. A send for a
+// role that the listener kept for the role's next holder is its 202, which names the kept copy
 // (keptSend).
 //
 // Every send carries the source dispatch (sendSource), and a send for a role its role mark, which
@@ -1358,7 +1353,11 @@ func (c *Client) post(ctx context.Context, path string, limitPassed func() bool,
 		request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 	}
 	call.transport = func(err error) error { return sendTransportError(path, err, written.Load()) }
-	return call.ask(ctx, "", body, answer)
+	status, refusal, err := call.ask(ctx, "", body, answer)
+	if err == nil && refusal == nil && status != http.StatusOK && status != http.StatusAccepted {
+		err = fmt.Errorf("%w: listener returned %d", ErrUnavailable, status)
+	}
+	return status, refusal, err
 }
 
 func (input SendInput) described() string {

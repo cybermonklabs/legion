@@ -35,6 +35,7 @@ for (const [name, text, max] of [
     () =>
       f.encodeFanoutRow({
         copy: seq,
+        gap: true,
         stored_at: ns,
         mailbox_id: store,
         message_id: digest,
@@ -43,6 +44,7 @@ for (const [name, text, max] of [
         log_time: ns,
         change: seq,
         from_change: seq,
+        from_list_log_seq: seq,
         list: entry,
         previous_list: entry,
         removal_seq: seq,
@@ -81,6 +83,7 @@ for (const [name, text, max] of [
       f.encodeFanoutBehind({
         log_id: store,
         log_seq: seq,
+        log_at: ns,
         list: `{"a":"${"l".repeat(ENVOY_SESSION_LIST_MAX_BYTES - 8)}"}`,
         list_log_seq: seq,
         list_log_id: store,
