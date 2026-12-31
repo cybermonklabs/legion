@@ -1665,7 +1665,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
   A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
 
-- The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife` and the 10 seconds that two clocks may differ.
+- The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife`.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.
 
 - The stores of the role service ask a stream's leader four times in five seconds where nobody answers, and send a write once.
