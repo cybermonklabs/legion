@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -518,6 +519,61 @@ func TestTheProxyAddressIsTheCloudSQLCheckTargetsAlone(t *testing.T) {
 		if _, _, err := parseCopyCLI(tc.args); err == nil || !strings.Contains(err.Error(), "-proxy-address") {
 			t.Errorf("-proxy-address with %s answered %v, want a refusal naming -proxy-address", tc.name, err)
 		}
+	}
+}
+
+// TestTheDeadlockTimeoutIsTheCloudSQLCheckTargetsAlone: -deadlock-timeout reaches the Cloud SQL guard of
+// -check-target alone.
+func TestTheDeadlockTimeoutIsTheCloudSQLCheckTargetsAlone(t *testing.T) {
+	dsnPath := filepath.Join(t.TempDir(), "dsn")
+	if err := os.WriteFile(dsnPath, []byte("postgres://user@198.51.100.20:5432/dispatch?sslmode=require\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cloudsql := []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-instance", "loadtest-clone-1", "-prod-address", "192.0.2.10", "-instance-prefix", "loadtest-clone-"}
+	if _, opts, err := parseCopyCLI(append(slices.Clone(cloudsql), "-check-target", "-deadlock-timeout", "10s")); err != nil || opts.DeadlockTimeout != 10*time.Second {
+		t.Fatalf("-check-target -deadlock-timeout on -target cloudsql gave %s (%v)", opts.DeadlockTimeout, err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"-target incluster", []string{"-dsn-file", dsnPath, "-target", "incluster", "-namespace", "loadtest-ns", "-check-target", "-deadlock-timeout", "10s"}},
+		{"-drop-rank-copy", append(slices.Clone(cloudsql), "-deadlock-timeout", "10s", "-drop-rank-copy")},
+	} {
+		if _, _, err := parseCopyCLI(tc.args); err == nil || !strings.Contains(err.Error(), "-deadlock-timeout") {
+			t.Errorf("-deadlock-timeout with %s answered %v, want a refusal naming -deadlock-timeout", tc.name, err)
+		}
+	}
+}
+
+// TestTheTargetGuardHoldsTheServerToTheDeadlockTimeout: the guard takes the server's own deadlock_timeout,
+// waits for a change that has not reached the server yet, and refuses another value, naming both.
+func TestTheTargetGuardHoldsTheServerToTheDeadlockTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cfg := storetest.Open(t).Pool.Config()
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := requireDeadlockTimeout(ctx, pool, time.Second, 0); err != nil {
+		t.Errorf("a server at PostgreSQL's default was refused at 1s: %v", err)
+	}
+	if err := requireDeadlockTimeout(ctx, pool, 10*time.Second, 0); err == nil || !strings.Contains(err.Error(), "deadlock_timeout is 1s") || !strings.Contains(err.Error(), "not 10s") {
+		t.Errorf("a server at 1s answered %v, want a refusal naming 1s and 10s", err)
+	}
+	changed := make(chan error, 1)
+	time.AfterFunc(200*time.Millisecond, func() {
+		_, err := pool.Exec(ctx, "set deadlock_timeout = '10s'")
+		changed <- err
+	})
+	if err := requireDeadlockTimeout(ctx, pool, 10*time.Second, time.Minute); err != nil {
+		t.Errorf("a server that came to 10s within the wait was refused: %v", err)
+	}
+	if err := <-changed; err != nil {
+		t.Fatal(err)
 	}
 }
 
