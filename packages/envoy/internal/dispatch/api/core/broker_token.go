@@ -6,9 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/url"
 	"slices"
-
 	"sync"
 	"time"
 
@@ -64,7 +65,9 @@ func (s *Server) HoldJudgeToQueries(admission *JudgeAdmission, decode func(*http
 		timed := AuthTimeOf(r.Context())
 		timed.Start()
 		decoded, err := decode(r)
-		admitted := err == nil && slices.Contains(admission.Queries, V2QueryValues(decoded).Encode())
+		admitted := err == nil && slices.ContainsFunc(admission.Queries, func(query url.Values) bool {
+			return maps.EqualFunc(query, V2QueryValues(decoded), slices.Equal)
+		})
 		timed.Stop()
 		if !admitted {
 			noteLimitedCaller(r)

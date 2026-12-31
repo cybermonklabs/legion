@@ -122,6 +122,7 @@ go_binary(
     name = "cipherd_test_time_unit",
     testonly = True,
     embed = [":cipherd_lib"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/rest:__pkg__"],
     x_defs = {"main.testTimeUnitFlag": "enabled"},
 )
 
