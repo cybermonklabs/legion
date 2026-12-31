@@ -448,3 +448,34 @@ func refusalKeyedStatusChange(_ *testing.T, _ *testserver.RouteTour, request tes
 	request.Key = "tour-status-change-no-credential"
 	return request
 }
+
+func TestRouteTourFixtureNearCopyPreservesQueuedCandidates(t *testing.T) {
+	options := testserver.NearCopyVerdictOptions(t)
+	options.SearchItemsWorkerRuns = true
+	handler, database, _ := testserver.NewTestServer(t, options)
+	apitest.CreateDuplicateTestProject(t, handler, "COHORT")
+	var observed []bool
+	marked := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		ctx := core.WithFixtureNearCopyCheck(request.Context(), func(empty bool) {
+			observed = append(observed, empty)
+		})
+		handler.ServeHTTP(w, request.WithContext(ctx))
+	})
+	first := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, marked, apitest.DuplicateCopyBody("COHORT")))
+	var outcome string
+	var queued, indexed bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select outcome from near_copy_checks where issue_key = $1),
+		       exists (select from search_items_queue where kind = 'issue' and item_id = $1),
+		       exists (select from search_items where kind = 'issue' and id = $1)
+	`, first.Key).Scan(&outcome, &queued, &indexed); err != nil {
+		t.Fatalf("read the created issue's gate and search state: %v", err)
+	}
+	if outcome != core.NearCopyPassedForTest || !queued || indexed || !slices.Equal(observed, []bool{true}) {
+		t.Fatalf("first fixture gate: outcome=%q queued=%t indexed=%t empty readings=%v", outcome, queued, indexed, observed)
+	}
+	refusal := apitest.RequireDuplicateRefusal(t, apitest.CreateIssueRequest(t, marked, apitest.DuplicateCopyBody("COHORT")))
+	if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != first.Key || !slices.Equal(observed, []bool{true, false}) {
+		t.Fatalf("second fixture gate: candidates=%v want %s alone, empty readings=%v", refusal.Candidates, first.Key, observed)
+	}
+}
