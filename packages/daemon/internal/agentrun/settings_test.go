@@ -215,6 +215,7 @@ func TestASettingThatAClientChoseHoldsAfterANewStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := settable(t)
 		writer := r.viewAs(ana, "write")
+		writer.sends("m-1")
 		for _, step := range []struct{ method, name, value string }{
 			{acp.AgentMethodSessionSetConfigOption, "effort", "low"},
 			{acp.AgentMethodSessionSetMode, "", "default"},

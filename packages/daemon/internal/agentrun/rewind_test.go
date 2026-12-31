@@ -752,13 +752,16 @@ func TestAMessageThatTheDeadLauncherDidNotFindIsNamedWhenItGoes(t *testing.T) {
 				return turn.Reply("OK")
 			}
 			turn.Show()
-			turn.ShowSteered(<-turn.Steers())
+			steered := <-turn.Steers()
+			time.Sleep(50 * time.Millisecond)
+			turn.ShowSteered(steered)
 			return turn.Hold()
 		}
 		writer, other := r.viewAs(ana, "write"), r.viewAs(ben, "write")
 		writer.sends("m-1")
 		writer.prompt("m-2", "Do m-2.")
 		other.steer("m-3", "Do m-3.", legionacp.OutcomeInjected)
+		pass(60 * time.Millisecond)
 		other.wantStates("m-3")
 		r.dies()
 		writer, other = r.viewAs(ana, "write"), r.viewAs(ben, "write")

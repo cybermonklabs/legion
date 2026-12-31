@@ -272,7 +272,7 @@ func TestAMessageThatCarriedACommandKeepsItsWriter(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.launch()
-		if got, want := r.viewAs(ana, "write").earlier(), "m-2: Do it., by "+ana; !slices.Contains(got, want) {
+		if got, want := r.viewAs(ana, "write").earlier(), "in from "+ana+": Do it."; !slices.Contains(got, want) {
 			t.Errorf("after a new start the clients have %q, want %q", got, want)
 		}
 	})
