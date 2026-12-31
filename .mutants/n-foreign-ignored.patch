@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -451,7 +451,7 @@
+ // stageHolds says whether a stage can hold the main module's source: a copy of a directory that
+ // holds it, a glob whose start can name one, or files the check cannot place.
+ func (modules goModules) stageHolds(stage dockerStage) bool {
+-	if stage.foreign || slices.ContainsFunc(stage.copies, func(c dockerCopy) bool { return modules.holdsModule(c.src) }) {
++	if slices.ContainsFunc(stage.copies, func(c dockerCopy) bool { return modules.holdsModule(c.src) }) {
+ 		return true
+ 	}
+ 	return slices.ContainsFunc(stage.globs, func(glob string) bool {

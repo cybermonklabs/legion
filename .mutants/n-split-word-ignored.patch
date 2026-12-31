@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -682,7 +682,7 @@
+ 		var packages []shellWord
+ 		for i := 1; i < len(rest); i++ {
+ 			word := rest[i]
+-			if word.split && unnamed == "" {
++			if false && word.split && unnamed == "" {
+ 				unnamed = word.text
+ 			}
+ 			if strings.HasPrefix(word.text, "-") {

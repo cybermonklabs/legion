@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -341,7 +341,7 @@
+ 	default:
+ 		return
+ 	}
+-	flow.writes = append(flow.writes, listWrite{info: info, base: base, pos: pos})
++	_ = base
+ 	if rhs != nil {
+ 		flow.escaping = append(flow.escaping, rhs)
+ 	}

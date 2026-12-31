@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sql.go
++++ b/packages/daemon/cmd/migration-rollback-check/sql.go
+@@ -111,7 +111,7 @@
+ 
+ // finding is how an accepted-migration record names the foreign key.
+ func (fk foreignKeyCheck) finding() string {
+-	return fmt.Sprintf("FOREIGN KEY %s REFERENCES %s (%s)", fk.child(), fk.parent(), strings.Join(fk.ParentColumns, ", "))
++	return fmt.Sprintf("FOREIGN KEY %s REFERENCES %s (%s)", fk.child(), fk.parent(), strings.Join(fk.ParentColumns, ","))
+ }
+ 
+ func (index indexCheck) table() column {

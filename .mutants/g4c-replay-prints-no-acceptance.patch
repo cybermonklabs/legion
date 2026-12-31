@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 393d233e87f0..a7b0941ec0e0 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -129,7 +129,7 @@ func checkReplayCatalog(ctx context.Context, out io.Writer, pool *pg.Pool, dir s
+ 		})
+ 	}
+ 	for _, line := range accepted {
+-		fmt.Fprintln(out, line)
++		_ = line
+ 	}
+ 	return err
+ }

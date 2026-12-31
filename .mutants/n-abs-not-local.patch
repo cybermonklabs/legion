@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -711,7 +711,7 @@
+ 			if file {
+ 				pkg = path.Dir(pkg)
+ 			}
+-			local := file || pkg == "." || pkg == ".." || strings.HasPrefix(pkg, "./") || strings.HasPrefix(pkg, "../") || path.IsAbs(pkg)
++			local := file || pkg == "." || pkg == ".." || strings.HasPrefix(pkg, "./") || strings.HasPrefix(pkg, "../")
+ 			module := pkg == modules.path || strings.HasPrefix(pkg, modules.path+"/")
+ 			if !local && !module {
+ 				continue // a package of another module

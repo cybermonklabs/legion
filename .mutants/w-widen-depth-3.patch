@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -112,7 +112,7 @@
+ // node with up to maxChainScan such values finds the one a new value holds anywhere in it; past that,
+ // at its start or end, by length.
+ const (
+-	maxChain     = 4
++	maxChain     = 3
+ 	maxChainScan = 256
+ )
+ 

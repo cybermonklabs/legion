@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 91883dca20a7..67134d042af7 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -547,7 +547,7 @@ func previousBlockers(ctx context.Context, tx pg.Tx, oid int64, table column) ([
+ 		union
+ 		select 3, '', false
+ 		from pg_catalog.pg_class c
+-		where c.oid = $1::bigint::oid and c.relkind = 'p'
++		where c.oid = $1::bigint::oid and c.relkind = 'X'
+ 		union
+ 		select 4, pg_catalog.format('%I.%I', n.nspname, p.relname), c.relispartition
+ 		from pg_catalog.pg_inherits i

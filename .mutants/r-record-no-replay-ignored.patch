@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/main.go
++++ b/packages/daemon/cmd/migration-rollback-check/main.go
+@@ -219,7 +219,7 @@
+ 		problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
+ 	}
+ 	refuse := func(err error, record string) {
+-		if record == "" {
++		if true {
+ 			problems = append(problems, err)
+ 			return
+ 		}

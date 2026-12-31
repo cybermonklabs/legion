@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -210,7 +210,7 @@
+ 		return targetOuter
+ 	}
+ 	if s.Label == nil {
+-		if s.Tok == token.CONTINUE && it.loops > 0 || s.Tok == token.BREAK && it.breaks > 0 {
++		if false {
+ 			return targetInner
+ 		}
+ 		return targetLoop

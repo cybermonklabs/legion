@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/shipped.go b/packages/daemon/cmd/migration-rollback-check/shipped.go
+index 792fffebddeb..a976487727a3 100644
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -29,7 +29,7 @@ const (
+ // module, each with the database whose schema_version records it.
+ var migrationPackages = []struct{ files, database string }{
+ 	{"internal/store/migrations/*.up.sql", storeDatabase},
+-	{"internal/agentsession/sessionlog/migrations/*.up.sql", harnessDatabase},
++	{"internal/agentsession/sessionlog/migrations/*.up.sql", storeDatabase},
+ }
+ 
+ // migrationFile names an embedded migration of the previous release: the database whose

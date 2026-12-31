@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -481,7 +481,7 @@
+ 				from = true
+ 			}
+ 		}
+-		if kind == "bind" && (from || modules.holdsModule(source)) || kind == "cache" && from {
++		if kind == "bind" && (from || modules.holdsModule(source)) || kind == "cache" {
+ 			return true
+ 		}
+ 	}

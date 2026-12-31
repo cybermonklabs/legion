@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -611,7 +611,6 @@
+ 					if t, ok := info.Types[arg]; ok && t.Type != nil {
+ 						switch u := t.Type.Underlying().(type) {
+ 						case *types.Slice:
+-							flow.zeroType(u.Elem(), arg.Pos())
+ 						case *types.Map:
+ 							flow.zeroType(u.Elem(), arg.Pos())
+ 						}

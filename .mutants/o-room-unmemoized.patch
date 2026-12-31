@@ -1,0 +1,20 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -737,7 +737,7 @@
+ 	if !o.loose || o.node == nil || !flow.roomy(o.node) {
+ 		return originSet{}
+ 	}
+-	return union(flow.node(flowNode{what: nodeRoom, key: o.node, pos: o.node.Pos()}, func() originSet {
++	return union(func() originSet {
+ 		room := originSet{}
+ 		for _, call := range flow.appendedInto()[o.node.Pos()] {
+ 			if !call.Ellipsis.IsValid() {
+@@ -749,7 +749,7 @@
+ 			}
+ 		}
+ 		return room
+-	}))
++	}())
+ }
+ 
+ // makeAt is a local variable a statement sets to a list make gives, in a block.

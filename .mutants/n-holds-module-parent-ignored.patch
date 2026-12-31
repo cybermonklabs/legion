@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -445,7 +445,7 @@
+ // it, or is a path the check cannot read.
+ func (modules goModules) holdsModule(src string) bool {
+ 	return modules.root == "." || src == "." || src == modules.root || strings.HasPrefix(src, modules.root+"/") ||
+-		strings.HasPrefix(modules.root, src+"/") || strings.ContainsAny(src, "$`")
++		strings.ContainsAny(src, "$`")
+ }
+ 
+ // stageHolds says whether a stage can hold the main module's source: a copy of a directory that

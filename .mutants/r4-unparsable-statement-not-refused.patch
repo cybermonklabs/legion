@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/reads.go b/packages/daemon/cmd/migration-rollback-check/reads.go
+index 2fe3e34a0bca..9bee034002a3 100644
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -243,7 +243,6 @@ func (reader *sqlReader) unknown(what, at string) {
+ // read reads one statement of the previous release's SQL; nil is one PostgreSQL cannot parse.
+ func (reader *sqlReader) read(statement *pgquery.Node, at string) {
+ 	if statement == nil {
+-		reader.unknown("a statement the check cannot parse", at)
+ 		return
+ 	}
+ 	reader.statement(statement.ProtoReflect(), at)

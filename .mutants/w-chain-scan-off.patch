@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1965,7 +1965,7 @@
+ 		return 0
+ 	}
+ 	depth := 0
+-	if len(state.depth) <= maxChainScan {
++	if false {
+ 		for held, d := range state.depth {
+ 			if held.kind == value.kind && held.text != "" && len(held.text) < len(value.text) && strings.Contains(value.text, held.text) {
+ 				depth = max(depth, d+1)

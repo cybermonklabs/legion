@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -2680,7 +2680,7 @@
+ 			if !ok {
+ 				runs = reachMaybe
+ 			}
+-			if all || stopped != reachNo {
++			if stopped != reachNo {
+ 				runs = min(runs, reachMaybe)
+ 			}
+ 			switch runs {

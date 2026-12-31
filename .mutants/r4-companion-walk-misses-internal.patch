@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index 83723a1b28a8..541554fc7c00 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -395,7 +395,7 @@ func createdWith(ctx context.Context, tx pg.Tx, table int64, before catalogObjec
+ 			select d.classid, d.objid
+ 			from pg_catalog.pg_depend d
+ 			join objects o on d.refclassid = o.classid and d.refobjid = o.objid
+-			where d.deptype in ('a', 'i')
++			where d.deptype in ('a')
+ 		)
+ 		select c.oid::bigint, false, c.relname::text, pg_catalog.format('%s %I.%I', `+relationKind+`, n.nspname, c.relname)
+ 		from objects o

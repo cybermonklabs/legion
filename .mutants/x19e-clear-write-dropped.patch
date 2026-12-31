@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -724,7 +724,6 @@
+ 		}
+ 	case "clear":
+ 		if len(call.Args) == 1 {
+-			flow.writes = append(flow.writes, listWrite{info: info, base: call.Args[0], pos: call.Pos()})
+ 			if t := elem(call.Args[0]); t != nil {
+ 				flow.zeroType(t, call.Pos())
+ 			}

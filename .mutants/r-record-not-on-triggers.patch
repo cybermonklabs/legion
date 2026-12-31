@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/main.go
++++ b/packages/daemon/cmd/migration-rollback-check/main.go
+@@ -116,7 +116,7 @@
+ 			problems = append(problems, part.refuseStatements(&accepted, err))
+ 		}
+ 		for i := range part.triggers {
+-			part.triggers[i].Record = recordReason(part.record, part.triggers[i].finding())
++			_ = recordReason(part.record, part.triggers[i].finding())
+ 		}
+ 		for i := range part.foreignKeys {
+ 			part.foreignKeys[i].Record = recordReason(part.record, part.foreignKeys[i].finding())

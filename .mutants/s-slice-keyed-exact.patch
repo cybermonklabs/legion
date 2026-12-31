@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -3947,7 +3947,7 @@
+ 		case listOrigin:
+ 			switch {
+ 			case o.loose:
+-			case exact && !keyed(o):
++			case exact:
+ 				o.offset = min(o.offset+low, flow.listEnd(o)+1)
+ 			default:
+ 				o.loose = true

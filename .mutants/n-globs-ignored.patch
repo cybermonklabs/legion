@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -454,7 +454,7 @@
+ 	if stage.foreign || slices.ContainsFunc(stage.copies, func(c dockerCopy) bool { return modules.holdsModule(c.src) }) {
+ 		return true
+ 	}
+-	return slices.ContainsFunc(stage.globs, func(glob string) bool {
++	return false && slices.ContainsFunc(stage.globs, func(glob string) bool {
+ 		start := glob[:strings.IndexAny(glob, "*?[")]
+ 		return modules.root == "." || strings.HasPrefix(modules.root, start) || strings.HasPrefix(start, modules.root+"/")
+ 	})

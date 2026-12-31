@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -289,7 +289,6 @@
+ 		}
+ 		switch {
+ 		case len(n.Values) == 0:
+-			flow.zeroType(v.Type(), name.Pos())
+ 		case len(n.Values) == len(n.Names):
+ 			flow.convert(info, v.Type(), n.Values[i], n.Values[i].Pos())
+ 		}

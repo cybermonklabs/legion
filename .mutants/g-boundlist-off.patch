@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -412,6 +412,9 @@
+ // boundList gives the list literal a call binds a parameter to, when the call's argument can be
+ // only that literal, whole, and the function assigns the parameter nothing.
+ func (flow *goFlow) boundList(v *types.Var, env flowEnv) *ast.CompositeLit {
++	if true {
++		return nil
++	}
+ 	if _, param := flow.params[v]; !param || len(flow.assigns[v]) > 0 {
+ 		return nil
+ 	}

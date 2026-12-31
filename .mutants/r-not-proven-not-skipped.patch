@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -1174,7 +1174,7 @@
+ // replayApplierLine is a line the applier prints while it migrates a template: a check it
+ // accepted, or a program it cannot prove. The runner attributes it to whichever test is active.
+ func replayApplierLine(line string) bool {
+-	return strings.HasPrefix(line, replayAccepted) || strings.HasPrefix(line, "Not proven: ") && strings.HasSuffix(line, replayNotProven)
++	return strings.HasPrefix(line, replayAccepted)
+ }
+ 
+ func (test *replayCase) read(output, kind string) {

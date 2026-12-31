@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/catalog.go b/packages/daemon/cmd/migration-rollback-check/catalog.go
+index 0b1d40acd889..374a98601c18 100644
+--- a/packages/daemon/cmd/migration-rollback-check/catalog.go
++++ b/packages/daemon/cmd/migration-rollback-check/catalog.go
+@@ -716,7 +716,7 @@ func previousCascadeSources(ctx context.Context, tx pg.Tx, parent int64) ([]casc
+ 				return nil, err
+ 			}
+ 			cascading := current.cascading && (deletes || updates)
+-			if oid == parent && !cascading {
++			if oid == parent {
+ 				continue
+ 			}
+ 			i, known := position[oid]

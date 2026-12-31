@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -735,7 +735,7 @@
+ 		}
+ 	case "make":
+ 		if len(call.Args) > 0 {
+-			if t := elem(call.Args[0]); t != nil {
++			if t := elem(call.Args[0]); false && t != nil {
+ 				flow.zeroType(t, call.Pos())
+ 			}
+ 		}

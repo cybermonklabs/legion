@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -469,7 +469,7 @@
+ 		if !ok {
+ 			continue
+ 		}
+-		kind, source, from := "bind", ".", false
++		kind, source, from := "", ".", false
+ 		for field := range strings.SplitSeq(spec, ",") {
+ 			key, value, _ := strings.Cut(field, "=")
+ 			switch key {

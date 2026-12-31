@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/ordered.go
++++ b/packages/daemon/cmd/migration-rollback-check/ordered.go
+@@ -283,8 +283,6 @@
+ 		v, _ := it.info.Uses[e].(*types.Var)
+ 		switch {
+ 		case v == nil:
+-		case it.key != nil && v.Origin() == it.key:
+-			return constant.MakeInt64(int64(it.index)), true
+ 		case it.value != nil && v.Origin() == it.value:
+ 			return it.flow.exactAt(it.item)
+ 		}

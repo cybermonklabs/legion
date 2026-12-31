@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -586,7 +586,7 @@
+ 					commands[0] = append(commands[0], shellWord{text: text})
+ 				}
+ 			}
+-			holds := modules.stageHolds(current) || modules.mountsModule(flags)
++			holds := true
+ 			if why := runMains(at, commands, current, holds, modules, mains); why != "" {
+ 				return why
+ 			}

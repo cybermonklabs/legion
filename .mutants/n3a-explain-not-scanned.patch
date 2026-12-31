@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -230,6 +230,9 @@
+ 				statements := sqlStatements(sql)
+ 				read += len(statements)
+ 				for _, statement := range statements {
++					if statement.GetExplainStmt() != nil {
++						continue
++					}
+ 					visit(statement, at)
+ 				}
+ 				return false

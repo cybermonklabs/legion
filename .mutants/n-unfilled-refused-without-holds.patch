@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -719,7 +719,7 @@
+ 			src := ""
+ 			if local {
+ 				found, ok := copiedFrom(imagePath(buildDir, pkg), stage.copies)
+-				if !ok && holds {
++				if !ok {
+ 					return fmt.Sprintf("%s builds %s in %s, which no COPY of the source fills", at, word.text, imagePath(buildDir, pkg))
+ 				}
+ 				src = found

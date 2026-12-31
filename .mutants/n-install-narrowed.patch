@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -734,7 +734,7 @@
+ 				mains[src] = true
+ 			}
+ 		}
+-		if unnamed != "" && (holds || rest[0].text == "install") {
++		if unnamed != "" && holds {
+ 			return fmt.Sprintf("%s builds %s, which the check cannot name", at, unnamed)
+ 		}
+ 	}

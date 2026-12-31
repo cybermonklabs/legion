@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sql.go
++++ b/packages/daemon/cmd/migration-rollback-check/sql.go
+@@ -94,7 +94,7 @@
+ 
+ // finding is how an accepted-migration record names the trigger.
+ func (trigger triggerCheck) finding() string {
+-	return fmt.Sprintf("CREATE TRIGGER %s ON %s", trigger.Name, trigger.table())
++	return fmt.Sprintf("CREATE TRIGGER %s ON %s", trigger.Name, trigger.Table)
+ }
+ 
+ func (fk foreignKeyCheck) child() column {

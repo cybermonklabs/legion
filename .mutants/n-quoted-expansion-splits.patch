@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -811,7 +811,7 @@
+ 			text.WriteRune(runes[i])
+ 			inWord = true
+ 		case r == '$' || r == '`':
+-			expand(quote == 0)
++			expand(true)
+ 			end := substitutionEnd(runes, i)
+ 			text.WriteString(string(runes[i:end]))
+ 			i, inWord = end-1, true

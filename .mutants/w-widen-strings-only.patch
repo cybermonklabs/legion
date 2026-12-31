@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/sinks.go
++++ b/packages/daemon/cmd/migration-rollback-check/sinks.go
+@@ -1944,9 +1944,6 @@
+ 	switch {
+ 	case o.kind == textOrigin:
+ 		return chainValue{kind: textOrigin, text: o.text}, true
+-	case isSequence(o):
+-		_, texts, _ := strings.Cut(o.text, "\x00")
+-		return chainValue{kind: listOrigin, text: texts}, true
+ 	}
+ 	return chainValue{}, false
+ }

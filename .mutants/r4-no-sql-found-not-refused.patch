@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -236,7 +236,7 @@
+ 			})
+ 		}
+ 	}
+-	if read == 0 {
++	if false {
+ 		return fmt.Errorf("found no SQL in the previous daemon's Go source")
+ 	}
+ 	return nil

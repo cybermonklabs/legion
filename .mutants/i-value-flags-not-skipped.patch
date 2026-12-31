@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/shipped.go
++++ b/packages/daemon/cmd/migration-rollback-check/shipped.go
+@@ -686,7 +686,7 @@
+ 				unnamed = word.text
+ 			}
+ 			if strings.HasPrefix(word.text, "-") {
+-				if flag := strings.TrimLeft(word.text, "-"); !strings.Contains(flag, "=") && goValueFlags[flag] && i+1 < len(rest) {
++				if flag := strings.TrimLeft(word.text, "-"); false && goValueFlags[flag] && i+1 < len(rest) {
+ 					i++
+ 					if rest[i].split && unnamed == "" {
+ 						unnamed = rest[i].text

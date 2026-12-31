@@ -1,0 +1,12 @@
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -132,7 +132,8 @@
+ 	if err := migrate(ctx); err != nil {
+ 		return err
+ 	}
+-	return checkCompanionNames(ctx, out, databases.store, catalog, before)
++	_ = before
++	return nil
+ }
+ 
+ func checkReplayCatalog(ctx context.Context, out io.Writer, databases replayPools, catalog replayCatalog) error {

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/main.go b/packages/daemon/cmd/migration-rollback-check/main.go
+index a97b2216bf6d..b80b5dd4adfc 100644
+--- a/packages/daemon/cmd/migration-rollback-check/main.go
++++ b/packages/daemon/cmd/migration-rollback-check/main.go
+@@ -117,7 +117,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
+ 			if err != nil {
+ 				return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
+ 			}
+-			if err := catalog.readPrevious(sources); err != nil {
++			if err := error(nil); sources == nil && err != nil {
+ 				return err
+ 			}
+ 			fmt.Fprintf(out, "The replay judges %d triggers and %d foreign keys of new tables against the previous schema, its functions and rules, "+

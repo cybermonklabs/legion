@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/writes.go
++++ b/packages/daemon/cmd/migration-rollback-check/writes.go
+@@ -422,7 +422,7 @@
+ 			flow.convert(info, u.Elem(), element, element.Pos())
+ 		}
+ 	case *types.Array:
+-		if keyed || int64(len(lit.Elts)) < u.Len() {
++		if false && (keyed || int64(len(lit.Elts)) < u.Len()) {
+ 			flow.zeroType(u.Elem(), lit.Pos())
+ 		}
+ 		for _, element := range lit.Elts {

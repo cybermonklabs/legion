@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/migration-rollback-check/reads.go
++++ b/packages/daemon/cmd/migration-rollback-check/reads.go
+@@ -174,7 +174,7 @@
+ 			}
+ 			i = j
+ 		default:
+-			return utf8.RuneCountInString(text[:i]) + 1
++			return i + 1
+ 		}
+ 	}
+ 	return utf8.RuneCountInString(text) + 1
