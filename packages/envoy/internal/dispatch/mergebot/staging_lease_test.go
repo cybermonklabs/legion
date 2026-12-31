@@ -2,29 +2,51 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stagingSteps counts the staging steps of two processes that are inside at once. Each step
-// stops at its first read of the staging in flight until release closes, and names its process
-// on entered as it gets there.
+const stagingLease = "merge-bot-staging:" + stagingRepo
+
 type stagingSteps struct {
 	entered chan string
 	release chan struct{}
 
 	mu           sync.Mutex
 	inside, most int
+	starts       []error
 }
 
-// stagingStepProbe is one process's staging store: the shared one, with each read of the staging
-// in flight counted in steps and held there until steps.release closes.
+func newStagingSteps(released bool) *stagingSteps {
+	s := &stagingSteps{entered: make(chan string, 8), release: make(chan struct{})}
+	if released {
+		close(s.release)
+	}
+	return s
+}
+
+func (s *stagingSteps) started() []error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]error(nil), s.starts...)
+}
+
+func (s *stagingSteps) mostInside() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.most
+}
+
 type stagingStepProbe struct {
 	mergebot.StagingStore
 	process string
@@ -54,114 +76,140 @@ func (p stagingStepProbe) InFlightStaging(ctx context.Context, repo string) (mer
 	return p.StagingStore.InFlightStaging(ctx, repo)
 }
 
-// TestTwoProcessesNeverRunARepositorysStagingStepAtOnce: the staging claim paces a repository's
-// staging steps, and the claim of process B comes due while the step of process A still runs,
-// since the claim is not held for the step. The step holds the repository's staging lease,
-// merge-bot-staging:<repo>, for its whole length, so B's due claim skips the step while A's runs,
-// and B steps the repository at its next due claim once A's step ended.
-func TestTwoProcessesNeverRunARepositorysStagingStepAtOnce(t *testing.T) {
-	t.Parallel()
-	r := newStagingRig(t)
-	callers, err := r.p.Leases()
-	if err != nil {
-		t.Fatal(err)
+func (p stagingStepProbe) StartStaging(ctx context.Context, g mergebot.Staging, drops []mergebot.StagingDrop) (bool, error) {
+	started, err := p.StagingStore.StartStaging(ctx, g, drops)
+	p.steps.mu.Lock()
+	p.steps.starts = append(p.steps.starts, err)
+	p.steps.mu.Unlock()
+	return started, err
+}
+
+type stagingProcess struct {
+	name string
+	bot  *mergebot.Bot
+	logs *logtest.Buffer
+}
+
+func newStagingProcess(t *testing.T, r *stagingRig, name string, steps *stagingSteps, claim time.Duration, leased bool) stagingProcess {
+	t.Helper()
+	logs := &logtest.Buffer{}
+	b := &mergebot.Bot{
+		Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: r.s,
+		Stagings:      stagingStepProbe{StagingStore: r.s, process: name, steps: steps},
+		StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Rules: judgedRules{r},
+		Intervals: mergebot.Intervals{Staging: claim},
+		Log:       slog.New(slog.NewJSONHandler(logs, nil)),
 	}
-	const claim = 50 * time.Millisecond
-	steps := &stagingSteps{entered: make(chan string, 8), release: make(chan struct{})}
-	type process struct {
-		bot  *mergebot.Bot
-		logs *logtest.Buffer
-	}
-	newProcess := func(name string) process {
+	if leased {
+		callers, err := r.p.Leases()
+		if err != nil {
+			t.Fatal(err)
+		}
 		leases, err := callers.For("merge bot staging of process " + name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		logs := &logtest.Buffer{}
-		return process{logs: logs, bot: &mergebot.Bot{
-			Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: r.s,
-			Stagings:      stagingStepProbe{StagingStore: r.s, process: name, steps: steps},
-			StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens,
-			Intervals:     mergebot.Intervals{Staging: claim},
-			StagingLeases: leases,
-			Log:           slog.New(slog.NewJSONHandler(logs, nil)),
-		}}
+		b.StagingLeases = leases
 	}
-	a, b := newProcess("A"), newProcess("B")
-	bounded := testwait.Context(t)
-	ctx := t.Context()
-	lease := "merge-bot-staging:" + stagingRepo
-	leaseLine := func(logs *logtest.Buffer, msg string) bool {
-		_, found := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
-			return line["msg"] == msg && line["lease"] == lease
-		})
-		return found
+	return stagingProcess{name: name, bot: b, logs: logs}
+}
+
+func (p stagingProcess) start(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	p.bot.OnPass(ctx, stagingRepo)
+	go func() {
+		defer close(done)
+		p.bot.Step(ctx)
+	}()
+	return done
+}
+
+func (p stagingProcess) logged(t *testing.T, msg string) bool {
+	t.Helper()
+	_, found := logtest.LineWhere(logtest.JSONLines(t, p.logs.String()), func(line map[string]any) bool {
+		return line["msg"] == msg && line["lease"] == stagingLease
+	})
+	return found
+}
+
+func (p stagingProcess) awaitEntered(t *testing.T, steps *stagingSteps, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case who := <-steps.entered:
+		if who != p.name {
+			t.Fatalf("process %s entered the staging step, want %s", who, p.name)
+		}
+	case <-done:
+		t.Fatalf("%s's step ended without stepping the staging; %s logged:\n%s", p.name, p.name, p.logs.String())
+	case <-testwait.Context(t).Done():
+		t.Fatalf("%s never entered its staging step; %s logged:\n%s", p.name, p.name, p.logs.String())
 	}
-	claimDue := func() bool {
+}
+
+func stagingClaimAt(t *testing.T, r *stagingRig) time.Time {
+	t.Helper()
+	var at time.Time
+	if err := r.p.QueryRow(t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, stagingRepo).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+func stagingClaimDue(t *testing.T, r *stagingRig, claim time.Duration) func() bool {
+	return func() bool {
 		var due bool
-		if err := r.p.QueryRow(ctx, `select claimed_at <= now() - $2::bigint * interval '1 microsecond'
+		if err := r.p.QueryRow(t.Context(), `select claimed_at <= now() - $2::bigint * interval '1 microsecond'
 			from merge_bot_staging_claims where repo = $1`, stagingRepo, claim.Microseconds()).Scan(&due); err != nil {
 			t.Fatal(err)
 		}
 		return due
 	}
-	run := func(p process) <-chan struct{} {
-		done := make(chan struct{})
-		p.bot.OnPass(ctx, stagingRepo)
-		go func() {
-			defer close(done)
-			p.bot.Step(ctx)
-		}()
-		return done
-	}
+}
 
-	aDone := run(a)
-	select {
-	case who := <-steps.entered:
-		if who != "A" {
-			t.Fatalf("process %s entered the first staging step, want A", who)
-		}
-	case <-aDone:
-		t.Fatalf("A's step ended without stepping the staging; A logged:\n%s", a.logs.String())
-	case <-bounded.Done():
-		t.Fatal("A never entered its staging step")
+func makeStagingClaimDue(t *testing.T, r *stagingRig) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-interval '2 hours')
+		on conflict(repo) do update set claimed_at=excluded.claimed_at`, stagingRepo); err != nil {
+		t.Fatal(err)
 	}
-	testwait.Eventually(t, "A's staging claim to come due again while A's step runs", claimDue)
-	bDone := run(b)
+}
+
+// TestTwoProcessesNeverRunARepositorysStagingStepAtOnce: a repository's staging step holds its
+// staging lease, merge-bot-staging:<repo>, for its whole length. Process B's step skips while
+// process A's runs, and B steps the repository at its next due claim once A's step ended.
+func TestTwoProcessesNeverRunARepositorysStagingStepAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	const claim = time.Second
+	steps := newStagingSteps(false)
+	a, b := newStagingProcess(t, r, "A", steps, claim, true), newStagingProcess(t, r, "B", steps, claim, true)
+	ctx := t.Context()
+
+	aDone := a.start(ctx)
+	a.awaitEntered(t, steps, aDone)
+	bDone := b.start(ctx)
 	var overlap string
 	select {
 	case overlap = <-steps.entered:
 	case <-bDone:
-	case <-bounded.Done():
+	case <-testwait.Context(t).Done():
 		t.Fatal("B's step neither entered the staging step nor ended")
 	}
 	close(steps.release)
-	for name, done := range map[string]<-chan struct{}{"A": aDone, "B": bDone} {
-		select {
-		case <-done:
-		case <-bounded.Done():
-			t.Fatalf("%s's step never ended after the release", name)
-		}
-	}
+	testwait.Receive(t, "A's step to end after the release", aDone)
+	testwait.Receive(t, "B's step to end after the release", bDone)
 	if overlap != "" {
 		t.Fatalf("process %s ran the staging step of %s while process A still ran it (%d steps inside at once); B logged:\n%s",
-			overlap, stagingRepo, steps.most, b.logs.String())
+			overlap, stagingRepo, steps.mostInside(), b.logs.String())
 	}
-	if !leaseLine(b.logs, "dispatch duty: leased pass skipped") {
-		t.Fatalf("B's due claim did not skip its step on %s held elsewhere; B logged:\n%s", lease, b.logs.String())
+	if !b.logged(t, "dispatch duty: leased pass skipped") {
+		t.Fatalf("B's step did not skip on %s held elsewhere; B logged:\n%s", stagingLease, b.logs.String())
 	}
-	if !leaseLine(a.logs, "dispatch duty: leased pass ran") {
-		t.Fatalf("A's step did not run under %s; A logged:\n%s", lease, a.logs.String())
-	}
-	for drained := false; !drained; {
-		select {
-		case <-steps.entered:
-		default:
-			drained = true
-		}
+	if !a.logged(t, "dispatch duty: leased pass ran") {
+		t.Fatalf("A's step did not run under %s; A logged:\n%s", stagingLease, a.logs.String())
 	}
 
-	testwait.Eventually(t, "B's staging claim to come due again after A's step ended", claimDue)
+	testwait.Eventually(t, "the staging claim to come due again after A's step ended", stagingClaimDue(t, r, claim))
 	b.bot.OnPass(ctx, stagingRepo)
 	b.bot.Step(ctx)
 	select {
@@ -172,13 +220,199 @@ func TestTwoProcessesNeverRunARepositorysStagingStepAtOnce(t *testing.T) {
 	default:
 		t.Fatalf("B did not step %s at its next due claim once A's step ended; B logged:\n%s", stagingRepo, b.logs.String())
 	}
-	if !leaseLine(b.logs, "dispatch duty: leased pass ran") {
-		t.Fatalf("B's step did not run under %s; B logged:\n%s", lease, b.logs.String())
+	if !b.logged(t, "dispatch duty: leased pass ran") {
+		t.Fatalf("B's step did not run under %s; B logged:\n%s", stagingLease, b.logs.String())
 	}
-	steps.mu.Lock()
-	most := steps.most
-	steps.mu.Unlock()
-	if most != 1 {
+	if most := steps.mostInside(); most != 1 {
 		t.Fatalf("%d staging steps were inside at once, want 1", most)
+	}
+}
+
+// TestAStagingStepWhoseLeaseSessionDiedWritesNothingOnceAnotherProcessSteps: PostgreSQL frees a
+// lease whose session ended, while the step that took it runs on. Process B then takes the
+// repository's staging lease at a due claim and steps it, and the staging that process A's step
+// goes on to start is refused (duty.ErrFenced): no staging is recorded, and A's pass logs that a
+// later holder ended it.
+func TestAStagingStepWhoseLeaseSessionDiedWritesNothingOnceAnotherProcessSteps(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	const claim = time.Hour
+	aSteps, bSteps := newStagingSteps(false), newStagingSteps(true)
+	a, b := newStagingProcess(t, r, "A", aSteps, claim, true), newStagingProcess(t, r, "B", bSteps, claim, true)
+	ctx := t.Context()
+	r.evaluate(t, a.bot)
+
+	aDone := a.start(ctx)
+	a.awaitEntered(t, aSteps, aDone)
+	dutytest.LoseLease(t, r.p, stagingLease)
+	makeStagingClaimDue(t, r)
+	bDone := b.start(ctx)
+	b.awaitEntered(t, bSteps, bDone)
+	testwait.Receive(t, "B's step to end", bDone)
+	if !b.logged(t, "dispatch duty: leased pass ran") {
+		t.Fatalf("B's step did not run under %s once A's session ended; B logged:\n%s", stagingLease, b.logs.String())
+	}
+
+	close(aSteps.release)
+	testwait.Receive(t, "A's step to end after the release", aDone)
+	starts := aSteps.started()
+	if len(starts) != 1 {
+		t.Fatalf("A tried to start %d stagings after the release, want 1; A logged:\n%s", len(starts), a.logs.String())
+	}
+	if !errors.Is(starts[0], duty.ErrFenced) {
+		t.Fatalf("A's start of a staging after B took %s answered %v, want duty.ErrFenced; A logged:\n%s", stagingLease, starts[0], a.logs.String())
+	}
+	if all := r.all(t); len(all) != 0 {
+		t.Fatalf("A recorded stagings %+v after B took %s, want none", all, stagingLease)
+	}
+	if !a.logged(t, "dispatch duty: leased pass ended by a later holder of its lease or of a lease it ran inside; its period is left unserved") {
+		t.Fatalf("A's pass did not log that a later holder of %s ended it; A logged:\n%s", stagingLease, a.logs.String())
+	}
+}
+
+// TestAStagingStepEndsOnceNoSessionHoldsItsLease: a step whose lease session ended, with no other
+// process to take the lease, finds the lease held by no session at its next keep of the claim, an
+// eighth of the claim interval later, and its context ends.
+func TestAStagingStepEndsOnceNoSessionHoldsItsLease(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	const claim = 800 * time.Millisecond
+	steps := newStagingSteps(false)
+	a := newStagingProcess(t, r, "A", steps, claim, true)
+	ctx := t.Context()
+
+	aDone := a.start(ctx)
+	a.awaitEntered(t, steps, aDone)
+	dutytest.LoseLease(t, r.p, stagingLease)
+	testwait.Receive(t, "A's step to end once no session holds its lease", aDone)
+	if !a.logged(t, "dispatch: merge bot: no session holds the staging lease; the staging step ends") {
+		t.Fatalf("A's step did not log that no session holds %s; A logged:\n%s", stagingLease, a.logs.String())
+	}
+}
+
+// TestAStagingStepKeepsItsClaimFromAProcessWithoutTheLease: a process from before the staging
+// lease steps a repository under the claim alone. While a leased step runs past the claim
+// interval, it keeps the claim from coming due, so that process does not step beside it. When the
+// step ends, it moves the claim back to the time the step took it, and that process steps.
+func TestAStagingStepKeepsItsClaimFromAProcessWithoutTheLease(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	const claim = 4 * time.Second
+	steps := newStagingSteps(false)
+	a, old := newStagingProcess(t, r, "A", steps, claim, true), newStagingProcess(t, r, "old", steps, claim, false)
+	ctx := t.Context()
+
+	aDone := a.start(ctx)
+	a.awaitEntered(t, steps, aDone)
+	claimedAt := stagingClaimAt(t, r)
+	testwait.Eventually(t, "A's step to run past one claim interval", func() bool {
+		var past bool
+		if err := r.p.QueryRow(ctx, `select now() > $1::timestamptz + $2::bigint * interval '1 microsecond'`,
+			claimedAt, (claim + claim/4).Microseconds()).Scan(&past); err != nil {
+			t.Fatal(err)
+		}
+		return past
+	})
+	oldDone := old.start(ctx)
+	select {
+	case who := <-steps.entered:
+		t.Fatalf("process %s stepped %s while A's leased step ran past the claim interval; the claim was taken at %s and is at %s",
+			who, stagingRepo, claimedAt, stagingClaimAt(t, r))
+	case <-oldDone:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the process without the lease neither entered the staging step nor ended")
+	}
+	close(steps.release)
+	testwait.Receive(t, "A's step to end after the release", aDone)
+	if at := stagingClaimAt(t, r); !at.Equal(claimedAt) {
+		t.Fatalf("A's step left the claim at %s, want it moved back to %s, when the step took it", at, claimedAt)
+	}
+	old.bot.OnPass(ctx, stagingRepo)
+	old.bot.Step(ctx)
+	select {
+	case who := <-steps.entered:
+		if who != "old" {
+			t.Fatalf("process %s entered the staging step, want the process without the lease", who)
+		}
+	default:
+		t.Fatalf("the process without the lease did not step %s once A's step ended; it logged:\n%s", stagingRepo, old.logs.String())
+	}
+}
+
+// TestAProcessThatSkipsItsStagingStepLeavesTheClaimDue: a process takes the staging lease before
+// the claim, so its step skips on a lease held elsewhere without taking the due claim, and steps
+// at that claim once the lease is free.
+func TestAProcessThatSkipsItsStagingStepLeavesTheClaimDue(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	steps := newStagingSteps(true)
+	b := newStagingProcess(t, r, "B", steps, time.Hour, true)
+	ctx := t.Context()
+	callers, err := r.p.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := callers.For("the test's holder of the staging lease")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, free, holderDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(holderDone)
+		duty.Exclusive(ctx, slog.New(slog.DiscardHandler), holder, stagingLease, time.Time{}, 0, func(ctx context.Context) {
+			close(held)
+			select {
+			case <-free:
+			case <-ctx.Done():
+			}
+		})
+	}()
+	testwait.Receive(t, "the test to hold the staging lease", held)
+	makeStagingClaimDue(t, r)
+	due := stagingClaimAt(t, r)
+
+	b.bot.OnPass(ctx, stagingRepo)
+	b.bot.Step(ctx)
+	if !b.logged(t, "dispatch duty: leased pass skipped") {
+		t.Fatalf("B's step did not skip on %s held elsewhere; B logged:\n%s", stagingLease, b.logs.String())
+	}
+	if at := stagingClaimAt(t, r); !at.Equal(due) {
+		t.Fatalf("B's skipped step moved the due claim from %s to %s, want it left due", due, at)
+	}
+	select {
+	case who := <-steps.entered:
+		t.Fatalf("process %s entered the staging step while the test held %s", who, stagingLease)
+	default:
+	}
+	close(free)
+	testwait.Receive(t, "the test's lease to be free", holderDone)
+	b.bot.OnPass(ctx, stagingRepo)
+	b.bot.Step(ctx)
+	select {
+	case <-steps.entered:
+	default:
+		t.Fatalf("B did not step %s at the due claim once the lease was free; B logged:\n%s", stagingRepo, b.logs.String())
+	}
+}
+
+// TestABotWithoutAStagingLeaseSaysSoOnce: a bot without StagingLeases steps under the claim alone
+// and logs that once, not at each step.
+func TestABotWithoutAStagingLeaseSaysSoOnce(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	old := newStagingProcess(t, r, "old", newStagingSteps(true), time.Hour, false)
+	ctx := t.Context()
+	for range 2 {
+		old.bot.OnPass(ctx, stagingRepo)
+		old.bot.Step(ctx)
+	}
+	var said int
+	for _, line := range logtest.JSONLines(t, old.logs.String()) {
+		if msg, _ := line["msg"].(string); line["level"] == "WARN" && strings.HasPrefix(msg, "dispatch: merge bot: the bot has no staging lease") {
+			said++
+		}
+	}
+	if said != 1 {
+		t.Fatalf("two steps without a staging lease logged it %d times, want once; the bot logged:\n%s", said, old.logs.String())
 	}
 }

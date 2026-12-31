@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -112,7 +113,8 @@ func (s *Store) StagingMembers(ctx context.Context, repo string, ids []uuid.UUID
 
 // StartStaging starts staging. A half's start (HalfOf) consumes its half of the split and records
 // drops, each a member the half's selection or a read of its head left out, as departures of the
-// split, in the same transaction (consumeStartedHalfTx). Any other start takes no drops.
+// split, in the same transaction (consumeStartedHalfTx). Any other start takes no drops. Under a
+// staging step's lease it writes only while that lease's generation stands (duty.BeginFenced).
 func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drops []mergebot.StagingDrop) (bool, error) {
 	if staging.ID.Version() != 7 || len(staging.Members) == 0 {
 		return false, errors.New("staging needs a version-7 id and members")
@@ -120,7 +122,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if staging.HalfOf == uuid.Nil && len(drops) > 0 {
 		return false, errors.New("only a half's start records drops of its split")
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginFenced(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -238,7 +240,7 @@ func (s *Store) InFlightStaging(ctx context.Context, repo string) (mergebot.Stag
 // transition locks the parent before checking the newest push and its run. Every
 // staging writer takes this lock, so a stale pod cannot change a later state.
 func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int, run int64, apply func(pgx.Tx) (bool, error)) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginFenced(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -449,10 +451,42 @@ func (s *Store) StagingRefsToDelete(ctx context.Context, repo string, keep time.
 	return s.stagingList(ctx, stagingSelect+`where s.repo=$1 and s.ended_at < now()-$2::bigint*interval '1 microsecond' and s.refs_deleted_at is null order by s.ended_at,s.id limit 20`, repo, keep.Microseconds())
 }
 func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `update merge_bot_stagings set refs_deleted_at=now() where repo=$1 and id=$2 and ended_at is not null and refs_deleted_at is null`, repo, id)
+	_, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_stagings set refs_deleted_at=now() where repo=$1 and id=$2 and ended_at is not null and refs_deleted_at is null`, repo, id)
 	return err
 }
-func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
-	return tag.RowsAffected() == 1, err
+
+// ClaimStagingStep takes repo's staging claim where it is due, interval after it was last taken,
+// and answers when it took it. The claim paces the staging steps of every process.
+func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (time.Time, bool, error) {
+	var claimedAt time.Time
+	err := s.pool.QueryRow(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond' returning claimed_at`, repo, interval.Microseconds()).Scan(&claimedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	return claimedAt, err == nil, err
+}
+
+// KeepStagingClaim moves repo's staging claim, while some session holds repo's staging lease
+// (mergebot.StagingLeasePrefix), so that it comes due no sooner than margin from now, and answers
+// the claim's time. A claim is due interval after its time. It keeps nothing, and answers false,
+// where no session holds the lease. Under the lease it writes only while the lease's generation
+// stands (duty.CollectFenced).
+func (s *Store) KeepStagingClaim(ctx context.Context, repo string, interval, margin time.Duration) (time.Time, bool, error) {
+	kept, err := duty.CollectFenced(ctx, s.pool, pgx.RowTo[time.Time], `update merge_bot_staging_claims
+		set claimed_at=greatest(claimed_at, now()-$3::bigint*interval '1 microsecond')
+		where repo=$1 and exists (select from pg_locks l where `+duty.LeaseHeldCondition("l", "$2")+`)
+		returning claimed_at`, repo, mergebot.StagingLeasePrefix+repo, (interval - margin).Microseconds())
+	if err != nil || len(kept) == 0 {
+		return time.Time{}, false, err
+	}
+	return kept[0], true, nil
+}
+
+// ReturnStagingClaim moves repo's staging claim back to claimedAt, the time its step took it,
+// where it is still at kept, the time KeepStagingClaim last answered, so the claim comes due
+// interval after the step began, as it would have without being kept. Under a staging step's
+// lease it writes only while that lease's generation stands (duty.ExecFenced).
+func (s *Store) ReturnStagingClaim(ctx context.Context, repo string, claimedAt, kept time.Time) error {
+	_, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_staging_claims set claimed_at=$2 where repo=$1 and claimed_at=$3`, repo, claimedAt, kept)
+	return err
 }

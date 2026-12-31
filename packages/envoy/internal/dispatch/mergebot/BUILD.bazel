@@ -47,6 +47,7 @@ go_library(
         "staging_half_facts.go",
         "staging_holds.go",
         "staging_judge.go",
+        "staging_lease.go",
         "staging_progress.go",
         "staging_readiness.go",
         "staging_recovery.go",

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 type halfCursor struct {
@@ -24,7 +25,7 @@ func (s *Store) readHalfCursor(ctx context.Context, repo string) (halfCursor, er
 	return cursor, err
 }
 func (s *Store) saveHalfCursor(ctx context.Context, repo string, before, after halfCursor) error {
-	_, err := s.pool.Exec(ctx, `insert into merge_bot_staging_claims(repo,claimed_at,half_cursor_at,half_cursor_id,half_cursor_ordinal) values($1,now(),$2,$3,$4)
+	_, err := duty.ExecFenced(ctx, s.pool, `insert into merge_bot_staging_claims(repo,claimed_at,half_cursor_at,half_cursor_id,half_cursor_ordinal) values($1,now(),$2,$3,$4)
  on conflict(repo) do update set half_cursor_at=excluded.half_cursor_at,half_cursor_id=excluded.half_cursor_id,half_cursor_ordinal=excluded.half_cursor_ordinal
  where merge_bot_staging_claims.half_cursor_at is not distinct from $5::timestamptz
  and merge_bot_staging_claims.half_cursor_id is not distinct from $6::uuid

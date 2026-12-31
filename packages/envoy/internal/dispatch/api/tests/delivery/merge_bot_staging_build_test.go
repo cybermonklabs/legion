@@ -198,10 +198,10 @@ func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 	}
 }
 
-// TestMergeBotStagingNamesTheBaseBuildsOfTheFirstResultsOwnCause: two steps can each write a result
-// for one push, and each records the cause it read from its own result. The push answers the first
-// result, with the base builds of the cause its own writer recorded, whichever cause row came first.
-func TestMergeBotStagingNamesTheBaseBuildsOfTheFirstResultsOwnCause(t *testing.T) {
+// TestMergeBotStagingNamesTheBaseBuildsOfTheFirstCauseAfterTheFirstResult: a push's journal can
+// hold two results and two causes from before results were recorded once. The push answers the
+// first result, with the base builds of the first cause recorded after it.
+func TestMergeBotStagingNamesTheBaseBuildsOfTheFirstCauseAfterTheFirstResult(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	causeOf := func(base uuid.UUID) *mergebot.Cause {
@@ -211,14 +211,14 @@ func TestMergeBotStagingNamesTheBaseBuildsOfTheFirstResultsOwnCause(t *testing.T
 		}
 		return &cause
 	}
-	baseOfA, baseOfB := uuid.New(), uuid.New()
+	first, later := uuid.New(), uuid.New()
 	reads := &buildStagingReads{
 		stagings: []mergebot.Staging{{ID: uuid.New(), Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: 1, IntendedAt: at}}}},
 		events: map[int][]mergebot.BuildEvent{1: {
-			{Kind: mergebot.BuildResult, Result: "failed", Bound: true, Writer: "a", RecordedAt: at},
-			{Kind: mergebot.BuildResult, Result: "failed", Bound: true, Writer: "b", RecordedAt: at},
-			{Kind: mergebot.BuildEvidence, Cause: causeOf(baseOfB), Writer: "b"},
-			{Kind: mergebot.BuildEvidence, Cause: causeOf(baseOfA), Writer: "a"},
+			{Kind: mergebot.BuildResult, Result: "failed", Bound: true, RecordedAt: at},
+			{Kind: mergebot.BuildResult, Result: "failed", Bound: true, RecordedAt: at},
+			{Kind: mergebot.BuildEvidence, Cause: causeOf(first)},
+			{Kind: mergebot.BuildEvidence, Cause: causeOf(later)},
 		}},
 	}
 	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
@@ -241,8 +241,8 @@ func TestMergeBotStagingNamesTheBaseBuildsOfTheFirstResultsOwnCause(t *testing.T
 	if err := json.Unmarshal(data, &answered); err != nil {
 		t.Fatal(err)
 	}
-	if base := answered.Build.Result.BaseRuns; len(base) != 1 || base[0].Staging != baseOfA.String() {
-		t.Fatalf("the push answered %s; want the base build %s of writer a's cause, not %s of writer b's", data, baseOfA, baseOfB)
+	if base := answered.Build.Result.BaseRuns; len(base) != 1 || base[0].Staging != first.String() {
+		t.Fatalf("the push answered %s; want the base build %s of the first cause, not %s of the later one", data, first, later)
 	}
 }
 

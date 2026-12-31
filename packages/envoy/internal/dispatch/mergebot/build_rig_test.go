@@ -295,6 +295,10 @@ type memJournal struct {
 
 func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 	j.mu.Lock()
+	return j.appendAndUnlock(e)
+}
+
+func (j *memJournal) appendAndUnlock(e BuildEvent) error {
 	if j.refuseAppend != nil {
 		if err := j.refuseAppend(e); err != nil {
 			j.mu.Unlock()
@@ -313,6 +317,21 @@ func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 		after(e)
 	}
 	return nil
+}
+
+func (j *memJournal) RecordBuildResult(_ context.Context, e BuildEvent) (bool, error) {
+	if !e.ReplayableResult() {
+		return false, errors.New("a build result that no later step can replay")
+	}
+	j.mu.Lock()
+	if slices.ContainsFunc(j.events, func(recorded BuildEvent) bool {
+		return recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.ReplayableResult()
+	}) {
+		j.mu.Unlock()
+		return false, nil
+	}
+	err := j.appendAndUnlock(e)
+	return err == nil, err
 }
 
 func journaled(e BuildEvent) (BuildEvent, error) {
@@ -622,8 +641,6 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 	return out, nil
 }
 
-// RecordBuildCause keeps the store's rule: the push's cause is the first one recorded after its
-// first replayable result by that result's writer, and only that writer records it.
 func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -633,15 +650,11 @@ func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, e
 	if first < 0 || j.events[first].Result != "failed" || e.Cause == nil {
 		return Cause{}, errors.New("a cause needs an accepted failed build result")
 	}
-	writer := j.events[first].Writer
 	for _, recorded := range j.events[first+1:] {
 		if recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.Kind == BuildEvidence &&
-			recorded.Job == "" && recorded.Cause != nil && recorded.Writer == writer {
+			recorded.Job == "" && recorded.Cause != nil {
 			return *recorded.Cause, nil
 		}
-	}
-	if e.Writer != writer {
-		return Cause{}, errors.New("the cause of a build result waits for the writer of the run's first result")
 	}
 	e.Kind, e.Job = BuildEvidence, ""
 	kept, err := journaled(e)

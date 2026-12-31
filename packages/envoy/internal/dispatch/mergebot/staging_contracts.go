@@ -60,5 +60,7 @@ type StagingStore interface {
 	UntoldLeft(ctx context.Context, repo string, limit int) ([]StagingLeft, error)
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)
 	RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
-	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
+	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (claimedAt time.Time, claimed bool, err error)
+	KeepStagingClaim(ctx context.Context, repo string, interval, margin time.Duration) (claimedAt time.Time, kept bool, err error)
+	ReturnStagingClaim(ctx context.Context, repo string, claimedAt, kept time.Time) error
 }

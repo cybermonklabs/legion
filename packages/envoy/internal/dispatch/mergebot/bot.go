@@ -116,7 +116,9 @@ const GitHubCaller = "merge_bot"
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
 // clean-base-merge-only proof. A failed read is not ready. OwnCI reads the fact on the pull
 // request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
-// fact. Now is the bot's time, time.Now when nil.
+// fact. Now is the bot's time, time.Now when nil. StagingLeases holds each repository's staging
+// lease for the whole of each of its staging steps (StagingLeasePrefix); where it is nil, the bot
+// steps stagings under the staging claim alone and logs that once.
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
@@ -135,10 +137,6 @@ type Bot struct {
 	Teller        Teller
 	Writes        LandWrites
 	WindowLease   func(context.Context, func(context.Context) error) (bool, error)
-	// StagingLeases holds each repository's staging lease, merge-bot-staging:<repo>
-	// (StagingLeasePrefix), for the whole of each staging step, so the steps of two processes never
-	// run beside each other for one repository, however long one lasts. A Bot without it steps
-	// stagings unleased.
 	StagingLeases duty.Leases
 	TimeoutClock  clock.Timeouts
 	Intervals     Intervals
@@ -159,6 +157,7 @@ type Bot struct {
 	stagingLogs stagingLogState
 
 	once           sync.Once
+	unleased       sync.Once
 	wake           chan struct{}
 	mu             sync.Mutex
 	pending        map[string][]evaluated
@@ -385,32 +384,9 @@ func (b *Bot) Step(ctx context.Context) {
 			b.recordOutcomes(ctx, repo, now)
 		}
 		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {
-			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
-			if err != nil {
-				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
-			} else if claimed {
-				b.leasedStageStep(ctx, repo)
-			}
+			b.leasedStageStep(ctx, repo)
 		}
 	}
-}
-
-// StagingLeasePrefix begins the name of each repository's staging lease, merge-bot-staging:<repo>.
-const StagingLeasePrefix = "merge-bot-staging:"
-
-// leasedStageStep runs repo's staging step under repo's staging lease (StagingLeases), held on a
-// lease-pool connection for the whole step and freed when the step ends or its process dies. The
-// staging claim only paces the steps, and a step can outlast it: a process whose claim comes due
-// while another process's step for repo still runs skips its step, and the next due claim tries
-// again. Fenced writes of the step commit only while the step's process still holds the lease.
-func (b *Bot) leasedStageStep(ctx context.Context, repo string) {
-	if b.StagingLeases == nil {
-		b.stageStep(ctx, repo)
-		return
-	}
-	duty.ExclusiveFenced(ctx, b.log(), b.StagingLeases, StagingLeasePrefix+repo, time.Time{}, 0, func(ctx context.Context) {
-		b.stageStep(ctx, repo)
-	})
 }
 
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unreadResults bool, err error) {

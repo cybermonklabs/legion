@@ -1,0 +1,243 @@
+package mergebotstore_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+)
+
+const fencedRepo = "acme/widgets"
+
+func stagingLeaseHolder(t *testing.T, p *store.Pool) context.Context {
+	t.Helper()
+	fence, err := duty.AdvanceGeneration(t.Context(), p, mergebot.StagingLeasePrefix+fencedRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, end := duty.WithFence(t.Context(), fence)
+	t.Cleanup(end)
+	return ctx
+}
+
+func stagingStepRows(t *testing.T, p *store.Pool) string {
+	t.Helper()
+	var rows string
+	if err := p.QueryRow(t.Context(), `select jsonb_build_object(
+		'stagings',(select jsonb_agg(to_jsonb(s) order by s.id) from merge_bot_stagings s),
+		'pushes',(select jsonb_agg(to_jsonb(x) order by x.staging,x.n) from merge_bot_staging_pushes x),
+		'journal',(select jsonb_agg(to_jsonb(j) order by j.id) from merge_bot_build_journal j),
+		'causes',(select jsonb_agg(to_jsonb(c) order by c.run,c.attempt) from merge_bot_run_causes c),
+		'claims',(select jsonb_agg(to_jsonb(c) order by c.repo) from merge_bot_staging_claims c))::text`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func holdStagingLease(t *testing.T, p *store.Pool) {
+	t.Helper()
+	conn, err := p.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = conn.Conn().Close(ctx)
+		conn.Release()
+	})
+	if held, err := advisorystore.LockDutyLease(mergebot.StagingLeasePrefix+fencedRepo).Try(t.Context(), conn); err != nil || !held {
+		t.Fatalf("hold the staging lease: held %t, %v", held, err)
+	}
+}
+
+func stagingClaimAt(t *testing.T, p *store.Pool, at string) {
+	t.Helper()
+	if _, err := p.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,$2::timestamptz)
+		on conflict(repo) do update set claimed_at=excluded.claimed_at`, fencedRepo, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func anyStaging(t *testing.T, mode string, members ...int) mergebot.Staging {
+	t.Helper()
+	g := mergebot.Staging{Repo: fencedRepo, ID: newID(t), Group: newID(t), BaseSHA: "base", StartedMode: mode}
+	for _, n := range members {
+		g.Members = append(g.Members, mergebot.Member{Number: n, Head: fmt.Sprintf("head-%d", n)})
+	}
+	return g
+}
+
+func refused(ok bool, err error, what string) error {
+	if err == nil && !ok {
+		return errors.New(what)
+	}
+	return err
+}
+
+// TestAStagingStepWriteOfAFormerLeaseHolderIsRefused: a staging step writes under the generation of
+// its repository's staging lease (duty.ExclusiveFenced). Once a later holder advanced it, each
+// write of the step that took the earlier one answers duty.ErrFenced and changes nothing, and the
+// same write of the later holder goes through.
+func TestAStagingStepWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
+	t.Parallel()
+	failed := mergebot.BuildEvent{Kind: mergebot.BuildResult, Push: 1, Result: "failed", Bound: true}
+	for _, tc := range []struct {
+		write   string
+		fixture func(*testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging)
+		call    func(context.Context, *mergebotstore.Store, mergebot.Staging) error
+	}{
+		{write: "StartStaging", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
+			s, p := openStore(t)
+			return s, p, anyStaging(t, mergebot.ModeStage, 1, 2)
+		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			ok, err := s.StartStaging(ctx, g, nil)
+			return refused(ok, err, "the staging did not start")
+		}},
+		{write: "RecordStagingBuild", fixture: stagingFixture, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			ok, err := s.RecordStagingBuild(ctx, g.Repo, g.ID, "sha", "tree", []string{"c1", "sha"})
+			return refused(ok, err, "the build was not recorded")
+		}},
+		{write: "IntendPush", fixture: builtStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			ok, err := s.IntendPush(ctx, g.Repo, g.ID, 0, 0, mergebot.StagingPush{N: 1, Ref: "automation/merge-bot/" + g.ID.String() + "/1", Reason: mergebot.PushFirst})
+			return refused(ok, err, "the push was not intended")
+		}},
+		{write: "EndStaging", fixture: pushStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			ok, err := s.EndStaging(ctx, g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand)
+			return refused(ok, err, "the staging did not end")
+		}},
+		{write: "AppendBuildEvent", fixture: pushStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			e := failed
+			e.Repo, e.Staging = g.Repo, g.ID
+			return s.AppendBuildEvent(ctx, e)
+		}},
+		{write: "RecordBuildResult", fixture: pushStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			e := failed
+			e.Repo, e.Staging = g.Repo, g.ID
+			ok, err := s.RecordBuildResult(ctx, e)
+			return refused(ok, err, "the result was not recorded")
+		}},
+		{write: "RecordBuildCause", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
+			s, p, g := pushStaging(t)
+			e := failed
+			e.Repo, e.Staging = g.Repo, g.ID
+			if err := s.AppendBuildEvent(t.Context(), e); err != nil {
+				t.Fatal(err)
+			}
+			return s, p, g
+		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			_, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Cause: &mergebot.Cause{Unknown: "the step's cause"}})
+			return err
+		}},
+		{write: "RecordRunCause", fixture: pushStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			ok, err := s.RecordRunCause(ctx, mergebot.RunCause{Repo: g.Repo, Run: 101, Attempt: 1, GroupSHA: "sha", At: day, Verdict: "unknown"})
+			return refused(ok, err, "the run's cause was not recorded")
+		}},
+		{write: "RecordStagingRefsDeleted", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
+			s, p, g := pushStaging(t)
+			if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+				t.Fatalf("EndStaging = %v, %v", ok, err)
+			}
+			return s, p, g
+		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			return s.RecordStagingRefsDeleted(ctx, g.Repo, g.ID)
+		}},
+		{write: "SettleStageEraHalves", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
+			s, p := openStore(t)
+			g := anyStaging(t, mergebot.ModeStage, 7, 8, 9)
+			if ok, err := s.StartStaging(t.Context(), g, nil); !ok || err != nil {
+				t.Fatalf("StartStaging = %v, %v", ok, err)
+			}
+			if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{7, 8}, {9}}, mergebot.ModeStage); !ok || err != nil {
+				t.Fatalf("EndStaging = %v, %v", ok, err)
+			}
+			return s, p, g
+		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			return s.SettleStageEraHalves(ctx, g.Repo)
+		}},
+		{write: "KeepStagingClaim", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
+			s, p := openStore(t)
+			holdStagingLease(t, p)
+			if _, err := p.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-interval '1 hour')`, fencedRepo); err != nil {
+				t.Fatal(err)
+			}
+			return s, p, mergebot.Staging{Repo: fencedRepo}
+		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			_, kept, err := s.KeepStagingClaim(ctx, g.Repo, time.Hour, time.Minute)
+			return refused(kept, err, "the claim was not kept")
+		}},
+		{write: "ReturnStagingClaim", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
+			s, p := openStore(t)
+			stagingClaimAt(t, p, "2026-12-31T10:00:00Z")
+			return s, p, mergebot.Staging{Repo: fencedRepo}
+		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			return s.ReturnStagingClaim(ctx, g.Repo, time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC))
+		}},
+	} {
+		t.Run(tc.write, func(t *testing.T) {
+			t.Parallel()
+			s, p, g := tc.fixture(t)
+			former, holder := stagingLeaseHolder(t, p), stagingLeaseHolder(t, p)
+			before := stagingStepRows(t, p)
+			if err := tc.call(former, s, g); !errors.Is(err, duty.ErrFenced) {
+				t.Errorf("the former holder's write answered %v, want %v", err, duty.ErrFenced)
+			}
+			if !errors.Is(context.Cause(former), duty.ErrFenced) {
+				t.Errorf("the former holder's context ended with %v, want %v", context.Cause(former), duty.ErrFenced)
+			}
+			if after := stagingStepRows(t, p); after != before {
+				t.Errorf("the former holder's write changed the staging step's rows:\n%s\nto\n%s", before, after)
+			}
+			if err := tc.call(holder, s, g); err != nil {
+				t.Errorf("the lease's holder: %v", err)
+			}
+			if stagingStepRows(t, p) == before {
+				t.Error("control: the same write of the lease's holder changed nothing")
+			}
+		})
+	}
+}
+
+// TestALandingWriteInsideAFormerStagingStepIsRefused: a landing writes under the merge window's
+// lease inside a staging step, and so under both generations. Once a later step advanced the
+// staging lease's generation, a landing write of the earlier step answers duty.ErrFenced, though
+// the merge window's generation stands, and the earlier step's context ends.
+func TestALandingWriteInsideAFormerStagingStepIsRefused(t *testing.T) {
+	t.Parallel()
+	s, p, g := passedStaging(t)
+	inside := func() context.Context {
+		t.Helper()
+		window, err := duty.AdvanceGeneration(t.Context(), p, "merge-window")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, end := duty.WithFence(stagingLeaseHolder(t, p), window)
+		t.Cleanup(end)
+		return ctx
+	}
+	former := inside()
+	stagingLeaseHolder(t, p)
+	before := landingRows(t, p)
+	if _, err := s.IntendMerge(former, g.Repo, g.ID, g.Members[:1], "main-1"); !errors.Is(err, duty.ErrFenced) {
+		t.Errorf("a landing write inside the former staging step answered %v, want %v", err, duty.ErrFenced)
+	}
+	if !errors.Is(context.Cause(former), duty.ErrFenced) {
+		t.Errorf("the former staging step's context ended with %v, want %v", context.Cause(former), duty.ErrFenced)
+	}
+	if after := landingRows(t, p); after != before {
+		t.Errorf("the refused landing write changed the landing's rows:\n%s\nto\n%s", before, after)
+	}
+	if _, err := s.IntendMerge(inside(), g.Repo, g.ID, g.Members[:1], "main-1"); err != nil {
+		t.Errorf("control: a landing write inside the current staging step: %v", err)
+	}
+	if landingRows(t, p) == before {
+		t.Error("control: the landing write inside the current staging step changed nothing")
+	}
+}

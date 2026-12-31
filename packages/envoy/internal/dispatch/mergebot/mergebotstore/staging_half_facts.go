@@ -29,7 +29,7 @@ func (s *Store) RecordedStagingPull(ctx context.Context, repo string, number int
 }
 
 func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []mergebot.StagingPullFact) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginFenced(ctx)
 	if err != nil {
 		return false, err
 	}

@@ -119,10 +119,6 @@ type BuildEvent struct {
 
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
-	// Writer is the token of the step that wrote a result row (recordBuildResult). A cause row
-	// carries the Writer of the result it was read from, and a push's cause binds to its first
-	// result only from that result's writer. It is no Job's run token (Token).
-	Writer string `json:",omitempty"`
 }
 
 // ReplayableResult reports whether the event can supply a result for a new decision.
@@ -144,11 +140,13 @@ func (e BuildEvent) MarshalJSON() ([]byte, error) {
 
 var ErrBuildJobIntentExists = errors.New("the plan or part already has a build job intent")
 
-// BuildJournal is the build-service tester's journal.
+// BuildJournal is the build-service tester's journal. A run's result is recorded once
+// (RecordBuildResult): its first replayable result row is the one every step acts on.
 type BuildJournal interface {
 	AppendBuildEvent(ctx context.Context, e BuildEvent) error
 	BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error)
 	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
+	RecordBuildResult(ctx context.Context, e BuildEvent) (bool, error)
 	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
 	UnfinishedBuildIntents(ctx context.Context) ([]BuildEvent, error)
 }

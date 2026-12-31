@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -23,7 +24,8 @@ func stagingTester(tester string) string {
 const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,$3,$4,$5,$6)`
 
 // AppendBuildEvent inserts one event of the build-service tester's journal. Rows are never
-// updated or deleted.
+// updated or deleted. Under a staging step's lease it writes only while that lease's generation
+// stands (duty.ExecFenced).
 func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) error {
 	payload, err := json.Marshal(e)
 	if err != nil {
@@ -38,7 +40,7 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	if e.Kind == mergebot.BuildJobIntent {
 		query += " on conflict do nothing"
 	}
-	tag, err := s.pool.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload)
+	tag, err := duty.ExecFenced(ctx, s.pool, query, e.Repo, staging, push, e.Kind, e.Job, payload)
 	if err == nil && tag.RowsAffected() == 0 {
 		return mergebot.ErrBuildJobIntentExists
 	}
@@ -177,12 +179,43 @@ func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergeb
  where c.repo=$1 and c.kind='job_created' and c.payload->>'Name'=$2 order by c.id limit 1), $2)) order by id`, repo, name)
 }
 
-// RecordBuildCause returns the first cause recorded for an accepted failed run by the writer of its
-// first result row, as the journal keeps it, the first time too. Only that writer records it: the
-// cause of another writer's result is refused until it does, so the other writer's step replays
-// the first result next time, and once it is recorded every writer gets it.
+// RecordBuildResult records e, a result of its run, where the run has no accepted result yet, and
+// reports whether it did. A run's accepted result is its first replayable result row
+// (BuildEvent.ReplayableResult). A step whose result was not recorded continues with the accepted
+// one (BuildEvents), so two steps of one run never act on two results. It writes under the lock
+// that RecordBuildCause and the start of a staging take, and under a staging step's lease only
+// while that lease's generation stands.
+func (s *Store) RecordBuildResult(ctx context.Context, e mergebot.BuildEvent) (bool, error) {
+	if !e.ReplayableResult() || e.Staging == uuid.Nil {
+		return false, fmt.Errorf("the build result %q of %s staging %s push %d is not one a later step can replay", e.Result, e.Repo, e.Staging, e.Push)
+	}
+	payload, err := json.Marshal(e)
+	if err != nil {
+		return false, err
+	}
+	recorded := false
+	err = inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		if _, err := advisorystore.LockMergeBotStagingStart(e.Repo).Exec(ctx, tx); err != nil {
+			return err
+		}
+		var accepted bool
+		if err := tx.QueryRow(ctx, `select exists (select from merge_bot_build_journal
+			where repo=$1 and staging=$2 and push=$3 and kind='result' and `+replayableBuildResultSQL+`)`,
+			e.Repo, e.Staging, e.Push).Scan(&accepted); err != nil || accepted {
+			return err
+		}
+		_, err := tx.Exec(ctx, appendBuildEventSQL, e.Repo, e.Staging, e.Push, e.Kind, e.Job, payload)
+		recorded = err == nil
+		return err
+	})
+	return recorded && err == nil, err
+}
+
+// RecordBuildCause returns the first cause recorded after an accepted failed run's first result
+// row, as the journal keeps it, the first time too: where there is none yet, it records e's.
+// Under a staging step's lease it writes only while that lease's generation stands.
 func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (mergebot.Cause, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginFenced(ctx)
 	if err != nil {
 		return mergebot.Cause{}, err
 	}
@@ -190,11 +223,11 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	if _, err := advisorystore.LockMergeBotStagingStart(e.Repo).Exec(ctx, tx); err != nil {
 		return mergebot.Cause{}, err
 	}
-	var result, writer string
+	var result string
 	var resultID int64
-	if err := tx.QueryRow(ctx, `select id,payload->>'Result',coalesce(payload->>'Writer','') from merge_bot_build_journal
+	if err := tx.QueryRow(ctx, `select id,payload->>'Result' from merge_bot_build_journal
 		where repo=$1 and staging=$2 and push=$3 and kind='result' and `+replayableBuildResultSQL+` order by id limit 1`,
-		e.Repo, e.Staging, e.Push).Scan(&resultID, &result, &writer); err != nil {
+		e.Repo, e.Staging, e.Push).Scan(&resultID, &result); err != nil {
 		return mergebot.Cause{}, err
 	}
 	if result != "failed" || e.Cause == nil {
@@ -202,9 +235,8 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	}
 	var data []byte
 	err = tx.QueryRow(ctx, `select payload->'Cause' from merge_bot_build_journal
- where repo=$1 and staging=$2 and push=$3 and id>$4 and kind='evidence' and job='' and payload ? 'Cause'
- and coalesce(payload->>'Writer','')=$5 order by id limit 1`,
-		e.Repo, e.Staging, e.Push, resultID, writer).Scan(&data)
+ where repo=$1 and staging=$2 and push=$3 and id>$4 and kind='evidence' and job='' and payload ? 'Cause' order by id limit 1`,
+		e.Repo, e.Staging, e.Push, resultID).Scan(&data)
 	if err == nil {
 		var cause mergebot.Cause
 		err = json.Unmarshal(data, &cause)
@@ -212,9 +244,6 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return mergebot.Cause{}, err
-	}
-	if e.Writer != writer {
-		return mergebot.Cause{}, errors.New("the cause of a build result waits for the writer of the run's first result")
 	}
 	e.Kind, e.Job = mergebot.BuildEvidence, ""
 	payload, err := json.Marshal(e)
