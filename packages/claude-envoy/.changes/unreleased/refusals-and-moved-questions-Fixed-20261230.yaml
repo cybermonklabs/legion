@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A message that a session refused, and whose sender was told so, no longer shows or runs after a
+  restart, also where the session stopped before it had recorded the refusal. In Codex, a side question
+  that is still being answered when its session is left and opened again gets that answer. After `/new`,
+  the notice of a message that was too large to deliver shows once.
+time: 2026-12-30T18:00:00Z
+custom:
+  Issue: INFRA-8612
