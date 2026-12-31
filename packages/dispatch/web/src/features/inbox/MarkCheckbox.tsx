@@ -22,6 +22,7 @@ export function MarkCheckbox({
   const box = (
     <Checkbox
       checked={marked}
+      data-inbox-mark=""
       id={inputId}
       label={`Select ${name}`}
       labelHidden

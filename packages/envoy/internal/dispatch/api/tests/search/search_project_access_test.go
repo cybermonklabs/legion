@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -130,40 +131,56 @@ func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Reques
 }
 
 // TestAnswererUsesCurrentProjectAccessBetweenSearches changes the asker's access while one
-// detached answer run is in progress. The first search is the positive control.
+// detached answer run is in progress. The first search is the positive control. Where the run is of
+// the project the asker loses, its second search runs no step: it reads the asker's access again, and
+// not what the run read at its start.
 func TestAnswererUsesCurrentProjectAccessBetweenSearches(t *testing.T) {
 	t.Parallel()
-	answerer := &accessTransitionAnswerer{
-		first: make(chan accessTransitionResult, 1), second: make(chan accessTransitionResult, 1), resume: make(chan struct{}, 1),
+	for name, project := range map[string]string{"every project": "", "the project alone": "VAULT"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			answerer := &accessTransitionAnswerer{
+				first: make(chan accessTransitionResult, 1), second: make(chan accessTransitionResult, 1), resume: make(chan struct{}, 1),
+			}
+			f := testserver.SeedProjectAccessWithAnswerer(t, true, answerer)
+			testserver.SetVaultVisibility(t, f, model.ProjectPublic)
+			defer close(answerer.resume)
+			response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/going-requests",
+				map[string]any{"words": apitest.ProjectAccessQuestion, "project": project}, "bob")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("ask answerer: status=%d body=%s", response.Code, response.Body.String())
+			}
+			first := testwait.Receive(t, "the first answerer search", answerer.first)
+			if first.err != nil {
+				t.Fatalf("first answerer search: %v", first.err)
+			}
+			for _, item := range f.Items["VAULT"] {
+				if !slices.ContainsFunc(first.hits, func(hit going.Hit) bool { return hit.Kind+" "+hit.ID == item }) {
+					t.Errorf("first search returned %v, want %s while VAULT is public", first.hits, item)
+				}
+			}
+			testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
+			answerer.resume <- struct{}{}
+			second := testwait.Receive(t, "the second answerer search", answerer.second)
+			if second.err != nil {
+				t.Fatalf("second answerer search: %v", second.err)
+			}
+			for _, hit := range second.hits {
+				if slices.Contains(f.Items["VAULT"], hit.Kind+" "+hit.ID) || strings.Contains(hit.Href, "VAULT") {
+					t.Errorf("second search returned %s %s at %s after VAULT became private", hit.Kind, hit.ID, hit.Href)
+				}
+			}
+			api.ServerDetachedForTest(f.Served).Wait()
+			testserver.AwaitBackgroundWrites(t, f.Served)
+			records := testserver.SearchRecordsWhere(t, f.Database, "words = $1", apitest.ProjectAccessWord)
+			if len(records) < 2 {
+				t.Fatalf("%d searches of the run are on record, want both", len(records))
+			}
+			if steps := records[len(records)-1].Steps; (len(steps) == 0) != (project != "") {
+				t.Errorf("the second search of %s runs the steps %+v, want none for the project alone, and some for every project", name, steps)
+			}
+		})
 	}
-	f := testserver.SeedProjectAccessWithAnswerer(t, true, answerer)
-	testserver.SetVaultVisibility(t, f, model.ProjectPublic)
-	defer close(answerer.resume)
-	response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": apitest.ProjectAccessQuestion}, "bob")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("ask answerer: status=%d body=%s", response.Code, response.Body.String())
-	}
-	first := testwait.Receive(t, "the first answerer search", answerer.first)
-	if first.err != nil {
-		t.Fatalf("first answerer search: %v", first.err)
-	}
-	for _, item := range f.Items["VAULT"] {
-		if !slices.ContainsFunc(first.hits, func(hit going.Hit) bool { return hit.Kind+" "+hit.ID == item }) {
-			t.Errorf("first search returned %v, want %s while VAULT is public", first.hits, item)
-		}
-	}
-	testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
-	answerer.resume <- struct{}{}
-	second := testwait.Receive(t, "the second answerer search", answerer.second)
-	if second.err != nil {
-		t.Fatalf("second answerer search: %v", second.err)
-	}
-	for _, hit := range second.hits {
-		if slices.Contains(f.Items["VAULT"], hit.Kind+" "+hit.ID) || strings.Contains(hit.Href, "VAULT") {
-			t.Errorf("second search returned %s %s at %s after VAULT became private", hit.Kind, hit.ID, hit.Href)
-		}
-	}
-	api.ServerDetachedForTest(f.Served).Wait()
 }
 
 // TestSearchRefusesAnUnresolvedViewer holds the statement entry points to an explicit error
@@ -211,7 +228,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			t.Errorf("%s with no viewer: got %v, want the unresolved-viewer error", test.name, err)
 		}
 	}
-	for _, viewer := range []func(context.Context) (model.Viewer, error){nil, api.FixedRelatedViewerForTest(model.Viewer{})} {
+	for _, viewer := range []func(context.Context) (model.Viewer, error){nil, search.FixedRelatedViewerForTest(model.Viewer{})} {
 		check, _ := api.ServerRunRelatedCheckForTest(f.Served, ctx, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OPEN", Text: apitest.ProjectAccessWord, Viewer: viewer}), time.Now())
 		if check.Outcome != core.RelatedNotMadeForTest || check.Missing != core.RelatedSearchFailedMissingForTest {
 			t.Errorf("related check with no viewer: got %+v, want not made because search failed", check)
@@ -337,7 +354,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 				var results []displaymodel.SearchResult
 				var total, reachable int
 				if route == "/api/v2/search-results" {
-					page := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+					page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 					results, total, reachable = page.Items, page.Total, page.Reachable
 				} else {
 					page := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -375,7 +392,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 			var results []displaymodel.SearchResult
 			var total, reachable int
 			if route == "/api/v2/search-results" {
-				page := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+				page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 				results, total, reachable = page.Items, page.Total, page.Reachable
 			} else {
 				page := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -506,7 +523,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 				t.Fatalf("resolve what bob may read: %v", err)
 			}
 			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: apitest.ProjectAccessWord, Project: project, Status: "triage",
-				Limit: api.SearchMaxLimitForTest, Who: bob, Viewer: viewer})
+				Limit: search.SearchMaxLimitForTest, Who: bob, Viewer: viewer})
 			statement := core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
 			if scoped {
 				statement = core.SearchStatementsMeaningScopedForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
@@ -834,7 +851,7 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 	if err != nil {
 		t.Fatalf("resolve what bob may read: %v", err)
 	}
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "nonmatchingprojectword", Limit: api.SearchMaxLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "nonmatchingprojectword", Limit: search.SearchMaxLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
 	arguments := testserver.PresentMeaningArguments(t, ctx, held.Database, parameters, apitest.QueryVector(), api.ServerDepsForTest(held.Served).Embedder.Identity())
 	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
 		settings := []string{"set local plan_cache_mode = " + mode}
