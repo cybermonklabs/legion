@@ -53,19 +53,22 @@ type createEnrollmentBody struct {
 	// person may see every project on it, and releases a private project's secret only to a
 	// session whose list names that project. Absent or empty names none.
 	Projects []string `json:"projects"`
-	// A pod a launcher enrols only, optional: what the pod runs for, which every later process of
-	// it states again (the Legion daemon sends the role claim token, legion-<project>-<issue>-<role>,
-	// matching ^[a-z][a-z0-9-]{0,127}$, else 400 INVALID_CLAIM). A request the pod makes belongs to
+	// Optional for a pod a launcher enrols, required for a tmux launch, and 400 INVALID_CLAIM from
+	// any other kind: what the pod runs for, which every later process of it states again (the
+	// Legion daemon sends the role claim token, legion-<project>-<issue>-<role>, matching
+	// ^[a-z][a-z0-9-]{0,127}$, else 400 INVALID_CLAIM for a pod). A request the pod makes belongs to
 	// that claim, so the next pod of the claim reads and cancels it and takes the grants a dormant
-	// pod of it left (enroll.Service.ownerKey). A tmux launch must name its claim, here and as its
-	// runtime id, and nothing else this body names but its kind and thumbprint, else
+	// pod of it left (enroll.Service.ownerKey). A tmux launch names a claim of that form, here and as
+	// its runtime id, and nothing else this body names but its kind, thumbprint and generation, else
 	// 400 INVALID_TMUX_LAUNCH.
 	Claim string `json:"claim"`
 	// A tmux launch only: the daemon's launch generation of the claim, above 0 (400
-	// INVALID_TMUX_LAUNCH for 0 or for any other kind that sends one). A generation above the
-	// claim's latest ends that enrollment and its grants; the same generation with the same key
-	// answers the live enrollment again (410 GITHUB_ROLE_ENROLLMENT_ENDED once it has ended); any
-	// other is 409 ALREADY_ENROLLED.
+	// INVALID_TMUX_LAUNCH for 0 or less, or from any other kind that sends one). While the claim's
+	// latest enrollment is live, another daemon login is 403 NOT_ENROLLING_CREDENTIAL. The latest
+	// generation again, with the same key and login, answers that enrollment again (410
+	// GITHUB_ROLE_ENROLLMENT_ENDED once it has ended). A first launch, or a generation above the
+	// latest with a key no tmux enrollment has held, enrols the launch and ends the latest
+	// enrollment and its grants. Any other generation or key is 409 ALREADY_ENROLLED.
 	Generation int64 `json:"generation"`
 }
 

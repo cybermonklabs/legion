@@ -132,11 +132,12 @@ func TestTheRoleMigrationsUpgradeFromAndRollBackToTheSetWithoutThem(t *testing.T
 	others := numberedSet(unshipped...)
 	all := func(int) bool { return true }
 	for _, order := range []struct {
-		name  string
-		first MigrationSet
+		name               string
+		first              MigrationSet
+		holds, arrivesLate []int
 	}{
-		{"other changes' versions after the role migrations", MigrationSet{Files: shippedSet(t, all), Table: versionTable, Earlier: earlierTexts}},
-		{"other changes' versions before the role migrations", MigrationSet{Files: withFiles(earlierFiles, others), Table: versionTable, Earlier: earlierTexts}},
+		{"other changes' versions after the role migrations", MigrationSet{Files: shippedSet(t, all), Table: versionTable, Earlier: earlierTexts}, roleVersions, unshipped},
+		{"other changes' versions before the role migrations", MigrationSet{Files: withFiles(earlierFiles, others), Table: versionTable, Earlier: earlierTexts}, unshipped, roleVersions},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			if len(unshipped) == 0 {
@@ -147,6 +148,16 @@ func TestTheRoleMigrationsUpgradeFromAndRollBackToTheSetWithoutThem(t *testing.T
 				t.Fatalf("migrate with the first set: %v", err)
 			}
 			first := recordedVersions(t, s)
+			for _, version := range order.holds {
+				if !slices.Contains(first, version) {
+					t.Fatalf("the first set records %v, want version %d", first, version)
+				}
+			}
+			for _, version := range order.arrivesLate {
+				if slices.Contains(first, version) {
+					t.Fatalf("the first set records %v, want no version %d before the second set", first, version)
+				}
+			}
 			both := MigrationSet{Files: withFiles(shippedSet(t, all), others), Table: versionTable, Earlier: earlierTexts}
 			if err := s.MigrateSet(ctx, both); err != nil {
 				t.Fatalf("migrate with the shipped set and versions %v: %v", unshipped, err)
