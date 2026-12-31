@@ -752,7 +752,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           shown={activeTab === "decisions"}
         >
           {treeView("decisions")}
-          {activatedTabs.decisions && treeViews !== "wait" ? (
+          {activatedTabs.decisions && (treeViews === "today" || besideTree) ? (
             <DecisionsPanel
               besideTree={treeViews !== "today"}
               artifacts={issue.data?.artifacts ?? []}
