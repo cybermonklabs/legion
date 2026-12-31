@@ -84,10 +84,6 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 	}
 }
 
-// applyAsTheIssueWorker hands a root's status event to the workflow as the daemon's issue worker
-// does (daemon applyLifecycleEventShown): a root that began work carries the read of its event log
-// since its record, which found no close (recoverVerifiedCloseBeforeTaskStop, recoverTaskRootReopen);
-// the workflow waits for that read otherwise (workflow.TaskRootStatusWaitsForHistory).
 func applyAsTheIssueWorker(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.DispatchIssue) {
 	t.Helper()
 	if recorded := maybeIssue(t, pool, fact.Key); recorded != nil && recorded.TaskRootNeedsHistory(fact.Seq) {

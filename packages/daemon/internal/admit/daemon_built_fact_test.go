@@ -45,8 +45,6 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 			blockers.NewMirror(record.NewStore(), testProject), engine, admission); err != nil {
 			t.Fatalf("ApplyFact active-done: %v", err)
 		}
-		// The root's promotion leaves its stranded child to the issue reconcile, whose listing proves
-		// the child's own move back to todo at 2, as in TestAStrandedChildsReentryRecordsItsOwnMoveBackToTodo.
 		reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: "child",
 			Status: "todo", Parent: &parent, Rank: "C", LastSeq: 20}, 2)}, 10, 10, true)
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
