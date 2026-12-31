@@ -41,6 +41,7 @@ harness_test(
     size = "small",
     src = "deadline-end.test.sh",
     data = ["deadline.sh"],
+    deadline = 60,
 )
 
 all_files()

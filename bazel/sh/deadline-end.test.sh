@@ -28,13 +28,15 @@ ancestry() {
   echo "$chain"
 }
 
-if [ -n "$own_end" ] && [ -n "$own_stamp" ]; then
+if [ -z "$own_stamp" ]; then
+  echo "deadline-end.test.sh: UNKNOWN, no LEGION_ACTION_DEADLINE_MS: this run is in no stamped Bazel action, so no end of its own is read against a stamp"
+else
+  [ -n "$own_end" ] ||
+    fail "this test's own action has LEGION_ACTION_DEADLINE_MS $own_stamp but no LEGION_DEADLINE_END: the deadline.sh that runs this target exported no end"
   now=$(date +%s%3N)
   ((own_end <= own_stamp / 1000 - 4)) ||
-    fail "this test's own deadline.sh exported LEGION_DEADLINE_END $own_end, less than 4 s before its LEGION_ACTION_DEADLINE_MS $own_stamp, which is 1 s before Bazel's TERM"
+    fail "this test's own deadline.sh exported LEGION_DEADLINE_END $own_end, later than 4 s before its LEGION_ACTION_DEADLINE_MS $own_stamp, which is 1 s before Bazel's TERM"
   echo "deadline-end.test.sh: ok, this test's own action ($(ancestry)) has LEGION_ACTION_DEADLINE_MS $own_stamp, $((own_stamp - now)) ms away, and LEGION_DEADLINE_END $own_end, $((own_end * 1000 - now)) ms away and $((own_stamp - own_end * 1000)) ms before that stamp"
-else
-  echo "deadline-end.test.sh: UNKNOWN, this test's own action has LEGION_DEADLINE_END '$own_end' and LEGION_ACTION_DEADLINE_MS '$own_stamp', so its end is not read against a stamp"
 fi
 
 for start in $(seq 20); do
