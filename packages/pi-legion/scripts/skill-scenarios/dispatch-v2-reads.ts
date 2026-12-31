@@ -6,6 +6,7 @@ import {
   askV2,
   type DeclaredRoute,
   declaredAt,
+  ignoredKeys,
   isV2,
   parsedAnswer,
   picked,
@@ -250,7 +251,7 @@ class Read {
   }
 
   answer(route: string): unknown {
-    const answer = this.v1.read(route);
+    const answer = ignoredKeys(route).length > 0 ? undefined : this.v1.read(route);
     if (answer === undefined) return undefined;
     if (answer.status >= 300) throw new Ended(this.refusal(answer));
     return parsedAnswer(answer);

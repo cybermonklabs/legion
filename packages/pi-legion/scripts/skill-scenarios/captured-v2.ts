@@ -1,6 +1,6 @@
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import type { z } from "zod";
-import { declaredAt, isV2 } from "./dispatch-v2";
+import { declaredAt, ignoredKeys, isV2 } from "./dispatch-v2";
 import {
   documentsAtV1,
   included,
@@ -135,6 +135,10 @@ export function capturedAtV1(route: string, context: z.RefinementCtx): readonly 
   const refuse = (why: string) => context.addIssue({ code: "custom", message: `${route} ${why}` });
   if (routes.length === 0 || routes.some((path) => readAt(path) === undefined))
     refuse("has no /api/v1 read to capture at the case's time");
+  else if (routes.some((path) => ignoredKeys(path).length > 0))
+    refuse(
+      `needs ${routes.flatMap(ignoredKeys).join(" and ")}, which the /api/v1 read it is made of ignores`
+    );
   else if (unnamed !== undefined)
     refuse(
       `also needs ${unnamed}, which only its answer names; name the /api/v1 reads it is made of`

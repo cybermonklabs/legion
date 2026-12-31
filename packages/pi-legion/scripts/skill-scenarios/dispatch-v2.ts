@@ -133,6 +133,12 @@ export function declaredAt(method: string, pathname: string): FoundRoute | undef
   return declared[version](method, pathSegments(pathname));
 }
 
+export function ignoredKeys(path: string): string[] {
+  const { pathname, searchParams } = new URL(path, "http://localhost");
+  const query = declaredAt("GET", pathname)?.route[2].query;
+  return query === undefined ? [] : [...searchParams.keys()].filter((key) => !query.has(key));
+}
+
 export function isV2(path: string): boolean {
   return /^\/api\/v2(?:[/?]|$)/.test(path);
 }

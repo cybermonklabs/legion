@@ -718,6 +718,14 @@ const GAPS: readonly {
     answer: { items: [], total: 0 },
   },
   {
+    read: "/api/v2/issues?q=nothing-matches-this",
+    partial: [
+      ...recording,
+      capturedAnswer("/api/v1/issues?q=nothing-matches-this", listed),
+      capturedAnswer("/api/v1/issues?q=nothing-matches-this&limit=50", listed),
+    ],
+  },
+  {
     read: "/api/v2/lens-kinds",
     partial: [
       {
@@ -1197,8 +1205,8 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
         part === "blocks" ? blocks : { asks: [], markdown: "# Spec\n", token, version: 1 }
       )
     ),
-    capturedAnswer("/api/v1/artifacts/art-1/asks?thread=1", [
-      { ...ask, artifact_id: "art-1", issue_key: null, last_reply: null, thread },
+    capturedAnswer("/api/v1/artifacts/art-1/asks", [
+      { ...ask, artifact_id: "art-1", issue_key: null, last_reply: null },
     ]),
     capturedAnswer("/api/v1/artifacts/art-1/references", { outgoing: [], referenced_by: [] }),
     capturedAnswer("/api/v1/asks/open", openAsks),
@@ -1258,7 +1266,7 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     `${issueAt}/messages`,
     "/api/v2/artifacts/art-1",
     "/api/v2/artifacts/art-1?include=text,blocks",
-    "/api/v2/artifacts/art-1/asks?include=thread",
+    "/api/v2/artifacts/art-1/asks",
     "/api/v2/artifacts/art-1/references?direction=out",
     "/api/v2/artifacts/art-1/versions",
     "/api/v2/artifacts/art-1/versions/1?include=blocks",
@@ -1291,6 +1299,16 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
   ] as const)
     expect(() => RebuildCase.shape.dispatchReads.parse([read])).toThrow(
       `${read} also needs ${needs}, which only its answer names`
+    );
+  for (const [read, key] of [
+    ["/api/v2/issues?q=nothing-matches-this", "q"],
+    ["/api/v2/issues?key=DEMO-2", "key"],
+    ["/api/v2/projects/DEMO/artifacts?issue=DEMO-9", "issue"],
+    ["/api/v2/projects/DEMO/artifacts?reference=out", "reference"],
+    ["/api/v2/artifacts/art-1/asks?include=thread", "thread"],
+  ] as const)
+    expect(() => RebuildCase.shape.dispatchReads.parse([read])).toThrow(
+      `${read} needs ${key}, which the /api/v1 read it is made of ignores`
     );
 });
 
