@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -32,16 +33,17 @@ func TestTaskWorkflowImportGivesAPassItsHandoffHead(t *testing.T) {
 	opened := workflow.StepID(issue, 1, record.StepPlace{Task: "a", Kind: "step", Place: 2}, 0)
 	attested := []dispatch.WorkflowInput{{Attempt: implemented, Attests: true}}
 	for _, tc := range []struct {
-		name                    string
-		ended, handoff, verdict string
-		want                    string
-		inputs                  bool
-		sentBack                bool
-		wantInputs              []dispatch.WorkflowInput
+		name                              string
+		ended, recorded, handoff, verdict string
+		want                              string
+		inputs                            bool
+		sentBack                          bool
+		wantInputs                        []dispatch.WorkflowInput
 	}{
 		{name: "a pass whose phase row kept its head", handoff: head, want: head, inputs: true, wantInputs: attested},
 		{name: "a retry whose phase row kept its head", handoff: head, want: head, inputs: true, wantInputs: attested, sentBack: true},
 		{name: "a pass whose run kept its own commit", ended: other, handoff: head, want: other, inputs: true, wantInputs: attested},
+		{name: "a pass whose record kept its own commit", recorded: other, handoff: head, want: other, inputs: true, wantInputs: attested},
 		{name: "a pass whose phase row failed", handoff: head, verdict: "fail"},
 		{name: "a pass whose phase row kept no head"},
 	} {
@@ -68,8 +70,9 @@ func TestTaskWorkflowImportGivesAPassItsHandoffHead(t *testing.T) {
 				"claims":[{"token":%q,"role":"reviewer","session":%q,"generation":1,"state":"launching","serving_generation":1,"served_entry":0}],
 				"runs":[{"task":"a","kind":"step","place":1,"starts":%d,"generation":1,"run":"ended","claim":%q,"role":"implementer",
 					"started_at":"2026-12-27T21:00:00Z","end_commit":%q,
-					"record":{"id":%q,"type":"implementation","session":"ses_implementer_trc0ff1e-1","result":"passed","ended_at":"2026-12-27T22:00:00Z"}}%s]
-			}`, implementer, tc.handoff, tc.verdict, reviewer, reviewer, session, starts, implementer, tc.ended, implemented, earlier))}
+					"record":{"id":%q,"type":"implementation","session":"ses_implementer_trc0ff1e-1","result":"passed","ended_at":"2026-12-27T22:00:00Z",
+					"endCommit":%q}}%s]
+			}`, implementer, tc.handoff, tc.verdict, reviewer, reviewer, session, starts, implementer, tc.ended, implemented, tc.recorded, earlier))}
 			source, err := decodeTaskImportSource(issue, stage)
 			if err != nil {
 				t.Fatal(err)
@@ -83,8 +86,8 @@ func TestTaskWorkflowImportGivesAPassItsHandoffHead(t *testing.T) {
 				t.Fatalf("the import's attempts are %+v, want the implementer's pass %s with its report", imported.Attempts, implemented)
 			}
 			if pass.Report.Facts.Commit != tc.want {
-				t.Fatalf("the implementer's pass %s reports the commit %q, want %q: the phase row that finished it kept %q (verdict %q), its run %q",
-					implemented, pass.Report.Facts.Commit, tc.want, tc.handoff, tc.verdict, tc.ended)
+				t.Fatalf("the implementer's pass %s reports the commit %q, want %q: the phase row that finished it kept %q (verdict %q), its run %q, its record %q",
+					implemented, pass.Report.Facts.Commit, tc.want, tc.handoff, tc.verdict, tc.ended, tc.recorded)
 			}
 			if tc.sentBack {
 				first := findImportAttempt(imported.Attempts, firstPass)
@@ -107,5 +110,39 @@ func TestTaskWorkflowImportGivesAPassItsHandoffHead(t *testing.T) {
 					opened, review.Inputs, tc.wantInputs)
 			}
 		})
+	}
+}
+
+// A run at a running task's position is the step the import goes on with, not a pass before it: the
+// import gives it no head from its phase row, even when it ended passed and its row kept a head.
+func TestTaskWorkflowImportGivesNoHandoffHeadToARunAtThePosition(t *testing.T) {
+	t.Parallel()
+	const (
+		implementer = "legion-trc0ff1e-trc0ff1e-2-implementer"
+		reviewer    = "legion-trc0ff1e-trc0ff1e-2-reviewer"
+		head        = "3333333333333333333333333333333333333333"
+		reviewed    = "5555555555555555555555555555555555555555"
+	)
+	var source store.LegacyTaskSource
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+		"tasks":[{"task":"a","generation":1,"state":"running","running_kind":"step","position":2,"step_wait":"","plan_version":1}],
+		"phases":[
+			{"role":"implementer","claim":%q,"entry":0,"step_task":"a","step_place":1,"completed_at":"2026-12-27T22:00:00Z","handoff_commit":%q},
+			{"role":"reviewer","claim":%q,"entry":0,"step_task":"a","step_place":2,"completed_at":"2026-12-27T23:30:00Z","handoff_commit":%q}],
+		"runs":[
+			{"task":"a","kind":"step","place":1,"starts":1,"generation":1,"run":"ended","claim":%q,"role":"implementer",
+			 "started_at":"2026-12-27T21:00:00Z","record":{"result":"passed","ended_at":"2026-12-27T22:00:00Z"}},
+			{"task":"a","kind":"step","place":2,"starts":1,"generation":1,"run":"ended","claim":%q,"role":"reviewer",
+			 "started_at":"2026-12-27T23:00:00Z","record":{"result":"passed","ended_at":"2026-12-27T23:30:00Z"}}]
+	}`, implementer, head, reviewer, reviewed, implementer, reviewer)), &source); err != nil {
+		t.Fatal(err)
+	}
+	got := map[int]string{}
+	for _, run := range source.WithFinishedStepCommits(1).Runs {
+		got[run.Place] = run.EndCommit
+	}
+	if want := map[int]string{1: head, 2: ""}; !maps.Equal(got, want) {
+		t.Fatalf("the runs end at the commits %v by their place, want %v: the pass before the task's position 2 takes the head its phase row handed off, and the run at the position takes none",
+			got, want)
 	}
 }
