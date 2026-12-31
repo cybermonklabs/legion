@@ -581,29 +581,32 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 
 // TestADraftLeavesAConfirmedHoldAtItsHead: a draft holds nobody and shows the verdict of its
 // head's top subjects, so a draft at a ready pull request's head leaves a hold that the window
-// confirms there as it is. The head fails with the same title, with the draft and without it.
+// confirms there as it is. The head fails with the same title, with the draft and without it, and
+// the draft's own line names the holder too.
 //
 //   - With no queue cap, and under a cap of 1, 2 and 3: #1 at rank 40 and #3 at rank 50 are ready,
 //     #2 at rank 20 has its required checks unread, and #4 has its Dispatch issue unread. #3's
 //     landing adds a conflict to #1, so #1 holds #3, whatever is read of #2 and #4. Draft #9 at
 //     rank 50 is at #3's head. Under a cap the replay of the unread facts has more outcomes than
-//     it tries.
+//     it tries. With no cap the replay tries them all and #3 is Held, so that row is the control
+//     that passes with a window that counts the draft.
 //   - #2 at rank 10 holds ready #10 at rank 30, and the worker has not answered whether #10 adds
 //     a conflict to #3 at rank 20, whose required checks GitHub reported only at an older head.
 //     Draft #1 at rank 50 is at #10's head.
 //
 // A window that counts the draft as a pull request that can lift the hold makes the head
-// action_required.
+// action_required, and a draft line that does not show the confirmed hold says that the draft is
+// not judged.
 //
 // A read can still make a draft lift the hold where its GitHub facts or its stack are unread, so
 // beside such a draft the window does not confirm the hold, and the head is action_required. Draft
-// #1 at rank 5 whose state is unread or whose read is owed may be ready for review: it would then
-// rank above #2, and once the worker answers about #3, free #10's head. Draft #1 at rank 50 whose
-// stack is unread may be a layer of #2's stack: #10's head would then join that stack, and the
-// window does not ask whether a pull request conflicts with its own stack, so #2 would not hold
-// #10. Draft #1 whose stack is read but whose base branch, b4, is the head branch of no pull request
-// of the window may be such a layer too, since the window cannot see its landing run. A window that
-// counts only a draft's unread state confirms the hold beside the last three.
+// #1 at rank 5 whose state is unread or whose read is overdue may be ready for review: it would
+// then rank above #2, and once the worker answers about #3, free #10's head. Draft #1 at rank 50
+// whose stack is unread, beside #2 in GitHub's stack 7, may be a layer of that stack: #10's head
+// would then join it, and the window does not ask whether a pull request conflicts with its own
+// stack, so #2 would not hold #10. Draft #1 based on b4, which is the head branch of no pull
+// request of the window, may be a layer of #2's stack too, since the window cannot trace its stack
+// to main. A window that counts only a draft's unread state confirms the hold beside the last three.
 func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 	t.Parallel()
 	owed := time.Unix(1_700_000_000, 0).UTC()
@@ -612,17 +615,15 @@ func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 	readOwed := func(p *mergewindow.PullRequest) { p.ReadOwedSince = &owed }
 	stackUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }
 	type row struct {
-		name  string
-		prs   []mergewindow.PullRequest
-		draft mergewindow.PullRequest
-		limit int
-		edges []edge
-		// pending is whether the worker has not answered about the landing of #pull on #3.
+		name    string
+		prs     []mergewindow.PullRequest
+		draft   mergewindow.PullRequest
+		limit   int
+		edges   []edge
 		pending bool
 		pull    int
-		title   string
-		// lifts is whether the draft can lift the hold, so the hold is not confirmed beside it.
-		lifts bool
+		holder  int
+		lifts   bool
 	}
 	heldByRank := []mergewindow.PullRequest{
 		pull(1, issueAt("ACME", 40)),
@@ -635,45 +636,47 @@ func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 		pull(3, issueAt("ACME", 20), checksReadAtOlderHead),
 		pull(10, issueAt("ACME", 30)),
 	}
+	stacked := slices.Clone(unanswered)
+	stacked[0] = pull(2, issueAt("ACME", 10), layerOf(7, "main"))
 	var rows []row
 	for _, limit := range []int{0, 1, 2, 3} {
 		rows = append(rows, row{
 			name: fmt.Sprintf("a hold by rank beside unread facts of others, queue cap %d", limit), prs: heldByRank,
 			draft: pull(9, issueAt("ACME", 50), atHead(headOf(3)), draft), limit: limit,
-			edges: []edge{{headOf(3), headOf(1)}}, pull: 3, title: "Held by #1",
+			edges: []edge{{headOf(3), headOf(1)}}, pull: 3, holder: 1,
 		})
 	}
 	rows = append(rows,
 		row{
 			name: "a hold beside an unanswered question", prs: unanswered,
 			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft),
-			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, title: "Held by #2",
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2,
 		},
 		row{
 			name: "a hold beside an unanswered question and a draft whose state is unread", prs: unanswered,
 			draft: pull(1, issueAt("ACME", 5), atHead(headOf(10)), draft, stateUnread),
-			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, title: "Held by #2", lifts: true,
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, lifts: true,
 		},
 		row{
-			name: "a hold beside an unanswered question and a draft that owes a read", prs: unanswered,
+			name: "a hold beside an unanswered question and a draft whose read is overdue", prs: unanswered,
 			draft: pull(1, issueAt("ACME", 5), atHead(headOf(10)), draft, readOwed),
-			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, title: "Held by #2", lifts: true,
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, lifts: true,
 		},
 		row{
-			name: "a hold beside an unanswered question and a draft whose stack is unread", prs: unanswered,
-			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft, stackUnread),
-			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, title: "Held by #2", lifts: true,
+			name: "a hold beside an unanswered question and a draft whose stack is unread", prs: stacked,
+			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft, layerOf(7, "main"), stackUnread),
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, lifts: true,
 		},
 		row{
 			name: "a hold beside an unanswered question and a draft whose landing run is not shown", prs: unanswered,
 			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft, layerOf(7, "b4")),
-			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, title: "Held by #2", lifts: true,
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, lifts: true,
 		},
 	)
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			t.Parallel()
-			judge := func(prs ...mergewindow.PullRequest) (mergewindow.HeadVerdict, mergewindow.PullRequestVerdict) {
+			judge := func(number int, prs ...mergewindow.PullRequest) (mergewindow.HeadVerdict, mergewindow.PullRequestVerdict) {
 				t.Helper()
 				s := window(prs...)
 				if r.limit > 0 {
@@ -683,14 +686,16 @@ func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 				if r.pending {
 					delete(a, mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(r.pull), Protected: headOf(3)})
 				}
-				return verdictOf(t, mergewindow.Evaluate(s, a).Heads, r.pull)
+				return verdictOf(t, mergewindow.Evaluate(s, a).Heads, number)
 			}
-			wantHead, want := judge(r.prs...)
-			if wantHead.Conclusion != "failure" || wantHead.Title != r.title {
+			title := fmt.Sprintf("Held by #%d", r.holder)
+			wantHead, want := judge(r.pull, r.prs...)
+			if wantHead.Conclusion != "failure" || wantHead.Title != title {
 				t.Fatalf("without a draft, #%d's head = %s %q; want failure %q\nsummary:\n%s",
-					r.pull, wantHead.Conclusion, wantHead.Title, r.title, wantHead.Summary)
+					r.pull, wantHead.Conclusion, wantHead.Title, title, wantHead.Summary)
 			}
-			gotHead, got := judge(append(slices.Clone(r.prs), r.draft)...)
+			withDraft := append(slices.Clone(r.prs), r.draft)
+			gotHead, got := judge(r.pull, withDraft...)
 			if r.lifts {
 				if gotHead.Conclusion != "action_required" {
 					t.Fatalf("with draft #%d, which a read can make lift the hold, #%d's head = %s %q; want action_required, the hold not confirmed\nsummary:\n%s",
@@ -702,6 +707,10 @@ func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 				t.Fatalf("with draft #%d, #%d's head = %s %q, #%d kind %v with line %q; want %s %q, kind %v with line %q, as without it\nsummary:\n%s",
 					r.draft.Number, r.pull, gotHead.Conclusion, gotHead.Title, r.pull, got.Kind, got.Line,
 					wantHead.Conclusion, wantHead.Title, want.Kind, want.Line, gotHead.Summary)
+			}
+			if _, d := judge(r.draft.Number, withDraft...); !strings.Contains(d.Line, fmt.Sprintf("#%d merges first", r.holder)) {
+				t.Fatalf("draft #%d's line = %q; want it to show the hold by #%d, the verdict of #%d at its head\nsummary:\n%s",
+					r.draft.Number, d.Line, r.holder, r.pull, gotHead.Summary)
 			}
 		})
 	}
