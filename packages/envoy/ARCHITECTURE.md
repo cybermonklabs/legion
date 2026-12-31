@@ -157,6 +157,8 @@ The three share one module, which pins their dependency versions, and one image;
   A peer can write a copy of marked text with its mark, so one mark can cover several places.
   `pmdoc.PlaceFinder` gives the one place of a comment, a suggestion or an ask, or none, from the marked text, the row's quote and the block that the row names.
   Where only other blocks hold the quote, the marked text of the named block is the place if it and the quote share more than half of the words of each.
+  A comment can stand on several table cells, and then it names the block that holds them all, the row or the table.
+  A stretch of text never crosses the border of a table cell.
   A settlement, an upload, an accept, an issue's close and the backfills of block ids all ask it, so they agree on the place.
   It takes a marked piece of the quote for the whole quote around it, because the browser editor takes the mark off words that are cut and pasted back into a comment.
   A settlement decides once, on the text before it repairs the block ids: it takes the mark off all text outside the place, and where there is no place it takes off every mark and the row becomes an orphan.
