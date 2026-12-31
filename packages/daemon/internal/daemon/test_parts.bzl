@@ -78,6 +78,10 @@ _TREE_STOP = [
     "TestAWaitWakeHeldBeforeAStopTakesNoWorkAcrossARestartAndTheResume",
 ]
 
+_ACCEPTANCE_BRIEF = [
+    "TestTheAcceptanceBriefNamesBothCurrentPassReports",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -92,6 +96,7 @@ PART_TESTS = (
     + _HELD_SHUTDOWN
     + _TREE_STOP
     + _REAL_TASK_PROCESS
+    + _ACCEPTANCE_BRIEF
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -345,6 +350,23 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_acceptance_brief_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_ACCEPTANCE_BRIEF),
+        ],
+        deadline = 60,
+        images = [],
+        services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
     )
 
     go_test_part(
