@@ -22,6 +22,7 @@ const (
 	attributionPassFloor  = 110
 	attributionLaneFloor  = 100
 	attributionStageTitle = "loadgen run -attribution-stage"
+	attributionStageFork  = "-fork"
 	attributionPassesFile = "attribution-passes.json"
 )
 
@@ -114,8 +115,8 @@ func parseAttributionRepos(text string) ([]string, error) {
 var attributionStageIssueQuery = `
 	with recursive subjects as (select key from issues), ` + refs.IssueRepoTerms + `
 	select i.key from issues i ` + refs.IssueRepoJoin + `
-	where not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is null and ` + outsideProbeProjects("i.project_key") + `
-	order by i.project_key, i.number
+	where not ` + refs.IssueRepoTooDeep + ` and ` + outsideProbeProjects("i.project_key") + `
+	order by ` + refs.IssueRepoResolved + ` is not null, i.project_key, i.number
 	limit 1`
 
 const attributionStageLastNumber = `
@@ -130,7 +131,7 @@ const attributionStageInsert = `
 		attribution_title_keys, attribution_title_only_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
 		attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo)
 	select $1::text, n, $3::text, 'https://github.com/' || $1::text || '/pull/' || n, 'loadgen', now(), $2::text,
-		'{}', '{}', '{}', '{}', '{}', array[$2::text], '{}', $1::text
+		'{}', '{}', '{}', '{}', '{}', array[$2::text], '{}', $6::text
 	from generate_series($4::int, $5::int) n`
 
 func stageAttributionRows(ctx context.Context, tx pgx.Tx, repos []string, rows int) (string, error) {
@@ -142,9 +143,13 @@ func stageAttributionRows(ctx context.Context, tx pgx.Tx, repos []string, rows i
 	}
 	var issue string
 	if err := tx.QueryRow(ctx, attributionStageIssueQuery).Scan(&issue); errors.Is(err, pgx.ErrNoRows) {
-		return "", errors.New("the copy holds no issue of no repository, which a staged pull request would credit")
+		return "", errors.New("the copy holds no issue outside the probe's projects, which a staged pull request would credit")
 	} else if err != nil {
 		return "", fmt.Errorf("choose the issue the staged pull requests credit: %w", err)
+	}
+	repository, err := refs.IssueRepository(ctx, tx, issue)
+	if err != nil {
+		return "", fmt.Errorf("choose the head repository of the staged pull requests: %w", err)
 	}
 	for i, repo := range repos {
 		n := rows / len(repos)
@@ -158,7 +163,11 @@ func stageAttributionRows(ctx context.Context, tx pgx.Tx, repos []string, rows i
 		if err := tx.QueryRow(ctx, attributionStageLastNumber, repo).Scan(&last); err != nil {
 			return "", fmt.Errorf("read the last pull request number of %s: %w", repo, err)
 		}
-		if _, err := tx.Exec(ctx, attributionStageInsert, repo, issue, attributionStageTitle, last+1, last+n); err != nil {
+		head := repo
+		if repository != nil {
+			head += attributionStageFork
+		}
+		if _, err := tx.Exec(ctx, attributionStageInsert, repo, issue, attributionStageTitle, last+1, last+n, head); err != nil {
 			return "", fmt.Errorf("stage %d stored pull requests of %s: %w", n, repo, err)
 		}
 	}
