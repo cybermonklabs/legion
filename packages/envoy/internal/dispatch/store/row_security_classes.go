@@ -1166,6 +1166,7 @@ var RowSecurityClasses = RowSecurityList{
 	"user_sessions":                            {Class: RowSecurityNone},
 
 	"ask_answers":                        {Class: RowSecurityProject, View: true},
+	"ask_follows":                        {Class: RowSecurityProject, View: true},
 	"ci_lane_serving":                    {Class: RowSecurityNone, View: true},
 	"ci_receipt_uncovered":               {Class: RowSecurityServer, View: true},
 	"ci_repair_needs":                    {Class: RowSecurityOwned, View: true},

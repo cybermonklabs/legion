@@ -63,6 +63,7 @@ func TestAFollowMarksTheFollowerRowAnEarlierBuildWroteWithNoNode(t *testing.T) {
 	if len(stated) != 1 || !stated[0].Asserted || !stated[0].At.Equal(since) {
 		t.Fatalf("the ask's node states followed_by to %s as %+v, want one assertion at the row's since, %s", who.ID, stated, since)
 	}
+	requireFollowsOfGraph(t, database, "the follow that marks the row")
 }
 
 func TestAFollowWhoseStatementDisagreesWithItsPlanIsRefusedWithoutTheSession(t *testing.T) {

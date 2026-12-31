@@ -67,6 +67,9 @@ _ONE_SOURCE = [
     "TestOneSourceFactsAskAnswersFollowTheGraphWhereTheRowDiffers",
     "TestOneSourceFactsAskAnswersKeepEachMemberOfTheRow",
     "TestOneSourceFactsAskAnswersReadTheGraphByTheQuestion",
+    "TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers",
+    "TestOneSourceFactsAskFollowsListWhoTheTableLists",
+    "TestOneSourceFactsAskFollowsReadTheirQuestionOrTheirSessionAlone",
 ]
 
 go_test(
@@ -75,6 +78,7 @@ go_test(
         "answer_act_test.go",
         "answer_event_test.go",
         "ask_answers_test.go",
+        "ask_follows_test.go",
         "follow_caused_test.go",
         "follower_row_mark_test.go",
         "followers_lock_steps_test.go",

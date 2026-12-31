@@ -1,0 +1,275 @@
+package asks
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+func followsIn(t *testing.T, q store.Queryer, relation string) []string {
+	t.Helper()
+	var follows []string
+	if err := q.QueryRow(context.Background(), `
+		select coalesce(array_agg(session_id || ' follows ' || ask_id || ' since ' || since order by session_id, ask_id), '{}')
+		from `+relation).Scan(&follows); err != nil {
+		t.Fatalf("read who follows what from %s: %v", relation, err)
+	}
+	return follows
+}
+
+func requireFollowsOfGraph(t *testing.T, database *store.Store, after string) []string {
+	t.Helper()
+	table, graph := followsIn(t, database.Pool, "ask_followers"), followsIn(t, database.Pool, "ask_follows")
+	if !slices.Equal(graph, table) {
+		t.Errorf("after %s ask_follows lists\n%s\nand ask_followers\n%s", after, strings.Join(graph, "\n"), strings.Join(table, "\n"))
+	}
+	return graph
+}
+
+func changeFollow(t *testing.T, database *store.Store, what string, change func(context.Context, transaction) (Following, error)) {
+	t.Helper()
+	x := begin(t, database)
+	following, err := change(context.Background(), x)
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	if following.Changed {
+		x.wrote(Ask{}, following.Event(), nil)
+	}
+	x.commit()
+}
+
+func TestOneSourceFactsAskFollowsListWhoTheTableLists(t *testing.T) {
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	facts.LetRowsDiffer(t, database.Pool)
+	reader := model.Actor{Kind: "session", ID: "reader"}
+	asked := question("Who follows?")
+	asked.At = time.Date(2026, 12, 30, 10, 11, 12, 123456000, time.UTC)
+	byPerson := question("Who else?")
+	byPerson.Author = alice
+	first, second := seedAsk(t, database, asked), seedAsk(t, database, byPerson)
+	requireFollowsOfGraph(t, database, "two new questions")
+
+	follow := func(ask string) func(context.Context, transaction) (Following, error) {
+		return func(ctx context.Context, x transaction) (Following, error) {
+			return Follow(ctx, x.unsent, x.lock, ask, reader.ID, alice, followLockAt)
+		}
+	}
+	unfollow := func(session string) func(context.Context, transaction) (Following, error) {
+		return func(ctx context.Context, x transaction) (Following, error) {
+			return Unfollow(ctx, x.unsent, x.lock, first, session, alice, followLockAt)
+		}
+	}
+	var before []string
+	for _, step := range []struct {
+		name    string
+		change  func(context.Context, transaction) (Following, error)
+		follows []string
+		moves   bool
+	}{
+		{"a follow", follow(first), []string{"reader " + first, "worker " + first}, true},
+		{"a follow of a session that follows", follow(first), []string{"reader " + first, "worker " + first}, false},
+		{"an unfollow", unfollow(reader.ID), []string{"worker " + first}, true},
+		{"a follow after the unfollow", follow(first), []string{"reader " + first, "worker " + first}, true},
+		{"a second unfollow", unfollow(reader.ID), []string{"worker " + first}, true},
+		{"a second follow after an unfollow", follow(first), []string{"reader " + first, "worker " + first}, true},
+		{"an unfollow of the author", unfollow(worker.ID), []string{"reader " + first}, true},
+		{"a follow by a reply", func(ctx context.Context, x transaction) (Following, error) {
+			return FollowAuthor(ctx, x.unsent, x.lock, second, worker, followLockAt)
+		}, []string{"reader " + first, "worker " + second}, true},
+	} {
+		changeFollow(t, database, step.name, step.change)
+		listed := requireFollowsOfGraph(t, database, step.name)
+		var follows []string
+		for _, follow := range listed {
+			relation, _, _ := strings.Cut(follow, " since ")
+			follows = append(follows, strings.Replace(relation, " follows ", " ", 1))
+		}
+		if !slices.Equal(follows, step.follows) {
+			t.Errorf("after %s ask_follows lists %q, want %q", step.name, follows, step.follows)
+		}
+		if moved := !slices.Equal(listed, before); before != nil && moved != step.moves {
+			t.Errorf("after %s ask_follows lists %q, and before it %q", step.name, listed, before)
+		}
+		before = listed
+	}
+}
+
+func TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	facts.LetRowsDiffer(t, database.Pool)
+	ask := seedAsk(t, database, question("Who follows?"))
+	const withoutNode = "00000000-0000-4000-8000-000000000001"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into asks (id, issue_key, author, question) values ($1, 'FLOCK-1', '{"kind":"user","id":"alice"}', 'Who?')`, withoutNode); err != nil {
+		t.Fatal(err)
+	}
+	follow := func(ask, session string) func(*testing.T) {
+		return func(t *testing.T) {
+			changeFollow(t, database, "a follow", func(ctx context.Context, x transaction) (Following, error) {
+				return Follow(ctx, x.unsent, x.lock, ask, session, alice, followLockAt)
+			})
+		}
+	}
+	byHand := func(statement string, args ...any) func(*testing.T) {
+		return func(t *testing.T) {
+			if changed, err := database.Pool.Exec(ctx, statement, args...); err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("%d rows changed, %v", changed.RowsAffected(), err)
+			}
+		}
+	}
+	long := strings.Repeat("s", graphstore.MaxAddressBytes+1)
+	for _, change := range []struct {
+		name                         string
+		make                         func(*testing.T)
+		ask, session                 string
+		listedByTable, listedByGraph bool
+	}{
+		{"a session whose node is gone", byHand(`update graph_nodes set state = 'gone' where kind = 'session' and id = $1`, worker.ID),
+			ask, worker.ID, true, true},
+		{"a session whose node is missing", byHand(`delete from graph_nodes where kind = 'session' and id = $1`, worker.ID),
+			ask, worker.ID, true, true},
+		{"a session whose id is too long for a node", follow(ask, long), ask, long, true, false},
+		{"a question that has no node", follow(withoutNode, "reader"), withoutNode, "reader", true, false},
+		{"a follow that the graph has ended", byHand(`
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, false
+			from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'followed_by' and to_id = $2`, ask, worker.ID),
+			ask, worker.ID, true, false},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			change.make(t)
+			follows := change.session + " follows " + change.ask + " since "
+			for relation, listed := range map[string]bool{"ask_followers": change.listedByTable, "ask_follows": change.listedByGraph} {
+				if got := slices.ContainsFunc(followsIn(t, database.Pool, relation), func(follow string) bool {
+					return strings.HasPrefix(follow, follows)
+				}); got != listed {
+					t.Errorf("%s lists the follow: %t, want %t", relation, got, listed)
+				}
+			}
+		})
+	}
+}
+
+func letPoliciesHoldAsksAndFacts(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, table := range []string{"asks", "graph_tuples"} {
+		rule, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, "", store.RowSecurityViewer{
+			Projects: "(select public.dispatch_viewer_projects())",
+			Open:     "(select public.dispatch_viewer_open())",
+			Parties:  "(select public.dispatch_viewer_parties())",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(context.Background(), `
+			alter table `+table+` enable row level security;
+			create policy viewer on `+table+` to dispatch_app using (`+rule+`)`); err != nil {
+			t.Fatalf("protect %s: %v", table, err)
+		}
+	}
+}
+
+func requireFollowsReadByKey(t testing.TB, subject string, plan json.RawMessage) {
+	t.Helper()
+	for _, relation := range []string{"asks", "graph_tuples"} {
+		if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, relation); len(unkeyed) > 0 {
+			t.Errorf("%s reads all of %s through %s:\n%s", subject, relation, strings.Join(unkeyed, ", "), explaintest.Outline(t, plan))
+		}
+		reads := 0
+		for _, scan := range explaintest.IndexScans(t, plan) {
+			if !strings.HasPrefix(scan.Index, relation) {
+				continue
+			}
+			reads++
+			if !strings.Contains(scan.Cond, "id = ") {
+				t.Errorf("%s reads %s on %q, which names no question and no session:\n%s", subject, scan, scan.Cond, explaintest.Outline(t, plan))
+			}
+		}
+		if reads == 0 {
+			t.Errorf("%s reads no index of %s:\n%s", subject, relation, explaintest.Outline(t, plan))
+		}
+	}
+}
+
+func TestOneSourceFactsAskFollowsReadTheirQuestionOrTheirSessionAlone(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	letPoliciesHoldAsksAndFacts(t, database)
+	for _, statement := range []string{
+		`alter table asks disable trigger user`,
+		`alter table graph_tuples disable trigger user`,
+		`insert into asks (issue_key, author, question, project_key)
+		 select 'FLOCK-1', '{"kind":"user","id":"alice"}', 'question ' || n, 'FLOCK' from generate_series(1, 5000) n`,
+		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted,
+		                           project_key, target_project_keys, target_owner_required, target_parties)
+		 select 'ask', k.id::text, 'followed_by', 'session', 'follower-' || (n * 7 + s * 13) % 400, now(), '{"kind":"user","id":"alice"}', 0, true,
+		        'FLOCK', '{}', false, '{}'
+		 from (select id, row_number() over (order by question) as n from asks) k, generate_series(1, 2) s`,
+		`analyze asks, graph_tuples`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var questions, nobody []string
+	if err := database.Pool.QueryRow(ctx, `
+		select (select array_agg(id::text) from (select id from asks order by question limit 20) k),
+		       (select array_agg('nobody-' || n) from generate_series(1, 100) n)`).Scan(&questions, &nobody); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Release()
+	list := func(values []string) string { return "'{" + strings.Join(values, ",") + "}'" }
+	for _, login := range []struct {
+		name     string
+		settings []string
+	}{
+		{"owner", nil},
+		{"server", []string{"set local role dispatch_app", "set local dispatch.viewer_sees = 'FLOCK'"}},
+	} {
+		for _, read := range []struct {
+			name, statement, parameter, literal string
+			argument                            any
+		}{
+			{"question", `select session_id, since from ask_follows where ask_id = $1::text::uuid`, "text", "'" + questions[0] + "'", questions[0]},
+			{"questions", `select ask_id, session_id, since from ask_follows where ask_id = any($1::uuid[])`, "uuid[]", list(questions), questions},
+			{"session", `select ask_id from ask_follows where session_id = $1`, "text", "'follower-7'", "follower-7"},
+			{"unknown", `
+				select asked.id from unnest($1::text[]) asked (id)
+				where asked.id = '' or exists (select from ask_follows f where f.session_id = asked.id)`, "text[]", list(nobody), nobody},
+		} {
+			for mode, plan := range map[string]json.RawMessage{
+				"custom": explaintest.AnalyzedPlanUnder(t, ctx, connection, read.statement, login.settings, read.argument),
+				"generic": explaintest.AnalyzedGenericPlan(t, ctx, connection, "ask_follows_"+login.name+"_"+read.name, read.statement,
+					[]string{read.parameter}, []string{read.literal}, login.settings...),
+			} {
+				subject := fmt.Sprintf("the %s plan of the %s's read by %s", mode, login.name, read.name)
+				requireFollowsReadByKey(t, subject, plan)
+				explaintest.LogPlan(t, subject, plan)
+			}
+		}
+	}
+	control := explaintest.AnalyzedPlanUnder(t, ctx, connection, `select ask_id, session_id, since from ask_follows`, nil)
+	explaintest.RequireControlFails(t, "the reads", "for every follow", "a read by its key from a read of the whole table", control, func(t testing.TB) {
+		requireFollowsReadByKey(t, "the control", control)
+	})
+}

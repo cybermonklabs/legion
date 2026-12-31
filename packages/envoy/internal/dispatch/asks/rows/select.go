@@ -340,7 +340,7 @@ func Seen(viewer string, columns ...Column) string {
 		where `+access.OwnedRowClause(ownerProject, documentSession, viewer), columns)
 }
 
-var presentTables = regexp.MustCompile(`\bfrom (asks|ask_answers|issues|artifacts|projects|comments|graph_tuples|artifact_deletions) `)
+var presentTables = regexp.MustCompile(`\bfrom (asks|ask_answers|ask_follows|issues|artifacts|projects|comments|graph_tuples|artifact_deletions) `)
 
 // Now makes a select of this package read the present tables while the request reads a past time.
 func Now(selected string) string {
