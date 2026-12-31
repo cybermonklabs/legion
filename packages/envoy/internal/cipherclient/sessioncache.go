@@ -3,20 +3,25 @@ package cipherclient
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
-const sessionCacheVersion = 1
+const sessionCacheVersion = 2
+const sessionCacheEntryLimit = 256 << 10
 const sessionReadLeastLife = 5 * time.Minute
 
 type sessionCacheKey struct {
@@ -31,13 +36,24 @@ type sessionCacheKey struct {
 
 func (k sessionCacheKey) name() string {
 	data, _ := json.Marshal(k)
-	digest := sha256.Sum256(data)
+	return sessionDigest(string(data))
+}
+
+func sessionDigest(value string) string {
+	digest := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(digest[:])
 }
 
 type sessionCacheLookup struct {
 	dir string
 	key sessionCacheKey
+	log *slog.Logger
+}
+
+func (l sessionCacheLookup) failed(operation string, err error) {
+	if l.log != nil && err != nil {
+		l.log.Warn("session cache operation failed", "operation", operation)
+	}
 }
 
 type sessionAccess struct {
@@ -58,6 +74,8 @@ type sessionCacheEntry struct {
 	Token        sessionCacheToken `json:"token"`
 	TradeSession string            `json:"trade_session"`
 	Key          []byte            `json:"key"`
+	ProofKey     string            `json:"proof_key_thumbprint"`
+	TokenDigest  string            `json:"access_token_digest"`
 }
 
 type sessionCacheToken struct {
@@ -102,31 +120,32 @@ type lockedSessionCache struct {
 }
 
 func (c *lockedSessionCache) close() {
-	_ = c.lock.Close()
-	_ = c.root.Close()
+	c.lookup.failed("close lock", c.lock.Close())
+	c.lookup.failed("close directory", c.root.Close())
 }
 
-func (c *lockedSessionCache) load() *sessionCacheEntry {
-	file := openSessionCacheFile(c.root, c.name, os.O_RDONLY)
+func (c *lockedSessionCache) load(name string) *sessionCacheEntry {
+	file := openSessionCacheFile(c.root, name, os.O_RDONLY, c.lookup)
 	if file == nil {
 		return nil
 	}
-	defer file.Close()
-	data, err := io.ReadAll(file)
+	defer func() { c.lookup.failed("close entry", file.Close()) }()
+	data, err := io.ReadAll(io.LimitReader(file, sessionCacheEntryLimit+1))
 	if err != nil {
+		c.lookup.failed("read entry", err)
 		return nil
 	}
 	var entry sessionCacheEntry
-	if json.Unmarshal(data, &entry) != nil || entry.sessionCacheKey != c.lookup.key ||
-		!validFileAccessToken(entry.Token.AccessToken) || !strings.EqualFold(entry.Token.TokenType, "DPoP") {
+	if len(data) > sessionCacheEntryLimit || !uniqueJSON(data) || json.Unmarshal(data, &entry) != nil {
 		return nil
 	}
 	return &entry
 }
 
 func (c *lockedSessionCache) live(now time.Time, refused string) *sessionAccess {
-	entry := c.load()
-	if entry == nil || entry.Token.AccessToken == refused {
+	entry := c.load(c.name)
+	if entry == nil || entry.sessionCacheKey != c.lookup.key || entry.Token.AccessToken == refused ||
+		c.refusedOnDisk(entry.Token.AccessToken) {
 		return nil
 	}
 	token := entry.Token.restore()
@@ -135,43 +154,185 @@ func (c *lockedSessionCache) live(now time.Time, refused string) *sessionAccess 
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(entry.Key)
 	key, ok := parsed.(*ecdsa.PrivateKey)
-	if err != nil || !ok || key.Curve != elliptic.P256() {
+	if err != nil || !ok || key.Curve != elliptic.P256() || !entry.matchesToken(key) {
 		return nil
 	}
 	return &sessionAccess{token: token, key: key, session: entry.TradeSession, cache: c.lookup}
 }
 
+func (e *sessionCacheEntry) matchesToken(key *ecdsa.PrivateKey) bool {
+	raw := e.Token.AccessToken
+	if e.TradeSession != e.Session || !validFileAccessToken(raw) || !strings.EqualFold(e.Token.TokenType, "DPoP") ||
+		e.TokenDigest != e.Token.digest() || (e.Scope == oauthwire.ScopeRead && !asksForRead(e.Token.Scope)) {
+		return false
+	}
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil || thumbprint != e.ProofKey {
+		return false
+	}
+	if strings.Count(raw, ".") != 2 {
+		return true
+	}
+	claims := sessionJWTPayload(raw)
+	var bound struct {
+		Confirmation struct {
+			Thumbprint string `json:"jkt"`
+		} `json:"cnf"`
+		Session string   `json:"session"`
+		Scope   *string  `json:"scope"`
+		Scopes  []string `json:"scp"`
+	}
+	if !uniqueJSON(claims) || json.Unmarshal(claims, &bound) != nil || bound.Confirmation.Thumbprint != thumbprint ||
+		(e.TradeSession != "" && bound.Session != e.TradeSession) {
+		return false
+	}
+	want := strings.Fields(e.Token.Scope)
+	slices.Sort(want)
+	if bound.Scope != nil {
+		got := strings.Fields(*bound.Scope)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			return false
+		}
+	}
+	slices.Sort(bound.Scopes)
+	if bound.Scopes != nil {
+		return slices.Equal(bound.Scopes, want)
+	}
+	return bound.Scope != nil || len(want) == 0
+}
+
+func (t sessionCacheToken) digest() string {
+	return sessionDigest(t.AccessToken + "\x00" + t.Scope)
+}
+
+func sessionJWTPayload(raw string) []byte {
+	header, rest, ok := strings.Cut(raw, ".")
+	payload, signature, signed := strings.Cut(rest, ".")
+	if !ok || !signed || header == "" || signature == "" || strings.Contains(signature, ".") {
+		return nil
+	}
+	claims, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return nil
+	}
+	return claims
+}
+
+func (c *lockedSessionCache) refusedOnDisk(token string) bool {
+	var marked [sha256.Size * 2]byte
+	n, err := c.lock.ReadAt(marked[:], 0)
+	if err == io.EOF && n == 0 {
+		return false
+	}
+	if err != nil {
+		c.lookup.failed("read rejected token marker", err)
+		return true
+	}
+	return string(marked[:]) == sessionDigest(token)
+}
+
 func (c *lockedSessionCache) store(access *sessionAccess) {
 	key, err := x509.MarshalPKCS8PrivateKey(access.key)
 	if err != nil {
+		c.lookup.failed("encode proof key", err)
 		return
 	}
-	data, err := json.Marshal(sessionCacheEntry{
+	thumbprint, err := proof.Thumbprint(&access.key.PublicKey)
+	if err != nil {
+		c.lookup.failed("compute proof key thumbprint", err)
+		return
+	}
+	entry := sessionCacheEntry{
 		sessionCacheKey: c.lookup.key,
 		Token:           cacheSessionToken(access.token), TradeSession: access.session, Key: key,
-	})
-	if err != nil {
+		ProofKey: thumbprint,
+	}
+	entry.TokenDigest = entry.Token.digest()
+	if !entry.matchesToken(access.key) {
 		return
 	}
-	name := ".token-" + rand.Text() + ".tmp"
+	data, err := json.Marshal(entry)
+	if err != nil {
+		c.lookup.failed("encode entry", err)
+		return
+	}
+	if len(data) > sessionCacheEntryLimit {
+		return
+	}
+	name := c.name + ".tmp"
+	if !c.remove(name) {
+		return
+	}
 	file, err := c.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
+		c.lookup.failed("open temporary entry", err)
 		return
 	}
-	defer c.root.Remove(name)
-	if err = file.Chmod(0600); err == nil {
+	renamed := false
+	defer func() {
+		if !renamed {
+			c.remove(name)
+		}
+	}()
+	chmodErr := file.Chmod(0600)
+	c.lookup.failed("chmod temporary entry", chmodErr)
+	if chmodErr == nil {
 		_, err = file.Write(data)
+		c.lookup.failed("write temporary entry", err)
+		if err == nil {
+			err = file.Sync()
+			c.lookup.failed("sync temporary entry", err)
+		}
 	}
-	if err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil && closeErr == nil {
-		_ = c.root.Rename(name, c.name)
+	closeErr := file.Close()
+	c.lookup.failed("close temporary entry", closeErr)
+	if chmodErr == nil && err == nil && closeErr == nil {
+		err = c.root.Rename(name, c.name)
+		c.lookup.failed("rename entry", err)
+		renamed = err == nil
+		if renamed {
+			c.sync()
+		}
 	}
 }
 
-func (c *lockedSessionCache) drop(token string) {
-	if entry := c.load(); entry != nil && entry.Token.AccessToken == token {
-		_ = c.root.Remove(c.name)
+func (c *lockedSessionCache) remove(name string) bool {
+	err := c.root.Remove(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
 	}
+	c.lookup.failed("remove entry", err)
+	return err == nil
+}
+
+func (c *lockedSessionCache) sync() {
+	dir, err := c.root.Open(".")
+	if err != nil {
+		c.lookup.failed("open directory for sync", err)
+		return
+	}
+	c.lookup.failed("sync directory", dir.Sync())
+	c.lookup.failed("close synced directory", dir.Close())
+}
+
+func (c *lockedSessionCache) drop(token string) {
+	entry := c.load(c.name)
+	if entry != nil && entry.Token.AccessToken != token {
+		return
+	}
+	if entry != nil && c.remove(c.name) {
+		c.sync()
+		return
+	}
+	if _, err := c.lock.WriteAt([]byte(sessionDigest(token)), 0); err != nil {
+		c.lookup.failed("write rejected token marker", err)
+		if file := openSessionCacheFile(c.root, c.name, os.O_WRONLY, c.lookup); file != nil {
+			c.lookup.failed("truncate rejected entry", file.Truncate(0))
+			c.lookup.failed("sync truncated entry", file.Sync())
+			c.lookup.failed("close rejected entry", file.Close())
+		}
+		return
+	}
+	c.lookup.failed("sync rejected token marker", c.lock.Sync())
 }

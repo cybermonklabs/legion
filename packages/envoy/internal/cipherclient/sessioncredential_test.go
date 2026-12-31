@@ -24,8 +24,6 @@ func credentialFixture(t *testing.T, cfg SessionCredentialConfig) *SessionCreden
 	if err != nil {
 		t.Fatal("construct session credential")
 	}
-	c.brokerRoute = func(func(string) string) error { return nil }
-	c.principal = func(getenv func(string) string) (string, error) { return getenv("TEST_PRINCIPAL"), nil }
 	c.newClient = func(_ context.Context, getenv func(string) string, own string, read *ReadTrade, opts SessionClientOptions) (*SessionClient, error) {
 		session := own
 		if session == "" {
@@ -37,7 +35,7 @@ func credentialFixture(t *testing.T, cfg SessionCredentialConfig) *SessionCreden
 			config.AsOf = read.AsOf
 		}
 		client, err := New(config)
-		return &SessionClient{Client: client, Session: session}, err
+		return &SessionClient{Client: client, Session: session, cachePrincipal: sessionDigest(getenv("TEST_PRINCIPAL"))}, err
 	}
 	return c
 }
@@ -209,7 +207,7 @@ func TestSessionCredentialReplaysOnlyAnInactiveTokenAndReplayableBody(t *testing
 					t.Error("the transport did not present the complete request body")
 				}
 				if len(seen) == 1 || tc.refuseAgain {
-					return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(refusal))}, nil
+					return &http.Response{StatusCode: 401, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(refusal))}, nil
 				}
 				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 			})
@@ -254,6 +252,35 @@ func TestSessionCredentialReplaysOnlyAnInactiveTokenAndReplayableBody(t *testing
 				t.Error("could not use the credential after refusal")
 			}
 		})
+	}
+}
+
+func TestSessionCacheAuditInactiveAnswerClassification(t *testing.T) {
+	t.Parallel()
+	const inactive = `{"code":"BROKER_TOKEN_NOT_ACTIVE"}`
+	for _, tc := range []struct {
+		name, mediaType, answer string
+		want                    bool
+	}{
+		{"json", "application/json; charset=utf-8", inactive, true},
+		{"text", "text/plain", inactive, false},
+		{"missing media type", "", inactive, false},
+		{"duplicate code", "application/json", `{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}`, false},
+		{"duplicate nested member", "application/json", `{"code":"BROKER_TOKEN_NOT_ACTIVE","details":{"x":1,"x":2}}`, false},
+		{"wrong member case", "application/json", `{"Code":"BROKER_TOKEN_NOT_ACTIVE"}`, false},
+	} {
+		resp := &http.Response{
+			StatusCode: 401, Header: http.Header{"Content-Type": {tc.mediaType}},
+			Body: io.NopCloser(strings.NewReader(tc.answer)),
+		}
+		if got := refusedAsNotActive(resp); got != tc.want {
+			t.Errorf("%s recognized as inactive = %t, want %t", tc.name, got, tc.want)
+		}
+		data, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || string(data) != tc.answer {
+			t.Errorf("%s response body was not preserved", tc.name)
+		}
 	}
 }
 
