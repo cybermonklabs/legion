@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const (
@@ -607,7 +608,7 @@ func TestTheScratchBranchHoldsTheWorkflowAndIsOfOneCommit(t *testing.T) {
 	_, stdout, _ := c.run()
 	branch := "20261210000000_baseline-" + c.git("rev-parse", "--short=12", "HEAD") + "-cold-migration-calibration"
 	hook := filepath.Join(c.dir, ".git", "hooks", "pre-commit")
-	if err := errors.Join(os.MkdirAll(filepath.Dir(hook), 0o755), os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755)); err != nil {
+	if err := errors.Join(os.MkdirAll(filepath.Dir(hook), 0o755), testexec.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755)); err != nil {
 		t.Fatal(err)
 	}
 	c.runLines(stdout, "!scratch=")

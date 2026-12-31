@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const (
@@ -521,7 +522,7 @@ func TestTheClientProgramsAreOfPostgres18(t *testing.T) {
 	}
 	dir := t.TempDir()
 	for name, script := range programs {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		if err := testexec.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -692,7 +693,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 
 	t.Run("a client program of another version, and two that are absent", func(t *testing.T) {
 		older := filepath.Join(t.TempDir(), "pg_dump")
-		if err := os.WriteFile(older, []byte("#!/bin/sh\necho 'pg_dump (PostgreSQL) 17.5'\n"), 0o755); err != nil {
+		if err := testexec.WriteFile(older, []byte("#!/bin/sh\necho 'pg_dump (PostgreSQL) 17.5'\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		c.lookPath = func(program string) (string, error) {

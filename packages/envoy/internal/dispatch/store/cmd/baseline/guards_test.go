@@ -17,6 +17,7 @@ import (
 
 	"fmt"
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
+	"github.com/sjawhar/envoy/testexec"
 	"regexp"
 )
 
@@ -236,7 +237,7 @@ func TestACutWhoseMachineFailsChangesNoFile(t *testing.T) {
 			programs := t.TempDir()
 			fails := filepath.Join(programs, "fails")
 			script := "#!/bin/sh\nif [ -e '" + fails + "' ] && [ \"$1\" != --version ]; then echo 'example failure of pg_dump' >&2; exit 1; fi\nexec '" + dump + "' \"$@\"\n"
-			if err := os.WriteFile(filepath.Join(programs, "pg_dump"), []byte(script), 0o755); err != nil {
+			if err := testexec.WriteFile(filepath.Join(programs, "pg_dump"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -439,7 +440,7 @@ func newCountedGit(t *testing.T) countedGit {
 	}
 	g := countedGit{t: t, dir: t.TempDir()}
 	script := "#!/bin/sh\ndir='" + g.dir + "'\necho \"$*\" >> \"$dir/calls\"\nif [ \"$(wc -l < \"$dir/calls\")\" -eq \"$(cat \"$dir/fails\")\" ]; then echo 'example failure of git' >&2; exit 128; fi\nexec '" + git + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(g.dir, "git"), []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(g.dir, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	g.calls(0, func() {})
@@ -636,7 +637,7 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 			"remote": "shift; echo \"$*\" | sed 's/  */ /g; s/ $//' >> '" + log + "'",
 			"gh":     "echo \"$4\" >> '" + log + ".comments'",
 		} {
-			if err := os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			if err := testexec.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
