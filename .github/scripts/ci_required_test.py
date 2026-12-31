@@ -202,9 +202,7 @@ esac
 exit "${STATUS:-0}"
 ''')
         (self.root / 'bazel').chmod(0o755)
-        selector = SCRIPT.read_text().replace(
-            'KNOWN_FAILURES = {', "KNOWN_FAILURES = {'//scripts:known_failure',", 1)
-        self.write('.github/scripts/ci-required.py', selector)
+        self.write_selector()
         self.write('.github/changelog-packages', 'packages/envoy\nplugins/one\n')
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
@@ -214,6 +212,23 @@ exit "${STATUS:-0}"
         notes = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
         self.results(f'sh_test rule {notes}', path='notes')
         self.base = self.commit()
+
+    def write_selector(self, *, known_failures=('//scripts:known_failure',), demotion_exceptions=()):
+        settings = {
+            'GAZELLE_TEST': '//:gazelle_test',
+            'NOTE_CHECK': '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test',
+            'KNOWN_FAILURES': set(known_failures),
+            'DEMOTION_EXCEPTIONS': set(demotion_exceptions),
+        }
+        source = SCRIPT.read_text()
+        lines = source.splitlines(keepends=True)
+        for statement in reversed(ast.parse(source).body):
+            if isinstance(statement, ast.Assign) and isinstance(statement.targets[0], ast.Name):
+                name = statement.targets[0].id
+                if name in settings:
+                    lines[statement.lineno - 1:statement.end_lineno] = [f'{name} = {settings.pop(name)!r}\n']
+        self.assertEqual({}, settings)
+        self.write('.github/scripts/ci-required.py', ''.join(lines))
 
     def write(self, path, data=''):
         file = self.root / path
@@ -706,10 +721,7 @@ sh_test rule //pkg/nested:unit
         self.assertNotIn(':all', query)
 
     def test_required_selection_without_known_failures(self):
-        selector, count = re.subn(r"(?m)^(KNOWN_FAILURES = \{\n)(?:    '//.*',\n)*(?=^})",
-                                  r'\1', SCRIPT.read_text())
-        self.assertEqual(1, count)
-        self.write('.github/scripts/ci-required.py', selector)
+        self.write_selector(known_failures=())
         self.base = self.commit()
         self.write('scripts/new')
         head = self.commit()
@@ -729,15 +741,11 @@ sh_test rule //pkg/nested:unit
         self.assertNotIn('//:gazelle_test', (self.root / 'query').read_text())
 
     def test_missing_gazelle_label_fails_selection(self):
-        rule = 'workspace_gazelle_test rule //:gazelle_test'
-        self.results(rule, path='gazelle')
-        self.base = self.commit()
         self.write('BUILD.bazel', '# renamed the Gazelle target\n')
         self.write('missing-gazelle')
         head = self.commit()
         rows = 'source file //:BUILD.bazel\nsource file //scripts:BUILD\n'
         self.comparison(rows)
-        self.results(rows + 'workspace_gazelle_test rule //:gazelle_renamed\n', path='present')
         self.assertIn("no such target '//:gazelle_test'", self.select(head, rows, fails=True).stderr)
 
     def test_gazelle_made_manual_fails_selection(self):
@@ -752,18 +760,18 @@ sh_test rule //pkg/nested:unit
         rows = 'source file //pkg:BUILD.bazel\n'
         self.comparison(rows)
         self.results('source file //:BUILD.bazel\n' + rule, tags, path='present')
-        self.assertIn('Required test is no longer small and nonmanual: //:gazelle_test',
-                      self.select(head, rows, fails=True).stderr)
+        result = self.select(head, rows, fails=True)
+        self.assertIn('Required test is not a small nonmanual test rule: //:gazelle_test', result.stderr)
+        self.assertIn('first merge a selector that names the new test', result.stderr)
+        self.assertNotIn('DEMOTION_EXCEPTIONS', result.stderr)
 
     def test_a_gazelle_label_that_names_no_test_fails_selection(self):
         self.write('BUILD.bazel', '# renamed the Gazelle test\n')
-        self.write('gazelle_test', 'an exported root file that takes the label\n')
         (self.root / 'gazelle').unlink()
         head = self.commit()
         rows = 'source file //:BUILD.bazel\nsource file //scripts:BUILD\n'
         self.comparison(rows)
         renamed = 'sh_test rule //:gazelle_renamed\n'
-        self.results('source file //:BUILD.bazel\n' + renamed, path='present')
         result = self.select(head, rows + renamed, fails=True)
         self.assertIn('Required test is not a small nonmanual test rule: //:gazelle_test', result.stderr)
 
@@ -778,13 +786,28 @@ sh_test rule //pkg/nested:unit
         head = self.commit()
         self.comparison(root)
         result = self.select(head, root, fails=True)
-        self.assertIn(f'Removed or renamed required test: {label}\n', result.stderr)
+        self.assertNotIn('Removed or renamed required test:', result.stderr)
         self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
 
+    def test_renaming_the_notes_test_is_refused_even_when_no_note_changed(self):
+        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        build = f'source file //{package}:BUILD.bazel\n'
+        old = f'//{package}:notes_front_matter_test'
+        new = f'//{package}:renamed_notes_test'
+        self.write(f'{package}/BUILD.bazel', '# declares the original test\n')
+        self.base = self.commit()
+        self.write(f'{package}/BUILD.bazel', '# declares the new test only\n')
+        head = self.commit()
+        self.comparison(build + f'sh_test rule {old}\n')
+        rows = build + f'sh_test rule {new}\n'
+        self.results(rows, path='present')
+        result = self.select(head, rows, fails=True)
+        self.assertIn(f'Required test is not a small nonmanual test rule: {old}', result.stderr)
+        self.assertIn('first merge a selector that names the new test', result.stderr)
+        self.assertNotIn('DEMOTION_EXCEPTIONS', result.stderr)
+
     def test_a_gazelle_test_that_fails_on_main_is_omitted_not_stopped(self):
-        path = '.github/scripts/ci-required.py'
-        self.write(path, (self.root / path).read_text().replace(
-            'KNOWN_FAILURES = {', "KNOWN_FAILURES = {'//:gazelle_test',", 1))
+        self.write_selector(known_failures=('//:gazelle_test',))
         self.base = self.commit()
         self.write('pkg/BUILD.bazel', '# changed\n')
         head = self.commit()
@@ -795,9 +818,7 @@ sh_test rule //pkg/nested:unit
         self.assertIn('Omitted from required check (fails on main): //:gazelle_test\n', result.stderr)
 
     def test_a_demotion_exception_does_not_exempt_the_gazelle_test(self):
-        path = '.github/scripts/ci-required.py'
-        self.write(path, (self.root / path).read_text().replace(
-            'DEMOTION_EXCEPTIONS = ', "DEMOTION_EXCEPTIONS = {'//:gazelle_test'} | ", 1))
+        self.write_selector(demotion_exceptions=('//:gazelle_test',))
         self.base = self.commit()
         self.write('pkg/BUILD.bazel', '# changed\n')
         self.write('pkg/gazelle.bzl', '# changes the test tags\n')
@@ -811,7 +832,7 @@ sh_test rule //pkg/nested:unit
         self.comparison(rows)
         self.results('source file //:BUILD.bazel\n' + rule, tags, path='present')
         result = self.select(head, rows, fails=True)
-        self.assertIn('Approved change to required test: //:gazelle_test\n', result.stderr)
+        self.assertNotIn('Approved change to required test:', result.stderr)
         self.assertIn('Required test is not a small nonmanual test rule: //:gazelle_test', result.stderr)
 
     def test_a_change_gazelle_reads_beyond_build_files_selects_gazelle(self):
@@ -839,15 +860,15 @@ sh_test rule //pkg/nested:unit
             ('pkg/nested/notes.md', '', '//pkg/nested:BUILD', False),
             ('scripts/notes.md', '', '//scripts:BUILD', False),
         )
-        heads = []
-        for path, data, _, _ in cases:
+        revisions = []
+        for path, data, build, selected in cases:
             self.git('checkout', '-q', '--detach', base)
             if data is None:
                 (self.root / path).unlink()
             else:
                 self.write(path, data)
-            heads.append(self.commit())
-        for (path, _, build, selected), head in zip(cases, heads):
+            revisions.append((self.commit(), path, build, selected))
+        for head, path, build, selected in revisions:
             with self.subTest(path=path):
                 self.git('checkout', '-q', '--detach', head)
                 package = build.partition(':')[0]
@@ -859,6 +880,20 @@ sh_test rule //pkg/nested:unit
                 self.assertEqual(['//:gazelle_test'] * selected + [f'{package}:unit'], result.stdout.splitlines())
                 self.assertEqual(selected, '//:gazelle_test' in query)
                 self.assertEqual('', larger.stdout)
+
+    def test_a_directory_with_a_go_suffix_does_not_select_gazelle(self):
+        self.write('pkg/x.go/fixture')
+        self.base = self.commit()
+        build = 'source file //pkg:BUILD.bazel\n'
+        self.write('pkg/added')
+        without_go = self.commit()
+        self.write('pkg/real.go', 'package pkg\n')
+        with_go = self.commit()
+        self.git('checkout', '-q', '--detach', without_go)
+        self.comparison(build)
+        self.assertEqual('', self.select(without_go, build).stdout)
+        self.git('checkout', '-q', '--detach', with_go)
+        self.assertEqual('//:gazelle_test\n', self.select(with_go, build).stdout)
 
     def test_a_change_of_source_both_plugins_bundle_selects_their_schema_checks(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
@@ -1079,8 +1114,7 @@ service_test rule {target}
     def test_an_exception_on_the_base_lets_a_change_drop_a_broker_check(self):
         site = 'docs/site'
         check = f'//{site}:broker_reference_test'
-        exception = f"DEMOTION_EXCEPTIONS = {{'{check}'}} | "
-        self.write('.github/scripts/ci-required.py', SCRIPT.read_text().replace('DEMOTION_EXCEPTIONS = ', exception))
+        self.write_selector(demotion_exceptions=(check,))
         self.write(site + '/BUILD.bazel')
         self.base = self.commit()
         self.write(site + '/BUILD.bazel', 'renamed')
@@ -1154,22 +1188,32 @@ service_test rule {target}
 
     def test_another_file_beside_the_entries_selects_its_package(self):
         self.write('packages/envoy/BUILD.bazel')
-        commits = [self.commit()]
-        for path in ('.changes/v1.0.0.md', '.changes/unreleased/sub/one.yaml', '.changes/unreleased/one.go',
-                     '.changie.yaml', 'internal/packages/envoy/.changes/unreleased/one.yaml'):
-            self.write(f'packages/envoy/{path}')
-            commits.append(self.commit())
-        link = self.root / 'packages/envoy/.changes/unreleased/link.yaml'
-        link.symlink_to('one.go')
-        commits.append(self.commit())
-        link.unlink()
-        self.write('packages/envoy/.changes/unreleased/link.yaml')
-        commits.append(self.commit())
+        base = self.commit()
+        cases = (
+            ('.changes/v1.0.0.md', 'file', False),
+            ('.changes/unreleased/sub/one.yaml', 'file', False),
+            ('.changes/unreleased/one.go', 'file', True),
+            ('.changie.yaml', 'file', False),
+            ('internal/packages/envoy/.changes/unreleased/one.yaml', 'file', False),
+            ('.changes/unreleased/link.yaml', 'symlink', True),
+            ('.changes/unreleased/link.yaml', 'file', False),
+        )
+        revisions = []
+        for name, kind, selected in cases:
+            path = self.root / 'packages/envoy' / name
+            if kind == 'symlink':
+                path.symlink_to('one.go')
+            else:
+                if path.is_symlink():
+                    path.unlink()
+                self.write(path)
+            head = self.commit()
+            revisions.append((base, head, name, kind, selected))
+            base = head
         build = 'source file //packages/envoy:BUILD.bazel\n'
         package = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux', '//packages/envoy:unit']
-        gazelle = (False, False, True, False, False, True, False)
-        for (self.base, head), selected in zip(zip(commits, commits[1:]), gazelle, strict=True):
-            with self.subTest(path=self.git('diff', '--name-only', self.base, head)):
+        for self.base, head, path, kind, selected in revisions:
+            with self.subTest(path=path, kind=kind):
                 self.git('checkout', '-q', '--detach', head)
                 workspace = self.comparison(build)
                 self.assertEqual(['//:gazelle_test'] * selected + package,
@@ -1384,6 +1428,23 @@ class NativeVetTest(RequiredFixture):
             self.assertIn('Cannot report the failed Go check', result.stderr)
         self.env['LEGION_VET_STATUS_FD'] = '1'
         self.assertIn('separate pipe', self.select(head, rows, fails=True).stderr)
+
+    def test_a_directory_with_a_go_suffix_does_not_require_native_vet(self):
+        self.write('scripts/new-module/go.mod', 'module example.com/new-module\n')
+        self.write('scripts/new-module/x.go/fixture')
+        self.base = self.commit()
+        build = 'source file //scripts:BUILD\n'
+        self.write('scripts/new-module/readme')
+        without_go = self.commit()
+        self.write('scripts/new-module/real.go', 'package newmodule\n')
+        with_go = self.commit()
+        self.git('checkout', '-q', '--detach', without_go)
+        self.comparison(build)
+        self.assertEqual('', self.select(without_go, build).stdout)
+        self.git('checkout', '-q', '--detach', with_go)
+        result = self.select(with_go, build, fails=True)
+        self.assertIn("Go module 'scripts/new-module' needs vet coverage", result.stderr)
+        self.assertIn('scripts/new-module/real.go', result.stderr)
 
     def test_nested_dependency_module_does_not_select_tools(self):
         self.write('tools/go.mod')
@@ -1715,11 +1776,9 @@ sh_test rule //pkg/new:moved
         self.assertEqual('//:gazelle_test\n', self.select(head, build).stdout)
 
     def test_only_the_base_can_grant_an_exact_label_exception(self):
-        path = '.github/scripts/ci-required.py'
-        script = SCRIPT.read_text()
-        self.write(path, script.replace('DEMOTION_EXCEPTIONS = ', "DEMOTION_EXCEPTIONS = {'//:unit'} | "))
+        self.write_selector(demotion_exceptions=('//:unit',))
         self.base = self.commit()
-        self.write(path, script.replace('DEMOTION_EXCEPTIONS = ', "DEMOTION_EXCEPTIONS = {'//:unit_extra'} | "))
+        self.write_selector(demotion_exceptions=('//:unit_extra',))
         head = self.commit()
         build = 'source file //:BUILD.bazel\n'
         rows = build + 'sh_test rule //:unit\nsh_test rule //:unit_extra\n'
