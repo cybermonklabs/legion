@@ -821,11 +821,13 @@ _RELEASE_WORKFLOW_DATA = [
     _LEGION_CLI_RELEASE_TOOL,
 ]
 
+# Each case runs the release workflows through many subprocesses (bash, jq, git, tar and the
+# release tool); under a loaded test pod a 30-second class takes twice that, so these are medium.
 # keep
 [
     tool_harness_test(
         name = name,
-        size = "small",
+        size = "medium",
         src = "//bazel/sh:python-unittest.sh",
         args = [
             ".github/scripts",
