@@ -31,11 +31,12 @@ An issued token carries these claims, among others:
 - `projects` — the token's list of projects: for a `named` token, the one project key its operator's entry names, or none for a `BROKER_EXCHANGE_ACCOUNTS` entry that names none (`<account>==<person>`, the shared public-session account's, and `<account>==`, an entry naming no person either); for a `person` or `consented` token, the keys its trade asked for in the `projects` form parameter, each one Dispatch said the token's person may see; for a job's token, its job entry's whole list, whatever its trade named: the one project of a `named` token, or the 0 to 16 private projects of a `public` one; for a `results` token, the one project key its result entry names, whose results alone it may write.
   A `person` or `consented` token whose trade named none, a machine's token that names a service and no person, a read entry's `none` token and a deploy entry's `deploys` token carry none.
 
-- `omitted_projects` — an answer's member and no claim of the token: the projects that the token's trade listed and that `projects` leaves out, since its person or service may no longer reach them.
-  The broker does not write it yet.
-  Its readers are ready for it: a `named` or `person` token that names omitted projects and lists none any more gains nothing by the loss.
-  Dispatch still refuses such a `named` token the writes of the whole deployment, and a restricted member's reaches no project at all.
-  They refuse an answer whose two lists together are no list that the token could have had, and one that omits projects from a token of any other project scope.
+- `issued_projects` — an answer's member and no claim of the token: every project that the token's trade named, also one that the broker left out of `projects` at the trade already.
+  It grants nothing: a project that stands there and not in `projects` is one that the token lost, since its person or service may not reach it.
+  The broker sends it to a listener that asks with `envoy_projects=current`, and to nobody else yet.
+  Dispatch does not ask, and is ready for it: a token that names lost projects and lists none any more gains nothing by the loss.
+  It still refuses such a `named` token the writes of the whole deployment and such a `results` token every result, and a restricted member's token reaches no project at all.
+  A reader refuses an answer that has `issued_projects` and no `projects`, one that lists a project which `issued_projects` does not name, and one whose `issued_projects` is no list that the token could have had.
 
 - `project` — for a `named` token naming one project, that project again, under the name a broker before the list stored it by.
   No reader of this release reads it and introspection never answers it: it is there so an older broker replica answering introspection beside this one answers `"project":"<key>"`, which this release's readers refuse, rather than a named token naming no project.

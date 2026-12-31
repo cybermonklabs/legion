@@ -1,12 +1,13 @@
 kind: Added
 body: |-
-  The broker's answer about a token has a member `omitted_projects`: the projects that the token listed
-  and may no longer reach. The broker does not write it yet. A token that names its lost projects gains
-  no rights in Dispatch when its list becomes empty: a `named` one is still refused the writes of the
-  whole deployment, and a restricted member's reaches no project. A token that never named a project
-  keeps its rights. An open socket of `/ws/live` or `/ws/doc/{room}` closes when the broker's answer gives
-  its token other rights than it was opened with. A repeated `POST /api/v1/issues` or `POST /api/v2/issues`
-  answers 404 `NOT_FOUND` when its caller may no longer create in the issue's project.
+  Dispatch reads which projects a token lost: those that the broker's answer names in `issued_projects`
+  and leaves out of `projects`. The broker sends Dispatch no such answer yet. A token that lost its
+  projects gains no rights in Dispatch when its list becomes empty: a `named` one is still refused the
+  writes of the whole deployment, a results token writes no result, and a restricted member's reaches no
+  project. A token that never named a project keeps its rights. An open socket of `/ws/live` or
+  `/ws/doc/{room}` closes when the broker's answer gives its token other rights than it was opened with.
+  A repeated `POST /api/v1/issues` or `POST /api/v2/issues` answers 404 `NOT_FOUND` when its caller may
+  no longer create in the issue's project.
 time: 2026-12-30T13:00:00Z
 custom:
     Issue: INFRA-9351
