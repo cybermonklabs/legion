@@ -169,6 +169,8 @@ func TestReadinessFenceRefusesRulesReadBeforeARulesetWake(t *testing.T) {
 	if _, err := in.route(ctx, nil, wake); err != nil {
 		t.Fatal(err)
 	}
+	// Past the settle margin, the wake's own invalidation of the facts refuses the read.
+	settleRulesetWake(t, r)
 	later, err := r.windowClock(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -238,10 +240,11 @@ func readinessTestSubject(t *testing.T, pull map[string]any) windowGitHubPull {
 
 // GitHub's rules endpoint can answer the rules from before a change for a time after the ruleset
 // delivery reached Dispatch. So until a settle margin after the wake has passed, a readiness read
-// stores no facts: they stay owed to the readiness repair, which reads them once it has passed.
+// stores no facts: they stay owed to the readiness repair, which waits for the margin to pass and
+// reads them then.
 //
 // Fails where a read that started after the wake, within its settle margin, stores facts under the
-// rules the endpoint still answered.
+// rules the endpoint still answered, or where the repair sets no time to read them after the margin.
 func TestReadinessFenceRefusesRulesReadWithinTheSettleOfARulesetWake(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -253,6 +256,12 @@ func TestReadinessFenceRefusesRulesReadWithinTheSettleOfARulesetWake(t *testing.
 	_ = r.sweepGitHubReadiness(ctx)
 	if required := readinessRequired(t, r); len(required) != 0 {
 		t.Fatalf("a read within the settle margin of the wake stored the rules the endpoint still answered: %v", required)
+	}
+	if next, _ := r.refreshGitHubReadiness(ctx); next.IsZero() {
+		t.Fatal("within the settle margin of the wake the repair set no time to read the owed facts again")
+	}
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("the repair within the settle margin stored the rules %v", required)
 	}
 	settleRulesetWake(t, r)
 	fake.mu.Lock()
@@ -299,10 +308,10 @@ func TestReadinessReadsTheRulesBeforeThePullRequestFacts(t *testing.T) {
 // A pull request with no facts row has nothing for a ruleset wake to invalidate. A read of it that
 // started before the wake answers the rules from before the change, so the wake fences the
 // repository: no read that started before it stores facts, and the pull request stays owed to the
-// readiness repair.
+// readiness repair, which reads it once the settle margin has passed.
 //
 // Fails where the store compares a read only with its row's own invalidation, which the row the
-// read creates after the wake does not have.
+// read creates after the wake does not have, or where the repair passes over the pull request.
 func TestReadinessFenceRefusesAFirstReadStartedBeforeARulesetWake(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -344,6 +353,11 @@ func TestReadinessFenceRefusesAFirstReadStartedBeforeARulesetWake(t *testing.T) 
 	}
 	if required := readinessRequired(t, r); len(required) != 0 {
 		t.Fatalf("a first read that started before the ruleset wake stored facts under the rules %v", required)
+	}
+	settleRulesetWake(t, r)
+	_, _ = r.refreshGitHubReadiness(ctx)
+	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-old"}) {
+		t.Fatalf("after the settle margin the repair stored the rules %v; want [ci-old], read after the wake", required)
 	}
 }
 

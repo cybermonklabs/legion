@@ -421,6 +421,40 @@ func TestReadinessRecordsWhyACheckRollupIsUnread(t *testing.T) {
 	}
 }
 
+// A pull request's facts keep only rules read before GitHub answered them: rules read after them
+// may be newer than the rules the facts answer, and would let them pass as current. Such facts keep
+// no rules, and say why.
+//
+// Fails where a read keeps rules whose read started after the query of the facts.
+func TestReadinessKeepsNoRulesReadAfterThePullRequestFacts(t *testing.T) {
+	t.Parallel()
+	const name = "acme/widgets"
+	repo, err := settingRepo(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull := readinessTestSubject(t, readinessTestPull("MERGEABLE", "base"))
+	for _, row := range []struct {
+		name  string
+		read  time.Time
+		rules bool
+	}{
+		{"rules read after the facts", windowTestStart.Add(time.Millisecond), false},
+		{"control: rules read before the facts", windowTestStart.Add(-time.Millisecond), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cost := &windowPassCost{}
+			cost.rememberReadinessRules(repo, "main", mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}, nil, row.read)
+			r := &WindowReconcile{}
+			got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
+			cause := cost.unread[PullRequestKey{Repo: name, Number: 7}]["github_readiness_rules"]
+			if got == nil || (got.Rules != nil) != row.rules || row.rules == strings.Contains(cause, "read after the pull request's facts") {
+				t.Fatalf("facts %+v, unread cause %q; want rules kept %t", got, cause, row.rules)
+			}
+		})
+	}
+}
+
 // TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput advances the two
 // observation clocks without changing the evaluator's input fingerprint.
 func TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput(t *testing.T) {

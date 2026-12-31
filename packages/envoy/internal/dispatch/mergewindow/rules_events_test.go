@@ -235,3 +235,37 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 		requireNewCheckMissing(t, h, head, before)
 	})
 }
+
+// A ruleset wake makes the rules recorded on the repository's row unread (reviews_read), and the
+// intake then keeps every check status before a pull request's first observation. A record of the
+// rules read within the settle margin of the wake keeps them unread: the read may have answered the
+// rules from before the change. The first record after the margin makes them read.
+//
+// Fails where a record within the margin marks the recorded rules read.
+func TestARulesRecordWithinTheSettleOfAWakeKeepsTheRulesUnread(t *testing.T) {
+	t.Parallel()
+	h, _ := readyUnderRules(t)
+	h.Pass()
+	reviewsRead := func() bool {
+		t.Helper()
+		var read bool
+		if err := h.Store.Pool.QueryRow(t.Context(), `select reviews_read from merge_window_repositories where repo = $1`,
+			mergewindowtest.Repo).Scan(&read); err != nil {
+			t.Fatal(err)
+		}
+		return read
+	}
+	if !reviewsRead() {
+		t.Fatal("setup: the window's record of the rules left them unread")
+	}
+	h.DeliverRuleset(false)
+	h.Pass()
+	if reviewsRead() {
+		t.Fatal("a record of the rules within the settle margin of a ruleset wake marked them read")
+	}
+	h.SettleRulesetWake()
+	h.Pass()
+	if !reviewsRead() {
+		t.Fatal("the first record of the rules after the settle margin left them unread")
+	}
+}
