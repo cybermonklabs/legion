@@ -97,7 +97,7 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 			return nil, nil, err
 		}
 		for _, run := range listed {
-			k := key{run.Name, run.AppID}
+			k := key{run.Name, 0}
 			if earlier, found := newest[k]; found && earlier.id > run.ID {
 				continue
 			}
