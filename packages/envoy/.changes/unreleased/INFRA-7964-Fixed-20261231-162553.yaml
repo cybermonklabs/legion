@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The merge window's replay of unread facts now also judges a pull request whose verdict passes at a head that the merge queue holds, but that is not in the queue itself, by the facts that may hold it; no place under the queue cap decides it, since the queue gives that head its place.
+  Before, the replay passed over such a head, so that pull request kept a free verdict and a free admission where an outcome of an unread fact holds it, and the merge bot could stage it in a group of its own.
+  The shared check still passes for the queued pull request, and without the merge bot such an admission still carries the head's verdict.
+time: 2026-12-31T16:25:53Z
+custom:
+  Issue: INFRA-7964

@@ -786,20 +786,40 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	}
 	for k := range judged {
 		h := &judged[k]
-		if h.queued >= 0 || h.kept {
+		if h.kept {
 			continue
+		}
+		// At a head that the merge queue holds, the queued pull request holds what it conflicts
+		// with whatever its own facts read, and the queue, not the cap, gives the head its place.
+		// Another pull request there keeps a verdict of its own, which the merge bot reads in its
+		// admission, so the replay judges each one whose verdict passes, by the facts of every pull
+		// request at that head, the queued one included, since such a fact decides which of them are
+		// the head's ready tops; no place under the cap decides it. A verdict that does not pass
+		// stays.
+		index := x
+		var passing []int
+		if h.queued >= 0 {
+			index.underCap = false
+			for m, i := range h.members {
+				if kind := h.judged[m].kind; kind == Free || kind == ConflictsWithBase {
+					passing = append(passing, i)
+				}
+			}
+			if len(passing) == 0 {
+				continue
+			}
 		}
 		trackQueueWait := false
 		for m := range h.members {
 			trackQueueWait = trackQueueWait || passIncomplete && h.at(m).kind == WaitsForCap
 		}
-		inputs, relevant := w.relevantFacts(x, h.members, a, trackQueueWait)
+		inputs, relevant := w.relevantFacts(index, h.members, a, trackQueueWait && h.queued < 0)
 		if len(inputs) == 0 {
 			continue
 		}
 		worlds := w.replayWorlds(cache, inputs, relevant, a, base, x, raw, h.head)
 		for m, i := range h.members {
-			if h.judged[m].unanswered || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
+			if h.queued >= 0 && !slices.Contains(passing, i) || h.judged[m].unanswered || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
 				continue
 			}
 			var subjectFacts facts
@@ -882,10 +902,12 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 		kind := headKind(*h)
 		holdMovingSiblings := w.s.Bot != nil && w.s.QueueCap > 0 && kind == NotJudged &&
 			slices.ContainsFunc(h.members, w.onItsWayIn)
+		// Without the merge bot, an admission at a head that the queue holds carries the head's
+		// verdict, as admitHeads gives it, whatever the replay gives a member there.
 		for _, i := range h.members {
 			n := w.prs[i].Number
 			if c, ok := byNumber[n]; ok {
-				if w.onItsWayIn(i) || holdMovingSiblings && c.Kind == Free {
+				if w.onItsWayIn(i) || holdMovingSiblings && c.Kind == Free || h.queued >= 0 && w.s.Bot == nil {
 					c.Kind = kind
 					byNumber[n] = c
 				}
