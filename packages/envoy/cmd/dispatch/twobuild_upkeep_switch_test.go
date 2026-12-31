@@ -559,6 +559,15 @@ func recordUpkeepSwitchModelWrites(t *testing.T, database *store.Store) {
 	end $$;
 	create trigger test_record_upkeep_switch_store after insert or update on embeddings
 	for each row execute function test_record_upkeep_switch_store()`)
+	upkeepExec(t, database, `create function test_slow_store() returns trigger language plpgsql as $$ begin
+		perform pg_sleep(1.5); return null;
+	end $$;
+	create trigger test_slow_store after insert or update on embeddings for each statement execute function test_slow_store()`)
+	var waiting []string
+	upkeepRequire(t, database.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(kind || ' ' || id || ' due ' || next_attempt_at order by next_attempt_at, kind, id), '{}') from embedding_queue`).Scan(&waiting))
+	var stored []string
+	upkeepRequire(t, database.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(kind || ' ' || id order by kind, id), '{}') from embeddings where embedding is not null`).Scan(&stored))
+	t.Logf("before the change of model: waiting %q, stored %q", waiting, stored)
 }
 
 func changeEarlierSwitchModel(t *testing.T, run *upkeepSwitchBuilds) string {
