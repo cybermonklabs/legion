@@ -663,10 +663,6 @@ func (b *liveDispatch) submitRunReport(issue, run, runPath string, w http.Respon
 	_ = json.NewEncoder(w).Encode(receipt)
 }
 
-// listIssues answers GET /api/v2/issues. A query that names a parent lists only that parent's direct children, as
-// Dispatch's issueListParentFilter does (packages/envoy/internal/dispatch/api/issues/issue_queries.go keeps an issue
-// when the query names no parent or when its parent_key is that parent); the board's own switches then apply as
-// before, so a board that does not list (listing never called) answers no child either.
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -693,11 +689,12 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	}
 }
 
-// TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames holds the board's listing to Dispatch's parent filter
-// (packages/envoy/internal/dispatch/api/issues/issue_queries.go, issueListParentFilter, which keeps an issue when
-// the query names no parent or when the issue's parent_key is that parent), read through the daemon's own client:
-// ListChildren names a parent, and Dispatch answers that parent's direct children, with or without the Legion
-// label, and no grandchild; a listing that names no parent answers every issue as before.
+// TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames holds the board's listing to the parent filter of
+// Dispatch's GET /api/v2/issues, the route the daemon's client lists through: the handler trims the parent
+// (packages/envoy/internal/dispatch/api/core/v2_issues.go) and keeps an issue when the query names no parent or when
+// the issue's parent_key is that parent's key (issueListParentFilterV2 in core/issue_list_v2.go). So ListChildren
+// answers the parent's direct children, with or without the Legion label, and no grandchild; a listing that names
+// no parent answers every issue as before.
 func TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames(t *testing.T) {
 	t.Parallel()
 	board := newLiveDispatch(t, "ACME")
