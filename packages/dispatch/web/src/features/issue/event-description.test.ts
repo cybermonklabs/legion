@@ -1085,4 +1085,5 @@ test("a node.changed reads as one sentence: its act, its kind and its first word
   expect(eventDescription(nodeChangedEvent([{ act: "moved", address: checkAddress }]))).toEqual([
     "Moved a check",
   ]);
+  expect(activityDescription(nodeChangedEvent([]))).toEqual(["changed no requirement or check"]);
 });

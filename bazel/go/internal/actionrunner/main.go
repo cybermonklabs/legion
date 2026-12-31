@@ -21,8 +21,8 @@ func main() {
 }
 
 func run(args []string) (err error) {
-	if !(len(args) == 5 && args[0] == "sdk" || (len(args) == 11 || len(args) == 13) && args[0] == "coverage") {
-		return errors.New("usage: actionrunner sdk GO GOROOT OUT PACKAGE, or actionrunner coverage GO GOROOT OUT DIRECTORY PROXY MODE COVERPKG MODULES TAGS SOURCES [STD_COVERPKG OVERLAY_TOOL]")
+	if !(len(args) == 5 && args[0] == "sdk" || (len(args) == 12 || len(args) == 14) && args[0] == "coverage") {
+		return errors.New("usage: actionrunner sdk GO GOROOT OUT PACKAGE, or actionrunner coverage GO GOROOT OUT DIRECTORY PROXY MODE COVERPKG MODULES TAGS LDFLAGS SOURCES [STD_COVERPKG OVERLAY_TOOL]")
 	}
 	goBin, err := filepath.Abs(args[1])
 	if err != nil {
@@ -71,7 +71,7 @@ func run(args []string) (err error) {
 	}
 
 	root := filepath.Join(tmp, "src")
-	if err := stageSources(root, args[10]); err != nil {
+	if err := stageSources(root, args[11]); err != nil {
 		return err
 	}
 	cwd := filepath.Join(root, args[4])
@@ -96,12 +96,12 @@ func run(args []string) (err error) {
 			return err
 		}
 	}
-	test := append([]string{"test", "-c", "-o", out, "-p", "4", "-trimpath", "-vet=off", "-covermode=" + args[6]}, tags...)
-	if len(args) == 13 {
-		if std := args[11]; std != "" {
+	test := append([]string{"test", "-c", "-o", out, "-p", "4", "-trimpath", "-vet=off", "-ldflags=" + args[10], "-covermode=" + args[6]}, tags...)
+	if len(args) == 14 {
+		if std := args[12]; std != "" {
 			coverpkg += "," + std
 		}
-		if tool := args[12]; tool != "" {
+		if tool := args[13]; tool != "" {
 			tool, err := filepath.Abs(tool)
 			if err != nil {
 				return err

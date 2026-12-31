@@ -15,6 +15,5 @@ build_test(
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/testnats/cmd/refillrig",
-        "//packages/envoy/loadtest/listenerclient",
     ],
 )
