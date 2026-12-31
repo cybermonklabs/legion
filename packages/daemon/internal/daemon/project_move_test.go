@@ -287,6 +287,9 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	switch {
 	case turn.pending == "":
 		t.Errorf("the claim in a turn held no task when the %s release cut its turn", rd.name)
+	case !strings.Contains(turn.pendingTask, m.turnWork):
+		t.Errorf("the claim in a turn held the task %q when the %s release cut its turn, want one carrying its task's work %q",
+			turn.pendingTask, rd.name, m.turnWork)
 	case rd.turnAttempt == "":
 		t.Errorf("the claim in a turn held no open task launch when the %s release cut its turn", rd.name)
 	}
