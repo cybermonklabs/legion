@@ -11,11 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 )
 
 type issueWriteScope interface {
 	readProvenSessions(ctx context.Context, tx pgx.Tx, key, project string) (bool, error)
-	lockDependencies(ctx context.Context, tx pgx.Tx, key, project, callerProject string, waits IssueWaitsInput, parent string) error
+	lockDependencies(ctx context.Context, tx pgx.Tx, key, callerProject string, waits IssueWaitsInput, parent string, write treelocks.Write) (*treelocks.Trees, error)
 	reachedOwners(ctx context.Context, tx pgx.Tx, key string, reach issueWriteReach) ([]string, error)
 	lockOwners(ctx context.Context, tx pgx.Tx, key string, chain issueOwnerChain, named []string) ([]string, error)
 	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, callerProject string) error
@@ -41,10 +42,13 @@ func (*loneIssueWrite) readProvenSessions(ctx context.Context, tx pgx.Tx, _, pro
 	return ReadProvenSessionsShared(ctx, tx, project)
 }
 
-func (*loneIssueWrite) lockDependencies(
-	ctx context.Context, tx pgx.Tx, _, project, callerProject string, waits IssueWaitsInput, parent string,
-) error {
-	return LockIssueDependencyWrite(ctx, tx, project, callerProject, waits, parent)
+func (lone *loneIssueWrite) lockDependencies(
+	ctx context.Context, tx pgx.Tx, _, callerProject string, waits IssueWaitsInput, parent string, write treelocks.Write,
+) (*treelocks.Trees, error) {
+	if err := RefuseUnseenDependencies(ctx, tx, callerProject, waits, parent); err != nil {
+		return nil, err
+	}
+	return lone.server.LockDependencyWrite(ctx, tx, write, apicode.DependencyCycle)
 }
 
 func (lone *loneIssueWrite) reachedOwners(ctx context.Context, tx pgx.Tx, key string, reach issueWriteReach) ([]string, error) {
@@ -124,7 +128,7 @@ type IssueWriteTransaction struct {
 	Named          string              `json:"-" dispatch:"private"`
 	Reason         *string             `json:"-" dispatch:"private"`
 	Chains         map[string][]string `json:"-" dispatch:"private"`
-	Dependencies   []string            `json:"-" dispatch:"private"`
+	Trees          *treelocks.Trees    `json:"-" dispatch:"private"`
 	ProvenSessions map[string]bool     `json:"-" dispatch:"private"`
 	Owners         []string            `json:"-" dispatch:"private"`
 	RankSeeds      []string            `json:"-" dispatch:"private"`
@@ -145,12 +149,14 @@ func (joined *IssueWriteTransaction) readProvenSessions(_ context.Context, _ pgx
 }
 
 func (joined *IssueWriteTransaction) lockDependencies(
-	_ context.Context, _ pgx.Tx, key, project, _ string, _ IssueWaitsInput, _ string,
-) error {
-	if _, locked := slices.BinarySearch(joined.Dependencies, project); !locked {
-		return fmt.Errorf("the state write of %s writes %s without the dependency lock of %s", joined.Named, key, project)
+	ctx context.Context, _ pgx.Tx, key, _ string, _ IssueWaitsInput, _ string, _ treelocks.Write,
+) (*treelocks.Trees, error) {
+	if joined.Trees != nil {
+		if held, err := joined.Trees.Covers(ctx, treelocks.Write{Exclusive: []string{key}}); err != nil || held {
+			return joined.Trees, err
+		}
 	}
-	return nil
+	return nil, fmt.Errorf("the state write of %s writes %s without the lock of its issue tree", joined.Named, key)
 }
 
 func (*IssueWriteTransaction) reachedOwners(context.Context, pgx.Tx, string, issueWriteReach) ([]string, error) {
