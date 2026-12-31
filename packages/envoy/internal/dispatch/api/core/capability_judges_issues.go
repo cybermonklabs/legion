@@ -86,7 +86,7 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 				return nil, err
 			}
 		}
-		if closeEdit, err = newCloseBasisEdit(input.ExternalLinks, read.repo, read.repoProvided, read.parent, read.parentProvided); err != nil {
+		if closeEdit, err = newCloseBasisEdit(input.ExternalLinks, read.repo, read.repoProvided, read.parent, read.parentNamed); err != nil {
 			return nil, err
 		}
 		if moveAtCall != nil {

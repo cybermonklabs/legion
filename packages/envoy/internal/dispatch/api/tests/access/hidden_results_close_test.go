@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -236,6 +237,43 @@ func TestADryRunOfACloseTellsNothingOfAParentThatItsCallerDoesNotSee(t *testing.
 	for what, parent := range map[string]string{"in another repository": hidden, "with a chain at its limit": deep, "that no issue has": apitest.PrivateTestProject + "-9999"} {
 		if answer := under(parent); answer.Code != missing.Code || answer.Body.String() != missing.Body.String() {
 			t.Errorf("a dry run under a private key %s: %d %s, want the answer for a key that no issue has: %d %s", what, answer.Code, answer.Body, missing.Code, missing.Body)
+		}
+	}
+}
+
+func TestACloseThatClearsItsParentIsRefusedTheSameWithAnyParent(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	testserver.SetDefaultRepository(t, rig.Handler, apitest.BrokerTestProject, apitest.CloseCheckRepo)
+	seen := rig.Issue(t, apitest.BrokerTestProject, "A parent that everyone sees", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "A parent in private", nil)
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Closes without its parent", nil)
+	apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+	apitest.WritePullRequestHeads(t, rig.Database, apitest.PullRequestHead{Repo: "acme/gadgets", Number: 5, State: "merged", MergedAt: &apitest.MergedHeadsAt})
+	rig.MakePrivate(t)
+	const added = "https://github.com/acme/gadgets/pull/5"
+	closing := map[string]any{"status": "done", "parent": nil, "external_links": []map[string]string{{"url": added}}}
+	preview := maps.Clone(closing)
+	preview["dry_run"] = true
+	for _, way := range []struct {
+		name, method, path string
+		fields             map[string]any
+	}{
+		{"PATCH v1", http.MethodPatch, "/api/v1/issues/" + issue, closing},
+		{"PATCH v2", http.MethodPatch, "/api/v2/issues/" + issue, closing},
+		{"dry run", http.MethodPost, apitest.LegionStatusChangePath(issue), preview},
+	} {
+		under := func(parent any) *httptest.ResponseRecorder {
+			apitest.RequireTaken(t, "move the issue", rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"parent": parent}), http.StatusOK)
+			return apitest.DispatchRequest(t, rig.Handler, way.method, way.path, way.fields, apitest.UnlistedPerson)
+		}
+		none := under(nil)
+		apitest.CloseCheckRefusal(t, none, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", added)
+		for what, parent := range map[string]string{"sees": seen, "does not see": hidden} {
+			if answer := under(parent); answer.Code != none.Code || answer.Body.String() != none.Body.String() {
+				t.Errorf("%s of an issue whose parent its caller %s: %d %s, want the answer of an issue with no parent: %d %s", way.name, what, answer.Code, answer.Body, none.Code, none.Body)
+			}
 		}
 	}
 }

@@ -531,7 +531,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
 		return nil, nil
 	}
-	edit, err := newCloseBasisEdit(call.Fields.ExternalLinks, write.repo, write.repoProvided, write.parent, write.parentProvided)
+	edit, err := newCloseBasisEdit(call.Fields.ExternalLinks, write.repo, write.repoProvided, write.parent, write.parentNamed)
 	if err != nil {
 		return nil, err
 	}

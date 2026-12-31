@@ -643,7 +643,7 @@ func closeEvidenceTimerPass(t *testing.T, rig closeEvidenceRig) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	delivery.NewReconcile(rig.Database.Pool, (*api.ServerDepsForTest(rig.Served)).ResultsGitHubForAPI(), (*api.ServerDepsForTest(rig.Served)).Events, (*api.ServerDepsForTest(rig.Served)).Attributor).
-		FirstPassAtStart().TickEvery(time.Millisecond).
+		TickEvery(time.Millisecond).FirstPassAtStart().
 		Run(ctx, &apitest.StopAfterSweep{Leases: storetest.Leases(t, rig.Database.Pool), Stop: stop})
 }
 
