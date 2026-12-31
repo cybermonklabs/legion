@@ -375,7 +375,7 @@ func TestGoalSearchesWaitForTheSearchReset(t *testing.T) {
 	}
 }
 
-func TestGoalBudgetRetriesOnlyAnExhaustedCoreOrSearchBudget(t *testing.T) {
+func TestGoalBudgetResendsOnlyARequestRefusedForASpentBudget(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		status         int
@@ -393,19 +393,16 @@ func TestGoalBudgetRetriesOnlyAnExhaustedCoreOrSearchBudget(t *testing.T) {
 		{http.StatusOK, "search", "0", false},
 		{http.StatusOK, "core", "0", false},
 	} {
-		header := http.Header{}
+		resp := &http.Response{StatusCode: tc.status, Header: http.Header{}}
 		if tc.resource != "" {
-			header.Set("X-RateLimit-Resource", tc.resource)
+			resp.Header.Set("X-RateLimit-Resource", tc.resource)
 		}
-		if tc.left != "" {
-			header.Set("X-RateLimit-Remaining", tc.left)
+		resp.Header.Set("X-RateLimit-Remaining", tc.left)
+		if resend := (&goalBudget{remaining: -1}).refused(resp); resend != tc.resend {
+			t.Errorf("%d of %q with %s left: sent again %t, want %t", tc.status, tc.resource, tc.left, resend, tc.resend)
 		}
-		answer := &http.Response{StatusCode: tc.status, Header: header}
-		if resend := (&goalBudget{remaining: -1}).refused(answer); resend != tc.resend {
-			t.Errorf("%d of %q with %q left: retry %t, want %t", tc.status, tc.resource, tc.left, resend, tc.resend)
-		}
-		if tc.resend && (*goalBudget)(nil).refused(answer) {
-			t.Errorf("a client with no budget retries %d of %q", tc.status, tc.resource)
+		if tc.resend && (*goalBudget)(nil).refused(resp) {
+			t.Errorf("a client with no budget sends %d of %q again", tc.status, tc.resource)
 		}
 	}
 }

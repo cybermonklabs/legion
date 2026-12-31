@@ -158,17 +158,16 @@ func (b *goalBudget) pace(ctx context.Context, path string) (held bool, err erro
 	if b.limit > 0 && b.limit <= goalBudgetFloor {
 		return false, fmt.Errorf("GitHub's core budget for this token is %d calls an hour, not more than the %d kept for other sessions", b.limit, goalBudgetFloor)
 	}
-	clk := cmp.Or(b.clock, clock.Real())
 	if !strings.HasPrefix(path, goalSearchPath) {
 		if b.remaining >= 0 && b.remaining <= goalBudgetFloor {
-			return true, goalWait(ctx, clk, b.coreReset)
+			return true, goalWait(ctx, cmp.Or(b.clock, clock.Real()), b.coreReset)
 		}
 		return false, nil
 	}
 	if b.searchReset.IsZero() {
 		return false, nil
 	}
-	if err := goalWait(ctx, clk, b.searchReset); err != nil {
+	if err := goalWait(ctx, cmp.Or(b.clock, clock.Real()), b.searchReset); err != nil {
 		return true, err
 	}
 	b.searchReset = time.Time{}
