@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -92,8 +93,9 @@ func newSeededRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service,
 	database, seed := openRenderReuseSeed(t)
 	service := newTestServiceOnTo(t, database, logger)
 	sh := prepareRenderReuseService(t, service, seed.artifactID)
+	unreplayed := dumpServiceState(service, seed.artifactID)
 	replaySeedCommit(service, seed)
-	checkSeededPreconditions(t, seed, service, sh)
+	checkSeededPreconditions(t, seed, service, sh, unreplayed)
 	return service, seed.artifactID, sh
 }
 
@@ -162,8 +164,9 @@ func fillRenderReuseSeed(ctx context.Context, t *testing.T, key string, database
 // that seeds (Ledger.Commit). A seed's ledger holds no live write, no flush, no version and no
 // event, so of that commit only two steps act on the process: publishSignals publishes the head
 // signal the seed's append announced (announceAppends), which counts its room-sync sends and hands
-// it to the room bus, and creditRooms credits the room with the seed's author and registers the
-// author of each of its ask blocks. checkSeededPreconditions shows nothing else is left.
+// it to the room bus, and creditRooms credits the room and registers the author of each of its ask
+// blocks in the room's state, which the process keeps only while something holds the room
+// (releaseIfUnusedLocked). checkSeededPreconditions shows nothing else is left.
 func replaySeedCommit(service *Service, seed *renderReuseSeeded) {
 	ledger := &Ledger{service: service}
 	ledger.seeded(seed.artifactID, renderedTree{tree: seed.tree}, askBlockIDs(seed.tree), model.Actor{Kind: "user", ID: "seed"}, true)
@@ -174,16 +177,18 @@ func replaySeedCommit(service *Service, seed *renderReuseSeeded) {
 
 // checkSeededPreconditions fails t unless the relations the seed wrote hold in the clone's
 // database what they held in the template's once the seed committed, and service and sh hold what
-// the seeding service and its shadow held then. TestRenderReuseASeededCloneStartsWhereItsOwnSeedWould
+// the seeding service and its shadow held then. unreplayed is service's dump before it took the
+// seed's commit (replaySeedCommit): where it equals the seeding service's, the dump cannot show
+// what a seed leaves, and the check reports UNKNOWN. TestRenderReuseASeededCloneStartsWhereItsOwnSeedWould
 // compares every relation, once.
-func checkSeededPreconditions(t *testing.T, seed *renderReuseSeeded, service *Service, sh *renderShadow) {
+func checkSeededPreconditions(t *testing.T, seed *renderReuseSeeded, service *Service, sh *renderShadow, unreplayed string) {
 	t.Helper()
 	if len(seed.seedRelations) == 0 {
 		t.Fatal("UNKNOWN: the seed changed no relation of the template's database, so the clone's cannot show it")
 	}
 	checkSeededStore(t, seed, service, seed.seedRelations)
-	if !strings.Contains(seed.service, `service.*.rooms["<artifact>"].*.pendingAskAuthors["`) {
-		t.Fatal("UNKNOWN: the seeding service's dump holds no ask block author for the seeded room, so it cannot show a seed's state")
+	if unreplayed == seed.service {
+		t.Fatal("UNKNOWN: the service dumps as the seeding service did before it takes the seed's commit, so the dump cannot show what a seed leaves")
 	}
 	if got := dumpServiceState(service, seed.artifactID); got != seed.service {
 		t.Errorf("the service does not stand where the seed left the seeding service:\n%s", diffDumps(seed.service, got))
@@ -358,8 +363,12 @@ func storedOutline(t *testing.T, pool *store.Pool, artifactID string) string {
 // same state dump the same text. It skips what holds no state of the service's own: the store and
 // its pools, which differ between databases, and the logger. A mutex, a wait group, a timer, a
 // function, a channel and a time show only whether they are set. It ends with whether the
-// process-wide guardedRooms holds the room.
+// process-wide guardedRooms holds the room. It reads the room bus by what its Snapshot copies, once
+// the bus runs no send, so what the bus holds is what the service's publishes left.
 func dumpServiceState(service *Service, artifactID string) string {
+	if service.roomBus != nil {
+		<-service.roomBus.Idle()
+	}
 	d := newStateDumper(map[string]string{service.processID: "<process>", artifactID: "<artifact>"})
 	d.value("service", reflect.ValueOf(service))
 	_, guarded := guardedRooms.Load(artifactID)
@@ -496,6 +505,11 @@ func (d *stateDumper) value(path string, v reflect.Value) {
 			return
 		}
 		d.seen[key] = path
+		if bus, ok := v.Interface().(*roombus.Bus); ok {
+			// The bus's own goroutine sends what it queues: read the bus through its lock.
+			d.value(path+".Snapshot()", reflect.ValueOf(bus.Snapshot()))
+			return
+		}
 		d.value(path+".*", v.Elem())
 	case reflect.Interface:
 		if v.IsNil() {

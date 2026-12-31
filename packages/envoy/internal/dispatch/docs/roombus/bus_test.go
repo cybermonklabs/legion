@@ -175,3 +175,46 @@ func TestFlushEndsWithItsContext(t *testing.T) {
 	})
 	require.Empty(t, transport.sent)
 }
+
+func TestASnapshotReadsTheQueueBesideTheSends(t *testing.T) {
+	t.Parallel()
+	transport := holdPublishes()
+	bus := roombus.New(transport, "process-a", roombus.Options{Metrics: metrics.New()})
+	publishHeads(bus, 1, 3)
+	testwait.Receive(t, "the first publish to begin", transport.begun)
+	held := bus.Snapshot()
+	require.True(t, held.Sending)
+	require.False(t, held.Flushed)
+	require.Len(t, held.Queue, 2, "the first head is off the queue, in its publish")
+	for i, queued := range held.Queue {
+		var signal struct {
+			Head int `json:"h"`
+		}
+		require.NoError(t, json.Unmarshal(queued.Body, &signal))
+		require.Equal(t, i+2, signal.Head)
+		require.Equal(t, roombus.KindSignal, queued.Kind)
+		queued.Body[0] = 'x'
+	}
+	require.Positive(t, held.Bytes)
+	idle, read := bus.Idle(), make(chan struct{})
+	go func() {
+		// Under -race, a read of the queue that the send does not see through the bus's lock fails.
+		defer close(read)
+		for {
+			select {
+			case <-idle:
+				return
+			default:
+				bus.Snapshot()
+			}
+		}
+	}()
+	close(transport.release)
+	testwait.Receive(t, "the sends to end", idle)
+	testwait.Receive(t, "the reads beside them to end", read)
+	for n := 1; n <= 3; n++ {
+		require.Equal(t, n, signalHead(t, transport.sent), "a change to a snapshot's copy reaches no sent message")
+	}
+	require.Equal(t, roombus.Snapshot{}, bus.Snapshot())
+	testwait.Receive(t, "an idle bus's Idle", bus.Idle())
+}
