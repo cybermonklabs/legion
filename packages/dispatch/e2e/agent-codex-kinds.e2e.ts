@@ -19,7 +19,7 @@ import { type FakeSession, setLiveSessions } from "./agents";
 import { disconnectLiveSockets, publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
 import { connect, isLiveSocket, isLiveSocketUrl } from "./live-socket-watch";
 import { frontLiveView } from "./live-views";
-import { settledState, settledValue } from "./settled";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -256,12 +256,12 @@ function rowIds(rows: Locator): Promise<string[]> {
   );
 }
 
-async function openFolds(rows: Locator, what?: string): Promise<void> {
-  const closed = rows.locator('button[aria-expanded="false"]');
+const CLOSED_FOLDS = 'button[aria-expanded="false"]';
+
+async function openFolds(rows: Locator, what: string, initialCount?: number): Promise<void> {
+  const closed = rows.locator(CLOSED_FOLDS);
   let folds =
-    what === undefined
-      ? await closed.count()
-      : await settledValue(`${what}: its closed folds`, () => closed.count());
+    initialCount ?? (await settledValue(`${what}: its closed folds`, () => closed.count()));
   for (let presses = 0; folds > 0 && presses < 100; presses += 1) {
     await closed.first().click();
     folds = await closed.count();
@@ -274,16 +274,30 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
   const label = `${when}: ${expected.label}`;
   const row = view.locator(`[data-message-id="${expected.row.id}"]`);
   await expect(row, `${label} is drawn`).toHaveCount(1);
-  const own = view.locator(
-    `[data-message-id="${expected.row.id}"][data-testid="${expected.row.kind}"]`
-  );
-  const drawn = await settledState(`${label}: its kind`, [
-    ["its own kind", own],
-    ["another kind", row],
-  ]);
-  await openFolds(row, drawn === "its own kind" ? undefined : label);
+  const visibleRowAndFolds = row.filter({ visible: true }).or(row.locator(CLOSED_FOLDS));
+  let beforeOpen: { kind: string | null; closedFolds: number } | undefined;
+  await expect
+    .poll(
+      async () => {
+        beforeOpen = await visibleRowAndFolds.evaluateAll((elements, id) => {
+          const visibleRows = elements.filter(
+            (element) => element.getAttribute("data-message-id") === id
+          );
+          if (visibleRows.length > 1) throw new Error(`more than one visible row for ${id}`);
+          const visible = visibleRows[0];
+          if (visible === undefined) return undefined;
+          return { kind: visible.getAttribute("data-testid"), closedFolds: elements.length - 1 };
+        }, expected.row.id);
+        return beforeOpen !== undefined;
+      },
+      { intervals: [20, 50, 100, 100, 500], message: `${label}: its row never became visible` }
+    )
+    .toBe(true);
+  if (beforeOpen === undefined) throw new Error(`${label}: no visible row`);
+  const matchedKind = beforeOpen.kind === expected.row.kind;
+  await openFolds(row, label, matchedKind ? beforeOpen.closedFolds : undefined);
   await expect(row, label).toBeVisible();
-  if (drawn === "its own kind") {
+  if (matchedKind) {
     await softly.poll(() => readRows(row), { message: label }).toEqual([expected.row]);
   } else {
     const [shown] = await settledValue(`${label}: the row`, () => readRows(row));
