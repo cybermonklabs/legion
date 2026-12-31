@@ -205,7 +205,7 @@ func (g *GiveUps) replayIssue(ctx context.Context, replayed ReplayedGiveUp, give
 			return g.closeAlone(ctx, replayed, record.IntakeAlreadyApplied, caller)
 		}
 		dropNotStored(log, decoded, "dispatch_answer", "[]")
-		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
+		return g.failed(ctx, replayed, fmt.Errorf("Dispatch does not store event %d", hint.Event))
 	}
 
 	done := make(chan error, 1)
