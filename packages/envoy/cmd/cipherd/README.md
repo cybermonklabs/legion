@@ -82,7 +82,7 @@ memory store over a file the script writes, and the clients), run
 
 ```sh
 cd packages/envoy
-go test -tags testhooks ./internal/cipher/... ./cmd/cipherd/...
+go test $(scripts/nats-server-stamp.sh) -tags testhooks ./internal/cipher/... ./cmd/cipherd/...
 ```
 
 Postgres-backed tests use `BROKER_TEST_DATABASE_URL`.
