@@ -17,12 +17,13 @@ import (
 // force at the close holds a and x, both done: Dispatch refuses a verified close while a planned
 // merge of the plan has no delivery (undeliveredPlannedMerges), and R22 starts no next change
 // while a current task is unfinished. Dispatch's verified close and the person's reopen reach the
-// daemon as Dispatch sends them, so generation 4 starts with the person's request carried and runs
-// no task of the plan in force again.
+// daemon as Dispatch sends them, so generation 4 starts with the person's request carried, and any
+// local plan it holds has no unfinished task of the plan in force. Launches follow Dispatch's task
+// slots, which this test does not read.
 //
 // The faults it catches are a reopen that starts no next change, one that drops the request, one
-// that leaves the request uncarried by generation 4, and one that runs a task of the plan in force
-// again at generation 4.
+// that leaves the request uncarried by generation 4, and one that carries an unfinished task of the
+// plan in force into generation 4's local plan.
 func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)

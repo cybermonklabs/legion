@@ -41,7 +41,8 @@ func planRecordsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Plan
 }
 
 // retainedPlanRecord is the plan of key's run at generation as its plan rows hold it, read in the form
-// of the plan record: its source, its document, and each task with its steps and its needs. The
+// of the plan record with the fields workflow's planNode writes: its source, its document, and each
+// task with its block, its steps, its needs and, where the plan attests per task, its attesters. The
 // daemon queues no positional plan record for a task-synchronized issue (workflow.Engine.WritePlan),
 // so a run's plan is the one its rows hold.
 func retainedPlanRecord(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.PlanRecord {
@@ -57,7 +58,18 @@ func retainedPlanRecord(t *testing.T, pool *pgxpool.Pool, key string, generation
 	}
 	for _, task := range stored.Tasks {
 		needs := append([]string{}, task.Needs...)
-		held.Tasks = append(held.Tasks, record.PlanRecordTask{ID: task.Task, Steps: plan.Words(record.NamedSteps(stored.Steps[task.Task])), Needs: &needs})
+		held.Tasks = append(held.Tasks, record.PlanRecordTask{ID: task.Task, BlockID: task.BlockID,
+			Steps: plan.Words(record.NamedSteps(stored.Steps[task.Task])), Needs: &needs})
+	}
+	if stored.TaskAttestations {
+		attesters := stored.PlanAttesters()
+		for i := range held.Tasks {
+			list := attesters[held.Tasks[i].ID]
+			if list == nil {
+				list = []record.PlanAttester{}
+			}
+			held.Tasks[i].Attesters = &list
+		}
 	}
 	return held
 }
