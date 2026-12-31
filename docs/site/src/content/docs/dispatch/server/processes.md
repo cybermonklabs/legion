@@ -196,6 +196,7 @@ The maintenance sweep needs a timer because neither a deadline passing nor a pro
 
 **Each process holds its own database connections.**
 A process opens only the pools and listeners of its roles, at the default sizes or those its `DISPATCH_POOL_SIZE_*` settings give; [Roles](/legion/dispatch/running-dispatch/#roles) gives each pool's roles, default size and floor, and each role set's connections at the default sizes.
+A process with the `api` role also refuses to start where `DISPATCH_MEANING_SLOTS` gives it more [meaning slots](/legion/dispatch/server/search/#meaning-slots) than its shared pool has connections for; with that setting unset, such a process starts and logs a warning.
 The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the default pool sizes and the maximum connections of a process that runs all three roles.
 When clients leave while their requests' statements run, a process can hold more sessions than that until those statements end ([Dropped requests](/legion/dispatch/server/dropped-requests/)).
 
@@ -246,6 +247,12 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Routes.**
   Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
+  An `/api/v1` route is the exception: it may go in the release that moves its last caller.
+  A page loaded before that release then gets `410 API_V1_ENDED` for the route: it does not show what it reads there, and a write there is refused.
+  Once only the new build serves, such a page shows the notice of a newer build when it gets the focus.
+  It asks for a newer build at most once a minute, so after an earlier ask the notice shows at the first focus after that minute.
+  `GET /api/v1/dashboard/builds` cannot go this way, because the notice itself reads it.
+  `packages/dispatch/e2e/two-builds.multiprocess.e2e.ts` excuses the content of such a visit alone, and only in an earlier release's page.
   A no-route answer closes its connection, because kube-proxy picks a process for each connection, not for each request: a retry on the same connection would reach the same build.
 
 - **Verified close.**

@@ -360,6 +360,10 @@ func (repair *meaningVectorOwnerRepair) write(ctx context.Context, tx pgx.Tx, id
 
 const meaningVectorOpenWritersQuery = `with in_transaction as materialized (
 		select pid, virtualxid as name from pg_locks where locktype = 'virtualxid' and mode = 'ExclusiveLock' and granted
+	), maintenance as materialized (
+		select pid from pg_stat_progress_vacuum
+		union
+		select pid from pg_stat_progress_create_index where command in ('CREATE INDEX CONCURRENTLY', 'REINDEX CONCURRENTLY')
 	)
 	select min(a.xact_start), least(min(a.xact_start), statement_timestamp(), $1::timestamptz),
 	       array_agg(x.name) filter (where a.xact_start is null and x.name is not null and ($2::text[] is null or x.name = any($2))),
@@ -369,7 +373,9 @@ const meaningVectorOpenWritersQuery = `with in_transaction as materialized (
 	  and a.state is distinct from 'idle'
 	  and (a.usesysid = (select oid from pg_roles where rolname = session_user)
 	       or pg_has_role(a.usesysid, (select relowner from pg_class where oid = 'public.meaning_vectors'::regclass), 'USAGE, SET')
-	          and not (select rolsuper from pg_roles where oid = a.usesysid))`
+	          and not (select rolsuper from pg_roles where oid = a.usesysid))
+	  and not ((` + MaintenanceBackend + `) and a.backend_xid is null)
+	  and not exists (select from maintenance m where m.pid = coalesce(a.leader_pid, a.pid))`
 
 func (repairs meaningVectorOwnerRepairs) claim(ctx context.Context, leftOut []*meaningVectorOwnerRepair, until time.Time) (next *meaningVectorOwnerRepair, busy []*meaningVectorOwnerRepair, err error) {
 	kinds, owners := make([]string, len(leftOut)), make([]string, len(leftOut))
