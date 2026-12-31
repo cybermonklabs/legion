@@ -27,6 +27,7 @@ func openCrowdedBlock(t *testing.T) (*Store, keyFill) {
 	database.locking.Clock = clock
 	changeRow(t, database, `create table crowded_block (id int primary key, fills int not null default 0, padding text);
 		alter table crowded_block alter column padding set storage plain;
+		grant select on crowded_block to dispatch_reader;
 		create function fill_crowded_block(first tid, past tid) returns bigint language plpgsql as $$
 		declare changed bigint;
 		begin
