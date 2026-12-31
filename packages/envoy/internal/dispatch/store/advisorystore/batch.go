@@ -305,6 +305,7 @@ func (p *sentPart) t0Callback(results pgx.BatchResults) error {
 
 func (p *sentPart) readT0(results pgx.BatchResults) error {
 	p.t0Read = true
+	p.began = true
 	rows, err := results.Query()
 	if err != nil {
 		return err
@@ -377,9 +378,6 @@ type partResults struct {
 var errKeysReadByClose = errors.New("advisorystore: the results of a part that holds a statement over keys are read only by Close")
 
 func (r *partResults) handRead() error {
-	if len(r.part.answers) > 0 {
-		return errKeysReadByClose
-	}
 	if r.part.t0Read || !r.part.timed {
 		return nil
 	}
