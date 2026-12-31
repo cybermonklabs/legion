@@ -27,7 +27,7 @@ func Vocabulary() []Fact {
 		ProjectResumed{}, ProjectUpdated{},
 		RankDecisionRead{}, RankExpired{}, RankOrder{}, ReparentRead{},
 		RestartPhase{}, RetroReport{}, SessionLost{}, SessionStoreFault{}, SignOff{},
-		SignalDeadline{}, StopReached{}, TaskConfirmed{}, TaskStopped{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{},
+		SignalDeadline{}, StopReached{}, TaskConfirmed{}, TaskStopped{}, TreeLeave{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{},
 		WaitNews{},
 	}
 }
@@ -62,6 +62,7 @@ var owned = []engine.Owned{
 	engine.Own[RankOrder](OwnerAdmission, engine.Final),
 	engine.Own[SignalDeadline](OwnerAdmission, engine.Final),
 	engine.Own[TaskConfirmed](OwnerAdmission, engine.Final),
+	engine.Own[TreeLeave](OwnerAdmission, engine.Final),
 
 	engine.Own[DispatchClaim](OwnerMirror, engine.Final),
 

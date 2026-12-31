@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -43,6 +44,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	listedTodo := listedTodoTaken(ctx, *issue, fact)
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
+		markFirstEvent(ctx, issue.Key, fact.Seq)
 		previousParent := ""
 		if issue.Parent != nil {
 			previousParent = *issue.Parent
@@ -57,7 +59,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.ApplyRepositoryChange(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.tellReparented(ctx, tx, issue, fact); err != nil {
+		if err := e.tellReparented(ctx, tx, issue, fact, ""); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -106,13 +108,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if issue.Phase == phase.Verifying && fact.Type == "issue.closed" && fact.Status == record.DoneStatus &&
+	if issue.Phase == phase.Verifying && fact.Type == "issue.closed" && fact.Status == record.DoneStatus && !endedClose(fact) &&
 		fact.VerifiedCloseAt == nil && fact.DispatchUser() == "" && (fact.ActorSession != "" || fact.DaemonActor) {
-		heads, err := e.store.CarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation)
+		missing, err := e.carriedHeadsMissing(ctx, tx, *issue, fact)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if len(heads) != 0 {
+		if missing {
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 	}
@@ -252,6 +254,34 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
 	}
 	return intake.Result{}, nil
+}
+
+func endedClose(fact intake.DispatchIssue) bool {
+	return fact.FoldedCloseSeq > 0 && fact.FoldedCloseSeq <= fact.Seq || fact.CancelledCloseSeq > 0 && fact.CancelledCloseSeq <= fact.Seq
+}
+
+func (e *Engine) carriedHeadsMissing(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	carried, err := e.store.CarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || len(carried) == 0 {
+		return false, err
+	}
+	var proven, missing []string
+	for _, head := range carried {
+		if slices.ContainsFunc(fact.DeliveredCommits, func(commit string) bool { return strings.EqualFold(commit, head.Head) }) {
+			proven = append(proven, head.Head)
+		} else {
+			missing = append(missing, head.Head)
+		}
+	}
+	if err := e.store.ProveCarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation, proven, e.now()); err != nil {
+		return false, err
+	}
+	if len(missing) == 0 {
+		return false, nil
+	}
+	e.logOnCommit(ctx, "workflow: an agent's done of a verifying issue is kept in verifying: the Dispatch workflow read at the done shows no delivery of a head its change carries",
+		"issue", issue.Key, "generation", issue.Generation, "heads", missing)
+	return true, nil
 }
 
 // wakeParentOfCancelledChild gives the parent of a cancelled child the decision the cancellation
