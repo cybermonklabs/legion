@@ -1003,7 +1003,7 @@ func measuredRecordsSize(n *measuredRecords) int {
 }
 
 func measuredBlockPayloadSize(block measuredBlock) int {
-	return len(block.record.id) + len(block.record.typ) + blockStoredPayloadSize(block.stored) + elementsPayloadSize(block.uncreatable)
+	return len(block.record.typ) + blockStoredPayloadSize(block.stored) + elementsPayloadSize(block.uncreatable)
 }
 
 func blockStoredPayloadSize(stored blockStored) int {

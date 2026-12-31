@@ -217,11 +217,15 @@ func (f sparseIndexFixture) edit(t *testing.T, deferBlocks bool) (held *pmdoc.La
 			return err
 		}
 		tx, _ := txFromContext(ctx)
-		written, err := f.service.writeVersionTx(ctx, tx, f.id, rendered, actor, &versionWrite{authors: []model.Actor{actor}, deferBlockIndex: deferBlocks})
+		staged, err := f.service.stageVersion(ctx, f.id, rendered, nil)
 		if err != nil {
 			return err
 		}
-		indexed = written.rendered
+		written, err := f.service.writeVersionTx(ctx, tx, f.id, rendered, actor, &versionWrite{staged: &staged, authors: []model.Actor{actor}, deferBlockIndex: deferBlocks})
+		if err != nil {
+			return err
+		}
+		indexed = staged.rendered
 		return queueRequestVersionEvent(ctx, f.service, f.id, actor, VersionResult{Version: written.version, Wrote: true, Changes: written.changes, Blocks: written.blocks})
 	}); err != nil {
 		t.Fatalf("write the edit's version: %v", err)
