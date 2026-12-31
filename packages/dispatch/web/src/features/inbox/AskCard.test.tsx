@@ -2603,6 +2603,24 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
   }
 });
 
+test("the head draws no More while it holds the thread's own acts alone and nothing gives an act", () => {
+  const { view } = renderCard(
+    <AskMoreMenu
+      acts={{ className: "", of: "ask-1" }}
+      label="Ship it?"
+      namesQuestion={false}
+      openPage={undefined}
+      reference={undefined}
+      sessionAuthor={undefined}
+    />
+  );
+  try {
+    expect(view.queryByRole("button", { name: "More" })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a mark that leaves the head with the focus in it takes no focus when it is drawn again later", async () => {
   const user = userEvent.setup();
   const open = openAsk({ id: "ask-mark-back" });

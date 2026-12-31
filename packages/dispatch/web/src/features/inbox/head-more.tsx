@@ -87,7 +87,7 @@ export function AskMoreMenu({
     triggerRef: trigger,
   });
   if (
-    acts === undefined &&
+    (acts === undefined || headActs(acts.of) === null) &&
     assign === undefined &&
     onNextChange === undefined &&
     onShowInDocument === undefined &&
