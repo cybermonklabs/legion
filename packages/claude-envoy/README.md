@@ -92,6 +92,21 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   reads one line that tells it to ask with `dispatch ask`, or in its reply if that says Dispatch
   is off; where the command would find Dispatch off, the hook prints nothing and the tool works as
   before.
+- After each tool call (`PostToolUse`) and each failed one (`PostToolUseFailure`: a Bash command
+  can write and then fail), `dist/lattice-save-hook.js` asks the launcher of a Lattice issue pod to
+  save the workspace, as pi-legion's `tool_result` handler does for Oh My Pi. It is active only
+  where `LEGION_LATTICE_SERVER` is set; elsewhere it reads its input and exits 0 with no output.
+  Read-only tools (`Read`, `Glob`, `Grep`, `LS`) ask nothing; every other tool asks, MCP tools and
+  Bash included. The hook sends `POST /save` with `{"cwd": <the hook input's cwd>}` over the Unix
+  socket that `LEGION_LATTICE_SAVE_SOCKET` names, waits at most 2 s, and gives the model the answer
+  as hook context in pi-legion's words: `Lattice save: <state> (<reason>). Not covered: <paths>.`,
+  or `Lattice save: local (<why>).` with the unspecified not-covered sentence when the socket
+  variable is unset, the request fails, the launcher refuses it or answers in a shape it does not
+  know, or the wait expires. It always exits 0, so it never stops a tool's result. Its `timeout` is
+  10 s, for Bun's start-up and the 2 s wait. It runs with `--no-env-file --config=/dev/null`, as
+  the Codex hooks do, so a workspace's `.env` or `bunfig.toml` preload does not run in it. The
+  plugin root carries it, not `legion/roles/<role>/legion`, because the agent program's Claude Code
+  adapter loads only the plugin root while a Claude Code role loads both.
 - The answers hook leaves an item with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.
@@ -984,9 +999,10 @@ Code's plugin cache with no `node_modules`: Claude Code never runs an install sc
 installs dependencies only when a supported lockfile sits beside `package.json` in the tarball,
 which this one does not ship (the monorepo's lockfile lives at the repository root). So the
 package declares no runtime dependency at all — every one of them is a `devDependency`, as
-`@sjawhar/pi-envoy`'s are — and the four executables ship as built single-file Bun
+`@sjawhar/pi-envoy`'s are — and the executables ship as built single-file Bun
 bundles,
-`dist/envoy-channel.js`, `dist/session-hook.js`, `dist/session-title-hook.js` and
+`dist/envoy-channel.js`, `dist/session-hook.js`, `dist/session-title-hook.js`,
+`dist/lattice-save-hook.js` and
 `dist/dispatch.js` (the `dispatch` command, built from `@legion/envoy-client`'s
 `bin/dispatch.ts`), with every dependency inlined (`@legion/contracts`,
 `@legion/envoy-client`, `@modelcontextprotocol/sdk`, `@nats-io/nats-core`,
