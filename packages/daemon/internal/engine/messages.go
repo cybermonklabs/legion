@@ -28,6 +28,8 @@ var (
 
 type MessageKind string
 
+type Owner string
+
 type MessageHandler struct {
 	Kind   MessageKind
 	Owner  Owner
