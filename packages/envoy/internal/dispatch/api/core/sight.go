@@ -105,6 +105,15 @@ func ProjectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
+// ShownIssueKey is key, the key of an issue that a row names beside its own, or nil where the request's
+// viewer does not read that issue's project.
+func ShownIssueKey(ctx context.Context, key *string) *string {
+	if viewer, held := ViewerFrom(ctx); key != nil && held && !access.ShowsIssueKey(viewer, *key) {
+		return nil
+	}
+	return key
+}
+
 func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {

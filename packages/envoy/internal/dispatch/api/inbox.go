@@ -87,7 +87,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	}
 	reads := make([]core.InboxAskRead, len(shown.Asks))
 	for index, read := range shown.Asks {
-		ask := inboxAskOf(read)
+		ask := inboxAskOf(ctx, read)
 		if ask.Issue != nil {
 			ask.ApprovalGate = gates[ask.Issue.Key]
 		}
@@ -96,7 +96,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	return core.ShapeInboxAsks(reads, func(reach *displaymodel.AskReach) { shown.Threads.GiveReach(ctx, reach) }, reader), nil
 }
 
-func inboxAskOf(read asks.Shown) core.InboxAsk {
+func inboxAskOf(ctx context.Context, read asks.Shown) core.InboxAsk {
 	var ask core.InboxAsk
 	ask.Ask, ask.LastReply = read.Wire(), read.LastReply
 	if read.SnoozedUntil != nil {
@@ -104,7 +104,7 @@ func inboxAskOf(read asks.Shown) core.InboxAsk {
 	}
 	if issue := read.Issue; issue != nil {
 		ask.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
-		ask.Priority, ask.ResolvedPriority, ask.PriorityFrom = issue.Priority, issue.ResolvedPriority, issue.PriorityFrom
+		ask.Priority, ask.ResolvedPriority, ask.PriorityFrom = issue.Priority, issue.ResolvedPriority, core.ShownIssueKey(ctx, issue.PriorityFrom)
 	}
 	if read.Document != nil {
 		ask.Document = new(displaymodel.InboxDocument(*read.Document))

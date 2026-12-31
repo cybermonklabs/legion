@@ -39,7 +39,7 @@ type Said struct {
 	Scope    model.TextScope
 	Issue    *SaidIssue
 	Document *model.OpenAskDocument
-	// Root is the topmost issue above the ask's, or "".
+	// Root is the topmost issue above the ask's, or "" where there is none that the viewer reads.
 	Root string
 }
 
@@ -61,17 +61,25 @@ var saidItem = rows.OwnRoute + ` as ref,
 			       ` + readerScope(`$4`) + `,
 			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
-// SaidByUnchecked reads a page of what who said to asks, newest first, and how many there are, also
-// where the page is past the last. It checks nobody against the asks: a person reads their own words.
-// A token has the scopes that its act recorded, and ScopeTokens reads the others.
-func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page) ([]Said, int, error) {
+const saidInSession = `(select d.session_id from asks a join artifacts d on d.id = a.artifact_id where a.id = mine.ask_id)`
+
+// SaidBy reads a page of what who said to asks that viewer reads, newest first, and how many there
+// are, also where the page is past the last. A token has the scopes that its act recorded, and
+// ScopeTokens reads the others.
+func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, filters ownhistory.Filters, page Page) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
+	seen, under := "", refs.IssuesUnder
+	if !access.SeesEveryRow(viewer) {
+		args = append(args, access.VisibilityArgument(viewer))
+		seen = " and " + access.OwnedRowClause("mine.project_key", saidInSession, "$5")
+		under = refs.IssuesUnderSeen("$5")
+	}
 	mine := `
 			from person_answers mine
-			where mine.login = $1` + filters.Where(&args, ownhistory.Columns{
+			where mine.login = $1` + seen + filters.Where(&args, ownhistory.Columns{
 		Project: "mine.project_key", Issue: "coalesce(mine.issue_key, mine.document_issue_key)",
 		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
-	}, refs.IssuesUnder)
+	}, under)
 	matched := ""
 	if filters.NamesRoot() {
 		matched = `matched as materialized (
@@ -135,7 +143,10 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan what a person answered: %w", err)
 		}
-		said.Person, said.Root, said.Scope = nonNil(person), nonNil(root), model.ScopeNamed(scope)
+		said.Person, said.Scope = nonNil(person), model.ScopeNamed(scope)
+		if root != nil && access.ShowsIssueKey(viewer, *root) {
+			said.Root = *root
+		}
 		if issueKey != nil {
 			said.Issue = &SaidIssue{Key: *issueKey, Title: *issueTitle, Project: nonNil(issueProject)}
 		} else {

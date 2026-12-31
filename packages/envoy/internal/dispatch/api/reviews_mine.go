@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
@@ -44,14 +46,23 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	if err != nil {
 		return core.MyReviewsRead{}, err
 	}
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		return core.MyReviewsRead{}, err
+	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	where := filters.Where(&args, ownhistory.Columns{
+	seen, under := "", refs.IssuesUnder
+	if !access.SeesEveryRow(viewer) {
+		args = append(args, access.VisibilityArgument(viewer))
+		seen, under = " and "+access.DocumentClause("ar", "$4"), refs.IssuesUnderSeen("$4")
+	}
+	where := seen + filters.Where(&args, ownhistory.Columns{
 		Project: "ar.project_key", Issue: "ar.issue_key",
 		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
 		At: "review.created_at",
-	}, refs.IssuesUnder)
+	}, under)
 	ownDocument := ""
-	if filters.ByPlace() {
+	if seen != "" || filters.ByPlace() {
 		ownDocument = "join artifacts ar on ar.id = review.artifact_id"
 	}
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
@@ -92,10 +103,10 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	if err != nil {
 		return core.MyReviewsRead{}, err
 	}
-	return collectMyReviews(rows, limit, offset)
+	return collectMyReviews(r.Context(), rows, limit, offset)
 }
 
-func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, error) {
+func collectMyReviews(ctx context.Context, rows pgx.Rows, limit, offset int) (core.MyReviewsRead, error) {
 	defer rows.Close()
 	response := core.MyReviewsRead{Rows: []core.MyReviewRead{}, Limit: limit, Offset: offset}
 	for rows.Next() {
@@ -111,7 +122,8 @@ func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, err
 			return response, fmt.Errorf("decode my review actor: %w", err)
 		}
 		row.Document.ID = row.ArtifactID
-		if root != nil {
+		row.ParentIssueKey = core.ShownIssueKey(ctx, row.ParentIssueKey)
+		if root = core.ShownIssueKey(ctx, root); root != nil {
 			row.Root = *root
 		}
 		if issue != nil {
