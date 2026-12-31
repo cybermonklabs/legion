@@ -1414,8 +1414,11 @@ func holdUpkeepSessionLock(t *testing.T, db *store.Store, keys string, args ...a
 		t.Fatal(err)
 	}
 	release := sync.OnceFunc(func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+keys+`)`, args...); err != nil {
-			t.Errorf("release advisory lock %v: %v", args, err)
+		defer conn.Release()
+		var freed bool
+		if err := conn.QueryRow(context.Background(), `select pg_advisory_unlock(`+keys+`)`, args...).Scan(&freed); err != nil || !freed {
+			_ = conn.Conn().Close(context.Background())
+			t.Errorf("release advisory lock %v: freed %v, %v", args, freed, err)
 		}
 	})
 	t.Cleanup(release)

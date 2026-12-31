@@ -9,15 +9,15 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A daemon write's step waits for the fence's gate past the role's default statement_timeout behind
 // a raise that holds the gate (TransactionStep), a raise waits for the gate behind a daemon write's
-// step that holds it shared (RaiseFence's raiseGate), and a raise waits for the fence's activation
+// step that holds it shared (RaiseFence's gate), and a raise waits for the fence's activation
 // lock behind the registration of a process of an earlier build, which the trigger on
-// server_processes takes exclusively (RaiseFence's raiseActivation), each giving its transaction
+// server_processes takes exclusively (RaiseFence's activation lock), each giving its transaction
 // back the bound in force before (storetest.RequireLockWaitsPastTheRolesDefault). The step lifts the
 // default for its gate alone: a statement of the write after the step that runs past the role's
 // default is still cut there.
@@ -32,14 +32,16 @@ func TestTheFencesLocksWaitPastTheRolesDefault(t *testing.T) {
 		return TransactionStep(project, 1, nil, nil)(ctx, tx)
 	}
 	raise := func(ctx context.Context, tx pgx.Tx) error {
-		return store.ExecLockWait(ctx, tx, raiseGate, FenceGateNamespace, project)
+		_, err := advisorystore.LockLegionFenceGate(project).Exec(ctx, tx)
+		return err
 	}
 	registration := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `select pg_catalog.pg_advisory_xact_lock($1, $2)`, FenceActivationNamespace, FenceActivationKey)
 		return err
 	}
 	activation := func(ctx context.Context, tx pgx.Tx) error {
-		return store.ExecLockWait(ctx, tx, raiseActivation, FenceActivationNamespace, FenceActivationKey)
+		_, err := advisorystore.LockLegionFenceActivation().Exec(ctx, tx)
+		return err
 	}
 	database := storetest.Open(t)
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{

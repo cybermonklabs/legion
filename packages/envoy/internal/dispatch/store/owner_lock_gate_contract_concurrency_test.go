@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -125,7 +126,7 @@ func TestTheOwnerLockGateContractOverlapsThePreviousReleasesFleetOperations(t *t
 	var attestationErr error
 	runner := &Store{locking: database.locking}
 	runner.Pool = tracedProcessPool(t, database, 1, statementEnd(func(sql string) {
-		if sql == keyUnlock {
+		if unlock, _ := advisorystore.LockMigration().Unlock().SQL(); sql == unlock {
 			var leaked bool
 			err := migrationConn.QueryRow(ctx, `select current_setting('dispatch.owner_lock_gate_drained', true) is not distinct from 'on'`, pgx.QueryExecModeExec).Scan(&leaked)
 			attestationLeaked = attestationLeaked || leaked

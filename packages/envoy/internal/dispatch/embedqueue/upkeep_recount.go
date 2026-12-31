@@ -125,7 +125,6 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 	}
 }
 
-const upkeepRecountLock = `select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount'))`
 const upkeepRecountInputs = `lock table issues, artifacts, artifact_versions, embeddings,
 	components, check_results, handoffs, embedding_queue in access share mode`
 
@@ -158,8 +157,7 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 			return err
 		}
 		active = true
-		var locked bool
-		if err := guard.QueryRow(ctx, upkeepRecountLock).Scan(&locked); err != nil || !locked {
+		if locked, err := advisorystore.TrySearchUpkeepRecount().Try(ctx, guard); err != nil || !locked {
 			return err
 		}
 		if err := lockRecountInputs(ctx, guard); err != nil {

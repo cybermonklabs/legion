@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func (s *Server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, error) {
@@ -34,7 +35,7 @@ func (s *Server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 	if err != nil {
 		return nil, err
 	}
-	if err := LockGoingWrites(ctx, tx, id); err != nil {
+	if _, err := advisorystore.TakeOf(&advisorystore.GoingPlanWrites, advisorystore.Exclusive, advisorystore.Transaction, id).Exec(ctx, tx); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
