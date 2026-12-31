@@ -124,7 +124,6 @@ var faultOnlyRefusals = []registrationRefusal{
 	refusedRegistrationRepairFailed,
 	refusedConsumerError,
 	refusedConsumerLimit,
-	refusedPathUnknown,
 	refusedRegistryUnavailable,
 	refusedStoreUnavailable,
 	refusedInterestPlanConflict,

@@ -63,8 +63,8 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []registrationRefusal{
 			refusedTokenNotActive, refusedTokenRefused, refusedMembershipHeld, refusedMembershipLapsed, refusedDelegationOnly,
-			refusedSessionNotBound, refusedBrokerUnreachable, refusedTokenCheckFailed, refusedKnownRecordUnreadable,
-			refusedRateLimited,
+			refusedSessionNotBound, refusedPathTooOld, refusedPathElsewhere, refusedPathUnknown,
+			refusedBrokerUnreachable, refusedTokenCheckFailed, refusedKnownRecordUnreadable, refusedRateLimited,
 		}, run: brokerRefusals},
 		{name: "a listener taking an issuer's identity tokens", causes: []registrationRefusal{
 			refusedUnauthorized, refusedIdentityIssuerUnavailable, refusedIdentityToken,
@@ -149,6 +149,8 @@ var refusalCodes = map[registrationRefusal]string{
 	refusedEdgeBusUnavailable:        listenerwire.CodeBusUnanswered,
 	refusedPrivateProjectsUnknown:    listenerwire.CodePrivateProjectsUnknown,
 	refusedRegistrationRepairFailed:  listenerwire.CodeRegistrationRepairFailed,
+	refusedPathElsewhere:             listenerwire.CodePathElsewhere,
+	refusedPathUnknown:               listenerwire.CodePathUnknown,
 }
 
 func (rows *refusalRows) on(t *testing.T, read func(t *testing.T) string) {
@@ -612,6 +614,32 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		status, body := registerOn(t, "ses_refused_bound_other", dpop(t, caller, listenerBrokerOrigin, live("ses_refused_bound", nil)))
 		requireAnswer(t, "a registration of another session than the token's", status, body, http.StatusForbidden, "so it may not act as ses_refused_bound_other")
 		return oneRefusal(refusedSessionNotBound)
+	})
+	rows.row(t, refusedPathTooOld, func(t *testing.T) map[registrationRefusal]int {
+		const sessionID, install = "ses_refused_too_old", "install the plugin 9.9.9 or later"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
+			answer.StoredPath, answer.PathInstall = "native", install
+		})))
+		requireAnswer(t, "a registration of a program that knows the old path alone", status, body, http.StatusConflict, install)
+		return oneRefusal(refusedPathTooOld)
+	})
+	rows.row(t, refusedPathElsewhere, func(t *testing.T) map[registrationRefusal]int {
+		const sessionID = "ses_refused_elsewhere"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
+			answer.StoredPath, answer.StoredPathPlace = "native", new(int64(0))
+		})))
+		requireAnswer(t, "a registration of a session that another path serves", status, body, http.StatusServiceUnavailable, "moves to another path, or is on one")
+		rows.requireCode(t, "a registration of a session that another path serves", body)
+		return oneRefusal(refusedPathElsewhere)
+	})
+	rows.row(t, refusedPathUnknown, func(t *testing.T) map[registrationRefusal]int {
+		const sessionID = "ses_refused_unknown_path"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
+			answer.StoredPath = "unknown"
+		})))
+		requireAnswer(t, "a registration whose path the broker cannot tell", status, body, http.StatusServiceUnavailable, "makes nothing new for "+sessionID)
+		rows.requireCode(t, "a registration whose path the broker cannot tell", body)
+		return oneRefusal(refusedPathUnknown)
 	})
 	rows.row(t, refusedBrokerUnreachable, func(t *testing.T) map[registrationRefusal]int {
 		const token = "access-token-the-broker-cannot-answer"
