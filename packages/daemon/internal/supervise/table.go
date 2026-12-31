@@ -658,9 +658,9 @@ var (
 	live         = []ClaimState{StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
 	booting      = []ClaimState{StateLaunching, StateShimConnected}
 	prompted     = []ClaimState{StateReady, StateIdle}
-	processless  = []ClaimState{StateQueued, StateFailed}
+	processless  = []ClaimState{StateQueued, StateFailed, StateExhausted}
 	unready      = []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered}
-	gone         = []ClaimState{StateFailed}
+	gone         = []ClaimState{StateFailed, StateExhausted}
 	runsNothing  = append([]ClaimState{StateQueued}, gone...)
 	unregistered = []ClaimState{StateQueued, StateLaunching, StateShimConnected}
 )
@@ -974,15 +974,22 @@ func (b *builder) put(k key, r rule) {
 }
 
 func (b *builder) row(kind eventKind, name string, act func(*Machine, context.Context, Event) error, to []ClaimState, states ...ClaimState) {
-	for _, state := range states {
-		b.put(key{state, kind}, rule{name: name, to: to, act: act})
+	for _, state := range withExhausted(states) {
+		b.put(key{state, kind}, rule{name: name, to: withExhausted(to), act: act})
 	}
 }
 
 func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
-	for _, state := range states {
+	for _, state := range withExhausted(states) {
 		b.put(key{state, kind}, rule{ignore: reason})
 	}
+}
+
+func withExhausted(states []ClaimState) []ClaimState {
+	if slices.Contains(states, StateFailed) && !slices.Contains(states, StateExhausted) {
+		return append(slices.Clone(states), StateExhausted)
+	}
+	return states
 }
 
 func observe(m *Machine, ctx context.Context, ev Event) error {
@@ -1894,6 +1901,9 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		if err == nil {
 			err = m.endTaskProcessForRecovery(ctx, endNeverReady(never))
 		}
+		if err == nil {
+			m.endCauseFailedStart(endNeverReady(never))
+		}
 		if err != nil {
 			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
 			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
@@ -1910,6 +1920,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		}
 		incarnation := m.claim.Locator.Incarnation
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
+		m.endCauseFailedStart(endNeverReady(never))
 		fails := m.relaunchSpends(o)
 		if !fails {
 			if err := m.stopProcess(ctx, endNeverReady(never)); err != nil {
@@ -2223,6 +2234,7 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 
 func stop(m *Machine, ctx context.Context, ev Event) error {
 	by := ev.(RequestStop).By
+	m.askEnd(askedEnd(ev))
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
@@ -2244,6 +2256,7 @@ func treeClose(m *Machine, ctx context.Context, ev Event) error {
 			"claim", m.claim.Token, "state", m.claim.State)
 		return nil
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2252,6 +2265,7 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 		name, _ := requestName(ev)
 		return &RefusedError{State: m.claim.State, Request: name, Reason: "the claim already has a locator"}
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2259,6 +2273,7 @@ func issueClose(m *Machine, ctx context.Context, event Event) error {
 	if expected := event.(RequestIssueClose).ExpectedGeneration; expected != nil && *expected != m.claim.Generation {
 		return ErrIssueCloseSuperseded
 	}
+	m.askEnd(askedEnd(event))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2282,10 +2297,11 @@ func askedBy(m *Machine, request string, by Asker) error {
 	return fmt.Errorf("%s %s: the request names asker %q, not operator, controller or daemon", request, m.claim.Token, by)
 }
 
-func operatorClose(m *Machine, ctx context.Context, _ Event) error {
+func operatorClose(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.closeRefusal(ctx); err != nil {
 		return err
 	}
+	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }
 
@@ -2341,6 +2357,7 @@ func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
 
 func exit(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: the agent reported its exit", "reason", ev.(RequestExit).Reason)
+	m.askEnd(askedEnd(ev))
 	return m.ended(ctx, exitEnd, releaseAfter)
 }
 
@@ -2370,6 +2387,9 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
+	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
+	// the claim, so it asks for that walk now rather than at its next sweep.
+	m.wantPodRound()
 	return m.sendPending(ctx)
 }
 
@@ -2423,7 +2443,30 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.log.Info("supervise: the update round is over for this claim", "round", m.claim.UpdateRound)
-	return m.leaveRound(ctx)
+	waited := m.awaitsPod != nil && (m.claim.Locator == nil || !m.claim.ProcessEndedAt().IsZero())
+	if err := m.leaveRound(ctx); err != nil || !waited {
+		return err
+	}
+	return m.startAfterPodRound(ctx)
+}
+
+// startAfterPodRound tries again, as its pod's update round ends, a start that waited for that round, rather
+// than at its next retry or the next read of its task. The round replaced its pod or ended without it, so the
+// start no longer waits for it: the daemon's task roster starts a task claim (TaskStartDue), and holds no start
+// back for the pod that refused it once that wait is cleared.
+func (m *Machine) startAfterPodRound(ctx context.Context) error {
+	if m.podRoundWaiting && m.relaunch != nil {
+		m.disarm(TimerRelaunch)
+		return relaunchAgain(m, ctx, nil)
+	}
+	m.awaitsPod = nil
+	if due := m.deps.TaskStartDue; due != nil && m.claim.State == StateQueued {
+		// The roster's read of the task runs on its own goroutine and holds back a start that still waits for
+		// the pod (View), so the view drops the wait before the roster is asked.
+		m.publish()
+		due(m.current())
+	}
+	return nil
 }
 
 func (m *Machine) leaveRound(ctx context.Context) error {
@@ -2474,7 +2517,11 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 	}
-	return m.persist(ctx)
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	m.wantPodRound()
+	return nil
 }
 
 func foreignRoundRefusal(c Claim, answered string) error {
