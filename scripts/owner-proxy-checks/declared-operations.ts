@@ -11,11 +11,6 @@ const openAPIPaths = [
   "packages/contracts/schemas/dispatch-openapi/paths",
   "packages/contracts/schemas/dispatch-openapi-v2/paths",
 ];
-const dispatchMounts = [
-  "packages/envoy/internal/dispatch/routes/mounted_paths.go",
-  "packages/envoy/internal/dispatch/api/mounted_paths.go",
-  "packages/envoy/cmd/dispatch/mounted_paths.go",
-];
 const brokerTable = "packages/envoy/internal/cipher/api/routes_table.go";
 const httpMethods: Readonly<Record<string, true>> = {
   CONNECT: true,
@@ -147,18 +142,31 @@ function goOperation(methodTokens: string[], routeTokens: string[], file: string
   return operation(method || "ANY", goString(routeTokens, file), file);
 }
 
-function readDispatchMounts(path: string): Operation[] {
-  const file = join(checkout, path);
-  const tokens = readGoTokens(file);
-  const operations: Operation[] = [];
-  for (const [i, token] of tokens.entries()) {
-    if (token !== "routing" || tokens[i + 1] !== "." || tokens[i + 2] !== "Mount") continue;
-    const fields = goFields(tokens, i + 3, file);
-    if (fields.length !== 5) throw new Error(`Unexpected routing.Mount arguments in ${file}`);
-    operations.push(goOperation(fields[2], fields[3], file));
+function readDispatchMounts(): Operation[] {
+  const file =
+    process.env.OWNER_PROXY_CHECKS_MOUNTED_PATHS ??
+    resolve("scripts/owner-proxy-checks", "dispatch-mounted-paths.json");
+  let mounts: unknown;
+  try {
+    mounts = JSON.parse(readFileSync(file, "utf8"));
+  } catch (cause) {
+    throw new Error(`Cannot read Dispatch mounted-paths output from ${file}`, { cause });
   }
-  if (operations.length === 0) throw new Error(`No routing.Mount declarations in ${file}`);
-  return operations;
+  const paths = isObject(mounts) ? mounts.paths : undefined;
+  if (!Array.isArray(paths) || paths.length === 0) {
+    throw new Error(`No Dispatch mounts in ${file}`);
+  }
+  return paths.map((row, i) => {
+    if (
+      !isObject(row) ||
+      (row.method !== null && typeof row.method !== "string") ||
+      typeof row.pattern !== "string" ||
+      (row.method !== null && row.method !== "" && !Object.hasOwn(httpMethods, row.method))
+    ) {
+      throw new Error(`Invalid Dispatch mount ${i + 1} in ${file}`);
+    }
+    return operation(row.method || "ANY", row.pattern, file);
+  });
 }
 
 function readBrokerRoutes(): Operation[] {
@@ -184,10 +192,7 @@ function readBrokerRoutes(): Operation[] {
 
 export function declaredOperations(service: "dispatch" | "broker"): readonly Operation[] {
   if (service === "broker") return readBrokerRoutes();
-  const operations = [
-    ...openAPIPaths.flatMap(readOpenAPI),
-    ...dispatchMounts.flatMap(readDispatchMounts),
-  ];
+  const operations = [...openAPIPaths.flatMap(readOpenAPI), ...readDispatchMounts()];
   return [
     ...new Map(operations.map((entry) => [`${entry.method} ${entry.route}`, entry])).values(),
   ];

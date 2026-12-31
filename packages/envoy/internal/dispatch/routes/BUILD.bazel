@@ -2,12 +2,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags testhooks
 
-# keep
-exports_files(
-    ["mounted_paths.go"],
-    visibility = ["//scripts/owner-proxy-checks:__pkg__"],
-)
-
 go_library(
     name = "routes",
     srcs = [

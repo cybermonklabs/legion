@@ -11,12 +11,6 @@ exports_files(
 )
 
 # keep
-exports_files(
-    ["mounted_paths.go"],
-    visibility = ["//scripts/owner-proxy-checks:__pkg__"],
-)
-
-# keep
 filegroup(
     name = "recorded_ci",
     srcs = glob([
