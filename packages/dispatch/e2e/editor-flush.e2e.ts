@@ -854,6 +854,24 @@ test("safe delete: flush: two tabs of one document that load together with kept 
       for (const text of KEPT_TEXT) {
         expect(insertedText(rows).split(text).length - 1, `the store holds "${text}" once`).toBe(1);
       }
+      await expect
+        .poll(
+          () =>
+            Promise.all(
+              readSockets.map(async (read) =>
+                (await read()).some(
+                  ({ url, sentUpdates }) =>
+                    new URL(url, baseUrl).pathname === socketPath &&
+                    sentUpdates.some((update) => held.includes(update))
+                )
+              )
+            ),
+          { message: "both tabs replay an edit held in the store", timeout: 30_000 }
+        )
+        .toEqual([true, true]);
+      expect(Date.now() - heldAt, "both replays began while Dispatch held the store").toBeLessThan(
+        holdMs
+      );
     } finally {
       await releasePersistenceHold(document.id);
     }
