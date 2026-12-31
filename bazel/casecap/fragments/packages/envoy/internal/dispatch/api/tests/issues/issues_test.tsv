@@ -434,6 +434,7 @@
 ["TestNewChildPlaceSkipsDoneIssues"]	300
 ["TestNewChildRanksBelowItsParent"]	300
 ["TestNoLinkNamesAMissingIssue"]	300
+["TestNoListingShapeReadsMoreThanMainsText"]	300
 ["TestNoProjectReadOrEventCarriesARankOrder"]	300
 ["TestOnlyAPersonOrTheControllerRemovesTheLegionLabel"]	300
 ["TestOnlyTheDaemonChangesAStoredGateVerdict"]	300

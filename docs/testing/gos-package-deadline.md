@@ -21,8 +21,9 @@ A Legion issue pod does not run any of these packages whole: the shared issue pr
 
 CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
 The target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` runs the package's first shard, and where the package has more than one, `<subject>_test_shard_2` onwards run the others.
-Each shard has a 300-second deadline set in the package's `BUILD.bazel`. The deadlines for targets that run a group of tests come from `packages/envoy/internal/dispatch/api/tests/parts.bzl`.
-The source-guard tests (`source_guards_test`), two tests that measure reads at a cut (`cut_bounds_test`), and the list corpus cases that clone a Bazel snapshot (`speed_corpus_test`) run by name in their own targets in `issues`.
+Each shard has a 300-second deadline set in the package's `BUILD.bazel`.
+The deadlines for targets that run a group of tests come from `packages/envoy/internal/dispatch/api/tests/parts.bzl`.
+The source-guard tests (`source_guards_test`), two tests that measure reads at a cut (`cut_bounds_test`), and two list corpus cases that clone a Bazel snapshot (`speed_corpus_test`) run by name in their own targets in `issues`.
 `docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one test of these packages by name (`-run`) needs no deadline of its own.
 On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
@@ -99,7 +100,7 @@ its own database (`storetest.Open`), its own NATS server (`testnats.URL`), its o
 A test of the client or of a whole read has a fake daemon or a database of its own, and the rest share nothing.
 So every top-level test but four calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
 The four that stay serial say why in a `//nolint:paralleltest // reason` directive immediately above the function:
-`TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
+`TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
 and the three forced-order tests above, which only forced-order.sh builds (`-tags odatrace`), install the hooked server's process-wide hook (`testnats.Hook`).
 `paralleltest` reports a test with neither `t.Parallel()` nor an explicit exemption.
 
