@@ -125,6 +125,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/cipher",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsocket",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
@@ -367,9 +369,9 @@ go_test(
         "github_session_stock_test.go",
         "github_session_test.go",
         "grant_test.go",
+        "harness_linux_test.go",
         "hostmode_linux_test.go",
         "hostmode_test.go",
-        "identity_harness_test.go",
         "identity_version_test.go",
         "keydir_printed_test.go",
         "lifetime_bound_test.go",
@@ -464,6 +466,7 @@ go_test(
         "secret_value_refused_test.go",
         "session_cancel_linux_test.go",
         "session_key_test.go",
+        "session_predicate_test.go",
         "session_projects_linux_test.go",
         "session_projects_test.go",
         "signin_renewer_linux_test.go",
@@ -508,6 +511,9 @@ go_test(
         "jq",
     ],  # keep
     deps = [
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsession/agentsessiontest",
+        "//packages/envoy/agentsocket/agentsockettest",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

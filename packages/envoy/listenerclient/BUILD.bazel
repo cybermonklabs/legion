@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "listenerclient",
+    srcs = [
+        "client.go",
+        "credential.go",
+        "reads.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/listenerclient",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "listenerclient_test",
+    srcs = ["client_test.go"],
+    deps = [
+        ":listenerclient",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerclient/listenerclienttest",
+        "//packages/envoy/listenerwire",
+    ],
+)

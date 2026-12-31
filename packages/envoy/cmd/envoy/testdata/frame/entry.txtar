@@ -1,0 +1,77 @@
+fake-start listener ENVOY_URL
+fake-start socket ENVOY_AGENT_SOCKET unix
+env AGENT_SECRETS_URL=$ENVOY_URL
+exec $CLI_BINARY --help
+stdout 'Usage:'
+exec $CLI_BINARY help session view
+stdout 'session view'
+exec $CLI_BINARY slack message send --help
+stdout 'Authority:'
+exec $CLI_BINARY help environment
+stdout ENVOY_AGENT_SOCKET
+exec $CLI_BINARY help exit-codes
+stdout '75  The write may have landed'
+exec $CLI_BINARY help output
+stdout 'bare array'
+exec $CLI_BINARY help --json session
+stdout 'legion-cli-catalogue/v1'
+exec $CLI_BINARY session
+stdout 'Available Commands:'
+! exec $CLI_BINARY session viex
+stderr '(?m)^  view$'
+! exec $CLI_BINARY help missing
+stderr 'Unknown help topic'
+! exec $CLI_BINARY session view --self example
+stderr 'envoy session view was not called: 1 problems'
+! exec $CLI_BINARY session view --self --json --fields absent
+! stdout .
+stderr '"code":"USAGE"'
+stderr 'Available fields:'
+! exec $CLI_BINARY session view --json --unknown
+! stdout .
+stderr '"code":"USAGE"'
+! exec $CLI_BINARY topic publish example --source envoy
+stderr 'source agent'
+! exec $CLI_BINARY topic publish example --source human
+stderr 'source agent'
+! exec $CLI_BINARY notify --source envoy example content
+stderr 'envoy topic publish TOPIC --message-file -'
+! exec $CLI_BINARY notify --source human example content
+stderr 'source agent'
+! exec $CLI_BINARY role example
+stderr 'envoy role view ROLE'
+! exec $CLI_BINARY role --json example
+stderr 'envoy role view ROLE'
+! exec $CLI_BINARY ps --local --sub-agents
+stderr 'envoy session list'
+! exec $CLI_BINARY send --message-file file example
+stderr 'envoy session send SESSION --message-file -'
+stderr 'envoy topic publish TOPIC --message-file -'
+! exec $CLI_BINARY send --source envoy example content
+stderr 'source agent'
+! exec $CLI_BINARY send --source other example content
+stderr 'source agent'
+! exec $CLI_BINARY broadcast -n old
+stderr 'envoy session broadcast'
+! exec $CLI_BINARY config-path
+stderr 'envoy config view --fields path'
+! exec $CLI_BINARY config-check file
+stderr 'envoy config check --config FILE'
+! exec $CLI_BINARY bearer-check file
+stderr 'envoy config view --config FILE --fields bearer'
+! exec $CLI_BINARY seed-check file
+stderr 'envoy config view --config FILE --fields seed'
+exec $CLI_BINARY completion bash
+stdout 'bash'
+exec $CLI_BINARY completion zsh
+stdout 'zsh'
+exec $CLI_BINARY completion fish
+stdout 'fish'
+exec $CLI_BINARY completion powershell
+stdout 'PowerShell|powershell'
+exec $CLI_BINARY __complete session ''
+stdout 'list'
+exec $CLI_BINARY --version
+stdout '^envoy devel'
+fake-idle listener
+fake-idle socket

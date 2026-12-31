@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "agentsession",
+    srcs = [
+        "agentsession.go",
+        "ancestry.go",
+        "ancestry_darwin.go",
+        "ancestry_linux.go",
+        "ancestry_other.go",
+        "socket.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agentsession",
+    visibility = ["//visibility:public"],
+    deps = select({
+        "@rules_go//go/platform:darwin": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:ios": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "agentsession_test",
+    srcs = [
+        "detect_test.go",
+        "process_linux_test.go",
+        "walk_test.go",
+    ],
+    embed = [":agentsession"],
+    deps = ["//packages/envoy/agentsession/agentsessiontest"],
+)

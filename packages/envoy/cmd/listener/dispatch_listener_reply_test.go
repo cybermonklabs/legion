@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const deliveryProofOrigin = "https://dispatch.example"
@@ -180,7 +181,7 @@ func TestDispatchReplyFollowsActualListenerDelivery(t *testing.T) {
 		other, otherToken := rig.receiver(t, "ses_parity_direct_other", "bob")
 		claim := rig.claimAs(t, next.id, nextToken, role, old.id)
 		requireStatus(t, claim, http.StatusOK, "claim the role with its same-principal predecessor")
-		for _, warning := range decodeRigBody[roleSetResponse](t, claim).Warnings {
+		for _, warning := range decodeRigBody[listenerwire.RoleSetResponse](t, claim).Warnings {
 			if strings.Contains(warning, old.id) {
 				t.Fatalf("listener warned about handing over %s: %s", old.id, warning)
 			}

@@ -1,0 +1,76 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "envoy_lib",
+    srcs = [
+        "config_check.go",
+        "config_check_run.go",
+        "config_view.go",
+        "config_view_run.go",
+        "flags.go",
+        "inbox_view.go",
+        "inbox_view_run.go",
+        "main.go",
+        "migration.go",
+        "notbuilt.go",
+        "parse_prod.go",
+        "role_claim.go",
+        "role_claim_run.go",
+        "role_view.go",
+        "role_view_run.go",
+        "session_broadcast.go",
+        "session_broadcast_run.go",
+        "session_list.go",
+        "session_list_run.go",
+        "session_send.go",
+        "session_send_run.go",
+        "session_view.go",
+        "session_view_run.go",
+        "slack_message_send.go",
+        "slack_message_send_run.go",
+        "topic_follow.go",
+        "topic_follow_run.go",
+        "topic_list.go",
+        "topic_list_run.go",
+        "topic_publish.go",
+        "topic_publish_run.go",
+        "topic_unfollow.go",
+        "topic_unfollow_run.go",
+        "topics.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/internal/buildversion",
+        "@com_github_spf13_cobra//:cobra",
+        "@com_github_spf13_pflag//:pflag",
+    ],
+)
+
+go_binary(
+    name = "envoy",
+    embed = [":envoy_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "envoy_test",
+    srcs = [
+        "closure_test.go",
+        "conformance_test.go",
+        "frame_test.go",
+        "helpreads_test.go",
+        "migration_test.go",
+        "source_test.go",
+        "topics_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":envoy_lib"],
+    deps = [
+        "//packages/envoy/clitest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/testcheckout",
+        "@com_github_rogpeppe_go_internal//testscript",
+    ],
+)

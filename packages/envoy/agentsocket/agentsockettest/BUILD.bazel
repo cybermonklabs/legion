@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "agentsockettest",
+    srcs = [
+        "cases.go",
+        "server.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agentsocket/agentsockettest",
+    visibility = ["//visibility:public"],
+)

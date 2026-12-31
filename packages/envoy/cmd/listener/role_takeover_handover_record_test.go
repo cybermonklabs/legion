@@ -153,7 +153,7 @@ func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
 				}
 				return
 			}
-			var landed roleSetResponse
+			var landed listenerwire.RoleSetResponse
 			if err := json.Unmarshal(recorder.Body.Bytes(), &landed); recorder.Code != http.StatusOK || err != nil ||
 				!slices.ContainsFunc(landed.Warnings, func(warning string) bool { return strings.Contains(warning, row.replaced) }) {
 				t.Errorf("a claim naming %q answered %d %s; want 200 with the rule's warning naming it", row.replaced, recorder.Code, recorder.Body.String())

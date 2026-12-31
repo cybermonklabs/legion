@@ -132,9 +132,14 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
                              directories; any other value refuses such a release
   OMP_SESSION_ID             the agent session the broker names and notifies if a pending request
                              expires, where the broker identity records no session of its own, as
-                             a sign-in on this machine does not; falls back to ENVOY_SESSION_ID,
-                             then CLAUDE_CODE_SESSION_ID, so a harness that sets one of those
-                             instead still names its session
+                             a sign-in on this machine does not; it counts only while Oh My Pi
+                             (omp), Claude Code (claude) or Codex (codex) runs this command, and
+                             the nearest of them picks the first session id among
+                             ENVOY_SESSION_ID, its own variable (OMP_SESSION_ID,
+                             CLAUDE_CODE_SESSION_ID, or AGENT_SESSION_OMP_ID then CODEX_THREAD_ID)
+                             and DISPATCH_SESSION_ID; with ENVOY_AGENT_SOCKET set, the socket
+                             names the session, and a command that needs it refuses when this
+                             program cannot read the socket
   AGENT_SECRETS_PERSON       which person a session acts for, where more than one has signed in
                              on this machine with agent-secrets login; with one sign-in it is
                              that person, and with more and this unset every form that needs a
@@ -870,6 +875,9 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-secrets request: at least one secret NAME is required")
 		return exitUsageError
 	}
+	if sessionRefused("agent-secrets request", stderr) {
+		return 1
+	}
 	base, _, signer, err := sessionContext(stderr)
 	if err != nil {
 		return sessionFailed(stderr, "agent-secrets request", err)
@@ -926,6 +934,9 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	if len(positional) != 1 {
 		fmt.Fprintln(stderr, "agent-secrets status: exactly one request_id is required")
 		return exitUsageError
+	}
+	if sessionRefused("agent-secrets status", stderr) {
+		return 1
 	}
 	base, _, signer, err := sessionContext(stderr)
 	if err != nil {
@@ -999,6 +1010,9 @@ func cmdCancel(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-secrets cancel: exactly one request_id is required")
 		return exitUsageError
 	}
+	if sessionRefused("agent-secrets cancel", stderr) {
+		return 1
+	}
 	base, _, signer, err := sessionContext(stderr)
 	if err != nil {
 		return sessionFailed(stderr, "agent-secrets cancel", err)
@@ -1021,6 +1035,9 @@ func cmdRevoke(args []string, stdout, stderr io.Writer) int {
 	if len(positional) != 1 {
 		fmt.Fprintln(stderr, "agent-secrets revoke: exactly one grant_id is required")
 		return exitUsageError
+	}
+	if sessionRefused("agent-secrets revoke", stderr) {
+		return 1
 	}
 	c, failed, err := revokeAsSession(positional[0], stderr)
 	switch {
@@ -1160,6 +1177,9 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	if sessionRefused("agent-secrets", stderr) {
+		return 1
+	}
 	base, signer, err := execSessionContext(stderr, *binding)
 	if err != nil {
 		return sessionFailed(stderr, "agent-secrets", err)
