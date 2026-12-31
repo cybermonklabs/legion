@@ -41,7 +41,11 @@ func TestARunWhoseApproverSignsOutStopsBecauseTheSignInEnded(t *testing.T) {
 			changes := make([]agentwire.PlanChange, len(titles))
 			ticks := make([]apitest.CommandTick, len(titles))
 			for i, title := range titles {
-				keys[i] = testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, title)
+				if i == 0 {
+					keys[i] = testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, title)
+				} else {
+					keys[i] = apitest.CreatedIssue(t, title, apitest.CreateIssueUnder(t, w.Alice, apitest.CommandWitnessProject, title, "", nil)).Key
+				}
 				changes[i] = apitest.E4Rename(t, keys[i], "Renamed "+title)
 				ticks[i] = apitest.CommandTick{Row: i, Tick: true}
 			}
