@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -43,27 +44,45 @@ func laterPostAtCall() *core.RuleAtCall {
 	return core.RuleAtCallOf(apicode.RecoveryUnreadable, "this server does not read the message: only the call says whether a server that reads it answers")
 }
 
+func (s *server) questionOfReply(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, named *model.Actor) (*conversations.DefinitionQuestion, *core.RuleAtCall, error) {
+	unreadable := s.stepTargetsReadable(ctx, q, caller, step)
+	if unreadable == nil {
+		return nil, nil, nil
+	}
+	actor, unnamed := core.SessionActorOf(ctx, q, caller.Actor, named)
+	if caller.Human || unnamed != nil || !errors.Is(unreadable, core.ErrStepTargetUnreadable) {
+		return nil, nil, unreadable
+	}
+	id := step.Path.PathValue("id")
+	asked, err := (&conversations.Server{Server: s.Server}).DefinitionQuestionOf(ctx, q, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if asked != nil && asked.Asks(actor.ID) {
+		return asked, nil, nil
+	}
+	refusal, err := core.MissingMessageRefusal(ctx, q, id, unreadable)
+	if errors.Is(refusal, core.ErrLaterPost) {
+		return nil, laterPostAtCall(), nil
+	}
+	if err == nil {
+		err = refusal
+	}
+	return nil, nil, err
+}
+
 func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	input := step.Decoded.Body.(conversations.MessageReplyInput)
-	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
-		if _, unnamed := core.SessionActorOf(ctx, q, caller.Actor, input.Actor); caller.Human || unnamed != nil || !errors.Is(err, core.ErrStepTargetUnreadable) {
-			return nil, err
-		}
-		refusal, err := core.MissingMessageRefusal(ctx, q, step.Path.PathValue("id"), err)
-		if errors.Is(refusal, core.ErrLaterPost) {
-			return laterPostAtCall(), nil
-		}
-		if err == nil {
-			err = refusal
-		}
-		return nil, err
+	asked, atCall, err := s.questionOfReply(ctx, q, caller, step, input.Actor)
+	if atCall != nil || err != nil {
+		return atCall, err
 	}
 	writer, err := core.IssueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
 	actor := writer.Actor
-	body := input.Body != nil || !step.MemberSent("body")
+	body := input.Body != nil || input.Error == nil && !step.MemberSent("body")
 	if err := conversations.DeliveryReplyRefusal(actor, input.Attempt, body, input.Error != nil); err != nil {
 		return nil, err
 	}
@@ -77,6 +96,9 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 	input.Error = core.LineFeedsOf(input.Error)
 	if err := conversations.ReplyInputRefusal(input, body); err != nil {
 		return nil, err
+	}
+	if asked != nil {
+		return nil, asked.LateRefusal()
 	}
 	message, err := (&conversations.Server{Server: s.Server}).DeliveredMessage(ctx, q, step.Path.PathValue("id"))
 	if err != nil {

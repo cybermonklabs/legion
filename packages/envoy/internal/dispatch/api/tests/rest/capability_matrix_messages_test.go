@@ -371,6 +371,64 @@ func TestACheckOfAnAnswerToADeletedMessageDecidesAsItsCall(t *testing.T) {
 	}
 }
 
+func TestACheckOfAnAnswerToADefinitionDecidesAsItsCall(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "messages")
+	t.Parallel()
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["messages"], "person-broker")
+	const pattern = "/api/v2/messages/{id}/replies"
+	route := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPost, pattern)
+	const ended = 2 * core.SideQuestionWaitForTest
+	for number, row := range []struct {
+		name, writer, kept string
+		age                time.Duration
+		member             string
+		want               apitest.MatrixWant
+		status             int
+		code               string
+	}{
+		{"an answer in time", apitest.BrokerTestSession, "", 0, "body", apitest.WantAllowed(), http.StatusAccepted, ""},
+		{"an error report in time", apitest.BrokerTestSession, "", 0, "error", apitest.WantAllowed(), http.StatusAccepted, ""},
+		{"an answer after the wait", apitest.BrokerTestSession, "", ended, "body", apitest.WantDenied("DEFINITION_ANSWER_LATE"), http.StatusConflict, "DEFINITION_ANSWER_LATE"},
+		{"an answer after the kept one", apitest.BrokerTestSession, "The first machine.", ended, "body", apitest.WantAllowed(), http.StatusAccepted, ""},
+		{"an answer to another session's question", "ses_another_writer", "", 0, "body", wantTargetNotReadable(), http.StatusNotFound, "MESSAGE_NOT_FOUND"},
+	} {
+		id := apitest.ChosenID("defd0000", number+1)
+		for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
+			stored, err := twin.Database.Pool.Exec(t.Context(), `
+				insert into definitions (id, person, artifact_id, project, words, writer, agent_question, agent_answer, created_at)
+				select $1::uuid, $2, a.id, $3, '{node}', $4, 'What is a node?', nullif($5, ''), now() - $6::interval
+				from artifacts a where a.issue_key = $7 limit 1
+			`, id, apitest.BrokerTestPerson, matrixMessages, row.writer, row.kept, core.IntervalOfForTest(row.age), matrixMessagedKey(matrixMessagedIssue))
+			if err != nil || stored.RowsAffected() != 1 {
+				t.Fatalf("store the definition of %s: %v, %v", row.name, stored, err)
+			}
+		}
+		body, err := json.Marshal(map[string]any{"attempt": 1, "actor": apitest.NamedSession(apitest.BrokerTestSession), row.member: "The machine it runs on."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+			Route: route, Path: strings.Replace(pattern, "{id}", id, 1), Values: core.StepPathForTest{"id": id}, Body: body,
+		})
+		advice := testserver.DirectStepAdvice(t, rig.Check, rig.class, step).Step
+		if advice.Verdict != row.want.Verdict || advice.Reason != row.want.Reason || advice.Code != row.want.Code {
+			t.Errorf("%s: the check answered %+v, want %s", row.name, *advice, row.want)
+		}
+		without := apitest.WantRuleAtCall("REPLY_FORBIDDEN")
+		if row.status == http.StatusNotFound {
+			without = wantTargetNotReadable()
+		}
+		checked := rig.Ask(t, rig.class, "dispatch_message", map[string]string{"in_reply_to": id}, nil).Response
+		asked := apitest.OneStep(t, row.name, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, checked))
+		if asked.Verdict != without.Verdict || asked.Reason != without.Reason || asked.Code != without.Code {
+			t.Errorf("%s: the check of a command, which leaves the attempt out, answered %+v, want %s", row.name, asked, without)
+		}
+		if call := testserver.ServeRawPairCall(t, rig.Call, rig.class, step); call.Status != row.status || call.Code != row.code {
+			t.Errorf("%s: the call answered %d %s, want %d %s", row.name, call.Status, call.Body, row.status, row.code)
+		}
+	}
+}
+
 var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_message", state: "post", traced: true,
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, withheld: matrixPostBody,
