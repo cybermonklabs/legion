@@ -230,3 +230,14 @@ for (const first of ["stands", "unavailable"] as const) {
     await r.link.close();
   });
 }
+
+test("the end of the presence names the link's own process, and carries nothing else", async () => {
+  const r = rig();
+  r.link.beat(true, () => {});
+  expect(r.hub.published).toHaveLength(1);
+  expect(JSON.parse(new TextDecoder().decode(r.hub.published[0]?.data))).toEqual({
+    request_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+    end: "p1",
+  });
+  await r.link.close();
+});

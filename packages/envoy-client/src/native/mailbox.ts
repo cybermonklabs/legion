@@ -25,6 +25,7 @@ interface Dropped {
   readonly seq: bigint;
   readonly since: number;
   readonly isAway?: true;
+  readonly pagedAt?: number;
 }
 
 interface PageWait {
@@ -146,7 +147,7 @@ export function cut(state: Mailbox): Mailbox {
     reading: "none",
     tries: new Map(),
     number: { seq: 0n, log_seq: 0n, log_id: "" },
-    reach: higher(state.reach, lastCopy(state)),
+    reach: higher(reachOf(state), lastCopy(state)),
   };
 }
 
@@ -341,7 +342,14 @@ function goOver(
     !(id !== undefined && open.has(id) && isPassed(state, id)) &&
     (page.copies.some(({ message_id }) => message_id === id) ||
       (since < read.moment && seq <= through));
-  return { ...state, dropped: state.dropped.filter((one) => !isOver(one)) };
+  const isAnswered = ({ store, since, isAway }: Dropped): boolean =>
+    isAway === true && store === page.mailbox_id && since < read.moment;
+  return {
+    ...state,
+    dropped: state.dropped
+      .filter((one) => !isOver(one))
+      .map((one) => (isAnswered(one) ? { ...one, pagedAt: state.pages } : one)),
+  };
 }
 
 function lowestDropped({ store, dropped }: Mailbox): bigint | undefined {
@@ -360,6 +368,19 @@ const passedOver = (state: Mailbox): readonly Dropped[] =>
   state.dropped.filter(
     ({ id, store, seq }) => store === state.store && seq <= state.number.seq && !isPassed(state, id)
   );
+
+const reachOf = (state: Mailbox): bigint =>
+  passedOver(state).reduce(
+    (highest, { seq, isAway }) => (isAway ? highest : higher(seq, highest)),
+    state.reach
+  );
+
+export function lacksDropped(state: Mailbox, pages: number): boolean {
+  return state.dropped.some(
+    ({ id, store, seq, pagedAt = Infinity }) =>
+      store === state.store && pages < pagedAt && !(isPassed(state, id) && seq <= state.number.seq)
+  );
+}
 
 function reasonToStartOver(state: Mailbox): ReadReason | undefined {
   if (state.reading !== "stands") return "from-place";
@@ -396,10 +417,7 @@ export function readWanted(
   if (!fromPlace && !state.isReadOwed && (!options.isFree || options.hasWaiting)) return undefined;
   const why = fromPlace ?? reasonToReadOn(state, options.gaps);
   if (why === undefined) return undefined;
-  const reach = passedOver(state).reduce(
-    (highest, { seq, isAway }) => (isAway ? highest : higher(seq, highest)),
-    state.reach
-  );
+  const reach = reachOf(state);
   return {
     why,
     moment: state.reads + 1,
