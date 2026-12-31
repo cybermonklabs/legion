@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -10,8 +12,24 @@ type knownSessions struct {
 	Sessions []core.KnownSession `json:"sessions"`
 }
 
+func (s *server) seenKnownSessionsOf(ctx context.Context, asked []string) ([]core.KnownSession, error) {
+	known, err := s.KnownSessionsOf(ctx, asked)
+	if err != nil || len(known) == 0 {
+		return known, err
+	}
+	ids := make([]string, len(known))
+	for index, session := range known {
+		ids[index] = session.SessionID
+	}
+	visibility, err := s.agentRosterVisibility(ctx, ids, false)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(known, func(session core.KnownSession) bool { return !visibility.seen[session.SessionID] }), nil
+}
+
 func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
-	sessions, err := s.KnownSessionsOf(r.Context(), r.URL.Query()["id"])
+	sessions, err := s.seenKnownSessionsOf(r.Context(), r.URL.Query()["id"])
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -26,7 +44,7 @@ type knownSessionsV2Query struct {
 
 func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[knownSessionsV2Query](r)
-	sessions, err := s.KnownSessionsOf(r.Context(), query.ID)
+	sessions, err := s.seenKnownSessionsOf(r.Context(), query.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -137,6 +137,31 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	seedHiddenRunReport(t, tour, f)
 	seedHiddenSnippet(t, tour, f)
 	seedHiddenWorkflowChange(t, tour, f)
+	seedHiddenLiveSession(t, tour)
+	seedHiddenDocumentMark(t, tour, f)
+}
+
+func seedHiddenLiveSession(t *testing.T, tour *testserver.RouteTour) {
+	t.Helper()
+	tour.Listener.Mu.Lock()
+	tour.Listener.Sessions = append(tour.Listener.Sessions, map[string]any{
+		"session_id": apitest.SightHiddenSession, "title": "HIDDEN's session", "capabilities": []string{"btw"}, "last_seen": 300,
+	})
+	tour.Listener.Mu.Unlock()
+	testserver.ExpireStoredRoster(t, tour.Served)
+	for _, path := range []string{"/api/v1/agents", "/api/v1/agents/known?id=" + apitest.SightHiddenSession} {
+		if read := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, path, nil, apitest.BrokerTestPerson); !strings.Contains(read.Body.String(), "HIDDEN's session") {
+			t.Fatalf("GET %s as HIDDEN's owner: %d %s, want the live session's title", path, read.Code, read.Body.String())
+		}
+	}
+}
+
+func seedHiddenDocumentMark(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+	t.Helper()
+	const route = "GET /api/v2/me/marks/{kind}/{id}"
+	f.WalkValues[route+" {kind}"], f.WalkValues[route+" {id}"] = "document", f.Hidden.Document
+	apitest.RequireTaken(t, "mark HIDDEN's document read as "+apitest.SightControl, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch,
+		"/api/v2/me/marks/document/"+f.Hidden.Document, map[string]any{"read_version": 1}, apitest.SightControl), http.StatusOK)
 }
 
 func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
