@@ -39,8 +39,6 @@ const r3Project = "RULE"
 
 var r3Reader = model.Actor{Kind: "user", ID: "alice"}
 
-var r3KeywordTables = []string{"search_text_versions", "search_text_versions_fill", "search_text_versions_spec"}
-
 type r3Issue struct {
 	title, retitle    string
 	retitledBefore    int
@@ -183,7 +181,6 @@ type r3World struct {
 func newR3World(t *testing.T) *r3World {
 	t.Helper()
 	database := storetest.Open(t)
-	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	count := len(r3Issues)
 	w := &r3World{keys: make([]string, count), specs: make([]string, count), firstComments: make([]string, count),
 		messages: make([]string, count), asks: make([]string, count)}
@@ -193,6 +190,7 @@ func newR3World(t *testing.T) *r3World {
 
 func (w *r3World) serve(t *testing.T, database *store.Store) {
 	t.Helper()
+	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	handler, deps, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database})
 	testcleanup.Add(t, stop)
 	w.searchAtCutWorld = searchAtCutWorld{handler: handler, database: database, served: served}
@@ -201,30 +199,28 @@ func (w *r3World) serve(t *testing.T, database *store.Store) {
 
 func (w *r3World) release(t *testing.T) string {
 	t.Helper()
-	databaseURL := w.database.Pool.Config().ConnString()
 	w.stop()
-	testwait.Returns(t, "every connection of W's pool to come back, so the pool closes", w.database.Pool.Close)
-	if err := storetest.WaitForNoClientSessions(t, databaseURL); err != nil {
-		t.Fatalf("W holds a session after its server stopped and its pool closed, so it cannot be copied: %v", err)
-	}
-	return databaseURL
+	return r3CloseForCopy(t, "W", w.database)
 }
 
 func r3FillFromNoRow(t *testing.T, databaseURL string, cut asof.Cut) {
 	t.Helper()
 	database := r3Open(t, databaseURL, "A")
-	tables := make([]string, len(r3KeywordTables))
-	for index, table := range r3KeywordTables {
-		tables[index] = "public." + table
-	}
-	if _, err := database.Pool.Exec(t.Context(), "truncate "+strings.Join(tables, ", ")); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), "truncate public.search_text_versions, public.search_text_versions_fill, public.search_text_versions_spec"); err != nil {
 		t.Fatalf("empty A's keyword table, its cursor and its marks: %v", err)
 	}
 	apitest.FillTextVersionsPast(t, database, cut)
-	testwait.Returns(t, "every connection of A's pool to come back, so the pool closes", database.Pool.Close)
+	r3CloseForCopy(t, "A", database)
+}
+
+func r3CloseForCopy(t *testing.T, what string, database *store.Store) string {
+	t.Helper()
+	databaseURL := database.Pool.Config().ConnString()
+	testwait.Returns(t, "every connection of "+what+"'s pool to come back, so the pool closes", database.Pool.Close)
 	if err := storetest.WaitForNoClientSessions(t, databaseURL); err != nil {
-		t.Fatalf("A holds a session after its pool closed, so it cannot be copied: %v", err)
+		t.Fatalf("%s holds a session after its pool closed, so it cannot be copied: %v", what, err)
 	}
+	return databaseURL
 }
 
 const (
@@ -362,7 +358,7 @@ func (a *r3Answer) Read(row pgx.CollectableRow) error {
 //
 //   - A, filled with no sweep: every row whole, as the table is today. It is a file copy of W,
 //     made once W's server stopped and its pool closed (r3World.release), whose keyword table,
-//     cursor and marks (r3KeywordTables) are emptied before the table is filled from no row
+//     cursor and marks are emptied before the table is filled from no row
 //     (r3FillFromNoRow).
 //   - B, a file copy of A made once A is filled, then swept to its end (textversions.SweepToEnd).
 //   - C, W itself: filled and swept after r3Half of its rounds, then filled to its end and swept
@@ -428,9 +424,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 
 	wURL := w.release(t)
 	aURL := storetest.CopyOf(t, wURL)
-	c := storetest.SecondProcess(t, w.database)
-	c.TextVersionsReachMargin = apitest.AsOfReachMargin
-	w.serve(t, c)
+	w.serve(t, storetest.SecondProcess(t, w.database))
 	r3FillFromNoRow(t, aURL, last.cut)
 	bURL := storetest.CopyOf(t, aURL)
 	a, b := r3Open(t, aURL, "A"), r3Open(t, bURL, "B")
