@@ -60,7 +60,7 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	t.Parallel()
 	run := newAcknowledgedEditsRun(t, 2)
 	run.sendWhileTheAgentWrites(t)
-	awaitNoSettlementOwed(t, run.pair, run.artifactID)
+	waitForSettlementOwed(t, run.pair.database, run.artifactID, false)
 	gate := holdDocUpdates(t, run.pair)
 	burst := run.sendUnansweredBurst(t)
 	roomAppendsWaitingOnTheLock(t, run.pair)
@@ -260,7 +260,7 @@ func killWithAnAppendHeld(t *testing.T) {
 	if state := run.browser.answer(t, first); state != editAcknowledged {
 		t.Fatalf("the browser's first edit %s is %s, want acknowledged:\n%s", first.marker, state, run.pair.a.Output.String())
 	}
-	awaitNoSettlementOwed(t, run.pair, run.artifactID)
+	waitForSettlementOwed(t, run.pair.database, run.artifactID, false)
 	gate := holdDocUpdates(t, run.pair)
 	held := run.browser.send(t, run.ledger.marker(browserWriter))
 	waiting := roomAppendsWaitingOnTheLock(t, run.pair)
@@ -303,7 +303,7 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	ledger := newMarkerLedger()
 	browser := openStatusPeer(t, pair.a, dispatchTestLogin, artifactID)
 	other := pair.a.openEditorAs(t, "bob", artifactID, "Held edits.\n")
-	awaitNoSettlementOwed(t, pair, artifactID)
+	waitForSettlementOwed(t, pair.database, artifactID, false)
 
 	gate := holdDocUpdates(t, pair)
 	held := browser.send(t, ledger.marker(browserWriter))
@@ -480,7 +480,7 @@ func newDroppedEditRoom(t *testing.T) *droppedEditRoom {
 	r := &droppedEditRoom{pair: pair, issue: issue, artifactID: artifactID, ledger: newMarkerLedger()}
 	r.browser = openStatusPeer(t, pair.a, dispatchTestLogin, artifactID)
 	r.other = pair.a.openEditorAs(t, "bob", artifactID, "Dropped edits.\n")
-	awaitNoSettlementOwed(t, pair, artifactID)
+	waitForSettlementOwed(t, pair.database, artifactID, false)
 	return r
 }
 
@@ -1141,18 +1141,6 @@ func awaitReceived(t *testing.T, editor *docstest.Peer, marker string) {
 			t.Fatalf("the other editor's connection ended (close code %d) before its copy held %s: it reads %q", editor.CloseCode(), marker, text)
 		}
 		return text, false
-	})
-}
-
-func awaitNoSettlementOwed(t *testing.T, pair *dispatchPair, artifactID string) {
-	t.Helper()
-	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document's owed settlement to commit", func() (string, bool) {
-		owed, err := trySettlementOwed(reading, pair.database, artifactID)
-		if err != nil {
-			return err.Error(), false
-		}
-		return "owed", !owed
 	})
 }
 

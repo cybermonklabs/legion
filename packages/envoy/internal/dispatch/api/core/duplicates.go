@@ -369,7 +369,7 @@ func (s *Server) readDuplicateCandidates(
 	if err != nil {
 		return nil, err
 	}
-	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}

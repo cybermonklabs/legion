@@ -573,9 +573,7 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 				errs := make(chan error, len(txs))
 				commitTx := func(name string, tx pgx.Tx, delay time.Duration) {
 					<-start
-					if delay > 0 {
-						time.Sleep(delay)
-					}
+					testwait.Span(t, delay, "the span is the race's own stagger: it puts the commits in the order's sequence while the ones before still run their deferred triggers")
 					if err := tx.Commit(ctx); err != nil {
 						errs <- fmt.Errorf("%s commit: %w", name, err)
 						return
