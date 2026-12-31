@@ -741,8 +741,10 @@ func shadowNamesMember(body string, number int) bool {
 	}
 }
 
-// shadowNamesWord reports whether body holds word as a whole label: a label that a space, a quote or
-// a bracket opens, and that the end of the text, a space or punctuation closes.
+// shadowNamesWord reports whether body holds word as a whole label. A Bazel target name can hold
+// most punctuation, so a label starts only at the start of the text, after an ASCII space or after
+// a backtick, and ends only at the end of the text, an ASCII space or a backtick. One full stop
+// before the end or a space is the sentence's own.
 func shadowNamesWord(body, word string) bool {
 	for i := 0; word != ""; {
 		k := strings.Index(body[i:], word)
@@ -758,21 +760,17 @@ func shadowNamesWord(body, word string) bool {
 	return false
 }
 
-// shadowOpensWord is a byte a whole label can follow: an ASCII space or an opening quote or bracket.
+// shadowOpensWord is a byte a whole label can follow: an ASCII space or a backtick.
 func shadowOpensWord(b byte) bool {
-	return strings.IndexByte(" \t\n\r\f\v([\"'`", b) >= 0
+	return strings.IndexByte(" \t\n\r\f\v`", b) >= 0
 }
 
 // shadowClosesWord reports whether rest, the text after a label, ends the label: the end of the
-// text, an ASCII space, a closing quote or bracket, a comma, a semicolon, '!' or '?', or a full stop
-// at the end of the text or before a space. Any other byte, such as '-', '/', ':' or a letter,
-// continues the label.
+// text, an ASCII space or a backtick, or one full stop at the end of the text or before a space.
+// Any other byte, such as ',', ')', '-', '/' or a letter, continues the label.
 func shadowClosesWord(rest string) bool {
-	switch {
-	case rest == "" || strings.IndexByte(" \t\n\r\f\v)],;!?\"'`", rest[0]) >= 0:
-		return true
-	case rest[0] == '.':
+	if rest != "" && rest[0] == '.' {
 		return len(rest) == 1 || strings.IndexByte(" \t\n\r\f\v", rest[1]) >= 0
 	}
-	return false
+	return rest == "" || strings.IndexByte(" \t\n\r\f\v`", rest[0]) >= 0
 }
