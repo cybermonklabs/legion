@@ -344,6 +344,12 @@ func (task PlanTask) ReviewsWork() bool {
 }
 
 func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, head string) []*TaskPull {
+	if joined := w.joinedBasisForPlacement(a, placement); joined.Attempt != "" {
+		if pull := w.ObservedJoinedPull(joined.Pull); pull != nil {
+			return []*TaskPull{pull}
+		}
+		return nil
+	}
 	if placement.PullRequest > 0 {
 		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil {
 			return []*TaskPull{pull}

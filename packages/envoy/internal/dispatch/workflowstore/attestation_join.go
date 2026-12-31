@@ -165,6 +165,122 @@ func (g *DependencyGraph) visitAttestationNeeds(ctx context.Context, root, plan 
 	return nil
 }
 
+// JoinedLaunchBasis records which captured result supplied the launch, and the request before
+// Dispatch resolved it to the stored placement.
+type JoinedLaunchBasis struct {
+	Attempt             string                    `json:"attempt"`
+	Pull                *report.ResultPullRequest `json:"pull,omitempty"`
+	RequestedRepository string                    `json:"requested_repository,omitempty"`
+	RequestedRevision   string                    `json:"requested_revision,omitempty"`
+	RequestedPull       int                       `json:"requested_pull,omitempty"`
+}
+
+func (b JoinedLaunchBasis) WithRequest(request report.Binding) JoinedLaunchBasis {
+	b.RequestedRepository = request.Repository
+	b.RequestedRevision = request.Revision
+	b.RequestedPull = request.PullRequest
+	return b
+}
+
+func (b JoinedLaunchBasis) MatchesRequest(request report.Binding) bool {
+	return b.Attempt != "" && strings.EqualFold(b.RequestedRepository, request.Repository) &&
+		b.RequestedRevision == request.Revision && b.RequestedPull == request.PullRequest
+}
+
+func (w *TaskWorkflow) JoinedLaunchBasis(attempt *TaskAttempt, number int64) JoinedLaunchBasis {
+	return w.byAttempt[attempt.ID].joinedLaunches[number]
+}
+
+func (w *TaskWorkflow) RecordJoinedLaunchBasis(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, number int64, basis JoinedLaunchBasis) error {
+	if basis.Attempt == "" || w.JoinedLaunchBasis(attempt, number).Attempt != "" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `update workflow_task_attempts
+		set task = jsonb_set(task, '{joined_launches}', coalesce(task->'joined_launches', '{}'::jsonb)
+			|| jsonb_build_object($3::bigint::text, $4::jsonb))
+		where issue_key = $1 and id = $2`, w.Issue, attempt.ID, number, basis)
+	return err
+}
+
+// JoinedCheckRepositoryMatches keeps the caller from filtering a check's captured producers
+// out by substituting a different repository for the task's repository.
+func (w *TaskWorkflow) JoinedCheckRepositoryMatches(check *TaskAttempt, repository string) bool {
+	task := PlanTask(check.Definition)
+	if !needsAttestationJoin(task) || task.Repository != "" {
+		return true
+	}
+	source := strings.ToLower(w.TaskSourceRepository(task))
+	repository = strings.ToLower(repository)
+	if source != "" && source == repository {
+		return true
+	}
+	commits := make(map[string]map[string]bool)
+	for _, edge := range check.Inputs {
+		input := w.Attempt(edge.Attempt)
+		if !edge.Attests || input == nil || !attestationProducer(PlanTask(input.Definition)) {
+			continue
+		}
+		launch := launchOfReport(input)
+		if launch == nil || input.Report.Commit == "" {
+			continue
+		}
+		repo := strings.ToLower(launch.Placement.Repository)
+		if repo == "" {
+			continue
+		}
+		if commits[repo] == nil {
+			commits[repo] = make(map[string]bool)
+		}
+		commits[repo][strings.ToLower(input.Report.Commit)] = true
+	}
+	if len(commits[source]) >= 2 {
+		return false
+	}
+	if len(commits[repository]) >= 2 {
+		return true
+	}
+	return !slices.ContainsFunc(slices.Collect(maps.Values(commits)), func(heads map[string]bool) bool { return len(heads) >= 2 })
+}
+
+// JoinedReportPull keeps the joining report's own pull, including IDs proved for its report or launch.
+func (w *TaskWorkflow) JoinedReportPull(join *TaskAttempt, repository string) *report.ResultPullRequest {
+	named := ResultPullRequest(join)
+	if named == nil || !strings.EqualFold(named.Repository, repository) {
+		return nil
+	}
+	pull := *named
+	state := w.byAttempt[join.ID]
+	pull.RepositoryID = cmp.Or(pull.RepositoryID, state.pullRepositoryID)
+	pull.PullID = cmp.Or(pull.PullID, state.pullRequestID)
+	if launch := reportLaunch(join, repository); launch != nil && launch.Placement.PullRequest == pull.Number {
+		pull.RepositoryID = cmp.Or(pull.RepositoryID, launch.Placement.RepositoryID)
+		pull.PullID = cmp.Or(pull.PullID, launch.Placement.PullID)
+	}
+	return &pull
+}
+
+func (w *TaskWorkflow) ObservedJoinedPull(named *report.ResultPullRequest) *TaskPull {
+	if named == nil {
+		return nil
+	}
+	pull := w.Pull(named.Repository, named.Number)
+	facts := w.pullFacts(pull)
+	if !named.MatchesIdentity(facts.repositoryID, facts.pullRequestID) {
+		return nil
+	}
+	return pull
+}
+
+func (w *TaskWorkflow) joinedBasisForPlacement(attempt *TaskAttempt, placement *report.Placement) JoinedLaunchBasis {
+	if attempt.Report != nil {
+		return w.JoinedLaunchBasis(attempt, int64(attempt.Report.Launch))
+	}
+	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil && *launch.Placement == *placement {
+		return w.JoinedLaunchBasis(attempt, launch.Number)
+	}
+	return JoinedLaunchBasis{}
+}
+
 // ResolveAttestationJoins projects a local input ID without exposing the intervening plans.
 func (w *TaskWorkflow) ResolveAttestationJoins(ctx context.Context, q store.Queryer) error {
 	if !w.Plan.TaskForm() {
@@ -175,6 +291,12 @@ func (w *TaskWorkflow) ResolveAttestationJoins(ctx context.Context, q store.Quer
 		check := &w.Attempts[i]
 		if !check.Current || check.Report != nil {
 			continue
+		}
+		if launch := check.LatestLaunch(); launch != nil && !launch.Retired {
+			if saved := w.JoinedLaunchBasis(check, launch.Number); saved.Attempt != "" {
+				check.JoinedInputAttempt = saved.Attempt
+				continue
+			}
 		}
 		repo := w.TaskSourceRepository(PlanTask(check.Definition))
 		input, _, err := w.joinedAttestationInput(ctx, &reader, check, repo)

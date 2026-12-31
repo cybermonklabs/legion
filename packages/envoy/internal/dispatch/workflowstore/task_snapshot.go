@@ -50,6 +50,7 @@ type taskAttemptState struct {
 	custodyReleased  bool
 	launchBindings   map[int64]string
 	launchRoleTypes  map[int64]string
+	joinedLaunches   map[int64]JoinedLaunchBasis
 	revokedByFold    bool
 }
 
@@ -768,6 +769,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		}
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
 		w.byAttempt[a.ID] = taskAttemptState{round: round, launchRoleTypes: stored.LaunchRoleTypes,
+			joinedLaunches:  stored.JoinedLaunches,
 			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold}
 		w.addAttempt(a)
 		return nil
@@ -1172,6 +1174,18 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		return false
 	}
 	repo := placement.Repository
+	if joined := w.joinedBasisForPlacement(a, placement); joined.Attempt != "" {
+		if joined.Pull == nil {
+			visit(repo, nil, 0)
+			return true
+		}
+		pull := w.ObservedJoinedPull(joined.Pull)
+		if pull == nil {
+			return false
+		}
+		visit(w.pullCheckRepository(pull), pull, pull.Number)
+		return true
+	}
 	if number := placement.PullRequest; number > 0 {
 		pull := w.Pull(repo, number)
 		if pull != nil {
