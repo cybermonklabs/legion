@@ -1017,22 +1017,22 @@
   },
   "GET /api/v1/issues/{key}/decisions": {
     "cold": {
-      "statements": 19,
-      "round_trips": 24
+      "statements": 20,
+      "round_trips": 26
     },
     "warm": {
-      "statements": 19,
-      "round_trips": 13
+      "statements": 20,
+      "round_trips": 14
     }
   },
   "GET /api/v1/issues/{key}/decisions trees": {
     "cold": {
-      "statements": 19,
-      "round_trips": 24
+      "statements": 20,
+      "round_trips": 26
     },
     "warm": {
-      "statements": 19,
-      "round_trips": 13
+      "statements": 20,
+      "round_trips": 14
     }
   },
   "GET /api/v1/issues/{key}/events": {
@@ -2785,22 +2785,22 @@
   },
   "GET /api/v2/issues/{key}/decisions [open questions]": {
     "cold": {
-      "statements": 22,
-      "round_trips": 26
+      "statements": 23,
+      "round_trips": 28
     },
     "warm": {
-      "statements": 22,
-      "round_trips": 14
+      "statements": 23,
+      "round_trips": 15
     }
   },
   "GET /api/v2/issues/{key}/decisions [open questions] trees": {
     "cold": {
-      "statements": 22,
-      "round_trips": 26
+      "statements": 23,
+      "round_trips": 28
     },
     "warm": {
-      "statements": 22,
-      "round_trips": 14
+      "statements": 23,
+      "round_trips": 15
     }
   },
   "GET /api/v2/issues/{key}/events": {
