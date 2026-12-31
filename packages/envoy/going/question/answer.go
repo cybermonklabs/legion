@@ -241,7 +241,7 @@ func unreadWhy(read Read) string {
 // unread records a read that did not answer, so that the answer says what it could not read
 // and never says that Dispatch holds nothing because of it.
 func (a *answer) unread(label, why string) {
-	said := fmt.Sprintf("This read did not answer: %q, because %s. Say in a few words that this part could not be read now, and answer from what the other reads hold. Never say that Dispatch holds nothing about it.", label, why)
+	said := fmt.Sprintf("This read did not answer: %q, because %s. Say in a few words that this part was not read, and why, and answer from what the other reads hold. Never say that Dispatch holds nothing about it.", label, why)
 	if !slices.Contains(a.facts, said) {
 		a.facts = append(a.facts, said)
 	}
