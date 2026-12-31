@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On a phone the back arrow of a thread in an issue's Threads tab shows the list under the issue's title and the header with the way to the Inbox, also when the thread was opened by its address, after a reload, with Forward or with New thread.
+time: 2026-12-31T09:18:15Z
+custom:
+  Issue: INFRA-6758
