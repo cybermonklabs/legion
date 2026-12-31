@@ -44,9 +44,9 @@ pub enum NotUsed {
     Lacks,
     /// What its unit saw through a view can not be compared with what it sees now.
     View,
-    /// Its unit looked where a file lies that a result of another one left, and that may not be there from nothing.
+    /// Its unit looked where a file or a directory is that a result of another one left, and that may not be there from nothing.
     LeftBehind {
-        /// The file.
+        /// The file or the directory.
         path: String,
         /// The unit whose result left it.
         unit: String,

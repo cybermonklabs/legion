@@ -5,7 +5,7 @@ use crate::back;
 use crate::clock::{self, Clock};
 use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
-use crate::left::{self, Left, Leftover, Leftovers};
+use crate::left::{self, Left, Leftover, Leftovers, Real};
 use crate::load;
 use crate::makers::Makers;
 use crate::message::{
@@ -26,7 +26,7 @@ use crate::world::{self, At, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, W
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
 use std::borrow::Borrow;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -152,8 +152,12 @@ pub struct Engine<'a> {
     refused: BTreeSet<String>,
     /// The units that the project does not have any more ([`Engine::clear_gone`]).
     gone_units: BTreeSet<String>,
+    /// Those of them of which something was taken away in this run.
+    cleared: BTreeSet<String>,
     /// The files that results left and on which no result may rest, each with the unit ([`Engine::note_left`]).
     doubted: BTreeMap<PathBuf, String>,
+    /// The same for directories in which nothing else is, or nothing at all.
+    doubted_dirs: BTreeMap<PathBuf, String>,
     /// The units whose result was given out last with nothing put back, as the plug-in left each output that was not in its
     /// place ([`Engine::is_kept_as_is`]).
     as_is: BTreeSet<String>,
@@ -598,7 +602,9 @@ impl<'a> Engine<'a> {
             left_told: BTreeSet::new(),
             refused: BTreeSet::new(),
             gone_units: BTreeSet::new(),
+            cleared: BTreeSet::new(),
             doubted: BTreeMap::new(),
+            doubted_dirs: BTreeMap::new(),
             as_is: BTreeSet::new(),
             open: HashMap::new(),
             next: 0,
@@ -3389,7 +3395,12 @@ impl<'a> Engine<'a> {
 
     /// No places yet where units write, for [`Engine::reads_from`].
     pub fn writes(&self) -> Writes<'_> {
-        Writes { at: BTreeMap::new(), ways: RefCell::new(Ways::new(&self.world)), found: RefCell::default() }
+        Writes {
+            at: BTreeMap::new(),
+            alone: HashSet::new(),
+            ways: RefCell::new(Ways::new(&self.world)),
+            found: RefCell::default(),
+        }
     }
 
     /// Whether a question that a record of a unit asks, one that a unit sees in part, or one on which an answer of the plug-in
@@ -3665,7 +3676,7 @@ impl<'a> Engine<'a> {
     /// What other results left of those of these units whose results are put back: files that are as such a result had them, at
     /// places where the one of now has nothing. Such a file goes only where it is certain that nobody has it, as an output that
     /// somebody has may be it by another path ([`Left`]). Else it stays, and a line says so ([`Engine::tell_what_stays`]). A
-    /// directory stays.
+    /// directory that was an output goes so with all that is in it, or stays with all of it.
     ///
     /// The other units of the round have the outputs with which they are given out, and one that is settled those of now: what older
     /// results of it had, it does not have any more. What results had of a unit to which the run still `comes` counts for nothing:
@@ -3709,17 +3720,43 @@ impl<'a> Engine<'a> {
 
     /// Says of each file that stays, as nobody can tell whose it is, why. It comes after the outputs of the round are back, or are
     /// foreseen to be: one that is another file then, or an output of its unit, is no leftover any more.
+    ///
+    /// Of a directory that a result had as a whole there is one line, however many files of it are there.
     pub fn tell_what_stays(&mut self, left: &Leftovers) {
-        for (unit, one, why) in
-            left.stays.iter().flat_map(|(unit, all)| all.iter().map(move |(one, why)| (unit, one, why)))
-        {
-            let note = format!("{}, which a result of {unit} left, stays: {why}", self.shown(&one.at));
-            if self.is_as_left(&self.with_no_link(&one.path), &one.content)
-                && !self.is_output_of(unit, &one.at)
-                && self.left_told.insert(note.clone())
-            {
-                crate::aside::tell(&note);
+        let real = Real::default();
+        for (unit, all) in &left.stays {
+            let mut wholes: BTreeMap<PathBuf, (left::Whole, &str)> = BTreeMap::new();
+            for (one, why) in all {
+                let path = self.with_no_link(&one.path, &real);
+                if !self.is_as_left(&path, &one.content) || self.is_output_of(unit, &one.at) {
+                    continue;
+                }
+                match one.whole.as_ref().and_then(|whole| Some((self.world.places().at(&whole.0)?, whole))) {
+                    None => self.tell_that_stays(unit, &one.at, why),
+                    // What is said of a file in it says more than that it is a directory.
+                    Some((at, whole)) => match wholes.entry(at) {
+                        std::collections::btree_map::Entry::Vacant(vacant) => {
+                            vacant.insert((whole.clone(), why));
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut is) if is.get().1 == left::IN_A_WHOLE => {
+                            is.get_mut().1 = why;
+                        }
+                        std::collections::btree_map::Entry::Occupied(_) => {}
+                    },
+                }
             }
+            for (at, (whole, why)) in wholes {
+                let is_whole =
+                    why != left::IN_A_WHOLE || self.is_as_left(&self.with_no_link(&whole.0, &real), &whole.1);
+                self.tell_that_stays(unit, &at, if is_whole { why } else { "not all that is in it is as it was then" });
+            }
+        }
+    }
+
+    fn tell_that_stays(&mut self, unit: &str, at: &Path, why: &str) {
+        let note = format!("{}, which a result of {unit} left, stays: {why}", self.shown(at));
+        if self.left_told.insert(note.clone()) {
+            crate::aside::tell(&note);
         }
     }
 
@@ -3729,33 +3766,140 @@ impl<'a> Engine<'a> {
     ///
     /// A file that is certainly nobody's counts too where its unit may be kept only since another file stayed
     /// ([`Engine::may_have_stayed`]): else the unit was put back, and the file would have gone.
+    ///
+    /// A directory counts too in which results had something, if there is nothing in it but what counts here: from nothing it would not
+    /// be there either. Nobody can tell one that a unit made from one that somebody made for it, so it stays. Where the unit was put
+    /// back in this run, or what it left was taken away as the project does not have it any more, and the directory is empty, a line
+    /// says so.
     pub fn note_left(&mut self) {
-        let left = self.left_by_others();
-        // Where nobody asks for one of them that is new here, no result rests on it, and it does not matter whose it is. To find that
-        // out takes a look at each result in the store.
-        let at = |path: &Below| self.world.places().at(&self.with_no_link(path));
+        let real = Real::default();
+        let at = |path: &Below| self.real_at(path, &real);
+        let is_new_here = |unit: &&String| self.restored.contains_key(*unit) || self.cleared.contains(*unit);
+        let came_back = |of: &[String]| of.iter().find(is_new_here).cloned();
+        // Where nobody asks for something there that is new here, no result rests on it, and it does not matter what it is and whose. To
+        // find that out takes a look at each result in the store, but none at a file.
+        let (mut maybe, mut asked) = (Left::new(&self.world, &self.store), self.writes());
+        self.each_left(|unit, path, content, now| {
+            let Some(place) = self.world.places().of(&path.place) else { return };
+            let is_whole = world::kind_of(content).0 == world::Kind::Tree;
+            let dir = if is_whole { &path.path } else { left::above(&path.path) };
+            if maybe.add_dir(place, &path.place, dir, now, unit)
+                && let Some(at) = at(path)
+                && !self.doubted.contains_key(&at)
+            {
+                asked.add(&at, "");
+            }
+        });
+        let dirs = maybe.take_dirs();
+        dirs.values()
+            .filter_map(|(path, _)| at(path))
+            .filter(|at| !self.doubted_dirs.contains_key(at))
+            .for_each(|at| asked.add_dir(&at, ""));
+        let is_asked = |asked: &Writes| !asked.is_empty() && self.can_have_read(asked);
+        if !dirs.values().any(|(_, of)| came_back(of).is_some()) && !is_asked(&asked) {
+            return;
+        }
+        let mut left = Left::new(&self.world, &self.store);
+        left.knows(maybe);
+        self.each_left(|unit, path, content, now| self.add_as_left(&mut left, unit, path, content, now));
+        let dirs = left.take_dirs();
         let mut asked = self.writes();
-        let new = left.paths().filter_map(at).filter(|at| !self.doubted.contains_key(at));
-        new.for_each(|at| asked.add(&at, ""));
-        if asked.is_empty() || !self.can_have_read(&asked) {
+        let there: BTreeSet<PathBuf> = left.paths().filter_map(at).collect();
+        there.iter().filter(|at| !self.doubted.contains_key(*at)).for_each(|at| asked.add(at, ""));
+        let maybe = self.dirs_with_only(dirs, &real, |at| there.contains(at) || self.doubted.contains_key(at));
+        maybe.keys().filter(|at| !self.doubted_dirs.contains_key(*at)).for_each(|at| asked.add_dir(at, ""));
+        if !maybe.values().any(|(of, _)| came_back(of).is_some()) && !is_asked(&asked) {
             return;
         }
         let left =
             self.whose_is_left(left, &self.gone_units.iter().map(|unit| (unit.as_str(), None)).collect(), |_| false);
         let stays = left.stays.iter().flat_map(|(unit, all)| all.iter().map(move |(one, _)| (unit, one)));
         let may_have_stayed = self.may_have_stayed(left.goes.keys());
-        let nobodys = left.goes.iter().filter(|(unit, _)| may_have_stayed.contains(*unit));
-        let nobodys = nobodys.flat_map(|(unit, all)| all.iter().map(move |one| (unit, one)));
+        // A directory counts in any case: a unit that runs can take its own files away before that and leave it.
+        let nobodys = left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one)));
+        let nobodys = nobodys.filter(|(unit, one)| one.whole.is_some() || may_have_stayed.contains(*unit));
         let stays = stays.chain(nobodys);
         let mut stays: BTreeMap<_, _> = stays.filter_map(|(unit, one)| Some((at(&one.path)?, unit.clone()))).collect();
         self.without_outputs(&mut stays);
+        let mut dirs: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+        for (dir, (of, inside)) in maybe.into_iter().rev() {
+            let is_left =
+                |at: &PathBuf| stays.contains_key(at) || self.doubted.contains_key(at) || dirs.contains_key(at);
+            if inside.iter().all(is_left) {
+                dirs.insert(dir, of);
+            }
+        }
+        self.without_dirs_of_outputs(&mut dirs);
+        let has_file = |dir: &Path| stays.range(dir.to_owned()..).next().is_some_and(|(at, _)| at.starts_with(dir));
+        let is_empty = |dir: &Path| dirs.contains_key(dir) && !has_file(dir);
+        let empty = dirs.iter().filter(|(dir, _)| is_empty(dir) && !dir.parent().is_some_and(is_empty));
+        let empty: Vec<_> = empty.filter_map(|(dir, of)| Some((dir.clone(), came_back(of)?))).collect();
         stays.retain(|at, _| !self.doubted.contains_key(at));
-        let is_new = !stays.is_empty();
+        dirs.retain(|at, _| !self.doubted_dirs.contains_key(at));
+        let is_new = !stays.is_empty() || !dirs.is_empty();
         self.doubted.append(&mut stays);
+        self.doubted_dirs.extend(dirs.into_iter().filter_map(|(at, of)| Some((at, of.into_iter().next()?))));
+        for (dir, unit) in empty {
+            self.tell_that_stays(&unit, &dir, "it is empty, and nobody can tell who made it");
+        }
         if is_new && self.can_have_read(&self.at_doubted()) {
             self.moved();
             self.is_old = true;
         }
+    }
+
+    /// Those of these directories in which nothing is but files of which this says so and other ones of them, by the path to which no
+    /// link leads: each with the units and with what is in it.
+    fn dirs_with_only(
+        &self,
+        dirs: left::Dirs,
+        real: &Real,
+        is_left: impl Fn(&Path) -> bool,
+    ) -> BTreeMap<PathBuf, (Vec<String>, Vec<PathBuf>)> {
+        let mut there: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+        for (path, of) in dirs.into_values() {
+            if let Some(at) = self.real_at(&path, real) {
+                there.entry(at).or_default().extend(of);
+            }
+        }
+        let mut found = BTreeMap::new();
+        // Each comes after what is in it.
+        for (dir, mut of) in there.into_iter().rev() {
+            let is_one = |at: &PathBuf| is_left(at) || found.contains_key(at);
+            // The first one that is no such file ends it, however many are there.
+            let one = |entry: std::io::Result<fs::DirEntry>| entry.ok().map(|entry| entry.path()).filter(is_one);
+            if let Some(inside) = fs::read_dir(&dir).ok().and_then(|entries| entries.map(one).collect()) {
+                of.sort_unstable();
+                of.dedup();
+                found.insert(dir, (of, inside));
+            }
+        }
+        found
+    }
+
+    /// Forgets those of these directories that are an output of a settled unit, or lie in one, and those in which one has its place:
+    /// as a status foresees it, that output is not there yet.
+    fn without_dirs_of_outputs(&self, dirs: &mut BTreeMap<PathBuf, Vec<String>>) {
+        if dirs.is_empty() {
+            return;
+        }
+        let mut others: BTreeMap<PathBuf, String> = dirs.keys().map(|dir| (dir.clone(), String::new())).collect();
+        self.without_outputs(&mut others);
+        let mut taken: HashSet<PathBuf> = dirs.keys().filter(|dir| !others.contains_key(*dir)).cloned().collect();
+        let by_number: HashMap<left::Number, &PathBuf> =
+            dirs.keys().filter_map(|dir| Some((left::number(dir)?, dir))).collect();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        for kept in self.settled.values().flat_map(|one| one.outputs.values()) {
+            let Kept::Path(path, _) = kept else { continue };
+            let Some(at) = self.world.places().at(path) else { continue };
+            for above in at.ancestors().skip(1) {
+                if !seen.insert(above.to_owned()) {
+                    break;
+                }
+                taken.extend(left::number(above).and_then(|number| by_number.get(&number)).map(|dir| (*dir).clone()));
+            }
+        }
+        dirs.retain(|dir, _| !taken.iter().any(|one| one.starts_with(dir)));
     }
 
     /// Those of these settled units that have an output now which nobody could have told to be theirs alone while another result of
@@ -3766,7 +3910,7 @@ impl<'a> Engine<'a> {
         for (unit, one) in units.filter_map(|unit| Some((unit, self.settled.get(unit)?))) {
             for kept in one.outputs.values() {
                 if let Kept::Path(path, content) = kept {
-                    self.add_as_left(&mut left, unit, path, content);
+                    self.add_as_left(&mut left, unit, path, content, &HashSet::new());
                 }
             }
         }
@@ -3780,13 +3924,14 @@ impl<'a> Engine<'a> {
         left.found(false).stays.into_keys().collect()
     }
 
-    /// The files that are there as another result of a settled unit left them, or as one of a unit that is gone did. It finds them
-    /// from the results in the store, and looks at the disk only where another result has a path that the one of now has not.
-    fn left_by_others(&self) -> Left<'_> {
-        let mut left = Left::new(&self.world, &self.store);
-        self.settled.iter().for_each(|(unit, one)| self.add_left(&mut left, unit, &one.outputs));
-        self.gone_units.iter().for_each(|unit| self.add_left(&mut left, unit, &BTreeMap::new()));
-        left
+    /// Gives what other results left of each settled unit and of each that the project does not have any more
+    /// ([`Engine::each_other`]).
+    fn each_left(&self, mut each: impl FnMut(&str, &Below, &str, &HashSet<(&str, &str)>)) {
+        let none = BTreeMap::new();
+        let settled = self.settled.iter().map(|(unit, one)| (unit, &one.outputs));
+        for (unit, outputs) in settled.chain(self.gone_units.iter().map(|unit| (unit, &none))) {
+            self.each_other(unit, outputs, |path, content, now| each(unit, path, content, now));
+        }
     }
 
     /// Forgets those of these files that are an output of a settled unit, or lie in one, by whichever path.
@@ -3831,6 +3976,7 @@ impl<'a> Engine<'a> {
     fn at_doubted(&self) -> Writes<'_> {
         let mut writes = self.writes();
         self.doubted.keys().for_each(|at| writes.add(at, &at.to_string_lossy()));
+        self.doubted_dirs.keys().for_each(|at| writes.add_dir(at, &at.to_string_lossy()));
         writes
     }
 
@@ -3845,10 +3991,13 @@ impl<'a> Engine<'a> {
         loose: &[NoteNo],
     ) -> Option<Excluded> {
         let at = self.asks_at(doubted, asker, record, loose)?;
-        let (unit, path) = (self.doubted.get(Path::new(&at))?.clone(), self.shown(Path::new(&at)));
+        let at = Path::new(&at);
+        let file = self.doubted.get(at).map(|unit| (unit, "file"));
+        let (unit, what) = file.or_else(|| self.doubted_dirs.get(at).map(|unit| (unit, "directory")))?;
+        let (unit, path) = (unit.clone(), self.shown(at));
         let why = format!(
             "it looked where {path} is, which a result of {unit} left and which may not be there from nothing; it runs each \
-             time until somebody deletes that file"
+             time until somebody deletes that {what}"
         );
         Some(Excluded::new(NotUsed::LeftBehind { path, unit }, why))
     }
@@ -3873,15 +4022,27 @@ impl<'a> Engine<'a> {
     }
 
     /// The path below its place by which no link leads to this, where there is one: what comes back is foreseen by that.
-    fn with_no_link(&self, path: &Below) -> Below {
+    fn with_no_link(&self, path: &Below, real: &Real) -> Below {
         let place = Below { path: String::new(), ..path.clone() };
-        let real = |at: PathBuf| fs::canonicalize(at).ok();
         let below = || {
             let at = self.world.places().at(path)?;
-            let to = real(at.parent()?.to_owned())?.join(at.file_name()?);
-            to.strip_prefix(real(self.world.places().at(&place)?)?).ok()?.to_str().map(str::to_owned)
+            let to = real.of(at.parent()?)?.join(at.file_name()?);
+            to.strip_prefix(real.of(&self.world.places().at(&place)?)?).ok()?.to_str().map(str::to_owned)
         };
         below().map_or_else(|| path.clone(), |path| Below { path, ..place })
+    }
+
+    /// Where this is by such a path ([`Engine::with_no_link`]).
+    fn real_at(&self, path: &Below, real: &Real) -> Option<PathBuf> {
+        let (place, at) = (self.world.places().of(&path.place)?, self.world.places().at(path)?);
+        let found = || {
+            let (dir, top) = (real.of(at.parent()?)?, real.of(place)?);
+            let to = dir.join(at.file_name()?);
+            let below = to.strip_prefix(&top).ok()?;
+            // Nearly always there is no link above the place either.
+            Some(if top == place { to } else { place.join(below) })
+        };
+        Some(found().unwrap_or(at))
     }
 
     /// Whether what is at this path is an output that this unit has now, or in one, by whichever path.
@@ -3897,23 +4058,48 @@ impl<'a> Engine<'a> {
         )
     }
 
-    /// Whose result left the file that is in the way of an output, as words for that ([`Unplaced::error`]).
+    /// Whose result left what is in the way of an output, as words for that ([`Unplaced::error`]). Of a directory it says that it can
+    /// be deleted only where nothing else is in it.
     fn who_left(&self, at: &Path) -> String {
-        let mut words = String::new();
+        let is_dir = fs::symlink_metadata(at).is_ok_and(|there| there.is_dir());
+        let is_empty = is_dir && fs::read_dir(at).is_ok_and(|mut entries| entries.next().is_none());
+        let (mut words, mut of_a_part) = (String::new(), String::new());
         self.store.each_output(|unit, outputs| {
-            let is_it = |kept: &&Kept| {
-                let Kept::Path(path, content) = kept else { return false };
-                let left = self.world.places().at(path);
-                left.is_some_and(|left| left::is_one(&left, at)) && self.is_as_left(path, content)
-            };
-            if words.is_empty()
-                && let Some(Kept::Path(path, _)) = outputs.values().find(is_it)
-            {
-                words =
-                    format!("; a result of {unit} left it as {path}, and it can be deleted if no unit makes it now");
+            if !words.is_empty() {
+                return;
+            }
+            for (path, content) in outputs.values().filter_map(|kept| match kept {
+                Kept::Path(path, content) => Some((path, content)),
+                Kept::Text(_) => None,
+            }) {
+                let Some(left) = self.world.places().at(path) else { continue };
+                let is_it = left::is_one(&left, at);
+                if is_it && self.is_as_left(path, content) {
+                    words = format!(
+                        "; a result of {unit} left it as {path}, and it can be deleted if no unit makes it now"
+                    );
+                    return;
+                }
+                if !is_dir || !of_a_part.is_empty() || !is_it && !left.starts_with(at) {
+                    continue;
+                }
+                if is_empty {
+                    of_a_part = format!("; it is empty, and a result of {unit} had {path} there: it can be deleted");
+                } else if is_it && self.has_a_part(path, content) {
+                    of_a_part =
+                        format!("; a result of {unit} left it as {path}, and not all that is in it is as it was then");
+                } else if !is_it && self.is_as_left(path, content) {
+                    of_a_part = format!("; {path} is in it, which a result of {unit} had");
+                }
             }
         });
-        words
+        if words.is_empty() { of_a_part } else { words }
+    }
+
+    /// Whether something in the directory at this path is as a result had it that had the whole directory.
+    fn has_a_part(&self, path: &Below, content: &str) -> bool {
+        let entries = self.store.entries(content).ok().flatten().into_iter().flatten();
+        entries.filter_map(|(below, entry)| in_a_whole(path, &below, entry)).any(|(at, is)| self.is_as_left(&at, &is))
     }
 
     /// The files that other results left of those of these units that are to be put back, before anybody is asked.
@@ -3933,6 +4119,17 @@ impl<'a> Engine<'a> {
     /// Adds the files that other results of this unit left at places where this one has none, or where they left a link and this
     /// one has something else.
     fn add_left(&self, left: &mut Left, unit: &str, outputs: &BTreeMap<String, Kept>) {
+        self.each_other(unit, outputs, |path, content, now| self.add_as_left(left, unit, path, content, now));
+    }
+
+    /// Gives each output that other results of this unit had at places where this one has none, or where they had a link and this one
+    /// has something else, and with it the directories in which this one has something, each by its place and its path.
+    fn each_other<'o>(
+        &self,
+        unit: &str,
+        outputs: &'o BTreeMap<String, Kept>,
+        mut each: impl FnMut(&Below, &str, &HashSet<(&'o str, &'o str)>),
+    ) {
         let waiting = self.store.waiting(unit);
         let is_link = |content: &str| world::kind_of(content).0 == world::Kind::Link;
         // Nearly all results of a unit have the same paths.
@@ -3943,21 +4140,67 @@ impl<'a> Engine<'a> {
         let has_others = |had: &&BTreeMap<String, Kept>| {
             had.len() != outputs.len() || !had.values().zip(outputs.values()).all(is_same)
         };
+        let now = LazyCell::new(|| {
+            let mut dirs = HashSet::new();
+            for kept in outputs.values() {
+                let Kept::Path(path, _) = kept else { continue };
+                let mut dir = left::above(&path.path);
+                while !dir.is_empty() && dirs.insert((path.place.as_str(), dir)) {
+                    dir = left::above(dir);
+                }
+            }
+            dirs
+        });
         for kept in self.outputs_of(unit).chain(&waiting).filter(has_others).flat_map(BTreeMap::values) {
             if let Kept::Path(path, content) = kept
                 && !outputs.values().any(|now| is_at(now, path) && (now == kept || !is_link(content)))
             {
-                self.add_as_left(left, unit, path, content);
+                each(path, content, LazyCell::force(&now));
             }
         }
     }
 
-    /// Adds this file, if it is as this unit had it.
-    fn add_as_left(&self, left: &mut Left, unit: &str, path: &Below, content: &str) {
-        if self.is_as_left(path, content)
-            && let Some(place) = self.world.places().at(&Below { path: String::new(), ..path.clone() })
-        {
-            left.add(&place, path, unit, content);
+    /// Adds this file, if it is as this unit had it, or each such file in this directory. Adds the directories above it too, as
+    /// nothing else can be in one of them.
+    fn add_as_left(&self, left: &mut Left, unit: &str, path: &Below, content: &str, now: &HashSet<(&str, &str)>) {
+        let Some(place) = self.world.places().of(&path.place) else { return };
+        // Nearly all that older results had is gone, and often its directory too. Each directory is looked at once.
+        if !left.add_dir(place, &path.place, left::above(&path.path), now, unit) {
+            return;
+        }
+        let at = place.join(&path.path);
+        if world::kind_of(content).0 != world::Kind::Tree {
+            if self.is_as_left(path, content) {
+                left.add(place, path, unit, content, None);
+            }
+            return;
+        }
+        if !fs::symlink_metadata(&at).is_ok_and(|there| there.is_dir()) {
+            return;
+        }
+        let whole = Rc::new((path.clone(), content.to_owned()));
+        let Some(entries) = self.store.entries(content).ok().flatten() else {
+            // Nobody can say what was in it, and it is one that was left all the same if its content is that.
+            if self.is_as_left(path, content) {
+                left.add(place, path, unit, content, Some(&whole));
+            }
+            return;
+        };
+        // Then each thing in it is so too, and nothing else is there.
+        let is_whole = self.is_as_left(path, content);
+        let mut inside = Vec::new();
+        for (below, entry) in entries {
+            if let foreseen::Entry::Tree(..) = entry {
+                left.add_dir(place, &path.place, &in_dir(path, &below).path, now, unit);
+            }
+            let Some((path, content)) = in_a_whole(path, &below, entry) else { continue };
+            if is_whole || self.is_as_left(&path, &content) {
+                inside.push(place.join(&path.path));
+                left.add(place, &path, unit, &content, Some(&whole));
+            }
+        }
+        if is_whole {
+            left.add_whole(at, &whole, inside, unit);
         }
     }
 
@@ -4000,11 +4243,9 @@ impl<'a> Engine<'a> {
         for (unit, goes) in &left.goes {
             for one in goes {
                 self.note_put(unit, &one.at);
-                if let Err(error) = self.clear(one) {
-                    crate::aside::tell(&format!(
-                        "{}, which a result of {unit} left, stays: {error}",
-                        self.shown(&one.at)
-                    ));
+                let did = if one.whole.is_some() { self.clear_whole(one) } else { self.clear(one) };
+                if let Err(error) = did {
+                    self.tell_that_stays(unit, &one.at, &error.to_string());
                 }
             }
         }
@@ -4034,15 +4275,28 @@ impl<'a> Engine<'a> {
 
     /// Takes away the files of units that the project does not have any more, for a language whose tools find a file that no
     /// unit makes now. The language says which units these are: for others such a file is a person's result. Only a file goes
-    /// that is still as a run of such a unit left it, and that no result of another unit has as an output or in one. Gives how
-    /// many went. A line says of each other one that is still there why it stays.
+    /// that is still as a run of such a unit left it, and that no result of another unit has as an output or in one, and a whole
+    /// directory only if that holds for all that is in it. Gives how many of these outputs went. A line says of each other one that is
+    /// still there why it stays.
     pub fn clear_gone(&mut self, units: &BTreeSet<String>) -> Result<usize> {
         let mut left = Left::new(&self.world, &self.store);
         units.iter().for_each(|unit| self.add_left(&mut left, unit, &BTreeMap::new()));
         let left = self.whose_is_left(left, &units.iter().map(|unit| (unit.as_str(), None)).collect(), |_| false);
         let mut went = 0;
-        for one in left.goes.values().flatten() {
-            went += usize::from(self.clear(one).on(one.at.display())?);
+        for (unit, one) in left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one))) {
+            let did = if one.whole.is_none() {
+                self.clear(one).on(one.at.display())?
+            } else {
+                // Somebody can put something into the directory while it goes.
+                self.clear_whole(one).unwrap_or_else(|error| {
+                    self.tell_that_stays(unit, &one.at, &error.to_string());
+                    false
+                })
+            };
+            if did {
+                went += 1;
+                self.cleared.insert(unit.clone());
+            }
         }
         self.tell_what_stays(&left);
         self.gone_units.extend(units.iter().cloned());
@@ -4060,13 +4314,7 @@ impl<'a> Engine<'a> {
     /// Takes this file away if it is still as the result left it, and says whether it did. Somebody can have changed it since the
     /// engine found whose it is, and then it is his. Each file that a result left goes through here, also one of a unit that is gone.
     fn clear(&mut self, one: &Leftover) -> std::io::Result<bool> {
-        // This forgets the looks at it from before, also by the path of an output that comes in its place, and once more the one
-        // from here.
-        let others = one.within.iter().map(|(_, at)| at).filter(|at| !one.at.starts_with(at));
-        for at in others.chain([&one.at]) {
-            let write = self.writes_at(at);
-            self.world.wrote(write);
-        }
+        self.forget_looks_at(one);
         if !self.is_as_left(&one.path, &one.content) {
             return Ok(false);
         }
@@ -4076,13 +4324,48 @@ impl<'a> Engine<'a> {
         Ok(true)
     }
 
-    /// Whether the file at this path is as a result had it. A link where the result had a file is somebody's, as in
-    /// [`Engine::link_in_place`].
+    /// Forgets the looks at it from before, also by the path of an output that comes in its place.
+    fn forget_looks_at(&mut self, one: &Leftover) {
+        let others = one.within.iter().map(|(_, at)| at).filter(|at| !one.at.starts_with(at));
+        for at in others.chain([&one.at]) {
+            let write = self.writes_at(at);
+            self.world.wrote(write);
+        }
+    }
+
+    /// Takes this directory away if it is still as the result left it, and says whether it did: each file in it as [`Engine::clear`]
+    /// does, with a look right before that, and then each directory, which the system refuses as soon as something else is in it. So
+    /// nothing goes that somebody puts there meanwhile. What went by then is in the store.
+    fn clear_whole(&mut self, one: &Leftover) -> std::io::Result<bool> {
+        self.forget_looks_at(one);
+        let entries = if self.is_as_left(&one.path, &one.content) { self.store.entries(&one.content)? } else { None };
+        let Some(entries) = entries else { return Ok(false) };
+        let mut dirs = Vec::new();
+        for (below, entry) in entries {
+            let at = if below.as_os_str().is_empty() { one.at.clone() } else { one.at.join(&below) };
+            if let foreseen::Entry::Tree(..) = entry {
+                dirs.push(at);
+            } else if let Some((path, content)) = in_a_whole(&one.path, &below, entry)
+                && !self.clear(&Leftover { at, path, content, whole: None, within: Vec::new() })?
+            {
+                return Err(std::io::Error::other("not all that is in it is as it was then"));
+            }
+        }
+        // Each comes before what is in it.
+        let write = self.writes_at(&one.at);
+        let did = dirs.iter().rev().try_for_each(fs::remove_dir);
+        self.world.wrote(write);
+        did.map(|()| true)
+    }
+
+    /// Whether the file or the directory at this path is as a result had it. A link where the result had one of these is
+    /// somebody's, as in [`Engine::link_in_place`].
     fn is_as_left(&self, path: &Below, content: &str) -> bool {
         let places = self.world.places();
         let Some(at) = places.at(path).filter(|_| places.is_below(path)) else { return false };
         let can_be_its = match world::kind_of(content).0 {
             world::Kind::Link => at.is_symlink(),
+            world::Kind::Tree => at.is_dir() && !at.is_symlink(),
             _ => at.is_file() && !self.world.is_link_of_no_checkout(path),
         };
         can_be_its && matches!(self.world.has(path, content), Ok(true))
@@ -5352,6 +5635,24 @@ fn is_at(kept: &Kept, path: &Below) -> bool {
     matches!(kept, Kept::Path(here, _) if here.place == path.place && here.path == path.path)
 }
 
+/// The path of what is at `below` in the directory at this path.
+fn in_dir(path: &Below, below: &Path) -> Below {
+    let below = Path::new(&path.path).join(below);
+    // A path that is joined with nothing gets a slash at its end.
+    Below { path: below.components().collect::<PathBuf>().to_string_lossy().into_owned(), ..path.clone() }
+}
+
+/// The path and the content of this entry of a directory at this path, where it is a file, a link or a directory with nothing in it.
+fn in_a_whole(path: &Below, below: &Path, entry: foreseen::Entry) -> Option<(Below, String)> {
+    let content = match entry {
+        foreseen::Entry::File(content) => content,
+        foreseen::Entry::Link(to) => world::link_content(&to),
+        foreseen::Entry::Tree(content, inside) if inside.is_empty() => content,
+        foreseen::Entry::Tree(..) | foreseen::Entry::Gone => return None,
+    };
+    Some((in_dir(path, below), content))
+}
+
 fn changed_while_it_ran(question: &Question) -> Missing {
     Missing::new(Gap::Changed { question: question.clone() }, format!("{} changed while it ran", text(question)))
 }
@@ -5401,6 +5702,8 @@ fn is_in_part(question: &Question, parts: &[InPart]) -> bool {
 pub struct Writes<'e> {
     /// Each place by the bytes of its path, as [`Path::components`] gives it.
     at: BTreeMap<Vec<u8>, String>,
+    /// Those of them where nothing is written below: who asks for something there finds nothing, as without the place.
+    alone: HashSet<Vec<u8>>,
     ways: RefCell<Ways<'e>>,
     found: RefCell<HashMap<QuestionNo, Rc<[String]>>>,
 }
@@ -5412,6 +5715,16 @@ impl Writes<'_> {
         {
             vacant.insert(unit.to_owned());
             self.found.get_mut().clear();
+        }
+    }
+
+    /// Adds a directory for whoever asks for itself or lists one above it, unless its place was added before. What is in it is not
+    /// said by this.
+    pub fn add_dir(&mut self, place: &Path, by: &str) {
+        let bytes = place.as_os_str().as_bytes();
+        if !self.at.contains_key(bytes) {
+            self.alone.insert(bytes.to_vec());
+            self.add(place, by);
         }
     }
 
@@ -5440,8 +5753,10 @@ impl Writes<'_> {
     /// The units that write where a question asks that asks there, nearest first.
     fn writers<'s>(&'s self, at: &'s At) -> impl Iterator<Item = &'s String> + 's {
         at.places().flat_map(move |(place, has_below)| {
-            let above = place.ancestors().filter_map(|above| self.at.get(above.as_os_str().as_bytes()));
             let bytes = place.as_os_str().as_bytes();
+            let above = place.ancestors().map(|above| above.as_os_str().as_bytes());
+            let above = above.filter(move |above| above.len() == bytes.len() || !self.alone.contains(*above));
+            let above = above.filter_map(|above| self.at.get(above));
             let below = self.at.range::<[u8], _>((Bound::Included(bytes), Bound::Unbounded));
             let below = below.take_while(move |(one, _)| has_below && one.starts_with(bytes));
             // The bytes of a path that only begins as this one does sort among those below it.
