@@ -364,6 +364,21 @@ func TestCommandBarWaitsLongerBeforeEachTryOfAWriteUpToFiveSeconds(t *testing.T)
 	w.RequireClosedOnce(t, path, issue)
 }
 
+func TestCommandBarEndsItsTriesOfAWriteOnTheServersClock(t *testing.T) {
+	t.Parallel()
+	served := clocktest.New(time.Now())
+	w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), Clock: served})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	path := w.ApproveClose(t, issue)
+	apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+	refuseFirst(t, w, "insert on going_plan_landings", 2)
+	written := w.PlannerCarriesOutAside(t, time.Minute)
+	served.AwaitArmedAt(t, "the pause after the first refused write", served.Now().Add(500*time.Millisecond))
+	served.Advance(time.Minute)
+	testwait.Receive(t, "the planner to make its final try once the write's minute is over", written)
+	w.RequireClosedOnce(t, path, issue) // a write that never came to its final try ends unwritten with the run's own limit
+}
+
 func TestThePlannerPausesOnTheServersClockBeforeItTriesAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
