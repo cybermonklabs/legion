@@ -833,7 +833,7 @@ func TestATakenCopyWithInvalidCoordinatesHoldsUpNoMessage(t *testing.T) {
 	rig.plants(t, taken.subject, marshalListenerEnvelope(t, taken.item), plantedID(t, client, taken.keep.WriterCopy.LogicalID()))
 	keepUnderCallersKey(t, client, passRole, first, bus.Keep{})
 	keepUnderCallersKey(t, client, passRole, later, bus.Keep{})
-	rig.drainsItsLane(t)
+	rig.requireDrained(t, *rig.deps.delivery)
 	requireInOrder(t, "the holder, past the frame stored late,", rig.forwards(t, passHolder), first, first, later)
 }
 
