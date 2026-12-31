@@ -2,4 +2,4 @@
 
 package apitest
 
-const WhoamiTarget = "/api/v1/whoami"
+const WhoamiTarget = "/api/v2/me"
