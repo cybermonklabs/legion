@@ -56,8 +56,14 @@ func (g *groups) read(ctx context.Context) (answer Groups, asked time.Time, cloc
 	}
 	after := g.now()
 	g.last, g.readAt = answer, before
-	g.clockOK = !answer.StoreTime.Before(before.Add(-clockLimit)) && !answer.StoreTime.After(after.Add(clockLimit))
+	g.clockOK = ClockAgrees(answer.StoreTime, before, after)
 	return g.last, g.readAt, g.clockOK, nil
+}
+
+// ClockAgrees says whether the time of a store that was asked between before and after differs from those by no
+// more than the ten seconds that the rules of a lease allow for.
+func ClockAgrees(store, before, after time.Time) bool {
+	return !store.Before(before.Add(-clockLimit)) && !store.After(after.Add(clockLimit))
 }
 
 // Of is the group of a role.

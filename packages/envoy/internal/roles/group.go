@@ -33,9 +33,9 @@ type Group struct {
 	StartedAt time.Time
 	// LeasesLostAt is when the leases were last lost or started empty. No message is lost with them.
 	LeasesLostAt time.Time
-	// RestoredAt is when the mailboxes or the links were last restored or made again.
+	// RestoredAt is when another store of the role service, such as the mailboxes, was last restored or made again.
 	RestoredAt time.Time
-	// Number is one higher at each write of the record, 0 where the text does not say.
+	// Number is higher at each write of the record, 0 where the text does not say.
 	Number uint64
 	// Roles are the claim keys of the small group's roles, empty in the other record: a role that the
 	// small group does not name belongs to the rest. A person writes this list, so each key names a
