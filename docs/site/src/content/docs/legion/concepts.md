@@ -593,17 +593,16 @@ of any pull request. The repository's own required reviews and checks decide whe
 bypasses none of them and waits for a review only a person can give. Where the base requires
 Dispatch's merge window, `merge-window`, the merger reads it before it merges or enqueues: the
 newest run of the App the base's rules require for it, or of any App while the rules name no App for
-it. Only a success lets the merge go on there. Where the base does not require it, the check is
-advice and the merger does not wait for it. A success whose title starts
-`Could not judge, holds nothing:` is the window giving way: it has had no complete read of the
-repository for 15 minutes, holds no head meanwhile, and the merger merges on it. While that run
-holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the queue cap:` or
-`Waiting for #` (a layer below it in its stack must enter the merge queue first), while it is any
-other run, or while the merger cannot read it, the merger merges nothing, sends nothing back and
-waits; the window's success reaches it as a CI settlement. A pull request already in the merge
-queue stays there. On
-an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review, the merger
-also tells the architect which review is missing. Nothing holds the head that merges to the head a
+it. A successful verdict lets the merge proceed.
+Where the base leaves the check advisory, the merger does not wait for it.
+`action_required` means Dispatch could not judge the pull request with the facts it could read.
+When the check is required, the merger waits for it to pass or for the next read if GitHub did not answer.
+`Held by`, `Waiting for the queue cap:` and `Waiting for #` name a holder, a full queue and a lower stack layer respectively.
+A pull request already in the merge queue stays there.
+To see every settlement at the head commit through GitHub's REST API, use `check_name=merge-window&filter=all`.
+With `check_name=merge-window` alone, GitHub returns the latest result.
+On an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review,
+the merger also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
 The merger's own merge of the base, below, is no exception: its new head needs no new review, and
 the merger merges it once the checks the repository requires pass. Where the base's own rules

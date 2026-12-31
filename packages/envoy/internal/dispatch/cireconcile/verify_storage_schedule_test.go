@@ -270,13 +270,11 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 	storage := &simStorage{clock: s.clock, by: storageCall, keys: map[string]contracts.CIHead{},
 		heads: map[time.Time]contracts.CIHead{}, nats: map[contracts.CIHead]map[string]int{}, postgres: map[time.Time]map[string]int{}}
 	r := s.processes[0]
-	takenUp := r.hooks.takenUp
-	r.hooks.takenUp = func(head contracts.CIHead, read bool) {
-		takenUp(head, read)
+	hearAfterTakenUp(t, r, func(head contracts.CIHead, _ bool) {
 		storage.mu.Lock()
 		storage.heads[s.clock.Now()] = head
 		storage.mu.Unlock()
-	}
+	})
 	observer := testnats.Connect(t, testnats.URL(t))
 	defer observer.Close()
 	sub, err := observer.SubscribeSync("$JS.API.STREAM.INFO.KV_" + cievidence.BucketName)
