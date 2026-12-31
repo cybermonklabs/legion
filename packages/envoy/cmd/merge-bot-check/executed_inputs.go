@@ -123,6 +123,9 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 		if !info.Mode().IsRegular() {
 			return executedInventory{}, fmt.Errorf("entry %s is not a regular file", entry)
 		}
+		if _, inside := executedRealPath(root, entry); !inside {
+			return executedInventory{}, fmt.Errorf("entry %s resolves outside the workspace", entry)
+		}
 	}
 	files, data, tools := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	queue := slices.Clone(entries)
@@ -136,10 +139,14 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err != nil {
+		real, inside := executedRealPath(root, file)
+		if err != nil || !inside {
 			if executedLinkOut(root, file) {
 				files[file] = true
 				continue
+			}
+			if err == nil {
+				err = errors.New("it does not resolve inside the workspace")
 			}
 			return executedInventory{}, fmt.Errorf("stat %s: %w", file, err)
 		}
@@ -151,7 +158,7 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 			return executedInventory{}, fmt.Errorf("read %s: %w", file, err)
 		}
 		files[file] = true
-		if real, ok := executedRealPath(root, file); ok && real != file {
+		if real != file {
 			queue = append(queue, real)
 		}
 		here, ext := path.Dir(file), path.Ext(file)
