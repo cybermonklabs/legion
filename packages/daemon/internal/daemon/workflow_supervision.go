@@ -187,7 +187,8 @@ func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 	}
 	var over bool
 	err := s.st.TransactTask(ctx, c.Token, d.Kept, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if over, err = s.st.PutClaimAndDeliveryTx(ctx, tx, c, d); err != nil {
+		var delivered bool
+		if over, delivered, err = s.st.PutClaimAndDeliveryResultTx(ctx, tx, c, d); err != nil || !delivered {
 			return err
 		}
 		return markOwnerToldTx(ctx, tx, s.records, c, d)

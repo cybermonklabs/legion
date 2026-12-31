@@ -2172,7 +2172,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
 			if payload.CatchUp.Kept != nil {
 				_, told := payload.Published(row.ID)
-				if err := r.supersededKept(ctx, tree.root.Key, row.ID, told); err != nil {
+				if err := r.handOverUntold(ctx, tree.root.Key, row.ID, told); err != nil {
 					return err
 				}
 			}
@@ -2343,7 +2343,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return err
 	}
 	dedupeKey = first.DedupeKey
-	if err := r.keepNoticePublication(ctx, row.Issue, dedupeKey, payload); err != nil {
+	if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
 	if failure := payload.ChildArchitectFailure; failure != nil {
@@ -3509,10 +3509,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				if err := machine.Handle(ctx, startRetry(token, payload, work, row.ID)); err != nil {
 					brought = fmt.Errorf("retry claim %s: %w", token, err)
 				}
-			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
+			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload),
+				CallerRetriesAdmission: payload.RuleResume}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case state == supervise.StateLaunching:
+			if payload.RuleResume && payload.Readmission == nil {
+				brought = machine.SpawnAdmissionWait()
+				break
+			}
 			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
 				break
 			}
@@ -3627,7 +3632,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.stopWithoutMachine(ctx, row, token)
 		}
 		held, stoppable := claimToStop(machine)
-		if !stoppable {
+		if !stoppable && held.State != supervise.StateQueued {
 			return nil
 		}
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {

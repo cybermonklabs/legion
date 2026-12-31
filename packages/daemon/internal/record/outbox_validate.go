@@ -730,9 +730,9 @@ func worksCheck(role claim.Role) bool {
 }
 
 // DecodePublishedNotice reads the notice a publish to an architect carried (Notice.Published) back
-// from a listener's exception: the fields of Notice and no other, of any kind. A closed-check-failed
-// notice is published plain though no plain notice row takes its kind (validNoticeKind), so its
-// exception is read here and held to the notice kept with its published key.
+// from Envoy's stored notice of it: the fields of Notice and no other, of any kind. A
+// closed-check-failed notice is published plain though no plain notice row takes its kind
+// (validNoticeKind), so its stored notice is read here and held to the notice kept with its published key.
 func DecodePublishedNotice(payload []byte) (Notice, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()

@@ -113,7 +113,11 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		{"instructions", `{"instructions":"x"}`, []string{`"instructions"`, "POST /asks/{id}/instructed-rewrites"}},
 		{"a member it does not know", `{"foo":1}`, []string{`"foo"`}},
 		{"an object of no member", `{}`, []string{"an empty JSON object"}},
+		{"two members", `{"foo":1,"bar":null}`, []string{`the members "bar", "foo"`}},
 		{"no JSON object", `"Make it shorter."`, []string{"a JSON string"}},
+		{"a list", `[{"foo":1}]`, []string{"a JSON array"}},
+		{"null", `null`, []string{"JSON null"}},
+		{"a number no float holds", `{"foo":1e999}`, []string{"bytes that are not JSON"}},
 	} {
 		id := rig.Ask(apitest.RewriteQuestion)
 		refused := httptest.NewRecorder()

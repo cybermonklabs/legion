@@ -12,10 +12,4 @@ update outbox set payload = payload - 'claim', first_publish = null
     and kind = 'notice' and payload->>'kind' = 'worker-died'
     and payload->>'role' = 'architect' and payload ? 'claim';
 
-delete from processed_events
-  where source = 'outbox-notice-published'
-    and split_part(payload->>'issue', '-', 1) = '<PROJECT>'
-    and jsonb_typeof(payload->'failure') = 'object'
-    and (payload->'failure') ?& array['generation', 'launch'];
-
 commit;
