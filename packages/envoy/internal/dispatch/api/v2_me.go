@@ -799,7 +799,7 @@ func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[markListV2Query](r)
 	canonical := model.CanonicalLogin(actor.ID)
 	args := []any{canonical, actor.ID, query.Limit, query.Offset}
-	key := marksPageKey{held: core.ViewerHidesRows(r.Context())}
+	key := marksPageKey{}
 	if query.Kind != nil {
 		key.kind = *query.Kind
 		switch key.kind {
