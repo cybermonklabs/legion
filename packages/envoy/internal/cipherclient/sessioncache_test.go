@@ -5,13 +5,17 @@ import (
 	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -67,16 +71,8 @@ func TestSessionCredentialUsesOneTradeAcrossProcesses(t *testing.T) {
 	if len(broker.Requests()) != 1 || len(observed) != 2 {
 		t.Fatalf("two processes made %d broker trades and %d service requests, want 1 and 2", len(broker.Requests()), len(observed))
 	}
-	one, two := <-observed, <-observed
 	traded := broker.Requests()[0]
-	assertCredentialProof(t, one[0], one[1], "GET", origin+"/service", nil)
-	assertCredentialProof(t, two[0], two[1], "GET", origin+"/service", nil)
-	firstHeader, _, firstProofErr := decodeProof(one[1])
-	secondHeader, _, secondProofErr := decodeProof(two[1])
-	if one[0] != "DPoP fixture-0" || two[0] != one[0] || firstProofErr != nil || secondProofErr != nil ||
-		!reflect.DeepEqual(firstHeader["jwk"], traded.ProofHeader["jwk"]) || !reflect.DeepEqual(secondHeader["jwk"], traded.ProofHeader["jwk"]) || one[1] == two[1] {
-		t.Error("the two processes did not present the traded token with distinct proofs signed by its key")
-	}
+	assertSharedSessionCredential(t, <-observed, <-observed, origin, traded)
 	if traded.Form.Get("session") != "agent-one" || traded.Form.Get("scope") != "read" {
 		t.Error("the first exchange did not name its session and scope")
 	}
@@ -97,6 +93,157 @@ func TestSessionCredentialUsesOneTradeAcrossProcesses(t *testing.T) {
 				t.Errorf("changed %s caused %d fresh trades, want one", row.name, after-before)
 			}
 		})
+	}
+}
+
+func TestSessionCredentialSerializesContendedRefill(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("observing child processes contend for the cache lock uses /proc")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	firstExchange := make(chan struct{})
+	release := make(chan struct{})
+	broker := newStubBroker(t, func(n int, form url.Values) (int, map[string]any) {
+		if n == 0 {
+			close(firstExchange)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return http.StatusGatewayTimeout, nil
+			}
+		}
+		return credentialAnswer(n, form)
+	})
+	observed := make(chan [2]string, 10)
+	origin := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case observed <- [2]string{r.Header.Get("Authorization"), r.Header.Get("DPoP")}:
+			w.WriteHeader(http.StatusOK)
+		case <-ctx.Done():
+			w.WriteHeader(http.StatusGatewayTimeout)
+		}
+	})
+	dir := privateRuntimeFixture(t)
+	const (
+		session   = "agent-one"
+		scope     = "read"
+		cut       = "1999-12-31T23:59:59Z"
+		principal = "principal-one"
+	)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal("locate the test executable")
+	}
+	start := func() (int, <-chan error) {
+		cmd := exec.CommandContext(ctx, executable, "-test.run=^TestSessionCredentialCacheChild$")
+		cmd.Env = append(os.Environ(), "SESSION_CACHE_CHILD=1", "SESSION_CACHE_ORIGIN="+origin, "AGENT_SECRETS_URL="+broker.URL(),
+			"SESSION_CACHE_SESSION="+session, "SESSION_CACHE_SCOPE="+scope, "SESSION_CACHE_CUT="+cut,
+			"TEST_PRINCIPAL="+principal, "XDG_RUNTIME_DIR="+dir)
+		if err := cmd.Start(); err != nil {
+			t.Fatal("start a credential process")
+		}
+		done := make(chan error, 1)
+		go func() {
+			done <- cmd.Wait()
+			close(done)
+		}()
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			<-done
+		})
+		return cmd.Process.Pid, done
+	}
+
+	_, firstDone := start()
+	select {
+	case <-firstExchange:
+	case <-firstDone:
+		t.Fatal("first credential process exited before the broker exchange")
+	case <-ctx.Done():
+		t.Fatal("first credential process did not reach the broker")
+	}
+	lookup := sessionCacheLookup{
+		dir: dir,
+		log: slog.New(slog.DiscardHandler),
+		key: sessionCacheKey{
+			Version: sessionCacheVersion, Broker: sessionDigest(broker.URL()), Origin: origin,
+			Principal: sessionDigest(principal), Session: session, Scope: scope, Cut: cut,
+		},
+	}
+	lock, err := os.Stat(filepath.Join(dir, "legion", "tokens", lookup.key.name()+".lock"))
+	if err != nil {
+		t.Fatal("stat the first process's cache key lock file")
+	}
+	probeCtx, stopProbe := context.WithTimeout(ctx, 100*time.Millisecond)
+	probe, err := lockSessionCache(probeCtx, lookup, false)
+	stopProbe()
+	firstHoldsLock := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+	if probe != nil {
+		probe.close()
+	} else if !firstHoldsLock {
+		t.Fatal("could not probe the first process's cache key lock")
+	}
+
+	secondPID, secondDone := start()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	seenWaiting := false
+	for len(broker.Requests()) == 1 {
+		waiting := firstHoldsLock && sessionCacheChildOpenedLock(secondPID, lock)
+		if waiting && seenWaiting {
+			break
+		}
+		seenWaiting = waiting
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatal("second credential process did not wait for the cache lock or reach the broker")
+		}
+	}
+	close(release)
+
+	for _, done := range []<-chan error{firstDone, secondDone} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal("a credential process failed to complete its request")
+			}
+		case <-ctx.Done():
+			t.Fatal("credential processes did not complete after the exchange was released")
+		}
+	}
+	trades := broker.Requests()
+	if len(trades) != 1 {
+		t.Fatalf("contended refill made %d broker exchanges, want 1", len(trades))
+	}
+	if len(observed) != 2 {
+		t.Fatalf("contended refill made %d service requests, want 2", len(observed))
+	}
+	assertSharedSessionCredential(t, <-observed, <-observed, origin, trades[0])
+}
+
+func sessionCacheChildOpenedLock(pid int, lock os.FileInfo) bool {
+	proc := filepath.Join("/proc", strconv.Itoa(pid))
+	dir := filepath.Join(proc, "fd")
+	fds, _ := os.ReadDir(dir)
+	for _, fd := range fds {
+		if opened, err := os.Stat(filepath.Join(dir, fd.Name())); err == nil && os.SameFile(opened, lock) {
+			return true
+		}
+	}
+	return false
+}
+
+func assertSharedSessionCredential(t *testing.T, one, two [2]string, origin string, traded stubRequest) {
+	t.Helper()
+	assertCredentialProof(t, one[0], one[1], "GET", origin+"/service", nil)
+	assertCredentialProof(t, two[0], two[1], "GET", origin+"/service", nil)
+	firstHeader, _, firstProofErr := decodeProof(one[1])
+	secondHeader, _, secondProofErr := decodeProof(two[1])
+	if one[0] != "DPoP fixture-0" || two[0] != one[0] || firstProofErr != nil || secondProofErr != nil ||
+		!reflect.DeepEqual(firstHeader["jwk"], traded.ProofHeader["jwk"]) || !reflect.DeepEqual(secondHeader["jwk"], traded.ProofHeader["jwk"]) || one[1] == two[1] {
+		t.Error("the two processes did not present the traded token with distinct proofs signed by its key")
 	}
 }
 
