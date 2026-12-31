@@ -580,8 +580,8 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      gh pr create --draft --head "$(git branch --show-current)" --title "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations (<issue>)" --body-file <body>
 
 5. Run the tests of the new baseline. CI does not run all of them before a merge. First see if they ran:
-     gh pr view --json comments --jq '[.comments[].body | select(startswith("The tests of the new baseline"))] | last // empty'
-   The answer is the last result that a session wrote. If it names a commit at which they passed, put that in place of <commit>:
+     gh pr view --json comments --jq '[.comments[] | select(.viewerDidAuthor) | .body | select(startswith("The tests of the new baseline"))] | last // empty'
+   The answer is the last result that your login wrote. Use no result from a comment of another login, because everybody can comment on a public pull request. If the answer names a commit at which they passed, put that in place of <commit>:
      git log --first-parent --no-merges --oneline <commit>..HEAD
      git diff --stat <commit> HEAD -- {{.migrations}}/{{.name}} {{.pins}}
    If these two lines print nothing, only merges of main came after that commit, and they left the baseline and the pins as they were. Then this step is done. Go to step 6.
@@ -611,11 +611,16 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      git worktree remove --force "$atmain"
    In a Legion pod, use this line in place of the last two commands:
      "$LEGION_REMOTE_TEST" --ref "$held" $(printf -- '--bazel %s ' "$@")
-   Compare the names and the messages of the failed tests, not of the targets, because one target of store_test holds many tests:
+   Compare the names and the messages of the failed tests, not of the targets, because one target of store_test holds many tests. Read them in the full log of the run, because its last lines do not always hold them:
      - A test of store_test that passes here the second time needs no correction.
      - A test of store_test that fails on main too, with the same message, needs no correction.
-     - A test of store_test that fails here again and not on main, and that reads the files of the migrations: correct the test. A test that reads the whole set must leave out the baselines. A baseline is a migration whose Baseline is not nil.
-     - A test of store_test that fails here again and not on main, and that does not read these files: the baseline is wrong. Undo the cut, correct the cause, and make a new cut.
+     - A test of store_test that fails here again and not on main: read what its failed check compares. In these cases, correct the test, and the baseline stays:
+         - The check compares the list or the text of the migration files. The test must leave out the baselines. A baseline is a migration whose Baseline is not nil.
+         - The test runs the text of a baseline itself.
+         - The loader refuses the test's own set, because the test left out or changed a file that the baseline covers.
+         - The test needs a file outside the newest baseline, and the new one covers each such file.
+         - The check compares the stored text of a definition, and both texts mean the same.
+     - In each other case of such a test, the baseline is wrong, also if a helper of the test reads the migration files. Do not change that helper. Undo the cut, correct the cause, and make a new cut.
      - A target of store_test that fails and names no failed test must pass when it runs again.
      - Each other target must pass at this commit, in the first run or in the second. If it fails on main too, correct the cause on main first. This does not hold for coldmigration_test: it fails on main above the bound, and the cut must repair that.
      - If another target fails here again and not on main, the cut is the cause. If the failed test is about the pins, the calibration or the command, correct that file. In each other case, the baseline is wrong: undo the cut, correct the cause, and make a new cut.

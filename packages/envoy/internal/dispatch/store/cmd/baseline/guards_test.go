@@ -648,7 +648,7 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 			remote := strings.Contains(line, "$LEGION_REMOTE_TEST")
 			local := strings.Contains(line, "bazel test") || strings.Contains(line, "atmain")
 			switch {
-			case !isCommand || strings.HasPrefix(command, "- "):
+			case !isCommand || strings.HasPrefix(strings.TrimSpace(command), "- "):
 			case strings.HasPrefix(line, "     gh pr ready"):
 			case remote && row.inPod, !remote && (!local || !row.inPod):
 				lines += command

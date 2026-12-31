@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -765,5 +767,43 @@ func TestTheUndoOfACutLeavesTheFilesOfMain(t *testing.T) {
 				t.Errorf("after the undo, the first step is %q; want the server of a new cut", first)
 			}
 		})
+	}
+}
+
+func TestOnlyTheSessionsOwnCommentGivesTheResultOfTheTests(t *testing.T) {
+	t.Parallel()
+	c := newBaselinedCheckout(t)
+	c.calibratedCut()
+	_, stdout, _ := c.run()
+	_, filter, _ := strings.Cut(stdout, "     gh pr view --json comments --jq '")
+	filter, _, found := strings.Cut(filter, "'\n")
+	if !found {
+		t.Fatal("the run prints no line that reads the comments")
+	}
+	type comment struct {
+		Body            string `json:"body"`
+		ViewerDidAuthor bool   `json:"viewerDidAuthor"`
+	}
+	const failed, passed = "The tests of the new baseline failed at 1111111 in example-run: //example:a_test", "The tests of the new baseline passed at 2222222: example-run"
+	for _, row := range []struct {
+		name     string
+		comments []comment
+		want     string
+	}{
+		{"no comment", nil, ""},
+		{"the session's own results", []comment{{failed, true}, {passed, true}, {"Another matter.", true}}, passed},
+		{"a result of another login after the session's own", []comment{{failed, true}, {passed, false}}, failed},
+		{"a result of another login alone", []comment{{passed, false}}, ""},
+	} {
+		text, err := json.Marshal(map[string][]comment{"comments": append([]comment{}, row.comments...)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := exec.Command("jq", "--raw-output", filter)
+		read.Stdin = bytes.NewReader(text)
+		out, err := read.CombinedOutput()
+		if got := strings.TrimSpace(string(out)); err != nil || got != row.want {
+			t.Errorf("%s: the read gives %q, %v; want %q", row.name, got, err, row.want)
+		}
 	}
 }

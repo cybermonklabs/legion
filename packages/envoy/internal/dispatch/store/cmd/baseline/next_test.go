@@ -647,7 +647,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 		says     []string
 		not      string
 	}{
-		{"no input", "", nil, exitNoAnswer, []string{"1. --database-url", "2. --recorded", recordedQuery, "dev-postgres.sh"}, ""},
+		{"no input", "", nil, exitNoAnswer, []string{"1. --database-url", "dev-postgres.sh", "2. --recorded", recordedQuery}, ""},
 		{"no server", "", production, exitNoAnswer, []string{"1. --database-url"}, "postgresql://"},
 		{"no database", "", server, exitNoAnswer, []string{"1. --recorded", recordedQuery}, ""},
 		{"a server that does not answer", "", append([]string{"--database-url", "postgres://user:canary-word@127.0.0.1:1/none"}, production...), exitNoAnswer, []string{"1. --database-url", "connection refused"}, ""},
@@ -665,7 +665,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 		{"one file with two names", "", append(append(slices.Clone(server), production...), "--recorded", "staging="+c.recorded), exitNoAnswer, []string{"production and staging name one file", recordedQuery}, ""},
 		{"a link to the file of another name", "", append(append(slices.Clone(server), production...), "--recorded", "staging="+link), exitNoAnswer, []string{"production and staging name one file"}, ""},
 		{"two files with equal rows", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, notNewer), "--recorded", "staging="+writeRecorded(t, notNewer)), exitFinding, []string{"production and staging hold the same rows", "no more files"}, ""},
-		{"a database that lacks a covered file", "", append(append(slices.Clone(server), production...), "--recorded", "staging="+writeRecorded(t, strings.Join(lacksB, ""))), exitFinding, []string{"staging", nextB, nextOlder, "deploy"}, "hold the same rows"},
+		{"a database that lacks a covered file", "", append(append(slices.Clone(server), production...), "--recorded", "staging="+writeRecorded(t, strings.Join(lacksB, ""))), exitFinding, []string{nextOlder, "staging", nextB, "deploy"}, "hold the same rows"},
 		{"a database that lacks a covered file and records another text of the other one", "", append(append(slices.Clone(server), production...), "--recorded", "staging="+writeRecorded(t, strings.ReplaceAll(strings.Join(lacksB, ""), rowOfA, foreignA))), exitFinding, []string{"staging records " + nextA, "staging did not run " + nextB + ". No deploy runs it there before the row is repaired", "read the table again"}, "Wait for a deploy"},
 		{"a database that ran nothing newer than the newest baseline", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, notNewer)), exitFinding, []string{"no more files", nextOlder, "deploy"}, ""},
 		{"a statement that no cut takes", "", append(slices.Clone(server), production...), exitNoAnswer, []string{"20261202000001_owner.up.sql", "carried", "guards", "varying.go"}, ""},
@@ -682,7 +682,9 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 			if code != row.code {
 				t.Errorf("the run exited %d; want %d", code, row.code)
 			}
-			requireWords(t, stdout+stderr, row.says...)
+			if requireWords(t, stdout+stderr, row.says...); !inOrder(stdout+stderr, row.says...) {
+				t.Errorf("the output does not hold %q in this order", row.says)
+			}
 			requireNoWords(t, stdout+stderr, "canary-word", dumpedBlocks[0].file, "   .\n")
 			if row.not != "" {
 				requireNoWords(t, stdout+stderr, row.not)

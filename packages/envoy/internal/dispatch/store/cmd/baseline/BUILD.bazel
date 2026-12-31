@@ -96,6 +96,7 @@ go_test(
     tools = [
         "git",
         "go",
+        "jq",
         "postgresql",
     ],  # keep
     deps = [
