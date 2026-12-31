@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,9 +16,35 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
+
+// Control: a start that does not ask for an address begins the job in the first row.
+func TestAWorkerStartsTheEventStoresJobOnlyWithAStoreAddress(t *testing.T) {
+	t.Parallel()
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	for _, tc := range []struct {
+		name, url string
+		want      []string
+	}{
+		{"no address", "", nil},
+		{"an address", "http://clickhouse.example.test", []string{jobs[jobEventStoreMigrations].name}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &startupState{
+				ctx: stopped, runner: jobRunner{roles: workerRole}, database: &store.Store{},
+				boot: bootConfig{ClickHouse: telemetry.Config{URL: tc.url}},
+			}
+			state.startEventStoreMigrations()
+			if !slices.Equal(state.runner.started, tc.want) {
+				t.Fatalf("the worker started %q, want %q", state.runner.started, tc.want)
+			}
+		})
+	}
+}
 
 func TestAPIOnlyBootReadsTheEventStoreWithoutSchemaCredentials(t *testing.T) {
 	t.Parallel()

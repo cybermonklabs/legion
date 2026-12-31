@@ -3170,14 +3170,17 @@ func TestOwingAgainKeepsTheHolderOfWhatStands(t *testing.T) {
 	owed := ParkedDecision{Issue: root, Ref: ref, Decision: DecisionAskAnswered, Actor: "user:alice", At: time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)}
 	approval := KeptApproval{Step: DesignStepSpec, Artifact: "artifact-212", Approved: 3, Latest: 4}
 	for _, tc := range []struct {
-		name   string
-		stands time.Duration
-		at     time.Duration
-		holder string
+		name                  string
+		missing               bool
+		stands, at            time.Duration
+		holder                string
+		approvedThen, wantNow int
+		approvalHolder        string
 	}{
-		{"the same decision", 0, 0, "a-start"},
-		{"an older decision", -time.Hour, 0, ""},
-		{"a newer decision", time.Hour, time.Hour, "a-start"},
+		{name: "nothing", missing: true, wantNow: 3},
+		{name: "the same decision and approval", holder: "a-start", approvedThen: 3, wantNow: 3, approvalHolder: "a-start"},
+		{name: "an older decision and approval", stands: -time.Hour, approvedThen: 2, wantNow: 2, approvalHolder: "a-start"},
+		{name: "a newer decision and approval", stands: time.Hour, at: time.Hour, holder: "a-start", approvedThen: 5, wantNow: 5, approvalHolder: "a-start"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -3186,10 +3189,13 @@ func TestOwingAgainKeepsTheHolderOfWhatStands(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
 				ctx := t.Context()
 				seedAt(t, tx, issueFixture(root), phase.Implementing)
-				standing := owed
-				standing.At = owed.At.Add(tc.stands)
-				must(t, records.AddParkedDecision(ctx, tx, standing))
-				must(t, records.KeepReadmittedApproval(ctx, tx, root, approval))
+				if !tc.missing {
+					standing, kept := owed, approval
+					standing.At = owed.At.Add(tc.stands)
+					kept.Approved, kept.Latest = tc.approvedThen, tc.approvedThen+1
+					must(t, records.AddParkedDecision(ctx, tx, standing))
+					must(t, records.KeepReadmittedApproval(ctx, tx, root, kept))
+				}
 				for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
 					_, err := tx.Exec(ctx, "update "+table+" set held_by_claim = $1, held_by_delivery = $2 where issue = $3", hold.Claim, hold.Delivery, root)
 					must(t, err)
@@ -3201,10 +3207,12 @@ func TestOwingAgainKeepsTheHolderOfWhatStands(t *testing.T) {
 				if len(left) != 1 || !left[0].At.Equal(owed.At.Add(tc.at)) || left[0].HeldBy.Claim != tc.holder {
 					t.Errorf("the decision owed is %+v, want the one of %s held by %q", left, owed.At.Add(tc.at), tc.holder)
 				}
+				var approved, latest int
 				var holder string
-				must(t, tx.QueryRow(ctx, "select coalesce(held_by_claim, '') from readmitted_approvals where issue = $1", root).Scan(&holder))
-				if holder != hold.Claim {
-					t.Errorf("the approval that stands is held by %q once it is owed again, want %q", holder, hold.Claim)
+				must(t, tx.QueryRow(ctx, "select approved_version, latest_version, coalesce(held_by_claim, '') from readmitted_approvals where issue = $1", root).
+					Scan(&approved, &latest, &holder))
+				if approved != tc.wantNow || latest != tc.wantNow+1 || holder != tc.approvalHolder {
+					t.Errorf("the approval owed is %d/%d held by %q, want %d/%d held by %q", approved, latest, holder, tc.wantNow, tc.wantNow+1, tc.approvalHolder)
 				}
 			})
 		})
