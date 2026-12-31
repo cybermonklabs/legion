@@ -77,12 +77,14 @@ type taskCheckState struct {
 	scopeStampMismatch bool
 }
 
-// PublishedPullChecks records which published states belong to each pull.
-// The event cursor binds the projection to the containing check state set.
+// PublishedPullChecks records the checks that apply to each pull and the checks that apply
+// at the revision without a pull. A nil revision scope means it was not published.
+// The event cursor binds both scopes to the stored check set.
 type PublishedPullChecks struct {
 	EventSeq            int64            `json:"event_seq"`
 	VerificationVersion int              `json:"verification_version"`
 	Pulls               []PullCheckScope `json:"pulls"`
+	RevisionChecks      []string         `json:"revision_checks"`
 }
 
 type PullCheckScope struct {
@@ -1181,22 +1183,22 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		visit(repo, pull, number)
 		return true
 	}
-	bound, tryNeeds := w.visitTestingInputTargets(a, repo, head, true, visit)
-	if tryNeeds && head == placement.Revision {
-		bound, _ = w.visitTestingInputTargets(a, repo, head, false, visit)
+	visitPull := func(named *report.ResultPullRequest) bool {
+		pull := w.Pull(named.Repository, named.Number)
+		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
+			return false
+		}
+		visit(w.pullCheckRepository(pull), pull, pull.Number)
+		return true
 	}
-	return bound
-}
-
-func (w *TaskWorkflow) visitTestingInputTargets(a *TaskAttempt, repo, head string, attests bool, visit func(string, *TaskPull, int)) (bound, tryNeeds bool) {
 	hasProducer, matchedPull, matchedHead, known := false, false, false, true
 	for _, edge := range a.Inputs {
-		if edge.Attests != attests {
+		if !edge.Attests {
 			continue
 		}
 		input := w.Attempt(edge.Attempt)
 		if input == nil {
-			known = known && !attests
+			known = false
 			continue
 		}
 		if !PlanTask(input.Definition).ProducesWork() {
@@ -1204,40 +1206,53 @@ func (w *TaskWorkflow) visitTestingInputTargets(a *TaskAttempt, repo, head strin
 		}
 		hasProducer = true
 		if input.Report == nil {
-			known = known && !attests
-			continue
-		}
-		if input.Report.Commit != head || !attests && reportLaunch(input, repo) == nil {
-			continue
-		}
-		named := ResultPullRequest(input)
-		if named == nil {
-			if reportLaunch(input, repo) == nil {
-				known = false
-			} else {
-				matchedHead = true
-			}
-			continue
-		}
-		pull := w.Pull(named.Repository, named.Number)
-		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
 			known = false
 			continue
 		}
-		matchedPull = true
-		visit(w.pullCheckRepository(pull), pull, pull.Number)
+		if input.Report.Commit != head {
+			continue
+		}
+		if named := ResultPullRequest(input); named != nil {
+			matchedPull = true
+			known = visitPull(named) && known
+		} else if reportLaunch(input, repo) == nil {
+			known = false
+		} else {
+			matchedHead = true
+		}
 	}
 	if !known {
-		return false, false
+		return false
 	}
 	if matchedPull {
-		return true, false
+		return true
 	}
-	if matchedHead || attests && !hasProducer {
+	if matchedHead || !hasProducer {
 		visit(repo, nil, 0)
-		return true, false
+		return true
 	}
-	return false, attests
+	if head != placement.Revision {
+		return false
+	}
+	for _, edge := range a.Inputs {
+		if edge.Attests {
+			continue
+		}
+		input := w.Attempt(edge.Attempt)
+		if reportLaunch(input, repo) == nil || !PlanTask(input.Definition).ProducesWork() || input.Report.Commit != head {
+			continue
+		}
+		if named := ResultPullRequest(input); named != nil {
+			matchedPull = true
+			known = visitPull(named) && known
+		} else {
+			matchedHead = true
+		}
+	}
+	if known && !matchedPull && matchedHead {
+		visit(repo, nil, 0)
+	}
+	return known && (matchedPull || matchedHead)
 }
 
 // ReviewInputPull finds the current pull named by the review's attested producer results.
@@ -1372,13 +1387,15 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 			return
 		}
 		var ids []string
+		var known bool
 		if number > 0 {
-			var known bool
 			ids, known = w.taskPullChecks(set, facts, pull, number)
-			if !known {
-				scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
-				return
-			}
+		} else {
+			ids, known = w.testingRevisionChecks(facts)
+		}
+		if !known {
+			scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
+			return
 		}
 		pending, failure, names := testingCheckVerdicts(set, ids)
 		waiting, failed = waiting || pending, failed || failure
@@ -1419,6 +1436,18 @@ func (w *TaskWorkflow) attestedPullOwners(a *TaskAttempt, pull *TaskPull) []stri
 		}
 	}
 	return owners
+}
+
+func (w *TaskWorkflow) testingRevisionChecks(facts taskCheckState) ([]string, bool) {
+	scope := facts.pullChecks
+	if scope == nil || scope.RevisionChecks == nil {
+		return nil, len(facts.pullRequests) == 0 && (scope == nil || len(scope.Pulls) == 0)
+	}
+	if w.verificationArtifact != "" && (facts.checkArtifact != w.verificationArtifact ||
+		scope.VerificationVersion != w.verificationVersion) {
+		return nil, false
+	}
+	return scope.RevisionChecks, true
 }
 
 func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool, notPassed []string) {
@@ -1928,12 +1957,19 @@ func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) boo
 	return needs(task)
 }
 
-func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
-	repository := task.Repository
-	if repository == "" && w.Repository != nil {
-		repository = *w.Repository
+// TaskSourceRepository resolves the repository Dispatch requires for Take and launch.
+func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
+	if task.Repository != "" {
+		return task.Repository
 	}
-	return strings.EqualFold(repository, repo)
+	if w.Repository != nil {
+		return *w.Repository
+	}
+	return ""
+}
+
+func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
+	return strings.EqualFold(w.TaskSourceRepository(task), repo)
 }
 
 func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *TaskPull, bound bool) bool {
@@ -2036,12 +2072,41 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 
 // currentChangeUnfinished reports whether a task of the current change is unfinished (R22: the next
 // change does not start while any current task is unfinished, including a waiting task). The next
-// change is the tasks that fix a defect recorded after delivery; every other selected task is current.
+// change is the tasks that fix a defect recorded after delivery, and the tasks that attest or need an
+// unfinished one of them, since those finish only after the fix; every other selected task is current.
 // Closing a held task starts its release. The task still holds the next change until it has a result.
 func (w *TaskWorkflow) currentChangeUnfinished() bool {
+	next, open := make(map[string]bool), make(map[string]bool)
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
-		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || w.FixesDefect(slot) != "" {
+		if w.FixesDefect(slot) == "" {
+			continue
+		}
+		next[slot.Key] = true
+		if a := w.TaskResultAttempt(slot); !slot.Cancelled && (slot.ClosedAt == nil || slot.Attempt != "") && (a == nil || !a.PassStands && !a.Delivered) {
+			open[slot.Key] = true
+		}
+	}
+	for grew := len(open) > 0 && w.Plan != nil; grew; {
+		grew = false
+		for _, task := range w.Plan.Tasks {
+			if open[task.TaskKey()] {
+				continue
+			}
+			if slices.ContainsFunc(append(slices.Clone(task.Attests), taskNeeds(task)...), func(id string) bool {
+				input := w.PlanTask(id)
+				return input != nil && open[input.TaskKey()]
+			}) || slices.ContainsFunc(task.QualifiedNeeds, func(need report.TaskNeed) bool {
+				input := w.Plan.TaskByKey(need.TaskKey)
+				return strings.EqualFold(need.Issue, w.Issue) && input != nil && open[input.TaskKey()]
+			}) {
+				next[task.TaskKey()], open[task.TaskKey()], grew = true, true, true
+			}
+		}
+	}
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || next[slot.Key] {
 			continue
 		}
 		if _, generated := generatedTaskOf(slot.Key); generated {
