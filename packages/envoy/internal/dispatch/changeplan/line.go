@@ -1,28 +1,28 @@
-package api
+package changeplan
 
 import (
 	"context"
 	"encoding/json"
 
 	"github.com/sjawhar/envoy/going/question"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
-// ReadLine reads the words with the two typed decisions the first line needs, at the same time:
-// what the words would write, and whether they ask a question. The caller bounds the time, and
-// question.FirstLine turns the reading into the line. A decision that fails, panics or runs out of
-// time is left unread, which FirstLine takes as not decided.
-func ReadLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) question.Reading {
-	return (&server{Server: &core.Server{}}).readLine(ctx, decide, request)
-}
+// Survive is deferred in each goroutine that ReadLine starts. It recovers a panic of the decision
+// that the goroutine reads, says so, and calls then, which leaves the decision unread.
+type Survive func(doing, run string, then func())
 
-func (s *server) readLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) question.Reading {
+// ReadLine reads the words with the two typed decisions the first line needs, at the same time:
+// what the words would write, and whether they ask a question or for more than one new issue. The
+// caller bounds the time, and
+// question.FirstLine turns the reading into the line. A decision that fails, panics or runs out of
+// time is left unread, which FirstLine takes as not decided. The command bar's line route reads
+// the line of words as they are typed, and a run that starts with no line reads its own with it.
+func ReadLine(ctx context.Context, decide Decide, request Request, survive Survive) question.Reading {
 	type asked struct{ asks, alone *bool }
 	writes, asks := make(chan *question.Writes, 1), make(chan asked, 1)
 	go func() {
-		defer s.SurviveChange("read what a first line changes", "", func() { writes <- nil })
-		wants, err := changeplan.ReadWants(ctx, decide, request)
+		defer survive("read what a first line changes", "", func() { writes <- nil })
+		wants, err := ReadWants(ctx, decide, request)
 		if err != nil {
 			writes <- nil
 			return
@@ -30,7 +30,7 @@ func (s *server) readLine(ctx context.Context, decide changeplan.Decide, request
 		writes <- &question.Writes{Create: wants.Create, Change: wants.Change}
 	}()
 	go func() {
-		defer s.SurviveChange("read whether a first line asks", "", func() { asks <- asked{} })
+		defer survive("read whether a first line asks", "", func() { asks <- asked{} })
 		state, _ := json.Marshal(map[string]string{"request": request.Words})
 		found, err := decide(ctx, state, question.AsksQuestions())
 		if err != nil {
