@@ -168,9 +168,7 @@ func (rig CloseRig) ClosedMark(t *testing.T) *model.IssueCloseMark {
 
 func (rig CloseRig) PatchDone(t *testing.T, key string) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("close %s: %d %s", key, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, rig.Handler, key, map[string]any{"status": "done"}, "alice")
 }
 
 func (rig CloseRig) RecordPositionalPass(t *testing.T, task, role string, place, number int, head string) {

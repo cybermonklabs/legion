@@ -145,7 +145,7 @@ func TestAReopenOfAnIssueClosedAfterItsPlanIsRefusedAndItsRetryReopens(t *testin
 		!strings.Contains(refused.Body.String(), "so its reopen was not locked") {
 		t.Fatalf("the unplanned reopen of %s: HTTP %d %s, want 409 PARENT_CONTENDED naming the unlocked reopen", key, refused.Code, refused.Body)
 	}
-	if got := apitest.ReadTestIssue(t, handler, key).Status; got != "done" {
+	if got := apitest.ReadIssue(t, handler, key, "alice").Status; got != "done" {
 		t.Fatalf("the refused reopen left %s in %s, want done", key, got)
 	}
 	apitest.SetIssueStatus(t, handler, key, "in_progress")
@@ -236,7 +236,7 @@ func TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission(t *testing.
 	}
 	apitest.RequireAdmitted(t, "the admission that read its blocker as done", admitted, sequence)
 	apitest.WantStatus(t, "the reopen after the admission", apitest.AwaitResponse(t, reopened), http.StatusOK)
-	if got := apitest.ReadTestIssue(t, rig.Handler, blocker).Status; got != "in_progress" {
+	if got := apitest.ReadIssue(t, rig.Handler, blocker, "alice").Status; got != "in_progress" {
 		t.Fatalf("the reopen left %s in %s, want in_progress", blocker, got)
 	}
 }

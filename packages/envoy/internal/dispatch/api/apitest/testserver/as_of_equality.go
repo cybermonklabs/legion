@@ -72,9 +72,9 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		"project": apitest.AsOfProject, "title": "A child that waits on the blocker", "parent": w.Parent,
 		"blocked_by": []string{w.other}, "labels": []string{"child"},
 	}).Key
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent,
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.Parent,
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")
-	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.child+"/claim", map[string]any{})
+	apitest.AsOfSessionWrite(t, handler, http.MethodPut, "/api/v2/issues/"+w.child+"/claim", map[string]any{})
 
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The spec's second paragraph.\n"}},
@@ -233,13 +233,13 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, handler http.Handler) {
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.approval+"/answer", map[string]any{"selected": []string{"Approve"}}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.handbookAsk+"/answer", map[string]any{"text": "It does now."}, "alice")
 
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"status": "in_progress"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"priority": 2}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent, map[string]any{"title": "Read the past as it was, retitled after the cut"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent, map[string]any{"advances": []string{apitest.AsOfKeptPriority, apitest.AsOfAddedPriority}}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent, map[string]any{"advances": []string{apitest.AsOfAddedPriority}}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent, map[string]any{"external_links": []map[string]string{}}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child,
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.child, map[string]any{"status": "in_progress"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.child, map[string]any{"priority": 2}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.Parent, map[string]any{"title": "Read the past as it was, retitled after the cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.Parent, map[string]any{"advances": []string{apitest.AsOfKeptPriority, apitest.AsOfAddedPriority}}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.Parent, map[string]any{"advances": []string{apitest.AsOfAddedPriority}}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.Parent, map[string]any{"external_links": []map[string]string{}}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+w.child,
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+apitest.AsOfProject+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
 	apitest.PublishGatedSteps(t, handler, apitest.AsOfProject, []string{model.GatedStepSpec})

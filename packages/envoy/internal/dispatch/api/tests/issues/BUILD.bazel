@@ -21,6 +21,7 @@ go_test(
         "duplicates_plan_test.go",
         "duplicates_test.go",
         "inbox_dismissed_scale_test.go",
+        "issue_acts_test.go",
         "issue_admission_delivery_test.go",
         "issue_answer_replay_test.go",
         "issue_as_of_candidates_test.go",
