@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -680,6 +682,92 @@ func TestWindowMembershipRepairWritesWhatTheWindowPassWrites(t *testing.T) {
 			}
 			if want := windowTextsOf(t, database, refs.DocumentWindowKind, document); !reflect.DeepEqual(texts, want) {
 				t.Errorf("the repair's windows hold %v, and the window pass's %v", texts, want)
+			}
+		})
+	}
+}
+
+// TestWindowMembershipRepairKeepsTheTextOfALiveBlockWithoutAnID: a paragraph that a person deletes and types again has no
+// ID of its own until the settlement, which writes no version for the same text. So nothing after the repair would write
+// the windows of that text again.
+func TestWindowMembershipRepairKeepsTheTextOfALiveBlockWithoutAnID(t *testing.T) {
+	t.Parallel()
+	const settled = `delete from doc_settlements_pending where artifact_id = $1`
+	missing := func(*pmdoc.Node) string { return "" }
+	for _, test := range []struct {
+		name            string
+		id              func(first *pmdoc.Node) string
+		change          []string
+		pending, listed bool
+		reason          string
+	}{
+		{name: "no ID, and its settlement is pending", id: missing, pending: true, listed: true},
+		{name: "the ID of another block, and its settlement is pending", id: (*pmdoc.Node).ID, pending: true, listed: true},
+		{name: "no ID, no settlement, and the index has it", id: missing, change: []string{settled}},
+		{name: "no ID, no settlement, and the index lacks it", id: missing, listed: true, reason: string(refusedUnnamed), change: []string{settled,
+			`delete from document_blocks where artifact_id = $1 and block_id = (select block_id from document_blocks where artifact_id = $1 order by position desc limit 1)`}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			holdRoomsResident(t, service)
+			document := writeIndexedDocument(t, database, service, "waits-for-its-id", "First paragraph.\n\nLast paragraph.\n")
+			settle(t, database, document)
+			if windowed, err := service.windowDocument(t.Context(), document); err != nil || !windowed {
+				t.Fatalf("initial windows = %t, %v", windowed, err)
+			}
+			texts, covers := windowTextsOf(t, database, refs.DocumentWindowKind, document), windowsOf(t, database, refs.DocumentWindowKind, document)
+
+			peer := newRoomPeer(t, service, document, 1, reuseAlice, nil)
+			tree, err := treeOf(peer.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			typed, err := pmdoc.Parse("Last paragraph.\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			typed.Children[0].SetID(test.id(tree.Children[0]))
+			tree.Children = append(tree.Children[:1], typed.Children...)
+			var updateErr error
+			peer.send(func(txn *crdt.Transaction) { updateErr = pmdoc.Update(txn, peer.fragment, tree) })
+			if updateErr != nil {
+				t.Fatal(updateErr)
+			}
+			waitForLandedAppends(t, service, document)
+			for _, change := range test.change {
+				membershipExec(t, database, change, document)
+			}
+
+			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
+			repaired, err := service.repairWindowOwner(t.Context(), "document", document)
+			reason, listed := membershipReasons(t, database)[document]
+			if repaired == test.listed || listed != test.listed || reason != test.reason || (err != nil) != (test.reason != "") {
+				t.Errorf("the repair answered %t, %v and lists the document %t with the reason %q, want it listed %t with %q", repaired, err, listed, reason, test.listed, test.reason)
+			}
+			if got := windowTextsOf(t, database, refs.DocumentWindowKind, document); !reflect.DeepEqual(got, texts) {
+				t.Errorf("the repair left the windows %q, want %q", got, texts)
+			}
+			if got := windowsOf(t, database, refs.DocumentWindowKind, document); !reflect.DeepEqual(got, covers) {
+				t.Errorf("the repair's windows cover %v, want %v", got, covers)
+			}
+			if !test.pending {
+				return
+			}
+
+			settleCurrentGeneration(t, service, document)
+			_, blocks, err := service.TextWithBlocks(t.Context(), document)
+			if err != nil || len(blocks) != 2 || latestVersionNumber(t, service, document) != 1 {
+				t.Fatalf("after the settlement the live document has the blocks %v (%v), want two and no new version", blocks, err)
+			}
+			if repaired, err := service.repairWindowOwner(t.Context(), "document", document); err != nil || !repaired {
+				t.Fatalf("after the settlement the repair answered %t, %v, want the document settled", repaired, err)
+			}
+			covered := slices.Concat(slices.Collect(maps.Values(windowsOf(t, database, refs.DocumentWindowKind, document)))...)
+			for _, block := range blocks {
+				if !slices.Contains(covered, block.ID) {
+					t.Errorf("after the settlement the windows cover %q, and not the live block %s", covered, block.ID)
+				}
 			}
 		})
 	}

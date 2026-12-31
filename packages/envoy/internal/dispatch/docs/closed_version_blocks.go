@@ -47,11 +47,13 @@ func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, in
 		return "", nil, 0, err
 	}
 	match := newVersionMatch(markdown, offsets, liveBlocks, indexed)
-	match.readLive(live, match.matchTypedBlocks())
-	anchors := match.alignRows()
-	match.claimRows(indexed)
-	match.alignGaps(anchors)
-	match.pairLeftovers()
+	if !match.takeRowsOfVersion(indexed) {
+		match.readLive(live, match.matchTypedBlocks())
+		anchors := match.alignRows()
+		match.claimRows(indexed)
+		match.alignGaps(anchors)
+		match.pairLeftovers()
+	}
 	blocks = match.blocks()
 	return markdown, blocks, len(offsets) - len(blocks), nil
 }
@@ -106,6 +108,21 @@ func (m *versionMatch) take(index int, id string) bool {
 		return false
 	}
 	m.ids[index], m.used[id] = id, true
+	return true
+}
+
+func (m *versionMatch) takeRowsOfVersion(indexed []indexedBlock) bool {
+	if len(indexed) != len(m.offsets) {
+		return false
+	}
+	for index, row := range indexed {
+		if row.typ+"\x00"+row.sum != m.sums[index] || pmdoc.IsTypedBlock(row.typ) && row.id != m.offsets[index].ID {
+			return false
+		}
+	}
+	for index, row := range indexed {
+		m.take(index, row.id)
+	}
 	return true
 }
 

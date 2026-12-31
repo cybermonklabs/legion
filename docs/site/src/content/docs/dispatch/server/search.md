@@ -262,13 +262,14 @@ It repairs later writes alone.
 The windows that were stale before it are repaired once, by the block-index worker, from the progress and the list of owners that `20261230225200_embedding_window_membership_repair` creates.
 That repair starts when search upkeep is active and every transaction that was open after the migration has ended.
 It lists every document with a version, comment, message and ask, and writes the windows of each again from its blocks.
-Ordinary indexing goes first in each round, so new edits never wait for the repair.
+Ordinary indexing goes first in each round.
+A save of an owner waits only while the repair writes the windows of that same owner.
 A window whose text and first block are unchanged keeps its retries, its age and its vector, so the repair calls no model for it.
 
 An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a settlement is pending, a lock is not free, the database answers an error, or its content is of a newer build.
 The worker tries it again, every 30 seconds while it settles none.
 
-Some documents cannot be repaired from what they store, and no later try changes that:
+Some documents cannot be repaired from what they store at that moment:
 
 - The live document does not decode or is outside the schema, and its latest version is not indexed as a text without blocks; or it has no stored state, and its index is behind.
   The repair asks for no index of such a document: ordinary indexing would give it no blocks, and its windows would go.
@@ -282,6 +283,7 @@ Some documents cannot be repaired from what they store, and no later try changes
 - A block of the latest version has no ID in the live text or in the index, and the index is of that version or the document is retired.
 
 The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
+A later edit of such a document writes its windows as usual.
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
 
 `20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.

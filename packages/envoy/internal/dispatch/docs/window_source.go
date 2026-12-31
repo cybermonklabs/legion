@@ -27,6 +27,7 @@ type windowSource struct {
 	readErr    error
 	settling   bool
 	judged     liveText
+	unnamed    bool
 
 	stored           string
 	number, declared int
@@ -66,6 +67,42 @@ func judgeLive(live, stored string, renderer *int, declared int, settling bool) 
 	return liveIsStray
 }
 
+func lacksBlockID(live string, blocks []pmdoc.BlockOffset) bool {
+	tree, err := pmdoc.ParseRendering(live)
+	if err != nil {
+		return true
+	}
+	markdown, all, err := documentMarkdownWithOffsets(tree)
+	if err != nil || markdown != live {
+		return true
+	}
+	holders := make(map[string]int, len(blocks))
+	for _, block := range blocks {
+		holders[block.ID]++
+	}
+	type place struct {
+		blockType string
+		from, to  int
+	}
+	named := make(map[place]bool, len(blocks))
+	for _, block := range blocks {
+		if holders[block.ID] == 1 {
+			named[place{block.Type, block.From, block.To}] = true
+		}
+	}
+	return slices.ContainsFunc(all, func(block pmdoc.BlockOffset) bool {
+		return !named[place{block.Type, block.From, block.To}]
+	})
+}
+
+func (source *windowSource) requireLiveIDs(ctx context.Context, artifactID string) (err error) {
+	if source.readable && source.judged == liveIsLatest && lacksBlockID(source.live, source.liveBlocks) {
+		source.unnamed = true
+		source.rows, err = indexedBlocks(ctx, source.tx, artifactID)
+	}
+	return err
+}
+
 func (source windowSource) current() bool {
 	return source.indexed != nil && *source.indexed == source.number
 }
@@ -77,7 +114,7 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 		}
 	}
 	switch {
-	case source.readable && source.judged == liveIsLatest:
+	case source.readable && source.judged == liveIsLatest && !source.unnamed:
 		return source.live, source.liveBlocks, nil
 	case !source.readable && source.current() && len(source.rows) == 0:
 		return source.stored, nil, nil

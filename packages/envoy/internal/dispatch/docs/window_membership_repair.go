@@ -10,12 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// kept for one release: window-membership-repair
 const (
 	windowMembershipTickBudget    = blockIndexStep / 4
 	windowMembershipSeedBatchMost = 5000
 )
 
 // WindowMembershipRepair is what one caller of ReconcileWindowMembership keeps between its steps.
+//
+// kept for one release: window-membership-repair
 type WindowMembershipRepair struct {
 	barrier refs.WindowMembershipBarrier
 	size    int
@@ -25,6 +28,7 @@ type WindowMembershipRepair struct {
 	after   [4]string
 }
 
+// kept for one release: window-membership-repair
 const (
 	refusedLiveText     lastingRefusal = "the live text is not the latest version, and no settlement will bring it into one"
 	refusedRetiredIndex lastingRefusal = "the retired document has blocks, but no row says of which version"
@@ -34,6 +38,8 @@ const (
 // It runs after ordinary indexing and windows, so repair cannot hold back newly written text.
 // It answers true where the next step should follow at once: owners are still to be listed, or this
 // step settled one or stored why it never can be.
+//
+// kept for one release: window-membership-repair
 func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMembershipRepair) (bool, error) {
 	if state.done {
 		return false, nil
@@ -106,6 +112,7 @@ func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMe
 	return !state.done && progress, nil
 }
 
+// kept for one release: window-membership-repair
 func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool, error) {
 	if kind == "document" {
 		return s.repairDocumentWindowMembership(ctx, id)
@@ -126,6 +133,7 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 	return settled, tx.Commit(ctx)
 }
 
+// kept for one release: window-membership-repair
 func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string) (bool, error) {
 	source, err := s.lockWindowSource(ctx, id, refs.WindowMembershipTransaction)
 	if errors.Is(err, ErrSchemaChangedDuringRead) {
@@ -153,9 +161,7 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	}
 	refuse := func(cause error) (bool, error) {
 		var reason lastingRefusal
-		if !errors.As(cause, &reason) {
-			return false, cause
-		}
+		errors.As(cause, &reason)
 		if err := refs.RefuseWindowMembership(ctx, tx, "document", id, reason.Error()); err != nil {
 			return false, err
 		}
@@ -172,6 +178,9 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		if replaced, err := documentReplaced(ctx, tx, id, source.read); err != nil || replaced {
 			return false, err
 		}
+	}
+	if err := source.requireLiveIDs(ctx, id); err != nil {
+		return false, err
 	}
 	markdown, blocks, cause := source.windowText()
 	if cause != nil && !errors.As(cause, new(lastingRefusal)) {
@@ -194,7 +203,7 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		return settle()
 	case !source.known:
 		return refuse(refusedRetiredIndex)
-	case cause != nil && source.readable && source.settling && !source.owner.Retired:
+	case (cause != nil || source.unnamed) && source.readable && source.settling && !source.owner.Retired:
 		return false, nil
 	case cause != nil:
 		return refuse(cause)

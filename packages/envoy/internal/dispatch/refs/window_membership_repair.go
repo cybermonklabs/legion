@@ -14,10 +14,14 @@ import (
 )
 
 // WindowMembershipRepairKinds is the seed order of the release-specific membership repair.
+//
+// kept for one release: window-membership-repair
 var WindowMembershipRepairKinds = [...]string{"document", "comment", "message", "ask"}
 
 // WindowMembershipBarrier holds the transactions that the repair waits for until its drain commits.
 // A restart reads them again, since elapsed time cannot say that an earlier function body returned.
+//
+// kept for one release: window-membership-repair
 type WindowMembershipBarrier struct {
 	writers  []string
 	captured bool
@@ -29,6 +33,8 @@ type WindowMembershipBarrier struct {
 // Before the activation, a waiting window can have its retries in embeddings alone, and a write of
 // its owner's windows would start them again. It runs after the migrations commit and never waits.
 // The first answer that the transactions hold back is logged, with their number.
+//
+// kept for one release: window-membership-repair
 func DrainWindowMembershipWriters(ctx context.Context, pool *store.Pool, barrier *WindowMembershipBarrier, logger *slog.Logger) (bool, error) {
 	tx, err := pool.BeginTx(ctx, WindowMembershipTransaction)
 	if err != nil {
@@ -67,11 +73,15 @@ func DrainWindowMembershipWriters(ctx context.Context, pool *store.Pool, barrier
 	return true, tx.Commit(ctx)
 }
 
-// WindowMembershipTransaction begins each transaction of the repair. It waits for a lock that another
-// session holds for 100 ms, so that the repair never stands before a person's write for longer.
+// WindowMembershipTransaction begins each transaction of the repair. It waits at most 100 ms for a lock that another
+// session holds, since a later write of the same rows queues behind it for that time.
+//
+// kept for one release: window-membership-repair
 var WindowMembershipTransaction = pgx.TxOptions{BeginQuery: `begin isolation level read committed; set local lock_timeout = '100ms'`}
 
 // WindowMembershipSeedBatch describes one committed keyset page, not owner reconciliation.
+//
+// kept for one release: window-membership-repair
 type WindowMembershipSeedBatch struct {
 	Read                  int
 	NewKind, Seeded, Done bool
@@ -80,6 +90,8 @@ type WindowMembershipSeedBatch struct {
 
 // SeedWindowMembershipBatch inserts independent owner debt and advances its cursor atomically.
 // It must run only after the writer barrier; ordinary window stamps cannot certify this repair.
+//
+// kept for one release: window-membership-repair
 func SeedWindowMembershipBatch(ctx context.Context, pool *store.Pool, limit int) (WindowMembershipSeedBatch, error) {
 	if limit < 1 {
 		return WindowMembershipSeedBatch{}, fmt.Errorf("seed window membership: limit must be positive")
@@ -139,6 +151,8 @@ func SeedWindowMembershipBatch(ctx context.Context, pool *store.Pool, limit int)
 
 // WindowMembershipOwners reads the owners still to be settled or refused in key order, so a deferred
 // owner cannot pin a pass.
+//
+// kept for one release: window-membership-repair
 func WindowMembershipOwners(ctx context.Context, q store.Queryer, kind, after string, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `select o.id::text from embedding_window_membership_owed o
 		where o.kind = $1 and o.id > $2::uuid and o.reason is null order by o.id limit $3`, kind, uuidAfter(after), limit)
@@ -150,6 +164,8 @@ func WindowMembershipOwners(ctx context.Context, q store.Queryer, kind, after st
 
 // SettleWindowMembership must share the successful reconstruction's owner-locked transaction.
 // A terminal absent-source proof under the same owner protocol may also settle the debt.
+//
+// kept for one release: window-membership-repair
 func SettleWindowMembership(ctx context.Context, tx pgx.Tx, kind, id string) error {
 	_, err := tx.Exec(ctx, `delete from embedding_window_membership_owed where kind = $1 and id = $2::uuid`, kind, id)
 	return err
@@ -157,6 +173,8 @@ func SettleWindowMembership(ctx context.Context, tx pgx.Tx, kind, id string) err
 
 // RefuseWindowMembership stores why an owner's windows keep the block IDs that they have. The owner
 // stays listed and no longer holds back completion.
+//
+// kept for one release: window-membership-repair
 func RefuseWindowMembership(ctx context.Context, exec Execer, kind, id, reason string) error {
 	_, err := exec.Exec(ctx, `update embedding_window_membership_owed set reason = $3 where kind = $1 and id = $2::uuid`, kind, id, reason)
 	return err
@@ -164,6 +182,8 @@ func RefuseWindowMembership(ctx context.Context, exec Execer, kind, id, reason s
 
 // RepairItemWindowMembership distinguishes an absent source from an index that is not ready.
 // Debt settlement shares the owner's lock and the successful window write's transaction.
+//
+// kept for one release: window-membership-repair
 func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, kind ItemKind, id string) (bool, error) {
 	tables, err := kind.tables()
 	if err != nil {
@@ -197,6 +217,8 @@ func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 
 // CompleteWindowMembership proves seeded ranges, writer drain and no owner without a stored refusal under
 // the seed lock.
+//
+// kept for one release: window-membership-repair
 func CompleteWindowMembership(ctx context.Context, pool *store.Pool) (bool, error) {
 	tx, err := pool.BeginTx(ctx, WindowMembershipTransaction)
 	if err != nil {

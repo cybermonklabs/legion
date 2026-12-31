@@ -27,7 +27,7 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 				t.Fatalf("render the live document: %v", err)
 			}
 			sum := refs.BlockTextSum(live[liveBlocks[0].From:liveBlocks[0].To])
-			indexed := []indexedBlock{{id: "p1", typ: "paragraph", sum: sum}, {id: "p2", typ: "paragraph", sum: sum}}
+			indexed := []indexedBlock{{id: "p1", typ: "paragraph", sum: sum}, {id: "p2", typ: "paragraph", sum: sum}, {id: "gone", typ: "paragraph", sum: refs.BlockTextSum("Gone.")}}
 			markdown, blocks, _, err := closedVersionBlocks("Foo.\n\nFoo.\n", live, blockOffsetsOf(liveBlocks), indexed)
 			if err != nil {
 				t.Fatalf("match the version's blocks: %v", err)
@@ -79,6 +79,31 @@ func paragraphNode(id, body string) *pmdoc.Node {
 }
 
 const closedSpec = "Ship it after dispatch://CORE-2.\n\n:::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
+
+// TestClosedVersionBlocksGivesEqualParagraphsTheirRowsBesideALiveDeletion: the live text has lost the first of two equal
+// paragraphs, so its order alone would give the second one's ID to the first.
+func TestClosedVersionBlocksGivesEqualParagraphsTheirRowsBesideALiveDeletion(t *testing.T) {
+	t.Parallel()
+	const stored = "## First part\n\nThe same paragraph.\n\n## Second part\n\nThe same paragraph.\n"
+	live, liveBlocks := namedBlocks(t, "## First part\n\nThe same paragraph.\n", "h1", "p2")
+	want := []string{"h1", "p1", "h2", "p2"}
+	text, blocks := namedBlocks(t, stored, want...)
+	var rows []indexedBlock
+	for _, block := range blocks {
+		rows = append(rows, indexedBlock{id: block.ID, typ: block.Type, sum: refs.BlockTextSum(text[block.From:block.To])})
+	}
+	_, named, unnamed, err := closedVersionBlocks(stored, live, liveBlocks, rows)
+	if err != nil || unnamed != 0 {
+		t.Fatalf("%d blocks have no ID (%v), want none", unnamed, err)
+	}
+	var got []string
+	for _, block := range named {
+		got = append(got, block.ID)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the version's blocks take the IDs %v, want %v", got, want)
+	}
+}
 
 func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *testing.T) {
 	t.Parallel()
