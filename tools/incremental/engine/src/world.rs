@@ -1391,13 +1391,6 @@ impl World {
     /// Today's answer, or `None` where the question is not one of these.
     pub fn answer(&self, question: &Question) -> Option<Answer> {
         let _span = Span::new(Class::Look);
-        // It is as quick to find as an answer of these looks, and is the same for all of them.
-        if let Question::May(path, what) = question
-            && self.foreseen.borrow().is_empty()
-            && self.is_remembered(&self.place(path), what)
-        {
-            return Some(Answer::Found("yes".to_owned()));
-        }
         let count = self.foreseen.borrow().count;
         let kept = self.looks.borrow().as_ref().and_then(|looks| looks.answers.get(question).cloned());
         // An answer from before an output was foreseen to be put back holds where it is not about that output.

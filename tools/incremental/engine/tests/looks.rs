@@ -402,44 +402,95 @@ fn what_was_found_at_an_output_serves_nobody_after_it_was_put_back() {
     assert!(engine.confirm_looks());
 }
 
-/// The same for a unit that asked only whether it may run the file: an output that is put back brings its own right.
+/// The same for a unit that asked only whether it may run the file: an output that is put back brings its own right, or takes
+/// the one that the older output had.
 #[test]
 fn a_right_at_an_output_serves_nobody_after_it_was_put_back() {
-    let scratch = Scratch::new();
-    let may = || Asked::Alone(Question::May("out/a".to_owned(), "run".to_owned()));
-    let run = |name: &str| {
-        let out = format!("out/{name}");
-        if name == "a" {
-            scratch.write(&out, "a");
-            let mode = if scratch.read("in") == "1" { 0o755 } else { 0o644 };
-            fs::set_permissions(scratch.path(&out), fs::Permissions::from_mode(mode)).unwrap();
-            return with_path(done(name, vec![Asked::Alone(file("in"))]), "text", &out);
+    for (now, then) in [("2", "1"), ("1", "2")] {
+        let scratch = Scratch::new();
+        let may = || Asked::Alone(Question::May("out/a".to_owned(), "run".to_owned()));
+        let run = |name: &str| {
+            let out = format!("out/{name}");
+            if name == "a" {
+                scratch.write(&out, "a");
+                let mode = if scratch.read("in") == "1" { 0o755 } else { 0o644 };
+                fs::set_permissions(scratch.path(&out), fs::Permissions::from_mode(mode)).unwrap();
+                return with_path(done(name, vec![Asked::Alone(file("in"))]), "text", &out);
+            }
+            let mode = fs::metadata(scratch.path("out/a")).unwrap().permissions().mode();
+            scratch.write(&out, if mode & 0o100 == 0 { "may not" } else { "may" });
+            with_path(done(name, vec![may()]), "text", &out)
+        };
+        let says = |text: &str| if text == "1" { "may" } else { "may not" };
+        let units = vec![unit("a"), needs("b", &["a"]), needs("c", &["a"])];
+        let mut plugin = Closures::new(units.clone(), |_, asked| yes(asked), run);
+        for text in [then, now, now] {
+            scratch.write("in", text);
+            scratch.drive(&mut plugin);
+            later();
         }
-        let mode = fs::metadata(scratch.path("out/a")).unwrap().permissions().mode();
-        scratch.write(&out, if mode & 0o100 == 0 { "may not" } else { "may" });
-        with_path(done(name, vec![may()]), "text", &out)
-    };
-    let units = vec![unit("a"), needs("b", &["a"]), needs("c", &["a"])];
-    let mut plugin = Closures::new(units.clone(), |_, asked| yes(asked), run);
-    for text in ["1", "2", "2"] {
-        scratch.write("in", text);
-        scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("out/b"), says(now));
+        scratch.write("in", then);
         later();
+        let mut engine = scratch.engine(&mut plugin);
+        engine.share_looks();
+        let verdicts = engine.hold(&units[2..]).unwrap();
+        assert!(matches!(verdicts[..], [Verdict::Keep { .. }]), "{verdicts:?}");
+        let verdicts = engine.hold(&units[..1]).unwrap();
+        assert!(matches!(verdicts[..], [Verdict::Restore { .. }]), "{verdicts:?}");
+        engine.give("a").unwrap().unwrap();
+        let verdicts = engine.hold(&units[1..2]).unwrap();
+        assert!(matches!(verdicts[..], [Verdict::Restore { .. }]), "`b` was kept by the old right: {verdicts:?}");
+        engine.give("b").unwrap().unwrap();
+        assert_eq!(scratch.read("out/b"), says(then));
     }
-    assert_eq!(scratch.read("out/b"), "may not");
-    scratch.write("in", "1");
-    later();
-    let mut engine = scratch.engine(&mut plugin);
-    engine.share_looks();
-    let verdicts = engine.hold(&units[2..]).unwrap();
-    assert!(matches!(verdicts[..], [Verdict::Keep { .. }]), "{verdicts:?}");
-    let verdicts = engine.hold(&units[..1]).unwrap();
-    assert!(matches!(verdicts[..], [Verdict::Restore { .. }]), "{verdicts:?}");
-    engine.give("a").unwrap().unwrap();
-    let verdicts = engine.hold(&units[1..2]).unwrap();
-    assert!(matches!(verdicts[..], [Verdict::Restore { .. }]), "`b` was kept by the old right: {verdicts:?}");
-    engine.give("b").unwrap().unwrap();
-    assert_eq!(scratch.read("out/b"), "may");
+}
+
+/// `make` is put back as it was once: its older output goes, or its output comes back without the right to run it. `asks` needs
+/// nothing of `make`, was told before that it may read or run the file, and is decided before that. It has in the end what it
+/// finds then, as a unit that opens the file.
+#[test]
+fn whoever_was_told_that_he_may_is_decided_again_where_the_engine_takes_that_away() {
+    let path = "out/1";
+    let may = |what: &str| Question::May(path.to_owned(), what.to_owned());
+    for (question, is_moved) in [(file(path), true), (may("read"), true), (may("run"), false)] {
+        let scratch = Scratch::new();
+        let looks = || {
+            let there = fs::metadata(scratch.path(path));
+            if there.is_ok_and(|there| is_moved || there.permissions().mode() & 0o100 != 0) { "yes" } else { "no" }
+        };
+        let run = |name: &str| {
+            if name == "asks" {
+                scratch.write("asks.txt", looks());
+                return with_path(done(name, vec![Asked::Alone(question.clone())]), "text", "asks.txt");
+            }
+            let is_first = scratch.read("in") == "1";
+            let out = if is_first || !is_moved { path } else { "out/2" };
+            let _ = fs::remove_dir_all(scratch.path("out"));
+            scratch.write(out, "the same");
+            let mode = if is_first || is_moved { 0o755 } else { 0o644 };
+            fs::set_permissions(scratch.path(out), fs::Permissions::from_mode(mode)).unwrap();
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "text", out)
+        };
+        let mut plugin = Closures::new(vec![unit("asks"), unit("make")], |_, asked| yes(asked), run);
+        for (text, right) in [("2", "no"), ("1", "yes"), ("2", "no"), ("1", "yes")] {
+            scratch.write("in", text);
+            // The first of them can have what was there before `make` ran, and the next one starts it.
+            for _ in 0..2 {
+                scratch.drive(&mut plugin);
+                later();
+            }
+            assert_eq!(scratch.read("asks.txt"), right, "{question:?}, {text}");
+        }
+        for (text, right) in [("2", "no"), ("1", "yes"), ("2", "no")] {
+            scratch.write("in", text);
+            later();
+            let ends = scratch.drive(&mut plugin);
+            assert_eq!(ends["make"], RESTORED, "{question:?}: {ends:?}");
+            assert_eq!((scratch.read("asks.txt").as_str(), looks()), (right, right), "{question:?}, {text}: {ends:?}");
+            later();
+        }
+    }
 }
 
 /// While a unit runs it can write anything. So an output that is put back meanwhile ends all looks, as the end of a unit does.
