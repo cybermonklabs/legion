@@ -369,20 +369,6 @@ func (s *server) requireMarkedDocument(w http.ResponseWriter, r *http.Request, i
 	return s.RequireArtifactV2(w, r, id)
 }
 
-func (s *server) requireMarkedDocument(w http.ResponseWriter, r *http.Request, id string) bool {
-	if viewer, _ := core.ViewerFrom(r.Context()); core.ViewerHidesRows(r.Context()) {
-		found, sees, err := core.ReadSightRow(r.Context(), s.Database(), core.ProjectPathArtifactForAPI, core.StepPath{"id": id}, viewer)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return false
-		}
-		if canonical, valid := access.CanonicalID(id); valid && found && !sees {
-			r = core.MarkHidden(r, []string{canonical}, nil)
-		}
-	}
-	return s.RequireArtifactV2(w, r, id)
-}
-
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
 	switch kind {
 	case "issue":
