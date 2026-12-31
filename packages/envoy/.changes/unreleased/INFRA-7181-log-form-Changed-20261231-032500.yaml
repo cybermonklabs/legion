@@ -6,8 +6,8 @@ body: |-
   for every other value. In the page of a CSP report, and in the path of a request that no route
   served, `{name}` also stands for a session id that is no UUID. In every other line, each
   topic, document address and error holds `{slug}` in the place of a document's slug, and no line
-  quotes a title, a file name or a word of a text. Some lines lose a field: `document` and `file`
-  on an upload that names no token for the version it replaces (`artifact` stays);
+  quotes a title, a word of a text, or the file name of an upload or of a component note. Some lines
+  lose a field: `document` and `file` on an upload that names no token for the version it replaces (`artifact` stays);
   `source_document` on a copied ask (`source_ask` stays); `document` on an approved version that the
   form of The Spec cannot read (`artifact` stays); `relisted_word` on a project's search words, which
   the row in `search_word_projects` keeps. `document` becomes `artifact` on a retired document's
