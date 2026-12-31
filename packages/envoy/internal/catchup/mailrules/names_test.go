@@ -239,7 +239,7 @@ func TestANameThatWentBackKeepsTheChange(t *testing.T) {
 
 func TestNoNameGoesOutOverAHandover(t *testing.T) {
 	if KeepsNames(nil) {
-		t.Fatal("a session without an entry can never be suspended")
+		t.Fatal("a session without an entry keeps its names")
 	}
 	for kind, want := range map[string]bool{"list": false, "session_end": false, "handover": true, "move_end": true} {
 		if got := KeepsNames(&ListEntry{LogID: "l", Number: 10, WriteID: "last", Kind: kind}); got != want {

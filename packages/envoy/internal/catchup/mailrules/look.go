@@ -18,16 +18,15 @@ const (
 type PresenceFacts struct {
 	Live   bool
 	Unread bool
-	Mark   string
 }
 
-// Whereabouts is there, gone or unread. A suspended session is there, since its owner wakes it for its mail.
+// Whereabouts is there, gone or unread.
 // Gone needs every fact, since a session that is taken for gone loses its mail to another one.
 func Whereabouts(f PresenceFacts) string {
 	switch {
-	case f.Live || f.Mark == "standing":
+	case f.Live:
 		return "there"
-	case f.Unread || f.Mark == "unknown":
+	case f.Unread:
 		return "unread"
 	}
 	return "gone"

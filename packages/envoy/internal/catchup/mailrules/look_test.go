@@ -150,7 +150,6 @@ func TestTheFirstOneThatIsThereGetsTheMail(t *testing.T) {
 	}{
 		{"both_are_there", at(there, itself), at(there, itself), "n"},
 		{"the_first_one_is_gone", at(gone, itself), at(there, itself), "x"},
-		{"the_first_one_is_suspended", at(Whereabouts(PresenceFacts{Mark: "standing"}), itself), at(there, itself), "n"},
 		{"the_first_one_was_replaced", at(there, to("c")), at(there, itself), "c"},
 		{"the_first_one_was_replaced_by_one_that_is_gone", at(gone, to("c")), at(there, itself), "x"},
 		{"the_first_one_was_replaced_by_the_second", at(there, to("x")), at(there, itself), "x"},
@@ -356,12 +355,7 @@ func TestAGoneSessionIsOneOfWhichEverythingIsRead(t *testing.T) {
 	}{
 		{PresenceFacts{}, "gone"},
 		{PresenceFacts{Live: true}, "there"},
-		{PresenceFacts{Live: true, Mark: "unknown"}, "there"},
-		{PresenceFacts{Mark: "standing"}, "there"},
-		{PresenceFacts{Unread: true, Mark: "standing"}, "there"},
 		{PresenceFacts{Unread: true}, "unread"},
-		{PresenceFacts{Mark: "unknown"}, "unread"},
-		{PresenceFacts{Unread: true, Mark: "unknown"}, "unread"},
 	} {
 		if got := Whereabouts(tc.f); got != tc.want {
 			t.Fatalf("%+v: %s, want %s", tc.f, got, tc.want)

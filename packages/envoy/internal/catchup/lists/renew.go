@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/marks"
 )
 
 // Attendance is when a session was last heard, and whether it counts as present.
@@ -31,7 +30,7 @@ type Seen func(ctx context.Context, session string) (Attendance, error)
 // A handover is due by the session that gets the mail, once a day. It ends by its age once that one is known to be gone,
 // or once its way leads nowhere. HandoverOld is found where one that has to stand was not renewed for two days.
 //
-// A mark that cannot be read counts as one that stands, since an entry that is renewed for nothing harms nobody. Names
+// A presence that cannot be read counts as present, since an entry that is renewed for nothing harms nobody. Names
 // that somebody else has just written live long enough already.
 func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string, seen Seen, replaced bool) (Did, error) {
 	at, held, err := store.ReadListCopy(ctx, session)
@@ -52,7 +51,7 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 	next, renews, due := Next{Kind: last.Kind, Why: Renewal}, Renewed, false
 	switch last.Kind {
 	case "list":
-		due = k.listIsDue(ctx, store, session, at, held, list, seen)
+		due = k.listIsDue(ctx, session, at, held, seen)
 	case "handover":
 		renews = HandedOver
 		renewal, err := k.handoverIsDue(ctx, store, session, at, list, seen)
@@ -85,7 +84,7 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 	return did, k.keepReplaced(ctx, store, session, written)
 }
 
-func (k *Keeper) listIsDue(ctx context.Context, store *stores.Store, session string, at stores.Record, held stores.ListCopy, list listentry.List, seen Seen) bool {
+func (k *Keeper) listIsDue(ctx context.Context, session string, at stores.Record, held stores.ListCopy, seen Seen) bool {
 	here, err := seen(ctx, session)
 	if err != nil {
 		here = Attendance{Present: true}
@@ -96,9 +95,6 @@ func (k *Keeper) listIsDue(ctx context.Context, store *stores.Store, session str
 	}
 	if !here.Last.IsZero() {
 		facts.LastPresent = here.Last.UnixMilli()
-	}
-	if !here.Present {
-		facts.Mark = k.Mark(ctx, store, session, list)
 	}
 	return mailrules.RenewList(facts)
 }
@@ -114,43 +110,20 @@ func (k *Keeper) handoverIsDue(ctx context.Context, store *stores.Store, session
 	if err != nil {
 		return mailrules.HandoverRenewal{}, err
 	}
-	way, end, err := k.Way(ctx, store, from.State)
+	_, end, err := k.Way(ctx, store, from.State)
 	if err != nil {
 		return mailrules.HandoverRenewal{}, err
 	}
 	facts.Leads = end.End != ""
 	if facts.Leads {
 		here, err := seen(ctx, end.End)
-		presence := mailrules.PresenceFacts{Live: here.Present, Unread: err != nil}
-		if !presence.Live && !presence.Unread {
-			presence.Mark = k.Mark(ctx, store, end.End, way[len(way)-1].List)
-		}
-		facts.Reader = mailrules.Whereabouts(presence)
+		facts.Reader = mailrules.Whereabouts(mailrules.PresenceFacts{Live: here.Present, Unread: err != nil})
 	}
 	renewal := mailrules.RenewHandover(facts)
 	if renewal.Old {
 		k.settings.Found(HandoverOld, session)
 	}
 	return renewal, nil
-}
-
-// Mark says whether the owner that list names holds a mark for the session: standing, unknown where nobody can tell, or
-// empty.
-func (k *Keeper) Mark(ctx context.Context, store *stores.Store, session string, list listentry.List) string {
-	if list.Owner == "" {
-		return ""
-	}
-	read, err := store.ReadMark(ctx, list.Owner, session)
-	if err != nil {
-		return "unknown"
-	}
-	switch standing, _ := read.Judge(k.settings.Owners); standing {
-	case marks.Stands:
-		return "standing"
-	case marks.Unknown:
-		return "unknown"
-	}
-	return ""
 }
 
 func (k *Keeper) keepReplaced(ctx context.Context, store *stores.Store, session string, entry time.Time) error {

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
 )
 
 type attendance struct {
@@ -60,27 +59,7 @@ func (r *rig) cannotBeSeen(sessions ...string) {
 
 func startHandovers(t *testing.T) *stocked {
 	t.Helper()
-	s := stock(startRig(t))
-	marks, err := topology.SessionMarks("marks-a", fullScope.Owner)
-	require.NoError(t, err)
-	s.createStream(marks.Config())
-	complete, err := native.EncodeComplete(native.Complete{Store: "marks-a"})
-	require.NoError(t, err)
-	key, err := native.CompleteKey(fullScope.Owner)
-	require.NoError(t, err)
-	s.put("$KV."+native.MarksBucket+"."+key, complete)
-	return s
-}
-
-func (r *rig) suspends(session string, body []byte) {
-	r.t.Helper()
-	key, err := native.MarkKey(fullScope.Owner, session)
-	require.NoError(r.t, err)
-	if body == nil {
-		body, err = native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: gapID, At: time.Unix(1798525300, 0).UTC(), Host: "host-a", Title: "suspended"})
-		require.NoError(r.t, err)
-	}
-	r.put("$KV."+native.MarksBucket+"."+key, body)
+	return stock(startRig(t))
 }
 
 func (r *rig) starts(sessions ...string) {

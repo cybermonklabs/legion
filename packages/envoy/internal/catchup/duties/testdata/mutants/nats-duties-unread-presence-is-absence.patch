@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
 @@ -88,7 +88,7 @@
- func (k *Keeper) listIsDue(ctx context.Context, store *stores.Store, session string, at stores.Record, held stores.ListCopy, list listentry.List, seen Seen) bool {
+ func (k *Keeper) listIsDue(ctx context.Context, session string, at stores.Record, held stores.ListCopy, seen Seen) bool {
  	here, err := seen(ctx, session)
  	if err != nil {
 -		here = Attendance{Present: true}

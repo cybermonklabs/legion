@@ -125,7 +125,7 @@ func (c *Calls) judgeName(ctx context.Context, store *stores.Store, by asker, re
 		Asker: by.at.Session, Chain: read.End, HandoverStored: read.At.NewestList.Handover != nil,
 	}
 	if name.word = mailrules.JudgeReplacement(facts); name.word.Status == wordWrite {
-		where, _ := c.whereabouts(ctx, store, read.At.State)
+		where, _ := c.whereabouts(ctx, read.Session)
 		facts.Live, facts.PresenceUnread = where == "there", where == "unread"
 		name.word = mailrules.JudgeReplacement(facts)
 	}
@@ -158,11 +158,8 @@ func sideOf(record moveRecord, at lists.State) string {
 
 func (r moveRecord) leadsAway() bool { return r.state == moveClosed && !r.onNewPath }
 
-func (c *Calls) whereabouts(ctx context.Context, store *stores.Store, at lists.State) (where string, since int64) {
-	facts, last := c.settings.Seen(ctx, at.Session)
-	if !facts.Live {
-		facts.Mark = c.settings.Keeper.Mark(ctx, store, at.Session, at.NewestList)
-	}
+func (c *Calls) whereabouts(ctx context.Context, session string) (where string, since int64) {
+	facts, last := c.settings.Seen(ctx, session)
 	if !last.IsZero() {
 		since = last.UnixMilli()
 	}

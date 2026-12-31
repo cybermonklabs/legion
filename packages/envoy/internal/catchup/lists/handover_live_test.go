@@ -372,18 +372,14 @@ func TestAHandoverLivesWhileItsReaderDoes(t *testing.T) {
 		return Attendance{Last: r.clock.Now().Add(-time.Hour)}, nil
 	}
 	first := map[string]State{}
-	for _, reader := range []string{"ses_present", "ses_unread", "ses_marked", "ses_mark_unread", "ses_gone", "ses_late"} {
+	for _, reader := range []string{"ses_present", "ses_unread", "ses_gone", "ses_late"} {
 		at, err := r.Settle(r.ctx(), r.store, reader, Ask{AllSlices: true})
 		require.NoError(t, err)
-		owned := list("one")
-		owned.Owner = marksOwner
-		_, err = r.Write(r.ctx(), r.store, at, Next{List: owned, Kind: "list", Why: Change})
+		_, err = r.Write(r.ctx(), r.store, at, Next{List: list("one"), Kind: "list", Why: Change})
 		require.NoError(t, err)
 		r.stores("ses_to"+reader[3:], "two")
 		first[reader] = r.handsOver("ses_to"+reader[3:], reader)
 	}
-	r.suspends("ses_marked", nil)
-	r.suspends("ses_mark_unread", []byte(`{"v":99}`))
 	renews := func(reader string) Did {
 		t.Helper()
 		did, err := r.Renew(r.ctx(), r.store, "ses_to"+reader[3:], seen, true)
@@ -406,7 +402,7 @@ func TestAHandoverLivesWhileItsReaderDoes(t *testing.T) {
 	require.Len(t, r.entries("ses_to_gone"), 2)
 	for day := 1; day <= 5; day++ {
 		stood := names()
-		for _, reader := range []string{"ses_present", "ses_unread", "ses_marked", "ses_mark_unread"} {
+		for _, reader := range []string{"ses_present", "ses_unread"} {
 			require.Equal(t, HandedOver, renews(reader), "%s on day %d", reader, day)
 			_, copied := r.copyOf("ses_to" + reader[3:])
 			require.Equal(t, first[reader].Newest.Number, copied.Newest.FirstSeq)

@@ -1,0 +1,14 @@
+# nats-mailrules-mail-goes-to-an-asker-that-is-away: a session that is away gets the mail that another one waits for.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheFirstOneThatIsThereGetsTheMail/the_first_one_is_gone
+--- a/packages/envoy/internal/catchup/mailrules/look.go
++++ b/packages/envoy/internal/catchup/mailrules/look.go
+@@ -193,7 +193,7 @@
+ 		if f.Look.Former && i == len(f.Askers)-1 && !goneForLong {
+ 			break
+ 		}
+-		if reader := each.reader(); reader != "" && each.Where == "there" {
++		if reader := each.reader(); reader != "" && each.Where != "unread" {
+ 			return LookDecision{Do: "hand_over", Reader: reader}
+ 		}
+ 	}

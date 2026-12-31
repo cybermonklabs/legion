@@ -62,8 +62,8 @@ type Settings struct {
 	Walker    *chains.Walker
 	// Copies counts what became of n copies.
 	Copies func(what Fate, n int)
-	// Seen gives what the service's own record and the presence say of a session, without its mark, and when it was
-	// last heard. That is zero where the store has forgotten the session.
+	// Seen gives what the service's own record and the presence say of a session, and when it was last heard. That is
+	// zero where the store has forgotten the session.
 	Seen func(ctx context.Context, session string) (facts mailrules.PresenceFacts, last time.Time)
 }
 

@@ -215,18 +215,14 @@ func TestALookAtACopyFromBeforeTheHandoverTakesNothingOut(t *testing.T) {
 
 func TestAnUnreadSessionCountsAsLive(t *testing.T) {
 	s := startHandovers(t)
-	const session, unseen, unmarked, suspended = "ses_n", "ses_unseen", "ses_unmarked", "ses_suspended"
+	const session, unseen = "ses_n", "ses_unseen"
 	s.starts(session)
-	s.startsAndLeaves(unseen, unmarked, suspended)
+	s.startsAndLeaves(unseen)
 	s.cannotBeSeen(unseen)
-	s.suspends(unmarked, []byte("{}"))
-	s.suspends(suspended, nil)
-	s.hearsLater(session, unseen, unmarked, suspended)
-	for _, name := range []string{unseen, unmarked, suspended} {
-		s.isGoneThrough(name)
-		s.isLookedFor(name, session)
-		require.Nil(t, s.lastEntry(name).Handover, name)
-	}
+	s.hearsLater(session, unseen)
+	s.isGoneThrough(unseen)
+	s.isLookedFor(unseen, session)
+	require.Nil(t, s.lastEntry(unseen).Handover)
 	s.leaves(unseen)
 	s.isGoneThrough(unseen)
 	require.Equal(t, session, s.leadsTo(unseen))

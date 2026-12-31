@@ -226,7 +226,7 @@ func (c *Calls) lookFacts(ctx context.Context, store *stores.Store, at stores.Re
 	if _, end, err := c.settings.Keeper.Way(ctx, store, own); err == nil {
 		facts.Way = end
 	}
-	facts.Where, facts.GoneSince = c.whereabouts(ctx, store, own)
+	facts.Where, facts.GoneSince = c.whereabouts(ctx, own.Session)
 	return facts
 }
 
@@ -258,7 +258,7 @@ func (c *Calls) lookAsker(ctx context.Context, store *stores.Store, of lists.Sta
 	if err != nil || proof(scope, of) != "same" {
 		return out
 	}
-	out.Where, _ = c.whereabouts(ctx, store, at.State)
+	out.Where, _ = c.whereabouts(ctx, at.Session)
 	return out
 }
 

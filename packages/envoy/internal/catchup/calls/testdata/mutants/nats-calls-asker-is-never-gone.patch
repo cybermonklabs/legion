@@ -7,7 +7,7 @@
  	if err != nil || proof(scope, of) != "same" {
  		return out
  	}
--	out.Where, _ = c.whereabouts(ctx, store, at.State)
+-	out.Where, _ = c.whereabouts(ctx, at.Session)
 +	out.Where = "there"
  	return out
  }

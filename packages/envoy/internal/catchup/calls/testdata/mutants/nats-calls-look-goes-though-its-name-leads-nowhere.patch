@@ -10,6 +10,6 @@
 +	if own.NewestList.Handover != nil {
 +		facts.Way = mailrules.ChainEnd{Known: true, End: own.NewestList.Handover.To}
 +	}
- 	facts.Where, facts.GoneSince = c.whereabouts(ctx, store, own)
+ 	facts.Where, facts.GoneSince = c.whereabouts(ctx, own.Session)
  	return facts
  }

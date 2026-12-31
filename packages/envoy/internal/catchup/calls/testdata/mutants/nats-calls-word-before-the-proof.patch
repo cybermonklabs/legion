@@ -12,4 +12,4 @@
 +		facts.Proof = "same"
  	}
  	if name.word = mailrules.JudgeReplacement(facts); name.word.Status == wordWrite {
- 		where, _ := c.whereabouts(ctx, store, read.At.State)
+ 		where, _ := c.whereabouts(ctx, read.Session)

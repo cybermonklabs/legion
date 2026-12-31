@@ -256,12 +256,6 @@ func TestALookWaitsForWhoeverAsked(t *testing.T) {
 	comes(second, "ses_second")
 	s.hearsWentTo("ses_first", second, "ses_second")
 
-	sleeps := asks("sleeps", "ses_sleeps", "ses_awake")
-	s.leaves("ses_sleeps", sleeps)
-	s.suspends("ses_sleeps", nil)
-	comes(sleeps, "ses_sleeps")
-	s.hearsWentTo("ses_awake", sleeps, "ses_sleeps")
-
 	moved := asks("moved", "ses_moved")
 	s.leaves("ses_moved")
 	s.starts("ses_after")
