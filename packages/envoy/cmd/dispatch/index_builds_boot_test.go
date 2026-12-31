@@ -155,7 +155,7 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 	})
 }
 
-// c-index-declarations part (4): on a database migrated from empty by an open without the index
+// On a database migrated from empty by an open without the index
 // build budget and with the size bound at its default, with no transaction held open,
 // index_build_declarations holds, right after that migration and before any process runs on the
 // database, no row for issues_in_flight, which a later migration drops and store.RetiredIndexes

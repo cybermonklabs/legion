@@ -113,7 +113,7 @@ func TestACommitsWriteRefusesItsBadValues(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			handler := testserver.NewTestHandler(t)
 			issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of steps refused at "+version)
-			other := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "A run of another issue", "force": true}, "alice").Key
+			other := apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "A run of another issue", "force": true}, "alice").Key
 			retro, elsewhere := uuid.NewString(), uuid.NewString()
 			apitest.PutStepOK(t, handler, issue, retro, apitest.WithFields(apitest.RetroIdentity(daemon, 1), map[string]any{"started_at": apitest.StepStart}))
 			apitest.PutStepOK(t, handler, other, elsewhere, apitest.ImplementerStart(daemon))
