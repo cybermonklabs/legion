@@ -52,23 +52,30 @@ After a tool that can write finishes, Oh My Pi asks the launcher to save the pan
 The tool waits up to two seconds for one line of durability information.
 Read-only tools skip the request.
 
-The launcher watches file changes and aims to start a save 500 ms after the last change or five seconds after the first pending change during a continuous burst.
+The launcher watches file changes in the working copies and `/legion/scratch`.
+It aims to start a save 500 ms after the last change or five seconds after the first pending change during a continuous burst.
 Idle workspaces cause no scheduled saves.
-The watcher adds directories created or moved into the workspace and leaves Jujutsu's internal `.jj` writes to tool-triggered saves.
+The watcher adds directories created or moved into these trees and leaves Jujutsu's internal `.jj` writes to tool-triggered saves.
 The launcher runs one save command at a time, and requests received after a save starts wait for the next one.
 When a linked task copy needs saving, the launcher saves it before the standalone issue workspace, which holds the shared Jujutsu operation log.
 The task's durability line accounts for both saves.
+
+Only the issue save includes `/legion/scratch`, up to 256 MiB and 2,000 files.
+When provisioning restores the last recorded issue save, it restores the saved scratch if `/legion/scratch` is absent.
+Scratch already on the issue volume stays in place.
 
 - `local` means the launcher has no confirmation that the covered changes left the pod.
 - `stored` means the snapshot reached a bucket held in two zones.
 - `recorded` means the workspace's head row names the snapshot.
 
-The line names `/legion/scratch` and any files the save reports it skipped.
+The line names any files the save reports it skipped.
+It names `/legion/scratch` if the issue save skipped scratch or the launcher could not confirm the issue save.
 On a failure or a two-second wait expiry, it says which workspace changes it could not confirm.
 The two-second wait ends the tool's wait while the launcher continues the save.
 The launcher logs saves that fail or stop at `local` or `stored`.
 
-Each workspace has its own checkpoint directory under `/legion/lattice-saves/<owner>/<repo>`, which `vwsd save --state-dir` reuses across save rounds on the same pod.
+Each workspace has its own checkpoint directory under `/legion/lattice-saves/<owner>/<repo>`, outside the scratch tree.
+`vwsd save --state-dir` reuses it across save rounds on the same pod.
 The worker image must provide a `vwsd save` command that accepts this flag.
 A replacement pod recreates linked copies from the saved working-copy commits in the issue repository, or from their published branches when the issue save has no working-copy commit for them.
 A save of a linked copy alone cannot restore the shared repository.

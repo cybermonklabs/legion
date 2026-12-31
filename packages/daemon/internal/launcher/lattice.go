@@ -25,6 +25,7 @@ import (
 
 const (
 	latticeSaveSocketVariable = "LEGION_LATTICE_SAVE_SOCKET"
+	latticeScratchPath        = "/legion/scratch"
 	latticeSaveDebounce       = 500 * time.Millisecond
 	latticeSaveInterval       = 5 * time.Second
 	latticeToolWait           = 2 * time.Second
@@ -254,8 +255,12 @@ func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue works
 		close(done)
 		return done
 	}
+	scratch := issue.LatticeScratchDir()
+	if err := watcher.Add(filepath.Dir(scratch)); err != nil {
+		log("launcher: Lattice workspace watcher could not watch the parent of %s: %v", scratch, err)
+	}
 	watched := make(map[string]bool)
-	watch := func(path string) {
+	watch := func(path string, skipJJ bool) {
 		err := filepath.WalkDir(path, func(path string, entry fs.DirEntry, err error) error {
 			switch {
 			case ctx.Err() != nil:
@@ -266,7 +271,7 @@ func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue works
 				return err
 			case !entry.IsDir():
 				return nil
-			case entry.Name() == ".jj":
+			case skipJJ && entry.Name() == ".jj":
 				return filepath.SkipDir
 			}
 			if err := watcher.Add(path); err != nil {
@@ -283,12 +288,13 @@ func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue works
 		}
 	}
 	watchAll := func(dirty bool) {
+		watch(scratch, false)
 		copies, err := workspace.TaskCopies(issue)
 		if err != nil {
 			log("launcher: Lattice watcher could not list task copies of %s: %v", issue.Dir, err)
 		}
 		for _, copy := range append(copies, issue) {
-			watch(copy.Dir)
+			watch(copy.Dir, true)
 			if dirty {
 				queue.enqueue(copy.Dir, false)
 			}
@@ -318,13 +324,17 @@ func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue works
 				if !ok {
 					return
 				}
-				dir := latticeWorkspaceDir(issue.Dir, event.Name)
-				if dir == "" {
-					continue
+				scratchChanged := event.Name == scratch || strings.HasPrefix(event.Name, scratch+string(os.PathSeparator))
+				dir := issue.Dir
+				if !scratchChanged {
+					dir = latticeWorkspaceDir(issue.Dir, event.Name)
+					if dir == "" {
+						continue
+					}
 				}
 				switch {
 				case event.Has(fsnotify.Create):
-					watch(event.Name)
+					watch(event.Name, !scratchChanged)
 				case watched[event.Name] && (event.Has(fsnotify.Rename) || event.Has(fsnotify.Remove)):
 					for path := range watched {
 						if path == event.Name || strings.HasPrefix(path, event.Name+string(os.PathSeparator)) {
@@ -333,7 +343,9 @@ func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue works
 						}
 					}
 				}
-				if _, err := os.Lstat(filepath.Join(dir, ".jj")); err == nil {
+				if scratchChanged {
+					queue.enqueue(issue.Dir, false)
+				} else if _, err := os.Lstat(filepath.Join(dir, ".jj")); err == nil {
 					queue.enqueue(dir, false)
 				} else if dir != issue.Dir && (event.Has(fsnotify.Rename) || event.Has(fsnotify.Remove)) && event.Name == dir {
 					queue.enqueue(issue.Dir, false)
@@ -405,7 +417,7 @@ func (q *latticeSaveQueue) serveRequest(w http.ResponseWriter, r *http.Request) 
 	case <-batch.done:
 		report = batch.report
 	case <-timer.C:
-		report = localLatticeSave("2 s wait expired", "workspace changes since the last confirmed save")
+		report = localLatticeSave("2 s wait expired", "workspace changes since the last confirmed save", latticeScratchPath)
 	case <-r.Context().Done():
 		return
 	}
@@ -419,8 +431,8 @@ type latticeSaveReport struct {
 	NotCovered []string `json:"notCovered"`
 }
 
-func localLatticeSave(reason, uncovered string) latticeSaveReport {
-	return latticeSaveReport{State: "local", Reason: reason, NotCovered: []string{uncovered, "/legion/scratch"}}
+func localLatticeSave(reason string, uncovered ...string) latticeSaveReport {
+	return latticeSaveReport{State: "local", Reason: reason, NotCovered: uncovered}
 }
 
 func (r latticeSaveReport) withIssue(issue latticeSaveReport) latticeSaveReport {
@@ -442,37 +454,44 @@ func (r latticeSaveReport) withIssue(issue latticeSaveReport) latticeSaveReport 
 }
 
 func saveLatticeCopy(ctx context.Context, run workspace.Runner, issue, dir, server string, log func(string, ...any)) latticeSaveReport {
-	uncovered := filepath.Base(dir) + " workspace changes since the last confirmed save"
+	uncovered := []string{filepath.Base(dir) + " workspace changes since the last confirmed save"}
+	if dir == issue {
+		uncovered = append(uncovered, latticeScratchPath)
+	}
 	copy, err := latticeWorkspace(issue, dir)
 	if err != nil {
 		log("launcher: Lattice save of %s: %v", dir, err)
-		return localLatticeSave("workspace unavailable", uncovered)
+		return localLatticeSave("workspace unavailable", uncovered...)
 	}
 	result, err := run.Run(ctx, workspace.Command{Argv: workspace.LatticeSaveArgs(copy, server), Dir: copy.Dir, Timeout: run.Timeout()})
 	var saved struct {
 		State, PendingReason   string
+		ScratchNotSaved        bool
 		NotCaptured, Uncovered [][]byte
 	}
-	report := latticeSaveReport{NotCovered: []string{"/legion/scratch"}}
+	report := latticeSaveReport{NotCovered: []string{}}
 	switch {
 	case result.TimedOut:
-		report = localLatticeSave("save command timed out", uncovered)
+		report = localLatticeSave("save command timed out", uncovered...)
 	case err != nil || json.Unmarshal([]byte(result.Stdout), &saved) != nil:
-		report = localLatticeSave("save command failed", uncovered)
+		report = localLatticeSave("save command failed", uncovered...)
 	case saved.State == "RECORDED" && result.ExitCode == 0:
 		report.State = "recorded"
 	case saved.State == "STORED":
 		report.State = "stored"
 	case saved.State == "SUPERSEDED":
-		report = localLatticeSave("save superseded by a newer pod", uncovered)
+		report = localLatticeSave("save superseded by a newer pod", uncovered...)
 	case saved.State == "LOCAL":
 		reason := strings.Join(strings.Fields(saved.PendingReason), " ")
 		if reason == "" {
 			reason = "save still local"
 		}
-		report = localLatticeSave(reason, uncovered)
+		report = localLatticeSave(reason, uncovered...)
 	default:
-		report = localLatticeSave("unrecognized or unsuccessful save result", uncovered)
+		report = localLatticeSave("unrecognized or unsuccessful save result", uncovered...)
+	}
+	if dir == issue && report.State != "local" && saved.ScratchNotSaved {
+		report.NotCovered = append(report.NotCovered, latticeScratchPath)
 	}
 	for _, paths := range [][][]byte{saved.NotCaptured, saved.Uncovered} {
 		for _, path := range paths {

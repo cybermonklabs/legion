@@ -26,9 +26,12 @@ body: |-
   confirm.
   Each save keeps its checkpoint under the issue's state directory, so an unchanged workspace sends
   nothing.
+  Issue saves also carry the pod scratch directory `/legion/scratch`, up to 256 MiB and 2,000 files.
+  Provisioning restores it on an issue volume that has none, and tool results name it when a save
+  leaves it behind.
   The launcher runs `jj lattice fetch` every minute.
   Roles publish with `jj lattice publish` and an explicit GitHub lease. Legion sets commit authors
   and runs the configured leak checks before the server writes, then records the returned GitHub
   head for restore and release checks.
   The worker image needs Lattice's `jj` with `publish`, `map-ids` and `fetch`, and a `vwsd` with
-  `restore --replace` and `save --state-dir`.
+  `restore --replace`, `restore --scratch-dir` and `save --state-dir`.
