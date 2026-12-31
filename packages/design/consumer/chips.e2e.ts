@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
   expectChosenByItsEdge,
   expectedRoles,
@@ -13,10 +13,76 @@ import {
 const open = (page: Page, width: number, scheme: (typeof SCHEMES)[number] = "light") =>
   openPage(page, { hash: "chips", heading: "Chips", scheme, width });
 
+const PAGE_COLOURS = {
+  page: {
+    chosen: "primary",
+    edge: "border-strong",
+    face: "surface",
+    muted: "text-muted",
+    onChosen: "on-primary",
+  },
+  "page palette": {
+    chosen: "text",
+    edge: "border-choice",
+    face: "bg",
+    muted: "danger",
+    onChosen: "bg",
+  },
+} as const;
+const PAGE_SETS = ["page", "page palette"] as const;
+
+const row = (page: Page, set: (typeof PAGE_SETS)[number], name: string) =>
+  page
+    .getByRole("region", { exact: true, name: set })
+    .locator(`[data-row="${name}"]`)
+    .getByRole("button");
+
+const looks = (chips: Locator) =>
+  chips.evaluateAll((faces) =>
+    faces.map((face) => {
+      const { backgroundColor, borderTopColor, borderTopStyle, color, fontSize, fontWeight } =
+        getComputedStyle(face);
+      return [
+        face.textContent,
+        `${fontSize} ${fontWeight}`,
+        `${borderTopStyle} ${borderTopColor}`,
+        backgroundColor,
+        color,
+      ];
+    })
+  );
+
 for (const scheme of SCHEMES) {
+  for (const set of PAGE_SETS) {
+    test(`the choices of a page have the colours of the ${set} in ${scheme}`, async ({ page }) => {
+      await open(page, 1440, scheme);
+      const roles = await expectedRoles(page, scheme);
+      const { chosen, edge, face, muted, onChosen } = PAGE_COLOURS[set];
+      expect(new Set([chosen, edge, face, muted].map((role) => roles[role])).size).toBe(4);
+      expect(await looks(row(page, set, "choices"))).toEqual([
+        ["All", "14px 600", `solid ${roles[edge]}`, roles[face], roles[muted]],
+        ["Failing", "14px 600", `solid ${roles[chosen]}`, roles[chosen], roles[onChosen]],
+        ["Passing", "14px 600", `solid ${roles[edge]}`, roles[face], roles[muted]],
+      ]);
+    });
+  }
+
   test(`the chips page has no serious or critical axe finding in ${scheme}`, async ({ page }) => {
     await open(page, 1440, scheme);
     expect(await seriousAxeFindings(page)).toEqual([]);
+  });
+}
+
+for (const [width, height] of [
+  [390, 36],
+  [1440, 28],
+] as const) {
+  test(`a chip of a page is ${height} px high at ${width} px`, async ({ page }) => {
+    await open(page, width);
+    const heights = await row(page, "page", "choices").evaluateAll((faces) =>
+      faces.map((face) => face.getBoundingClientRect().height)
+    );
+    expect(heights).toEqual([height, height, height]);
   });
 }
 
@@ -92,6 +158,8 @@ test("a chosen chip stands out from the others under forced colours", async ({ p
     await page.mouse.move(0, 0);
     await expectChosenByItsEdge(chip, held);
   }
+  const choices = row(page, "page", "choices");
+  await expectChosenByItsEdge(choices.nth(1), choices.nth(0));
 });
 
 test.describe("with a touch screen", () => {
@@ -100,7 +168,7 @@ test.describe("with a touch screen", () => {
   for (const width of [1440, 390]) {
     test(`each chip keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);
-      await expectOwnTouchTargets(page, 34);
+      await expectOwnTouchTargets(page, 40);
     });
   }
 });
