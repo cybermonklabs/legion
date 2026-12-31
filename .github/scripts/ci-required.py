@@ -115,7 +115,7 @@ def is_broker_input(path):
     return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
         '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
-        'bazel/postgres/pg_server_in_memory.sh',
+        'bazel/postgres/pg_server_in_memory.sh', 'bazel/sh/command-result.sh',
         'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
         'packages/daemon/internal/daemon/daemon_credentials.go',
         'packages/daemon/internal/fixturegit/jj_rows.yaml',
