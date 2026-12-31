@@ -251,9 +251,10 @@ func (r *runner) owesReport() bool {
 	r.telling.Lock()
 	defer r.telling.Unlock()
 	requests, all := r.savedRequests()
+	counts := counted(requests)
 	return !all || slices.ContainsFunc(requests, func(saved savedRequest) bool {
 		_, wait := saved.request.(launcherwire.SavedWait)
-		return !wait && !saved.answered || r.unheard(saved)
+		return !wait && !saved.answered || r.unheard(saved, counts)
 	})
 }
 

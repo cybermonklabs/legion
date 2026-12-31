@@ -80,16 +80,18 @@ func (r *runner) tellRefusals(ctx context.Context) {
 	}
 }
 
-func (r *runner) unheard(request savedRequest) bool {
-	return request.refused && !r.passed[request.key] && r.journal.Message(refusalMessage(request.key)).State == journal.MessageUnknown
+func (r *runner) unheard(request savedRequest, counts map[string]bool) bool {
+	report, _ := request.request.(launcherwire.SavedReport)
+	return request.refused && !counts[report.Attempt] && !r.passed[request.key] && r.journal.Message(refusalMessage(request.key)).State == journal.MessageUnknown
 }
 
 func (r *runner) passRefusalsOn(ctx context.Context) bool {
 	ctx, done := context.WithTimeout(ctx, launcherwire.DaemonTimeout)
 	defer done()
 	requests, all := r.savedRequests()
+	counts := counted(requests)
 	for _, request := range requests {
-		if !r.unheard(request) {
+		if !r.unheard(request, counts) {
 			continue
 		}
 		content, err := request.content, error(nil)
