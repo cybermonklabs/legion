@@ -124,7 +124,7 @@ type outbox struct {
 	releaseStopped        *releaseStoppedClaims
 	hold                  func(record.OutboxRow) bool
 	beforeStartTask       func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
-	beforeStatusWrite     func(record.OutboxRow)
+	beforeStatusWrite     func(context.Context, record.OutboxRow) error
 	failFinish            func(record.OutboxRow) error
 	issueLocks            *issuelock.Locks
 	refreshPause          func(context.Context) error
@@ -1212,7 +1212,9 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 		return errors.New("dispatch status executor has no Dispatch client")
 	}
 	if r.beforeStatusWrite != nil {
-		r.beforeStatusWrite(row)
+		if err := r.beforeStatusWrite(ctx, row); err != nil {
+			return err
+		}
 	}
 	var rule statusRowRule
 	if payload.Kind != record.CloseStatusRow {

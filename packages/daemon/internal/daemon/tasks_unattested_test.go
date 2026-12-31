@@ -75,6 +75,11 @@ Integrate the work.
 
 func newTypedPlanRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
+	return newTunedTypedPlanRig(t, nil)
+}
+
+func newTunedTypedPlanRig(t *testing.T, tune func(*overrides)) (*tasksRig, *dispatch.HTTPClient) {
+	t.Helper()
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
 	r := newTasksPodRig(t, &proof, false)
@@ -83,6 +88,7 @@ func newTypedPlanRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	client := typedPlanDispatchClient(t, r.cfg)
+	r.tune = tune
 	r.boot()
 	r.registerArchitects()
 	return r, client

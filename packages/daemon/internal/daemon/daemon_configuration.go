@@ -100,7 +100,7 @@ type overrides struct {
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
-	beforeOutboxStatusWrite func(record.OutboxRow)
+	beforeOutboxStatusWrite func(context.Context, record.OutboxRow) error
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
 	supervising             func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
@@ -231,7 +231,7 @@ type plan struct {
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
-	beforeOutboxStatusWrite func(record.OutboxRow)
+	beforeOutboxStatusWrite func(context.Context, record.OutboxRow) error
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
 	streamWaitBegan         func(claim.Token)
