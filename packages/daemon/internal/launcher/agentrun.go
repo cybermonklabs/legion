@@ -580,7 +580,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, onRealRoot(m.cfg.RolesDir, filepath.Dir(clients)))
+		kept = append(kept, filepath.Dir(clients))
 	}
 	for _, each := range kept {
 		if err := rolefile.MakeDirectories(each, 0o700); err != nil {
