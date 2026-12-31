@@ -494,6 +494,42 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/import/continuation"},
 	},
+	"PostComment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PostComment(ctx, callIssue, "body", "key")
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IdempotencyKeyReused, dispatch.IdempotencyKeyInFlight, dispatch.IdempotencyKeyCommitted},
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyInThread": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyInThread(ctx, callIssue, callUUID, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyOnAsk": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyOnAsk(ctx, callIssue, callUUID, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyToComment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyToComment(ctx, callUUID, "role:tester", 1, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/comments/{id}/replies"},
+	},
+	"ReplyToMessage": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyToMessage(ctx, callUUID, 1, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/messages/{id}/replies"},
+	},
 }
 
 var rawValues = map[string]reflect.Type{
@@ -529,7 +565,8 @@ const (
 
 var fieldExceptions = map[exception]map[string][]string{
 	undeclared: {
-		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
+		"INFRA-1253 reads it, and no Dispatch answers it yet":           {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
+		"a tester's decision brings it, and no Dispatch answers it yet": {"TaskAttempt checks_not_passed tested_commit"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
 			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
 			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at",
@@ -564,7 +601,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"PlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
 			"PreparedPullCheckResult prepared_placement_supported pull",
 			"ProjectV2 default_repository",
-			"TaskAttempt check_serial checks_not_passed custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
+			"TaskAttempt check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run",
 			"TaskCheck ci_case",
 			"TaskDependencyResult attempt evidence repository revision task_key",
 			"TaskNeed task_key",
@@ -638,9 +675,12 @@ var ownStructs = map[string][]string{
 		"unnamed AskThread",
 		"unnamed AskV2",
 		"unnamed CommentReadV2",
+		"unnamed CommentReplyInput",
+		"unnamed CreateCommentInput",
 		"unnamed LegionSetting",
 		"unnamed LogPageOfEvent",
 		"unnamed MessageReadV2",
+		"unnamed MessageReplyInput",
 		"unnamed NoticeCommentInput",
 		"unnamed PageOfScopedEvent",
 		"unnamed PlanRecordInput",
