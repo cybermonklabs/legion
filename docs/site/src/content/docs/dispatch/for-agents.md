@@ -809,7 +809,8 @@ more with the new token.
 The proxy sends two kinds of request, and refuses every other one:
 
 - a GET whose path starts with `/api/` or is exactly `/metrics`, with or without a query string
-- a POST to `/api/v1/issues/<key>/comments` that carries an `Idempotency-Key` header
+- a POST to `/api/v2/issues/<key>/comments` or `/api/v1/issues/<key>/comments` that carries an
+  `Idempotency-Key` header
 
 It sends no other write. A tool reads much and writes little. Where a `dispatch` command sends a
 write, the write goes through that command, and the proxy's refusal of the write names that
@@ -820,7 +821,8 @@ reservation, `POST /api/v2/session-moves`, and its refusal says so. The
 comment is the one write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
-So the tool sends the comment again itself, with the same key.
+So the tool sends the comment again itself, with the same key and to the same path: Dispatch
+refuses a key that it took on the other path with `422 KEY_REUSED`.
 
 A role that holds the bearer of `DISPATCH_TOKEN_FILE` can already send the same comment with
 `curl`. The proxy keeps that reach for a role under `DISPATCH_TOKEN_BROKER=1`, and only for a
@@ -862,7 +864,7 @@ print(answer.status, json.load(answer))
 
 connection.request(
     "POST",
-    "/api/v1/issues/DSP-1/comments",
+    "/api/v2/issues/DSP-1/comments",
     body=json.dumps({"body": "The run ended."}),
     headers={"Content-Type": "application/json", "Idempotency-Key": "run-42-end"},
 )

@@ -256,9 +256,12 @@ function rowIds(rows: Locator): Promise<string[]> {
   );
 }
 
-async function openFolds(rows: Locator, what: string): Promise<void> {
+async function openFolds(rows: Locator, what?: string): Promise<void> {
   const closed = rows.locator('button[aria-expanded="false"]');
-  let folds = await settledValue(`${what}: its closed folds`, () => closed.count());
+  let folds =
+    what === undefined
+      ? await closed.count()
+      : await settledValue(`${what}: its closed folds`, () => closed.count());
   for (let presses = 0; folds > 0 && presses < 100; presses += 1) {
     await closed.first().click();
     folds = await closed.count();
@@ -271,7 +274,6 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
   const label = `${when}: ${expected.label}`;
   const row = view.locator(`[data-message-id="${expected.row.id}"]`);
   await expect(row, `${label} is drawn`).toHaveCount(1);
-  await openFolds(row, label);
   const own = view.locator(
     `[data-message-id="${expected.row.id}"][data-testid="${expected.row.kind}"]`
   );
@@ -279,6 +281,8 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
     ["its own kind", own],
     ["another kind", row],
   ]);
+  await openFolds(row, drawn === "its own kind" ? undefined : label);
+  await expect(row, label).toBeVisible();
   if (drawn === "its own kind") {
     await softly.poll(() => readRows(row), { message: label }).toEqual([expected.row]);
   } else {
