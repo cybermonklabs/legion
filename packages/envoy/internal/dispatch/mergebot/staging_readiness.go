@@ -113,31 +113,14 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 
 var errNoWindowAdmission = errors.New("no merge window admission at this head")
 
-var errChecksUnread = fmt.Errorf("the merge window has not read the checks at this head: %w", errPeerReadPending)
-
 func checksUnread(pr mergewindow.PullRequest, s mergewindow.Snapshot) bool {
 	r := readyAtSnapshot(pr, nil, IssueResults{Read: true}, s)
 	return r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactChecks
 }
 
 func windowHolds(e mergewindow.Evaluation, member Member) bool {
-	holds := func(kind mergewindow.VerdictKind) bool {
-		switch kind {
-		case mergewindow.Held, mergewindow.ConflictsWithBase, mergewindow.WaitsForCap, mergewindow.WaitsForLayer:
-			return true
-		}
-		return false
-	}
-	if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
-		return a.Number == member.Number && a.Head == member.Head && holds(a.Kind)
-	}) {
-		return true
-	}
-	return slices.ContainsFunc(e.Heads, func(h mergewindow.HeadVerdict) bool {
-		return h.Head == member.Head && slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
-			return v.Number == member.Number && holds(v.Kind)
-		})
-	})
+	admission, found := memberAdmission(e, member.Number, member.Head)
+	return found && admission.Kind == mergewindow.Held
 }
 
 func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, bases map[string]string, now time.Time) (Readiness, []GroupTargetCheck, error) {
@@ -156,7 +139,7 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		if checksUnreadWaitOver(staging, now) {
 			return notRead(LeftOutFactChecks), nil, nil
 		}
-		return Readiness{}, nil, errChecksUnread
+		return Readiness{}, nil, errPeerReadPending
 	}
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
 	gate := &admission

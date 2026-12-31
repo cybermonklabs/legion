@@ -591,9 +591,8 @@ its wait at once, since no read of the checks can make it ready. A check that re
 read as failed or unread for the same lost CI messages, an answer for a head that the issue's
 gate has not stored yet is no answer for this head, and an issue the bot cannot read is no
 failure, so the member waits for those with its checks. The bot does not wait either for a
-member that the window holds at its head (for a ready pull request of higher rank, a conflict
-with the default branch, the queue cap or a lower layer of its stack). A required check that the
-window read and found missing or failed is not ready.
+member that the window holds at its head for a ready pull request of higher rank. A required
+check that the window read and found missing or failed is not ready.
 A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
@@ -900,8 +899,9 @@ The bot records the reason, waits while GitHub still runs a stack merge of the l
 `merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the
 default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
-or another base), that member leaves with a `not_ready` departure told on its issue, and where
-members are no longer ready, each of them leaves so. Each failure names why the pull request did not merge, and says that it waits to be
+or another base), that member leaves with a `not_ready` departure told on its issue. Where
+members are no longer ready, each member that the step read leaves so: before the step's first
+merge it reads every unmerged member, and after that merge only the unit that comes next. Each failure names why the pull request did not merge, and says that it waits to be
 tested again in a later group, before which no success stands on its head.
 
 A refused merge and a failed stack merge stay on their journal row. So where the process stopped or
