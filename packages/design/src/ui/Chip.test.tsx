@@ -21,6 +21,15 @@ test("a removable chip keeps its mark out of its name and its whole text on its 
   expect(screen.getByTitle("Type: Question, Approval").textContent).toBe("Type: Question");
 });
 
+test("a chip of a field says the name of the field and then its value", () => {
+  const press = mock(() => {});
+  render(<Chip field="Owner" label="BET and LINUX controllers" onClick={press} />);
+  const chip = screen.getByRole("button", { name: "Owner BET and LINUX controllers" });
+  expect(chip.getAttribute("aria-pressed")).toBeNull();
+  fireEvent.click(chip);
+  expect(press).toHaveBeenCalledTimes(1);
+});
+
 test("a held chip stays reachable, sends no press, and passes its caller's attributes on", () => {
   const press = mock(() => {});
   render(

@@ -20,6 +20,7 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
+import { readPresses } from "./press-areas";
 import {
   expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
@@ -941,6 +942,50 @@ test("the board's view, lanes and edge toggles keep touch-sized targets @phone @
     await context.close();
   }
 });
+
+for (const width of [1280, 800, 390]) {
+  // SLOW(>=2s): a sign-in on a touch screen, and the project opened as a list and as a Board.
+  test(`by touch at ${width} px, List, Board and the two choices of the Board each take a 44 px press that covers no words and meets no other control`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "Toggle card" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto("/projects/CORE/issues");
+      const view = page.getByRole("group", { exact: true, name: "Issue view" });
+      const choices = page.getByRole("button", { name: /^(Show|Hide) (lanes|Icebox and Done)$/ });
+      const expectClear = async (count: number, where: string) => {
+        const controls = view.getByRole("button").or(choices);
+        await expect(controls, where).toHaveCount(count);
+        for (const { face, faults, name, press } of await readPresses(controls)) {
+          const size = `"${name}", ${face.width}x${face.height} px, ${where}`;
+          expect
+            .soft(Math.min(press.height, press.width), `the press of ${size}`)
+            .toBeGreaterThanOrEqual(44);
+          expect.soft(faults, `what the press of ${size} lies over`).toEqual([]);
+        }
+      };
+      await expectClear(2, "beside the list");
+      await view.getByRole("button", { name: "Board" }).tap();
+      await expectClear(4, "beside the Board");
+      for (const name of ["Show Icebox and Done", "Show lanes"]) {
+        await page.getByRole("button", { exact: true, name }).tap();
+      }
+      await expect(choices.and(page.locator("[aria-pressed=true]"))).toHaveText([
+        "Hide Icebox and Done",
+        "Hide lanes",
+      ]);
+      await expectClear(4, "with both choices on");
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 async function boardWithIssueAtP3(): Promise<{ key: string; other: string }> {
   await createProject({ key: "CORE", name: "Core" });

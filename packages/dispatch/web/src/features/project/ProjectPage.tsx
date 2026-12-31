@@ -9,8 +9,10 @@ import {
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
+import { Chip } from "../../components/Chip";
 import { useReadPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { pressNow } from "../../lib/first-load";
@@ -21,12 +23,9 @@ import {
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
-  borderDefault,
   dangerText,
   pressClearance,
-  surfaceMutedBg,
   textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
@@ -63,6 +62,11 @@ const tabs: readonly TabDefinition<ProjectTab>[] = [
 ];
 
 type IssueView = "list" | "board";
+
+const ISSUE_VIEWS: SegmentedControlProps["parts"] = [
+  { label: "List", value: "list" },
+  { label: "Board", value: "board" },
+];
 
 export function ProjectPage(): ReactNode {
   const address = usePageAddress();
@@ -239,45 +243,22 @@ export function ProjectPage(): ReactNode {
         </div>
         {activeTab === "issues" ? (
           <div className="flex flex-wrap items-center gap-2 md:ml-auto">
-            <fieldset className={`inline-flex shrink-0 rounded-xl border p-1 ${borderDefault}`}>
-              <legend className="sr-only">Issue view</legend>
-              {(["list", "board"] as const).map((view) => (
-                <button
-                  aria-pressed={issueView === view}
-                  className={`min-h-11 rounded-lg px-3 text-sm font-medium md:min-h-9 md:px-2 ${
-                    issueView === view ? surfaceMutedStrongBg : surfaceMutedBg
-                  } ${textSecondaryOnCanvas}`}
-                  key={view}
-                  onClick={() => pickView(view)}
-                  type="button"
-                >
-                  {view === "list" ? "List" : "Board"}
-                </button>
-              ))}
-            </fieldset>
+            <SegmentedControl
+              label="Issue view"
+              onChange={(view) => pickView(view === "board" ? "board" : "list")}
+              parts={ISSUE_VIEWS}
+              size="compact"
+              value={issueView}
+            />
             {issueView === "board" ? (
-              <button
-                aria-pressed={showEdges}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  showEdges ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
-                onClick={() => setShowEdges(!showEdges)}
-                type="button"
-              >
-                {showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
-              </button>
-            ) : null}
-            {issueView === "board" ? (
-              <button
-                aria-pressed={lanes}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  lanes ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
-                onClick={() => setLanes(!lanes)}
-                type="button"
-              >
-                {lanes ? "Hide lanes" : "Show lanes"}
-              </button>
+              <>
+                <Chip onClick={() => setShowEdges(!showEdges)} selected={showEdges} size="compact">
+                  {showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
+                </Chip>
+                <Chip onClick={() => setLanes(!lanes)} selected={lanes} size="compact">
+                  {lanes ? "Hide lanes" : "Show lanes"}
+                </Chip>
+              </>
             ) : null}
           </div>
         ) : null}

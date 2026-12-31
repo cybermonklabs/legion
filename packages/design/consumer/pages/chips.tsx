@@ -61,6 +61,14 @@ export function Page() {
               title="Project: a name too long for the room"
             />
           </div>
+          <div className="w-48">
+            <Chip
+              field="Owner"
+              label="a value too long for one line of the room"
+              onClick={press}
+              size={size}
+            />
+          </div>
         </section>
       ))}
       <fieldset disabled>
