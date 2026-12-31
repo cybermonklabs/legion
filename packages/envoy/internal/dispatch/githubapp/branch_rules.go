@@ -120,7 +120,7 @@ func branchRulesVersion(rules []BranchRuleEvidence) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("encode the parameters of a %s rule for the rules' version: %w", rule.Type, err)
 		}
-		values = append(values, rule.Type+"\x00"+string(canonical))
+		values = append(values, rule.Type+"\x00"+string(rule.Parameters)+string(canonical[:0]))
 	}
 	slices.Sort(values)
 	sum := sha256.New()
