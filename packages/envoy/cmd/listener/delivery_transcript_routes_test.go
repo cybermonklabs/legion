@@ -183,11 +183,11 @@ func transcriptEnvelopeOverhead(t *testing.T, fields map[string]any) int {
 	return len(transcriptMarshal(t, item)) - transcriptCalibration
 }
 
-func transcriptStampedOverhead(t *testing.T, route transcriptRoute, calibration map[string]any, lane string) int {
+func transcriptStampedOverhead(t *testing.T, calibrated bus.StoredMessage, calibration map[string]any) int {
 	t.Helper()
 	var copied contracts.Envelope
-	if err := json.Unmarshal(route.last(t, lane).Data, &copied); err != nil {
-		t.Fatalf("decode the calibration's copy on %s: %v", lane, err)
+	if err := json.Unmarshal(calibrated.Data, &copied); err != nil {
+		t.Fatalf("decode the calibration's copy on %s: %v", calibrated.Subject, err)
 	}
 	item, _ := transcriptModel(calibration)
 	item.Sender = copied.Sender
@@ -225,7 +225,6 @@ type transcriptRouteCase struct {
 	route    transcriptRoute
 	dispatch bool
 	lane     string
-	holder   string
 	bounds   []transcriptRouteBound
 	fields   func(label string) map[string]any
 }
@@ -277,6 +276,10 @@ func transcriptKeptLane(role string, kept bool) string {
 func transcriptPublishBounds(t *testing.T, route transcriptRoute, calibration map[string]any, kind, lane string, live, stored bool) []transcriptRouteBound {
 	t.Helper()
 	bounds := []transcriptRouteBound{transcriptBodyBound(t, calibration)}
+	var calibrated bus.StoredMessage
+	if stored {
+		calibrated = route.last(t, lane)
+	}
 	switch {
 	case kind == "unanswered":
 		return bounds
@@ -285,16 +288,16 @@ func transcriptPublishBounds(t *testing.T, route transcriptRoute, calibration ma
 	default:
 		bounds = append(bounds, transcriptRouteBound{"admission's measure of the envelope", transcriptCap, transcriptEnvelopeOverhead(t, calibration)})
 		if stored {
-			bounds = append(bounds, transcriptRouteBound{"the role send's measure of the stamped envelope", transcriptCap, transcriptStampedOverhead(t, route, calibration, lane)})
+			bounds = append(bounds, transcriptRouteBound{"the role send's measure of the stamped envelope", transcriptCap, transcriptStampedOverhead(t, calibrated, calibration)})
 		}
 	}
 	if !stored {
 		return bounds
 	}
 	if live {
-		return append(bounds, transcriptRouteBound{"the relay frame its holder reads", route.maxPayload, transcriptFrameOverhead(route.in, route.last(t, lane).Data, lane)})
+		return append(bounds, transcriptRouteBound{"the relay frame its holder reads", route.maxPayload, transcriptFrameOverhead(route.in, calibrated.Data, lane)})
 	}
-	return append(bounds, transcriptRouteBound{"the kept lane", route.maxPayload, transcriptStoredBytes(route.last(t, lane)) - transcriptCalibration})
+	return append(bounds, transcriptRouteBound{"the kept lane", route.maxPayload, transcriptStoredBytes(calibrated) - transcriptCalibration})
 }
 
 func transcriptPublishLane(role, kind string, live bool) string {
@@ -319,10 +322,11 @@ func transcriptPublishCase(t *testing.T, in *transcriptInput, kind string) trans
 	live := arm == "a live holder"
 	if live {
 		claimRole(t, c.route.rig.deps, transcriptHolder, role)
-		c.holder = transcriptHolder
 	}
 	stored := c.route.calibrate(t, calibration, dispatch)
-	c.lane = transcriptPublishLane(role, kind, live)
+	if stored {
+		c.lane = transcriptPublishLane(role, kind, live)
+	}
 	c.bounds = transcriptPublishBounds(t, c.route, calibration, kind, c.lane, live, stored)
 	return c
 }
@@ -375,18 +379,21 @@ func transcriptRoleSendBounds(t *testing.T, route transcriptRoute, calibration m
 func transcriptRoleSendCase(t *testing.T, in *transcriptInput, kind string) transcriptRouteCase {
 	t.Helper()
 	const role, target = "corpus-send-role", "ses_corpus_target"
+	const dispatch = true
 	kind, arm, _ := strings.Cut(kind, " with ")
 	kept := kind == "dispatch kept for a time"
-	c := transcriptRouteCase{route: newTranscriptRoute(t, in, "/v1/messages/send", true), dispatch: true, lane: transcriptKeptLane(role, kept)}
+	c := transcriptRouteCase{route: newTranscriptRoute(t, in, "/v1/messages/send", dispatch), dispatch: dispatch}
 	c.fields = func(label string) map[string]any { return transcriptSendFields(in, role, target, label, kept) }
 	c.route.holdDrain(t, role)
 	c.route.rig.live(t, target, nil)
 	if arm == "a live holder" {
 		claimRole(t, c.route.rig.deps, transcriptHolder, role)
-		c.holder = transcriptHolder
 	}
 	calibration := c.fields("the calibration")
-	stored := c.route.calibrate(t, calibration, true)
+	stored := c.route.calibrate(t, calibration, dispatch)
+	if stored {
+		c.lane = transcriptKeptLane(role, kept)
+	}
 	c.bounds = transcriptRoleSendBounds(t, c.route, calibration, c.lane, stored)
 	return c
 }
@@ -402,6 +409,7 @@ func TestTranscriptRouteBoundSizesAnInputToTheByte(t *testing.T) {
 	const publish, roleSend, directSend = "publish", "role send", "direct send"
 	const accepted, kept, notKept, refusedBySource = "accepted", "kept", "not kept", "refused by its source"
 	const admission, frame, keptLane, body = "admission refusal", "frame refusal", "kept lane refusal", "body refusal"
+	const target = "ses_corpus_target"
 	routeCases := map[string]func(*testing.T, *transcriptInput, string) transcriptRouteCase{
 		publish:    transcriptPublishCase,
 		roleSend:   transcriptRoleSendCase,
@@ -410,43 +418,60 @@ func TestTranscriptRouteBoundSizesAnInputToTheByte(t *testing.T) {
 	type routeEdge struct {
 		route, kind, want string
 		off               int
+		holder            string
 	}
 	edges := []routeEdge{
-		{publish, "dispatch with a live holder", accepted, 0},
-		{publish, "dispatch with a live holder", admission, 1},
-		{publish, "dispatch with no holder", kept, 0},
-		{publish, "dispatch with no holder", admission, 1},
-		{publish, "dispatch kept for a time with a live holder", accepted, 0},
-		{publish, "dispatch kept for a time with a live holder", admission, 1},
-		{publish, "session with a live holder", accepted, 0},
-		{publish, "session with a live holder", frame, 1},
-		{publish, "session with no holder", kept, 0},
-		{publish, "session with no holder", keptLane, 1},
-		{publish, "daemon with a live holder", accepted, 0},
-		{publish, "daemon with a live holder", frame, 1},
-		{publish, "daemon with no holder", kept, 0},
-		{publish, "daemon with no holder", keptLane, 1},
-		{publish, "unanswered with a live holder", refusedBySource, 0},
-		{publish, "unanswered with a live holder", body, 1},
-		{roleSend, "dispatch with no holder", notKept, 0},
-		{roleSend, "dispatch with no holder", admission, 1},
-		{roleSend, "dispatch kept for a time with a live holder", kept, 0},
-		{roleSend, "dispatch kept for a time with a live holder", admission, 1},
-		{directSend, "session", accepted, 0},
-		{directSend, "session", frame, 1},
-		{directSend, "dispatch", accepted, 0},
-		{directSend, "dispatch", admission, 1},
+		{publish, "session with a live holder", accepted, 0, transcriptHolder},
+		{publish, "session with a live holder", frame, 1, ""},
+		{publish, "daemon with a live holder", accepted, 0, transcriptHolder},
+		{publish, "daemon with a live holder", frame, 1, ""},
+		{publish, "dispatch with a live holder", accepted, 0, transcriptHolder},
+		{publish, "dispatch with a live holder", admission, 1, ""},
+		{publish, "dispatch kept for a time with a live holder", accepted, 0, transcriptHolder},
+		{publish, "dispatch kept for a time with a live holder", admission, 1, ""},
+		{publish, "unanswered with a live holder", refusedBySource, 0, ""},
+		{publish, "unanswered with a live holder", body, 1, ""},
+		{publish, "session with no holder", kept, 0, ""},
+		{publish, "session with no holder", keptLane, 1, ""},
+		{publish, "daemon with no holder", kept, 0, ""},
+		{publish, "daemon with no holder", keptLane, 1, ""},
+		{publish, "dispatch with no holder", kept, 0, ""},
+		{publish, "dispatch with no holder", admission, 1, ""},
+		{publish, "dispatch kept for a time with no holder", kept, 0, ""},
+		{publish, "dispatch kept for a time with no holder", admission, 1, ""},
+		{publish, "unanswered with no holder", refusedBySource, 0, ""},
+		{publish, "unanswered with no holder", body, 1, ""},
+		{roleSend, "dispatch with a live holder", kept, 0, transcriptHolder},
+		{roleSend, "dispatch with a live holder", admission, 1, ""},
+		{roleSend, "dispatch kept for a time with a live holder", kept, 0, transcriptHolder},
+		{roleSend, "dispatch kept for a time with a live holder", admission, 1, ""},
+		{roleSend, "dispatch with no holder", notKept, 0, ""},
+		{roleSend, "dispatch with no holder", admission, 1, ""},
+		{roleSend, "dispatch kept for a time with no holder", kept, 0, ""},
+		{roleSend, "dispatch kept for a time with no holder", admission, 1, ""},
+		{directSend, "session", accepted, 0, ""},
+		{directSend, "session", frame, 1, ""},
+		{directSend, "dispatch", accepted, 0, ""},
+		{directSend, "dispatch", admission, 1, ""},
 	}
 	for index, edge := range edges {
 		at := slices.IndexFunc(transcriptRouteSizes, func(size transcriptSize) bool { return size.off == edge.off })
 		if at < 0 {
 			t.Fatalf("no route size lies %d bytes past a bound's max", edge.off)
 		}
+		build, known := routeCases[edge.route]
+		if !known {
+			t.Fatalf("no route %q to build an edge on", edge.route)
+		}
 		size := transcriptRouteSizes[at]
-		name := edge.route + " of a " + edge.kind
+		article := "a "
+		if strings.ContainsAny(edge.kind[:1], "aeiou") {
+			article = "an "
+		}
+		name := edge.route + " of " + article + edge.kind
 		t.Run(name+" at "+size.name, func(t *testing.T) {
 			in := tr.input(index+1, "a "+name+" at "+size.name)
-			c := routeCases[edge.route](t, in, edge.kind)
+			c := build(t, in, edge.kind)
 			text := c.route.text(size, c.bounds...)
 			answer := c.post(t, "the input", text)
 			past := &bus.MessageTooLargeError{Size: transcriptCap + 1, MaxPayload: transcriptCap}
@@ -457,8 +482,21 @@ func TestTranscriptRouteBoundSizesAnInputToTheByte(t *testing.T) {
 					status = http.StatusAccepted
 				}
 				answer.requireStatus(t, "an input at the max", status)
-				if answer.Kept != (edge.want == kept) || answer.Holder != c.holder || answer.Duplicate {
-					t.Fatalf("an input at the max: want a new event %s with holder %q, got %s", edge.want, c.holder, answer.raw)
+				var named struct {
+					Recipient string `json:"recipient"`
+				}
+				if err := json.Unmarshal([]byte(answer.raw), &named); err != nil {
+					t.Fatalf("decode the answer to an input at the max: %v", err)
+				}
+				recipient := target
+				if edge.route == publish {
+					recipient = ""
+				}
+				if named.Recipient != recipient || answer.Duplicate {
+					t.Fatalf("an input at the max: want a new event for recipient %q, got %s", recipient, answer.raw)
+				}
+				if edge.route != directSend && (answer.Kept != (edge.want == kept) || answer.Holder != edge.holder) {
+					t.Fatalf("an input at the max: want kept=%t and holder %q, got %s", edge.want == kept, edge.holder, answer.raw)
 				}
 				var stored contracts.Envelope
 				if err := json.Unmarshal(c.route.last(t, c.lane).Data, &stored); err != nil {
