@@ -646,7 +646,15 @@ _BUILD_DATA = _LOCAL_BUILD_DATA + _BUILD_LABELS
 bun_script_test(
     name = "build",
     data = _BUILD_DATA,
-    script = "build:web",
+    command = [
+        "bash",
+        "-c",
+        "\n".join([
+            "set -o pipefail",
+            "printf 'census Vite begins %(%s)T\\n' -1",
+            "bun run build:web 2>&1 | while IFS= read -r line; do printf '%(%s)T %s\\n' -1 \"$line\"; done",
+        ]),
+    ],
     tags = ["resources:memory:3400"],
     tools = ["node"],
 )

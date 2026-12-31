@@ -339,6 +339,7 @@ async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
 // times, stepped with Previous and Next, scrolled with a thumb and panned inside two blocks.
 test("a swipe opens the next or the previous item @phone", async ({ baseURL }) => {
   test.slow();
+  const started = performance.now();
   const names = ["eastern", "northern", "western", "southern", "coastal"];
   const { asks, firstIssue } = await seedQuestions(names.length, (index) =>
     wideQuestion(names[index] ?? "")
@@ -355,10 +356,18 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
     );
     replyIds.push(replyRowId(thread));
   }
+  console.log("census swipe seed ms", performance.now() - started);
   const wide = asks[2] ?? "";
   for (const size of SWIPE_WINDOWS) {
     const named = `${size.width}x${size.height}`;
+    let last = performance.now();
+    const phase = (name: string) => {
+      const now = performance.now();
+      console.log("census swipe phase", named, name, now - last);
+      last = now;
+    };
     const own = await chromium.launch({ channel: "chromium" });
+    phase("launch");
     const context = await own.newContext({
       baseURL,
       hasTouch: true,
@@ -366,6 +375,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
     });
     await signIn(context, "alice");
     const page = await context.newPage();
+    phase("context and sign-in");
     try {
       await page.goto("/");
       await expect(
@@ -409,6 +419,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
 
       await page.goto(`/?item=${third}`);
       await opened("the third item is open", third);
+      phase("first loads");
       await swipeTo("left", "a swipe to the left opens the next item", fourth);
       await swipeTo("left", "a second swipe to the left opens the item after it", fifth);
       await swipeTo("right", "a swipe to the right opens the previous item", fourth);
@@ -419,6 +430,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       await opened("Next opens the item a swipe to the left opens", fourth);
       await strip.getByRole("button", { exact: true, name: "Previous item" }).click();
       await opened("Previous opens the item a swipe to the right opens", third);
+      phase("swipes and strip");
 
       await page.goto("/");
       await expect(page.locator("[data-inbox-row]")).toHaveCount(7);
@@ -462,6 +474,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
         );
         await expect(page).toHaveURL(firstAddress);
       });
+      phase("reply loads and back");
 
       // A thumb's scroll down - 320 px up the screen with the 60 px across its arc carries - moves
       // the item and opens nothing.
@@ -515,9 +528,11 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
           `${named}: the pan scrolled ${what}`
         ).toBeGreaterThan(0);
       }
+      phase("scroll and block pans");
     } finally {
       await context.close();
       await own.close();
+      phase("close");
     }
   }
 });

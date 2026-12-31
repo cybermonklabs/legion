@@ -648,8 +648,8 @@ function codexTests(group: "exec" | "terminal"): void {
         data(pty, data) {
           const text = new TextDecoder().decode(data)
           screen += text
-          if (text.includes("\u001b[6n")) pty.write("\u001b[1;1R")
-          if (text.includes("\u001b[c")) pty.write("\u001b[?1;2c")
+          if (text.includes("\^[[6n")) pty.write("\^[[1;1R")
+          if (text.includes("\^[[c")) pty.write("\^[[?1;2c")
         },
       })
       const child = Bun.spawn([binary(), ...args], {
@@ -1459,6 +1459,7 @@ function codexTests(group: "exec" | "terminal"): void {
     execTest?.(
       "real references: Codex real take survives 74h in fresh and cached old-cut hook lists, and its recorded take survives cleanup after 32 untouched days",
       async () => {
+        const started = performance.now()
         const setup = await realSetUp()
         const held = Promise.withResolvers<Record<string, unknown>[]>()
         const afterTool = Promise.withResolvers<Record<string, unknown>[]>()
@@ -1487,6 +1488,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await running.end()
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), inbox)).toBe("hook")
         await fileContaining(record.transcript_path as string, send.body)
+        console.log("census Codex retention take ms", performance.now() - started)
         respond = undefined
         await exerciseRealTakeRetention({
           host: "codex",
@@ -1497,12 +1499,16 @@ function codexTests(group: "exec" | "terminal"): void {
           items,
           takenId: send.id,
           async read(label) {
+            const reading = performance.now()
             const reader = setup.start(label, true)
             await reader.record()
+            const recorded = performance.now()
             await reader.end()
+            console.log("census Codex retention read ms", label, recorded - reading, performance.now() - recorded)
             return requests[reader.from] as ModelRequest
           },
           async sweep(label, gone) {
+            const sweeping = performance.now()
             const gate = Promise.withResolvers<Record<string, unknown>[]>()
             cleanup.push(async () => {
               gate.resolve(answer({ input: [] }))
@@ -1525,13 +1531,16 @@ function codexTests(group: "exec" | "terminal"): void {
                 throw new Error(`cleanup session exited ${ended}\n${await stdout}\n${await stderr}`)
               return requests[from]
             })
+            const requested = performance.now()
             await until(`production cleanup to remove ${gone}`, async () =>
               (await pathPresent(gone)) ? undefined : true,
             )
+            const removed = performance.now()
             gate.resolve(answer({ input: [] }))
             const exit = await child.exited
             if (exit !== 0)
               throw new Error(`cleanup Codex exited ${exit}\n${await stdout}\n${await stderr}`)
+            console.log("census Codex retention sweep ms", label, requested - sweeping, removed - requested, performance.now() - removed)
             respond = undefined
           },
         })

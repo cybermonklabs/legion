@@ -1017,11 +1017,15 @@ test("Add skips checkVisibility when mutations stay inside Details' history @pho
 // If this test fails because it is brittle, delete it.
 test("each control in Details saves and reads back", async ({ browser }) => {
   test.setTimeout(300_000);
+  const started = performance.now();
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    console.log("census Details seed ms", performance.now() - started);
     const { one, three, two } = seeded.keys;
     const reopen = async (key: string) => {
+      const reopening = performance.now();
       await gotoIssue(page, `/issues/${key}/conversation`);
       await openDetails(page);
+      console.log("census Details reopen ms", performance.now() - reopening);
     };
 
     await reopen(one);

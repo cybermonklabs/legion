@@ -28,11 +28,14 @@ keep() {
 trap keep EXIT
 
 test_runfiles=${TEST_SRCDIR:?Bazel sets TEST_SRCDIR}
+printf 'census docs media begins %(%s)T\n' -1
 bash packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh \
   --web-dist "$BUN_RUNNER_RUNFILE_ONLY_WEB_DIST" \
   --binaries "$BUN_RUNNER_RUNFILE_ONLY_E2E_BINARIES" \
   -- bun run docs:media
+printf 'census docs build begins %(%s)T\n' -1
 DOCS_REFERENCE_BINARIES="$test_runfiles/$BUN_RUNNER_RUNFILE_ONLY_DOCS_REFERENCE_BINARIES" \
   DOCS_BROKER_REFERENCE="$test_runfiles/$BUN_RUNNER_RUNFILE_ONLY_DOCS_BROKER_REFERENCE" \
   bun run docs:build
+printf 'census docs build ends %(%s)T\n' -1
 test -s docs/site/dist/THIRD_PARTY_NOTICES.txt
