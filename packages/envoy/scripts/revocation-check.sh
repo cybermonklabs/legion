@@ -15,7 +15,7 @@ HOLDER_SOURCE="$ENVOY_DIR/cmd/cipherd/testdata/released-scalar-client/main.go"
 . "$REPO_ROOT/scripts/e2e/lib/target-go.sh"
 
 usage() {
-  echo "usage: bash scripts/revocation-check.sh tokens|airlock|tenfold|loss|production|production-proof, with its inputs in variables (see scripts/README.md)" >&2
+  echo "usage: bash scripts/revocation-check.sh tokens|airlock|tenfold|production|production-proof, with its inputs in variables (see scripts/README.md)" >&2
   exit 2
 }
 refuse() {
@@ -41,7 +41,6 @@ production() {
   done
   [ -z "${REVOCATION_CHECK_CONTROL:-}" ] || refuse "production mode takes no negative control"
   [ -z "${REVOCATION_CHECK_SCALAR_SECONDS:-}" ] || refuse "REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone"
-  [ -z "${REVOCATION_CHECK_TOKENS:-}" ] || refuse "REVOCATION_CHECK_TOKENS is an input of loss mode alone"
   [ -n "${REVOCATION_CHECK_SUMMARY:-}" ] || refuse "set REVOCATION_CHECK_SUMMARY"
   [ ! -s "$REVOCATION_CHECK_SUMMARY" ] || refuse "REVOCATION_CHECK_SUMMARY already holds rows"
   [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] || refuse "set TMPDIR to a directory for the build"
@@ -91,12 +90,6 @@ tenfold)
   EDGE_ROLE=""
   RUN_DEFAULT=3600
   ;;
-loss)
-  CONTROLS=""
-  ROLES=(candidate-a candidate-b)
-  EDGE_ROLE=""
-  RUN_DEFAULT=3600
-  ;;
 production-proof)
   CONTROLS="baseline"
   ROLES=(candidate)
@@ -115,9 +108,6 @@ RUN_SECONDS="${REVOCATION_CHECK_RUN_SECONDS:-$RUN_DEFAULT}"
 SCALAR_SECONDS="${REVOCATION_CHECK_SCALAR_SECONDS:-}"
 [ -z "$SCALAR_SECONDS" ] || [ "$MODE" = tenfold ] || refuse "REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone"
 [[ "$SCALAR_SECONDS" =~ ^[68]?$ ]] || refuse "REVOCATION_CHECK_SCALAR_SECONDS must be 8 or 6, not '$SCALAR_SECONDS'"
-TOKENS="${REVOCATION_CHECK_TOKENS:-}"
-[ -z "$TOKENS" ] || [ "$MODE" = loss ] || refuse "REVOCATION_CHECK_TOKENS is an input of loss mode alone"
-[[ "$TOKENS" =~ ^([1-9][0-9]*)?$ ]] || refuse "REVOCATION_CHECK_TOKENS must be a whole number of tokens, not '$TOKENS'"
 NEEDS_BASELINE=false
 if [ "$MODE" = tokens ] || [ "$CONTROL" = baseline ]; then
   NEEDS_BASELINE=true
@@ -382,12 +372,6 @@ fi
 (cd "$ENVOY_DIR" && go build "${probe_flags[@]}" -ldflags "$probe_ldflags" -o "$BIN/revocation-probe" ./scripts/testdata/revocation-probe) ||
   stack_failed "the probe did not build from this checkout"
 
-if [ "$MODE" = loss ]; then
-  echo "revocation-check: building dispatch and the listener from this checkout..." >&2
-  (cd "$ENVOY_DIR" && go build -o "$BIN/" ./cmd/dispatch ./cmd/listener) ||
-    stack_failed "dispatch and the listener did not build from this checkout"
-fi
-
 if [ "$MODE" = tokens ]; then
   echo "revocation-check: building the candidate's holder from this checkout and the baseline's from $CIPHER_BASELINE_COMMIT..." >&2
   (cd "$ENVOY_DIR" && go build -trimpath -ldflags "-X main.releaseCommit=$CIPHER_COMMIT -X main.releaseVersion=candidate" \
@@ -513,12 +497,6 @@ for role in "${ROLES[@]}"; do
   fi
 done
 PROBE_ROLE="${ROLES[0]}"
-DISPATCH_DATABASE_URL=""
-if [ "$MODE" = loss ]; then
-  create_database "revocation_loss_${RUN_SUFFIX}_dispatch" ||
-    stack_failed "Dispatch's database was not created on $(pg_url_without_password "$POSTGRES_SERVER")"
-  DISPATCH_DATABASE_URL="$DATABASE_URL_OF"
-fi
 
 roles_json="$(for role in "${ROLES[@]}"; do
   jq -nc --arg role "$role" --arg identity "${ROLE_IDENTITY[$role]}" --arg binary "${ROLE_BINARY[$role]}" \
@@ -537,14 +515,11 @@ probe_args=("$MODE" --dir "$PROBE_DIR" --summary "$SUMMARY" --head "$CIPHER_COMM
 [ "$NEEDS_BASELINE" = false ] || probe_args+=(--baseline "$CIPHER_BASELINE_COMMIT")
 [ "$MODE" != airlock ] || probe_args+=(--watch-interval "$WATCH_INTERVAL")
 [ -z "$SCALAR_SECONDS" ] || probe_args+=(--scalar-cycle "${SCALAR_SECONDS}s")
-[ -z "$TOKENS" ] || probe_args+=(--tokens "$TOKENS")
-[ "$MODE" != loss ] || probe_args+=(--dispatch-binary "$BIN/dispatch" --listener-binary "$BIN/listener")
 if [ "$MODE" = tokens ]; then
   probe_args+=(--cipher-binary "$CANDIDATE_ROLE_BINARY" --candidate-holder "$BIN/candidate-holder" --baseline-holder "$BIN/baseline-holder")
 fi
 REVOCATION_PROBE_DATABASE_URL="${ROLE_DATABASE_URL[$PROBE_ROLE]}" REVOCATION_PROBE_ADMIN_DATABASE_URL="$ADMIN_URL" \
   REVOCATION_PROBE_DATABASE="${ROLE_DATABASE[$PROBE_ROLE]}" REVOCATION_PROBE_SCRIPT="$SCRIPT_DIR/revocation-check.sh" \
-  REVOCATION_PROBE_DISPATCH_DATABASE_URL="$DISPATCH_DATABASE_URL" \
   "$BIN/revocation-probe" "${probe_args[@]}" 2>"$WORK/probe.log" &
 PROBE_PID=$!
 waited=0

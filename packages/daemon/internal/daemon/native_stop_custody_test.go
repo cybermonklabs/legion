@@ -48,7 +48,7 @@ func nativeStopQueue(t *testing.T, pool *store.Pool, records record.Store, board
 	t.Helper()
 	w := &workflowRuntime{pool: pool, dispatch: board, dispatchProject: "LEGION", projectID: "legion", records: records,
 		log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

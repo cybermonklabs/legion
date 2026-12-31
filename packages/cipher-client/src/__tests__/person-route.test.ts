@@ -1,19 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { calculateJwkThumbprint, compactVerify, importJWK, type JWK } from "jose";
 import { serveMetadataIdentity } from "../../test/metadata-server";
-import {
-  boxes,
-  CLIENT_ID,
-  MACHINE_SESSION,
-  signedIn,
-  signInPath,
-  stubIssuer,
-} from "../../test/sign-ins";
+import { boxes, CLIENT_ID, MACHINE_SESSION, signedIn, stubIssuer } from "../../test/sign-ins";
 import { type BrokerEnvironment, brokerTokenClient, PROJECTS_VAR } from "../environment";
 import { SettingError } from "../error-text";
 import {
@@ -27,10 +20,8 @@ import {
   signInSessionName,
 } from "../signins";
 import type { BrokerTokenClient } from "../token-client";
-import { isFinalRefusal, ProjectsRequiredError } from "../token-errors";
 import {
   ACTOR_TOKEN_TYPE_MACHINE,
-  ANSWER_PROJECTS_REQUIRED,
   FORM_AS_OF,
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
@@ -42,7 +33,7 @@ import {
   SUBJECT_TOKEN_TYPE_PERSON,
   TOKEN_PATH,
 } from "../wire";
-import { accepted, refusalOf as errorOf, stubBroker } from "./stub";
+import { accepted, stubBroker } from "./stub";
 
 const PERSON = "ada@example.com";
 const MACHINE_TOKEN = fixtureSecret("machine");
@@ -102,37 +93,6 @@ test("a person's trade names the projects AGENT_SECRETS_PROJECTS lists, sorted, 
   await (await clientOf(env, "ses_01a9")).token();
   expect(broker.trades.map((trade) => trade.form.get(FORM_PROJECTS))).toEqual(["PRIV PUB", null]);
   expect((await refusalOf({ ...env, [PROJECTS_VAR]: "priv" }))?.message).toContain(PROJECTS_VAR);
-});
-
-test("a restricted member's trade that names no project fails for good and says what to set, and with a project the same sign-in trades at once", async () => {
-  const broker = stubBroker((trade, count) => ({
-    body: {
-      ...accepted(`broker-token-${count}`, 600),
-      ...(trade.form.has(FORM_PROJECTS) ? {} : { [ANSWER_PROJECTS_REQUIRED]: true }),
-    },
-  }));
-  const issuer = await stubIssuer({ clientId: CLIENT_ID, person: PERSON });
-  stops.push(broker.stop, issuer.stop);
-  const env = await box(broker.url, issuer.url, [await signedIn(PERSON, { client_id: CLIENT_ID })]);
-  const kept = signInPath(env[SIGNIN_DIR_VAR] as string, PERSON);
-  const before = await readFile(kept, "utf8");
-  const unnamed = await clientOf(env, "ses_01a9");
-
-  const failed = await errorOf(() => unnamed.token());
-  expect(failed).toBeInstanceOf(ProjectsRequiredError);
-  expect(isFinalRefusal(failed)).toBe(true);
-  expect(failed?.message).toBe(
-    `the secrets broker answered ${PERSON}'s sign-in on this machine a token that has already ended: the sign-in names no project, and its person is a restricted member, who sees only the projects that name them: set ${PROJECTS_VAR} to those that this session works on`
-  );
-  expect(await errorOf(() => unnamed.token())).toBe(failed);
-  expect(broker.trades).toHaveLength(1);
-
-  const named = await clientOf({ ...env, [PROJECTS_VAR]: "PRIV" }, "ses_01a9");
-  expect((await named.token()).accessToken).toBe("broker-token-2");
-  expect(await readFile(kept, "utf8")).toBe(before);
-  const [first, second] = broker.trades;
-  expect(second?.form.get(FORM_PROJECTS)).toBe("PRIV");
-  expect(second?.proofHeader.jwk).toEqual(first?.proofHeader.jwk);
 });
 
 // If this test fails because it is brittle, delete it.

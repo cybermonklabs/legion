@@ -15,6 +15,11 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 	if err != nil {
 		return nil, err
 	}
+	contextID := strings.Repeat("0", 64)
+	roleSession, err := RoleSession(sessionID, contextID)
+	if err != nil {
+		return nil, err
+	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
@@ -30,13 +35,17 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"ClickHouse()":        ClickHouse(),
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),
+		"CatchupStore()":      CatchupStore(),
+		"CatchupAnswer()":     CatchupAnswer(),
 		"CaptureRead()":       CaptureRead(),
+		"RoleService()":       RoleService(),
+		"RolePassListener()":  RolePassListener(),
+		"RoleStorage()":       RoleStorage(),
 		"AuditRead()":         AuditRead(),
 		"AuditDrill()":        AuditDrill(),
 		"AuditDrillControl()": AuditDrillControl(),
 		"HoldProbe()":         HoldProbe(),
 		"HoldCensus()":        HoldCensus(),
-		"ConnectionCut()":     ConnectionCut(),
 		"HeldDaemon()":        HeldDaemon(),
 		"HeldSession()":       HeldSession(),
 		"HeldAPI(Measure())":  HeldAPI(Measure()),
@@ -48,6 +57,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
 	}
 	grants["Session("+sessionID+")"] = session
+	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
 	grants["ProofFrontier("+list+")"] = frontier
 	scoped, err := WithinProjects(Daemon(), projects, daemonAccount)
 	if err != nil {
@@ -86,6 +96,10 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		grants["Dispatch("+id+")"] = Dispatch(id, storeWords)
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
+		// A machine id that is not one subject token gives a Dispatch no caller at the role service.
+		if roleDispatch, err := RoleDispatch(id); err == nil {
+			grants["RoleDispatch("+id+")"] = roleDispatch
+		}
 	}
 	return grants, nil
 }

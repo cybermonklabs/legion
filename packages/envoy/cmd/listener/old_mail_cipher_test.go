@@ -33,7 +33,6 @@ import (
 type mailCipher struct {
 	dispatch  *projectaccesstest.Server
 	provider  *oauth.Provider
-	store     *oauthstore.Store
 	cipherURL string
 	tokens    *brokerTokens
 }
@@ -96,7 +95,7 @@ func startMailCipher(t *testing.T, now func() time.Time) *mailCipher {
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
 	t.Cleanup(server.Close)
-	return &mailCipher{dispatch: dispatch, provider: provider, store: tokens, cipherURL: server.URL,
+	return &mailCipher{dispatch: dispatch, provider: provider, cipherURL: server.URL,
 		tokens: listenerBrokerTokensOver(t, server.URL, &spentProofsInMemory{}, func(o *ciphertoken.Options) {
 			o.AsksCurrentProjects, o.Now = true, now
 		})}
@@ -151,10 +150,10 @@ func (r *cipherMailRig) mintPerson(t *testing.T, person, sessionID string, proje
 
 func (c *mailCipher) mintFor(t *testing.T, jkt, principal string, claims oauthwire.Claims) string {
 	t.Helper()
-	token, err := c.provider.MintGrantToken(t.Context(), storetest.Grant(t, c.store, oauthstore.MintedGrant{
+	token, err := c.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
 		ID: claims.Session, Session: claims.Session, Principal: principal, Subject: principal,
 		ExpiresAt: time.Now().Add(time.Hour), Claims: claims,
-	}), jkt)
+	}, jkt)
 	if err != nil {
 		t.Fatal(err)
 	}

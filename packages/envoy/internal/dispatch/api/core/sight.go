@@ -87,9 +87,9 @@ func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
 	lazy.hold.Store(&viewer)
 }
 
-func ListedCredential(ctx context.Context, caller ProjectTie) access.Credential {
+func ListedCredential(ctx context.Context, caller string) access.Credential {
 	viewer, _ := ViewerFrom(ctx)
-	return caller.Credential(viewer.Restricted)
+	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
 }
 
 func ViewerHidesRows(ctx context.Context) bool {
@@ -116,6 +116,17 @@ func SeenProjects(ctx context.Context, named []string) []string {
 		return append([]string{}, viewer.Sees...)
 	}
 	return slices.DeleteFunc(append([]string{}, named...), func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+}
+
+// ProjectRowsSeen is what a statement that binds no argument adds to its where clause to keep only the rows whose
+// project the caller sees, with the argument that this binds. column names a row's project. While no project is
+// private it adds nothing.
+func ProjectRowsSeen(ctx context.Context, column string) (string, []any) {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return "", nil
+	}
+	return " and " + access.ProjectClause(column, "$1"), []any{access.VisibilityArgument(viewer)}
 }
 
 func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {

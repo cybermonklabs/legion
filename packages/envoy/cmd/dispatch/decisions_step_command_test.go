@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchlog/dispatchlogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -76,6 +77,9 @@ func TestConvertDecisionsNamesAnIssueItLeavesForItsBlockIndexAndExitsOne(t *test
 		if code != 1 || !strings.Contains(stdout, "convert-decisions: issue=LEFT-1 left: ") || strings.Contains(stdout, "issues=0") {
 			t.Errorf("%v over a project whose issue owes its block index exited %d and printed %q (stderr %q); want exit 1, a line saying it left LEFT-1, and no issues=0",
 				args, code, stdout, stderr)
+		}
+		if len(dispatchlogtest.CloudLines(t, stderr)) == 0 {
+			t.Errorf("%v logged no line on stderr, want the step's lines about LEFT-1", args)
 		}
 	}
 }

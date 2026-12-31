@@ -124,9 +124,8 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. LostProjects is a broker token that listed projects and may reach none of them any
-// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
-// this package's callers and its tests rely on.
+// only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
+// tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -145,7 +144,6 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
-	LostProjects         bool
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -253,8 +251,12 @@ var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// AtOwnSignIn is a person at their own sign-in (access.AtOwnSignIn): what is shown to the person who
+// made it is shown to this viewer alone, and not to an agent or a personal token of that person. It
+// is false for the viewer of a stored row's author (access.RecordedViewer), whom no request proves.
 type Viewer struct {
 	Person, Session string
+	AtOwnSignIn     bool
 	Restricted      bool
 	Open            bool
 	All             bool
