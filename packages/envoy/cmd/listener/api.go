@@ -1534,6 +1534,9 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
+		if query.Limit > 0 && len(entries) > query.Limit {
+			entries = entries[:query.Limit]
+		}
 		for _, entry := range entries {
 			if !strings.Contains(entry.Dir, query.Dir) || !strings.Contains(entry.Title, query.Title) {
 				continue
