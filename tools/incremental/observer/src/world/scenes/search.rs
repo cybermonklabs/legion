@@ -855,9 +855,9 @@ fn play(case: &Case, alone: &Path, layout: &BTreeMap<PathBuf, What>, log: Option
                 let _ = done.send(());
             });
             // A change of the work that waits for the lock is told by a short wait; any other waits out the limit only on a fault.
-            // So is one of the unit itself that waits until the call which came first is over.
+            // So is one of the unit itself, or of no unit, that waits until the call which came first is over.
             let began = Instant::now();
-            let waits = || case.by == Changer::Itself && order::scene::has_waited_for(tid, Duration::from_millis(20));
+            let waits = || case.by != Changer::Stranger && order::scene::has_waited_for(tid, Duration::from_millis(20));
             let limit = if is_locked && case.by != Changer::Stranger { Duration::from_millis(100) } else { LIMIT };
             let is_in = loop {
                 if is_done.recv_timeout(Duration::from_millis(2)).is_ok() {
@@ -1719,11 +1719,12 @@ fn a_look_that_a_change_overtakes_is_not_kept_wrongly_anywhere_on_the_grid() {
             let why = outcome.why.as_deref().unwrap_or("");
             let why = why.replace(&format!("{}/", std::env::temp_dir().display()), "");
             println!(
-                "grid {position}: held {}, kept {}, wrong {} {why}{}",
+                "grid {position}: held {}, kept {}, wrong {} {why}{} [{}]",
                 outcome.held,
                 outcome.kept,
                 outcome.wrong.is_some(),
-                outcome.facts
+                outcome.facts,
+                cell.text()
             );
         }
         if let Some(gap) = case.named_gap().filter(|_| outcome.wrong.is_some()) {
