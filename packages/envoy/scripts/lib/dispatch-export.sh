@@ -25,7 +25,10 @@ get() {
   local _get_status
   _get_status="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
     --retry-connrefused --max-time 120 \
-    -H "@$workdir/auth" -D "$workdir/headers" -o "$workdir/body" -w '%{http_code}' "${base}$1")"
+    -H "@$workdir/auth" -D "$workdir/headers" -o "$workdir/body" -w '%{http_code}' "${base}$1")" || {
+    printf 'GET %s failed before its answer was whole\n' "$1" >&2
+    return 1
+  }
   case "$_get_status" in
     2??)
       if attachment "$workdir/headers"; then
@@ -33,6 +36,10 @@ get() {
           "$1" "$_get_status" >&2
         return 1
       fi
+      jq -e 'true' "$workdir/body" >/dev/null || {
+        printf 'GET %s answered %s with no whole JSON\n' "$1" "$_get_status" >&2
+        return 1
+      }
       cat "$workdir/body"
       ;;
     404)
@@ -115,12 +122,14 @@ read_issue() {
   if [[ -n "$_issue_spec" ]]; then
     list_rows "/artifacts/$(uri "$_issue_spec")/versions" number "$workdir/spec_versions" || return
   fi
-  jq --slurpfile versions "$workdir/spec_versions" "$2" "$workdir/issue" >"$workdir/issues/$1.json"
+  # shellcheck disable=SC2016 # $versions is jq's variable, not a shell expansion
+  jq --slurpfile versions "$workdir/spec_versions" "$times($2)"' + {last_seq, spec_artifact: .primary_artifact_id,
+    versions: [$versions[] | {number, created_at: (.created_at | t)}]}' "$workdir/issue" >"$workdir/issues/$1.json"
 }
 
 list_events() {
   local _events_end
-  _events_end="$(jq '.last_seq + 1' "$workdir/issues/$1.json")" || return
+  _events_end="$(jq '(.last_seq | tonumber) + 1' "$workdir/issues/$1.json")" || return
   list_rows "/issues/$(uri "$1")/events?sort=seq&before=${_events_end}" seq "$2"
 }
 

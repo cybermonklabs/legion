@@ -18,10 +18,7 @@ mkdir "$workdir/issues"
 
 list_issue_keys "$project" "$workdir/keys"
 
-# shellcheck disable=SC2016 # $versions is jq's variable, not a shell expansion
-readonly issue_summary="$times"'{key, title, created_at: (.created_at | t), updated_at: (.updated_at | t), closed_at: (.closed_at | t), status, project, last_seq,
-  spec_artifact: .primary_artifact_id,
-  versions: [$versions[] | {number, created_at: (.created_at | t)}]}'
+readonly issue_summary='{key, title, created_at: (.created_at | t), updated_at: (.updated_at | t), closed_at: (.closed_at | t), status, project}'
 while read -r key; do
   read_issue "$key" "$issue_summary"
 done <"$workdir/keys"

@@ -3251,18 +3251,16 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
 The file is production data: it is written with mode 600 and never committed.
 
 Both exports, this one and `near-copy-replay.sh`, read `/api/v2` through
-`lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
-attachment`, in any letter case and with any parameters), a stored file's bytes: the export then
-stops, naming the read, and writes no file. So does a version answer with no `markdown` string; a
-version whose markdown is `""` is exported as `""`.
+`lib/dispatch-export.sh`. An export stops, naming the read, and writes no file when an answer breaks
+off, is no whole JSON or is an attachment (`Content-Disposition: attachment`, a stored file's
+bytes), and when a version has no `markdown` string. A version whose markdown is `""` is exported as
+`""`.
 
-Its `list_rows` reads a list whole, 200 rows a page, and each page begins with the last row of the
-page before it. The export stops, naming the list, and writes no file when those two rows differ,
-when the list ends before its `total`, when its `total` changes between two pages, or when its pages
-repeat a row. The issue list is sorted by status, so a new issue or a changed status can stop the
-export while it reads that list, which it does first: run it again. An issue's events are read up to
-the `last_seq` that the issue's own read gave, so a later event does not stop the export and is not
-in it. No test runs the two exports.
+`list_rows` reads a list whole, 200 rows a page, and each page begins with the last row of the page
+before it. The export also stops when the list changed between two pages: the two are not the same
+row, the `total` differs, or a row comes twice. The issue list is sorted by status and rank, so a new
+issue, a changed status or a changed rank can stop the export at its start: run it again. An issue's
+events are read up to the `last_seq` that the issue's own read gave.
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 

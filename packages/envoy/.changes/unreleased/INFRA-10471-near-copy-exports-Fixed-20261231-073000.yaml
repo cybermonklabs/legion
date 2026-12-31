@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `near-copy-replay.sh` and `related-recall.sh` stop, naming the read, when an answer breaks off or is
+  no whole JSON. Before, an events read that broke off gave an issue the history of the issue read
+  before it. Both read Dispatch at `/api/v2`.
+time: 2026-12-31T07:30:00Z
+custom:
+  Issue: INFRA-10471
