@@ -126,7 +126,7 @@ FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e790
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 LABEL org.cybermonklabs.envoy.role-rules=0
-LABEL org.cybermonklabs.envoy.login-levels='{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}}]}'
+LABEL org.cybermonklabs.envoy.login-levels='{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}},{"level":3,"settings":{}}]}'
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/* \
     && groupadd -r envoy && useradd -r -g envoy envoy \

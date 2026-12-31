@@ -38,6 +38,7 @@ go_library(
         "role_calls_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
+        "role_pass.go",
         "role_push.go",
         "role_service.go",
         "role_service_generated.go",
@@ -83,6 +84,7 @@ go_test(
         "role_chain_vectors_test.go",
         "role_lease_read_vectors_test.go",
         "role_pass_test.go",
+        "role_pass_vectors_test.go",
         "role_push_vectors_test.go",
         "role_service_vectors_test.go",
         "session_list_vectors_test.go",
@@ -116,6 +118,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/role-calls.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-pass.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-push.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-service.json",  # keep
         "//packages/contracts:fixtures/envoy-native/session-list.json",  # keep
