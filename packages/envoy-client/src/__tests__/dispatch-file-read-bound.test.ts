@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { closeSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
@@ -127,6 +127,22 @@ describe("the -file flags that the tool schemas name", () => {
       expect({ read, problems: whole.length }, label).toEqual({ read: [bytes], problems: under });
     }
   });
+
+  // SLOW(>=2s): the reads across all schema flags take about 344 MiB from a sparse file.
+  test("each file flag refuses a 1 TiB sparse regular file with its own bound", () => {
+    const sparse = join(makeDirectory(), "sparse");
+    writeFileSync(sparse, "");
+    truncateSync(sparse, 2 ** 40);
+    for (const { words, flag, label } of schemaFileFlags()) {
+      const [, text] = boundOf(label);
+      const parsed = parseCommand([...words, flag, sparse], { readText: readFileText });
+      const problems = parsed.kind === "refused" ? parsed.problems : [];
+      expect(
+        problems.filter((problem) => problem.includes(flag) && problem.includes(text)),
+        label
+      ).toHaveLength(1);
+    }
+  }, 15_000);
 
   test("every flag whose bare - refusal names a -file twin has that twin", () => {
     let pointed = 0;
