@@ -274,7 +274,7 @@ func (r *rig) plant(session string, list listentry.List) uint64 {
 func (r *rig) handover(session, to string, cameBy uint64) listentry.List {
 	r.t.Helper()
 	list := listentry.List{
-		ContextID: callerOf(r.t, session, fullScope).ContextID, Scope: textOf(r.t, fullScope), Owner: fullScope.Owner,
+		ContextID: callerOf(r.t, session, fullScope).ContextID, Scope: textOf(r.t, fullScope),
 		ListID: newID(), Topics: []string{ownTopic}, TakenOff: map[string][]string{},
 		Handover: &listentry.HandoverTo{To: to, Since: 1, OfList: 1, OfWrite: ownWrite},
 	}

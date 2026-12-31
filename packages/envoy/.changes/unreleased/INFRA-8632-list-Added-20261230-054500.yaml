@@ -3,9 +3,9 @@ body: |-
   Envoy's read service answers the call `list`, by which a session of the native path says what it
   follows, and tells a heartbeat that carries a `mail` part how the session's list and its newest
   copy stand. It keeps each list in the log and a copy of it in `envoy_session_records`, writes each
-  list again every 6 hours while its session is present or suspended, and compares all lists with the
-  log after one of the two stores has a new identity. On a hub that has no `envoy_session_records`
-  yet it serves the presences alone, and begins with the mail once that store is made.
+  list again every 6 hours while its session is present, and compares all lists with the log after
+  one of the two stores has a new identity. On a hub that has no `envoy_session_records` yet it
+  serves the presences alone, and begins with the mail once that store is made.
   Its login `catchup-store` may also read the presences: `$JS.API.STREAM.INFO.KV_envoy_presence` and
   `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, each by its exact name. No other login gets a right.
   Eleven alerts are new: `envoy_catchup_lists_failed`, `envoy_catchup_lists_uncompared`,

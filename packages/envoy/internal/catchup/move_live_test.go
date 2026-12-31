@@ -85,10 +85,7 @@ func TestTheServicesPartOfAMove(t *testing.T) {
 		h := startMailHub(t, session)
 		var moved moves
 		r := h.run(runsAs{duties: true, prepare: moved.plant})
-		h.suspends(session)
-		owned := fullScope
-		owned.Owner = marksOwner
-		program := h.session(session).with(owned)
+		program := h.session(session)
 		h.grows(start)
 		h.copies(session, oldCopy, 3)
 		key, err := native.TransferKey(session)
@@ -119,6 +116,7 @@ func TestTheServicesPartOfAMove(t *testing.T) {
 		program.ask(native.SessionListStatusStored, startOn(baseOf(second.List)))
 		h.requireStart(session, start)
 		h.fanoutReads(session)
+		program.beats(native.HeartbeatMailRequest{})
 		r.clock.Advance(6 * time.Hour)
 		h.comes("the list to be renewed", r, func() bool { return h.lastEntry(session).List.FirstSeq != nil })
 		h.requireStart(session, start)

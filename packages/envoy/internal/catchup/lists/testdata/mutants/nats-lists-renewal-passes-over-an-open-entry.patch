@@ -3,8 +3,8 @@
 # must fail: TestARenewalFinishesAnEntryThatIsBeingWritten
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -60,7 +60,7 @@
- 		}
+@@ -52,7 +52,7 @@
+ 		facts.LastPresent = seen.Last.UnixMilli()
  	}
  	due, written := mailrules.RenewList(facts), at.Value.StoredAt
 -	if due || held.Writing != nil {

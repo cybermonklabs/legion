@@ -69,16 +69,12 @@ func TestALeftSessionsListIsWrittenOnceMore(t *testing.T) {
 	keeper := &counted{renewer: only.keeper(), times: map[string]int{}}
 	left := map[string]lists.Attendance{}
 	unread := errors.New("the presence cannot be read")
-	for _, session := range []string{"ses_ended", "ses_silent", "ses_marked", "ses_mark_unread", "ses_away", "ses_presence_unread"} {
+	for _, session := range []string{"ses_ended", "ses_silent", "ses_away", "ses_presence_unread"} {
 		written := hub.follow(t, session, nil)
 		left[session] = lists.Attendance{Last: written.Add(time.Millisecond)}
 	}
 	hub.places(t, "1")
 	left["ses_away"] = lists.Attendance{Present: true}
-	mark, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: writeID(1), At: time.Unix(1798525300, 0).UTC(), Host: "host-a", Title: "suspended"})
-	require.NoError(t, err)
-	hub.mark(t, "ses_marked", mark)
-	hub.mark(t, "ses_mark_unread", []byte(`{"v":99}`))
 	var gone atomic.Bool
 	seen := func(_ context.Context, session string) (lists.Attendance, error) {
 		switch {
@@ -109,8 +105,8 @@ func TestALeftSessionsListIsWrittenOnceMore(t *testing.T) {
 
 	only.step(6 * time.Hour)
 	only.pass(t)
-	require.Equal(t, map[string]int{"ses_ended": 1, "ses_silent": 1, "ses_marked": 1, "ses_mark_unread": 1, "ses_away": 1, "ses_presence_unread": 1}, keeper.renewed(),
-		"a list lives on while its session is marked, or while nobody can tell that it has left")
+	require.Equal(t, map[string]int{"ses_ended": 1, "ses_silent": 1, "ses_away": 1, "ses_presence_unread": 1}, keeper.renewed(),
+		"a list lives on while its session is present, or while nobody can tell that it has left")
 }
 
 func TestAPassReadsTheReplacedNamesOfThoseThatHaveSome(t *testing.T) {

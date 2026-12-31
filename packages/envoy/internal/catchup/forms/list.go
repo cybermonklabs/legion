@@ -169,10 +169,9 @@ func Current(entry mailrules.ListEntry, stored listentry.List, rights mailrules.
 }
 
 // Author is what a call adds to a list beside its topics. Where the service writes by no rights of a call, as for an
-// own end or a topic that is closed now, Scope and Owner are those of the list before.
+// own end or a topic that is closed now, Scope is that of the list before.
 type Author struct {
 	Scope   json.RawMessage
-	Owner   string
 	SignIn  bool
 	RestsOn *uint64
 }
@@ -186,7 +185,7 @@ func Body(before *listentry.List, next mailrules.List, by Author) listentry.List
 		list = *before
 	}
 	list.ContextID, list.ListID = next.ContextID, next.ListID
-	list.Scope, list.Owner, list.SignIn, list.RestsOn = by.Scope, by.Owner, by.SignIn, by.RestsOn
+	list.Scope, list.SignIn, list.RestsOn = by.Scope, by.SignIn, by.RestsOn
 	list.FirstSeq, list.FirstWrite = nil, ""
 	list.Handover, list.LeftBy, list.Ended = nil, nil, ""
 	if next.Kind == "session_end" {

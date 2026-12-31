@@ -186,7 +186,7 @@ func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision
 	if came.First {
 		next.From = came.From
 	}
-	by := forms.Author{Scope: scope, Owner: c.caller.Scope.Owner, SignIn: c.request.Start}
+	by := forms.Author{Scope: scope, SignIn: c.request.Start}
 	if !c.request.Whole {
 		by.RestsOn = mailrules.HeartbeatListSequence(lastEntry(at, mailrules.ListRights{}))
 	}

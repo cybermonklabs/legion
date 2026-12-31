@@ -48,8 +48,6 @@ func mailStores(t *testing.T, h *hub) {
 	files := func(name, subjects string, perSubject int64) natsgo.StreamConfig {
 		return natsgo.StreamConfig{Name: name, Subjects: []string{subjects}, Storage: natsgo.FileStorage, Replicas: 3, MaxMsgsPerSubject: perSubject}
 	}
-	marks, err := topology.SessionMarks("marks-a")
-	require.NoError(t, err)
 	for _, made := range []struct {
 		identity string
 		config   natsgo.StreamConfig
@@ -58,7 +56,6 @@ func mailStores(t *testing.T, h *hub) {
 		{"mail-a", files(native.MailboxStream, "mailbox.>", 0)},
 		{recordsID, topology.SessionRecords().Config()},
 		{fanoutID, files("KV_"+native.FanoutBucket, fanoutKey+">", 1)},
-		{"marks-a", marks.Config()},
 		{"private-a", files("KV_"+bus.PrivateProjectsBucket, "$KV."+bus.PrivateProjectsBucket+".>", 1)},
 		{"transfers-a", files("KV_"+native.TransfersBucket, "$KV."+native.TransfersBucket+".>", 1)},
 	} {
@@ -70,7 +67,7 @@ func mailStores(t *testing.T, h *hub) {
 		h.putFanout(t, lossKey(t, store), native.FanoutLoss{Value: lossValue, At: 1, StreamID: stream}.Encode)
 	}
 	h.fanoutPasses(t, 0)
-	_, err = kvpublish.Update(testnats.Context(t), h.admin, "$KV."+bus.PrivateProjectsBucket+"."+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"), 0)
+	_, err := kvpublish.Update(testnats.Context(t), h.admin, "$KV."+bus.PrivateProjectsBucket+"."+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"), 0)
 	require.NoError(t, err)
 }
 
@@ -136,7 +133,7 @@ func (h *hub) follow(t *testing.T, session, to string, newest uint64) {
 	rights, err := native.EncodeTokenAnswer(scope)
 	require.NoError(t, err)
 	list := listentry.List{
-		ContextID: id, Scope: rights, Owner: scope.Owner, ListID: newRequestID(), Topics: []string{"notifications.dispatch.issue.ALPHA.>"},
+		ContextID: id, Scope: rights, ListID: newRequestID(), Topics: []string{"notifications.dispatch.issue.ALPHA.>"},
 		TakenOff: map[string][]string{}, SignIn: true,
 	}
 	write := newRequestID()

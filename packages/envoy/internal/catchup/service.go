@@ -136,7 +136,7 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		return bus.NewHubGate(natsversion.ServiceCatchUp, connections...)
 	}
 	s.keeper = lists.NewKeeper(lists.Settings{
-		Clock: c, Owners: settings.MarkOwners, Found: s.found, Wanted: s.wanted.Ask,
+		Clock: c, Found: s.found, Wanted: s.wanted.Ask,
 		Done: func(d lists.Did) { s.series.lists.Inc(string(d)) },
 	})
 	s.calls = calls.New(calls.Settings{

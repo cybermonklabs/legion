@@ -62,7 +62,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Two duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
-  `duty.renewal` writes each list again every 6 hours while its session is present or marked as suspended, and once more after the session has gone, since what the log and the records hold ends after 72 hours.
+  `duty.renewal` writes each list again every 6 hours while its session is present, and once more after the session has gone, since what the log and the records hold ends after 72 hours.
   Each of its passes also finishes the entries that still stand in a copy as being written after 5 seconds: such a copy looks as young as its entry, so its age asks for no renewal.
   `duty.lists` compares every list with the log after the log or the records have a new identity.
 

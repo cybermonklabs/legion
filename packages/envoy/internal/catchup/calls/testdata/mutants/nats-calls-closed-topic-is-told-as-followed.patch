@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
 @@ -77,7 +77,7 @@
- 			List: forms.Body(&list, next, forms.Author{Scope: list.Scope, Owner: list.Owner, RestsOn: restsOn}), Kind: kindList, Why: lists.Closed,
+ 			List: forms.Body(&list, next, forms.Author{Scope: list.Scope, RestsOn: restsOn}), Kind: kindList, Why: lists.Closed,
  		})
  		if !overtaken(err) {
 -			return at, err

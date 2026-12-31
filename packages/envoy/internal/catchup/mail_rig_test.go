@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/topology"
@@ -47,7 +46,6 @@ const (
 
 	recordsStream = "KV_" + topology.SessionRecordsBucket
 	fanoutStream  = "KV_" + native.FanoutBucket
-	marksOwner    = "runtime-a"
 
 	writerHas = 5 * time.Second
 )
@@ -160,7 +158,7 @@ func (h *mailHub) run(with runsAs) *replica {
 	if with.mayFollow == nil {
 		with.mayFollow = []string{topics.EveryTopic}
 	}
-	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, MarkOwners: marks.Owners{marksOwner: {}}}
+	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token}
 	r.service = catchup.NewFollowing(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits, with.mayFollow)
 	if !with.duties {
 		r.service.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, _ string, _ duties.Work) { <-ctx.Done() })
@@ -655,20 +653,6 @@ func (h *mailHub) plants(session string, list listentry.List) {
 	value, err := stores.EncodeListCopy(copied)
 	require.NoError(h.t, err)
 	h.put(h.t, recordsKey+"list."+session, value)
-}
-
-func (h *mailHub) suspends(session string) {
-	h.t.Helper()
-	complete, err := native.EncodeComplete(native.Complete{Store: "marks-a"})
-	require.NoError(h.t, err)
-	key, err := native.CompleteKey(marksOwner)
-	require.NoError(h.t, err)
-	h.put(h.t, "$KV."+native.MarksBucket+"."+key, complete)
-	mark, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: newRequestID(), At: time.Unix(1798525300, 0).UTC(), Host: "host-a", Title: "suspended"})
-	require.NoError(h.t, err)
-	key, err = native.MarkKey(marksOwner, session)
-	require.NoError(h.t, err)
-	h.put(h.t, "$KV."+native.MarksBucket+"."+key, mark)
 }
 
 func (h *mailHub) private(projects ...string) {

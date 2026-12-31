@@ -18,20 +18,15 @@ import (
 
 const lossSession = "ses_a"
 
-func suspendedScope() native.CanonicalScope {
-	scope := fullScope
-	scope.Owner = marksOwner
-	return scope
-}
-
-func (h *mailHub) renews(session string, r *replica, times int) {
-	h.t.Helper()
-	for range times {
-		before := h.lastEntry(session).seq
+func (s *mailSession) onlyBeats(r *replica, renewals int) {
+	s.h.t.Helper()
+	for range renewals {
+		before := s.h.lastEntry(s.id).seq
 		r.clock.Advance(6 * time.Hour)
-		h.comes("the list of "+session+" to be renewed", r, func() bool {
-			return h.lastEntry(session).seq > before && h.copyOf(session).Writing == nil
+		s.h.comes("the list of "+s.id+" to be renewed", r, func() bool {
+			return s.h.lastEntry(s.id).seq > before && s.h.copyOf(s.id).Writing == nil
 		})
+		s.beats(native.HeartbeatMailRequest{})
 	}
 }
 
@@ -124,12 +119,11 @@ func twoNewStoresGiveOneGap(t *testing.T) {
 
 func fanoutStandsStillForFourDays(t *testing.T) {
 	h := startMailHub(t, lossSession)
-	h.suspends(lossSession)
 	r := h.run(runsAs{duties: true})
-	program := h.session(lossSession).with(suspendedScope())
+	program := h.session(lossSession)
 	first := program.signIn(ownTopic)
 	h.fanoutReads(lossSession)
-	h.renews(lossSession, r, 16)
+	program.onlyBeats(r, 16)
 	last := h.lastEntry(lossSession)
 	require.Equal(t, []string{ownTopic}, last.List.Topics)
 	require.Equal(t, first.ListSeq, *last.List.FirstSeq, "it is the same list")
@@ -360,11 +354,10 @@ func theSameFollowComesFromAnotherProgram(t *testing.T) {
 	}
 }
 
-func aSuspendedSessionGoesOnByItsOlderList(t *testing.T) {
+func aSessionThatIsAwayGoesOnByItsOlderList(t *testing.T) {
 	h := startMailHub(t, lossSession)
-	h.suspends(lossSession)
 	first := h.run(runsAs{})
-	program := h.session(lossSession).with(suspendedScope())
+	program := h.session(lossSession)
 	older := program.signIn(ownTopic)
 	h.fanoutReads(lossSession)
 	log, records := h.backup(bus.Stream), h.backup(recordsStream)
@@ -438,31 +431,6 @@ func aReplicaStopsWithTheWholeListMarked(t *testing.T) {
 	require.NotNil(t, changed.Gap)
 	require.Equal(t, []string{ownTopic, otherTopic}, changed.List.Topics)
 	require.Len(t, h.gaps(lossSession), 1)
-}
-
-func theOlderListIsRenewedForFiveDays(t *testing.T) {
-	h := startMailHub(t, lossSession)
-	h.suspends(lossSession)
-	first := h.run(runsAs{})
-	program := h.session(lossSession).with(suspendedScope())
-	older := program.signIn(ownTopic)
-	h.fanoutReads(lossSession)
-	log, records := h.backup(bus.Stream), h.backup(recordsStream)
-	lost := program.ask(native.SessionListStatusStored, follows(baseOf(older), otherTopic)).List
-	require.NoError(t, first.stop(t))
-	h.losesBoth(log, records)
-	r := h.run(runsAs{duties: true})
-	h.renews(lossSession, r, 20)
-	require.Greater(t, h.lastEntry(lossSession).seq, lost.ListSeq, "the older list stands above the lost number")
-	require.Equal(t, []string{ownTopic}, h.lastEntry(lossSession).List.Topics)
-	h.fanoutReads(lossSession)
-	none := program.insists(native.SessionListStatusNoList, startOn(baseOf(lost)), r)
-	gaps := h.gaps(lossSession)
-	require.Len(t, gaps, 1)
-	require.True(t, gaps[0].OpenStart)
-	stored := program.insists(native.SessionListStatusStored, wholeAfter(none, baseOf(lost), ownTopic, otherTopic), r)
-	require.Equal(t, []string{ownTopic, otherTopic}, stored.List.Topics)
-	require.NotNil(t, stored.Gap)
 }
 
 func theTwoNewestListsAreLost(t *testing.T) {

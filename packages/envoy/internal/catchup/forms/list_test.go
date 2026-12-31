@@ -31,7 +31,7 @@ const (
 
 const plainList = `{"context_id":"` + contextA + `","scope":{"scope":"all","owner":"runtime-a"},
 "topics":["notifications.dispatch.a","notifications.dispatch.b"],"list_id":"sign-in-1","rests_on":90102,"sign_in":true,
-"left_out":3,"left_out_since":1798387180000,"owner":"runtime-a","came_by":7,
+"left_out":3,"left_out_since":1798387180000,"came_by":7,
 "waiting":{"since":1798387190000,"topics":["notifications.dispatch.w"],"future":[1]},
 "taken_off":{"no_right":["notifications.dispatch.y"],"private_project":["notifications.dispatch.x","notifications.dispatch.z"]},
 "from":{"log_id":"log-a.1","log_seq":90050,"future":[2]},
@@ -309,9 +309,9 @@ func TestAnEntryGoesBackAsWhatItWas(t *testing.T) {
 			}, []mailrules.TopicVerdict{{Topic: "notifications.dispatch.c"}})
 			require.Equal(t, "stored", decision.Status)
 			first := row.first()
-			body := forms.Body(&stored, *decision.List, forms.Author{Scope: json.RawMessage(`{"scope":"all","owner":"runtime-b"}`), Owner: "runtime-b", RestsOn: new(first)})
+			body := forms.Body(&stored, *decision.List, forms.Author{Scope: json.RawMessage(`{"scope":"all","owner":"runtime-b"}`), RestsOn: new(first)})
 			require.JSONEq(t, with(t, row.body, fields{
-				"context_id": quoted(contextB), "scope": `{"scope":"all","owner":"runtime-b"}`, "owner": `"runtime-b"`,
+				"context_id": quoted(contextB), "scope": `{"scope":"all","owner":"runtime-b"}`,
 				"topics":    `["notifications.dispatch.b","notifications.dispatch.c"]`,
 				"taken_off": `{"no_right":["notifications.dispatch.y"],"private_project":["notifications.dispatch.x"]}`,
 				"came_back": fmt.Sprintf(`{"after":%d,"projects":["ALPHA","BETA"],"others":true,"future":[3]}`, first),
@@ -321,7 +321,7 @@ func TestAnEntryGoesBackAsWhatItWas(t *testing.T) {
 		t.Run(row.name+" without a topic that is closed", func(t *testing.T) {
 			next := forms.Current(row.want, stored, had)
 			next.TopicList = mailrules.TakeOff(next.TopicList, []mailrules.TopicVerdict{{Topic: "notifications.dispatch.b", Reason: "private_project"}})
-			body := forms.Body(&stored, next, forms.Author{Scope: stored.Scope, Owner: stored.Owner, RestsOn: stored.RestsOn})
+			body := forms.Body(&stored, next, forms.Author{Scope: stored.Scope, RestsOn: stored.RestsOn})
 			require.JSONEq(t, with(t, row.body, fields{
 				"topics":    `["notifications.dispatch.a"]`,
 				"taken_off": `{"no_right":["notifications.dispatch.y"],"private_project":["notifications.dispatch.x","notifications.dispatch.z","notifications.dispatch.b"]}`,
@@ -341,7 +341,7 @@ func TestAnEndHasNoFirstWriting(t *testing.T) {
 			current := forms.Current(row.want, stored, mailrules.ListRights{Projects: []string{"ALPHA"}, Others: 1})
 			decision := mailrules.ChangeList(mailrules.ListFacts{Current: &current, LogID: logA, AllSlicesPlaced: true}, mailrules.ListChange{End: true, ListID: "sign-in-1"}, nil)
 			require.True(t, decision.Write)
-			body := forms.Body(&stored, *decision.List, forms.Author{Scope: stored.Scope, Owner: stored.Owner, SignIn: stored.SignIn, RestsOn: stored.RestsOn})
+			body := forms.Body(&stored, *decision.List, forms.Author{Scope: stored.Scope, SignIn: stored.SignIn, RestsOn: stored.RestsOn})
 			write := mailrules.BeginListWrite(mailrules.NewListWriteFacts{Finished: row.want, LogID: logA, WriteID: newWrite, Kind: decision.List.Kind, LogLast: 90300})
 			require.JSONEq(t, with(t, row.body, fields{"ended": `"session"`, "topics": `[]`, "first_seq": ``, "first_write": ``}), sent(t, write, body))
 		})
@@ -355,7 +355,7 @@ func TestASignInOverAHandoverIsAListAgain(t *testing.T) {
 	decision := mailrules.ChangeList(mailrules.ListFacts{Current: &current, LogID: logA, ContextID: contextA, NewListID: "sign-in-2", Rights: current.Rights, AllSlicesPlaced: true},
 		mailrules.ListChange{Start: true, Base: &mailrules.LogPosition{LogID: logA, LogSeq: 90180}, BaseWrite: firstWrite}, nil)
 	require.Equal(t, "stored", decision.Status)
-	body := forms.Body(&stored, *decision.List, forms.Author{Scope: stored.Scope, Owner: stored.Owner, SignIn: true, RestsOn: stored.RestsOn})
+	body := forms.Body(&stored, *decision.List, forms.Author{Scope: stored.Scope, SignIn: true, RestsOn: stored.RestsOn})
 	require.JSONEq(t, with(t, plainList, fields{"list_id": `"sign-in-2"`}), encoded(t, body))
 }
 
@@ -378,7 +378,7 @@ func TestATopicThatWaitsKeepsTheEarliestTime(t *testing.T) {
 	next := forms.Current(mailrules.ListEntry{LogID: logA, Number: 90211, WriteID: ownWrite, Count: 17, Kind: "list"}, stored, mailrules.ListRights{})
 	require.Equal(t, []mailrules.WaitingTopic{{Topic: "notifications.dispatch.w", Since: 1798387190000}}, next.Waiting)
 	next.Waiting = []mailrules.WaitingTopic{{Topic: "notifications.dispatch.v", Since: 1798387200000}, next.Waiting[0]}
-	body := forms.Body(&stored, next, forms.Author{Scope: stored.Scope, Owner: stored.Owner, SignIn: true, RestsOn: stored.RestsOn})
+	body := forms.Body(&stored, next, forms.Author{Scope: stored.Scope, SignIn: true, RestsOn: stored.RestsOn})
 	require.JSONEq(t, with(t, plainList, fields{"waiting": `{"since":1798387190000,"topics":["notifications.dispatch.v","notifications.dispatch.w"],"future":[1]}`}), encoded(t, body))
 }
 
@@ -389,7 +389,7 @@ func TestMoreRightsThatNameNoProjectAreStored(t *testing.T) {
 	decision := mailrules.ChangeList(mailrules.ListFacts{Current: &current, LogID: logA, ContextID: contextA, Rights: mailrules.ListRights{Others: 2}, AllSlicesPlaced: true},
 		mailrules.ListChange{Base: &mailrules.LogPosition{LogID: logA, LogSeq: 90211}, BaseWrite: ownWrite}, nil)
 	require.Equal(t, "stored", decision.Status)
-	body := forms.Body(&stored, *decision.List, forms.Author{Scope: stored.Scope, Owner: stored.Owner, SignIn: true, RestsOn: stored.RestsOn})
+	body := forms.Body(&stored, *decision.List, forms.Author{Scope: stored.Scope, SignIn: true, RestsOn: stored.RestsOn})
 	require.JSONEq(t, with(t, plainList, fields{"came_back": `{"after":90211,"projects":[],"others":true}`}), encoded(t, body))
 }
 
@@ -454,7 +454,7 @@ func TestAStoredListStaysBelowItsBound(t *testing.T) {
 	since := int64(last)
 	stored := listentry.List{
 		ContextID: contextA, Scope: json.RawMessage(`{}`), ListID: strings.Repeat("i", 97), RestsOn: new(last), CameBy: new(last),
-		LeftOut: last, LeftOutSince: new(since), Owner: strings.Repeat("o", 64),
+		LeftOut: last, LeftOutSince: new(since),
 		Waiting:  &listentry.Waiting{Since: since, Topics: []string{topic(114)}},
 		TakenOff: map[string][]string{},
 		From:     &listentry.Position{LogID: log, LogSeq: last},
@@ -482,7 +482,7 @@ func TestAStoredListStaysBelowItsBound(t *testing.T) {
 
 	scope := json.RawMessage(`{"projects":"` + strings.Repeat("p", 16_384-len(`{"projects":""}`)) + `"}`)
 	require.Len(t, scope, 16_384)
-	body := forms.Body(&stored, *full.List, forms.Author{Scope: scope, Owner: stored.Owner, RestsOn: new(last)})
+	body := forms.Body(&stored, *full.List, forms.Author{Scope: scope, RestsOn: new(last)})
 	require.Less(t, len(encoded(t, forms.Again(body, entry, log))), native.SessionListMaxBytes)
 
 	body.Handover = &listentry.HandoverTo{To: "ses_" + strings.Repeat("s", 196), Since: since, OfList: last, OfWrite: ownWrite}

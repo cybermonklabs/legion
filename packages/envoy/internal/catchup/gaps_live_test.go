@@ -246,7 +246,7 @@ func TestEachLossIsToldOnce(t *testing.T) {
 
 	t.Run("what came back is told to the other program", whatCameBackIsTold)
 	t.Run("two stores are new in one call", twoNewStoresGiveOneGap)
-	t.Run("fan-out stands still for four days, and an agent is suspended", fanoutStandsStillForFourDays)
+	t.Run("fan-out stands still for four days, and a session sends only heartbeats", fanoutStandsStillForFourDays)
 	t.Run("an own end tells no gap, and the next start does", anEndTellsNoGapAndTheNextStartDoes)
 	t.Run("a number below the log's first one", aNumberBelowTheLogsFirstOneIsNoLoss)
 	t.Run("a full record stops a program whose base is lost", aFullRecordStopsEachWay)
@@ -255,21 +255,14 @@ func TestEachLossIsToldOnce(t *testing.T) {
 func TestTheLogLacksTheNewestList(t *testing.T) {
 	t.Parallel()
 	t.Run("what each session was stands again, though it sends nothing", func(t *testing.T) {
-		const asks, movedBack, ended, replaced, suspended = "ses_a", "ses_b", "ses_c", "ses_d", "ses_e"
-		h := startMailHub(t, asks, movedBack, ended, replaced, suspended)
+		const asks, movedBack, ended, replaced, quiet = "ses_a", "ses_b", "ses_c", "ses_d", "ses_e"
+		h := startMailHub(t, asks, movedBack, ended, replaced, quiet)
 		r := h.run(runsAs{duties: true})
-		h.suspends(suspended)
-		owned := fullScope
-		owned.Owner = marksOwner
 		bases := map[string]*native.SessionListBase{}
-		for _, session := range []string{asks, movedBack, ended, replaced, suspended} {
-			program := h.session(session)
-			if session == suspended {
-				program = program.with(owned)
-			}
-			bases[session] = baseOf(program.signIn(ownTopic))
+		for _, session := range []string{asks, movedBack, ended, replaced, quiet} {
+			bases[session] = baseOf(h.session(session).signIn(ownTopic))
 		}
-		h.fanoutReads(asks, movedBack, ended, replaced, suspended)
+		h.fanoutReads(asks, movedBack, ended, replaced, quiet)
 		older := h.backup(bus.Stream)
 		below := h.lastNumber()
 
@@ -284,13 +277,14 @@ func TestTheLogLacksTheNewestList(t *testing.T) {
 		h.plants(replaced, handed)
 		r.clock.Advance(6 * time.Hour)
 		h.comes("each list that is still followed to be renewed", r, func() bool {
-			for _, session := range []string{asks, suspended} {
+			for _, session := range []string{asks, quiet} {
 				if h.lastEntry(session).List.FirstSeq == nil || h.copyOf(session).Writing != nil {
 					return false
 				}
 			}
 			return true
 		})
+		h.session(quiet).beats(native.HeartbeatMailRequest{})
 		require.NoError(t, r.stop(t))
 		were := map[string]logged{}
 		for session := range bases {
@@ -326,7 +320,7 @@ func TestTheLogLacksTheNewestList(t *testing.T) {
 			last := h.lastEntry(session)
 			require.Equal(t, was.Kind(), last.Kind(), session)
 			require.Equal(t, was.List.Topics, last.List.Topics, session)
-			if session != asks && session != suspended {
+			if session != asks && session != quiet {
 				require.NotEqual(t, listentry.OwnList, last.Kind(), "%s follows no topic", session)
 			}
 			require.Len(t, h.gaps(session), 1, session)
@@ -336,10 +330,10 @@ func TestTheLogLacksTheNewestList(t *testing.T) {
 		h.says("notifications.dispatch.issue.ALPHA.7")
 		for session := range bases {
 			got := h.delivers(session)
-			follows := session == asks || session == suspended
+			follows := session == asks || session == quiet
 			require.Equal(t, follows, slices.Contains(got, from+1), session)
 		}
-		h.fanoutReads(asks, suspended)
+		h.fanoutReads(asks, quiet)
 		require.True(t, a.stands().ListRead)
 	})
 
@@ -458,20 +452,20 @@ func TestListsFromABackup(t *testing.T) {
 		reads bool
 	}{{"fan-out's row still names the lost list", true}, {"only the program names the lost list", false}} {
 		t.Run("both stores lose the newest list and "+row.name, func(t *testing.T) {
-			const asks, suspended = "ses_a", "ses_b"
-			h := startMailHub(t, asks, suspended)
+			const asks, quiet = "ses_a", "ses_b"
+			h := startMailHub(t, asks, quiet)
 			r := h.run(runsAs{})
 			program := h.session(asks)
 			older := program.signIn(ownTopic, otherTopic)
-			h.session(suspended).signIn(ownTopic)
-			h.fanoutReads(asks, suspended)
+			h.session(quiet).signIn(ownTopic)
+			h.fanoutReads(asks, quiet)
 			log, records := h.backup(bus.Stream), h.backup(recordsStream)
 			change := follows(baseOf(older), thirdTopic)
 			change.Remove = []string{otherTopic}
 			lost := program.ask(native.SessionListStatusStored, change).List
-			h.session(suspended).ask(native.SessionListStatusStored, startOn(&native.SessionListBase{LogID: h.logName(), ListSeq: h.lastEntry(suspended).seq, Write: h.lastEntry(suspended).Write}))
+			h.session(quiet).ask(native.SessionListStatusStored, startOn(&native.SessionListBase{LogID: h.logName(), ListSeq: h.lastEntry(quiet).seq, Write: h.lastEntry(quiet).Write}))
 			if row.reads {
-				h.fanoutReads(asks, suspended)
+				h.fanoutReads(asks, quiet)
 			}
 			top := h.lastNumber()
 			h.restores(log, "")
@@ -491,7 +485,7 @@ func TestListsFromABackup(t *testing.T) {
 			late := program.ask(native.SessionListStatusChanged, whole)
 			require.Equal(t, stored.List.SessionListBase, late.List.SessionListBase)
 			require.Len(t, h.entries(asks), count, "the whole list that comes late changes nothing")
-			require.Equal(t, []string{ownTopic}, h.lastEntry(suspended).List.Topics, "a suspended agent goes on by the older list")
+			require.Equal(t, []string{ownTopic}, h.lastEntry(quiet).List.Topics, "a session that sends nothing goes on by the older list")
 			h.fanoutReads(asks)
 			h.toldOnce(program, baseOf(stored.List), r)
 		})
@@ -624,9 +618,8 @@ func TestListsFromABackup(t *testing.T) {
 	})
 
 	theSameFollowComesFromAnotherProgram(t)
-	t.Run("a suspended session without a program goes on by its older list", aSuspendedSessionGoesOnByItsOlderList)
+	t.Run("a session that is away goes on by its older list", aSessionThatIsAwayGoesOnByItsOlderList)
 	t.Run("a topic closes before the program asks", aTopicClosesBeforeTheProgramAsks)
 	t.Run("a replica stops after it has marked the whole list", aReplicaStopsWithTheWholeListMarked)
-	t.Run("the older list is renewed for five days", theOlderListIsRenewedForFiveDays)
 	t.Run("both stores lose the two newest lists", theTwoNewestListsAreLost)
 }

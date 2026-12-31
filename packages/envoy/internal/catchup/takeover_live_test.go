@@ -47,20 +47,19 @@ func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 		killed bool
 	}{{"the replica with the duties is killed", true}, {"the replica with the duties stands still", false}} {
 		t.Run(loss.name, func(t *testing.T) {
-			const suspended, arrives = "ses_a", "ses_b"
+			const quiet, arrives = "ses_a", "ses_b"
 			const ahead = 6*time.Hour - 5*time.Second
-			h := startMailHub(t, suspended, arrives)
-			h.suspends(suspended)
+			h := startMailHub(t, quiet, arrives)
 			network := testnats.StartProxy(t, h.store.URLs()[0])
 			holder := h.run(runsAs{url: network.URL(), duties: true, ahead: ahead})
 			h.comes("the first replica to hold both duties", holder, func() bool {
 				return holder.holds(t, "renewal") && holder.holds(t, "lists") &&
 					holder.metric(t, `envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}`) != 0
 			})
-			owned := fullScope
-			owned.Owner = marksOwner
-			list := h.session(suspended).with(owned).signIn(ownTopic)
-			h.fanoutReads(suspended)
+			program := h.session(quiet)
+			list := program.signIn(ownTopic)
+			program.beats(native.HeartbeatMailRequest{})
+			h.fanoutReads(quiet)
 			others := []*replica{h.run(runsAs{duties: true, ahead: ahead}), h.run(runsAs{duties: true, ahead: ahead})}
 			before := map[string]string{}
 			for _, duty := range dutyNames {
@@ -78,9 +77,9 @@ func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 						return false
 					}
 				}
-				return h.lastEntry(suspended).seq > list.ListSeq
+				return h.lastEntry(quiet).seq > list.ListSeq
 			}, others...)
-			renewed := h.lastEntry(suspended)
+			renewed := h.lastEntry(quiet)
 			require.Equal(t, list.ListSeq, *renewed.List.FirstSeq)
 			require.Equal(t, []string{ownTopic}, renewed.List.Topics)
 			now := map[string]string{}
@@ -100,7 +99,7 @@ func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 			for _, duty := range dutyNames {
 				require.Equal(t, now[duty], h.dutyOf(duty).Holder, "the replica that goes on takes nothing back")
 			}
-			require.Equal(t, renewed.seq, h.lastEntry(suspended).seq)
+			require.Equal(t, renewed.seq, h.lastEntry(quiet).seq)
 		})
 	}
 

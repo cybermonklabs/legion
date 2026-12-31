@@ -6,10 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/forms"
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/marks"
 )
 
 // Attendance is when a session was last heard, and whether it counts as present. Replaced says that a key with the names
@@ -30,8 +28,7 @@ type Attendance struct {
 // The names of the sessions that it replaced are written again once they are 6 hours old and older than the list, also
 // where the list is not due: one that changes often is never due, and would outlive them.
 //
-// A mark that cannot be read counts as one that stands, since a list that is renewed for nothing harms nobody. Names
-// that somebody else has just written live long enough already.
+// Names that somebody else has just written live long enough already.
 func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string, seen Attendance) (bool, error) {
 	at, held, err := store.ReadListCopy(ctx, session)
 	if err != nil {
@@ -53,11 +50,6 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 	}
 	if !seen.Last.IsZero() {
 		facts.LastPresent = seen.Last.UnixMilli()
-	}
-	if !seen.Present {
-		if facts.Mark, err = k.mark(ctx, store, session, held.Newest); err != nil {
-			return false, err
-		}
 	}
 	due, written := mailrules.RenewList(facts), at.Value.StoredAt
 	if due || held.Writing != nil {
@@ -83,27 +75,6 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 		return due, nil
 	}
 	return due, k.keepReplaced(ctx, store, session, written)
-}
-
-func (k *Keeper) mark(ctx context.Context, store *stores.Store, session string, newest *stores.FinishedList) (string, error) {
-	list, err := listentry.DecodeList(newest.List)
-	if err != nil {
-		return "", k.failed(session, "the copy of the list is not readable", err)
-	}
-	if list.Owner == "" {
-		return "", nil
-	}
-	read, err := store.ReadMark(ctx, list.Owner, session)
-	if err != nil {
-		return "unknown", nil
-	}
-	switch standing, _ := read.Judge(k.settings.Owners); standing {
-	case marks.Stands:
-		return "standing", nil
-	case marks.Unknown:
-		return "unknown", nil
-	}
-	return "", nil
 }
 
 func (k *Keeper) keepReplaced(ctx context.Context, store *stores.Store, session string, list time.Time) error {

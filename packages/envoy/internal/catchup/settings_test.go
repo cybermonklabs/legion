@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup"
-	"github.com/sjawhar/envoy/marks"
 )
 
 func tokenFile(t *testing.T, contents string) string {
@@ -16,25 +15,6 @@ func tokenFile(t *testing.T, contents string) string {
 	path := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 	return path
-}
-
-func TestTheMarkOwnersAreRead(t *testing.T) {
-	t.Parallel()
-	read := func(owners ...string) (catchup.Values, error) {
-		return catchup.ReadSettings(append([]string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + tokenFile(t, "a-token")}, owners...))
-	}
-	values, err := read("ENVOY_MARK_OWNERS=legion,dispatch")
-	require.NoError(t, err)
-	require.Equal(t, marks.Owners{"legion": {}, "dispatch": {}}, values.MarkOwners)
-	for _, none := range [][]string{nil, {"ENVOY_MARK_OWNERS="}} {
-		values, err = read(none...)
-		require.NoError(t, err)
-		require.Empty(t, values.MarkOwners)
-	}
-	for _, wrong := range []string{"legion,", "legion,legion", "Not An Owner"} {
-		_, err = read("ENVOY_MARK_OWNERS=" + wrong)
-		require.ErrorContains(t, err, "ENVOY_MARK_OWNERS", wrong)
-	}
 }
 
 func TestReadSettings(t *testing.T) {

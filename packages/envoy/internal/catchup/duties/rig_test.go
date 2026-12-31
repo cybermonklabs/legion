@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -35,8 +34,6 @@ const (
 	recordsStream = "KV_" + topology.SessionRecordsBucket
 	recordsPrefix = "$KV." + topology.SessionRecordsBucket + "."
 	fanoutPrefix  = "$KV." + native.FanoutBucket + "."
-	marksPrefix   = "$KV." + native.MarksBucket + "."
-	markOwner     = "runtime-a"
 )
 
 type hub struct {
@@ -84,14 +81,6 @@ func (h *hub) createLists(t *testing.T) {
 	fanout := files("KV_"+native.FanoutBucket, fanoutPrefix+">")
 	fanout.MaxMsgsPerSubject = 1
 	h.create(t, fanout, "fanout-a")
-	suspended, err := topology.SessionMarks("marks-a")
-	require.NoError(t, err)
-	h.create(t, suspended.Config(), "marks-a")
-	key, err := native.CompleteKey(markOwner)
-	require.NoError(t, err)
-	complete, err := native.EncodeComplete(native.Complete{Store: "marks-a"})
-	require.NoError(t, err)
-	h.put(t, marksPrefix+key, complete)
 	h.lose(t, native.FanoutLossStoreLog, "1")
 	h.lose(t, native.FanoutLossStoreMailboxes, "1")
 	h.places(t, "1")
@@ -175,7 +164,7 @@ func (h *hub) list(t *testing.T, session string) uint64 {
 	return seq
 }
 
-const listBody = `{"context_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scope":{},"topics":["notifications.github.>"],"list_id":"list-a","rests_on":null,"taken_off":{},"left_out":0,"sign_in":true,"owner":"` + markOwner + `"}`
+const listBody = `{"context_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scope":{},"topics":["notifications.github.>"],"list_id":"list-a","rests_on":null,"taken_off":{},"left_out":0,"sign_in":true}`
 
 func (h *hub) row(t *testing.T, session string, seq uint64) {
 	t.Helper()
@@ -204,13 +193,6 @@ func (h *hub) follow(t *testing.T, session string, wanted *stores.WholeWanted) t
 	seq := h.list(t, session)
 	h.row(t, session, seq)
 	return h.copyList(t, session, seq, wanted)
-}
-
-func (h *hub) mark(t *testing.T, session string, body []byte) {
-	t.Helper()
-	key, err := native.MarkKey(markOwner, session)
-	require.NoError(t, err)
-	h.put(t, marksPrefix+key, body)
 }
 
 func (h *hub) duty(t *testing.T, name string) (stores.Record, stores.Duty) {
@@ -278,7 +260,7 @@ func (r *replica) lastOpen(t *testing.T) int {
 }
 
 func (r *replica) keeper() *lists.Keeper {
-	return lists.NewKeeper(lists.Settings{Clock: r.clock, Owners: marks.Owners{markOwner: {}}, Found: func(lists.Case, string) {}, Done: func(lists.Did) {}})
+	return lists.NewKeeper(lists.Settings{Clock: r.clock, Found: func(lists.Case, string) {}, Done: func(lists.Did) {}})
 }
 
 func (r *replica) signIn(conn *nats.Conn) {

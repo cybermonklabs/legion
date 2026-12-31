@@ -29,7 +29,7 @@ type comparer interface {
 
 // Comparison compares the list of every session: at once for a new log or new records and where the key of the duty
 // does not say that this was ever done, and at most once an hour where a session has asked for it: what the log lacks
-// of one session it can lack of others, whose agents may be suspended and ask nothing. The run says in the request that
+// of one session it can lack of others, whose agents may be away and ask nothing. The run says in the request that
 // it has begun, before it lists the sessions: whoever finds a loss after that asks again, and the run deletes only the
 // request that it has marked. It does so once the key says that the run is over, since in the other order a stop between
 // the two would lose the request. The comparison rests while serving returns an error.

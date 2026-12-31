@@ -167,19 +167,6 @@ func TestAListIsRenewedForWhoeverStillNeedsIt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	gone := Attendance{Last: r.clock.Now().Add(-time.Hour)}
-	stands := func(session string) {
-		t.Helper()
-		complete, err := native.EncodeComplete(native.Complete{Store: "marks-a"})
-		require.NoError(t, err)
-		key, err := native.CompleteKey(marksOwner)
-		require.NoError(t, err)
-		r.put("$KV."+native.MarksBucket+"."+key, complete)
-		key, err = native.MarkKey(marksOwner, session)
-		require.NoError(t, err)
-		body, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: hex32("e1"), At: time.Unix(1798525300, 0).UTC(), Host: "host-a", Title: "suspended"})
-		require.NoError(t, err)
-		r.put("$KV."+native.MarksBucket+"."+key, body)
-	}
 	renews := func(session string, seen Attendance) bool {
 		t.Helper()
 		renewed, err := r.Renew(r.ctx(), r.store, session, seen)
@@ -189,14 +176,9 @@ func TestAListIsRenewedForWhoeverStillNeedsIt(t *testing.T) {
 	for _, session := range []string{"ses_a", "ses_b", "ses_c", "ses_d"} {
 		at, err := r.Settle(r.ctx(), r.store, session, Ask{AllSlices: true})
 		require.NoError(t, err)
-		owned := list("one")
-		if session == "ses_b" {
-			owned.Owner = marksOwner
-		}
-		_, err = r.Write(r.ctx(), r.store, at, Next{List: owned, Kind: "list", Why: Change})
+		_, err = r.Write(r.ctx(), r.store, at, Next{List: list("one"), Kind: "list", Why: Change})
 		require.NoError(t, err)
 	}
-	stands("ses_b")
 	base := mailrules.LogPosition{LogID: r.logID(), LogSeq: 50}
 	_, err := r.Settle(r.ctx(), r.store, "ses_c", Ask{AllSlices: true, Base: &base, BaseWrite: hex32("ff")})
 	require.NoError(t, err)
@@ -207,7 +189,7 @@ func TestAListIsRenewedForWhoeverStillNeedsIt(t *testing.T) {
 
 	r.clock.Advance(7 * time.Hour)
 	require.False(t, renews("ses_a", gone), "a session that is gone")
-	require.True(t, renews("ses_b", gone), "a session whose agent is suspended")
+	require.True(t, renews("ses_b", Attendance{Present: true}), "a session that is present")
 	left := Attendance{Last: r.clock.Now().Add(-time.Minute)}
 	require.True(t, renews("ses_a", left), "once after the session has left")
 	require.False(t, renews("ses_none", left), "a session without a list")

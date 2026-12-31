@@ -73,7 +73,7 @@ func (c *Calls) takeOff(ctx context.Context, conn *nats.Conn, store *stores.Stor
 		restsOn := mailrules.HeartbeatListSequence(&next)
 		next.WriteID, next.FirstWrite = "", ""
 		at, err = c.settings.Keeper.Write(ctx, store, at, lists.Next{
-			List: forms.Body(&list, next, forms.Author{Scope: list.Scope, Owner: list.Owner, RestsOn: restsOn}), Kind: kindList, Why: lists.Closed,
+			List: forms.Body(&list, next, forms.Author{Scope: list.Scope, RestsOn: restsOn}), Kind: kindList, Why: lists.Closed,
 		})
 		if !overtaken(err) {
 			return at, err

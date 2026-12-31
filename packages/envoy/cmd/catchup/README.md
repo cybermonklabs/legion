@@ -14,7 +14,7 @@ The program creates no store.
 While one of the two is missing, `/readyz` answers 503, and its body and one line of the log say which.
 Without the bucket every heartbeat is `unavailable`; without `allow_direct` heartbeats are written, but not the service's own record.
 
-The mail needs six more stores, and each has to carry its `envoy_stream_id`:
+The mail needs five more stores, and each has to carry its `envoy_stream_id`:
 
 | Store | What the service does there |
 | --- | --- |
@@ -22,7 +22,6 @@ The mail needs six more stores, and each has to carry its `envoy_stream_id`:
 | The mailboxes, `ENVOY_MAILBOXES` | Reads where they begin and end |
 | `envoy_session_records` | Reads and writes the record of each session, the copy of its list, and who does the [duties](#what-one-replica-does-for-all-sessions) |
 | `envoy_fanout` | Reads how far fan-out is, and each session's newest copy |
-| `envoy_session_marks` | Reads whether a replaced session runs again |
 | `envoy_private_projects` | Reads which projects are private |
 
 While a store that a call needs is missing or cannot be read, `list` is `unavailable`, and a heartbeat with mail hears `unknown`. The presences are written all the same, and the replica is ready.
@@ -36,7 +35,6 @@ A wrong value ends the start and names the setting.
 | --- | --- | --- |
 | `ENVOY_CATCHUP_NATS_URLS` | Required | Comma-separated NATS server URLs. One that holds a credential is refused, since the NATS client would sign both logins in with it. |
 | `ENVOY_CATCHUP_NATS_TOKEN_FILE` | Required | Readable file that holds the service token. It is read again at each sign-in. A token of any life will do that is replaced at least a minute before it ends. |
-| `ENVOY_MARK_OWNERS` | None | Comma-separated owners whose hosts mark each running session, the same as fan-out has. Until such an owner has marked all its sessions in a new store of marks, a session of it without a mark counts as unknown, and not as ended. |
 | `ENVOY_CATCHUP_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
 | `ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS` | `off` | `on` or `off`. With `on`, a replica that has stored no presence in the last 55 seconds does not write [the service's own record](#the-services-own-record). It may be `on` only where `envoy-probe` runs and at least one agent does. |
 

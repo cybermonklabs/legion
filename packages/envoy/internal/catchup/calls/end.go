@@ -18,7 +18,7 @@ func (c *listCall) end(ctx context.Context) (native.SessionListResult, error) {
 	decision := mailrules.ChangeList(facts, c.change, nil)
 	if decision.Write {
 		list := at.NewestList
-		by := forms.Author{Scope: list.Scope, Owner: list.Owner, SignIn: list.SignIn, RestsOn: list.RestsOn}
+		by := forms.Author{Scope: list.Scope, SignIn: list.SignIn, RestsOn: list.RestsOn}
 		if _, err := c.settings.Keeper.Write(ctx, c.store, at, lists.Next{List: forms.Body(&list, *decision.List, by), Kind: kindOwnEnd, Why: lists.Change}); err != nil {
 			return native.SessionListResult{}, err
 		}

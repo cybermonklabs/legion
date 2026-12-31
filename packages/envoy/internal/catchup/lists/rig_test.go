@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -32,7 +31,6 @@ import (
 const (
 	recordsSubject = "$KV." + topology.SessionRecordsBucket + "."
 	fanoutSubject  = "$KV." + native.FanoutBucket + "."
-	marksOwner     = "runtime-a"
 	dayMS          = int64(24 * time.Hour / time.Millisecond)
 )
 
@@ -87,10 +85,7 @@ func newRig(t *testing.T) *rig {
 	r.log = nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, Replicas: 3, Metadata: map[string]string{bus.StreamIDMetadataKey: "log-a"}}
 	records := topology.SessionRecords().Config()
 	records.Metadata = map[string]string{bus.StreamIDMetadataKey: "records-a"}
-	held, err := topology.SessionMarks("marks-a", marksOwner)
-	require.NoError(t, err)
 	r.stream(records)
-	r.stream(held.Config())
 	r.stream(nats.StreamConfig{Name: native.MailboxStream, Subjects: []string{"mailbox.>"}, Storage: nats.FileStorage, Replicas: 3, Metadata: map[string]string{bus.StreamIDMetadataKey: "mail-a"}})
 	r.stream(nats.StreamConfig{Name: "KV_" + native.FanoutBucket, Subjects: []string{fanoutSubject + ">"}, Storage: nats.FileStorage, Replicas: 3, MaxMsgsPerSubject: 1, Metadata: map[string]string{bus.StreamIDMetadataKey: "fanout-a"}})
 	r.stream(r.log)
@@ -133,7 +128,7 @@ func (r *rig) replica(url string) service {
 	require.NoError(r.t, err)
 	h := new(heard)
 	return service{store: store, heard: h, Keeper: NewKeeper(Settings{
-		Clock: r.clock, Owners: marks.Owners{marksOwner: {}},
+		Clock:  r.clock,
 		Found:  func(c Case, _ string) { h.mu.Lock(); h.cases = append(h.cases, c); h.mu.Unlock() },
 		Done:   func(d Did) { h.mu.Lock(); h.did = append(h.did, d); h.mu.Unlock() },
 		Wanted: func(string) { h.mu.Lock(); h.wanted++; h.mu.Unlock() },

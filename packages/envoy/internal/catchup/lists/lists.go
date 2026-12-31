@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/marks"
 )
 
 // Case is a finding that an operator has to hear of.
@@ -40,10 +39,9 @@ const (
 )
 
 type Settings struct {
-	Clock  clock.Clock
-	Owners marks.Owners
-	Found  func(c Case, session string)
-	Done   func(d Did)
+	Clock clock.Clock
+	Found func(c Case, session string)
+	Done  func(d Did)
 	// Wanted hears once of each new whole_wanted, after the copy holds it: the older list has to be renewed if no
 	// whole one has come a minute later. It runs on the goroutine of the write, so it must return at once. It can be nil.
 	Wanted func(session string)
