@@ -145,7 +145,10 @@ run_inventory() {
     printf '::error::Inventory on %s is UNKNOWN: expected "%s" and exit 0 or 1, got exit %s.\n' "$where" "$COMPLETE" "$status" >&2
     exit 1
   fi
-  if ! inventory_findings "$status" "$records" > "$result_dir/$name-errors"; then
+  if [[ $status == 0 && -f $records && -r $records && ! -s $records ]]; then
+    # A passing inventory with an empty record file has no finding, as inventory_findings would print.
+    : > "$result_dir/$name-errors"
+  elif ! inventory_findings "$status" "$records" > "$result_dir/$name-errors"; then
     printf '::error::Inventory on %s is UNKNOWN: invalid completed result (exit %s).\n' "$where" "$status" >&2
     exit 1
   fi
@@ -235,6 +238,12 @@ SH
   { git ls-tree -rz --name-only "$base" -- bazel/ &&
     git ls-tree -rz --name-only "$head" -- bazel/; } |
     checker_paths | LC_ALL=C sort -zu > "$scratch/checkers" || unknown 'could not enumerate checker paths'
+  # Every entry under bazel/ at the base, trees too (-t), so each path's mode is one lookup.
+  git ls-tree -rtz "$base" -- bazel/ > "$scratch/base-entries" || unknown 'could not list the checker paths at the comparison base'
+  declare -A base_modes=()
+  while IFS= read -r -d '' entry; do
+    base_modes[${entry#*$'\t'}]=${entry%% *}
+  done < "$scratch/base-entries"
   while IFS= read -r -d '' path; do
     parent=$head_tree/${path%/*}
     while [[ $parent != "$head_tree" ]]; do
@@ -242,10 +251,10 @@ SH
       parent=${parent%/*}
     done
     rm -f -- "$head_tree/$path"
-    mode=$(git --literal-pathspecs ls-tree "$base" -- "$path" | cut -d' ' -f1)
+    mode=${base_modes[$path]-}
     [[ -n $mode ]] || continue
     [[ $mode == 100644 || $mode == 100755 ]] || unknown "the base checker path $path is not a regular file"
-    mkdir -p "$head_tree/${path%/*}"
+    [[ -d $head_tree/${path%/*} ]] || mkdir -p "$head_tree/${path%/*}"
     git show "$base:$path" > "$head_tree/$path" || unknown "could not read $path at $base"
     [[ $mode != 100755 ]] || chmod +x "$head_tree/$path"
   done < "$scratch/checkers"

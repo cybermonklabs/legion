@@ -35,8 +35,10 @@ cache=shared command= format= query_file=
 for arg in "$@"; do
   case $arg in
     --bazelrc=*)
-      cache=$(python3 -c 'import shlex, sys
-print(shlex.split(open(sys.argv[1]).read(), comments=True)[1].removeprefix("--repo_contents_cache="))' "${arg#*=}")
+      # check-inventory.sh writes one line: common "--repo_contents_cache=PATH".
+      IFS= read -r rc < "${arg#*=}"
+      [[ $rc =~ ^common\ \"--repo_contents_cache=([^\"]+)\"$ ]]
+      cache=${BASH_REMATCH[1]}
       ;;
     --repo_contents_cache=*) cache=${arg#*=} ;;
     --output=*) format=${arg#*=} ;;
@@ -133,16 +135,9 @@ while (( $# )); do
   esac
   shift 2
 done
-python3 - "$rules" "$base_rules" >> "$RULE_LOG" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-def label(path):
-    return json.loads(Path(path).read_text())["rule"]["name"]
-
-sys.stdout.write("\t".join([Path.cwd().name, label(sys.argv[1]), label(sys.argv[2])]) + "\n")
-PY
+jq -nr --arg tree "${PWD##*/}" --slurpfile rules "$rules" --slurpfile base "$base_rules" '
+  def rule_name: if length == 1 and (.[0].rule.name | type) == "string" then .[0].rule.name else error("expected one rule") end;
+  [$tree, ($rules | rule_name), ($base | rule_name)] | join("\t")' >> "$RULE_LOG"
 "$BAZEL" build //bazel/bun:typescript
 "$BAZEL" info bazel-bin
 printf '{"file":"","message":"%s build //bazel/bun:typescript failed"}\n' "$BAZEL" > "$LEGION_INVENTORY_FINDINGS"
@@ -176,9 +171,13 @@ elif [[ -n ${EDIT_DURING_INVENTORY:-} && $(pwd -P) == "$(cd "$INVENTORY_TREE" &&
   touch "$EDIT_DURING_INVENTORY/build-output"
   git -C "$EDIT_DURING_INVENTORY" add bazel/query-input.py
 fi
-sleep "${INVENTORY_SLEEP:-0}"
+[[ -z ${INVENTORY_SLEEP:-} ]] || sleep "$INVENTORY_SLEEP"
 "$BAZEL" build //a:tool
-: > "$LEGION_INVENTORY_FINDINGS"
+if [[ -n ${FINDING_ON_PASS:-} ]]; then
+  printf '{"file":"","message":"%s"}\n' "$FINDING_ON_PASS" > "$LEGION_INVENTORY_FINDINGS"
+else
+  : > "$LEGION_INVENTORY_FINDINGS"
+fi
 echo "test inventory: complete"
 INVENTORY
 printf '# candidate\n' > "$root/bazel/query-input.py"
@@ -318,6 +317,23 @@ for given in 'abc 0' '1 3' '30 3'; do
       check "an inventory within a longer limit passes" "$(is "$status" 0)"
       ;;
   esac
+done
+
+echo "case: with the checker unchanged, only the candidate's inventory runs, and its records are read"
+candidate=$(git -C "$root" rev-parse HEAD)
+for finding in '' 'a finding of a passing inventory'; do
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$candidate" \
+    FINDING_ON_PASS="$finding" bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+  if [[ -z $finding ]]; then
+    check "a passing inventory with no record passes" "$(is "$status" 0)"
+    check "the check says the checker is unchanged" "$(contains "$output" 'test inventory: the checker is unchanged')"
+    check "only the candidate's inventory runs" "$(is "$(grep -c '^::group::Test inventory on' <<< "$output")" 1)"
+  else
+    check "a passing inventory with a record fails" "$(is "$status" 1)"
+    check "the record makes the result UNKNOWN" "$(contains "$output" 'is UNKNOWN: invalid completed result (exit 0)')"
+    check "the reader names the passing record" "$(contains "$output" 'exit 0 with error findings')"
+  fi
 done
 
 echo "case: the working tree no longer matches the captured candidate"
