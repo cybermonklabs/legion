@@ -69,9 +69,9 @@ export const KNOWN_ROUNDS: readonly KnownRound[] = [
   {
     name: "a read and its receipt go on where each page comes from a mailbox that nobody has heard of",
     reason:
-      "Each answer names a mailbox that is new, so the library has to go there. Only a wrong service does that, and the bound on all calls leaves 24 a minute, half of them reads. Two mailboxes in turn are no such round.",
+      "Each answer names a mailbox that is new, so the library has to go there. Only a wrong service does that, and the bound on calls leaves 24 a minute of each kind. Two mailboxes in turn are no such round.",
     kinds: ["mail", "receipt"],
-    most: 12,
+    most: 24,
     setups: NEW_STORES.flatMap((mail) => [
       ...OTHER_STORES.map((receipt) => ({ mail: [mail], receipt: [receipt] })),
       ...REFUSED_ELSEWHERE.map((refuse) => ({ mail: [mail], refuse: [refuse], word: ["never"] })),

@@ -766,14 +766,15 @@ While one of them waits for the token, the host hears it as `mail-silent`.
 It hears the same where they wait for the host itself: for its whole list, or for the save before that question (`isListWithHost`).
 Its answer alone ends no such silence, since the mail comes only after the list.
 
-Calls whose answers settle nothing are bounded as a whole, whatever the answers are (`call-bound.ts`): 64 go in a row and then 24 a minute, `list`, `mail`, `receipt` and `refuse` counted together.
+Calls whose answers settle nothing are bounded, whatever the answers are (`call-bound.ts`): 64 go in a row and then 24 a minute.
+`list`, `mail`, `receipt` and `refuse` have a bound each: with one for all, a list whose topic has to wait would take every place, and no read or receipt would go.
 The pauses above each hold for one kind of answer, and a wrong service can always find two that send the calls round between them.
 An answer settles something where a wish of the host, a message, a gap or a refusal is through for good, or where a page shows a message or a gap for the first time on this connection; each counts once for each connection.
 A follow that the library makes for itself is no wish of the host, since a service can name such topics for ever.
 An `unavailable` sets the pace itself and costs nothing, while a wait in `later` holds its own topic alone and counts as nothing settled.
 A plain number of calls would not do, since a long list that goes out in single follows needs one for each.
 The refusals that leave in one step count as one call, a new connection begins with the full 64, and once the program ends nothing waits.
-So a right service is never slowed, and the log says once for each connection that calls go slower.
+So a right service slows only calls to which it names waits under 2.5 seconds again and again, and the log says once for each connection that calls go slower.
 
 The host hears of two silences, each after two minutes and with a pair of words of its own (`session-watch.ts`).
 `mail-silent` says that no mail can come, and `mail-answers` ends it only once a page has come or a heartbeat has shown nothing new, since a new connection alone brings no mail.
