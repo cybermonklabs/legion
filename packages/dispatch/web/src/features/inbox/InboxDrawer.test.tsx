@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
@@ -956,12 +957,14 @@ test("after the drawer's last question is answered, a second Ctrl+Enter sends no
     await waitFor(() => expect(document.activeElement).not.toBe(document.body));
     expect(before).toContainElement(document.activeElement as HTMLElement);
     expect(document.activeElement?.closest("[data-ask-card-head]")).not.toBeNull();
-    await user.keyboard("{Control>}{Enter}{/Control}");
-    await act(async () => {
-      const settled = Promise.withResolvers<void>();
-      setTimeout(settled.resolve, 50);
-      await settled.promise;
-    });
+    const now = performance.now.bind(performance);
+    const later = spyOn(performance, "now").mockImplementation(() => now() + 1_000);
+    try {
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      await afterFrameAndTasks();
+    } finally {
+      later.mockRestore();
+    }
     expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([last.id]);
   } finally {
     view.unmount();
