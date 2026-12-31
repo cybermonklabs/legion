@@ -14,7 +14,7 @@ const LATER_MAIL_MS = 45_000;
 /** Up to four messages stand before the later one, and each waits 20 s for a Dispatch that does not answer. */
 const BEHIND_LATE_MAIL_MS = 110_000;
 /** Longer than the five minutes after which Dispatch sends what its first try missed. */
-const COMMENT_MS = 330_000;
+const COMMENT_MS = 60_000;
 const STAYS_BACK_MS = 45_000;
 /** Longer than the minute in which Dispatch lets a session take a message as the person's own words. */
 const OVER_THE_MINUTE_MS = 150_000;
@@ -575,7 +575,14 @@ async function correctedComment(
   const [old, corrected] = [tag(`${label}-older`), tag(`${label}-corrected`)];
   const floor = relay.deliveries.length;
   const { id } = await relay.commentIssue(issue, `dispatch://agent/${target} ${old}`);
-  const first = await relay.delivery(target, old, floor, COMMENT_MS);
+  const first = await relay.delivery(target, old, floor, COMMENT_MS).catch(async (error) => {
+    const kept = await fetch(`${relay.rig.dispatch}/api/v1/comments/${id}`, {
+      headers: { "X-Dispatch-User": "host-records-proof" },
+      signal: AbortSignal.timeout(30_000),
+    }).then((response) => response.text(), String);
+    record(join(session.dir, "comment-without-a-frame.jsonl"), { at: Date.now(), id, target, kept });
+    throw error;
+  });
   await relay.done(first);
   assert.equal((await session.rows(old)).length, 1, "The person's comment did not show once");
   const response = await fetch(`${relay.rig.dispatch}/api/v1/comments/${id}`, {
