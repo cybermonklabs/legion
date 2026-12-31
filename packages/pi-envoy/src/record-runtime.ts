@@ -37,7 +37,13 @@ import {
 import { relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import { createEntryRecords, type HandledOutcome, type RecordHost } from "./host-records";
+import {
+  createEntryRecords,
+  type HandledOutcome,
+  type RecordHost,
+  RecordLoopSlice,
+  type RecordSlice,
+} from "./host-records";
 import type { HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
@@ -46,6 +52,7 @@ const ROW_WAIT_MS = 1_000;
 const OUTAGE_LINE_MS = 60_000;
 const FIRST_ENTRY = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const;
 const RECORDS_PLACE = "Oh My Pi's session journal";
+const PART_RECORDS = 200;
 
 type RuntimeDelivery = Omit<DeliveryRequest<HandledOutcome>, "binding">;
 
@@ -86,7 +93,7 @@ class RecordsClosedError extends Error {
 export interface RecordRuntime {
   readonly binding: Binding;
   readonly tellsSaves: boolean;
-  open(): Promise<HostRead<RecordView>>;
+  open(released?: () => void): Promise<HostRead<RecordView>>;
   waits(answered: Promise<void>): void;
   begin(): Promise<void>;
   view(): Promise<RecordView>;
@@ -122,14 +129,22 @@ export interface RecordRuntimeOptions {
   readonly manager: SessionContext["sessionManager"];
   readonly log: (message: string, detail: Readonly<Record<string, unknown>>) => void;
   readonly outage: RecordsOutage;
+  readonly slice?: () => RecordSlice;
+  readonly partRecords?: number;
 }
 
 export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntime {
   const { host, log } = options;
-  const records = createEntryRecords(host, options.manager);
-  const { binding, store } = records;
   const lifetime = new AbortController();
   const { signal } = lifetime;
+  let release: (() => void) | undefined;
+  const records = createEntryRecords(host, options.manager, {
+    slice: options.slice ?? (() => new RecordLoopSlice()),
+    yielded: () => release?.(),
+    stopped: () => signal.aborted,
+  });
+  const { binding, store } = records;
+  let openingNow: Promise<void> | undefined;
   let outage: { readonly reason: string; readonly at: number } | undefined;
 
   const untilClosed = <T>(work: Promise<T>): Promise<T> => {
@@ -177,7 +192,10 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   });
   const settled = <Answer extends { readonly kind: string }>(
     ask: () => Promise<Answer | Unavailable>
-  ): Promise<Answer> => hold.ask(ask, (work) => untilClosed(work));
+  ): Promise<Answer> =>
+    openingNow === undefined
+      ? hold.ask(ask, (work) => untilClosed(work))
+      : openingNow.then(() => hold.ask(ask, (work) => untilClosed(work)));
 
   const view = async (): Promise<RecordView> => {
     const read = await settled(() => store.read(binding));
@@ -277,16 +295,29 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   return {
     binding,
     tellsSaves: records.tellsSaves,
-    async open() {
+    async open(released) {
+      const done = Promise.withResolvers<void>();
+      openingNow = done.promise;
+      release = released;
       try {
         const opened = await opening.ask(
-          () => takeOverRecords(records, Date.now(), emptyTopicLeftOut),
+          () =>
+            takeOverRecords(
+              records,
+              Date.now(),
+              emptyTopicLeftOut,
+              options.partRecords ?? PART_RECORDS
+            ),
           (work) => untilClosed(work)
         );
         options.outage.answered();
         return opened;
       } catch (error) {
         return { kind: "unavailable", reason: messageFor(error) };
+      } finally {
+        release = undefined;
+        openingNow = undefined;
+        done.resolve();
       }
     },
     waits: options.outage.waits,

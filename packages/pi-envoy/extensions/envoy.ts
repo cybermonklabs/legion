@@ -1102,7 +1102,13 @@ interface EnvoyExtensionState {
   shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
   relay: Relay | undefined;
   stoppedRelay: Relay | undefined;
-  openingRecords: RecordRuntime | undefined;
+  openingRecords:
+    | {
+        readonly records: RecordRuntime;
+        readonly opened: Promise<string | undefined>;
+        released: boolean;
+      }
+    | undefined;
   listenerAdvertisedSubagentDirect: boolean;
   passFailure: { readonly sessionID: string; readonly text: string } | undefined;
   unsubscribeRuntime: (() => void) | undefined;
@@ -3579,6 +3585,11 @@ function recordsFor(scope: RelayScope): RecordRuntime | undefined {
   return relayOf(scope)?.records;
 }
 
+function sessionRecords(scope: RelayScope): RecordRuntime | undefined {
+  const opening = scope.vars.openingRecords?.records;
+  return recordsFor(scope) ?? (opening?.binding.sessionId === scope.session ? opening : undefined);
+}
+
 function movedBtwFor(
   scope: Pick<PersonTurnsPart, "movedBtwFile"> & {
     readonly rendered: RenderInboundResult;
@@ -6026,7 +6037,7 @@ function installDelivery(
 
   const closeRelay = (): void => {
     if (vars.shuttingDown) stopAnswers();
-    vars.openingRecords?.close();
+    vars.openingRecords?.records.close();
     vars.openingRecords = undefined;
     const owner = vars.relay;
     if (owner === undefined) return;
@@ -8816,21 +8827,27 @@ function installReconcile(
         log: (message, detail) => logger.warn(message, detail),
         outage: outageOf(host),
       });
-      vars.openingRecords = records;
-      const opened = await records.open();
+      const opening = Promise.withResolvers<string | undefined>();
+      const openingRecords = { records, opened: opening.promise, released: false };
+      vars.openingRecords = openingRecords;
+      const opened = await records.open(() => {
+        if (handle.releaseStart()) openingRecords.released = true;
+      });
+      if (vars.openingRecords?.records === records) vars.openingRecords = undefined;
       if (opened.kind !== "found") {
         records.close();
-        throw new LoggableError(
-          `the records of this session cannot be read: ${opened.kind === "unavailable" ? opened.reason : "its journal lists none"}`
-        );
+        const failure = `the records of this session cannot be read: ${opened.kind === "unavailable" ? opened.reason : "its journal lists none"}`;
+        opening.resolve(failure);
+        throw new LoggableError(failure);
       }
       try {
         handle.check();
       } catch (error) {
         records.close();
+        opening.resolve(messageFor(error));
         throw error;
       }
-      vars.openingRecords = undefined;
+      opening.resolve(undefined);
       vars.relay = createRelay(host, records, opened.value, ledger);
       followAskedTopics(vars.relay, context);
       void records.confirmLateRows().catch(() => undefined);
@@ -9993,7 +10010,7 @@ function refreshAgentStreamOnTree(
   if (!vars.shuttingDown) {
     const session = context.sessionManager.getSessionId();
     if (sessionOpen(session)) {
-      recordsFor({ vars, session })?.branchMoved();
+      sessionRecords({ vars, session })?.branchMoved();
       refreshAgentStreamBranch(session, context, undefined, true);
     }
     recordStreamBranchEvents(session, context);
@@ -10147,13 +10164,13 @@ function installSessionLifecycle(
     agentStreamWork,
     stopAgentStreamWork,
   } = scope;
-  const registerAtStart = async (context: SessionContext, redialed: () => void): Promise<void> => {
+  const registerAtStart = async (context: SessionContext, released: () => void): Promise<void> => {
     const { session } = registrations.visit();
     const began = registrations.sent();
     let failedAtRegistration = false;
     try {
       const completed = await registrationState.passes.run((handle) => {
-        handle.onRedial(redialed);
+        handle.onStartReleased(released);
         return reconcileNow(context, {}, handle);
       });
       if (completed !== undefined || registrations.acceptedAfter(began)) return;
@@ -10223,9 +10240,9 @@ function installSessionLifecycle(
     notifyAskNudgeProblems({ notify, askNudge, askNudgeState, askNudgeEnvironmentError, context });
     if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
     if (!inbound) return;
-    const redialing = Promise.withResolvers<boolean>();
-    const registering = registerAtStart(context, () => redialing.resolve(false));
-    if (await Promise.race([registering.then(() => true), redialing.promise])) return;
+    const releasing = Promise.withResolvers<boolean>();
+    const registering = registerAtStart(context, () => releasing.resolve(false));
+    if (await Promise.race([registering.then(() => true), releasing.promise])) return;
     void registering.catch((error: unknown) =>
       logger.warn("envoy: the start's registration failed after the start ended", {
         error: messageFor(error),
@@ -10248,7 +10265,12 @@ function installSessionLifecycle(
     noteMove(host, { kind: reason });
     vars.lastHeard = host;
     registrationState.clearRefusal(host);
-    if (vars.relay !== undefined && vars.relay.sessionID !== host) closeRelay();
+    const openingFor = vars.openingRecords?.records.binding.sessionId;
+    if (
+      (vars.relay !== undefined && vars.relay.sessionID !== host) ||
+      (openingFor !== undefined && openingFor !== host)
+    )
+      closeRelay();
     if (vars.sessionID !== host) {
       restoreLocalSessionState(context);
     } else {
@@ -10271,15 +10293,29 @@ function installSessionLifecycle(
       continuedBy(host)
     );
     if (!inbound) return;
-    try {
-      await reconcile(context);
-    } catch (error) {
-      notify(
-        context,
-        `envoy: rebind failed (${messageFor(error)}); ${registrations.retryingText("will recover on reconnect")}`,
-        "warning"
+    const { session } = registrations.visit();
+    const releasing = Promise.withResolvers<void>();
+    let released = false;
+    const reconciling = registrationState.passes
+      .run((handle) => {
+        handle.onStartReleased(() => {
+          released = true;
+          releasing.resolve();
+        });
+        return reconcileNow(context, {}, handle);
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          if (released && (vars.shuttingDown || registrations.visit().session !== session)) return;
+          notify(
+            context,
+            `envoy: rebind failed (${messageFor(error)}); ${registrations.retryingText("will recover on reconnect")}`,
+            "warning"
+          );
+        }
       );
-    }
+    await Promise.race([reconciling, releasing.promise]);
   };
 
   const rebindDispatch = async (
@@ -10570,7 +10606,7 @@ function startEnvoyRun(
   const { vars, logger, cardWake, session } = scope;
   cardWake.agentStart();
   vars.runUnderAnnouncement = vars.announced?.from === session ? vars.announced : undefined;
-  void recordsFor({ vars, session })
+  void sessionRecords({ vars, session })
     ?.begin()
     .catch((error: unknown) => {
       logger.warn("envoy: could not record this session's first run", {
@@ -10885,6 +10921,33 @@ function installRunHooks(
   });
 }
 
+const RECORDS_WAIT_MS = 30_000;
+
+async function untilRecordsOpen(
+  opened: Promise<string | undefined>,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  const ended = Promise.withResolvers<string | undefined>();
+  const late = setTimeout(
+    () =>
+      ended.resolve(
+        `the records of this session were still being read after ${RECORDS_WAIT_MS / 1_000} s; try again`
+      ),
+    RECORDS_WAIT_MS
+  );
+  const stop = (): void => ended.reject(signal?.reason);
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted === true) stop();
+  void opened.then(ended.resolve);
+  try {
+    const failure = await ended.promise;
+    if (failure !== undefined) throw new Error(failure);
+  } finally {
+    clearTimeout(late);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
 function installEnvoyToolExecute(
   scope: EnvoyClientPart &
     MarkLegionManagedPart &
@@ -10939,6 +11002,13 @@ function installEnvoyToolExecute(
     try {
       const parameters: Record<string, unknown> = parseEnvoyToolArguments(operation, rawParameters);
       const { client } = requireEnvoy();
+      const opening = vars.openingRecords;
+      if (
+        opening?.released === true &&
+        opening.records.binding.sessionId === context.sessionManager.getSessionId()
+      ) {
+        await untilRecordsOpen(opening.opened, signal);
+      }
       switch (operation) {
         case EnvoyToolOperation.subscribe: {
           requireInbound();
