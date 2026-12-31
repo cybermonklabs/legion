@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,7 +34,7 @@ func TestTheReleaseBeforesMeaningVectorRepairCopiesTheWholeOwnerAndRespectsHidde
 				comment, _ := commentWithAWindow(t, db, "1")
 				kind, owner, column = "comment_block", "comment/"+comment, comment
 				if state == "status-rule comment" {
-					execFixture(t, ctx, db, "make the comment a status-rule comment", `update comments set author = '{"kind":"system","id":"parent-status-rule"}' where id = $1::uuid`, comment)
+					facts.ExecItems(t, db.Pool, `update comments set author = '{"kind":"system","id":"parent-status-rule"}' where id = $1::uuid`, comment)
 				} else {
 					execFixture(t, ctx, db, "hide the comment", `update comments set deleted_at = now() where id = $1::uuid`, comment)
 				}
