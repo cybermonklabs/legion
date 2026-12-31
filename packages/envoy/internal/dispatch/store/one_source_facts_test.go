@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"strings"
 	"testing"
 
@@ -476,7 +477,12 @@ func TestOneSourceFactsWaitForNoNodeWhereTheRowIsThere(t *testing.T) {
 
 func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 	t.Parallel()
-	before := migrationBefore(t, commandBarFollowsGraph)
+	comparison, err := fs.ReadFile(migrationFiles, "migrations/20261230193001_command_bar_compared.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := openTestStore(t)
+	seedCommandBar(t, database)
 	request, run := ` where id = '`+factsRequest+`'`, ` where id = '`+factsRun+`'`
 	cardOf := func(author, login string) string {
 		return `update graph_nodes set made_by = '` + author + `'` + request + `;
@@ -503,6 +509,41 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 		{"two rows", `delete from graph_nodes where kind = 'interaction'`, `queued run ` + factsRun + ` has no node; short answer ` + factsRequest + ` has no node`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			if _, err := tx.Exec(t.Context(), test.write); err != nil {
+				t.Fatalf("change one side: %v", err)
+			}
+			_, err = tx.Exec(t.Context(), string(comparison))
+			requireCompared(t, err, test.want)
+		})
+	}
+}
+
+func requireCompared(t *testing.T, err error, stopsAt string) {
+	t.Helper()
+	if stopsAt == "" {
+		if err != nil {
+			t.Fatalf("the comparison stopped: %v", err)
+		}
+		return
+	}
+	if want := "command_bar_follows_graph: " + stopsAt + " (SQLSTATE"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("the comparison answered %v, want it to stop and list %q alone", err, stopsAt)
+	}
+}
+
+func TestOneSourceFactsMigrateAStoredCommandBar(t *testing.T) {
+	t.Parallel()
+	before := migrationBefore(t, commandBarFollowsGraph)
+	for _, test := range []struct{ name, write, want string }{
+		{"every row equal to the graph", `select 1`, ``},
+		{"two rows", `delete from graph_nodes where kind = 'interaction'`, `queued run ` + factsRun + ` has no node; short answer ` + factsRequest + ` has no node`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := openMigratedTestStore(t, before)
 			seedCommandBar(t, database)
@@ -518,15 +559,7 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 			if after := commandBarOf(t, database); after != stored {
 				t.Errorf("the comparison left\n%s\nwant\n%s", after, stored)
 			}
-			if test.want == "" {
-				if err != nil {
-					t.Fatalf("the comparison stopped: %v", err)
-				}
-				return
-			}
-			if want := "command_bar_follows_graph: " + test.want + " (SQLSTATE"; err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("the comparison answered %v, want it to stop and list %q alone", err, test.want)
-			}
+			requireCompared(t, err, test.want)
 		})
 	}
 }
