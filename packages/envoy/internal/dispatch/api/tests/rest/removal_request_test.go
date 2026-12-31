@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -508,7 +509,7 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	}
 	answer := httptest.NewRecorder()
 	core.WriteJSON(answer, first.Status, json.RawMessage(first.Body))
-	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests"), answer)
+	testserver.NewTourContract(t).Hold(t, apptest.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests"), answer)
 	page := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, answer)
 	if len(page.Items) == 0 || len(page.Items) >= count {
 		t.Fatalf("the first page holds %d of %d requests, want fewer than all", len(page.Items), count)

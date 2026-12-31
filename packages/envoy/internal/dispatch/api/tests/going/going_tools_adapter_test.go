@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -36,7 +37,7 @@ func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
 		if !ok || !reflect.DeepEqual(tool.Spec.Arguments, spec.Arguments) || len(tool.Routes) == 0 {
 			t.Fatalf("shared registry lost the live field or its route: %+v", tool)
 		}
-		catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV2ForTest)
+		catalogue, err := api.BuildGoingCatalogueForTest(apptest.Table(false), core.ApiV2ForTest)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +214,7 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 func TestGoingCandidateBindingsAreMountedReads(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		if route.Method == http.MethodGet && route.Read.Writes == core.ReadWritesNothingForTest {
 			mounted[route.Pattern] = true
 		}

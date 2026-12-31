@@ -1957,8 +1957,8 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		}
 	}
 
-	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
-	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
+	contract, listRoute := testserver.NewTourContract(t), apptest.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	reportRoute := apptest.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 	for _, credential := range unproven {
 		t.Run("the open requests/"+credential.name, func(t *testing.T) {
 			place, requests := rig.places[0], "/api/v2/agents/"+session+"/unsubscribe-requests"
@@ -2476,7 +2476,7 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 				t.Fatalf("%s: status=%d body=%s", target.what, resp.Code, resp.Body.String())
 			}
 			if target.v2Route != "" {
-				contract.Hold(t, testserver.TableRoute(t, target.v2Route), resp)
+				contract.Hold(t, apptest.TableRoute(t, target.v2Route), resp)
 				checkRows(t, target.what, apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, resp).Items,
 					apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, resp).Items)
 			} else {

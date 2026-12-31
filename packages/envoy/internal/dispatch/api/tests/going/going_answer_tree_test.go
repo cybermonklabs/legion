@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -160,7 +161,7 @@ func TestAnAnswerReadWithTreesKeepsTheBytesOfItsFrames(t *testing.T) {
 			} {
 				answer := rig.Answer(t, read.target, "", true)
 				if read.route != "" {
-					contract.Hold(t, testserver.TableRoute(t, read.route), answer)
+					contract.Hold(t, apptest.TableRoute(t, read.route), answer)
 				}
 				body := answer.Body.String()
 				for _, want := range read.want {

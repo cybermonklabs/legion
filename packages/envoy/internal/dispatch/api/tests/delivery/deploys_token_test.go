@@ -258,7 +258,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 	if route == nil {
 		t.Fatal("POST /api/v2/deploys is not mounted")
 	}
-	contract, checksRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/me/capability-checks")
+	contract, checksRoute := testserver.NewTourContract(t), apptest.TableRoute(t, "POST /api/v2/me/capability-checks")
 	countRows := func() int {
 		t.Helper()
 		var count int

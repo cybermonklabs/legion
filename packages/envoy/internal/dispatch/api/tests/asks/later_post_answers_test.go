@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -30,7 +31,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 	logged, logger := apitest.ServerLog()
 	shares, charged := apitest.NewObservedShares(metrics.New(), nil)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Tracer: multitracer.New(statements, apitest.DatabaseTimeFloor{}), Shares: shares, Logger: logger,
+		Tracer: multitracer.New(statements, apitest.DatabaseTimeFloor{}), Shares: shares, Logger: logger, Register: apptest.RegisterModules,
 	})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "The issue of a comment", nil)
 	apitest.LaterBuildComments(t, rig.Database)
@@ -139,6 +140,11 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		)
 		insert into comments (id, artifact_id, author, body) select $1, id, '{"kind":"user","id":"alice"}', 'A comment on a document.' from document
 	`, onDocument, apitest.BrokerTestProject)
+	otherMessageRoute := func(route core.ApiRouteForTest) bool {
+		return route.IDs != nil && route.IDs.Kind == "message" && !slices.ContainsFunc(writes, func(w write) bool {
+			return w.method == route.Method && w.pattern == route.Pattern
+		})
+	}
 	walk := func(phase string, private bool) {
 		for _, w := range writes {
 			version := strings.Split(w.pattern, "/")[2]
@@ -163,10 +169,9 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			}
 		}
 		walked := 0
-		for _, route := range api.ServerRoutesForTest(rig.Served) {
-			if route.IDs == nil || route.IDs.Kind != "message" || slices.ContainsFunc(writes, func(w write) bool {
-				return w.method == route.Method && w.pattern == route.Pattern
-			}) {
+		visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, otherMessageRoute)
+		for _, route := range testserver.ServedRoutes(rig.Served) {
+			if !otherMessageRoute(route) {
 				continue
 			}
 			walked++
@@ -178,6 +183,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 				requireSame(phase+": "+who.name+", "+route.Method+" "+route.Pattern, send(who, route.Method, route.Pattern, post, body, ""),
 					send(who, route.Method, route.Pattern, absent, body, ""), post, absent)
 			}
+			visits.Add(route)
 		}
 		if walked == 0 {
 			t.Errorf("%s: no other message route was walked", phase)
@@ -390,7 +396,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		}
 	}
 	renamed := 0
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
+	for _, route := range testserver.ServedRoutes(rig.Served) {
 		if !route.SendsOnLaterPost {
 			continue
 		}
