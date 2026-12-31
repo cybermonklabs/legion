@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -1788,17 +1789,37 @@ func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
 		"/tasks/"+originalBlock+"/take", rig.Daemon, apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), rig.Revision(t, "delegate"))), http.StatusConflict)
 	apitest.WantStatus(t, "the original child cannot grant another execution", child.Call(t, http.MethodPost,
 		"/tasks/"+childTask+"/take", child.Daemon, apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), child.Revision(t, "work"))), http.StatusConflict)
-	var originalAttempt string
-	var attempts, launches int
-	if err := tour.Database.Pool.QueryRow(t.Context(), `
-		select coalesce(min(id::text), ''), count(*), (select count(*) from workflow_run_launches where issue_key in ($1, $2))
-		from workflow_task_attempts where issue_key in ($1, $2)
-	`, parent.Key, child.Issue.Key).Scan(&originalAttempt, &attempts, &launches); err != nil {
-		t.Fatal(err)
+	requireOriginalChild := func(after string) {
+		t.Helper()
+		current := testserver.ReadDependencyWorkflow(t, child.TaskWorkflowRig)
+		if current.Parent == nil || current.Parent.Issue != parent.Key || url.PathEscape(current.Parent.TaskKey) != originalBlock {
+			t.Fatalf("after %s, %s has parent task %+v, want %s of %s", after, child.Issue.Key, current.Parent, originalBlock, parent.Key)
+		}
+		if work := apitest.TaskSlotIn(t, *current.TaskWorkflow, "work"); work.Attempt != attempt || work.Cancelled || work.ClosedAt != nil {
+			t.Fatalf("after %s, %s has task %+v, want it open and held by original attempt %s", after, child.Issue.Key, work, attempt)
+		}
+		var originalAttempt string
+		var attempts, launches int
+		if err := tour.Database.Pool.QueryRow(t.Context(), `
+			select coalesce(min(id::text), ''), count(*), (select count(*) from workflow_run_launches where issue_key in ($1, $2))
+			from workflow_task_attempts where issue_key in ($1, $2)
+		`, parent.Key, child.Issue.Key).Scan(&originalAttempt, &attempts, &launches); err != nil {
+			t.Fatal(err)
+		}
+		if originalAttempt != attempt || attempts != 1 || launches != 1 {
+			t.Fatalf("after %s, attempt %s, %d attempts and %d launches, want original child attempt %s and one launch", after, originalAttempt, attempts, launches, attempt)
+		}
 	}
-	if originalAttempt != attempt || attempts != 1 || launches != 1 {
-		t.Fatalf("attempt %s, %d attempts and %d launches, want original child attempt %s and one launch", originalAttempt, attempts, launches, attempt)
-	}
+	requireOriginalChild("the later plan selections")
+
+	ancestor := tour.Issue(t)
+	apitest.WantStatus(t, "put the task-owning parent under an unrelated ancestor", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]string{"parent": ancestor.Key}), http.StatusOK)
+	requireOriginalChild("the parent's move under the ancestor")
+	testserver.WriteTaskApprovalSpec(t, rig.TaskWorkflowRig, ancestor, 2, "Return two entries from the unrelated archive.")
+	requireOriginalChild("the ancestor's later spec draft")
+	apitest.ApproveVersion(t, tour.Handler, ancestor.Document, "alice", 2)
+	requireOriginalChild("the approval of the ancestor's later spec")
 }
 
 // TestChildRunWithoutMergeReleasesParentOnVerifiedClose: the parent's delegate task binds an
