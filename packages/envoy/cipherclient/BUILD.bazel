@@ -28,6 +28,7 @@ go_test(
     srcs = [
         "acceptance_canary_test.go",
         "acceptance_device_client_test.go",
+        "acceptance_device_revoke_test.go",
         "main_test.go",
         "metadata_principal_test.go",
         "session_cache_rig_test.go",
