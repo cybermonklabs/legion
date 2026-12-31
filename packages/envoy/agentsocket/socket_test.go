@@ -398,3 +398,52 @@ func TestEverySocketRequestCarriesTheUserAgent(t *testing.T) {
 		})
 	}
 }
+
+// Spec R13 and c-writes part (5): a refusal is an answer also when its body is cut. The call ends
+// with that refusal, its status and the code its body names, or failed where the cut leaves no
+// code, on one connection with no second attempt, and nothing is applied. The control: a 2xx
+// write whose body is cut stays an unknown outcome, written once.
+func TestARefusalWithACutBodyIsThatRefusal(t *testing.T) {
+	t.Parallel()
+	for _, route := range agentsockettest.LocalWrites {
+		for _, tc := range []struct {
+			name    string
+			answer  agentsockettest.Answer
+			code    string
+			status  int
+			applied string
+			effects int
+		}{
+			{"a 429 whose cut body names its code", agentsockettest.Answer{Status: http.StatusTooManyRequests, Body: `{"code":"rate_limited","error":"slow down"}`, Cut: true}, "rate_limited", http.StatusTooManyRequests, "no", 0},
+			{"a 429 cut inside its body", agentsockettest.Answer{Status: http.StatusTooManyRequests, Body: `{"code":"rate_li`, Cut: true}, "failed", http.StatusTooManyRequests, "no", 0},
+			{"a 403 refused with a cut body", agentsockettest.Answer{Status: http.StatusForbidden, Body: `{"code":"refused","error":"Envoy refuses it"}`, Cut: true}, "refused", http.StatusForbidden, "no", 0},
+			{"the control, a 2xx whose body is cut", agentsockettest.Answer{Body: `{"added":[]}`, Cut: true}, "OUTCOME_UNKNOWN", 0, "unknown", 1},
+		} {
+			t.Run(route+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				fixture := agentsockettest.New(t)
+				fixture.Script(http.MethodGet, "/session", agentsockettest.Session(agentsessiontest.SessionA, ""))
+				fixture.Script(http.MethodPost, route, tc.answer)
+				err := localWrite(t, agentsocket.New(agentsocket.Options{Path: fixture.Path, Timeout: 2 * time.Second}), route)
+				if e := code(t, err, tc.code); e.Status != tc.status || e.Applied != tc.applied || e.Retryable {
+					t.Fatalf("error %+v; want status %d, applied %s and no second try", e, tc.status, tc.applied)
+				}
+				if got := paths(fixture.Requests()); !slices.Equal(got, []string{"/session", route}) || fixture.Dials() != 1 || len(fixture.Effects()) != tc.effects {
+					t.Fatalf("requests %q on %d connections with %d effects; want one session read and one write on one connection, %d effects", got, fixture.Dials(), len(fixture.Effects()), tc.effects)
+				}
+			})
+		}
+	}
+	t.Run("GET /session refused with a cut body", func(t *testing.T) {
+		t.Parallel()
+		fixture := agentsockettest.New(t)
+		fixture.Script(http.MethodGet, "/session", agentsockettest.Answer{Status: http.StatusForbidden, Body: `{"code":"refused","error":"Envoy refuses it"}`, Cut: true})
+		_, err := agentsocket.New(agentsocket.Options{Path: fixture.Path, Timeout: 2 * time.Second}).Session(t.Context())
+		if e := code(t, err, "refused"); e.Status != http.StatusForbidden || e.Applied != "no" {
+			t.Fatalf("error %+v; want the refusal, 403", e)
+		}
+		if got := paths(fixture.Requests()); !slices.Equal(got, []string{"/session"}) || fixture.Dials() != 1 {
+			t.Fatalf("requests %q on %d connections; want one session read on one connection", got, fixture.Dials())
+		}
+	})
+}

@@ -218,6 +218,8 @@ func TestAnAnswerCutShortIsJudgedByItsStatus(t *testing.T) {
 		{"a keyed send refused 400", send.call, http.StatusBadRequest, "SERVER_REFUSED", listenerclient.AppliedNo, 1},
 		{"a keyed send refused 403", send.call, http.StatusForbidden, "FORBIDDEN", listenerclient.AppliedNo, 1},
 		{"a role read refused 404", role, http.StatusNotFound, "SERVER_REFUSED", listenerclient.AppliedNo, 1},
+		{"a keyed send refused 429", send.call, http.StatusTooManyRequests, "RATE_LIMITED", listenerclient.AppliedNo, 1},
+		{"an unkeyed subscribe refused 429", subscribe.call, http.StatusTooManyRequests, "RATE_LIMITED", listenerclient.AppliedNo, 1},
 		{"a keyed send answered 503", send.call, http.StatusServiceUnavailable, "SERVER_REFUSED", listenerclient.AppliedUnknown, 2},
 		{"an unkeyed subscribe answered 503", subscribe.call, http.StatusServiceUnavailable, "SERVER_REFUSED", listenerclient.AppliedUnknown, 1},
 	} {

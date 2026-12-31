@@ -1,8 +1,12 @@
 package main
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
+	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
@@ -104,4 +108,59 @@ func TestCommandSocketRequestsNameTheCommand(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Spec R13 and c-writes part (5): a 429 whose body is cut is still that refusal, on the socket and
+// on the listener: one request, nothing stored, exit 1 with the refusal's status and code, and
+// no unknown outcome. The control: a socket write whose 2xx body is cut exits 75.
+func TestCommandRefusalWithACutBody(t *testing.T) {
+	follow := []string{"topic", "follow", topic, "--json"}
+	for _, tc := range []struct {
+		name   string
+		answer agentsockettest.Answer
+		exit   int
+		code   string
+		status any
+	}{
+		{"a 429 from the socket", agentsockettest.Answer{Status: http.StatusTooManyRequests, Body: `{"code":"rate_limited","error":"slow down"}`, Cut: true}, 1, "rate_limited", float64(http.StatusTooManyRequests)},
+		{"the control, a 2xx from the socket", agentsockettest.Answer{Body: `{"added":["` + topic + `"]}`, Cut: true}, outcomeUnknown, "OUTCOME_UNKNOWN", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := socketRig(t, envoyopstest.SocketSession(sessionA, ""))
+			r.Socket.Script(http.MethodPost, "/subscribe", tc.answer)
+			problem := expectFailure(t, rigEnvoy(t, r, "omp", "", follow...), tc.exit, tc.code)
+			if problem["status"] != tc.status {
+				t.Errorf("problem %v; want status %v", problem, tc.status)
+			}
+			wantEffects := 0
+			if tc.exit == outcomeUnknown {
+				wantEffects = 1
+			}
+			if writes, effects := len(r.SocketRequests("/subscribe")), len(r.Socket.Effects()); writes != 1 || effects != wantEffects || r.Socket.Dials() != 1 {
+				t.Errorf("%d writes, %d effects on %d connections; want one write on one connection and %d effects", writes, effects, r.Socket.Dials(), wantEffects)
+			}
+			expectNothingSent(t, r)
+		})
+	}
+	t.Run("a 429 from the listener", func(t *testing.T) {
+		var requests atomic.Int32
+		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			requests.Add(1)
+			body := `{"code":"RATE_LI`
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, body)
+		}))
+		t.Cleanup(listener.Close)
+		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+		r.Env["ENVOY_URL"] = listener.URL
+		problem := expectFailure(t, send(t, r, "omp", sessionB), 1, "RATE_LIMITED")
+		if problem["status"] != float64(http.StatusTooManyRequests) || problem["applied"] != "no" {
+			t.Errorf("problem %v; want status 429 and applied no", problem)
+		}
+		if got := requests.Load(); got != 1 {
+			t.Errorf("%d listener requests; want one", got)
+		}
+	})
 }
