@@ -47,7 +47,13 @@ func TestAWorkerNeitherClosesNorReopensLegionWorkThatAPersonOrTheControllerDoes(
 		writes := statusManagementWrites(apitest.WholeTree, "the working child", apitest.ManagedChild, "done", closed)
 		writes = append(writes, reopen("v1", "backlog"), reopen("v2", "icebox"))
 		requireManagementWritesWithTree(t, project, func(t *testing.T, rig *testserver.LegionStatusRig) []apitest.ManagementWriter {
-			return treeWriters(t, rig, false)
+			writers := treeWriters(t, rig, false)
+			for i := range writers {
+				if writers[i].Name == "a proven implementer published on the root, no architect" {
+					writers[i].As = rig.ProvenSession(t, apitest.ChildStatusController)
+				}
+			}
+			return writers
 		}, writes, seedWorkerCloseReopenTree)
 	}
 }
