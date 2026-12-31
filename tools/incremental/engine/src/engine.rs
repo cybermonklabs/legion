@@ -1,6 +1,7 @@
 //! What both ways to run the engine share: which units hold, and the records of what ran.
 
 use crate::alone::Alone;
+use crate::away;
 use crate::back;
 use crate::clock::{self, Clock};
 use crate::decide::{Decision, Entry, Failure, decide, holds};
@@ -19,7 +20,7 @@ use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
 use crate::reason::{Excluded, Gap, Missing, News, NotUsed};
-use crate::store::{Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
+use crate::store::{Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output, tell_beside};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Grounds, Key, Made, Settled, Sources, Today, found,
 };
@@ -4406,7 +4407,7 @@ impl<'a> Engine<'a> {
         for (unit, goes) in &left.goes {
             for one in goes {
                 self.note_put(unit, &one.at);
-                let did = if one.whole.is_some() { self.clear_whole(one) } else { self.clear(one) };
+                let did = self.clear(one);
                 // Whoever was decided before this saw it there. No result says that this unit makes something there: it was another
                 // version of the plug-in that made it, or a result that is no more.
                 if !matches!(did, Ok(false)) {
@@ -4452,14 +4453,12 @@ impl<'a> Engine<'a> {
         let left = self.whose_is_left(left, &units.iter().map(|unit| (unit.as_str(), None)).collect(), |_| false);
         let mut went = 0;
         for (unit, one) in left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one))) {
-            let did = if one.whole.is_none() {
-                self.clear(one).on(one.at.display())?
-            } else {
-                // Somebody can put something into the directory while it goes.
-                self.clear_whole(one).unwrap_or_else(|error| {
+            let did = match self.clear(one) {
+                Err(error) if one.whole.is_some() => {
                     self.tell_that_stays(unit, &one.at, &error.to_string());
                     false
-                })
+                }
+                did => did.on(one.at.display())?,
             };
             if did {
                 went += 1;
@@ -4479,17 +4478,25 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Takes this file away if it is still as the result left it, and says whether it did. Somebody can have changed it since the
-    /// engine found whose it is, and then it is his. Each file that a result left goes through here, also one of a unit that is gone.
+    /// Takes this file or this directory away if it is still as the result left it, and says whether it did. Somebody can have
+    /// changed it since the engine found whose it is, and then it is his. So it goes from its place first, and is compared only
+    /// then ([`away::take_away`]): what is another one by now comes back to its place, or a line says where it lies. All that a
+    /// result left goes through here, also of a unit that is gone.
+    ///
+    /// A directory goes so with all that is in it, or stays with all of it.
     fn clear(&mut self, one: &Leftover) -> std::io::Result<bool> {
         self.forget_looks_at(one);
-        if !self.is_as_left(&one.path, &one.content) {
+        // This look comes first: what the second one finds as it was left is what may go.
+        let there = self.world.stands(&one.at);
+        let is_it = there.content.as_ref() == Some(&one.content) || one.at.is_symlink();
+        if !is_it || !self.is_as_left(&one.path, &one.content) {
             return Ok(false);
         }
         let write = self.writes_at(&one.at);
-        fs::remove_file(&one.at)?;
+        let outcome = away::take_away(&one.at, &self.store.halves(), &there)?;
         self.world.wrote(write);
-        Ok(true)
+        outcome.beside.iter().for_each(|beside| tell_beside(self.world.root(), &one.at, beside));
+        Ok(outcome.done)
     }
 
     /// Forgets the looks at it from before, also by the path of an output that comes in its place.
@@ -4499,31 +4506,6 @@ impl<'a> Engine<'a> {
             let write = self.writes_at(at);
             self.world.wrote(write);
         }
-    }
-
-    /// Takes this directory away if it is still as the result left it, and says whether it did: each file in it as [`Engine::clear`]
-    /// does, with a look right before that, and then each directory, which the system refuses as soon as something else is in it. So
-    /// nothing goes that somebody puts there meanwhile. What went by then is in the store.
-    fn clear_whole(&mut self, one: &Leftover) -> std::io::Result<bool> {
-        self.forget_looks_at(one);
-        let entries = if self.is_as_left(&one.path, &one.content) { self.store.entries(&one.content)? } else { None };
-        let Some(entries) = entries else { return Ok(false) };
-        let mut dirs = Vec::new();
-        for (below, entry) in entries {
-            let at = if below.as_os_str().is_empty() { one.at.clone() } else { one.at.join(&below) };
-            if let foreseen::Entry::Tree(..) = entry {
-                dirs.push(at);
-            } else if let Some((path, content)) = in_a_whole(&one.path, &below, entry)
-                && !self.clear(&Leftover { at, path, content, whole: None, within: Vec::new() })?
-            {
-                return Err(std::io::Error::other("not all that is in it is as it was then"));
-            }
-        }
-        // Each comes before what is in it.
-        let write = self.writes_at(&one.at);
-        let did = dirs.iter().rev().try_for_each(fs::remove_dir);
-        self.world.wrote(write);
-        did.map(|()| true)
     }
 
     /// Whether the file or the directory at this path is as a result had it. A link where the result had one of these is
