@@ -193,3 +193,23 @@ func TestLockSQLRecognitionKeepsItsTokenAndDepthBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestAPullRequestHasOneLockWhateverTheSpellingOfItsRepository(t *testing.T) {
+	t.Parallel()
+	const capitals, small, number = "Acme/Widgets", "acme/widgets", 501
+	if PullRequestHeadLockOf(capitals, number) != PullRequestHeadLockOf(small, number) {
+		t.Errorf("%s and %s have two locks in the queue: %+v and %+v", capitals, small, PullRequestHeadLockOf(capitals, number), PullRequestHeadLockOf(small, number))
+	}
+	database := openTestStore(t)
+	for _, repo := range []string{capitals, small} {
+		var inOne bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select (select `+PullRequestHeadLockKey+` from (values ($2::bigint)) as pr(number)) = (select `+
+			strings.ReplaceAll(PullRequestHeadAdvisoryKey, "$1", "$3::text")+`)`, repo, number, PullRequestHeadLockArg(repo, number)).Scan(&inOne); err != nil {
+			t.Fatalf("read the keys of %s#%d: %v", repo, number, err)
+		}
+		if !inOne {
+			t.Errorf("a list of heads and a single head of %s#%d take two different locks", repo, number)
+		}
+	}
+}

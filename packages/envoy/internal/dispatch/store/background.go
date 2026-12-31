@@ -25,8 +25,9 @@ var BackgroundStepNames = []string{
 // BackgroundStep is one transaction of the server's own work that locks owners (Pool.InBackground).
 //
 // Name is the step in the counts, one of BackgroundStepNames. Subject is what it works on, such as a
-// document's id: it goes in the log alone, and tells which ends at the limit are in a row. GiveWay is
-// how long the step lets each write go before it, and Hold is how long it may keep its locks, from
+// document's id: it goes in the log alone, and tells which ends at the limit are in a row. All ends of
+// a step without one count as in a row. GiveWay is how long the step lets each write go before it, at
+// most half of the time that its context has left, and Hold is how long it may keep its locks, from
 // the first of them to the end of its commit. Its work is stopped a tenth of Hold before that, at
 // most half a second, so that the commit fits. Zero is the time in TurnLimits, and less than zero is
 // no time to give way, and no limit to hold. OutsidePlaces takes the step's wait at a lock in
@@ -70,12 +71,12 @@ const stepWithoutNumber = math.MaxUint64
 
 // InBackground runs one step of the server's own work once it has its turn.
 //
-// For its first GiveWay the step has no place in the order: it goes only when no write of this
-// process waits for a lock of its own, and when another process has one, it asks again later. Then it
-// takes its place behind the writes that came before that moment. A step that needs several locks and
-// does not have them after TurnLimits.Round begins again with half as many owners, and with one owner
-// left it keeps its place. It gives its locks back whenever it has waited TurnLimits.Partial, or
-// half of its Hold, with some of them.
+// For its GiveWay, or half of the time that ctx has left if that is less, the step has no place in
+// the order: it goes only when no write of this process waits for a lock of its own, and when
+// another process has one, it asks again later. Then it takes its place behind the writes that came
+// before that moment. A step that needs several locks and does not have them after TurnLimits.Round
+// begins again with half as many owners, and with one owner left it keeps its place. It gives its
+// locks back whenever it has waited TurnLimits.Partial, or half of its Hold, with some of them.
 //
 // Each write that waits when the step gives its locks back, or begins again, and that only the step
 // holds up, goes before the step takes one of those locks again. So the step delays such a write by
@@ -112,13 +113,7 @@ func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
 		tx.limit.start(workTime(step.Hold) - time.Since(w.firstHeld))
 	}
 	defer tx.limit.stop()
-	err := step.Work(work, tx)
-	if err == nil && !tx.over {
-		err = tx.Commit(work)
-	}
-	if !tx.over {
-		_ = tx.Rollback(ctx)
-	}
+	err := runWork(ctx, work, tx, step.Work)
 	held := tx.endedAt.Sub(w.firstHeld)
 	ended := err != nil && errors.Is(context.Cause(work), errHoldEnded)
 	if locked && held > w.limits.Hold {
@@ -132,6 +127,18 @@ func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
 		w.queue.noteStepDone(step)
 	}
 	return err
+}
+
+func runWork(ctx, work context.Context, tx *turnTx, do func(context.Context, pgx.Tx) error) error {
+	defer func() {
+		if !tx.over {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	if err := do(work, tx); err != nil || tx.over {
+		return err
+	}
+	return tx.Commit(work)
 }
 
 func (w *turnWriter) stepHold() time.Duration {
@@ -194,25 +201,30 @@ type stepWait struct {
 	most   int
 	rounds int
 	began  time.Time
+	gives  time.Duration
 	tries  time.Time
 	busy   turnLock
 
 	elsewhere bool
 }
 
-func (w *turnWriter) giveWay() time.Duration {
-	if w.step.step.GiveWay == 0 {
-		return w.limits.GiveWay
+func (w *turnWriter) giveWay(ctx context.Context) time.Duration {
+	gives := w.step.step.GiveWay
+	if gives == 0 {
+		gives = w.limits.GiveWay
 	}
-	return max(0, w.step.step.GiveWay)
+	if ends, limited := ctx.Deadline(); limited {
+		gives = min(gives, time.Until(ends)/2)
+	}
+	return max(0, gives)
 }
 
-func (w *turnWriter) joinStep() *turn {
-	w.step.began = time.Now()
+func (w *turnWriter) joinStep(ctx context.Context) *turn {
+	w.step.began, w.step.gives = time.Now(), w.giveWay(ctx)
 	w.step.tries = w.step.began
 	t := w.queue.join(nil, nil)
 	t.step, t.outside = true, w.step.step.OutsidePlaces
-	if w.giveWay() > 0 {
+	if w.step.gives > 0 {
 		w.queue.withoutNumber(t)
 	}
 	return t
@@ -238,12 +250,12 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 			}
 			w.step.tries, w.step.elsewhere = time.Now(), false
 		} else {
-			w.nextRound()
+			w.nextRound(ctx)
 		}
 		return false, nil
 	}
 	if w.queue.hasNoNumber(w.turn) {
-		left := w.giveWay() - time.Since(w.step.began)
+		left := w.step.gives - time.Since(w.step.began)
 		if left > 0 {
 			return false, w.pauseStep(ctx, elsewhere, left)
 		}
@@ -291,7 +303,7 @@ func (w *turnWriter) pauseStep(ctx context.Context, elsewhere turnLock, left tim
 	return nil
 }
 
-func (w *turnWriter) nextRound() {
+func (w *turnWriter) nextRound(ctx context.Context) {
 	asked := w.queue.knownOwners(w.turn)
 	if w.step.most > 0 {
 		asked = min(asked, w.step.most)
@@ -302,7 +314,7 @@ func (w *turnWriter) nextRound() {
 		w.queue.noteLongWait(w.step.step, w.step.rounds, w.step.busy, time.Since(w.started))
 	}
 	w.queue.end(w.turn)
-	w.turn = w.joinStep()
+	w.turn = w.joinStep(ctx)
 }
 
 func (w *turnWriter) partialLeft(locks int) (time.Duration, bool) {
