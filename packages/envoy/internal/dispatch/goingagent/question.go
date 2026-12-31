@@ -170,8 +170,6 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 }
 
 var readRefusals = map[string]string{
-	apicode.AgentUnknownTool.FrameName(): "Dispatch does not serve this read",
-	apicode.AgentBadRequest.FrameName():  "Dispatch does not serve this read",
 	apicode.AgentTooLarge.FrameName():    "its answer is too large to read",
 	apicode.AgentCallFailed.FrameName():  "Dispatch could not answer it now",
 	apicode.AgentCallRefused.FrameName(): "Dispatch refused it",

@@ -50,6 +50,8 @@ type fakeRun struct {
 	records  []string
 	states   []string
 	refused  map[string]string
+	inTurn   map[string][]string
+	lists    []func(path string) (string, bool)
 
 	holding     bool
 	held        []shownFrame
@@ -64,6 +66,16 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 		r.readOnce.Do(func() { close(r.readFirst) })
 	}
 	body, found := r.reads[path]
+	if answers := r.inTurn[path]; len(answers) != 0 {
+		body, found = answers[0], true
+		r.inTurn[path] = answers[1:]
+	}
+	for _, list := range r.lists {
+		if found {
+			break
+		}
+		body, found = list(path)
+	}
 	status := cmp.Or(r.statuses[path], 200)
 	if !found {
 		body, status = `{"code":"NOT_FOUND"}`, 404
@@ -238,7 +250,7 @@ func ferryRun(written ...string) *fakeRun {
 		reads: map[string]string{
 			"/api/v2/issues/FERRY-7":                          ferryIssue,
 			"/api/v2/issues/FERRY-7/comments?limit=100":       `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"The winter timetable starts with 3 sailings a day.","created_at":"2026-11-02T09:00:00Z"}],"total":1}`,
-			"/api/v2/projects?limit=200":                      `{"items":[{"key":"FERRY","name":"Ferry"}],"total":1}`,
+			"/api/v2/projects?limit=200&offset=0":             `{"items":[{"key":"FERRY","name":"Ferry"}],"total":1}`,
 			"/api/v2/issues?limit=250&parent=FERRY-7":         `{"items":[],"total":0}`,
 			"/api/v2/issues?limit=200&offset=0&project=FERRY": `{"items":[` + ferryIssue + `],"total":1}`,
 		},
@@ -529,8 +541,8 @@ func TestAnAskListingReadsTheAsksOfTheProjectInPagesTheRouteTakes(t *testing.T) 
 
 func TestARefusedReadIsSaidAndTheAnswerGoesOnAndAReadOfNothingIsNotSaid(t *testing.T) {
 	refused := ferryRun("FERRY-7 is about the winter timetable.")
-	refused.reads["/api/v2/projects?limit=200"] = `{"code":"INVALID_LIMIT","error":"limit must be one integer from 1 to 200"}`
-	refused.statuses = map[string]int{"/api/v2/projects?limit=200": 400}
+	refused.reads["/api/v2/projects?limit=200&offset=0"] = `{"code":"INVALID_LIMIT","error":"limit must be one integer from 1 to 200"}`
+	refused.statuses = map[string]int{"/api/v2/projects?limit=200&offset=0": 400}
 	if _, err := Answer(t.Context(), refused, Request{Words: "what is FERRY-7 about", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)}); err != nil {
 		t.Fatalf("a read refused with 400 ends the answer with %v, want an answer without it", err)
 	}

@@ -81,7 +81,7 @@ func TestAQuestionsReadIsSavedAsADispatchGetOfItsPath(t *testing.T) {
 	}
 }
 
-func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunEndsIt(t *testing.T) {
+func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunOrOfNoRouteEndsIt(t *testing.T) {
 	t.Parallel()
 	const label = "Read the saved views"
 	for _, c := range []struct {
@@ -91,8 +91,6 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunEndsIt(t *testing
 		unread string
 		status int
 	}{
-		{name: "a read the server does not know", code: apicode.AgentUnknownTool.FrameName(), unread: "Dispatch does not serve this read"},
-		{name: "a read the server cannot take", code: apicode.AgentBadRequest.FrameName(), unread: "Dispatch does not serve this read"},
 		{name: "an answer too large to keep", code: apicode.AgentTooLarge.FrameName(), unread: "its answer is too large to read"},
 		{name: "a call that failed", code: apicode.AgentCallFailed.FrameName(), unread: "Dispatch could not answer it now"},
 		{name: "a call that was refused", code: apicode.AgentCallRefused.FrameName(), unread: "Dispatch refused it"},
@@ -153,7 +151,8 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunEndsIt(t *testing
 			}
 		}
 	}
-	for _, code := range []string{apicode.AgentGrantEnded.FrameName(), apicode.AgentStaleLease.FrameName(), apicode.AgentCallBudget.FrameName()} {
+	for _, code := range []string{apicode.AgentGrantEnded.FrameName(), apicode.AgentStaleLease.FrameName(), apicode.AgentCallBudget.FrameName(),
+		apicode.AgentUnknownTool.FrameName(), apicode.AgentBadRequest.FrameName()} {
 		wire := &fakeWire{}
 		wire.answer = func(context.Context, agentwire.CallRequest) (agentwire.CallAnswer, error) {
 			return agentwire.CallAnswer{}, &agentwire.Error{Code: code, Message: "refused for the test"}

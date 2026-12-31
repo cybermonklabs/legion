@@ -165,7 +165,7 @@ func TestAQuestionTheWebAnswersIsSearchedWithThePersonsOwnWords(t *testing.T) {
 // told the repository Dispatch holds for each project, so a question about it is not a web search.
 func TestAGitHubReadIsChosenFromTheWordsAndTheRepositoryOfTheProject(t *testing.T) {
 	run := ferryRun("[Pull request 16697](1) changes timetable.go.")
-	run.reads["/api/v2/projects?limit=200"] = `{"items":[{"key":"FERRY","name":"Ferry","default_repository":"acme/ferry"}],"total":1}`
+	run.reads["/api/v2/projects?limit=200&offset=0"] = `{"items":[{"key":"FERRY","name":"Ferry","default_repository":"acme/ferry"}],"total":1}`
 	run.yes = map[string]bool{askGitHub: true}
 	run.picks = map[string]string{pickGitHubPart: "files"}
 	run.outside = map[string]string{"github /repos/acme/ferry/pulls/16697/files": `[{"filename":"timetable.go","status":"modified","additions":3,"deletions":1}]`}
