@@ -446,6 +446,7 @@ func callerWrites() map[string]callerRequest {
 	plain("PUT /api/v1/artifacts/_test/create-staged", map[string]any{"on": false})
 	plain("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{})
 	plain("PUT /api/v1/artifacts/_test/room-faults", map[string]any{})
+	plain("PUT /api/v1/artifacts/_test/room-limit", map[string]any{"full": false})
 	hook("POST /api/v1/issues/{key}/_test/events", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
 		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key),
 			body: map[string]any{"type": "artifact.restored", "payload": map[string]any{}}}
