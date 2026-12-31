@@ -303,17 +303,21 @@ func TestAPathThatRestsGoesOnBesideAListingThatIsNotOver(t *testing.T) {
 		mkdirFixture(t, filepath.Join(root, fmt.Sprintf("many-%04d", at), "inner"))
 	}
 	ticks := &fakeTicks{}
+	const budgetAndFreeable = 5
 	var order []string
+	var goesOnFor []time.Duration
 	walk := walkOf(root, clock, ticks, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		order = append(order, name)
 		out := measureTree(ctx, dir, name, at)
 		if name == "tmp" {
 			endShare(t, clock, ticks, ctx)
 			order = append(order, "tmp goes on")
+			for at := budgetAndFreeable + 1; at < ticks.count(); at++ {
+				goesOnFor = append(goesOnFor, ticks.periodOf(at))
+			}
 		}
 		return out
 	})
-	const budgetAndFreeable = 5
 	walk.after = func(period time.Duration) (<-chan time.Time, func()) {
 		tick, stop := ticks.make(period)
 		if ticks.count() != budgetAndFreeable+1 {
@@ -328,6 +332,9 @@ func TestAPathThatRestsGoesOnBesideAListingThatIsNotOver(t *testing.T) {
 
 	if want := []string{"tmp", "build", "cache", "bun", "tmp goes on"}; len(order) < len(want) || !slices.Equal(order[:len(want)], want) {
 		t.Errorf("the walk began with %q, want the path that rests to go on when the share of the listing is over", order[:min(len(order), 6)])
+	}
+	if want := []time.Duration{24 * time.Second}; !slices.Equal(goesOnFor, want) {
+		t.Errorf("the path that rests goes on for %v, want %v, half of the 48 seconds that are left, because the listing is not over", goesOnFor, want)
 	}
 	if whole := len(wholeSizes(root)) + children; len(order) != whole+1 || result.Partial || len(result.Missing) != 0 {
 		t.Errorf("the walk measured %d times, is partial (%t) and names %+v as unmeasured, want each of the %d paths once and the rest of one", len(order), result.Partial, result.Missing, whole)

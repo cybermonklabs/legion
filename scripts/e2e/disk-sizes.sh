@@ -38,7 +38,8 @@ judge() {
       (if $large == null then "\($p.large.path) is too large to measure and shows no bytes"
         elif $large.bytes <= 0 then "\($p.large.path) is cut short and shows \($large.bytes) bytes" else empty end),
       ($p.others[] | shown as $s | if $s == null then "\(.path) has no size and is not cut short"
-        elif ($s | cut | not) and $s.bytes < .bytes then "\(.path) shows \($s.bytes) bytes of \(.bytes)" else empty end)
+        elif ($s | cut) then (if $s.bytes <= 0 then "\(.path) is cut short and shows \($s.bytes) bytes" else empty end)
+        elif $s.bytes < .bytes then "\(.path) shows \($s.bytes) bytes of \(.bytes)" else empty end)
     ] | .[]
     end'
 }
@@ -94,6 +95,7 @@ self_test() {
   expect "/legion/o/0 has no size" 'del(.sizes[4])'
   expect "/legion/o/1 shows 4 bytes of 5" '.sizes[5].bytes = 4'
   expect "cut short and shows 0 bytes" '.sizes[12].bytes = 0'
+  expect "/legion/o/1 is cut short and shows 0 bytes" ".sizes[5] += ({bytes: 0} + $cut)"
   expect "/legion/f/2 can be freed and has no size" '.sizes[12].bytes = 900 | del(.sizes[2])'
   expect "UNKNOWN the large path was measured whole" '.sizes[12] |= (.bytes = 1000 | del(.refused))'
   expect "UNKNOWN the large path was measured whole" '.sizes[12] |= (.bytes = 1000 | .refused = "/legion/aaa/large/x")'
