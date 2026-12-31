@@ -348,3 +348,37 @@ for (const kept of ["refused", "never sent"] as const) {
     }
   });
 }
+
+test("a refused reply opened from another post's address on a decided suggestion has no Reply beside it, and Continue reply opens it again", async () => {
+  const user = userEvent.setup();
+  answerDecision(true);
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
+    new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const first = comment("reply-1", "The export ledger.", { reply_to: root.id });
+  const second = comment("reply-2", "The import ledger.", { reply_to: root.id });
+  const page = (named: Comment, decision: boolean | null) => (
+    <Margin landing={landingOn(named, suggested(decision), [first, second])} />
+  );
+  const view = renderWithQueries(page(first, null), { wrapper: MemoryRouter });
+  try {
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    await user.type(await screen.findByRole("textbox", { name: "Reply" }), "Then rename it.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(/the server is down/);
+    view.rerender(page(second, true));
+    expect(await screen.findByText(/Accepted by alice/)).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Continue reply" }));
+    expect(screen.getByRole("textbox", { name: "Reply" })).toHaveValue("Then rename it.");
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Cancel reply" }));
+    expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Continue reply" }));
+    expect(screen.getByRole("textbox", { name: "Reply" })).toHaveValue("Then rename it.");
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});

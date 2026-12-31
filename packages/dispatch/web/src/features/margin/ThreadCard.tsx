@@ -537,7 +537,9 @@ export function ThreadCard({
     decided !== undefined && (heldReply === undefined || replyDeleted !== null);
   const showsReplyComposer = expanded && replyOpen && replyDeleted === null && !decidedWithNoSend;
   const canOpenReply =
-    (!replyOpen || onOpenReply !== undefined) && takesReply && !decidedWithNoSend;
+    (!replyOpen || (onOpenReply !== undefined && decided === undefined)) &&
+    takesReply &&
+    !decidedWithNoSend;
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
