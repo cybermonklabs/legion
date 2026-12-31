@@ -23,8 +23,9 @@ func (s *Server) ResultsNow() time.Time {
 	return time.Now()
 }
 
-// branchWrite is what a writer's results read records a repository's default branch through. The
-// server holds the pool and the broker for the process; its Branches cache holds neither.
+// branchWrite is what a writer's results read records a repository's default branch and GitHub id
+// through. The server holds the pool and the broker for the process; its Branches cache holds
+// neither.
 func (s *Server) BranchWrite() *delivery.BranchWrite {
 	if s.Deps.Store == nil {
 		return nil

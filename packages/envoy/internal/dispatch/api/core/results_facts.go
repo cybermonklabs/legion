@@ -894,8 +894,7 @@ func (f *liveFacts) prefetchCommitPulls(ctx context.Context, checks []displaymod
 	}
 	fetchSideBySide(ctx, len(fetch), func(fetchCtx context.Context, at int) {
 		read := &reads[fetch[at]]
-		read.pulls, read.err = s.Deps.Attributor.ReadCommitPulls(
-			fetchCtx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &request.messages, read.repo, read.sha, s.ResultsNow())
+		read.pulls, read.err = f.readCommitPulls(fetchCtx, read.repo, read.sha, s.ResultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
 	for _, index := range fetch {
@@ -975,14 +974,21 @@ func (f *liveFacts) pullsOf(ctx context.Context, repo, sha string, now time.Time
 		request := f.requestOf(ctx)
 		held, answered := request.pullsAt(repo, sha)
 		if !answered {
-			s := f.server
-			held.pulls, held.err = s.Deps.Attributor.ReadCommitPulls(
-				ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &request.messages, repo, sha, now)
+			held.pulls, held.err = f.readCommitPulls(ctx, repo, sha, now)
 			request.keepPulls(repo, sha, held)
 		}
 		read.pulls, read.err = held.pulls, held.err
 	}
 	return read.pulls, read.err
+}
+
+func (f *liveFacts) readCommitPulls(ctx context.Context, repo, sha string, now time.Time) (delivery.CommitPulls, error) {
+	s := f.server
+	read := s.Deps.Attributor.ReadCommitPullsForWrite
+	if f.readOnly {
+		read = s.Deps.Attributor.ReadCommitPulls
+	}
+	return read(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.requestOf(ctx).messages, repo, sha, now)
 }
 
 func (f *liveFacts) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
