@@ -38,6 +38,17 @@ func NewCloseRig(t *testing.T, project string, routes ...apitest.GitHubRoute) Cl
 
 func NewTracedCloseRig(t *testing.T, project string, tracer pgx.QueryTracer, routes ...apitest.GitHubRoute) CloseRig {
 	t.Helper()
+	return newCloseRig(t, project, tracer, nil, routes...)
+}
+
+// NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
+func NewRuledCloseRig(t *testing.T, project string) CloseRig {
+	t.Helper()
+	return newCloseRig(t, project, nil, []string{project})
+}
+
+func newCloseRig(t *testing.T, project string, tracer pgx.QueryTracer, ruled []string, routes ...apitest.GitHubRoute) CloseRig {
+	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	options, github := ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
@@ -46,6 +57,7 @@ func NewTracedCloseRig(t *testing.T, project string, tracer pgx.QueryTracer, rou
 		return http.StatusOK, "diverged"
 	}, routes...)
 	options.BrokerTokens, options.Tracer = apitest.StubBrokerTokens(t, broker), tracer
+	options.ParentStatusRuleProjects = ruled
 	handler, database, _, served := NewRegisteredTestServer(t, options)
 	tour := &RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}
 	issue := IssueInRepository(t, handler, project, apitest.CloseRepo, "A verified close")
