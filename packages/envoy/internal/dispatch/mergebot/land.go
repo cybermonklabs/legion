@@ -20,7 +20,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	if pr.Head != member.Head || pr.ChecksHead != member.Head {
 		return []int{}, fmt.Errorf("member #%d head or checks changed", member.Number)
 	}
-	r, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, nil)
+	r, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, nil, nil)
 	switch {
 	case err == errPeerReadPending:
 		return nil, err

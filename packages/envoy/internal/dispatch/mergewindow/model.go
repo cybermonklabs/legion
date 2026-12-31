@@ -206,25 +206,27 @@ type PullRequest struct {
 	SuccessfulChecks                  []string
 	CheckRuns                         []CheckRun     `json:",omitempty"`
 	Statuses                          []CommitStatus `json:",omitempty"`
-	ChecksHead                        string
-	Stack                             *StackPlace
-	StackKnown                        bool
-	Rank                              DeliveryRank
-	ClaimIssueMissing                 bool `json:",omitempty"`
-	IssueBacklog                      bool `json:",omitempty"`
-	Unread                            []string
-	UnreadCauses                      map[string]string
-	QueueStay                         bool
-	Mergeable                         string
-	ReviewRules                       ReviewRules
-	CodeOwners                        []CodeOwnerSet
-	ChangesRequested                  []string
-	ReviewDecision                    string
-	GitHubReadiness                   *GitHubReadiness `json:",omitempty"`
-	Labels                            []string
-	CrossRepository                   bool      `json:",omitempty"`
-	RequiredCheckStart                time.Time `json:",omitzero"`
-	RunningHolderEnded                bool      `json:",omitempty"`
+	// LostStatusContexts names statuses whose newest stored delivery predates a confirmed CI gap.
+	LostStatusContexts []string `json:",omitempty"`
+	ChecksHead         string
+	Stack              *StackPlace
+	StackKnown         bool
+	Rank               DeliveryRank
+	ClaimIssueMissing  bool `json:",omitempty"`
+	IssueBacklog       bool `json:",omitempty"`
+	Unread             []string
+	UnreadCauses       map[string]string
+	QueueStay          bool
+	Mergeable          string
+	ReviewRules        ReviewRules
+	CodeOwners         []CodeOwnerSet
+	ChangesRequested   []string
+	ReviewDecision     string
+	GitHubReadiness    *GitHubReadiness `json:",omitempty"`
+	Labels             []string
+	CrossRepository    bool      `json:",omitempty"`
+	RequiredCheckStart time.Time `json:",omitzero"`
+	RunningHolderEnded bool      `json:",omitempty"`
 }
 
 type CommitStatus struct {
@@ -257,13 +259,16 @@ type CheckRun struct {
 // mode the time the approval check's run completed; zero on the queued basis or where no such time
 // is recorded.
 // Fact identifies an unread fact, and Failed names a required check that did not pass.
+// UnreadRequiredStatus names the required status when a confirmed CI gap left it unread.
 // Copied is whether Basis, Unread or Reason copies text that others choose: the name of a check or
 // a branch, or a path or an owner of the CODEOWNERS file. Such text can name any pull request.
 type Readiness struct {
 	Ready, Copied                      bool
 	Basis, Unread, Fact, Cause, Reason string
 	Failed                             string
+	UnreadRequiredStatus               string
 	Since                              time.Time
+	approvalBasis                      string
 }
 
 // QueueEntry is one entry of a repository's merge queue as the reconcile's last read of the

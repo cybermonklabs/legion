@@ -3,11 +3,12 @@ package mergebot
 import "time"
 
 type StagingProgress struct {
-	SHA         string
-	Push        int
-	Run         int64
-	SentAt      time.Time
-	CompletedAt time.Time
+	SHA            string
+	Push           int
+	Run            int64
+	SentAt         time.Time
+	CompletedAt    time.Time
+	ResultRecorded bool
 }
 
 func (s *Staging) Progress() StagingProgress {
@@ -16,6 +17,7 @@ func (s *Staging) Progress() StagingProgress {
 		push := s.Pushes[len(s.Pushes)-1]
 		progress.Push, progress.Run = push.N, push.Run
 		progress.SentAt, progress.CompletedAt = push.SentAt, push.CompletedAt
+		progress.ResultRecorded = push.Result != nil
 	}
 	return progress
 }

@@ -179,6 +179,9 @@ This does no harm: no admission reads the mark, and the next sweep reads the pul
 Dispatch reports `success` when it clears a pull request and `failure` when it finds a reason to hold it.
 If unread facts prevent judgment, Dispatch reports `action_required`.
 This includes an unqueued head in a repository whose GitHub observations have fallen behind by more than 15 minutes.
+A required commit status that predates a confirmed CI delivery gap is unread until Dispatch recovers its evidence.
+The ordinary pass judges each head again as its coverage returns.
+If staging finishes while a member's required status is unread for this reason, Dispatch keeps the run result and waits for a new judgement, subject to the staging stall limit.
 A confirmed hold or queue wait at a shared head can still determine a `failure` when another pull request's facts are unread.
 A confirmed queue entry or merge group keeps its `success` while Dispatch recovers a repository read.
 GitHub blocks a merge on `action_required` when that check is required.

@@ -71,9 +71,10 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 				}
 				StagingEvaluationForTest(b, repo, snapshot, evaluation)
 				s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}}
-				notReady, ready, judged, _ := b.notReadyAtConclusion(t.Context(), s, 7)
-				if ready || !judged || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Reason != LeftNotReady || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
-					t.Fatalf("conclusion = %+v, ready %t, judged %t; want #1 alone, not ready at run 7 for %q", notReady, ready, judged, tc.fact)
+				got := b.notReadyAtConclusion(t.Context(), s, 7, nil)
+				notReady := got.left
+				if got.ready || !got.judged || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Reason != LeftNotReady || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
+					t.Fatalf("conclusion = %+v, ready %t, judged %t; want #1 alone, not ready at run 7 for %q", notReady, got.ready, got.judged, tc.fact)
 				}
 				if !reflect.DeepEqual(notReady[0].Named, tc.named) {
 					t.Errorf("the conclusion %q names %#v, want %#v", notReady[0].Test, notReady[0].Named, tc.named)

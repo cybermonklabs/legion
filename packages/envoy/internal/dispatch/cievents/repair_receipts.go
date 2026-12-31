@@ -256,3 +256,14 @@ func lockReceiptObject(ctx context.Context, tx pgx.Tx, receipt string) error {
 	_, err := advisorystore.LockCILoss(receipt).Exec(ctx, tx)
 	return err
 }
+
+// LockCIGapRows takes the advisory lock of the rows of ci_event_gaps until tx ends. Each
+// transaction that writes those rows takes it before it reads or writes one: the CI intake's check
+// (delivery's watchCIPosition) and the two transactions of `envoy-dispatch ci-purge`, the one that
+// writes its rows before its purge and the one that marks them after it (delivery's MarkCIPurged).
+// So they write one after the other, also before the intake has stored a position, and each reads
+// the rows the one before it committed.
+func LockCIGapRows(ctx context.Context, tx pgx.Tx) error {
+	_, err := advisorystore.LockCIGapRows().Exec(ctx, tx)
+	return err
+}

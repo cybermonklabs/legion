@@ -91,6 +91,7 @@ type WindowFacts struct {
 	EventCIEvidence       bool
 	NotPassedChecks       map[string]string
 	Statuses              []mergewindow.CommitStatus
+	lostStatusContexts    []string
 	RequiredCheckStart    time.Time
 	CheckRuns             []mergewindow.CheckRun
 	ChecksHead            string
@@ -817,6 +818,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
 			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
+			&f.lostStatusContexts,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision, &f.Labels, &f.GitHubReadiness); err != nil {
 			return p, err
 		}
@@ -937,6 +939,9 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
 	}
 	return `
+		with confirmed_loss as materialized (
+			select max(gap_to) as ended_at from ci_event_gaps where reason = '` + ciGapRetentionPrefix + `' or operator_purge
+		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
@@ -955,6 +960,12 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			end, f.mergeable_read_at,
 			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving, first.required_check_started_at,
 			` + linkedFrom + `, ` + claim + `,
+			case when mode.serving and loss.ended_at is not null then array(
+				select s.context from ci_commit_statuses s
+				where lower(s.repo) = lower(h.repo) and s.head_sha = h.head_sha
+					and s.last_message_at < loss.ended_at
+				order by s.context
+			) end,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
 			coalesce(f.approval_check_answered, 0),
@@ -973,6 +984,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		) f on true
 		left join merge_window_repositories w on w.repo = f.repo
 		cross join ci_lane_serving mode
+		cross join confirmed_loss loss
 		left join lateral (
 			with candidate as materialized (
 				select head_sha, settlement, unread from pull_request_window_checks

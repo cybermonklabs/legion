@@ -928,7 +928,7 @@ func TestACompleteReadLeavesOwedTheRepairsItCannotShowRead(t *testing.T) {
 }
 
 // A partial read that leaves read_at for what a complete read makes up brings the slow
-// reconcile's complete read forward to the next pass (repair_passes at windowColdReadPeriods-1,
+// reconcile's complete read forward to the next pass (repair_passes at coldReadPeriods()-1,
 // windowColdStartOwed), and that read renews read_at with its start: more pull requests owed than
 // one pass reads (windowRepairReads), with or without a repair read that fails, or the delivery
 // durable behind at the repository's turn. A repository whose reads work then keeps a read_at no

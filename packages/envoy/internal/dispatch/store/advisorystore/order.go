@@ -551,6 +551,7 @@ var Order = []string{
 	SessionMoves.Name,
 	CILaneControls.Name,
 	CILoss.Name,
+	CIGapRows.Name,
 	MergeWindowBase.Name,
 	MergeWindowReadinessPolicy.Name,
 	MergeWindowReadinessCheck.Name,

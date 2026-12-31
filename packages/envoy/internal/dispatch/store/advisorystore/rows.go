@@ -295,6 +295,7 @@ const (
 	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
 	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
 	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
+	ciGapRowsSQL                  = `select pg_advisory_xact_lock(hashtextextended('ci_event_gaps', 0))`
 	mergeWindowBaseSQL            = `select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || $1, 0))`
 	readinessPolicyExclusive      = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
 	readinessPolicyShared         = `select pg_advisory_xact_lock_shared(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
@@ -781,6 +782,13 @@ var (
 		KeyCapturedAt: "27881922",
 		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}},
 	}
+	CIGapRows = Row{
+		Name: "ci-gap-rows", Key: single(extendedHashName("ci_event_gaps")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The CI gap rows written by intake and the purge command.",
+		Why:           "A purge and intake can record the same lost prefix before intake stores a position, so one key orders their reads and writes.",
+		KeyCapturedAt: "8d117115",
+		Statements:    []Statement{{Exclusive, Transaction, ciGapRowsSQL}},
+	}
 	MergeWindowBase = Row{
 		Name: "merge-window-base", Key: single(extendedHash("merge_window_base:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "One repository's merge-window base: a push's mark of a base branch move, the repair's mark of a base move it found lost and the replacement of a pull request's aged file list, each with the repository's base it reads.",
@@ -849,7 +857,7 @@ var Rows = []*Row{
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &CIGapRows, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 

@@ -540,6 +540,9 @@ func LockCILoss(receipt string) Take {
 	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
 }
 
+// LockCIGapRows takes the lock that orders intake and purge writes of the CI gap rows.
+func LockCIGapRows() Take { return take(&CIGapRows, Exclusive, Transaction, "") }
+
 // LockMergeWindowBase takes the lock of repo's merge-window base.
 func LockMergeWindowBase(repo string) Take {
 	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)

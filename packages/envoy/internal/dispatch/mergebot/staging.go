@@ -74,7 +74,7 @@ func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members [
 	return false, nil
 }
 
-func (b *Bot) stageStep(ctx context.Context, repo string) {
+func (b *Bot) stageStep(ctx context.Context, repo string, ownCI stagingOwnCI) {
 	if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {
 		return
 	}
@@ -87,7 +87,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand && b.landingAllowed(repo) {
 		b.sweepUnmergedChecks(ctx, repo)
 	}
-	cache := causeCache{}
+	cache := causeCache{ownCI: ownCI}
 	budget := outcomeState{budget: outcomeReadBudget{left: OutcomeReadsPerStep}}
 	for range StagingTransitionsPerStep {
 		s, dbNow, ok, err := b.Stagings.InFlightStaging(ctx, repo)
@@ -381,7 +381,28 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
-	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
+	if result := push.Result; result != nil {
+		readiness := b.notReadyAtConclusion(ctx, s, push.Run, cache.ownCI)
+		switch {
+		case readiness.coveragePending:
+			return false, nil
+		case readiness.pending:
+			return false, errPeerReadPending
+		case !readiness.judged:
+			return false, nil
+		case !readiness.ready:
+			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, readiness.left, nil)
+		default:
+			return b.applyStagingRunResult(ctx, s, push, dbNow, *result)
+		}
+	}
+	var runs []StagingRun
+	var completionErr error
+	if push.Run == 0 {
+		runs, completionErr = b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
+	} else {
+		runs, completionErr = b.StagingGitHub.EventRun(ctx, s.Repo, s.SHA, StagingRunEvent, push.Run)
+	}
 	var pushRun StagingRun
 	if completionErr == nil {
 		for _, run := range runs {
@@ -453,16 +474,20 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}) {
 		state = RunRed
 	}
+	keepResult := false
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
-		if pending {
-			return false, errPeerReadPending
-		}
-		if !judged {
-			return false, nil
-		}
-		if !ready {
-			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
+		readiness := b.notReadyAtConclusion(ctx, s, push.Run, nil)
+		switch {
+		case readiness.coveragePending || readiness.pending || !readiness.judged:
+			keepResult = pushRun.Completed && readiness.coveragePending
+			if !keepResult {
+				if readiness.pending && !readiness.coveragePending {
+					return false, errPeerReadPending
+				}
+				return false, nil
+			}
+		case !readiness.ready:
+			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, readiness.left, nil)
 		}
 	}
 	if pushRun.Completed && cievidence.Conclusion(pushRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
@@ -471,14 +496,14 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
 	}
-	cause := Cause{Complete: true}
+	result := StagingRunResult{State: state}
 	if state == RunRed {
 		members := make([]QueueEntry, len(s.Members))
 		for i, m := range s.Members {
 			members[i] = QueueEntry{Number: m.Number, Head: m.Head}
 		}
 		evidenceRun.Completed = true
-		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, evidenceRun, members, cache, func() []BaseFile {
+		result.Cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, evidenceRun, members, cache, func() []BaseFile {
 			return b.baseFiles(ctx, s.Repo, s.BaseSHA, cache)
 		})
 		if err != nil {
@@ -486,14 +511,33 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		for _, job := range jobs {
 			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
-				cause.Unknown, cause.UnknownNamesOnlyMembers = fmt.Sprintf("job %q exceeded its execution time limit", job.Name), false
+				result.Cause.Unknown = fmt.Sprintf("job %q exceeded its execution time limit", job.Name)
+				result.Cause.UnknownNamesOnlyMembers = false
 				break
 			}
 		}
+		for _, job := range jobs {
+			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
+				result.RetryWorks = append(result.RetryWorks, job.Name)
+			}
+		}
+		for _, failure := range failedJobs {
+			if failure.SetupOnly {
+				result.RetryWorks = append(result.RetryWorks, failure.Name)
+			}
+		}
 	}
-	if state == RunGreen {
+	if keepResult {
+		return stagingCAS(b.Stagings.RecordStagingResult(ctx, s.Repo, s.ID, push.N, push.Run, result))
+	}
+	return b.applyStagingRunResult(ctx, s, push, dbNow, result)
+}
+
+func (b *Bot) applyStagingRunResult(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, result StagingRunResult) (bool, error) {
+	if result.State == RunGreen {
 		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
 	}
+	cause := result.Cause
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
@@ -503,17 +547,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	case CauseLands:
 		return b.endStaging(ctx, s, push.N, push.Run, StagingLands, nil, nil)
 	case CauseRunsAgain:
-		works := slices.Clone(cause.NoResult)
-		for _, job := range jobs {
-			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
-				works = append(works, job.Name)
-			}
-		}
-		for _, failure := range failedJobs {
-			if failure.SetupOnly {
-				works = append(works, failure.Name)
-			}
-		}
+		works := slices.Concat(cause.NoResult, result.RetryWorks)
 		return b.cancelStaging(ctx, s, push, works, nil, PushRunsAgain)
 	case CauseLeaves:
 		var left []StagingLeft

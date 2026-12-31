@@ -125,21 +125,23 @@ type Holder struct {
 // Named is each other pull request that Line may name: empty where it names none, and nil where
 // that is not known, since Line copies text that others choose or the answer of a failed read.
 type PullRequestVerdict struct {
-	Number              int
-	Kind                VerdictKind
-	Holders             []Holder
-	Unread              []string
-	Causes              map[string]string
-	Asked               map[string]int
-	PeerReadUntil       time.Time
-	peerReadOnly        bool
-	ConflictReadPending bool
-	Wait                CapWait
-	LowerLayer          int
-	Line                string
-	Named               []int
-	confirmed           []Holder
-	pulls               map[string]int
+	Number  int
+	Kind    VerdictKind
+	Holders []Holder
+	Unread  []string
+	Causes  map[string]string
+	// UnreadRequiredStatus is a required status of this pull request covered by a confirmed CI gap.
+	UnreadRequiredStatus string `json:"-"`
+	Asked                map[string]int
+	PeerReadUntil        time.Time
+	peerReadOnly         bool
+	ConflictReadPending  bool
+	Wait                 CapWait
+	LowerLayer           int
+	Line                 string
+	Named                []int
+	confirmed            []Holder
+	pulls                map[string]int
 	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
 	// as a conflict with the default branch (render), so the decision journal can record the
 	// judgement rather than the published verdict (decisionsOf).
@@ -1622,6 +1624,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		}
 		p := &verdict.PullRequests[k]
 		*p = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes(), pulls: j.unread.pulls(), Asked: j.asked, Wait: j.wait, LowerLayer: j.lowerLayer}
+		p.UnreadRequiredStatus = w.readiness[i].UnreadRequiredStatus
 		if published {
 			p.judgedNotJudged = true
 			p.judgedUnread = h.judged[k].unread.names

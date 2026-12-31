@@ -104,6 +104,12 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps ma
 		return approved
 	}
 	short := pr.Head[:min(7, len(pr.Head))]
+	if name := unreadRequiredStatus(pr, checks, apps, approvalCheck); name != "" {
+		r := pr.unreadAs(UnreadChecks, fmt.Sprintf("the checks of #%d at %s", pr.Number, short))
+		r.approvalBasis = approved.Basis
+		r.UnreadRequiredStatus = name
+		return r
+	}
 	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
 		return pr.unreadAs(UnreadChecks, fmt.Sprintf("the checks of #%d at %s", pr.Number, short))
 	}
@@ -111,6 +117,16 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps ma
 		return Readiness{Reason: refusal + " at " + short, Failed: name, Copied: true}
 	}
 	return approved
+}
+
+func unreadRequiredStatus(pr PullRequest, required []string, apps map[string][]int64, approval ApprovalCheck) string {
+	for _, name := range required {
+		if !IsMergeOutputCheck(name) && name != checknames.MergeBotCheck && name != approval.Name &&
+			len(apps[name]) == 0 && slices.Contains(pr.LostStatusContexts, name) {
+			return name
+		}
+	}
+	return ""
 }
 
 func approvalFacts(pr PullRequest, rules []string, approval ApprovalCheck) (approved Readiness, approvalCheck ApprovalCheck, settled bool) {
@@ -341,7 +357,8 @@ func settledNotReady(pr PullRequest, r Readiness, checks []string, apps map[stri
 		return false
 	}
 	if r.Unread == "" || pr.Queued || QueuePlaceUnread(pr) ||
-		pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
+		pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) ||
+		unreadRequiredStatus(pr, checks, apps, approvalCheck) != "" {
 		return false
 	}
 	if name, _ := requiredChecksRefusal(pr, checks, apps, approvalCheck); name != "" {
