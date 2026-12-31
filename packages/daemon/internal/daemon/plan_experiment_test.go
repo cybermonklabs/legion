@@ -222,7 +222,6 @@ func TestAStartedOwnerPlanOfADefaultIssueStandsAndItsArchitectIsTold(t *testing.
 
 func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testing.T) {
 	t.Parallel()
-	ownerPlanID := "0d2b6f3e-8c41-4a9e-b7d5-91e3c6a2f048"
 	for _, arm := range []struct {
 		name      string
 		answer    func(w http.ResponseWriter, write dispatch.TaskPlanWrite)
@@ -268,8 +267,10 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 					return
 				}
 				var write dispatch.TaskPlanWrite
-				if err := json.NewDecoder(r.Body).Decode(&write); err != nil || write.Source != record.PlanSourceDefault || write.Group != string(config.PlanGroupDefault) {
-					t.Errorf("the default steps of %s wrote %+v (%v); want the source default and the group default", custodyTestIssue, write, err)
+				if err := json.NewDecoder(r.Body).Decode(&write); err != nil || write.Source != record.PlanSourceDefault || write.Group != string(config.PlanGroupDefault) ||
+					write.PassesOverVersion == nil || *write.PassesOverVersion != ownerPlanVersion {
+					t.Errorf("the default steps of %s wrote %+v (%v); want the source default, the group default and passes_over_version %d",
+						custodyTestIssue, write, err, ownerPlanVersion)
 				}
 				writes.Add(1)
 				arm.answer(w, write)
@@ -302,7 +303,59 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 	}
 }
 
-const ownerPlanDocument, ownerPlanVersion = "7c1f9e52-3b0d-4c8e-9a51-2d6f0b8e4a17", 2
+func TestAnOwnerPlanEditedWhileLegionPassesItOverIsDecidedAgainFromItsNewVersion(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var named []int
+	edited := ownerPlanVersion + 1
+	work, client, snapshot := defaultIssueWithOwnerPlan(t, string(config.PlanGroupDefault), func(w http.ResponseWriter, r *http.Request) {
+		var write dispatch.TaskPlanWrite
+		if err := json.NewDecoder(r.Body).Decode(&write); err != nil || r.Method != http.MethodPut || write.PassesOverVersion == nil {
+			t.Errorf("the default steps of %s made %s %s with %+v (%v); want a plan write that names the owner plan's version",
+				custodyTestIssue, r.Method, r.URL.Path, write, err)
+			http.Error(w, "the stand-in answers only plan writes", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		named = append(named, *write.PassesOverVersion)
+		mu.Unlock()
+		if *write.PassesOverVersion == edited {
+			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: workflow.PlanID(custodyTestIssue, 1), Generation: 1, Source: record.PlanSourceDefault,
+				Group: string(config.PlanGroupDefault), Tasks: []dispatch.WorkflowTask{{ID: "implement", Role: "implementer"}}})
+			return
+		}
+		document := ownerPlanDocument
+		_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: ownerPlanID, Generation: 1, Source: record.PlanSourceOwner,
+			Group: string(config.PlanGroupOwner), ArtifactID: &document, Version: &edited, Tasks: []dispatch.WorkflowTask{{ID: "build", Role: "implementer"}}})
+	})
+	defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}}
+	if err := work.applyTaskSnapshot(t.Context(), snapshot, client, defaults); err != nil {
+		t.Fatalf("reconcile %s, whose owner plan Dispatch holds at a newer version than Legion read: %v", custodyTestIssue, err)
+	}
+	var markers int
+	if err := work.pool.QueryRow(t.Context(), `select count(*) from processed_events where source = $1`, planPassingOverSource).Scan(&markers); err != nil {
+		t.Fatal(err)
+	}
+	if told := writtenNotices(t, work.pool, custodyTestIssue, "plan-not-taken"); len(told) != 0 || markers != 0 || ownerPlanSelected(t, work) {
+		t.Fatalf("after Dispatch answered version %d of the owner plan of %s, which Legion read at version %d, the plan-not-taken notices are %+v, %d pass-over markers remain and the owner plan's selection is recorded: %v; want no notice, no marker and no selection",
+			edited, custodyTestIssue, ownerPlanVersion, told, markers, ownerPlanSelected(t, work))
+	}
+	snapshot.Plan.Version = &edited
+	if err := work.applyTaskSnapshot(t.Context(), snapshot, client, defaults); err != nil {
+		t.Fatalf("reconcile %s after Legion read version %d of its owner plan: %v", custodyTestIssue, edited, err)
+	}
+	told := writtenNotices(t, work.pool, custodyTestIssue, "plan-not-taken")
+	want := "The first step of " + custodyTestIssue + " took no plan: version " + fmt.Sprint(edited) + " of document " + ownerPlanDocument + ". " +
+		custodyTestIssue + " is in the variant b of the experiment planning"
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(named, []int{ownerPlanVersion, edited}) || !noticesBegin(told, []string{want}) || ownerPlanSelected(t, work) {
+		t.Fatalf("the default steps of %s named the owner plan versions %v (want %v), the plan-not-taken notices are %+v (want one to the architect that begins %q), and the owner plan's selection is recorded: %v (want false)",
+			custodyTestIssue, named, []int{ownerPlanVersion, edited}, told, want, ownerPlanSelected(t, work))
+	}
+}
+
+const ownerPlanID, ownerPlanDocument, ownerPlanVersion = "0d2b6f3e-8c41-4a9e-b7d5-91e3c6a2f048", "7c1f9e52-3b0d-4c8e-9a51-2d6f0b8e4a17", 2
 
 func defaultIssueWithOwnerPlan(t *testing.T, group string, answer http.HandlerFunc) (*workflowRuntime, *dispatch.HTTPClient, dispatch.WorkflowSnapshot) {
 	t.Helper()
@@ -325,7 +378,7 @@ func defaultIssueWithOwnerPlan(t *testing.T, group string, answer http.HandlerFu
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, engine: engine, dispatch: client, dispatchProject: "LEGION", projectID: "legion"}
 	document, version := ownerPlanDocument, ownerPlanVersion
 	return work, client, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
-		Plan: &dispatch.WorkflowPlan{ID: "0d2b6f3e-8c41-4a9e-b7d5-91e3c6a2f048", Generation: 1, Source: record.PlanSourceOwner,
+		Plan: &dispatch.WorkflowPlan{ID: ownerPlanID, Generation: 1, Source: record.PlanSourceOwner,
 			Group: string(config.PlanGroupOwner), ArtifactID: &document, Version: &version,
 			Tasks: []dispatch.WorkflowTask{{ID: "build", Role: "implementer"}}}}
 }

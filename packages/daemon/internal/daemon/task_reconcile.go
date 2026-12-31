@@ -3044,8 +3044,10 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	if err != nil || !allowed {
 		return err
 	}
+	var passesOver *int
+	marker := ""
 	if passing {
-		marker := issue + " " + planChoiceKey(*snapshot.Plan)
+		passesOver, marker = snapshot.Plan.Version, issue+" "+planChoiceKey(*snapshot.Plan)
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and starts_with(event_id, $2::text) and event_id <> $3`,
 				planPassingOverSource, issue+" ", marker); err != nil {
@@ -3059,17 +3061,21 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	}
 	written, err := plans.PutTaskPlan(ctx, issue, workflow.PlanID(issue, generation), dispatch.TaskPlanWrite{
 		Generation: generation, Source: "default", Group: group, Tasks: tasks, ProductionCheckRole: new(w.productionCheckRole()),
-		PlanAttempt: attempt, ArchitectSession: selected.architectSession,
+		PlanAttempt: attempt, ArchitectSession: selected.architectSession, PassesOverVersion: passesOver,
 	})
 	switch {
 	case err != nil || !passing:
 		return err
 	case written.Source == record.PlanSourceDefault:
 		return w.tellPassedOverPlans(ctx, issue)
-	case written.Source == record.PlanSourceOwner && written.ArtifactID != nil && written.Version != nil:
+	case written.Source == record.PlanSourceOwner && written.ArtifactID != nil && written.Version != nil &&
+		planChoiceKey(written) == planChoiceKey(*snapshot.Plan):
 		return w.tellOwnerPlanKept(ctx, issue, written, ownerPlanKeptWhy(snapshot), generation)
 	}
-	return nil
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id = $2`, planPassingOverSource, marker)
+		return err
+	})
 }
 
 const (

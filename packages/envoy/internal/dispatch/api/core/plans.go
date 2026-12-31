@@ -22,6 +22,7 @@ type PlanRecordInput struct {
 	ArtifactID          *string                          `json:"artifact_id"`
 	Version             *int                             `json:"version"`
 	PreviousVersion     *int                             `json:"previous_version,omitempty"`
+	PassesOverVersion   *int                             `json:"passes_over_version,omitempty"`
 	Tasks               []planTaskInput                  `json:"tasks" required:"true"`
 	Archives            []workflowstore.TaskArchive      `json:"archives,omitempty"`
 	PlanGroup           string                           `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`

@@ -358,12 +358,15 @@ func TestTheDaemonsDefaultPlanPassesOverAnOwnerPlanThatStartedNoWork(t *testing.
 	}
 	for _, arm := range []struct {
 		name, group, source string
+		named               int
 		started, stepped    bool
 	}{
-		{name: "default", group: "default", source: "default"},
-		{name: "owner", group: "owner", source: "owner"},
-		{name: "started", group: "default", source: "owner", started: true},
-		{name: "stepped", group: "default", source: "owner", stepped: true},
+		{name: "default", group: "default", source: "default", named: 1},
+		{name: "owner", group: "owner", source: "owner", named: 1},
+		{name: "started", group: "default", source: "owner", named: 1, started: true},
+		{name: "stepped", group: "default", source: "owner", named: 1, stepped: true},
+		{name: "another version", group: "default", source: "owner", named: 2},
+		{name: "no version", group: "default", source: "owner"},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
@@ -385,10 +388,12 @@ func TestTheDaemonsDefaultPlanPassesOverAnOwnerPlanThatStartedNoWork(t *testing.
 			if arm.stepped {
 				f.WriteStep(t, f.Issue, uuid.NewString(), apitest.TourStepStart())
 			}
+			body := map[string]any{"source": "default", "generation": 1, "plan_group": arm.group, "tasks": []map[string]any{apitest.JoinedTask()}}
+			if arm.named != 0 {
+				body["passes_over_version"] = arm.named
+			}
 			written := apitest.DecodeBody[planFields](t, apitest.WantStatus(t, "write the default steps of the group "+arm.group,
-				f.Call(t, http.MethodPut, path, f.Daemon, map[string]any{
-					"source": "default", "generation": 1, "plan_group": arm.group, "tasks": []map[string]any{apitest.JoinedTask()},
-				}), http.StatusOK))
+				f.Call(t, http.MethodPut, path, f.Daemon, body), http.StatusOK))
 			read := apitest.DecodeBody[struct {
 				Plan *planFields `json:"plan"`
 			}](t, apitest.WantStatus(t, "read the selected plan as a person",
