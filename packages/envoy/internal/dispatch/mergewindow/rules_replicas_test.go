@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -105,11 +106,14 @@ func TestARulesRecordOfAHolderThatLostTheLeaseKeepsItsSuccessorsRules(t *testing
 
 // A ruleset wake holds the repository's row from before it writes its fence until it commits. A
 // record of the rules that meets such a wake waits for it, then reads its fence: a read that
-// started after the wake, within its settle margin, keeps the recorded rules unread.
+// started after the wake, within its settle margin, keeps the recorded rules unread. The wake is the
+// intake's own (delivery.ApplyWindowEnvelope): an earlier wake, past its margin, leaves the
+// repository's fence row, and the test holds that row, which stops the next wake at its fence with
+// the repository's row locked.
 //
 // Fails where the record's update waits for the row with no lock taken before it: the update then
-// judges the margin by a snapshot taken before the wake committed, which holds no fence, and marks
-// the rules read.
+// judges the margin by a snapshot taken before the wake committed, which holds only the earlier
+// fence, and marks the rules read.
 func TestARulesRecordWaitsForARulesetWakeThatHoldsTheRepository(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -118,46 +122,62 @@ func TestARulesRecordWaitsForARulesetWakeThatHoldsTheRepository(t *testing.T) {
 	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, reviews_read)
 		values ($1, 'main', 'base', '{ci-ok}', now(), true)
 		on conflict (repo) do update set default_branch = 'main', required_checks = '{ci-ok}', reviews_read = true`, mergewindowtest.Repo)
+	h.DeliverRuleset(false)
+	h.SettleRulesetWake()
 	e := replica(h.Evaluator)
 	e.Rules = fixedRules{"new-check"}
-	wake, err := h.Store.Pool.Begin(ctx)
+	fence, err := h.Store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = wake.Rollback(context.WithoutCancel(ctx)) }()
-	for _, statement := range []struct {
-		sql  string
-		args []any
-	}{
-		{`select from merge_window_repositories where repo = $1 for no key update`, []any{mergewindowtest.Repo}},
-		{`insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
-			values ($1, $2, clock_timestamp(), '{}') on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at`,
-			[]any{mergewindowtest.Repo, mergewindow.RulesetWakeFenceID}},
-		{`update merge_window_repositories set reviews_read = false where repo = $1`, []any{mergewindowtest.Repo}},
-	} {
-		if _, err := wake.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatal(err)
-		}
+	defer func() { _ = fence.Rollback(context.WithoutCancel(ctx)) }()
+	held, err := fence.Exec(ctx, `select from merge_window_readiness_policy_fences where repo = $1 and ruleset_id = $2 for update`,
+		mergewindowtest.Repo, mergewindow.RulesetWakeFenceID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	read := make(chan mergewindow.Snapshot, 1)
+	if held.RowsAffected() != 1 {
+		t.Fatalf("setup: the test holds %d fence rows of the earlier wake, want one", held.RowsAffected())
+	}
+	woken := make(chan error, 1)
 	go func() {
-		read <- e.ReadBranchRules(ctx, mergewindowtest.Repo, mergewindow.Snapshot{DefaultBranch: "main"})
+		woken <- delivery.ApplyWindowEnvelope(ctx, h.Store.Pool, []string{mergewindowtest.Repo}, h.RulesetDelivery(false))
 	}()
-	waiting := testwait.Until(t, "the record of the rules to queue behind the wake, or to answer (the count of waiters)", func() (int, bool) {
-		if len(read) > 0 {
+	queued := testwait.Until(t, "the ruleset wake to queue behind the held fence row, or to answer (the count of waiters)", func() (int, bool) {
+		if len(woken) > 0 {
 			return 0, true
 		}
-		n, err := storetest.LockWaiters(ctx, wake)
+		n, err := storetest.LockWaiters(ctx, fence)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return n, n > 0
 	})
-	if waiting == 0 {
+	if queued == 0 {
+		t.Fatalf("setup: the ruleset wake answered without waiting for the held fence row: %v", <-woken)
+	}
+	read := make(chan mergewindow.Snapshot, 1)
+	go func() {
+		read <- e.ReadBranchRules(ctx, mergewindowtest.Repo, mergewindow.Snapshot{DefaultBranch: "main"})
+	}()
+	waiting := testwait.Until(t, "the record of the rules to queue behind the wake, or to answer (the count of waiters behind the held row)", func() (int, bool) {
+		if len(read) > 0 {
+			return 0, true
+		}
+		n, err := storetest.LockWaiters(ctx, fence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, n > queued
+	})
+	if waiting <= queued {
 		t.Fatal("setup: the record of the rules answered without waiting for the wake that holds the repository's row")
 	}
-	if err := wake.Commit(ctx); err != nil {
+	if err := fence.Commit(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the ruleset wake after the test lets its fence through", woken); err != nil {
+		t.Fatalf("the ruleset wake: %v", err)
 	}
 	testwait.Receive(t, "the read of the rules after the wake commits", read)
 	var required []string

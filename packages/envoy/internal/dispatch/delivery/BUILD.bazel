@@ -109,6 +109,7 @@ go_library(
         "window_github_readiness_events.go",
         "window_github_readiness_repair.go",
         "window_github_readiness_sweep.go",
+        "window_github_readiness_twobuild.go",
         "window_graphql_variables.go",
         "window_labels.go",
         "window_mergeable.go",
