@@ -47,14 +47,23 @@ work=$watch/kept/work evidence=$watch/kept/work scratch=$watch/kept/work version
 . "$root/scripts/e2e/lib/model-endpoint.sh"
 jwt_exp() { echo 4102444800; }
 refresh_gateway_token() { :; }
+daemon_writes() {
+  mkdir -p "$state/secrets/claim-gh"
+  cp "$key_file" "$state/secrets/claim-gh/hosts.yml"
+}
 pass() { [ "$(model_get "$model_base_url" "$key_file" /dev/null)" = 200 ] || fail "the gateway refuses the token"; }
 PREAMBLE
     [ "$script" = none ] || sed -n '/^secrets=.*mktemp/p' "$here/e2e/$script"
     for name in $cleaners; do lines "$from" "^$name() {\$" '^}$'; done
     sed -n '/^trap .* \(EXIT\|TERM\)$/p; /^arm_signal_traps$/p' "$here/e2e/$from"
     while (($#)); do
-      lines "$1" "$2" "$3"
-      shift 3
+      if [ "$1" = call ]; then
+        printf '%s\n' "$2"
+        shift 2
+      else
+        lines "$1" "$2" "$3"
+        shift 3
+      fi
     done
     printf '%s\n' "${last_line:-}"
     [ -z "$term" ] || end_by_term
@@ -63,12 +72,16 @@ PREAMBLE
 }
 
 claude_backend_tmux() {
-  lines_run claude-backend-tmux.sh cleanup claude-backend-tmux.sh \
+  state=$watch/kept/work/state lines_run claude-backend-tmux.sh cleanup claude-backend-tmux.sh \
+    lib/tmux-deployment.sh '^make_state_dir() {$' '^}$' \
+    claude-backend-tmux.sh '^make_state_dir$' '^chmod 0700 ' call daemon_writes \
     claude-backend-tmux.sh '^(umask 077 .*claude-model-key' '^note "the Claude Code implementer' \
     claude-backend-tmux.sh '^if \[ -n "$model_base_url" \] && \[ "$agent_key_file" != "$key_file" \]; then$' '^fi$'
 }
 tmux_proof() {
-  lines_run "$1" cleanup lib/tmux-proof.sh \
+  state=$watch/kept/work/state lines_run "$1" cleanup lib/tmux-proof.sh \
+    lib/tmux-deployment.sh '^make_state_dir() {$' '^}$' \
+    lib/tmux-proof.sh '^  make_state_dir$' '^  chmod 0700 ' call daemon_writes \
     lib/tmux-proof.sh '^  if \[ "$model_route" = key-file \]; then$' '^  fi$'
 }
 workflow_production() { tmux_proof workflow-production.sh; }

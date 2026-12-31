@@ -80,7 +80,7 @@ func (a ownActs) runnerOf(tools map[string]string) workspace.Runner {
 }
 
 func (ownActs) credentialDir(stateDir string) string {
-	return stateDir
+	return runtime.SecretsDir(stateDir)
 }
 
 func (a ownActs) Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error) {

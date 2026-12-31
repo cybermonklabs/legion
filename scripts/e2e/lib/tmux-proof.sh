@@ -616,8 +616,9 @@ proof_prerequisites() {
   tmux_socket="$work/tmux/tmux-$(id -u)/legion-$ptoken"
   [ "${#tmux_socket}" -le 107 ] ||
     fail "the daemon's tmux socket $tmux_socket is ${#tmux_socket} bytes, past the 107 a socket path holds: run with a shorter TMPDIR"
-  mkdir -p "$state" "$work/xdg" "$work/tmux"
-  chmod 0700 "$state" "$work/xdg" "$work/tmux"
+  make_state_dir
+  mkdir -p "$work/xdg" "$work/tmux"
+  chmod 0700 "$work/xdg" "$work/tmux"
   make_omp_home "$omp_home"
   case "$model_route" in
   gateway)

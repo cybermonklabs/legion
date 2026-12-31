@@ -135,6 +135,14 @@ note_github_route() {
   note "GitHub, on the $github_route route: $roles; the proof human $proof_human acts $human"
 }
 
+# The daemon keeps its panes' sign-ins and its clone's token in the secrets directory of its state
+# directory, and a failed run keeps that state directory.
+make_state_dir() {
+  (umask 077 && mkdir -p "$state" "$secrets/daemon")
+  chmod 0700 "$state"
+  ln -s "$secrets/daemon" "$state/secrets"
+}
+
 start_listener() {
   local token
   token=$(cat "$work/envoy-token")

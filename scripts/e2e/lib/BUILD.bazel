@@ -601,6 +601,7 @@ filegroup(
         "dispatch-read.sh",
         "model-endpoint.sh",
         "operator-dispatch.sh",
+        "tmux-deployment.sh",
         "tmux-proof.sh",
     ],
     visibility = ["//scripts:__pkg__"],

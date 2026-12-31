@@ -727,8 +727,9 @@ resolve_claude_code
 claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) ||
   fail "Claude Code: $claude_bin is a wrapper, and $claude_exe"
 note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $bun_bin"
-mkdir -p "$state" "$work/xdg" "$work/tmux"
-chmod 0700 "$state" "$work/xdg" "$work/tmux"
+make_state_dir
+mkdir -p "$work/xdg" "$work/tmux"
+chmod 0700 "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
 case "$model_route" in
 gateway)

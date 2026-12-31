@@ -72,6 +72,17 @@ replace_blocks() {
      version_of one "the version"
      [ "$version" = 3 ]'
 }
+document_upload() {
+  echo '{"token": "the token of the document"}' >"$watch/given/answer"
+  : >"$watch/given/refuse-unsigned"
+  lines_run premortem-risks.sh '/^upload() {$/,/^}$/p' \
+    '. "$here/lib.sh"
+     want_status() { [ "$status" = 200 ] || fail "$2" "$3" "HTTP $status"; }
+     token=$(<"$DISPATCH_TOKEN_FILE") base=$DISPATCH_URL session=one key=CORE-1 keys=() max_time_s=5
+     work_dir
+     echo text >"$work/plan.md"
+     upload A1 "a document" plan.md "$work/plan.md"'
+}
 graph_sizing() {
   if [ "$1" = 200 ]; then
     echo '{"timeSeries": [{"points": [{"interval": {"endTime": "2026-01-02T00:00:00Z"}, "value": {"doubleValue": 1}}]}]}'
@@ -141,6 +152,6 @@ for name in graph_sizing outside_agent_tailnet outside_agent_public; do
   for code in 200 503 TERM; do count tool "$name" "$code" folder; done
 done
 for code in 200 503; do
-  for name in shared_calls block_graph replace_blocks; do count tool "$name" "$code" none; done
+  for name in shared_calls block_graph replace_blocks document_upload; do count tool "$name" "$code" none; done
 done
 summary "no acceptance driver keeps a sign-in in a saved folder"

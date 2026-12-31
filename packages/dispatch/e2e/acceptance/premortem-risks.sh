@@ -60,14 +60,14 @@ pointer() {
 }
 
 upload() {
-  local token=""
+  local doc_token=""
   send GET "/api/v1/issues/$key/artifacts/${3//./-}/text"
   case "$status" in
-    200) token="$(jq -er '.token' "$work/body")" || fail "$1" "$2" "the document $3 holds no token: $(body)" ;;
+    200) doc_token="$(jq -er '.token' "$work/body")" || fail "$1" "$2" "the document $3 holds no token: $(body)" ;;
     404) ;;
     *) fail "$1" "$2" "read the token of $3: HTTP $status: $(body)" ;;
   esac
-  send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg n "$3" --rawfile c "$4" --arg t "$token" --argjson a "$(actor)" \
+  send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg n "$3" --rawfile c "$4" --arg t "$doc_token" --argjson a "$(actor)" \
     '{name: $n, content: $c, actor: $a} + (if $t == "" then {} else {precondition: {document: $t}} end)')"
   want_status 201 "$1" "$2"
 }
