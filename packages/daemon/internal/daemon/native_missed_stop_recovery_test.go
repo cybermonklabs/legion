@@ -673,7 +673,7 @@ func TestANativeStopNoticeLeftUnspentOnAClosedChildStopsTheRunItsReopenStarts(t 
 						t.Errorf("premise: before the listing's reopen %s stands at %s/%s, generation %d, the notice at 5 applied: %t; want it closed, generation 1, the notice left unspent",
 							child, got.Phase, got.Status, got.Generation, applied())
 					}
-					if _, err := queue.recoverTaskChildTodo(ctx, snapshot, queue.reconcileEventReader()); err != nil {
+					if _, err := queue.recoverTaskChildTodo(ctx, snapshot, queue.reconcileEventReader().read); err != nil {
 						t.Errorf("the listing's reopen of %s: %v", child, err)
 					}
 					if got := readIssue(t, pool, child); got.Generation != 2 {
