@@ -655,7 +655,6 @@ func TestALateLinkEventLeavesTheLinksOfANewerRead(t *testing.T) {
 		control := newIssueReconcileRig(t)
 		control.useTaskIssueWorker(t)
 		event := control.client.linkPullRequest(t, reconcileRunning, "https://github.com/acme/widgets/pull/8")
-		control.client.linkPullRequest(t, reconcileRunning, "https://github.com/acme/widgets/pull/9")
 		control.receiveWithTaskWorker(t, event)
 		control.settleTaskAdmission(t)
 		linkedAll(t, control, reconcileRunning, "the control's link event at 2", first)
