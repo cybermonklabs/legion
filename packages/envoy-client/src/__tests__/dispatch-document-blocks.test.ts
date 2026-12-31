@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ArtifactBlock } from "@legion/contracts";
 
+import { textReadOf } from "../../test/document-reads";
 import { bearerCredential } from "../bearer";
 import { readDocumentBlocks } from "../dispatch-execute";
 import { DispatchClient } from "../dispatch-http";
@@ -63,6 +64,8 @@ const documents: Record<string, { markdown: string; blocks: ArtifactBlock[] }> =
 };
 
 const ISSUE_READ = "/api/v1/issues/DSP-1?referenced_by_count=none";
+const ISSUE_LIST = "/api/v2/issues/DSP-1/artifacts?include_deleted=true&limit=200&offset=0";
+const SPEC_TEXT = "/api/v2/artifacts/doc-spec?include=text%2Cblocks";
 
 function dispatch(
   override: (path: string) => Response | Promise<Response> | undefined = () => undefined
@@ -75,20 +78,22 @@ function dispatch(
     const answer = await override(path);
     if (answer !== undefined) return answer;
     if (path === ISSUE_READ) return json(issue);
-    if (path === "/api/v1/issues/DSP-1/artifacts?include_deleted=true")
-      return json(issue.artifacts);
-    const document = /^\/api\/v1\/artifacts\/([^/]+)\/(text|blocks)$/.exec(url.pathname);
-    const served = document === null ? undefined : documents[document[1] ?? ""];
-    if (served === undefined) return json({ code: "NOT_FOUND", error: "not found" }, 404);
-    if (document?.[2] === "text") {
+    if (path === ISSUE_LIST) {
       return json({
-        markdown: served.markdown,
-        version: 1,
-        token: "sha256:doc",
-        ...(url.searchParams.get("blocks") === "true" ? { blocks: served.blocks } : {}),
+        items: issue.artifacts,
+        limit: 200,
+        offset: 0,
+        total: issue.artifacts.length,
       });
     }
-    return json(served.blocks);
+    const served = documents[textReadOf(url) ?? ""];
+    if (served === undefined) return json({ code: "NOT_FOUND", error: "not found" }, 404);
+    return json({
+      markdown: served.markdown,
+      version: 1,
+      token: "sha256:doc",
+      ...(url.searchParams.get("include") === "text,blocks" ? { blocks: served.blocks } : {}),
+    });
   };
   return { requests, fetchImpl: fetchImpl as typeof fetch };
 }
@@ -111,13 +116,13 @@ describe("readDocumentBlocks", () => {
         ],
       }
     );
-    expect(requests).toEqual([ISSUE_READ, "/api/v1/artifacts/doc-spec/text?blocks=true"]);
+    expect(requests).toEqual([ISSUE_READ, SPEC_TEXT]);
   });
 
   test("a block past the document's first 64 KiB holds its whole text", async () => {
     const markdown = `${"x".repeat(70_000)}\n\nThe far block, read whole.\n`;
     const { fetchImpl } = dispatch((path) => {
-      if (path !== "/api/v1/artifacts/doc-spec/text?blocks=true") return undefined;
+      if (path !== SPEC_TEXT) return undefined;
       return json({
         markdown,
         version: 1,
@@ -135,7 +140,7 @@ describe("readDocumentBlocks", () => {
 
   test("a Dispatch that answers the text without blocks is refused, never read as a document with none", async () => {
     const { fetchImpl } = dispatch((path) =>
-      path === "/api/v1/artifacts/doc-spec/text?blocks=true"
+      path === SPEC_TEXT
         ? json({ markdown: "The spec.\n", version: 1, token: "t" })
         : undefined
     );
@@ -151,7 +156,7 @@ describe("readDocumentBlocks", () => {
     expect(await readDocumentBlocks(client, { issue: "DSP-1", artifact: "new.md" }, context)).toBe(
       "not-found"
     );
-    expect(requests).toEqual([ISSUE_READ, "/api/v1/issues/DSP-1/artifacts?include_deleted=true"]);
+    expect(requests).toEqual([ISSUE_READ, ISSUE_LIST]);
   });
 
   test("a project with no document of that name has none: a first upload", async () => {
@@ -169,7 +174,7 @@ describe("readDocumentBlocks", () => {
   // If this test fails because it is brittle, delete it.
   test("a read that fails on a document that exists is no first upload", async () => {
     const { fetchImpl } = dispatch((path) =>
-      path === "/api/v1/artifacts/doc-spec/text?blocks=true"
+      path === SPEC_TEXT
         ? json({ error: "boom" }, 500)
         : undefined
     );
@@ -226,14 +231,16 @@ describe("readDocumentBlocks", () => {
       issue_key: null,
       project: "CORE",
     };
+    const notesRead =
+      "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=notes&limit=200&offset=0";
     const { fetchImpl, requests } = dispatch((path) =>
-      path === "/api/v1/projects/CORE/artifacts/notes" ? json(notes) : undefined
+      path === notesRead ? json({ items: [notes], limit: 200, offset: 0, total: 1 }) : undefined
     );
     const client = new DispatchClient(SERVER, CREDENTIAL, fetchImpl);
     expect(
       await readDocumentBlocks(client, { ref: "dispatch://CORE/artifact/notes" }, context)
     ).toEqual({ name: "notes.md", slug: "notes", blocks: [{ id: "b-1", text: "The brief." }] });
-    expect(requests[0]).toBe("/api/v1/projects/CORE/artifacts/notes");
+    expect(requests[0]).toBe(notesRead);
   });
 
   test("the issue LEGION_ISSUE names, when the target names no owner", async () => {
@@ -259,7 +266,7 @@ describe("readDocumentBlocks", () => {
   test("a stop during the read ends it", async () => {
     const stop = new AbortController();
     const { fetchImpl, requests } = dispatch((path) => {
-      if (path !== "/api/v1/artifacts/doc-spec/text?blocks=true") return undefined;
+      if (path !== SPEC_TEXT) return undefined;
       stop.abort(new Error("the gate stopped"));
       return new Promise<Response>(() => {});
     });
@@ -277,6 +284,6 @@ describe("readDocumentBlocks", () => {
     await expect(
       readDocumentBlocks(client, { issue: "DSP-1", artifact: "spec" }, context)
     ).rejects.toThrow("the gate stopped");
-    expect(requests).toEqual([ISSUE_READ, "/api/v1/artifacts/doc-spec/text?blocks=true"]);
+    expect(requests).toEqual([ISSUE_READ, SPEC_TEXT]);
   });
 });

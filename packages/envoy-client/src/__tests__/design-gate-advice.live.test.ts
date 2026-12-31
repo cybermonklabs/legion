@@ -58,7 +58,7 @@ describe.skipIf(!dispatchStackEnabled)(
     async function approve(artifactId: string): Promise<number> {
       const review = await asPerson<{ version: number }>(
         "POST",
-        `/api/v1/artifacts/${artifactId}/reviews`,
+        `/api/v2/artifacts/${artifactId}/reviews`,
         { state: "approved" }
       );
       return review.version;
@@ -88,7 +88,7 @@ describe.skipIf(!dispatchStackEnabled)(
     test("a plan a plan review approved names no gate", async () => {
       const issue = await createIssue(PROJECT, "Approved plan");
       const plan = await upload(issue.key, "plan.md", "# Plan\n\nOne task.\n");
-      await asMachine("POST", `/api/v1/artifacts/${plan.artifact.id}/plan-reviews`, {
+      await asMachine("POST", `/api/v2/artifacts/${plan.artifact.id}/plan-reviews`, {
         actor: { kind: "session", id: SESSION },
         version: plan.version.number,
       });
