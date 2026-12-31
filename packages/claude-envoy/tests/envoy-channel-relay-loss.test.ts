@@ -6,7 +6,7 @@ import { type HostRecord, projectRecords } from "@legion/envoy-client/host/recor
 import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import { ProtocolHandler } from "@nats-io/nats-core/internal"
 import type { DeliveryRecords } from "../src/claude-record-delivery"
@@ -300,18 +300,20 @@ function windowRow(session: string, next: string, second: FakeNats, registered: 
     }
     return true
   })
+  const reported = (): boolean =>
+    registered.includes(next) &&
+    second.subscriptions.has(deliverSubject(next)) &&
+    atReport.length > 0
+  const what = "the /clear's report, with the new id registered and its relay subscribed"
+  const state = (): string => JSON.stringify({ registered, atReport, stderr: written.join("") })
   return {
     atReport,
     stderr,
     completed: async (): Promise<void> => {
-      await waitFor(
-        async () =>
-          registered.includes(next) &&
-          second.subscriptions.has(deliverSubject(next)) &&
-          atReport.length > 0,
-        "the /clear's report, with the new id registered and its relay subscribed",
-        () => JSON.stringify({ registered, atReport, stderr: written.join("") }),
-      )
+      await waitFor(async () => reported(), what, state)
+    },
+    completedOnTestClock: async (): Promise<void> => {
+      await turnsUntil(what, reported, { each: () => jest.advanceTimersByTime(1), state })
     },
   }
 }
@@ -320,6 +322,7 @@ test(
   "a /clear read by a heartbeat held behind a registry write as the new connection opens waits for that connection's set-up, then completes and is reported once",
   async () => {
     useRowGuard(WINDOW_ROW_MS)
+    jest.useFakeTimers()
     const SESSION = "ses_clear_window"
     const NEXT = "ses_clear_window_next"
     const TOPIC = "notifications.dispatch.issue.DSP-1"
@@ -336,9 +339,11 @@ test(
     const registered: string[] = []
     let registeredAtReopen: number | undefined
     let windowReads = 0
+    let nextReads = 0
     const readHandoff = sessionIdentity.readSessionHandoff
     const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
       const read = await readHandoff(file)
+      if (read === NEXT) nextReads += 1
       if (
         read === NEXT &&
         second.subscriptions.has(deliverSubject(SESSION)) &&
@@ -380,28 +385,31 @@ test(
     try {
       expect((await session.follow([TOPIC])).added).toEqual([TOPIC])
       await first.closeForGood(serverRefusal("Authorization Violation"))
-      await settled("the replacement connection's reopen callback", reopenAsked.promise)
+      await settledInRealTime("the replacement connection's reopen callback", reopenAsked.promise)
       await writeSessionHandoff(handoff, NEXT)
-      await waitFor(
-        async () => retries.length > 0,
-        "a retry armed by a failed heartbeat",
-        () => JSON.stringify({ registered }),
+      await turnsUntil(
+        "a retry armed by a failed heartbeat that read the /clear",
+        () => nextReads > 0 && retries.length > 0,
+        { state: () => JSON.stringify({ registered, nextReads }) },
       )
       held = Promise.withResolvers<void>()
       const unfollowed = session.unfollow([TOPIC])
-      await settled("the unsubscribe entering the held registry callback", heldAsked.promise)
+      await settledInRealTime(
+        "the unsubscribe entering the held registry callback",
+        heldAsked.promise,
+      )
       retries.at(-1)?.()
       registeredAtReopen = registered.length
       reopened.resolve()
-      await waitFor(
-        async () => second.subscriptions.has(deliverSubject(SESSION)),
+      await turnsUntil(
         "the replacement connection taken",
-        () => JSON.stringify({ registered }),
+        () => second.subscriptions.has(deliverSubject(SESSION)),
+        { state: () => JSON.stringify({ registered }) },
       )
       expect(registered).not.toContain(NEXT)
       held.resolve()
       expect((await unfollowed).removed).toEqual([TOPIC])
-      await row.completed()
+      await row.completedOnTestClock()
       if (windowReads === 0) {
         throw new Error("no heartbeat read the /clear in the window: the row opened no window")
       }
