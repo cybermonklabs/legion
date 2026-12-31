@@ -88,7 +88,7 @@ def _names(text: bytes, kind: bytes, given: Mapping[Any, Any] | None) -> set[str
     if type(given) is not dict:  # another mapping can be one of the project, whose code would run
         return names
     handed: dict[bytes, bytes | None] = {}
-    for name, value in given.items():
+    for name, value in [*given.items()]:  # another thread can be changing it
         if isinstance(name, str | bytes):
             key = os.fsencode(name)
             handed[key] = os.fsencode(value) if isinstance(value, str | bytes) else here.get(key)
