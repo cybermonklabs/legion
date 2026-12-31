@@ -1261,7 +1261,7 @@ func TestThePlannersAnswersHoldTextOnlyInTextFields(t *testing.T) {
 	}
 	project := "/api/v2/projects/" + apitest.CommandWitnessProject
 	for _, path := range []string{"/api/v2/issues", project + "/issues", "/api/v2/issues/" + issue.Key, "/api/v2/issues/" + issue.Key + "/comments",
-		"/api/v2/artifacts/" + issue.PrimaryArtifactID, "/api/v2/search-results", project + "/labels", "/api/v2/projects", "/api/v1/people"} {
+		"/api/v2/artifacts/" + issue.PrimaryArtifactID, "/api/v2/search-results", project + "/labels", "/api/v2/projects", "/api/v2/users"} {
 		if _, read := answers[path]; !read {
 			t.Errorf("control: the planner never read %s; it read %v", path, slices.Sorted(maps.Keys(answers)))
 		}

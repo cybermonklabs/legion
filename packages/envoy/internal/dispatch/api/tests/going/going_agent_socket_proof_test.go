@@ -172,7 +172,7 @@ func TestAgentSocketGenericFailureKeepsUpstreamTextOutOfFrameAndLog(t *testing.T
 	}
 	faulty.failing.Store(true)
 	got := apitest.AgentSocketCall(t, client, agentwire.CallCall, request)
-	const want = `{"error":{"code":"CALL_FAILED","message":"the server could not complete the agent request"}}`
+	const want = `{"error":{"code":"CALL_FAILED","message":"the server could not answer the agent's call request; its log names the fault"}}`
 	if string(got) != want {
 		t.Errorf("sent generic refusal = %q, want %q", got, want)
 	}
@@ -184,7 +184,7 @@ func TestAgentSocketGenericFailureKeepsUpstreamTextOutOfFrameAndLog(t *testing.T
 		strings.Contains(string(got), agentSocketCredentialMarker) {
 		t.Errorf("generic refusal copied upstream text: payload=%q logs=%s", got, logs)
 	}
-	failureLogs := logged.Lines("dispatch: agent request failed")
+	failureLogs := logged.Lines("dispatch: the server could not answer an agent call")
 	for _, field := range []string{"error_types=", "going_test.agentSocketGrantReadError", "site=", "code=CALL_FAILED", "operation=call"} {
 		if !strings.Contains(failureLogs, field) {
 			t.Errorf("generic failure log lacks %q: %s", field, failureLogs)
