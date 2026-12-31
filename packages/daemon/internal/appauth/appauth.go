@@ -544,8 +544,11 @@ func (m *Manager) dropInstallation(role AppRole, owner string) {
 }
 
 func (m *Manager) staleListing(role AppRole, at time.Time) {
-	app, _ := m.app(m.entryRole(role))
-	if listing, listed := m.listings[app.AppID]; listed {
+	app, err := m.app(m.entryRole(role))
+	if err != nil {
+		return
+	}
+	if listing := m.listings[app.AppID]; at.After(listing.staleAt) {
 		listing.staleAt = at
 		m.listings[app.AppID] = listing
 	}
@@ -560,6 +563,10 @@ func (m *Manager) keptOwners(role AppRole) ([]string, bool) {
 	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.keptOwnersLocked(role, app, now)
+}
+
+func (m *Manager) keptOwnersLocked(role AppRole, app config.GitHubApp, now time.Time) ([]string, bool) {
 	listing, listed := m.listings[app.AppID]
 	if !listed || !listing.staleAt.IsZero() || now.Sub(listing.at) >= installationListKept {
 		return nil, false
@@ -606,10 +613,12 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 		defer cancel()
 		return m.readInstalledOwners(bounded, role, app)
 	}
-	if owners, kept := m.keptOwners(role); kept {
+	now := m.now()
+	m.mu.Lock()
+	if owners, kept := m.keptOwnersLocked(role, app, now); kept {
+		m.mu.Unlock()
 		return owners, nil
 	}
-	m.mu.Lock()
 	read, joined := m.pendingInstallations[role]
 	if !joined {
 		read = &pendingInstallations{done: make(chan struct{})}
