@@ -46,6 +46,9 @@ import (
 // published_destinations must not name the session's own subject. That record is what says the
 // session was sent the comment, so recording a skipped copy would count the same delivery twice.
 // Session answers instead list committed recipients and intents, once per comment.
+//
+// A comment with a mark whose payload this build does not decode follows the same rule: its mentions
+// are read from its intents.
 func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	t.Parallel()
 	const session = "s-d4"
@@ -130,7 +133,9 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		{name: "a thread leaver whose mention fails", seed: threadLeaver, refused: true},
 		{name: "a thread leaver whose mention is sent", seed: threadLeaver},
 	} {
-		for reading, marked := range map[string]bool{"with a mark": true, "with no mark": false} {
+		for reading, stored := range map[string]struct{ marked, undecoded bool }{
+			"with a mark": {marked: true}, "with no mark": {}, "with a mark and a payload that does not decode": {marked: true, undecoded: true},
+		} {
 			t.Run(row.name+", "+reading, func(t *testing.T) {
 				t.Parallel()
 				answer := answersStored
@@ -139,7 +144,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				}
 				listener := newStandInListener(t, map[string]string{session: answer}, nil)
 				rig := newRelayRig(t, listener)
-				if marked {
+				if stored.marked {
 					rig.broker.RecordRecipients()
 				}
 				comment := rig.mention(t, "s-d4, keep the current order.", row.seed(t, rig), "session:"+session)
@@ -150,8 +155,14 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 					`select exists (select from event_recipients_written where event_id = $1)`, created).Scan(&hasMark); err != nil {
 					t.Fatalf("read the mark of event %d: %v", created, err)
 				}
-				if hasMark != marked {
-					t.Fatalf("event %d has a mark=%t before the relay runs, want %t", created, hasMark, marked)
+				if hasMark != stored.marked {
+					t.Fatalf("event %d has a mark=%t before the relay runs, want %t", created, hasMark, stored.marked)
+				}
+				if stored.undecoded {
+					if _, err := rig.database.Pool.Exec(context.Background(),
+						`update events set payload = payload || '{"body":7}' where id = $1`, created); err != nil {
+						t.Fatalf("give event %d a payload that does not decode: %v", created, err)
+					}
 				}
 				rig.published.setNote(func(to string, item contracts.Envelope) string {
 					if to != session || item.EventID != envelopeKey(created) {

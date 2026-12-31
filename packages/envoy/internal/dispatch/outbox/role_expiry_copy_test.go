@@ -578,3 +578,43 @@ func TestAnExpiredCopyWhosePayloadDoesNotDecodeReachesTheNextHolder(t *testing.T
 		t.Errorf("the log says %q of the payload, want event %d and its type", line, event.ID)
 	}
 }
+
+// The kept copy of a comment that this build does not decode still follows the comment's mentions: it
+// reaches the session that claims the role next under the key of that session's own mention, which its
+// host drops where it already holds the mention.
+func TestAnExpiredCopyOfACommentThatDoesNotDecodeCarriesItsMentionsKey(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	const role, holder = "expiry-undecodable-comment", "ses_expiry_mentioned"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	seedIssue(t, rig.database, "T-1", new("role:"+role))
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	comment := seedComment(t, rig.database, "T-1", alice, "Which order holds?", nil)
+	event := appendEvent(t, rig.database, rig.broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, IssueKey: new("T-1"), Body: "Which order holds?", Mentions: mentionOf(holder)}}})
+	seedMentionDelivery(t, rig.database, comment, holder, "failed")
+	seedIntents(t, rig.database, event, comment)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+	lane := keptLane(t, rig.client, role)
+	if len(lane) != 1 {
+		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `update events set payload = payload || '{"body":7}' where id = $1`, event.ID); err != nil {
+		t.Fatalf("store a payload that does not decode: %v", err)
+	}
+	recv := rig.receiver(t, holder)
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	expire(t, rig.client, role, lane[0])
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	rows := expiryRows(t, rig.database, event.ID, role)
+	if len(rows) != 1 || !rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != "forwarded" {
+		t.Fatalf("the outbox recorded %+v, want the expiry settled with the copy forwarded", rows)
+	}
+	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(comment, "session:"+holder, "steer", 1))
+	if forward := handedNow(t, recv, "the expired copy of a comment whose payload does not decode"); forward.DedupeKey != want {
+		t.Errorf("the holder took the copy under %q, want its own mention's key %q", forward.DedupeKey, want)
+	}
+}
