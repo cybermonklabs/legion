@@ -49,7 +49,7 @@ func (s *Store) SeedDeliveryState(ctx context.Context, safe int64, size int) (bo
 	var more bool
 	if err := tx.QueryRow(ctx, `
 		with ahead as materialized (
-			select id from events where id > $1 and id <= $2 order by id limit $3::bigint + 1
+			select id from events where id > $1 and id <= $2 order by created_at, id limit $3::bigint + 1
 		), wanted as materialized (
 			select id from ahead order by id limit $3
 		), missing as materialized (
