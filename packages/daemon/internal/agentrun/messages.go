@@ -3,8 +3,12 @@ package agentrun
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -66,7 +70,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			a.mu.Unlock()
 			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonCommand}, nil
 		}
-		if err := a.failure(a.journal.Steer(m.ID, m.Actor)); err != nil {
+		if err := a.failure(a.journal.Steer(m.ID, m.Actor, wordsOf(m.Blocks))); err != nil {
 			a.mu.Unlock()
 			return answer, internal(err)
 		}
@@ -305,7 +309,7 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 func (r *runner) behind(id string) bool {
 	went := r.journal.Message(id).Went
 	for other, m := range r.messages {
-		if m.steered && !m.turn.runs() && r.journal.Message(other).Went.Before(went) {
+		if m.steered && !m.turn.runs() && cmp.Or(r.journal.Message(other).Went.Compare(went), strings.Compare(other, id)) < 0 {
 			return true
 		}
 	}
@@ -332,6 +336,11 @@ func (r *runner) writer(id string) string {
 		return m.actor
 	}
 	return r.journal.Message(id).Actor
+}
+
+func wordsOf(blocks []acp.ContentBlock) string {
+	words, _ := json.Marshal(blocks)
+	return fmt.Sprintf("%x", sha256.Sum256(words))
 }
 
 func await(ctx context.Context, ready <-chan struct{}) *acp.RequestError {

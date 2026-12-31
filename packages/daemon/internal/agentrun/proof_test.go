@@ -957,6 +957,8 @@ func TestAMessageWhoseTurnsTheProgramDoesNotSurviveIsRefused(t *testing.T) {
 			turn.Show()
 			return agentruntest.Outcome{}
 		}
+		r.turn("m-1", "Do it.").next()
+		pass(time.Minute)
 		v := r.viewAs(ana, "write")
 		for range 3 {
 			v.steer("m-81", "Use main.", "promptRequired noRunningTurn")
@@ -1054,4 +1056,74 @@ func TestAMessageThatALaterTurnReadGoesInOnceOverARestart(t *testing.T) {
 		wantShown(t, r, "Use main.", 1)
 		v.wantStates("m-81", "saved")
 	})
+}
+
+func TestEqualMessagesHaveNoWriterWhenTheLauncherDiesBeforeItsLook(t *testing.T) {
+	ids := map[string]string{ana: "m-81", ben: "m-82"}
+	for name, order := range map[string][]string{"the first one asks first": {ana, ben}, "the second one asks first": {ben, ana}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() != "Do it." {
+						return agentruntest.Outcome{}
+					}
+					first, second := <-turn.Steers(), <-turn.Steers()
+					time.Sleep(1800 * time.Millisecond)
+					turn.ShowSteered(first)
+					time.Sleep(time.Millisecond)
+					turn.ShowSteered(second)
+					return turn.Hold()
+				}
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				for _, person := range []string{ana, ben} {
+					r.viewAs(person, "write").steer(ids[person], "Yes.", legionacp.OutcomeInjected)
+				}
+				pass(2 * time.Second)
+				r.dies()
+				pass(time.Minute)
+				for _, person := range order {
+					v := r.viewAs(person, "write")
+					v.steer(ids[person], "Yes.", legionacp.OutcomeInjected)
+					v.wantStates(ids[person], "saved")
+				}
+				wantShown(t, r, "Yes.", 2)
+				r.dies()
+				for _, line := range r.view("watch").messages() {
+					if strings.Contains(line, "Yes.") && (strings.Contains(line, ana) || strings.Contains(line, ben)) {
+						t.Errorf("a row names a writer that nobody can know: %s", line)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestUnreadMessagesGetTheirTurnsInTheirOrder(t *testing.T) {
+	for _, between := range []time.Duration{0, 50 * time.Millisecond, 400 * time.Millisecond, 1600 * time.Millisecond} {
+		t.Run(between.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						turn.Until(finish)
+					}
+					return agentruntest.Outcome{}
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				v.steer("m-81", "First.", legionacp.OutcomeInjected)
+				pass(between)
+				v.steer("m-82", "Second.", legionacp.OutcomeInjected)
+				close(finish)
+				pass(time.Minute)
+				wantPrompts(t, r, "Do it.", "First.", "Second.")
+			})
+		})
+	}
 }

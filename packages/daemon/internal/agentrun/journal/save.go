@@ -45,6 +45,8 @@ type state struct {
 type entry struct {
 	Turn      string             `json:"turn,omitempty"`
 	Actor     string             `json:"actor,omitempty"`
+	Words     string             `json:"words,omitempty"`
+	Unsure    bool               `json:"unsure,omitempty"`
 	Proof     launcherwire.Proof `json:"proof,omitempty"`
 	ProofTurn string             `json:"proof_turn,omitempty"`
 	Deferred  bool               `json:"deferred,omitempty"`
@@ -78,7 +80,7 @@ func (s *state) prove(message string, proof launcherwire.Proof, turn string, now
 func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 	well, died := reason == launcherwire.EndReasonCompleted, reason == launcherwire.EndReasonInterrupted
 	for id, m := range s.Messages {
-		if m.Turn != open.ID || m.Proof != "" {
+		if m.Turn != open.ID || m.Proof != "" || m.Words == "" {
 			continue
 		}
 		switch own := id == open.Message; {
@@ -90,6 +92,21 @@ func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 			m.Alone = true
 		}
 		s.Messages[id] = m
+	}
+}
+
+func (s *state) doubt() {
+	same := map[string]int{}
+	for _, m := range s.Messages {
+		if m.Proof == "" && m.Words != "" {
+			same[m.Words]++
+		}
+	}
+	for id, m := range s.Messages {
+		if m.Proof == "" && same[m.Words] > 1 {
+			m.Unsure = true
+			s.Messages[id] = m
+		}
 	}
 }
 

@@ -331,10 +331,9 @@ func TestALaterMessageWithTheSameTextProvesNothing(t *testing.T) {
 		turns := 0
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			time.Sleep(time.Second)
-			if turns++; turns == 1 {
-				return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+			if turns++; turns > 1 {
+				turn.Show()
 			}
-			turn.Show()
 			time.Sleep(time.Second)
 			return agentruntest.Outcome{}
 		}
@@ -348,7 +347,7 @@ func TestALaterMessageWithTheSameTextProvesNothing(t *testing.T) {
 			}
 			pass(3 * time.Second)
 		}
-		wantPrompts(t, r, "Do it.", "", "Do it.", "Its ID is `m-1`")
+		wantPrompts(t, r, "Do it.", "Do it.", "Its ID is `m-1`")
 	})
 }
 

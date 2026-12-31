@@ -288,7 +288,11 @@ func (r *runner) saveNext() (more bool, err error) {
 }
 
 func (r *runner) saveStart(t *turn) error {
-	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message))
+	words := ""
+	if m := r.messages[t.message]; m != nil {
+		words = wordsOf(m.blocks)
+	}
+	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), words)
 	if err := r.failure(err); err != nil {
 		return err
 	}
@@ -331,7 +335,7 @@ func (r *runner) saveEnd(t *turn) error {
 	if t.message != "" && !t.shown {
 		r.unshown[t.message] = t
 	}
-	if owed && end.Reason == launcherwire.EndReasonCompleted {
+	if owed && r.journal.Message(t.message).State == journal.MessageStarted {
 		r.hub.MessageState(t.message, legionacp.MessageSaved)
 	}
 	close(t.done)

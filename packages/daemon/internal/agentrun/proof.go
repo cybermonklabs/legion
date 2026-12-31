@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
@@ -21,6 +22,7 @@ type sent struct {
 	named        bool
 	inside       bool
 	note         bool
+	unsure       bool
 	prompt       *turn
 	sought       []Sought
 	places       []Place
@@ -33,7 +35,7 @@ func (s *sent) before(other *sent) int {
 	case other.named && !s.named:
 		return 1
 	}
-	return cmp.Or(other.began.Compare(s.began), cmp.Compare(len(other.sought[0].Blocks), len(s.sought[0].Blocks)), s.went.Compare(other.went))
+	return cmp.Or(other.began.Compare(s.began), cmp.Compare(len(other.sought[0].Blocks), len(s.sought[0].Blocks)), s.went.Compare(other.went), strings.Compare(s.id, other.id))
 }
 
 func (r *runner) promptOf(t *turn) *sent {
@@ -126,7 +128,7 @@ func (r *runner) placeOf(s *sent, others []*sent) (place Place, sure, found bool
 		}
 	}
 	m := r.messages[s.id]
-	sure = m == nil || !m.unsure
+	sure = !s.unsure && (m == nil || !m.unsure)
 	for _, other := range others {
 		if s.named || !slices.ContainsFunc(other.places, func(theirs Place) bool { return r.unclaimed(other.id, theirs) && theirs.touches(place) }) {
 			continue
