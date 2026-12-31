@@ -157,11 +157,15 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 	if err := a.findAnswering(ctx); err != nil {
 		return Outcome{}, err
 	}
+	a.sayUncalled()
 	refusal, kept, opening := "", "", NoAnswer
 	var cutOff going.ProseFault
 	cut := false
 	link := a.linker()
 	for try := range 2 {
+		if !a.spare(0) {
+			break
+		}
 		stream := &streamer{ctx: ctx, run: a.run, link: link}
 		written, err := a.run.Write(ctx, a.writerRules(), a.input(refusal), stream.add)
 		if err != nil && (!errors.As(err, &cutOff) || cutOff.Fault != agentloop.FaultLength) {
@@ -232,6 +236,10 @@ func (a *answer) findAnswering(ctx context.Context) error {
 	if a.shaped || a.listed || len(a.cites) == 0 {
 		return nil
 	}
+	if !a.spare(a.kept() - 1) {
+		a.unjudged = true
+		return nil
+	}
 	checked := a.cites[:min(len(a.cites), answeringChecked)]
 	state := a.state()
 	questions := make(map[string]agentloop.Question, len(checked))
@@ -268,7 +276,7 @@ func (a *answer) findAnswering(ctx context.Context) error {
 func (a *answer) answeringOfDispatch() []string {
 	var refs []string
 	for _, cited := range a.cites {
-		if !cited.outside && slices.Contains(a.answering, cited.ref) {
+		if !cited.outside && (a.unjudged || slices.Contains(a.answering, cited.ref)) {
 			refs = append(refs, cited.ref)
 		}
 	}
