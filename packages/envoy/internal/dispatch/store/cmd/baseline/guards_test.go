@@ -113,7 +113,7 @@ func TestACutThatStopsBeforeItWritesChangesNoFile(t *testing.T) {
 			execOn(t, c.server, "alter role "+login.User.Username()+" nosuperuser nocreatedb")
 			return func() {}
 		}, []string{"permission denied", nothing}, proofStopped},
-		{"the server goes away in a replay", as(proxy), "cut: read the set of ", func() func() { closeProxy(); return func() {} }, []string{"connection refused", nothing}, proofStopped},
+		{"the server goes away in a replay", as(proxy), "cut: read the set of ", func() func() { closeProxy(); return func() {} }, []string{"connect to Postgres at", nothing}, proofStopped},
 		{"the checkout gets a migration that does not load", inputs, replayed, holds("notes.up.sql"), []string{"with the new baseline", "notes.up.sql", nothing}, proving},
 		{"the checkout gets a newer baseline before the proof", inputs, replayed, func() func() {
 			c.hold(migrationsPath+"/"+nextNewer, baselineOver(t, c.set, nextA, nextB, nextC, nextLate))
@@ -192,7 +192,6 @@ func proxyOf(t *testing.T, server string, refused int) (proxied string, stop fun
 	return parsed.String(), stop
 }
 
-// Not parallel: it sets PATH and TMPDIR, which each run of the command reads.
 func TestACommitOfMainThatDoesNotLoadStopsTheChoiceOfTheSource(t *testing.T) {
 	t.Parallel()
 	c := newCutCheckout(t, nil)
@@ -220,6 +219,7 @@ func TestEachConnectionThatFailsBeforeTheReplaysAsksForTheServer(t *testing.T) {
 }
 
 func TestACutWhoseMachineFailsChangesNoFile(t *testing.T) {
+	// Not parallel: it sets PATH and TMPDIR, which each run of the command reads.
 	c := newCutCheckout(t, nil)
 	inputs := []string{"--database-url", c.server, "--recorded", "production=" + c.recorded}
 	dump, err := exec.LookPath("pg_dump")
