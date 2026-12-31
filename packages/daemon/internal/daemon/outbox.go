@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -1934,7 +1935,7 @@ func (r *outbox) publishStepRecord(ctx context.Context, row record.OutboxRow, pa
 	if r.dispatch == nil {
 		return errors.New("step record executor has no Dispatch client")
 	}
-	if err := r.dispatch.PutStep(ctx, row.Issue, payload.ID, stepWriteOf(payload)); err != nil {
+	if err := r.dispatch.PutStep(ctx, row.Issue, payload.ID, report.StepWrite{StepRun: stepRunOf(payload)}); err != nil {
 		return fmt.Errorf("write the step record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	if payload.Reportable && payload.EndedAt == nil && r.prepareReport != nil {
@@ -1949,7 +1950,8 @@ func (r *outbox) publishStepRating(ctx context.Context, row record.OutboxRow, pa
 	if r.dispatch == nil {
 		return errors.New("step record executor has no Dispatch client")
 	}
-	if err := r.dispatch.PutStepRating(ctx, row.Issue, payload.ID, stepWriteOf(payload), dispatch.PlanRating(*payload.PlanRating)); err != nil {
+	write := report.StepRatingWrite{StepRun: stepRunOf(payload), Rating: &payload.PlanRating.Rating, RatingReason: &payload.PlanRating.Reason}
+	if err := r.dispatch.PutStepRating(ctx, row.Issue, payload.ID, write); err != nil {
 		return fmt.Errorf("write the rating of the step record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	return nil
@@ -1959,45 +1961,55 @@ func (r *outbox) publishStepExperiment(ctx context.Context, row record.OutboxRow
 	if r.dispatch == nil {
 		return errors.New("step record executor has no Dispatch client")
 	}
-	if err := r.dispatch.PutStepExperiment(ctx, row.Issue, payload.ID, stepWriteOf(payload), dispatch.StepExperiment(*payload.StepExperiment)); err != nil {
+	write := report.StepExperimentWrite{StepRun: report.StepRun{StepIdentity: stepIdentityOf(payload)},
+		Experiment: &payload.StepExperiment.Experiment, Variant: &payload.StepExperiment.Variant}
+	if err := r.dispatch.PutStepExperiment(ctx, row.Issue, payload.ID, write); err != nil {
 		return fmt.Errorf("write the variant of the step record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	return nil
 }
 
-func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {
-	var answers *[]dispatch.ModelCalls
+func stepIdentityOf(payload record.StepRecord) report.StepIdentity {
+	return report.StepIdentity{Task: &payload.Task, Step: &payload.Step, Kind: &payload.Kind, Role: &payload.Role,
+		Type: &payload.Type, Agent: &payload.Agent, Generation: new(int64(payload.Generation))}
+}
+
+func stepRunOf(payload record.StepRecord) report.StepRun {
+	run := report.StepRun{StepIdentity: stepIdentityOf(payload), Session: payload.Session, Model: payload.Model,
+		SetModel: payload.SetModel, Profile: payload.Profile, StartedAt: payload.StartedAt, EndedAt: payload.EndedAt,
+		Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report}
 	if payload.Answers != nil {
-		converted := make([]dispatch.ModelCalls, len(*payload.Answers))
+		answers := make([]report.StepAnswerInput, len(*payload.Answers))
 		for i, answer := range *payload.Answers {
-			converted[i] = dispatch.ModelCalls(answer)
+			answers[i] = report.StepAnswerInput{Model: answer.Model, Calls: int64(answer.Calls)}
 		}
-		answers = &converted
+		run.Answers = &answers
 	}
-	return dispatch.StepWrite{Task: payload.Task, Step: payload.Step, Kind: payload.Kind, Role: payload.Role,
-		Type: payload.Type, Agent: payload.Agent, Generation: payload.Generation, Session: payload.Session,
-		Model: payload.Model, SetModel: payload.SetModel, Answers: answers, Profile: payload.Profile, StartedAt: payload.StartedAt,
-		EndedAt: payload.EndedAt, Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report,
-		StepPullRequest: (*dispatch.StepPullRequest)(payload.StepPullRequest)}
+	if pull := payload.StepPullRequest; pull != nil {
+		run.Repo, run.PullRequest = &pull.Repo, &pull.Number
+	}
+	return run
 }
 
 func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, payload record.PlanRecord) error {
 	if r.dispatch == nil {
 		return errors.New("plan record executor has no Dispatch client")
 	}
-	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
+	tasks := make([]report.PlanTaskInput, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
+		tasks[i] = report.PlanTaskInput{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
 		if task.Attesters != nil {
-			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
+			attesters := make([]report.PlanAttester, len(*task.Attesters))
 			for j, attester := range *task.Attesters {
-				attesters[j] = dispatch.PlanAttester(attester)
+				attesters[j] = report.PlanAttester(attester)
 			}
 			tasks[i].Attesters = &attesters
 		}
 	}
-	plan := dispatch.PlanWrite{Generation: payload.Generation, Source: payload.Source,
-		PlanDocument: (*dispatch.PlanDocument)(payload.PlanDocument), Tasks: tasks}
+	plan := report.PlanWrite{Generation: new(int64(payload.Generation)), Source: &payload.Source, Tasks: tasks}
+	if document := payload.PlanDocument; document != nil {
+		plan.ArtifactID, plan.Version = &document.ArtifactID, &document.Version
+	}
 	if err := r.dispatch.PutPlan(ctx, row.Issue, payload.ID, plan); err != nil {
 		return fmt.Errorf("write the plan record %s of %s: %w", payload.ID, row.Issue, err)
 	}
@@ -2013,9 +2025,12 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
 	err := errAttestationNoStep
 	if payload.Step != "" {
 		key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
-		write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
+		write := report.AttestationWrite{Step: &payload.Step, Entry: &payload.Entry, Attempt: new(int64(payload.Attempt)),
 			TaskBlockID: payload.TaskBlockID, AttesterBlockID: payload.AttesterBlockID,
-			SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
+			SourceHead: &payload.SourceHead, ReadHead: &payload.ReadHead, Verdict: &payload.Verdict}
+		if payload.Report != "" {
+			write.Report = &payload.Report
+		}
 		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
 	}
 	if err != nil {
@@ -2031,7 +2046,7 @@ func recordRefused(err error) bool {
 	}
 	switch refusal.Status {
 	case http.StatusNotFound:
-		return refusal.Code == dispatch.IssueNotFound
+		return refusal.Code == dispatch.IssueNotFound || refusal.Code == dispatch.StepNotFound
 	case http.StatusBadRequest:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
