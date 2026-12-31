@@ -316,3 +316,5 @@ func endWaitForStart(ctx context.Context, tx pgx.Tx, records record.Store, issue
 	_, err = endRunWait(ctx, tx, records, run, "new work queued", "start", at)
 	return err
 }
+
+func (e *Engine) plantedUnspentWaitDue(intake.WaitDue) intake.Result { return intake.Result{Unspent: true} }

@@ -1861,3 +1861,7 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 }
 
 const ownWriteSettleWait = time.Second
+
+type PlantedReaderFact struct{}
+
+func (PlantedReaderFact) namedIssue() (string, bool) { return "", false }
