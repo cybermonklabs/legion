@@ -66,6 +66,14 @@ func writerRights() []string {
 	return allow
 }
 
+func readerRights() []string {
+	allow := []string{"$JS.API.INFO"}
+	for _, bucket := range bothBuckets {
+		allow = append(allow, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
+	}
+	return allow
+}
+
 type rig struct {
 	cluster *testnats.Cluster
 	conn    *nats.Conn
@@ -89,14 +97,14 @@ func start(t *testing.T) *rig {
 	r := &rig{service: serviceSeed, reader: readerSeed, blind: blindSeed, pusher: pusherSeed, writer: writerSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
 authorization { users = [
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
-  { nkey: %q, permissions: { publish: { allow: ["$JS.API.INFO", "$JS.API.STREAM.INFO.%s", "$JS.API.STREAM.MSG.GET.%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
+  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["$JS.API.INFO", %q] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q }
 ] }
 no_auth_user: %q
-`, service, strings.Join(rights(), `", "`), reader, groupsStream, groupsStream, blind, strings.Join(sightless, `", "`), pusher, storetest.PushSubject, writer, strings.Join(writerRights(), `", "`), all, all))}
+`, service, strings.Join(rights(), `", "`), reader, strings.Join(readerRights(), `", "`), blind, strings.Join(sightless, `", "`), pusher, storetest.PushSubject, writer, strings.Join(writerRights(), `", "`), all, all))}
 	r.conn = testnats.Connect(t, r.cluster.Servers[0].URL())
 	t.Cleanup(r.conn.Close)
 	r.calls = r.clientAs(t, r.cluster.Servers[0].URL(), r.pusher)

@@ -21,7 +21,7 @@ import (
 
 var (
 	groupBuckets = [...]string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket}
-	groupKeys    = [...]string{bus.RoleGroupSmall, bus.RoleGroupRest}
+	groupKeys    = []string{bus.RoleGroupSmall, bus.RoleGroupRest}
 )
 
 type groups struct {
@@ -111,7 +111,7 @@ func (s *groupStore) info(ctx context.Context) (jetstream.StreamInfo, error) {
 // store that is away, or whose settings would lose a record, says nothing of either group. Bucket.Read has
 // logged and counted what it could not read.
 func (g groups) Read(ctx context.Context) (roleservice.Groups, error) {
-	read, joined := g.both(ctx)
+	read, joined := g.both(ctx, groupKeys)
 	if ctx.Err() == nil {
 		g.compare(ctx, read, joined)
 	}
@@ -137,16 +137,16 @@ func groupOf(record roles.Group) roleservice.Group {
 	return roleservice.Group{Side: sides[record.Side], StartedAt: record.StartedAt, LeasesLostAt: record.LeasesLostAt, RestoredAt: record.RestoredAt}
 }
 
-func (g groups) both(ctx context.Context) (read [len(groupBuckets)]groupsRead, joined map[string]roles.JoinedGroup) {
+func (g groups) both(ctx context.Context, keys []string) (read [len(groupBuckets)]groupsRead, joined map[string]roles.JoinedGroup) {
 	join := map[string]func(first, second roles.GroupAnswer) roles.JoinedGroup{}
-	for _, key := range groupKeys {
+	for _, key := range keys {
 		join[key] = g.seen.joined.Ask(key)
 	}
 	var asked sync.WaitGroup
 	for i, store := range g.stores {
 		asked.Go(func() {
 			var err error
-			if read[i], err = store.read(ctx); err != nil {
+			if read[i], err = store.read(ctx, keys); err != nil {
 				unread := storedGroup{GroupAnswer: roles.GroupAnswer{Said: roles.GroupUnread}, why: err}
 				read[i] = groupsRead{records: map[string]storedGroup{bus.RoleGroupSmall: unread, bus.RoleGroupRest: unread}}
 			}
@@ -160,13 +160,13 @@ func (g groups) both(ctx context.Context) (read [len(groupBuckets)]groupsRead, j
 	return read, joined
 }
 
-func (s *groupStore) read(ctx context.Context) (groupsRead, error) {
+func (s *groupStore) read(ctx context.Context, keys []string) (groupsRead, error) {
 	bucket, err := s.opened(ctx)
 	if err != nil {
 		return groupsRead{}, err
 	}
 	read := groupsRead{records: map[string]storedGroup{}}
-	for _, key := range groupKeys {
+	for _, key := range keys {
 		if read.records[key], err = bucket.group(ctx, key); err != nil {
 			return groupsRead{}, err
 		}
@@ -255,7 +255,7 @@ func (g groups) MakeWhole(ctx context.Context) error {
 }
 
 func (g groups) repair(ctx context.Context) error {
-	read, joined := g.both(ctx)
+	read, joined := g.both(ctx, groupKeys)
 	var failed []error
 	for _, key := range groupKeys {
 		if counts := joined[key]; counts.Group.Side != "" && !counts.Whole {

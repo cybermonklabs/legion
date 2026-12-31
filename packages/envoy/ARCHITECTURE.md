@@ -1788,12 +1788,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A header can also have the server delete other values before anybody judges it, so these stores allow no roll-up and no life of a single message.
   A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
+  A watch says nothing of what its server cannot read either, so the leader's own list of the leases says which ones are missing, and one that the leader does not return leaves the whole list unknown.
   A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
   What lies in a stream of role mail under no copy's subject, or under one of a role whose mail lies in another stream, would never end, so a pass deletes it, but for the barrier of an operator's hold.
   One that has the header of a copy stays, and the log and a gauge count it: a release that places copies otherwise can have stored it.
 
 - The record that says which side serves a group lies in two buckets, since without it no role of the group is served.
   Each record has a number, higher at each write, and every reader asks one function, `roles.JoinGroup`, which of the two counts: with two answers to that question the listener and the service could both serve a role.
+  A program that writes no record, such as a listener, reads them with `rolestore.GroupReader`.
   The loss of one bucket stops nothing, and the next minute pass writes the record there again.
   Where the two contradict each other and no number says which one is later, nobody serves the group, and only a person writes the record again after a loss of both.
   Outside a move, `rolestore.CreateGroup`, `ChangeGroup` and `ReplaceGroup` alone write a record, and the time in seconds is the lowest number that they give: after a loss of both nobody can read the last number, and every process that has seen it must still follow the new record.
