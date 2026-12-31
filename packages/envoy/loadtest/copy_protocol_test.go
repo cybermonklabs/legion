@@ -719,6 +719,9 @@ func TestH26HolderCopiesKeepTheCompleteProvedSessionSet(t *testing.T) {
 					}
 				}
 			}
+			if deadline, ok := t.Deadline(); private && ok {
+				time.Sleep(time.Until(deadline.Add(-4500 * time.Millisecond)))
+			}
 		})
 	}
 }
