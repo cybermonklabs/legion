@@ -112,7 +112,10 @@ func TestABrokerTradeDuringACallIsNoByteSentToTheListener(t *testing.T) {
 			broker.Refuse(tc.refused)
 			err := subscribe.call(t.Context(), c)
 			if tc.refused {
-				wantError(t, err, "TRANSPORT", listenerclient.AppliedNo)
+				e := wantError(t, err, "NOT_SIGNED_IN", listenerclient.AppliedNo)
+				if want := "the broker did not trade a new listener credential for session " + broker.Sessions()[0] + " during the call"; e.Detail != want || !e.Retryable {
+					t.Fatalf("failed trade: detail %q, retryable %v; want %q, retryable", e.Detail, e.Retryable, want)
+				}
 			} else if err != nil {
 				t.Fatalf("call whose trade connected and whose listener dial failed = %v; want it done on the second attempt", err)
 			}
@@ -121,6 +124,19 @@ func TestABrokerTradeDuringACallIsNoByteSentToTheListener(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a held credential and a listener that is not reached", func(t *testing.T) {
+		t.Parallel()
+		broker := listenerclienttest.NewBroker(t)
+		f := listenerclienttest.New(t)
+		transport, dials := dialsFailing(t, 1, 2)
+		err := subscribe.call(t.Context(), newCaller(t, listenerclient.Options{BaseURL: f.URL(), Lookup: broker.Lookup, OwnerSession: "owner", Transport: transport}))
+		if e := wantError(t, err, "TRANSPORT", listenerclient.AppliedNo); e.Detail != "the listener did not answer" {
+			t.Fatalf("detail %q; want the listener's failure", e.Detail)
+		}
+		if dials.Load() != 2 || len(f.Requests()) != 0 || len(broker.Sessions()) != 1 {
+			t.Fatalf("%d dials, %d requests at the listener and %d trades; want 2, none and the first trade", dials.Load(), len(f.Requests()), len(broker.Sessions()))
+		}
+	})
 }
 
 func idempotencyKey(t *testing.T, body []byte) string {
