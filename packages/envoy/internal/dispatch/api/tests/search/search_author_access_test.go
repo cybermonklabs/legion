@@ -86,8 +86,9 @@ func requireAuthorOfOnlyVaultIsNobody(t *testing.T, f testserver.ProjectAccessFi
 			calls = append(calls, testserver.ProjectAccessCall{Method: http.MethodGet, Target: ask.target + "&author=" + url.QueryEscape(ask.author), Login: ask.reader})
 		}
 	}
+	const asksAtOnce = 8
 	readings := map[authorAsk]testserver.SearchReading{}
-	for at, response := range f.ServeAtOnce(t, calls) {
+	for at, response := range f.ServeAtOnce(t, asksAtOnce, calls) {
 		readings[asks[at]] = testserver.ReadSearchAnswer(t, calls[at].Target, response)
 	}
 	for _, read := range reads {
