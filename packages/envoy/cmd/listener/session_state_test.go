@@ -651,3 +651,45 @@ func TestRound3SessionListQueryBoundaryAtHTTP(t *testing.T) {
 		})
 	}
 }
+
+func TestRound4BoundedSessionListFollowsTheCopyReadiness(t *testing.T) {
+	t.Parallel()
+	held, release := newRelease(t)
+	rig := newListRig(t, listRigOptions{release: map[string]<-chan struct{}{"session": held}})
+	server := httptest.NewServer(rig.handler)
+	defer server.Close()
+	defer release()
+	testwait.Until(t, "the interest copy to finish reading", func() (error, bool) {
+		err := rig.registry.Servable()
+		return err, err == nil
+	})
+
+	for _, target := range []string{"/v1/sessions", "/v1/sessions?limit=1"} {
+		response := getSessions(t, server, target)
+		refusal := readFilteredQuery[listenerwire.APIError](t, response, target, http.StatusServiceUnavailable)
+		retry := response.Header.Values("Retry-After")
+		if refusal.Code != "refilling" || !slices.Equal(retry, []string{"5"}) ||
+			response.Header.Values("Envoy-Total") != nil || response.Header.Values("Link") != nil {
+			t.Fatalf("GET %s during refill = %+v %v, want refilling with Retry-After: 5 and no total or link",
+				target, refusal, response.Header)
+		}
+		t.Logf("GET %s during refill: status=%d, code=%q, Retry-After=%q", target, response.StatusCode, refusal.Code, retry)
+	}
+	release()
+	if err := rig.sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		target string
+		total  int
+	}{
+		{"/v1/sessions", noTotal},
+		{"/v1/sessions?limit=1", 0},
+	} {
+		page := readSessionPage(t, server, check.target)
+		if len(page.ids) != 0 || page.total != check.total {
+			t.Fatalf("GET %s after refill: %+v, want an empty array with total %d", check.target, page, check.total)
+		}
+		t.Logf("GET %s after refill: zero rows, total=%d", check.target, page.total)
+	}
+}
