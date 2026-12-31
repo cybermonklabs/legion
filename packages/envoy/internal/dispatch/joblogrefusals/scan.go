@@ -17,7 +17,8 @@
 // quotes another (a shell's trace "+ ", a diff's "+" or "-" at the line's start or after a test
 // runner's process prefix "[0] ", a go test line "    x_test.go:12: "). Nor does a line of Python
 // unittest's report, which names a test (unittestLine), or a line that names an installation ID
-// below 1,000,000, a test's value (testInstallation).
+// below 1,000,000, a test's value (testInstallation), or any other line of the JSON body such a
+// line is in (testBody).
 //
 // It groups the prints of one answer, only by what names it: the same request ID anywhere in the
 // log; a script's copy of its mark and the mark the mark step prints of the same line (the i-th copy
@@ -136,11 +137,12 @@ var (
 const unittestTest = `[A-Za-z_]\w* \([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\)(?: \[[^\]]*\])?`
 
 // unittestLine is a line of Python unittest's report, after a test runner's process prefix and an
-// indent: the verbose result line "NAME (DOTTED.PATH) [LABEL] ... RESULT", and the head of a
-// failure's report "FAIL: NAME (DOTTED.PATH) [LABEL]" or "ERROR: ...". It names a test, and its
-// words are none of GitHub's. Only the whole shape is such a line.
+// indent: the verbose result line "NAME (DOTTED.PATH) [LABEL] ... RESULT", RESULT one of ok, FAIL,
+// ERROR, skipped 'REASON', expected failure and unexpected success, and the head of a failure's
+// report "FAIL: NAME (DOTTED.PATH) [LABEL]" or "ERROR: ...". It names a test, and its words are
+// none of GitHub's. Only the whole shape is such a line.
 var unittestLine = regexp.MustCompile(`^(?:\[\d+\] )? *(?:` + unittestTest +
-	` \.\.\. (?:ok|FAIL|ERROR|skipped(?: .*)?|expected failure|unexpected success)|(?:FAIL|ERROR): ` + unittestTest + `)$`)
+	` \.\.\. (?:ok|FAIL|ERROR|skipped '[^']*'|expected failure|unexpected success)|(?:FAIL|ERROR): ` + unittestTest + `)$`)
 
 const (
 	scanBuffer  = 64 << 10
@@ -212,6 +214,9 @@ type scanner struct {
 	fold     *print
 	foldLine int
 	foldIn   bool
+	// testDoc is the JSON body a line that names a test's installation was a line of (testBody):
+	// its other lines hold no print.
+	testDoc int
 }
 
 // document is a JSON body the log prints on one line or over several: id names its prints, depth
@@ -251,7 +256,11 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 		stripped = bytes.TrimPrefix(stripped, annotation)
 	}
 	annotated := len(stripped) < len(text)
-	if quotedLine.Match(stripped) || goTestLine.Match(stripped) || unittestLine.Match(stripped) || testInstallation(stripped) {
+	if quotedLine.Match(stripped) || goTestLine.Match(stripped) || unittestLine.Match(stripped) {
+		return
+	}
+	if testInstallation(stripped) {
+		s.testBody(bytes.TrimPrefix(stripped, relayPrefix))
 		return
 	}
 	if marksNotKept.Match(text) || inMarkStep && (bytes.HasPrefix(text, catWords) && bytes.Contains(text, markFile) || bytes.HasPrefix(text, stepFailed)) {
@@ -269,6 +278,9 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 	body := bytes.TrimPrefix(stripped, relayPrefix)
 	doc, top := s.document(body)
 	if s.continues(n, body, annotated || doc != 0) {
+		return
+	}
+	if doc != 0 && doc == s.testDoc {
 		return
 	}
 	// The answer's own message, where GitHub's documented messages that are no rate limit's count:
@@ -586,6 +598,21 @@ func testInstallation(line []byte) bool {
 	}
 	n, err := strconv.Atoi(string(id[2]))
 	return err == nil && n < realInstallation
+}
+
+// testBody takes away, with a line that names a test's installation (testInstallation), the rest of
+// the JSON body the line is a line of: the block its earlier lines opened that waits for the line
+// (gh's indented "type": "RATE_LIMITED" member), and its later lines (a REST body's "status"
+// member). A body is one answer, here a test's fixture. A line in no body takes away only itself.
+func (s *scanner) testBody(body []byte) {
+	doc, _ := s.document(body)
+	if doc == 0 {
+		return
+	}
+	s.testDoc = doc
+	if s.pending != nil && s.pending.doc == doc {
+		s.pending = nil
+	}
 }
 
 // specificity orders credentials: a mark's or a named id, then an installation with no id, then
