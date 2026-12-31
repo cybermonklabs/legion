@@ -51,3 +51,14 @@ create trigger test_reports_immutable before update or delete on test_reports
     for each row execute function refuse_test_report_change();
 create trigger test_report_bindings_immutable before update or delete on test_report_bindings
     for each row execute function refuse_test_report_change();
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (id, project, repository, repository_id, repository_owner_id, commit_sha, tested_sha, workflow, publisher,
+      event, ref, check_run_id, run_id, run_attempt, run_kind, dispatch_mode, branch, payload_sha256, payload, receipt, received_at)
+      on test_reports to dispatch_reader;
+    grant select (report_id, issue_key, block_id, revision, test_id, outcome, branch) on test_report_bindings to dispatch_reader;
+  end if;
+end
+$$;
