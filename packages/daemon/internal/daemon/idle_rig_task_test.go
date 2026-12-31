@@ -579,11 +579,6 @@ func (w *idleRigTaskWork) recordExecution(issue, attempt string, number uint64, 
 		return
 	}
 	receipt := report.LaunchExecutionReceipt{}
-	if proof := observed.ScopeEnd; proof != nil {
-		echo := *proof
-		echo.At = echo.At.UTC().Truncate(time.Microsecond)
-		receipt.ScopeEnd = &echo
-	}
 	published()
 	w.answer(rw, req, receipt)
 }
