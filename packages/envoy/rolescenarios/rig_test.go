@@ -57,6 +57,7 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 	r.admin = testnats.Connect(t, r.cluster.URL())
 	rolestoretest.Provision(t, r.cluster, r.admin)
 	rolestoretest.Private(t, r.admin)
+	rolestoretest.WriterBack(t, r.admin, time.Hour)
 	r.serve(groupOf(service), groupOf(service))
 	for range 2 {
 		p := r.replica(change...)

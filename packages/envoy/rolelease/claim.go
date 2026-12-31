@@ -44,7 +44,7 @@ func Claim(in ClaimInput) ClaimDecision {
 	held := in.Held()
 	own := held.Holds && held.Holder.Session == in.By.Session
 	if own {
-		held.State = in.Presence.State(in.Now)
+		held.State = in.seenAs()
 	}
 	itself := own && held.Holder.Process == in.Ask.ClientInstanceID
 	switch {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -76,6 +77,7 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 
 	b := r.agent("ses_b")
 	left := a.reads()
+	rolestoretest.WriterBack(t, r.admin, time.Hour)
 	r.clock.Pass(301 * time.Second)
 	for i, c := range b.holds().reads() {
 		if c.Copy != left[i].Copy || c.FirstAt != left[i].FirstAt || !c.Repeat {
