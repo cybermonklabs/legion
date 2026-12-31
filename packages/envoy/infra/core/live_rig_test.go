@@ -250,7 +250,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
 	{natsgrant.KindCatchupStore, "catchup-store/-/*", natscred.CatchupStoreUser, natsgrant.CatchupStoreInbox},
-	{natsgrant.KindCatchupAnswer, "catchup-answer/-/*", natscred.CatchupAnswerUser, ""},
+	{natsgrant.KindCatchupAnswer, "catchup-answer/-/*", natscred.CatchupAnswerUser, natsgrant.CatchupAnswerInbox},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
 	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
