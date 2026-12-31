@@ -26,8 +26,9 @@ const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
 const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
 const CLAIM_FORM = `(?:${escapeRegExp(COMMIT_ID_RULE_WORDS)}|a positive decimal number a signed 64-bit integer holds)`;
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
-const FIXED_SESSION = "[A-Za-z0-9._:@/+=,-]{1,200}";
-const FIXED_SESSIONS = `${FIXED_SESSION}(?: or ${FIXED_SESSION}){0,31}`;
+const FIXED_NAME = "[^\\s*>]{1,200}";
+const FIXED_SESSION = `(?<fixedSessions>${FIXED_NAME})`;
+const FIXED_SESSIONS = `(?<fixedSessions>${FIXED_NAME}(?: or ${FIXED_NAME}){0,31})`;
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;
 const JOB_LIST = `(?:public(?:,${PROJECT_SLOT}){0,16}|${PROJECT_SLOT})`;
 const SERVICE = "[A-Za-z0-9._-]{1,100}";
@@ -250,7 +251,13 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "the subject token names no machine credential id, so it is not a machine login's token"
   ),
   policy("claimMissing", "the machine credential records no approver to act for"),
-  policy("sessionMismatch", "%s's tokens name the session %s", IDENTITY, FIXED_SESSIONS),
+  policy("sessionMismatch", "%s's tokens name the session %s", K8S_ACCOUNT, FIXED_SESSIONS),
+  policy(
+    "sessionMismatch",
+    "%s's tokens name the session %s",
+    `(?:${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`,
+    FIXED_SESSION
+  ),
   policy("sessionNotChosen", "%s's tokens name the session %s", IDENTITY, FIXED_SESSIONS),
   policy(
     "sessionRequired",
@@ -393,13 +400,42 @@ export interface RefusalContext {
   readonly session?: string;
 }
 
+const PRINTABLE_FIXED_NAME = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]+$/u;
+const UUID_OR_IPV4_HOST =
+  /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|^https?:\/\/[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]{1,5})?/g;
+const FIXED_NAME_CREDENTIALS =
+  /:\/\/[^/?#]*@|(?:^|[?&])(?:access_token|refresh_token|id_token|token|password|client_secret|api_key)=/i;
+const FIXED_NAME_USER_PASSWORD = /^[^:/@?#]+:[\p{L}\p{N}._-]*\p{N}[\p{L}\p{N}._-]*$/u;
+const DAEMON_PROJECT_SESSION = new RegExp(`^legion-daemon:${PROJECT_SLOT}$`);
+
+function printableFixedSession(value: string): boolean {
+  if (
+    Buffer.byteLength(value) > 200 ||
+    !PRINTABLE_FIXED_NAME.test(value) ||
+    value.startsWith("pod/") ||
+    FIXED_NAME_CREDENTIALS.test(value) ||
+    (FIXED_NAME_USER_PASSWORD.test(value) && !DAEMON_PROJECT_SESSION.test(value))
+  ) {
+    return false;
+  }
+  const rest = value.replace(UUID_OR_IPV4_HOST, "");
+  if (Buffer.byteLength(rest) > 100 || (rest.match(/\p{N}/gu)?.length ?? 0) > 8) return false;
+  return !value.split(/[^\p{L}\p{N}]+/u).some((word) => {
+    const bytes = Buffer.byteLength(word);
+    return bytes > 32 || (bytes > 12 && /\p{L}/u.test(word) && /\p{N}/u.test(word));
+  });
+}
+
 export function isKnownBrokerRefusal(text: string, context: RefusalContext = {}): boolean {
   const hint = brokerHint(text);
   if (KNOWN_BROKER_REFUSALS.has(hint)) return true;
   for (const pattern of KNOWN_BROKER_REFUSAL_PATTERNS) {
     const matched = pattern.exec(hint);
-    if (matched === null) continue;
-    const { person, session } = matched.groups ?? {};
+    if (matched === null || matched[0] !== hint) continue;
+    const { fixedSessions, person, session } = matched.groups ?? {};
+    if (fixedSessions !== undefined && !fixedSessions.split(" or ").every(printableFixedSession)) {
+      return false;
+    }
     if (session !== undefined && session !== context.session) return false;
     if (person !== undefined && context.person !== undefined)
       return person.toLowerCase() === context.person.toLowerCase();

@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // EnrollWaitVar bounds how long the client waits for a launcher's pending enrollment.
@@ -46,9 +44,9 @@ func enrolledBoxKey(ctx context.Context, getenv func(string) string, allowPendin
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, false, err
 	}
-	enrollment, err := os.ReadFile(filepath.Join(dir, boxEnrollmentFile))
+	enrollment, err := readDispatchFile(filepath.Join(dir, boxEnrollmentFile))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, false, fmt.Errorf("read the %s in the directory %s names: %w", boxEnrollmentFile, KeyDirVar, redact.File(err))
+		return nil, false, fmt.Errorf("read the %s in the directory %s names: %w", boxEnrollmentFile, KeyDirVar, credentialFileError(err))
 	}
 	hasEnrollment := strings.TrimSpace(string(enrollment)) != ""
 	if key != nil && hasEnrollment {

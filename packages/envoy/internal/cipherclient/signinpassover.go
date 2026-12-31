@@ -121,23 +121,24 @@ func enrollmentEnded(ctx context.Context, cfg Config, record SignInRecord, ended
 	case 3:
 		return false, fmt.Errorf("%s: HTTP %d, a redirect, which this check does not follow", check, response.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, redact.AnswerLimit))
+	body, err := io.ReadAll(io.LimitReader(response.Body, redact.AnswerLimit+1))
 	if err != nil {
 		return false, fmt.Errorf("%s: read the answer: %w", check, redact.Class(err))
 	}
-	var reply struct {
-		Code string `json:"code"`
-		Text string `json:"error"`
-	}
-	_ = json.Unmarshal(body, &reply)
-	if notLive(&SessionRefusal{Code: reply.Code, said: reply.Text}) {
+	var reply map[string]json.RawMessage
+	var code, text string
+	valid := len(body) <= redact.AnswerLimit && uniqueJSON(body) && json.Unmarshal(body, &reply) == nil &&
+		json.Unmarshal(reply["code"], &code) == nil && json.Unmarshal(reply["error"], &text) == nil
+	ended := code == "PROOF_INVALID" && (text == "proof invalid: not live" || text == "enrollment is not live") ||
+		code == "ENROLLMENT_NOT_LIVE" && text == "enrollment is not live"
+	if valid && response.StatusCode == http.StatusUnauthorized && ended {
 		if endedEnrollments != nil {
 			endedEnrollments[identity] = struct{}{}
 		}
 		return true, nil
 	}
-	if enrollmentSelfCodes[reply.Code] {
-		return false, fmt.Errorf("%s: HTTP %d %s", check, response.StatusCode, reply.Code)
+	if valid && enrollmentSelfCodes[code] {
+		return false, fmt.Errorf("%s: HTTP %d %s", check, response.StatusCode, code)
 	}
 	return false, fmt.Errorf("%s: HTTP %d", check, response.StatusCode)
 }

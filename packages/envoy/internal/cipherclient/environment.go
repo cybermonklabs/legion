@@ -7,7 +7,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -225,9 +223,9 @@ func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 }
 
 func readRoleKey(dir string) (*ecdsa.PrivateKey, error) {
-	data, err := os.ReadFile(filepath.Join(dir, RoleKeyFile))
+	data, err := readDispatchFile(filepath.Join(dir, RoleKeyFile))
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", roleKeyNamed, redact.File(err))
+		return nil, fmt.Errorf("read %s: %w", roleKeyNamed, credentialFileError(err))
 	}
 	block, _ := pem.Decode(data)
 	if block == nil {

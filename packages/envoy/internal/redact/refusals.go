@@ -6,12 +6,13 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
 	projectKey    = `[A-Z][A-Z0-9]{1,15}`
 	sessionName   = `[a-z0-9][a-z0-9/_=,-]{0,63}`
-	fixedName     = `(?:[A-Za-z0-9._/+=,-]{1,200}|` + brokerSession + `)`
+	fixedName     = `[^\s*>]{1,200}`
 	brokerSession = `legion-daemon:(?:` + projectKey + `|[a-z0-9_-]{1,39}/[a-z0-9_-]{1,40})|ci-results:` + repository + `/` + workflow
 	repository    = `[A-Za-z0-9._-]{1,39}/[A-Za-z0-9._-]{1,40}`
 	workflow      = `\.github/workflows/[A-Za-z0-9._-]{1,40}`
@@ -294,16 +295,19 @@ func brokerRefusalSlotsMatch(names, values []string, sentSession, sentPerson str
 	var namedPerson string
 	for i, name := range names {
 		value := values[i]
+		if name == "fixedSession" || name == "sessions" {
+			fixed := strings.Split(value, " or ")
+			if len(fixed) > 32 || slices.ContainsFunc(fixed, func(name string) bool { return !printableFixedSession(name) }) {
+				return false
+			}
+			continue
+		}
 		if slices.ContainsFunc(strings.Split(value, " or "), valueHoldsToken) {
 			return false
 		}
 		switch name {
 		case "issuers":
 			if strings.Count(value, " ") >= 32 {
-				return false
-			}
-		case "sessions":
-			if strings.Count(value, " or ") >= 32 {
 				return false
 			}
 		case "session":
@@ -318,6 +322,21 @@ func brokerRefusalSlotsMatch(names, values []string, sentSession, sentPerson str
 		}
 	}
 	return true
+}
+
+var fixedSessionCredentials = regexp.MustCompile(
+	`(?i)://[^/?#]*@|(?:^|[?&])(?:access_token|refresh_token|id_token|token|password|client_secret|api_key)=`)
+var fixedSessionUserPassword = regexp.MustCompile(`^[^:/@?#]+:([\pL\pN._-]*\pN[\pL\pN._-]*)$`)
+var daemonProjectSession = regexp.MustCompile(`^legion-daemon:` + projectKey + `$`)
+
+func printableFixedSession(value string) bool {
+	if value == "" || len(value) > 200 || !utf8.ValidString(value) ||
+		strings.HasPrefix(value, "pod/") || strings.ContainsAny(value, "*>") ||
+		strings.ContainsFunc(value, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }) {
+		return false
+	}
+	return !valueHoldsToken(value) && !fixedSessionCredentials.MatchString(value) &&
+		(!fixedSessionUserPassword.MatchString(value) || daemonProjectSession.MatchString(value))
 }
 
 func brokersRefusal(text string) (prints, known bool) {

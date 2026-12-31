@@ -144,6 +144,9 @@ func keyDirSource(dir string) signerSource {
 		}
 		id, err := readEnrollment(filepath.Join(dir, enrollmentFile), keyDirFile("the enrollment file"))
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && strings.TrimSpace(clientGetenv(cipherclient.IdentityVar)) == cipherclient.IdentityPane {
+				return "", nil, absent("the pane's key is for its session")
+			}
 			if reason, rerr := readTrimmed(filepath.Join(dir, enrollmentErrorFile)); rerr == nil {
 				return "", nil, fmt.Errorf("%w (%s: %s)", err, enrollmentErrorFile, reason)
 			}

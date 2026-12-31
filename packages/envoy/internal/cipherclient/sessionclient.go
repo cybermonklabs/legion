@@ -48,9 +48,8 @@ type SessionClient struct {
 
 // BrokerRoute reads only the environment and reports which route it selects: nil where it
 // selects a broker trade or the token-file identity, an error wrapping ErrNoBrokerRoute where it
-// names none, and another error where the selected identity lacks a setting it requires. It
-// opens no file and checks no URL, so nil does not mean a trade can be made: NewSessionClient
-// makes those checks.
+// names none, and another error where the selected identity lacks a setting it requires.
+// Address errors are reported at credential construction or first use.
 func BrokerRoute(getenv func(string) string) error {
 	if strings.TrimSpace(getenv(IdentityVar)) == IdentityTokenFile {
 		return nil

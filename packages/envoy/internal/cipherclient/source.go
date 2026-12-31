@@ -24,9 +24,9 @@ type ProjectedToken struct {
 func NewProjectedToken(path string) *ProjectedToken { return &ProjectedToken{Path: path} }
 
 func (p *ProjectedToken) Token(context.Context) (string, string, error) {
-	data, err := os.ReadFile(p.Path)
+	data, err := readDispatchFile(p.Path)
 	if err != nil {
-		return "", "", fmt.Errorf("read %s: %w", p.Describe(), redact.File(err))
+		return "", "", fmt.Errorf("read %s: %w", p.Describe(), credentialFileError(err))
 	}
 	token := strings.TrimSpace(string(data))
 	if token == "" {

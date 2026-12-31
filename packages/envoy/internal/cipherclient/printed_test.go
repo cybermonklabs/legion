@@ -366,12 +366,8 @@ func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
 	}
 	holdsNoSecret(t, "the 404 discovery", err.Error())
 	namesAll(t, "the 404 discovery", err.Error(), "the server answered HTTP 404")
-	reached := false
 	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(cause) {
-		reached = reached || strings.Contains(cause.Error(), printedSecret)
-	}
-	if !reached {
-		t.Errorf("the 404 discovery %q does not unwrap to go-oidc's error, which quotes the body", err)
+		holdsNoSecret(t, "a cause of the 404 discovery error", cause.Error())
 	}
 }
 

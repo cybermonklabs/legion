@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dpopproof"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // DispatchTokenFileVar names the file holding the Dispatch broker access token.
@@ -206,6 +207,13 @@ func readDispatchFile(path string) ([]byte, error) {
 		return nil, errDispatchFileTooLarge
 	}
 	return data, err
+}
+
+func credentialFileError(err error) error {
+	if errors.Is(err, errDispatchFileNotRegular) || errors.Is(err, errDispatchFileTooLarge) {
+		return err
+	}
+	return redact.File(err)
 }
 
 func dispatchSpace(r rune) bool {

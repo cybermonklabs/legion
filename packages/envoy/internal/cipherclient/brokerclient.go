@@ -748,12 +748,18 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 			leastLife = readTradeSubjectLife
 		}
 		var token *Token
+		var exchangeErr error
 		if err := subject.Spend(ctx, leastLife, func(raw, kind string) error {
-			var err error
-			token, err = c.exchange(ctx, raw, kind)
-			return err
+			token, exchangeErr = c.exchange(ctx, raw, kind)
+			return exchangeErr
 		}); err != nil {
 			return nil, err
+		}
+		if token == nil {
+			if exchangeErr != nil {
+				return nil, exchangeErr
+			}
+			return nil, errors.New("the subject source completed Spend without a successful exchange")
 		}
 		return token, nil
 	}

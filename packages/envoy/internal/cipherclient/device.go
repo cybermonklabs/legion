@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
-	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4"
 	"golang.org/x/oauth2"
 
@@ -57,24 +57,27 @@ func (d *DeviceFlow) discoverConfig(ctx context.Context, forRefresh bool) (*oaut
 	if *cached != nil {
 		return *cached, nil
 	}
-	answered := &oauthrefusal.Recorder{}
-	provider, err := gooidc.NewProvider(oauthrefusal.Record(ctx, answered), d.Issuer)
-	readErr := answered.ReadErr()
-	switch {
-	case err != nil && readErr != nil:
-		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Masked(errors.Join(err, readErr), redact.Class(readErr).Error()))
-	case err != nil && answered.Status/100 > 2:
-		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Masked(err, redact.Answered(answered.Status, nil)))
-	case err != nil && answered.Status != 0:
-		return nil, fmt.Errorf("read %s: its discovery document names another issuer or is not one", d.issuer())
-	case err != nil:
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(d.Issuer, "/")+"/.well-known/openid-configuration", nil)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Class(err))
+	}
+	resp, err := oauth2.NewClient(ctx, nil).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Class(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("read %s: %s", d.issuer(), redact.Answered(resp.StatusCode, nil))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, redact.AnswerLimit+1))
+	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Class(err))
 	}
 	var metadata map[string]json.RawMessage
-	var issuer *string
-	if provider.Claims(&metadata) != nil || json.Unmarshal(metadata["issuer"], &issuer) != nil ||
-		issuer == nil || *issuer != d.Issuer {
-		return nil, fmt.Errorf("read %s: its discovery document must name the configured issuer", d.issuer())
+	var issuer string
+	if len(body) > redact.AnswerLimit || !uniqueJSON(body) || json.Unmarshal(body, &metadata) != nil ||
+		json.Unmarshal(metadata["issuer"], &issuer) != nil || issuer == "" || issuer != d.Issuer {
+		return nil, fmt.Errorf("read %s: its discovery document names another issuer or is not one", d.issuer())
 	}
 	endpoint := oauth2.Endpoint{AuthStyle: oauth2.AuthStyleInParams}
 	endpoint.TokenURL, err = d.discoveryEndpoint("token_endpoint", metadata["token_endpoint"])
