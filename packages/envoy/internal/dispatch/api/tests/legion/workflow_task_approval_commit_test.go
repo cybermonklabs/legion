@@ -487,24 +487,169 @@ func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 	}
 }
 
+// TestAMergeOfMainKeepsThePassesAndHoldsTheMergeForEachManualDecision is v-approval-commit's
+// cases 8 and 9 and v-conflict-merge's cases 1 to 3, with DISPATCH_FORWARD_MERGE_MANUAL_RESULTS
+// on. The tester's check set is two ordinary Verification checks that CI does not run: proof,
+// which the merge cannot reach, and rerun, which it can. join, review, test and accept passed H,
+// and join waits at its merge. Main then changes t.txt, the file join changed, so that the two
+// conflict, and c.go, a file join leaves alone. Main is merged into H, and each other file of the
+// merge is git's merge of the two parents except where the row says:
+//
+//   - resolved (approval case 8, conflict case 1): t.txt is resolved by hand;
+//   - b_go_changed (approval case 9, conflict case 2): b.go, a file with no conflict, changes too;
+//   - c_go_left_out (conflict case 3): main's change to c.go is left out;
+//   - implementer_merged: the implementer, not the merger, makes the resolved merge, and the
+//     tester decides (v-rerun-checks-candidate's second path).
+//
+// In each row the planned attestations and the acceptance stand: join's receipt stays pass, no
+// task of join, review, test or accept is ready, and none gets a new attempt, so no new planned
+// review or acceptance is required, and the merge is not compared with git's merge of its
+// parents. Dispatch stores no result at the merge and counts no earlier pass there by itself, so
+// the gate fails proof and rerun and the merge bot leaves the pull request out, while the merger's
+// task can launch at the merge. The decider records why proof's pass at H still holds (a carry
+// from H), and the gate still fails rerun, whose result is withheld. The decider then runs rerun
+// with its negative control and records the pass at the merge, and the gate passes and the bot is
+// ready. The pull request then merges at that head, and Dispatch records join's work as delivered.
+//
+// Negative controls: the gate counting an earlier pass at a merge of main by itself (the setting
+// off, carryManualChecks) passes the gate at the merge before any decision, the premature
+// readiness each row refuses; a merge whose tree is not git's merge of its parents taken as no
+// merge of main ends the passes (join's receipt goes stale) in every row.
+func TestAMergeOfMainKeepsThePassesAndHoldsTheMergeForEachManualDecision(t *testing.T) {
+	t.Parallel()
+	const mainGo = "package c\n\nconst Main = true\n"
+	for _, row := range []struct {
+		name                         string
+		changeB, leaveC, implementer bool
+		differs                      []string
+	}{
+		{name: "resolved", differs: []string{"t.txt"}},
+		{name: "b_go_changed", changeB: true, differs: []string{"b.go", "t.txt"}},
+		{name: "c_go_left_out", leaveC: true, differs: []string{"c.go", "t.txt"}},
+		{name: "implementer_merged", implementer: true, differs: []string{"t.txt"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newApprovalCommitRigOf(t, true, approvalBranch, "proof", "rerun")
+			f := r.f
+			if changed := strings.Fields(r.git(t, "diff", "--name-only", r.base+"..."+r.reported)); !slices.Equal(changed, []string{"t.txt"}) {
+				t.Fatalf("the reported commit %s changes %q against main %s; want t.txt alone", r.reported, changed, r.base)
+			}
+			decider := f.Worker(t, "session-approval-tester-decides")
+			var launchReady func() bool
+			if !row.implementer {
+				_, decider, launchReady = r.mergerLaunchesAtTheReportedHead(t)
+			}
+
+			main := r.h.Origin.Commit(t, r.worktree, r.base, "main changes t.txt and c.go", map[string]string{"t.txt": "main's version\n", "c.go": mainGo})
+			r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
+			r.base = main
+			tree := r.tree(t, r.reported+"^{tree}", "t.txt", "resolved by hand\n")
+			if !row.leaveC {
+				tree = r.tree(t, tree, "c.go", mainGo)
+			}
+			if row.changeB {
+				tree = r.tree(t, tree, "b.go", "package b\n\nconst Changed = true\n")
+			}
+			merge := r.git(t, "commit-tree", tree, "-p", r.reported, "-p", main, "-m", "Merge main, resolving t.txt")
+			if differs := strings.Fields(r.git(t, "diff", "--name-only", main, merge)); !slices.Equal(differs, row.differs) {
+				t.Fatalf("the merge %s differs from main %s in %q; want %q", merge, main, differs, row.differs)
+			}
+			r.h.Origin.Push(t, r.worktree, merge)
+			r.readHead(t, merge, "main")
+			r.Settle(t)
+
+			r.requireStanding(t, merge, false)
+			r.requireDecisions(t, "before any decision at the merge", merge, "proof", "rerun")
+			if stored := apitest.CountRows(t, f.Database, `select count(*) from check_results where commit_sha = $1`, merge); stored != 0 {
+				t.Fatalf("Dispatch stored %d check results at the merge %s before its decider recorded any", stored, merge)
+			}
+			if row.implementer {
+				if merger := r.mergerSlot(t); !merger.Ready {
+					t.Fatalf("the merger cannot take its task at the implementer's merge %s: %+v", merge, merger)
+				}
+			} else if !launchReady() {
+				t.Fatalf("the merger cannot launch at its merge %s to decide", merge)
+			}
+
+			apitest.WantStatus(t, "the decider records why proof's pass at "+r.reported+" still holds", f.Call(t, http.MethodPost, "/result-carries", decider, map[string]any{
+				"check": "proof", "commit": merge, "carried_from": r.reported,
+				"reason": "The merge changed t.txt and c.go, and proof reads neither.",
+			}), http.StatusCreated)
+			r.Settle(t)
+			r.requireDecisions(t, "with rerun's result withheld", merge, "rerun")
+
+			rerun := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "the decider records rerun's pass at the merge", f.Call(t, http.MethodPost, "/results", decider,
+				apitest.ResultBody("rerun", "pass", merge, map[string]any{"role": "", "observed": "rerun passed at the merge " + merge + ".",
+					"negative_control": "Restored main's t.txt in the merge, and rerun failed."})), http.StatusCreated)).Result
+			if rerun.CommitSHA != merge || rerun.Verdict != "pass" || rerun.Session != decider.Token || rerun.NegativeControl == "" {
+				t.Fatalf("rerun's result is %+v; want a pass at %s with its negative control, by %s", rerun, merge, decider.Token)
+			}
+			r.Settle(t)
+			r.requireDecisions(t, "after both decisions", merge)
+			r.requireStanding(t, merge, false)
+
+			squash := r.git(t, "commit-tree", merge+"^{tree}", "-p", main, "-m", "Squash the pull request")
+			r.h.Origin.Push(t, r.worktree, squash)
+			apitest.WriteKnownMergeOnBase(t, f.Database, mergewindowtest.Repo, apitest.SettlementPull, merge, f.Issue.Key, "main", squash)
+			apitest.VerifyFixturePullRepository(t, f.Database, mergewindowtest.Repo, apitest.SettlementPull)
+			r.Settle(t)
+			if join := apitest.TaskAttemptIn(t, f.Workflow(t), r.join); !join.Delivered {
+				t.Fatalf("the merge of the pull request at %s did not deliver join's work: %+v", merge, join)
+			}
+		})
+	}
+}
+
+// requireDecisions requires the gate at head to carry the acceptance and to fail exactly the
+// checks named, and the merge bot to be ready only when it fails none.
+func (r *approvalCommitRig) requireDecisions(t *testing.T, stage, head string, failing ...string) {
+	t.Helper()
+	results, err := r.gate.ResultsAt(t.Context(), r.f.Issue.Key, head, mergewindowtest.Repo, r.base, apitest.SettlementPull)
+	if err != nil || !results.Read || !results.AcceptancePassed || !slices.Equal(slices.Sorted(slices.Values(results.Failing)), failing) {
+		t.Fatalf("%s: the gate at %s = %+v, %v; want the acceptance carried and failing %q", stage, head, results, err, failing)
+	}
+	if readiness := r.botReadiness(head, results); readiness.Ready != (len(failing) == 0) ||
+		len(failing) != 0 && readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
+		t.Fatalf("%s: the bot at %s reads %+v; want ready=%t, or left out as its issue's results did not pass", stage, head, readiness, len(failing) == 0)
+	}
+}
+
 func (r *approvalCommitRig) mergerMergesMain(t *testing.T) (string, testserver.TourCaller, func() bool) {
 	t.Helper()
+	attempt, worker, launchReady := r.mergerLaunchesAtTheReportedHead(t)
+	r.readHead(t, r.forward, "main")
+	r.Settle(t)
+	return attempt, worker, launchReady
+}
+
+// mergerLaunchesAtTheReportedHead takes the ready merger's task and launches it at the reported
+// head. It returns the attempt, the merger's worker and a read of whether the merger's task can
+// launch.
+func (r *approvalCommitRig) mergerLaunchesAtTheReportedHead(t *testing.T) (string, testserver.TourCaller, func() bool) {
+	t.Helper()
 	f := r.f
-	slots := generatedRoleSlots(f.Workflow(t), "join", "review", "test", "accept")
-	at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
-	if at < 0 || !slots[at].Ready {
-		t.Fatalf("the delivery that passed at %s has no ready merger: %+v", r.reported, slots)
+	merger := r.mergerSlot(t)
+	if !merger.Ready {
+		t.Fatalf("the delivery that passed at %s has no ready merger: %+v", r.reported, merger)
 	}
-	merger := slots[at]
 	attempt := testserver.TakeGeneratedRolesTask(t, f, merger)
 	worker := f.Worker(t, "session-approval-merger")
 	r.launch(t, attempt, worker, r.reported, true)
-	r.readHead(t, r.forward, "main")
-	r.Settle(t)
 	return attempt, worker, func() bool {
 		t.Helper()
 		return apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady
 	}
+}
+
+func (r *approvalCommitRig) mergerSlot(t *testing.T) workflowstore.TaskSlot {
+	t.Helper()
+	slots := generatedRoleSlots(r.f.Workflow(t), "join", "review", "test", "accept")
+	at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
+	if at < 0 {
+		t.Fatalf("the delivery that passed at %s has no merger: %+v", r.reported, slots)
+	}
+	return slots[at]
 }
 
 func (r *approvalCommitRig) botReadiness(head string, results mergebot.IssueResults) mergebot.Readiness {
@@ -547,6 +692,7 @@ type approvalCommitRig struct {
 	receipt, reviewReceipt, testReceipt string
 	reviewBinding                       string
 	reviewer, owner                     testserver.TourCaller
+	checks                              []string
 }
 
 func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
@@ -556,8 +702,19 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 
 func newApprovalCommitRigWith(t *testing.T, manualResults bool) *approvalCommitRig {
 	t.Helper()
+	return newApprovalCommitRigOf(t, manualResults, "", "proof")
+}
+
+// approvalBranch is the head branch of the rig's pull request (apitest.WriteHeadOnBase).
+const approvalBranch = "legion/work"
+
+// newApprovalCommitRigOf is the rig whose tester's check set is the ordinary Verification checks
+// named, each passed at the reported head through the results route. With branch set, each check
+// names that branch, so the merge bot's interim waiver of a check with no result is off.
+func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, checks ...string) *approvalCommitRig {
+	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
-	r := &approvalCommitRig{f: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}}
+	r := &approvalCommitRig{f: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}, checks: checks}
 	f := r.f
 	r.h = mergewindowtest.NewHarness(t, f.Database)
 	repo := mergewindowtest.Repo
@@ -598,10 +755,17 @@ func newApprovalCommitRigWith(t *testing.T, manualResults bool) *approvalCommitR
 	r.publisher = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	(*api.CheckStatesSettlerTaskGateForTest(r.publisher)) = nil
 
-	// The tester's check set: one ordinary Verification check, which the settler publishes from
+	// The tester's check set: the ordinary Verification checks, which the settler publishes from
 	// the results recorded through the results route.
-	verification := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md",
-		apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary, "Exercise the delivered work at the pull request head."))
+	var blocks []string
+	for _, check := range r.checks {
+		attributes := apitest.CiCheckOrdinary
+		if branch != "" {
+			attributes += ` branches="` + branch + `"`
+		}
+		blocks = append(blocks, apitest.CheckStatesBlock(check, attributes, "Exercise the delivered work at the pull request head."))
+	}
+	verification := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", strings.Join(blocks, "\n"))
 	testserver.AwaitSettled(t, f.Database, verification.Artifact.ID)
 	r.prove(t, r.reported)
 	r.Settle(t)
@@ -738,13 +902,15 @@ func (r *approvalCommitRig) launchNumber(t *testing.T, attempt string, number in
 	return binding
 }
 
-// prove records a pass of the Verification check proof at head through the results route.
+// prove records a pass of each Verification check of the rig at head through the results route.
 func (r *approvalCommitRig) prove(t *testing.T, head string) {
 	t.Helper()
-	recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record proof's pass at "+head, testserver.RecordResult(t, r.f.Handler, r.f.Issue.Key,
-		apitest.ResultBody("proof", "pass", head, map[string]any{"role": "", "observed": "The delivered work passed at " + head + "."})), http.StatusCreated)).Result
-	if recorded.ID == "" || recorded.CommitSHA != head || recorded.Verdict != "pass" {
-		t.Fatalf("proof's result at %s is %+v; want a pass at that commit", head, recorded)
+	for _, check := range r.checks {
+		recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record "+check+"'s pass at "+head, testserver.RecordResult(t, r.f.Handler, r.f.Issue.Key,
+			apitest.ResultBody(check, "pass", head, map[string]any{"role": "", "observed": "The delivered work passed at " + head + "."})), http.StatusCreated)).Result
+		if recorded.ID == "" || recorded.CommitSHA != head || recorded.Verdict != "pass" {
+			t.Fatalf("%s's result at %s is %+v; want a pass at that commit", check, head, recorded)
+		}
 	}
 }
 
@@ -833,7 +999,9 @@ func (r *approvalCommitRig) requireReturned(t *testing.T, moved string) {
 	if got := approvalReady(w); !slices.Equal(got, []string{"review", "test"}) {
 		t.Fatalf("ready after join reported %s = %q; want review and test", moved, got)
 	}
-	r.requireGate(t, "after join reported the new head", moved, false, "task_check:review", "task_check:test")
+	// No pass of an earlier head is carried to the ordinary commit: each Verification check fails
+	// at it until the tester records a new result there.
+	r.requireGate(t, "after join reported the new head", moved, false, append([]string{"task_check:review", "task_check:test"}, r.checks...)...)
 
 	review := f.Take(t, "review", f.Team)
 	r.Run(t, review, f.Worker(t, "session-approval-reviewer-2"), moved, true, "{}")
