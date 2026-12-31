@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 func TestACapacityHoldStopsLaunchesAndAdmissionsAndEndsWithNoBurst(t *testing.T) {
@@ -36,6 +37,25 @@ func TestACapacityHoldStopsLaunchesAndAdmissionsAndEndsWithNoBurst(t *testing.T)
 				t.Fatalf("launches by minute %v, admissions by minute %v; want %v and %v", launches, admissions, tc.launches, tc.admissions)
 			}
 		})
+	}
+}
+
+func TestCapacityHoldCountExcludesStoppedWaiters(t *testing.T) {
+	t.Parallel()
+	const stopped, eligible = "LEGION-1", "LEGION-2"
+	state := api.State{
+		Admission: api.Admission{Cap: 2, Waiting: []string{stopped, eligible}},
+		Issues: map[string]api.Issue{
+			stopped:  {Key: stopped, Status: "todo"},
+			eligible: {Key: eligible, Status: "todo", WaitingLine: &api.WaitingLineView{Place: 1}},
+		},
+	}
+	if got := capacityHoldView(wakepace.CapacityHold{}, state).HeldAdmissions; got != 1 {
+		t.Fatalf("held admissions with one eligible and one stopped issue = %d, want 1", got)
+	}
+	state.Paused = &api.PausedView{}
+	if got := capacityHoldView(wakepace.CapacityHold{}, state).HeldAdmissions; got != 0 {
+		t.Fatalf("held admissions while the project is paused = %d, want 0", got)
 	}
 }
 
@@ -126,6 +146,9 @@ func runProviderCapacityLive(t *testing.T, refuse bool) (launches, admissions [6
 				want := r.origin.Add(elapsed + 2*time.Minute)
 				if !refuse || hold == nil || !hold.Until.Equal(want) || hold.HeldWakes != 1 {
 					t.Fatalf("after report round %d: capacity hold = %+v, want one held wake and expiry at %s in the refusal run", ordinal, hold, want)
+				}
+				if elapsed == trip && hold.HeldAdmissions != 0 {
+					t.Fatalf("before Dispatch removed the blockers, the held-admission count was %d, want 0", hold.HeldAdmissions)
 				}
 				checkProviderCapacityLiveCause(t, workers, hold.Cause, r.clock.Now(), elapsed == trip)
 			} else if hold != nil {

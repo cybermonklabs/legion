@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The daemon pauses new admissions and session launches after repeated provider capacity refusals from distinct workers.
+  Existing turns keep running, and queued launches resume at the configured interval when the hold ends.
+  `legion state` shows the refusals that caused the hold, its deadline, and the delayed wakes and admissions.
+time: 2026-12-31T06:43:52Z
+custom:
+  Issue: INFRA-6266

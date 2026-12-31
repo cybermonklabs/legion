@@ -224,9 +224,10 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.registrations != nil {
 		state = api.WithRegistrations(state, claims, s.registrations())
 	}
+	state.Paused, state.LastPause = paused, lastPause
 	if s.capacityHold != nil {
 		if hold := s.capacityHold(); hold != nil {
-			state.CapacityHold = capacityHoldView(*hold, state.Admission)
+			state.CapacityHold = capacityHoldView(*hold, state)
 		}
 	}
 	holds, err := s.store.StandingPodHoldsTx(ctx, tx, s.projectToken)
@@ -240,7 +241,6 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		}
 	}
 	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
-	state.Paused, state.LastPause = paused, lastPause
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	state.Settings = s.settings
 	if state.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
@@ -299,18 +299,32 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	return state, claims, nil
 }
 
-func capacityHoldView(hold wakepace.CapacityHold, admission api.Admission) *api.CapacityHoldView {
+func capacityHoldView(hold wakepace.CapacityHold, state api.State) *api.CapacityHoldView {
 	cause := make([]api.CapacityRefusalView, len(hold.Cause))
 	for i, refusal := range hold.Cause {
 		cause[i] = api.CapacityRefusalView{Claim: refusal.Claim, Status: refusal.Status, At: refusal.At}
 	}
+	admission := state.Admission
 	inUse := len(admission.Active)
 	if admission.P0Holders != nil {
 		inUse -= *admission.P0Holders
 	}
 	free := max(admission.Cap-inUse, 0)
+	var waiting int
+	if free > 0 && state.Paused == nil {
+		blocked := make(map[string]bool, len(admission.Blocked))
+		for _, issue := range admission.Blocked {
+			blocked[issue.Issue] = true
+		}
+		for _, key := range admission.Waiting {
+			issue := state.Issues[key]
+			if issue.WaitingLine != nil && issue.Slot == nil && issue.WaitingLine.WaitingOn == "" && !blocked[key] {
+				waiting++
+			}
+		}
+	}
 	return &api.CapacityHoldView{Until: hold.Until, Cause: cause, HeldWakes: hold.HeldWakes,
-		HeldAdmissions: min(free, len(admission.Waiting))}
+		HeldAdmissions: min(free, waiting)}
 }
 
 func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, error) {

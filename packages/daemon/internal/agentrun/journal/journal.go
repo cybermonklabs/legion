@@ -373,7 +373,7 @@ func (j *Journal) NewRun(run string) error {
 			}
 			return end.Conversation != s.Conversation.ID || end.Number != newest
 		})
-		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return m.old(now) })
+		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return !m.Own && m.old(now) })
 		return nil
 	})
 }
@@ -419,7 +419,7 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), Window: s.window(now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Own: m.Own, Since: cmp.Or(m.Since, now), Window: s.window(now), At: now}
 		}
 		return nil
 	})
@@ -486,6 +486,17 @@ func (j *Journal) Busy(message string) (string, error) {
 		return "", err
 	}
 	return open, err
+}
+
+// Owe records a message of the launcher's own, which waits for a turn however long that takes. A message
+// that the journal knows stays as it is.
+func (j *Journal) Owe(message string) error {
+	return j.change(func(s *state, now time.Time) error {
+		if _, known := s.Messages[message]; !known {
+			s.Messages[message] = entry{Deferred: true, Own: true, Since: now, At: now}
+		}
+		return nil
+	})
 }
 
 // Stop records that a person stopped the open turn, before the launcher sends the stop to the
