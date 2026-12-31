@@ -8,6 +8,8 @@ func watchOpened(tx pgx.Tx) pgx.Tx { return tx }
 
 func unwatched(tx pgx.Tx) pgx.Tx { return tx }
 
+func watchOpening(pgx.Tx, bool) {}
+
 func watchInTurn(*Pool) {}
 
 func watchLocks(any, []Owner) {}
