@@ -83,6 +83,7 @@ import { buildDispatchReference, type DocumentOwner, documentRoute } from "../re
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
+import { DOCUMENT_PLACE } from "../shell/typing-hold";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -696,7 +697,7 @@ export function ProofDocument({
         if (whole !== linkedBlockId) {
           linkHash = blockFragment(whole);
           followedHashRef.current = linkHash;
-          window.history.replaceState(null, "", linkHash);
+          window.history.replaceState(window.history.state, "", linkHash);
         }
         return handle.focusBlock(whole, { reveal });
       });
@@ -1302,7 +1303,11 @@ export function ProofDocument({
   }, [editorHandle, highlightTerm, page]);
 
   return (
-    <section aria-label="Document editor" className="space-y-4">
+    <section
+      aria-label="Document editor"
+      className="space-y-4"
+      {...{ [DOCUMENT_PLACE]: artifact.id }}
+    >
       <NameVersionDialog
         error={nameVersion.error}
         onClose={() => {
