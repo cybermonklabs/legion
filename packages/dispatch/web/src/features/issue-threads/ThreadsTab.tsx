@@ -28,6 +28,7 @@ import {
 import { PaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
 import { rowPaneKeys } from "../../components/row-pane-keys";
+import { holdingText, releaseText, settleTextIn } from "../../components/text-hold";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
@@ -54,6 +55,7 @@ import { PaneDivider } from "../inbox/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_READER_MOVE } from "../inbox/pane-placement";
 import {
+  arrive,
   INBOX_REPLY_BOX,
   landingIn,
   PANE_SCROLLER_SELECTOR,
@@ -235,6 +237,7 @@ function useSingleView(
   const placed = useRef<string | undefined>(undefined);
   const left = useRef<string | undefined>(undefined);
   const landing = useLeavingWatch<{
+    holding: boolean;
     readonly record: string;
     readonly target: ReadingViewTarget;
     readonly waitsAt: (at: Node | null) => boolean;
@@ -243,7 +246,9 @@ function useSingleView(
     if (box === null) return;
     const was = left.current;
     left.current = record;
-    if (was !== record && landing.held()?.record !== record) landing.take();
+    if (was !== record && landing.held()?.record !== record && landing.take()?.holding === true) {
+      releaseText();
+    }
     if (record === undefined) {
       placed.current = undefined;
       const back = listPlace.current;
@@ -292,16 +297,24 @@ function useSingleView(
       const view = single ? box : box.querySelector<HTMLElement>(PANE);
       const scroller = view?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
       if (view === null || scroller == null) return false;
+      if (holdingText(document.activeElement)) want.holding = true;
+      else if (want.holding) {
+        landing.take();
+        return true;
+      }
       if (single && focusFell()) scroller.focus({ preventScroll: true });
-      if (!focusFell() && !want.waitsAt(document.activeElement)) {
+      if (!want.holding && !focusFell() && !want.waitsAt(document.activeElement)) {
         landing.take();
         return true;
       }
       const place = landingIn(view, want.record, want.target);
-      if (place === null) return false;
+      if (place === null) {
+        if (!want.holding || !settleTextIn(view)) return false;
+        landing.take();
+        return true;
+      }
       landing.take();
-      if ("press" in place) place.press.click();
-      else place.focus.focus({ preventScroll: true });
+      arrive(place);
       return true;
     };
     if (land()) return;
@@ -315,11 +328,11 @@ function useSingleView(
     land: (threadId, target = READING_VIEW_SCROLLER) => {
       const waitsAt = (at: Node | null) => {
         if (!(at instanceof Element)) return false;
-        if (single && at.matches(PANE_SCROLLER_SELECTOR)) return true;
+        if (holdingText(at) || (single && at.matches(PANE_SCROLLER_SELECTOR))) return true;
         const row = closestMatching(at, ROW_SELECTOR);
         return row !== null && row.getAttribute("data-inbox-row") === rowOfNow.current(threadId);
       };
-      landing.start({ record: threadId, target, waitsAt }, waitsAt);
+      landing.start({ holding: false, record: threadId, target, waitsAt }, waitsAt);
     },
     openedBy: (element) => {
       opener.current =

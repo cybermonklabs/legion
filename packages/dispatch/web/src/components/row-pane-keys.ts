@@ -1,5 +1,6 @@
 import type { KeyBinding, ShortcutEffect } from "../features/shell/keymap";
 import { loadWholePage } from "../lib/page-address";
+import { holdText, holdTextIn, textComing } from "./text-hold";
 
 export const ROW_OWNER_SELECTOR = "[data-inbox-owner]";
 
@@ -159,10 +160,19 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       label: "Put the cursor in the thread's reply box",
       suppressRepeat: true,
       run: (event) => {
-        if (page.reply.opensRow) page.openRow(event, "reply");
-        else inHand(page.reply.box)?.focus();
+        if (page.reply.opensRow) {
+          const origin = document.activeElement;
+          page.openRow(event, "reply");
+          if (document.activeElement === origin) holdText({ label: "Reply", origin, place: null });
+          return;
+        }
+        const box = inHand(page.reply.box);
+        if (box === null) holdTextIn("Reply", page.reply.box, page.hand);
+        else box.focus();
       },
-      when: () => page.reply.takes() && (page.reply.opensRow || inHand(page.reply.box) !== null),
+      when: () =>
+        page.reply.takes() &&
+        (page.reply.opensRow || inHand(page.reply.box) !== null || textComing(page.hand())),
     },
     open: {
       effect: "moves the reader",
