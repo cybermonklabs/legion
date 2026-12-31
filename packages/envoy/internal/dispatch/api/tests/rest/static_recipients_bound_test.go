@@ -341,7 +341,7 @@ func (rig *longRoles) expiries(t *testing.T, event int64) int {
 }
 
 // A role's name has no bound, so its subject can be longer than events_person_words_destinations
-// takes (model.MaxRoleSubjectBytes). Such a role gets its row and its copy, its subject alone stays
+// takes (model.MaxRecordedSubjectBytes). Such a role gets its row and its copy, its subject alone stays
 // out of the published_destinations of a person's event, and nothing waits behind it: a repeat of
 // the batch gives the holder no second copy, the owner's next event goes out, and the notice that
 // its kept copy expired is passed over and leaves the next role's notice handled.
@@ -354,8 +354,8 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 		bytes    int
 		recorded bool
 	}{
-		{"a role whose subject is at the bound", model.MaxRoleSubjectBytes - len(subjectnamestest.RoleTopic("")), true},
-		{"a role whose subject is a byte past it", model.MaxRoleSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1, false},
+		{"a role whose subject is at the bound", model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")), true},
+		{"a role whose subject is a byte past it", model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1, false},
 		{"a role of 3,000 bytes", 3000, false},
 	} {
 		role := apitest.RandText(tc.bytes)
@@ -454,6 +454,37 @@ func TestAnAnswerNamingTheLongestRoleItsTextCanCiteRecordsItsRow(t *testing.T) {
 	event := boundEventOf(t, database, "ask.answered", ask.ID)
 	if reasons := recordedReasons(t, database, event); !slices.Contains(reasons, model.RecipientReasonAnswerParty) {
 		t.Errorf("the answer's event records rows of the reasons %v, want its party's", reasons)
+	}
+}
+
+// A session's first answer in a direct conversation replies to a person, and its next one to its own
+// answer. Neither has a session to tell.
+func TestAnAnswerInADirectConversationRecordsNoRecipientAndGoesToNobody(t *testing.T) {
+	t.Parallel()
+	_, database, _, reply, _ := testserver.DirectConversationOn(t, "alice", testserver.TestServerOptions{
+		OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true, RecipientsAtCommit: true,
+	})
+	for _, body := range []string{"It is on the wiki.", "The link is in the channel."} {
+		answered := reply(body)
+		if answered.Code != http.StatusCreated {
+			t.Fatalf("the session answers %q: status=%d body=%s", body, answered.Code, answered.Body.String())
+		}
+		event := boundEventOf(t, database, "message.answered", apitest.DecodeBody[model.Message](t, answered).ID)
+		if reasons := recordedReasons(t, database, event); len(reasons) != 0 {
+			t.Errorf("the answer %q records rows of the reasons %v, want none", body, reasons)
+		}
+		reached := testwait.Until(t, "the outbox to publish the answer", func() ([]string, bool) {
+			var destinations []string
+			var published bool
+			if err := database.Pool.QueryRow(context.Background(),
+				`select published_destinations, published_at is not null from events where id = $1`, event).Scan(&destinations, &published); err != nil {
+				t.Fatalf("read event %d: %v", event, err)
+			}
+			return destinations, published
+		})
+		if len(reached) != 0 {
+			t.Errorf("the answer %q reached %v, want nobody", body, reached)
+		}
 	}
 }
 
