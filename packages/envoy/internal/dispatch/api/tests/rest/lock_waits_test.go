@@ -232,7 +232,7 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 
 // The Inbox's mark-all transaction bounds every statement at inboxReadStatementTimeout
 // (boundInboxStatements), its owner-lock waits included (store.QueueLockWait,
-// store.LiftDefaultStatementTimeout): the helper lifts only the role's default and keeps a bound
+// store.SaveAndLiftStatementTimeout): the helper lifts only the role's default and keeps a bound
 // the transaction set of its own. With the test server's inboxStatementBound well below the role's
 // default, a held issue owner lock ends the mark-all's request with SQLSTATE 57014 at that bound
 // while the holder still holds the lock, and a holder let go before a longer bound lets the same

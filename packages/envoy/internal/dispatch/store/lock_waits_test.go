@@ -148,7 +148,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 }
 
 // A lock wait in a transaction that set a statement_timeout of its own keeps that bound rather than
-// lifting it (ExecLockWait, WriteBatch.QueueLockWait, LiftDefaultStatementTimeout): with the
+// lifting it (ExecLockWait, WriteBatch.QueueLockWait, SaveAndLiftStatementTimeout): with the
 // role's default longer than the transaction's bound, a wait on a held lock ends with SQLSTATE
 // 57014 at the transaction's bound, and a wait whose holder lets go inside that bound answers nil
 // and leaves the transaction's bound in force after it.
@@ -606,7 +606,7 @@ func lockWaitTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
 // A connection whose recorded default statement_timeout a `discard all` cleared
 // (pgmigrate.ResetSession) - or a connection opened without the connect hook - still lifts its
 // session's default for a lock wait and still keeps a bound its transaction set of its own:
-// LiftDefaultStatementTimeout reads pg_settings where defaultStatementTimeout is absent (an empty
+// SaveAndLiftStatementTimeout reads pg_settings where defaultStatementTimeout is absent (an empty
 // string after discard all, NULL when never recorded).
 //
 //nolint:paralleltest // each transaction runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout) until it sets a bound of its own, a wall-clock bound parallel tests' load could push past.

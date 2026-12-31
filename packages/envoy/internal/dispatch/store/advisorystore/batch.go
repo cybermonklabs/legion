@@ -85,7 +85,8 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // the bound in that statement (restoringStatement), and any other has a restore after it; a take
 // that does not wait goes out behind the server's clock alone. The take's own statement answers the
 // clock at its grant (timedStatement). The takes of another part of the same write batch are another
-// send's. A part with no take goes out as it is. A sender may send the part's queued queries, in their order, as
+// send's. A part
+// with no take goes out as it is. A sender may send the part's queued queries, in their order, as
 // several pgx batches on one transaction, each under the context that Send hands it: a take whose
 // statement a later one runs is timed and recorded there, and a take whose statement has not run
 // when its transaction ends, or when the returned results close, is not (TraceBatchEnd).

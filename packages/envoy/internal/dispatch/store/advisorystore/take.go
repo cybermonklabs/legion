@@ -114,7 +114,10 @@ var timed = func() map[string]string {
 	return timed
 }()
 
-var oneRowLock = regexp.MustCompile(`^\s*select (pg_catalog\.)?pg_advisory_(xact_)?lock(_shared)?\(`)
+var (
+	oneRowLock = regexp.MustCompile(`^\s*select (pg_catalog\.)?pg_advisory_(xact_)?lock(_shared)?\(`)
+	readsRows  = regexp.MustCompile(`(?i)\b(from|where|limit|unnest)\b`)
+)
 
 var restoring = func() map[string]string {
 	restoring := map[string]string{}
@@ -127,8 +130,6 @@ var restoring = func() map[string]string {
 	}
 	return restoring
 }()
-
-var readsRows = regexp.MustCompile(`(?i)\b(from|where|limit|unnest)\b`)
 
 func (t Take) timedSQL() string {
 	if t.restoresItself() {
