@@ -89,23 +89,24 @@ const fewerChanges = "None: `request` asks for fewer than %d changes."
 // answer that there is no such change. A write chosen for an earlier change may make it too, and
 // is then not chosen twice. The calls end at that answer, or at the fourth change.
 func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
+	c, err := newChooser(ctx, source, request, catalogue)
+	if err != nil || len(c.writes) == 0 {
+		return nil, err
+	}
+	return c.choose()
+}
+
+func newChooser(ctx context.Context, source decider, request Request, catalogue goingapi.Catalogue) (chooser, error) {
 	var writes []goingapi.Operation
 	for _, operation := range catalogue.Operations() {
 		if operation.Writes() {
 			writes = append(writes, operation)
 		}
 	}
-	if len(writes) == 0 {
-		return nil, nil
-	}
 	words, _, _ := request.whole()
 	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words()})
-	if err != nil {
-		return nil, err
-	}
-	c := chooser{ctx: ctx, source: source, state: state, catalogue: catalogue, writes: writes}
-	return c.choose()
+	return chooser{ctx: ctx, source: source, state: state, catalogue: catalogue, writes: writes}, err
 }
 
 type chooser struct {
