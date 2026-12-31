@@ -712,7 +712,6 @@ Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof
 The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, when another client of the daemon's account is connected, or when the hub refused a check at the second try alone.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
 Keep it the only client of its account there: a second one could acknowledge the proof's wake in its place, so the proof then answers `UNKNOWN`.
-Run it with `consumer_names: fixed`, since with `fresh` a daemon opens a connection of its account for each generation of its consumers.
 The proof checks one of the daemon's two readers of its project's own wakes.
 Without `--private` that is `legion-go-<KEY>-wake-project`, and the candidate must be a release whose daemon opens that reader at each start.
 With `--private` it is `legion-go-<KEY>-private-wake`.
@@ -733,7 +732,7 @@ It reads public Dispatch issue and rank events and public GitHub events across p
 Each intake consumer has one filter.
 The scoped grant names two readers of a project's own wakes, one for each subject: `legion-go-<KEY>-wake-project` for the public `notifications.legion.<token>.wake`, and `legion-go-<KEY>-private-wake` for the private `private.<KEY>.notifications.legion.wake`.
 It lets the daemon make each with its own subject alone, and delete, pause or reset neither.
-Each daemon opens both at each start, whatever its project's privacy, its grant and its `consumer_names`, beside `legion-go-<KEY>-wake` for the shared subject.
+Each daemon opens both at each start, whatever its project's privacy and its grant, beside `legion-go-<KEY>-wake` for the shared subject.
 A new or lost reader of a project's own wakes starts at the beginning of its subject, and a wake that the daemon applied or somebody discarded does nothing when it is read again.
 Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
 A daemon that has no old consumer starts them at the next message.
