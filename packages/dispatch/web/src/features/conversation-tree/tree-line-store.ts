@@ -562,7 +562,8 @@ function createStore(login: string, issueKey: string): HeldStore {
     const line = lineOf(key);
     const edit = creating ? undefined : line?.edit;
     const held = creating ? (line?.stored === undefined ? line?.create : undefined) : edit;
-    if (held?.key !== frozen.key) return;
+    const putBack = !creating && held === undefined && line?.stored !== undefined;
+    if (held?.key !== frozen.key && !putBack) return;
     if ("error" in answer) {
       if (isNotTheirSignIn(answer.error)) {
         const client = page()?.client;
@@ -570,7 +571,8 @@ function createStore(login: string, issueKey: string): HeldStore {
         return;
       }
       if (!landedBefore(answer.error)) {
-        failed(key, frozen, creating, answer.error, askedAgain);
+        if (!putBack) failed(key, frozen, creating, answer.error, askedAgain);
+        else if (askedAgain) save(key);
         return;
       }
       if (creating || (line?.stored !== undefined && !isPosted(line.stored))) {

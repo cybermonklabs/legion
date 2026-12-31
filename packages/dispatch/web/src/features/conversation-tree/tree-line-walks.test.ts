@@ -780,6 +780,13 @@ const CASES: readonly {
     what: "words written after a note that somebody changed the row go out at the revision the note was made at, and a retry after a read that shows the row at that revision sends them again under their key instead of saying again that somebody changed the row",
   },
   {
+    kind: "post",
+    row: { text: "T1" },
+    sent: [{ body: "T2" }, { body: "T1" }],
+    steps: ["type:T2", "wait", "type:", "leave", "reopen", "type:T1", "leave", "answer", "answer"],
+    what: "words written after the person emptied a post whose edit was still out go out once that edit is answered, over the words it stored",
+  },
+  {
     kind: "requirement",
     line: undefined,
     row: { text: "T1" },
