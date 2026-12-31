@@ -117,7 +117,7 @@ func privateBehindAnEmptyAnswer(t *testing.T, r *rig) {
 func refusalWritesItsLine(t *testing.T, r *rig) {
 	rolestoretest.Delete(t, r.conn, bus.Stream)
 	lines := eventlinetest.Install(t, eventline.RoleService, "stores", time.Hour)
-	_, end, err := rolestore.Open(testwait.Context(t), r.client(t, r.cluster.URL()), rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+	_, end, err := rolestore.Open(testwait.Context(t), r.client(t, r.cluster.URL()), r.calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
 	if err == nil {
 		end()
 		t.Fatal("the stores open without the stream of the notices")
@@ -328,7 +328,7 @@ func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
 func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 	refused := func(t *testing.T, stream, why string) {
 		t.Helper()
-		_, _, err := rolestore.Open(testwait.Context(t), client, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+		_, _, err := rolestore.Open(testwait.Context(t), client, r.calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
 		if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(stream, "KV_")) || !strings.Contains(err.Error(), why) {
 			t.Errorf("Open says %v, want an error that names %s and says %q", err, stream, why)
 		}

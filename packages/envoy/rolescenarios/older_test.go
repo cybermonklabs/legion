@@ -96,6 +96,7 @@ func (r *rig) changesConnections() {
 		p.dies()
 		p.end()
 		p.stores.Close()
+		p.pushes.Close()
 		p.opens(r.cluster.URL())
 		p.start()
 	}

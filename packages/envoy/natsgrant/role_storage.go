@@ -29,10 +29,10 @@ const PrivateRoleWakes = "private.*." + bus.LegionWakeTopic
 // fan-out's state bucket: a stored-message get there would also read the key of the wakes.
 //
 // The one consumer is the watch on the leases. Role mail is the prefix without the hold's barrier
-// in each of its streams, which the held operator alone stores. The last two entries reach no
-// stream: the push to a session, and LoginSubject, since the role service serves nothing on a login
-// whose end it does not know. nats-server answers LoginSubject in every account, so no crossing
-// carries it.
+// in each of its streams, which the held operator alone stores. The last entry, LoginSubject, reaches
+// no stream: the role service serves nothing on a login whose end it does not know. nats-server
+// answers it in every account, so no crossing carries it. The push that tells a session of its mail is
+// RoleService's, since a login that writes to a store has no right on a session's live subject.
 func RoleStorage() Permissions {
 	var publish []string
 	for _, bucket := range []string{
@@ -66,7 +66,6 @@ func RoleStorage() Permissions {
 		bus.LegionWakeTopic,
 		contracts.LegionWakeSubject("*"),
 		PrivateRoleWakes,
-		native.SessionLivePrefix+"*.*",
 		LoginSubject,
 	)
 	return built(Permissions{

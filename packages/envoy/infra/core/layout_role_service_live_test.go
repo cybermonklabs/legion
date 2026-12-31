@@ -76,8 +76,8 @@ func TestARoleSendCrossesTheRoleServiceOnThePlacedLayout(t *testing.T) {
 
 // Each call of a role's holder reaches the role service from the session that makes it and is answered
 // in the session's own reply prefix, at each step and with none, under the grants that the auth service
-// gives both. The session subscribes its own live subject, and is refused another session's call and
-// live subject.
+// gives both. What the role service pushes on the session's live subject arrives there. The session is
+// refused another session's call.
 func TestAHoldersCallsReachTheRoleServiceAndAreAnswered(t *testing.T) {
 	t.Parallel()
 	for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepFirstHold, natslayout.StepContainment} {
@@ -101,7 +101,7 @@ func TestAHoldersCallsReachTheRoleServiceAndAreAnswered(t *testing.T) {
 			require.NoError(t, err)
 			live, err := native.SessionLiveSubject(id, contextID)
 			require.NoError(t, err)
-			_, err = session.SubscribeSync(live)
+			pushes, err := session.SubscribeSync(live)
 			require.NoError(t, err)
 			answers, err := session.SubscribeSync(reply + ".>")
 			require.NoError(t, err)
@@ -119,6 +119,10 @@ func TestAHoldersCallsReachTheRoleServiceAndAreAnswered(t *testing.T) {
 				require.NoError(t, err, "%s was not answered", verb)
 				require.Equal(t, verb, string(answer.Data))
 			}
+			require.NoError(t, roles.Publish(live, []byte("mail waits")))
+			push, err := pushes.NextMsgWithContext(ctx)
+			require.NoError(t, err, "the push did not arrive")
+			require.Equal(t, "mail waits", string(push.Data))
 			require.Empty(t, roles.errs.String(), "the server refused the role service")
 			require.Empty(t, session.errs.String(), "the server refused the session")
 			foreign, err := native.RoleCallSubject("claim", "another-session", contextID)
