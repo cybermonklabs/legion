@@ -4,6 +4,20 @@
     "standIn": "d71456218636ca136d80d07e0b55e33bd034be3f"
   },
   "command": "bun test/native/session-orders/run-controls.ts all",
+  "withoutOrder": [
+    {
+      "id": "78",
+      "test": "rule 10: a removal is told once"
+    },
+    {
+      "id": "168",
+      "test": "a receipt that is answered while it is owed lets no message be forgotten"
+    },
+    {
+      "id": "182",
+      "test": "TODO"
+    }
+  ],
   "cases": [
     {
       "id": "01",
@@ -91,7 +105,7 @@
       "start": "a remembered list on its way",
       "status": "found",
       "statement": "follows: a topic goes out that the host does not ask for",
-      "order": "list is answered late, and its topics have to wait → list gets its late answer → mail is answered late → time passes → mail gets its late answer → a copy of another project is stored → the host puts off the oldest"
+      "order": "list is answered late, and its topics have to wait → list gets its late answer → mail is answered late → time passes → mail gets its late answer → a copy of another project is stored"
     },
     {
       "id": "12",
@@ -251,7 +265,7 @@
       "start": "a remembered list beside two unsaved ones",
       "status": "found",
       "statement": "5: the list is not what the host asked for last",
-      "order": "list is answered, and its topics have to wait → all is healed"
+      "order": "the host has saved → list is answered, and its topics have to wait → all is healed"
     },
     {
       "id": "33",
@@ -867,7 +881,7 @@
       "start": "a remembered list beside two unsaved ones",
       "status": "found",
       "statement": "end: the end of the list waits for something else than a sign-in that is out",
-      "order": "the host follows its topic once more → list is answered, and its first topic is refused → a new connection takes the place of the old one → mail is answered → the host ends the session → the rights shrink → the host puts off the oldest → all is healed"
+      "order": "the host has saved → the host follows its topic once more → list is answered, and its first topic is refused → a new connection takes the place of the old one → mail is answered → the host ends the session → the rights shrink → all is healed"
     },
     {
       "id": "112",
@@ -1003,7 +1017,7 @@
       "start": "a remembered list beside two unsaved ones",
       "status": "found",
       "statement": "3: a gap that the host has saved is told again",
-      "order": "the rights grow → a gap is stored → all is healed"
+      "order": "the host has saved → the rights grow → a gap is stored → all is healed"
     },
     {
       "id": "130",
@@ -1043,7 +1057,7 @@
       "start": "a remembered list beside two unsaved ones",
       "status": "found",
       "statement": "calls: a receipt names an entry that is no copy and that no page ended with",
-      "order": "list is answered, and its topics have to wait → all is healed"
+      "order": "the host has saved → list is answered, and its topics have to wait → all is healed"
     },
     {
       "id": "136",
@@ -1115,7 +1129,7 @@
       "start": "a remembered list beside two unsaved ones",
       "status": "found",
       "statement": "silence: the host hears that a topic waits, and no change of it is open",
-      "order": "list is answered, and its topics have to wait → the connection breaks → time passes"
+      "order": "the host has saved → list is answered, and its topics have to wait → the connection breaks → time passes"
     },
     {
       "id": "146",
@@ -1291,7 +1305,7 @@
       "start": "a remembered list beside two unsaved ones",
       "status": "found",
       "statement": "follows: a call that was too long goes out again with all that it had",
-      "order": "list is answered, and its topics have to wait → time passes → list is answered as too long"
+      "order": "the host has saved → list is answered, and its topics have to wait → time passes → list is answered as too long"
     },
     {
       "id": "171",
@@ -1307,7 +1321,7 @@
       "start": "a remembered list beside two unsaved ones",
       "status": "found",
       "statement": "calls: a list that another program has overtaken again goes later than its pause",
-      "order": "another program has stored a list → list is answered → list is answered → the host changes another topic → another program has stored a list → all is healed"
+      "order": "the host has saved → another program has stored a list → list is answered → list is answered → the host changes another topic → another program has stored a list → all is healed"
     },
     {
       "id": "173",
@@ -1315,7 +1329,7 @@
       "start": "a whole list beside all else",
       "status": "found",
       "statement": "2: what the host put off does not come again when its 5 seconds are over",
-      "order": "list is answered, and its topics have to wait → mail is answered → the host puts off the oldest → the host puts off the oldest → all is healed"
+      "order": "list is answered, and its topics have to wait → mail is answered → the host puts off the oldest → all is healed"
     },
     {
       "id": "174",
