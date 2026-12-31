@@ -38,7 +38,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   So the record stays short of the runs that GitHub counts in the suite, and the head stays held until Dispatch reads it.
   A check run does not say which attempt it belongs to, so that read also lists the jobs of the workflow run's latest attempt.
 
-  Where that list keeps failing, Dispatch logs a WARN `ci reconcile did not read the jobs of a head's re-run`, and the head stays held until a later read finds the jobs.
+  Where that list keeps failing, Dispatch logs a WARNING `ci reconcile did not read the jobs of a head's re-run`, and the head stays held until a later read finds the jobs.
   From 6 hours after the record's last event (`rerunAskFor`), the listener asks for such a head as for any other that lacks a run of a suite, on waits that double up to 6 hours, until the head settles.
 
 - **A workflow run waiting for approval.**
