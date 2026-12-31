@@ -3,12 +3,12 @@
 # must fail: TestAPodOutsideTheDeclaredRangeIsNotPassedOver/a_server_ends_on_the_last_ordinal_that_is_read_above_and_a_new_one_is_not_counted_yet
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -34,7 +34,7 @@
- 	authConf     = "auth.conf"
- 	natsConf     = "nats.conf"
+@@ -39,7 +39,7 @@
+ 	authConf    = "auth.conf"
+ 	natsConf    = "nats.conf"
  
 -	ordinalsAbove = 8
 +	ordinalsAbove = 7
+ 	mostOrdinals  = 1000
  )
  
- // File is one file of a hub: its two texts, and the ConfigMap that holds AuthConf.

@@ -8,8 +8,7 @@ body: |-
   `design-gate-changes`, `near-copy-checks`, `related-check-stats`, `workflow-changes`,
   `GET /api/v2/legion/admission-blocks`, and the project routes other than a project's artifacts,
   its asks waiting count and its Legion board, daemon and observations. Those Legion routes keep
-  `{code, error}` under `application/json`. The router's own refusals at these paths, the
-  cookie-origin 403, the `X-Forwarded-For` 400 and the dev-host 421, also stay `{code, error}`.
+  `{code, error}` under `application/json`.
   Each of these routes declares the refusal codes its handler answers: among them `INVALID_QUERY` for
   a reversed window on the plans, related-check-stats, near-copy-checks and ci-reconcile-passes
   reads and for a project's issue list, `ACTOR_KIND` on a Legion run report call that proves no

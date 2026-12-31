@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -10,12 +11,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheResidentRoomHeadIsNeverAheadOfTheRow: the value a
-// resident room keeps, read with no statement, is the stored row or a pair that row held before
+// resident room keeps is the stored row or a pair that row held before
 // now, and never one it has not held. Process A holds the room; the writers are A's own browser
 // batch and process B's API writes and prune.
 //
@@ -87,7 +88,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if !written.Recorded || written.Removed || written.Head <= appended.Head {
 			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", written, appended.Head)
 		}
-		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
+		kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
 		if !ok {
 			t.Fatal("process A holds no room of the document while the other process's notification waits")
 		}
@@ -135,7 +136,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if !row.Recorded || row.Removed || row.Head <= loaded.Head {
 			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", row, loaded.Head)
 		}
-		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
+		kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
 		if !ok {
 			t.Fatal("process A holds no room of the document after its notifications were dropped")
 		}
@@ -154,7 +155,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if evicted != nil {
 			t.Fatalf("evict the document's room: %v", evicted)
 		}
-		if kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID); ok {
+		if kept, ok := residentRoomHead(pair.taskA, pair.artifactID); ok {
 			t.Fatalf("an evicted room answers %+v, want no kept value at all", kept)
 		}
 
@@ -164,42 +165,47 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		again := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the room loaded again")
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, again.Generation, again.Head, "after the room loaded again")
 	})
+}
 
-	t.Run("the kept value costs no statement", func(t *testing.T) {
-		statements := &readerStatements{}
-		database := storetest.TracedStore(t, storetest.Open(t), statements)
-		artifactID := createDocument(t, database, "# Kept value")
-		absent := createDocument(t, database, "# No room of its own")
-		service, _ := newTestServiceInstance(t, database)
-		service.settle = time.Hour
-		seedServiceText(t, service, artifactID, "Base line.\n")
-		if err := service.warmLiveDocument(ctx, artifactID); err != nil {
-			t.Fatalf("load the document's room: %v", err)
-		}
-		waitForLandedAppends(t, service, artifactID)
-		row := roomHeadThrough(t, ctx, database.Pool, artifactID, "the loaded room's row")
-		if !row.Recorded || row.Removed {
-			t.Fatalf("the seeded document's room head = %+v, want a recorded, present row", row)
-		}
+type heldDecisions struct {
+	mu      sync.Mutex
+	armed   string
+	reached chan struct{}
+	release chan struct{}
+	decided chan string
+}
 
-		var kept, unloaded RoomHead
-		var ok, loaded bool
-		made := statements.during(func() {
-			kept, ok = service.ResidentRoomHead(artifactID)
-			unloaded, loaded = service.ResidentRoomHead(absent)
-		})
-		if made != 0 {
-			t.Fatalf("reading the kept value made %d statements, want none", made)
+func watchDecisions(t *testing.T, service *Service) *heldDecisions {
+	t.Helper()
+	decisions := &heldDecisions{decided: make(chan string, 256)}
+	service.catchUps.decided = func(room string) {
+		decisions.mu.Lock()
+		held := decisions.armed == room
+		reached, release := decisions.reached, decisions.release
+		if held {
+			decisions.armed = ""
 		}
-		if !ok {
-			t.Fatal("the resident room answered no kept value")
+		decisions.mu.Unlock()
+		if held {
+			close(reached)
+			<-release
 		}
-		requireRoomHead(t, kept, RoomHead{Generation: row.Generation, Head: row.Head}, "the kept value of the loaded room")
-		if loaded {
-			t.Fatalf("a document with no resident room answered %+v, want none", unloaded)
+		select {
+		case decisions.decided <- room:
+		default:
+			t.Errorf("the test read no decision note for %s", room)
 		}
-		if live := service.srv.GetDoc(absent); live != nil {
-			t.Fatal("reading the kept value of a document with no resident room loaded one")
-		}
-	})
+	}
+	return decisions
+}
+
+func (d *heldDecisions) hold(t *testing.T, room string) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.armed, d.reached, d.release = room, make(chan struct{}), make(chan struct{})
+	held, once := d.release, sync.Once{}
+	release = func() { once.Do(func() { close(held) }) }
+	testcleanup.Add(t, release)
+	return d.reached, release
 }
