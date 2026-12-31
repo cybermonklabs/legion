@@ -214,6 +214,30 @@ fn what_a_plug_in_writes_to_its_errors_comes_at_once_and_before_what_the_engine_
     }
 }
 
+/// Somebody takes both slowly from one pipe. So much of what the unit wrote is still on its way when the engine hears that it has ended.
+#[test]
+fn what_a_unit_wrote_stands_before_what_the_engine_says_of_it_also_where_somebody_takes_it_slowly() {
+    for options in [&[][..], &["--watch"], &["--terminal"]] {
+        let scratch = Scratch::new();
+        let unit = "much=shell:exec 3>> /proc/$PPID/fd/2; seq 40000 >&3; echo the last >&3; echo done";
+        let (mut from, to) = std::io::pipe().unwrap();
+        // The command has the pipe open too, for as long as it is there.
+        let mut engine = {
+            let mut engine = run(&scratch, options, &[unit]);
+            engine.stdin(Stdio::null()).stdout(to.try_clone().unwrap()).stderr(to).spawn().unwrap()
+        };
+        let (mut said, mut piece) = (Vec::new(), [0; 4096]);
+        while let many @ 1.. = from.read(&mut piece).unwrap() {
+            said.extend_from_slice(&piece[..many]);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(engine.wait().unwrap().success());
+        let said = String::from_utf8(said).unwrap();
+        let (last, of_it) = (said.find("the last\n").unwrap(), said.find(" much: ").unwrap());
+        assert!(last < of_it, "{options:?}: {} bytes came behind it", last - of_it);
+    }
+}
+
 /// Else a plug-in that writes much would wait for good once the pipe of the engine is full.
 #[test]
 fn a_run_whose_errors_nobody_takes_comes_to_its_end() {
@@ -265,6 +289,7 @@ fn a_plug_in_finds_no_terminal_but_where_it_is_to_have_one_and_then_its_units_ha
     let scratch = Scratch::new();
     assert_eq!(ran(&scratch, &["--watch"], true), (true, false), "there is one, and it finds none");
     assert_eq!(ran(&scratch, &["--watch"], false), (false, false), "so it is the same where there is none");
+    assert_eq!(ran(&scratch, &["--watch"], true), (false, false), "and the same again at a prompt");
     assert_eq!(ran(&scratch, &["--watch", "--terminal"], false), (false, false), "it would find none here either");
     assert_eq!(ran(&scratch, &["--watch", "--terminal"], true), (true, true), "here it would find one");
     assert_eq!(ran(&scratch, &["--watch", "--terminal"], true), (false, true), "and one again");
