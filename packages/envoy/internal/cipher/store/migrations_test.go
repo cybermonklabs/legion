@@ -88,11 +88,11 @@ func loggedTables(ctx context.Context, s *Store) (map[string]string, error) {
 	return tables, nil
 }
 
-// Version 78 is 0078_numbered_oauth_uses, which legion-envoy-v65.8.0 and v65.9.0 shipped and
-// cybermonklabs/legion#18103 withdrew. A database those releases migrated records it as withdrawn78
-// and refuses any other file of version 78, so the version stays taken (pgmigrate's
-// cmd/edited-migrations names it too) and the set goes on at 79. legion-envoy-v64.9.0 and v65.7.0 end
-// at 77.
+// Version 78 is 0078_numbered_oauth_uses, which the eleven releases legion-envoy-v65.8.0 through
+// v67.4.1 shipped, each with the same file, and cybermonklabs/legion#18103 withdrew. A database those
+// releases migrated records it as withdrawn78 and refuses any other file of version 78, so the
+// version stays taken (pgmigrate's cmd/edited-migrations names it too) and the set goes on at 79.
+// legion-envoy-v64.9.0 and v65.7.0 end at 77.
 const withdrawnVersion = 78
 
 var withdrawn78 = pgmigrate.Identity{Name: "0078_numbered_oauth_uses.up.sql", Checksum: "03fb540c6917d00a0482f2f9bc50cc0ecf8d7dfa96ebd27f34c7a9ca3dba3dbf"}
@@ -113,9 +113,9 @@ func TestMigrationVersionsRunOneToNWithVersion78Taken(t *testing.T) {
 }
 
 // The shipped set, whose versions skip 78, migrates each database a release leaves: an empty one, one
-// at 77 as legion-envoy-v64.9.0 and v65.7.0 leave it, and one that records version 78 as v65.8.0 and
-// v65.9.0 leave it. On that last one, the control gives the budget migration version 78 and sees the
-// database refuse it.
+// at 77 as legion-envoy-v64.9.0 and v65.7.0 leave it, and one that records version 78 as the releases
+// legion-envoy-v65.8.0 through v67.4.1 leave it. On that last one, the control gives the budget
+// migration version 78 and sees the database refuse it.
 func TestTheShippedSetMigratesEachDatabaseAcrossTheWithdrawnVersion78(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -195,7 +195,7 @@ func TestTheShippedSetMigratesEachDatabaseAcrossTheWithdrawnVersion78(t *testing
 		}
 	})
 
-	t.Run("a database that records version 78, as legion-envoy-v65.8.0 and v65.9.0 leave it", func(t *testing.T) {
+	t.Run("a database that records version 78, as legion-envoy-v65.8.0 through v67.4.1 leave it", func(t *testing.T) {
 		s := emptySchemaStore(t)
 		if err := s.MigrateSet(ctx, upTo77(t)); err != nil {
 			t.Fatalf("migrate the set to 77: %v", err)
