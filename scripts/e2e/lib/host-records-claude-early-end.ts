@@ -3665,7 +3665,7 @@ function serverStanding(pid: number): Standing | null {
 }
 const serverStandings = (host: Host): Standing[] => serversOf(host).flatMap(({ pid }) => serverStanding(pid) ?? []);
 
-type Moved = "a-clear" | "a-resume" | "two-clears" | "a-branch" | "a-clear-without-a-server" | "a-resume-without-a-server";
+type Moved = "a-clear" | "a-resume" | "two-clears" | "a-branch" | "a-clear-without-a-server" | "a-resume-without-a-server" | "a-resume-into-a-turn";
 const SWITCHES = "session-switches.jsonl";
 const PARTS_MEET_LATER_MS = 1_500;
 
@@ -3695,6 +3695,8 @@ interface Terminal {
   readonly tookMailBetween: boolean | null;
   /** The server died before the session changed, and Claude Code can have started a new one by itself since. */
   readonly died?: { readonly at: number; readonly switchedAt: number; readonly server: NewServer | null };
+  /** The turn that the person started right after the change of session. Its command runs until `call` is released. */
+  readonly turn?: { readonly call: string; readonly ranAt: number };
 }
 
 interface NewServer {
@@ -3789,7 +3791,7 @@ async function terminalThatMoved(
   const ofTheNext = serverStandings(next);
   if ((await registered(scenarios, host.id)) !== null)
     throw new Refusal("The listener still lists the session that the /resume opens");
-  if (moved === "a-resume-without-a-server") {
+  if (moved === "a-resume-without-a-server" || moved === "a-resume-into-a-turn") {
     await writes(host.id);
     const at = await serverDies(next, awayMs);
     const switchedAt = Date.now();
@@ -3801,7 +3803,20 @@ async function terminalThatMoved(
           hook_event_name === "SessionStart" && source === "resume" && session_id === host.id
       )
     );
-    return { host: next, next: host, first: ofTheNext, tookMailBetween: null, died: { at, switchedAt, server: await came } };
+    let turn: Terminal["turn"];
+    if (moved === "a-resume-into-a-turn") {
+      const call = randomUUID();
+      scenarios.model.holdShell(call);
+      try {
+        await next.prompt(`HOST-RECORDS-SHELL:${call}`);
+        await orRefuse("The agent ran no tool after the /resume", () => scenarios.model.ran(call) > 0);
+      } catch (error) {
+        scenarios.model.release(call);
+        throw error;
+      }
+      turn = { call, ranAt: Date.now() };
+    }
+    return { host: next, next: host, first: ofTheNext, tookMailBetween: null, died: { at, switchedAt, server: await came }, turn };
   }
   await next.prompt(`/resume ${host.id}`);
   await Bun.sleep(QUIET_MS);
@@ -3864,7 +3879,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
     watched.push(soon(isMet, COMES_AGAIN_MS).then((hasMet) => (partsMet.at = hasMet ? Date.now() : null)));
   };
   const meanwhileRead: { at: number | null } = { at: null };
-  const { host, next, first, tookMailBetween, died } = await terminalThatMoved(scenarios, own, moved, awayMs, async (session) => {
+  const { host, next, first, tookMailBetween, died, turn } = await terminalThatMoved(scenarios, own, moved, awayMs, async (session) => {
     watchTheMeeting(session);
     watched.push(
       soon(() => hasIt(words.meanwhile), COMES_AGAIN_MS).then((isRead) => (meanwhileRead.at = isRead ? Date.now() : null))
@@ -3882,7 +3897,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
     await comes("before", Date.now());
     await soon(() => isNoted("before"), COMES_WITHIN_MS);
   }
-  await orRefuse("The session stays busy before its server dies", async () => !(await isBusy(host)));
+  if (turn === undefined) await orRefuse("The session stays busy before its server dies", async () => !(await isBusy(host)));
   const afterTheClear = serverStandings(host);
   const killed = (await registered(scenarios, next.id).catch(() => null))?.client_instance_id;
   if (died === undefined) await killServers(host);
@@ -3900,6 +3915,18 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   await Bun.sleep(SETTLE_MS);
   const second = serverStandings(host);
   await host.capture("the-server-is-back");
+  let inTheTurn: Json | null = null;
+  if (turn !== undefined) {
+    await soon(() => partsMet.at !== null, COMES_WITHIN_MS);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("the-message-waits-for-the-turn");
+    inTheTurn = {
+      partsMetAfterTheTurnRanMs: partsMet.at === null ? null : partsMet.at - turn.ranAt,
+      isReadBefore: hasIt(words.meanwhile),
+      isNotedBefore: ids.meanwhile !== undefined && (await isNoted("meanwhile")),
+    };
+    model.release(turn.call);
+  }
   const meanwhileComes = ids.meanwhile === undefined || died !== undefined ? undefined : comes("meanwhile", backAt);
   // A session that the listener lists can take mail again only once the plugin's two parts have met.
   const takesMailAfterMs = (await soon(() => isTaken("after"), COMES_WITHIN_MS)) ? Date.now() - backAt : null;
@@ -3957,6 +3984,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
     partsMetAfterMs,
     takesMailAfterMs,
     cameAfterMs,
+    inTheTurn,
     inTheSession,
   };
   const evidence = join(dir, "server-away-after-a-clear.jsonl");
@@ -3985,6 +4013,8 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
       throw new Refusal(`The row did not see when the server had the message: ${said}`);
     if (serverHasItAfterMs !== null && partsMetAfterMs !== null && partsMetAfterMs - serverHasItAfterMs < PARTS_MEET_LATER_MS)
       throw new Refusal(`The plugin's two parts met too soon after the server had the message: ${said}`);
+    if (inTheTurn !== null && (inTheTurn.isReadBefore || inTheTurn.isNotedBefore || !(inTheTurn.partsMetAfterTheTurnRanMs > 0)))
+      throw new Refusal(`The message did not wait for a turn that ran before the plugin's two parts met: ${said}`);
   }
   assert(isStarted && second.length > 0 && atTheEnd.length > 0, `The session has no server again: ${said}`);
   if (isTakenBefore !== null)
@@ -4288,6 +4318,7 @@ export async function claudeServerAwayAfterAClear(
       ["a-branch", 10_000],
       ["a-clear-without-a-server", FIRST_SEARCH_MS],
       ["a-resume-without-a-server", FIRST_SEARCH_MS],
+      ["a-resume-into-a-turn", FIRST_SEARCH_MS],
     ] as const
   ).filter(([moved]) => only === undefined || only === moved);
   if (ways.length === 0) throw new Refusal(`HOST_RECORDS_MOVED names no way of this row: ${only}`);
