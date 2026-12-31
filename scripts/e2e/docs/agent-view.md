@@ -12,5 +12,6 @@
   `--case own-turns --program claude` runs `TestOwnTurnsOnClaudeCode`: the same for Claude Code, which starts the turn with the result itself.
   A stop ends neither its background commands nor its background subagents.
   The daemon sees each such turn while the agent works in it.
-  They need `LEGION_TEST_CODEX_ACP`, the directory of an install of `@agentclientprotocol/codex-acp`, or `LEGION_TEST_CLAUDE_ACP`, one of `@agentclientprotocol/claude-agent-acp`; `LEGION_TEST_MODEL_URL`, a model gateway that speaks the APIs of OpenAI and Anthropic under `/v1`; and `LEGION_TEST_MODEL_TOKEN_FILE`, the file of its bearer token. `LEGION_TEST_MODEL_ROUTE` is what the gateway puts before the name of a model of OpenAI, `openai` when it is empty.
+  They need `LEGION_TEST_CODEX_ACP`, the directory of an install of `@agentclientprotocol/codex-acp`, or `LEGION_TEST_CLAUDE_ACP`, one of `@agentclientprotocol/claude-agent-acp`; `LEGION_TEST_MODEL_URL`, a model gateway that speaks the APIs of OpenAI and Anthropic under `/v1`; and `LEGION_TEST_MODEL_TOKEN_FILE`, the file of its bearer token.
+  `LEGION_TEST_MODEL_ROUTE` is what the gateway puts before the name of a model of OpenAI, `openai` when it is empty.
   A skip or a test that did not run is a failure.

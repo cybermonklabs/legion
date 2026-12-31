@@ -70,7 +70,7 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 	const task = "with exactly the message \"Run the shell command `%s`, wait until it ends, and answer with its output only.\" "
 	command := liveJob{"a command", "Call your tool exec_command once, with exactly the cmd `%s` and with yield_time_ms 1000. " +
 		"Add nothing to the cmd: no `&`, no nohup, no disown and no redirection. The call returns while the command still " +
-		"runs, and that is right. "}
+		"runs, and that is right. Never look for its output in a file. "}
 	subagent := liveJob{"a subagent", "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, " + task}
 	secondTask := liveJob{"a second task of a subagent", "Call your tool followup_task once, for the subagent that you started last, " + task}
 	for model, cases := range map[string][]liveCase{
@@ -216,11 +216,11 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
 	seconds, then := "30", "Now end your turn at once."
 	if tc.ends == inLastAnswer {
-		seconds, then = "6", "Now call no further tool, and end your turn with the numbers from 1 to 600, each spelled out in English words on a line of its own."
+		seconds, then = "6", "After that one call, call no other tool: end your turn with the numbers from 1 to 600, each spelled out in English words on a line of its own."
 	}
 	command := "sleep " + seconds + "; tee " + kept + " < /proc/sys/kernel/random/uuid"
 	over := func() bool { return len(r.daemon.ends()) > before }
-	ask := fmt.Sprintf(tc.job.ask+"Do not wait for it, do not ask for its output, and never look for it in a file. When its output reaches you later, "+
+	ask := fmt.Sprintf(tc.job.ask+"Do not wait for it, and do not ask for its output. When its output reaches you later, "+
 		"write exactly that output into the file %s with %s, and then end your turn. ", command, file, program.writes)
 	stop := func(turn string) launcherwire.StopAnswer {
 		return send(r, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn}, launcherwire.DecodeStopAnswer).within(time.Minute)
