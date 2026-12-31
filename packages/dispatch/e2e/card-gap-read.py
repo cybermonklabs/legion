@@ -63,3 +63,13 @@ for page in sorted({row["page"] for row in rows}):
                 tasks = [t for t in row["tasks"] if t[0] + t[1] > row["lo"] and t[0] < row["hi"]]
                 print(f"     {dist:8} run {row['run']} tasks {tasks} timers {row['timers']} frames {row['animationFrames']}")
                 print(f"     {'':8}       reads {[(path, round(start), round(end)) for path, start, end in row['reads']]}")
+        if os.environ.get("CARD_GAP_DETAIL") == "1":
+            print("  -- each task: start, ms, what started it, parts, innermost app frames, outermost app frames")
+            for dist, runs in table.items():
+                for row in runs:
+                    print(f"     {dist:8} run {row['run']} (last script end {row['lo']}, card {row['hi']})")
+                    for task in row.get("detail", []):
+                        parts = ", ".join(f"{name} {ms}" for name, ms in task["parts"])
+                        inner = "; ".join(f"{name} {ms}" for name, ms in task["inner"])
+                        outer = "; ".join(f"{name} {ms}" for name, ms in task["outer"])
+                        print(f"       {task['at']:6} {task['ms']:4} {'+'.join(task['kinds']) or '-':28} | {parts} | in: {inner} | from: {outer}")

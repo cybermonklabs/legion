@@ -173,6 +173,7 @@ const PASSIVE = /^(flushPassiveEffects\w*|commitPassive\w*|recursivelyTraversePa
 const BOX = /^(Layout|UpdateLayoutTree|PrePaint|Paint|Layerize|Commit|HitTest|ScheduleStyleRecalculation|IntersectionObserverController::computeIntersections)$/;
 const MODULE = /^(v8\.evaluateModule|EvaluateScript)$/;
 const COMPILE = /^(v8\.compile|v8\.compileModule|V8\.CompileCode|v8\.parseOnBackground|CompileCode)$/;
+const BEFORE = Number(process.env.CARD_GAP_BEFORE ?? "0");
 const GC = /^(MinorGC|MajorGC|V8\.GC\w*|BlinkGC\.\w*)$/;
 
 export function mainThreadOf(events: readonly GapEvent[]): string | undefined {
@@ -213,7 +214,7 @@ export function explainGap(
   const spans = onMain
     .filter((event) => event.ph === "X" && (event.dur ?? 0) > 0)
     .map((event) => ({ end: at(event.ts + (event.dur ?? 0)), name: event.name, start: at(event.ts) }))
-    .filter((span) => span.end > lo && span.start < hi);
+    .filter((span) => span.end > lo - BEFORE && span.start < hi);
   const covering = (t: number, pattern: RegExp) =>
     spans.some((span) => span.start <= t && t < span.end && pattern.test(span.name));
   const nodes = new Map<number, ProfileNode>();
@@ -251,9 +252,11 @@ export function explainGap(
   };
   const callers: Record<string, Map<string, number>> = { other: new Map(), render: new Map() };
   const reads = rows.filter((row) => row.path.startsWith("/api/"));
+  const kept: { inner?: string; outer?: string; part: string; t: number; weight: number }[] = [];
+  const appCode = (label: string) => /\.(tsx?|jsx?)(:\d+)?$/.test(label);
   for (let index = 0; index < samples.length; index++) {
     const sample = samples[index];
-    if (sample === undefined || sample.t < lo || sample.t >= hi) continue;
+    if (sample === undefined || sample.t < lo - BEFORE || sample.t >= hi) continue;
     const next = samples[index + 1];
     const weight = Math.min(next === undefined ? 0 : next.t - sample.t, 5);
     if (weight <= 0) continue;
@@ -288,6 +291,9 @@ export function explainGap(
     } else {
       part = "other script";
     }
+    const appFrames = stack.filter(appCode);
+    kept.push({ inner: appFrames[0], outer: appFrames.at(-1), part, t: sample.t, weight });
+    if (sample.t < lo) continue;
     add(parts, part, weight);
     const self = stack[0];
     if (self !== undefined) {
@@ -299,22 +305,54 @@ export function explainGap(
     }
   }
   const tasks = spans
-    .filter((span) => span.name === "RunTask" && span.end - span.start >= 4)
+    .filter((span) => span.name === "RunTask" && span.end - span.start >= 4 && span.end > lo)
     .map((span) => [Math.round(span.start), Math.round(span.end - span.start)]);
+  const starters = /^(TimerFire|FireAnimationFrame|FunctionCall|EventDispatch|v8\.evaluateModule|EvaluateScript|RunMicrotasks|ParseHTML|HandlePostMessage|XHRReadyStateChange|ResourceReceivedData|ResourceFinish)$/;
+  const taskDetail = spans
+    .filter((span) => span.name === "RunTask" && span.end - span.start >= 4)
+    .map((span) => {
+      const inside = kept.filter((sample) => sample.t >= span.start && sample.t < span.end);
+      const byPart = new Map<string, number>();
+      const byInner = new Map<string, number>();
+      const byOuter = new Map<string, number>();
+      for (const sample of inside) {
+        add(byPart, sample.part, sample.weight);
+        if (sample.inner !== undefined) add(byInner, sample.inner, sample.weight);
+        if (sample.outer !== undefined) add(byOuter, sample.outer, sample.weight);
+      }
+      const kinds = [
+        ...new Set(
+          spans
+            .filter((child) => starters.test(child.name) && child.start >= span.start && child.start < span.start + 1.5)
+            .map((child) => child.name)
+        ),
+      ];
+      return {
+        at: Math.round(span.start),
+        inner: top(byInner, 3),
+        kinds,
+        ms: Math.round(span.end - span.start),
+        outer: top(byOuter, 2),
+        parts: top(byPart, 4),
+      };
+    });
   const readsOut = reads
     .filter((row) => row.end > lo - 200 && row.start < hi)
     .map((row) => [row.path.slice(0, 70), row.start, row.end]);
-  const timers = spans.filter((span) => span.name === "TimerFire").length;
-  const frames2 = spans.filter((span) => span.name === "FireAnimationFrame").length;
+  const timers = spans.filter((span) => span.name === "TimerFire" && span.end > lo).length;
+  const frames2 = spans.filter((span) => span.name === "FireAnimationFrame" && span.end > lo).length;
   const running = spans.filter((span) => span.name === "RunTask");
   const coverage = { busy: 0, idleNothing: 0, idleRead: 0 };
+  const detail = taskDetail;
   for (let t = lo; t < hi; t += 1) {
     if (running.some((span) => span.start <= t && t < span.end)) coverage.busy += 1;
     else if (reads.some((row) => row.start <= t && (row.end < 0 || row.end > t))) coverage.idleRead += 1;
     else coverage.idleNothing += 1;
   }
   return {
+    before: BEFORE,
     coverage,
+    detail,
     animationFrames: frames2,
     callers: { other: top(callers.other ?? new Map(), 10), render: top(callers.render ?? new Map(), 12) },
     frames: {
