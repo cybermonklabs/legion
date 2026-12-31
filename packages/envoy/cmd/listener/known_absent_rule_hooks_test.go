@@ -302,15 +302,17 @@ func refusedAfterANewerOne(t *testing.T, newer []string, unread bool, answer int
 // TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile: acme/two leaves PRIV and is INFRA's now.
 // An edge listener's pass judges that it leaves a session of PRIV, and before the pass removes the
 // topic, the session registers with INFRA as well. The topic stays, and an event stored before the
-// pass ends arrives. In the control no registration comes, and the topic leaves.
+// pass ends arrives. Where the leader refuses to read the entry after the removal, the pass stores the
+// topic again, and a later one removes it. In the control no registration comes, and the topic leaves.
 func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name      string
-		registers bool
+		name              string
+		registers, unread bool
 	}{
-		{"the session registers with the repository's project", true},
-		{"control: no registration", false},
+		{name: "the session registers with the repository's project", registers: true},
+		{name: "the leader refuses to read the entry", unread: true},
+		{name: "control: no registration"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -325,6 +327,9 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 			t.Cleanup(registry.StopWatch)
 			waitForRegistry(t, registry)
 			c.rig.deps.registry = registry
+			reads := &knownLeaderReads{}
+			reads.openBucket(t, c.rig.url, bus.SessionBucket)
+			c.reopenSessions(t, reads.wrap)
 			c.rig.tick(t)
 			c.register(t, http.StatusOK, c.token("PRIV"), append(c.topics("PRIV"), edgeRowTwo)...)
 			c.requireNone(t)
@@ -353,11 +358,21 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 				requireStatus(t, answer, http.StatusOK, "the registration with INFRA")
 				stored = c.rig.storeGithubEvent(t, "acme/two", "pr.1")
 			}
+			if row.unread {
+				reads.arm(accessSession, refusedRead, nil)
+			}
 			release()
 			testwait.Eventually(t, "the pass to end", func() bool { return c.rig.reader.passes.Load() > passes })
 
-			if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; slices.Contains(topics, edgeRowTwo) != row.registers {
-				t.Fatalf("the session follows %v after the pass; want %s among them: %t", topics, edgeRowTwo, row.registers)
+			if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; slices.Contains(topics, edgeRowTwo) != (row.registers || row.unread) {
+				t.Fatalf("the session follows %v after the pass; want %s among them: %t", topics, edgeRowTwo, row.registers || row.unread)
+			}
+			if row.unread {
+				reads.disarm()
+				c.rig.tick(t)
+				if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; slices.Contains(topics, edgeRowTwo) {
+					t.Errorf("the session still follows %v once a pass could read its entry", topics)
+				}
 			}
 			if row.registers {
 				requireFrames(t, c.standIn.receive(t, 1), stored)
