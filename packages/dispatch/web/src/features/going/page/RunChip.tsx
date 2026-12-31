@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { badgeHigh, textPrimaryOnSurface, unreadDotBg } from "../../../theme/classes";
@@ -32,13 +33,17 @@ function ChipMark({ kind }: { readonly kind: ChipKind }): ReactNode {
 
 export function RunChip({
   kind,
+  notice,
   onDismiss,
+  onHold,
   onOpen,
   title,
   word,
 }: {
   readonly kind: ChipKind;
+  readonly notice?: string | undefined;
   readonly onDismiss: (() => void) | undefined;
+  readonly onHold?: (held: boolean) => void;
   readonly onOpen: () => void;
   readonly title: string;
   readonly word: string;
@@ -52,6 +57,12 @@ export function RunChip({
       className={`pointer-events-auto flex max-w-[min(28rem,calc(100vw-2rem))] items-center rounded-full border text-xs shadow-lg ${look}`}
       data-state={kind}
       data-testid="going-chip"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onHold?.(false);
+      }}
+      onFocus={() => onHold?.(true)}
+      onMouseEnter={() => onHold?.(true)}
+      onMouseLeave={() => onHold?.(false)}
       role="status"
     >
       <button
@@ -66,6 +77,11 @@ export function RunChip({
           {word} · {title}
         </span>
       </button>
+      {notice === undefined ? null : (
+        <Button onClick={onOpen} variant="secondary-compact">
+          {notice}
+        </Button>
+      )}
       {onDismiss === undefined ? null : (
         <button
           aria-label="Hide this run"

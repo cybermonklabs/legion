@@ -23,4 +23,5 @@ type ServerGoingState struct {
 	ShortCardSlots     chan struct{}            `json:"-" dispatch:"private"`
 	GoingCallsInUse    atomic.Int64             `json:"-" dispatch:"private"`
 	AgentReading       AgentReadQueue           `json:"-" dispatch:"private"`
+	GoingLines         GoingLineAnswers         `json:"-" dispatch:"private"`
 }

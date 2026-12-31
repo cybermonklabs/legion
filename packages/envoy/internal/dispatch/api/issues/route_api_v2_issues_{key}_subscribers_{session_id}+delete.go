@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -28,6 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"check instead returns 403 PROJECT_SCOPE for a missing issue or a project the token cannot access. " +
 			"The person scope permits removing another session's subscription; it does not grant access to the issue.",
 		Handler:  (&Server{Server: s}).unsubscribeIssueSessionV2,
+		Going:    goingapi.Declared{Row: "Unsubscribe a session from", Example: "unsubscribe the release session from FERRY-7"},
 		Resource: "subscribers", Kind: core.KindItemForAPI, Key: "{session_id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: core.UnsubscribeAnswer{}},

@@ -234,3 +234,34 @@ func TestASessionsItemSaysItsStateWhatItHoldsWhatRoutesToItAndItsNewestWords(t *
 		}
 	}
 }
+
+func TestAQuestionAboutTheWorkOfAnIssueReadsTheThreadsOfItsOpenSubIssues(t *testing.T) {
+	const children = `{"items":[` +
+		`{"key":"FERRY-8","title":"Winter: a landscape timetable","status":"testing","created_at":"2026-11-01T09:00:00Z"},` +
+		`{"key":"FERRY-9","title":"Winter: the old timetable","status":"done","closed_at":"2026-11-10T09:00:00Z","created_at":"2026-11-01T09:00:00Z"}],"total":2}`
+	for _, c := range []struct {
+		name  string
+		yes   map[string]bool
+		reads bool
+	}{
+		{name: "a question about what holds up the work", yes: map[string]bool{aspectRecords: true, aspectThis: true, aspectBlockers: true, aspectChildren: true}, reads: true},
+		{name: "a question about the work", yes: map[string]bool{aspectRecords: true, aspectThis: true, aspectWork: true, aspectChildren: true}, reads: true},
+		{name: "control: a question about the sub-issues alone", yes: map[string]bool{aspectRecords: true, aspectThis: true, aspectChildren: true}},
+	} {
+		run := ferryRun("[FERRY-8](1) is in testing.")
+		run.yes = c.yes
+		run.reads["/api/v2/issues?limit=250&parent=FERRY-7"] = children
+		run.reads["/api/v2/issues/FERRY-8/comments?limit=100"] = `{"items":[{"id":"c8","author":{"kind":"user","id":"femi@example.com"},"body":"Rows taller than a page are the hard case.","created_at":"2026-11-16T15:00:00Z"}],"total":1}`
+		run.reads["/api/v2/issues/FERRY-8/messages?limit=50"] = `{"items":[{"id":"m8","author":{"kind":"session","id":"s-tester"},"body":"41 of 44 checks pass.","created_at":"2026-11-18T11:45:00Z"}],"total":1}`
+		if _, err := Answer(t.Context(), run, Request{Words: "what holds up the winter work", Issue: "FERRY-7", Path: "/issues/FERRY-7", Now: noon}); err != nil {
+			t.Fatal(err)
+		}
+		facts := factsOf(run)
+		if got := strings.Contains(facts, "Rows taller than a page") && strings.Contains(facts, "41 of 44 checks pass"); got != c.reads {
+			t.Errorf("%s: the comment and the message of the open sub-issue FERRY-8 are given %t, want %t:\n%.3000s", c.name, got, c.reads, facts)
+		}
+		if slices.ContainsFunc(readPaths(run), func(path string) bool { return strings.HasPrefix(path, "/api/v2/issues/FERRY-9/") }) {
+			t.Errorf("%s: the closed sub-issue FERRY-9 is read: %v", c.name, readPaths(run))
+		}
+	}
+}

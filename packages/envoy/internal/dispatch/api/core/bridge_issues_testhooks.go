@@ -539,6 +539,8 @@ func KeyStatementSettingsSetForTest(v *keyStatementSettings) string { return v.s
 
 func KeyStatementSettingsRestoreForTest(v *keyStatementSettings) string { return v.restore }
 
+var PageSummariesPlanForTest = pageSummariesPlan
+
 const IssueKeyStatementWorkMemForTest = issueKeyStatementWorkMem
 
 const IssueKeyStatementRandomPageCostForTest = issueKeyStatementRandomPageCost
