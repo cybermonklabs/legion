@@ -1036,6 +1036,7 @@ impl World {
             {
                 let state = self.state();
                 if state.late.contains(&target) || !span.is_some_and(|span| is_ours(&state, span)) {
+                    held::earlier(&[0, 0, 0, 0, 0, 0, 0, 1]);
                     continue;
                 }
             }
@@ -4407,7 +4408,7 @@ pub mod held {
 
     /// Calls that found earlier ones, those in all, those of its own unit, calls that change a name, own ones asked whether they are on
     /// their way, that are, and whose path can meet.
-    static EARLIER: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+    static EARLIER: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
     static MOST: AtomicU64 = AtomicU64::new(0);
 
     pub fn earlier(more: &[usize]) {
@@ -4494,9 +4495,9 @@ pub mod held {
             let [many, all, long, took] = [0, 1, 2, 3].map(|at| of[at].load(Relaxed));
             text += &format!("wait {kind} times {many} us {} over-200us {long} us {}\n", all / 1000, took / 1000);
         }
-        let [calls, all, own, change, asked, open, meet] = [0, 1, 2, 3, 4, 5, 6].map(|at| EARLIER[at].load(Relaxed));
+        let [calls, all, own, change, asked, open, meet, others] = [0, 1, 2, 3, 4, 5, 6, 7].map(|at| EARLIER[at].load(Relaxed));
         text += &format!("earlier calls {calls} all {all} own {own} own-longest {} changing {change} ", MOST.load(Relaxed));
-        text += &format!("asked {asked} on-way {open} can-meet {meet}\n");
+        text += &format!("turned-out-of-others {others} asked {asked} on-way {open} can-meet {meet}\n");
         text += &format!("aside {} new-threads {} {}\n", ASIDE.load(Relaxed), THREADS.load(Relaxed), own_time());
         to.write_all(text.as_bytes()).expect("a block about the lock");
         calls % 262_144 == 0
