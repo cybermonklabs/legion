@@ -348,6 +348,57 @@ func TestPublishFixtureRefusesLostIndexBesideSeedReceipt(t *testing.T) {
 	}
 }
 
+// An index that a fixture publication found in a bucket can be lost before the publication appends to
+// it. The publication creates only where it found neither an index nor a seed receipt, so it refuses
+// that bucket and leaves the index missing.
+func TestPublishFixtureKeepsIndexLostDuringPublicationMissing(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	serveFixtureObjectList(fake)
+	engine := objectTestEngine()
+	consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+	engineStore := t.TempDir()
+	sealFixtureGeneration(t, engineStore, objectTestGeneration, objectTestCommit)
+	sealFixtureGeneration(t, engineStore, objectTestOtherGeneration, strings.Repeat("c", 40))
+	if first, err := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, objectTestGeneration, &engine); err != nil || first.Buckets[fixtureTestRegion] != "ok" {
+		t.Fatalf("first fixture = %+v, %v", first, err)
+	}
+
+	indexPath := "/storage/v1/b/" + objectTestBucket + "/o/" + objectTestIndexName()
+	listing := fake.handleRequest
+	indexReads := 0
+	fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Path == indexPath && r.URL.Query().Get("alt") == "media" {
+			fake.mu.Lock()
+			indexReads++
+			if indexReads == 2 {
+				// The read after the one that found the index.
+				delete(fake.live, objectTestIndexName())
+			}
+			fake.mu.Unlock()
+		}
+		return listing(w, r)
+	}
+	start := len(fake.history())
+	second, err := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, objectTestOtherGeneration, &engine)
+	fake.mu.Lock()
+	reads := indexReads
+	fake.mu.Unlock()
+	if reads < 2 {
+		t.Fatalf("fixture read the index %d times, so the loss was never injected: %+v, %v", reads, second, err)
+	}
+	if err == nil || second.Buckets[fixtureTestRegion] == "ok" {
+		t.Fatalf("fixture whose index was lost after its first read = %+v, %v; want a refusal", second, err)
+	}
+	for _, request := range fake.history()[start:] {
+		if request.kind == "upload" {
+			t.Errorf("refused fixture wrote %s", request.name)
+		}
+	}
+	if _, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash); !errors.Is(err, storage.ErrObjectNotExist) {
+		t.Fatalf("index after the refused fixture: %v, want it still missing", err)
+	}
+}
+
 // sealFixtureGeneration writes the golden manifest, renamed to generation at commit, and a database
 // into engineStore.
 func sealFixtureGeneration(t *testing.T, engineStore, generation, commit string) {
