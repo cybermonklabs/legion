@@ -364,6 +364,41 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 	}
 }
 
+func TestATargetedMessageThatNamesNoDeliveryIsDeliveredAsASteer(t *testing.T) {
+	t.Parallel()
+	var sent []map[string]any
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
+			_, _ = w.Write([]byte(`{"session_id":"s1","title":"tester","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = w.Write([]byte(`[{"session_id":"s1","title":"tester","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			var request map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Errorf("decode listener send: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			sent = append(sent, request)
+			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer listener.Close()
+	handler, _ := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.New(time.Now()))
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Targeted message with no delivery", "before")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages",
+		map[string]any{"body": "Please rerun the checks.", "target": "session:s1"}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("a message to session:s1 that names no delivery: status=%d body=%s; want 201, delivered as a steer", response.Code, response.Body.String())
+	}
+	if len(sent) != 1 || decodeDeliveryFrame(t, sent[0]).Delivery.Mode != "steer" {
+		t.Fatalf("listener requests = %#v; want one, delivered as a steer", sent)
+	}
+}
+
 func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTargetedMessageHandler(t, "")
