@@ -202,11 +202,11 @@ func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 			c := newVerdictCall(t)
 			c.calls(c.keystroke(1, paragraphUpdate(), time.Now().Add(time.Minute)))
 			c.holdEviction(t)
-			testcleanup.Add(t, func() { c.service.askRoomAppends(c.room)() })
+			testcleanup.Add(t, func() { endAppendLinger(c.service, c.room) })
 			c.meanwhile = func(t *testing.T, answered <-chan verdictAnswer) {
 				c.awaitLinger(t, answered)
 				c.fail("the test fails the room while the keystroke's call lingers")
-				c.service.askRoomAppends(c.room)()
+				endAppendLinger(c.service, c.room)
 			}
 			return c
 		}},

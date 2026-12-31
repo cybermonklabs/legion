@@ -68,7 +68,7 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	}
 }
 
-// The records of moves are read at their stream's leader by the five listener sets, Dispatch's
+// The records of moves are read at their stream's leader by the six listener sets, Dispatch's
 // and the read service's: each names the bucket in the two leader reads and in nothing else. The move
 // tool's set writes the records. No other set that natsgrant builds names the bucket, Host's among
 // them, although it is built on the grant the listeners' sets are built on. No entry of any set's
@@ -89,6 +89,7 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 		"WebhookListenerHost(m)": reads,
 		"Edge(m, PRIV)":          reads,
 		"Dispatch(m)":            reads,
+		"DispatchListener(m)":    reads,
 		"CatchupStore()":         reads,
 		"SessionMove()":          append([]string{records}, reads...),
 	}
@@ -1129,7 +1130,7 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 func listenerStreamOwners() []string {
 	var names []string
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"} {
+		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"} {
 			names = append(names, grant+"("+id+")")
 		}
 	}
@@ -1424,7 +1425,7 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
-			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
+			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "DispatchListener" || fn == "Host" ||
 			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}

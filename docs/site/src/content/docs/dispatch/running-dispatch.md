@@ -1424,10 +1424,8 @@ and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
 The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for the live socket's event-feed relay, publishing notifications,
-and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
-A separate connection sends the cursors of the server's document sessions, and its answers when a server of the version before asks about a document.
-It opens the first time the server has one to send.
-A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+and one that the server shares for everything else, including the waking of background work when its rows change and awareness during a room bus outage.
+While its NATS connection for open documents is down, or while it answers another server's marked outage, a server sends cursors and presence through Postgres, one message at a time through its shared pool.
 Each server, whatever its roles, also holds a NATS connection for open documents, beside its main one.
 A server opens only the pools and listeners of its roles, at the sizes its pool-size settings give; [Roles](#roles), below, gives each role set's connections at the default sizes.
 The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
@@ -1453,7 +1451,8 @@ What a reader sees while two servers are serving:
   When the publisher stops, is killed or loses its connection to NATS, another worker takes over within ten seconds; the health check's `outbox_publisher` says which worker publishes.
 
 - Two people on one document see each other's typing, cursors and presence, whichever server each one is on.
-  The servers tell each other over NATS and through Postgres, so this works while the message bus is down.
+  The servers tell each other over NATS.
+  While a server has no NATS connection, cursors and presence cross through Postgres, and each server reads the others' edits from the stored text, within 15 seconds.
   A read never returns text older than what is stored.
 
 - When another server owns the document, an agent's edit is also checked against what people on that server have typed and it has not stored yet.
@@ -1483,9 +1482,10 @@ What a reader sees while two servers are serving:
   took later than that, and the session reconnects read-only.
 - When a server's listener connection to the database drops, the server reconnects. Its first
   wait is 1 second, plus up to half again. Each next wait doubles, up to 30 seconds plus up to half
-  again, so one wait can last 45 seconds. Until it reconnects, the editors open on that server do
-  not receive the other servers' edits and cursors. They catch up when the connection is back. In
-  that time a read through the API still returns the stored text. Nothing anyone writes is lost
+  again, so one wait can last 45 seconds.
+  Edits and cursors that cross over NATS keep arriving in that time.
+  The editors open on that server do not receive the cursors of a server that has lost NATS until the connection is back.
+  Nothing anyone writes is lost
   unless Dispatch refuses it, as for a document whose issue closed more than 2 seconds before (above) or whose
   project the writer can no longer reach.
 
@@ -1598,13 +1598,12 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
 | Background index builds | `worker` | 6 | — | — | `dispatch-background-builds`; the owed index build's session sets `dispatch-index-build`, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
-| Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
 The shared pool starts with the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
-The room-sync listener and sender always use `dispatch-listener <process id>` and `dispatch-sender <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
+The shared listener hub always uses `dispatch-listener <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
 
 Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
 A shared pool with no configured name shows the ID alone.
@@ -1628,10 +1627,10 @@ A statement still at work at the last look can keep its locks until it ends, and
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 78 | 0 |
-| `rooms` | 71 | 0 |
-| `worker` or `rooms,worker` | 141 | 50 |
-| `api,worker` or `all` | 142 | 50 |
+| `api` or `api,rooms` | 77 | 0 |
+| `rooms` | 70 | 0 |
+| `worker` or `rooms,worker` | 140 | 50 |
+| `api,worker` or `all` | 141 | 50 |
 
 Every lease caller is of `worker`: among them are the key fill's, the anchor artifact spelling fill's, the keyword fill's and its hold renewal's, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, four for the holds of the two take-over intakes and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
 
@@ -2417,15 +2416,17 @@ autoscaler whose target is at zero.
 
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
-allows, and otherwise fix the new version forward. Do not roll Dispatch back past
-`legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
+allows, and otherwise fix the new version forward.
+Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
 ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
+A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
 Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
 A missing or incomplete record allows no such build, also after the first repaired release.
 Where no release with #6846 serves, this rule forbids none of these builds.
+
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
