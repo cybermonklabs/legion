@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -74,6 +75,24 @@ type BroadcastTargetFieldsForTest struct {
 }
 
 type BroadcastTargetForTest = broadcastTarget
+
+var BrokerDecisionCallForTest = brokerDecisionCall
+
+var BrokerDismissalCallForTest = brokerDismissalCall
+
+var BrokerGrantsCallForTest = brokerGrantsCall
+
+var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall
+
+var BrokerPendingCallForTest = brokerPendingCall
+
+var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
+
+var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
+
+var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
+
+var BrokerSignInsCallForTest = brokerSignInsCall
 
 var BuildGoingCatalogueForTest = buildGoingCatalogue
 
@@ -150,12 +169,6 @@ var CheckStatesSettlerSettleForTest = (*checkStatesSettler).settle
 var CheckStatesSettlerSettleRoundForTest = (*checkStatesSettler).settleRound
 
 var ClosureBoundHitForTest = closureBoundHit
-
-const CodeNodeGoneForTest = codeNodeGone
-
-const CodeStateNotPermittedForTest = codeStateNotPermitted
-
-const CodeVisibilityWiderThanParentForTest = codeVisibilityWiderThanParent
 
 func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
 
@@ -594,6 +607,8 @@ type ReferenceReadForTest = referenceRead
 
 const ReferencesClosureBoundForTest = referencesClosureBound
 
+var RegisterAuthSecondsForTest = registerAuthSeconds
+
 var RegisterForTest = register
 
 var RegisterWithForTest = registerWith
@@ -673,6 +688,8 @@ func SendOutcomeQueuedForTest(v *sendOutcome) bool { return v.queued }
 
 var ServedAtForTest = servedAt
 
+func ServerAccessWakeForTest(v *server) <-chan struct{} { return v.AccessWake }
+
 var ServerActingPersonForTest = (*server).ActingPerson
 
 var ServerAddInvocationStepsToRefusalsForTest = (*server).addInvocationStepsToRefusals
@@ -696,6 +713,8 @@ var ServerApplyAskRewriteForTest = (*server).applyAskRewrite
 var ServerAskReadsForTest = (*server).AskReads
 
 var ServerAskRoutesForTest = (*server).askRoutes
+
+func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
 
 var ServerBackgroundForTest = (*server).background
 
@@ -761,7 +780,7 @@ var ServerEventFeedHeadForTest = (*server).eventFeedHead
 
 func ServerEventHorizonForTest(v *server) **events.Horizon { return &v.EventHorizon }
 
-func ServerEventRelayForTest(v *server) **core.EventStreamRelay { return &v.EventRelay }
+func ServerEventRelayForTest(v *server) **events.EventStreamRelay { return &v.EventRelay }
 
 type ServerForTest = server
 
@@ -955,13 +974,17 @@ var ServerSettleOwedDeliveriesForTest = (*server).settleOwedDeliveries
 
 var ServerSettleRelayIntentForTest = (*server).settleRelayIntent
 
+var ServerSettleRequestKeyForTest = (*server).settleRequestKey
+
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
 func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.SocketAccess }
 
 func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketCheckBound }
 
-var ServerStartEventsSubscriptionForTest = (*server).startEventsSubscription
+func ServerStartEventsSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
+	return v.startEventsSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, since)
+}
 
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
 	return &v.StatusChangeAfterStep
@@ -1004,6 +1027,8 @@ type StateTargetForTest = stateTarget
 func StateTargetKindForTest(v *stateTarget) string { return v.kind }
 
 var StepAnswerOfForTest = stepAnswerOf
+
+const StoredProblemRepresentationForTest = storedProblemRepresentation
 
 const SuggestionOutcomePageForTest = suggestionOutcomePage
 
@@ -1070,6 +1095,8 @@ var V1RouteForTest = v1Route
 var WithAPIVersionForTest = withAPIVersion
 
 var WithDecodedV2ForTest = withDecodedV2
+
+var WithMountForTest = withMount
 
 var WithMountedRouteForTest = withMountedRoute
 

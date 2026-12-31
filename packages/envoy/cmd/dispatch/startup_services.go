@@ -24,24 +24,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/redact"
 	"golang.org/x/oauth2/google"
 )
 
 func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 	counter := githubrate.NewCounter()
-	counter.SetUntaggedLog(slog.New(slog.NewJSONHandler(output, nil)))
+	counter.SetUntaggedLog(slog.New(logging.NewCloudHandler(output)))
 	return counter
 }
 
 func (startup *startupState) countGitHubCalls() *githubrate.Counter {
 	counter := newDispatchGitHubCounter(startup.diagnostics)
 	counter.SetReceiptStream(githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(slog.NewJSONHandler(startup.diagnostics, nil)), time.Now))
+		slog.New(logging.NewCloudHandler(startup.diagnostics)), time.Now))
 	return counter
 }
 
@@ -139,7 +139,6 @@ func (startup *startupState) configureRuntime() {
 	startup.runner.startJob(jobGitHubCallReceipts, func() { gitHubCalls.ReceiptStream().Run(ctx) })
 	gitHubConditional := githubapp.NewConditionalReads()
 
-	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
 		WebDistDir:     webDistDir,
@@ -165,7 +164,6 @@ func (startup *startupState) configureRuntime() {
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
-		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
 	slog.Info("dispatch: session copies on Dispatch's own form", "enabled", bool(boot.SessionCopyForm))
@@ -230,7 +228,6 @@ func (startup *startupState) configureRuntime() {
 	startup.keepWarm = keepWarm
 	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.gitHubConditional = gitHubConditional
-	startup.answersLatency = answersLatency
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.shares = shares
@@ -294,6 +291,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects
+	built.ForwardMergeManualResults = boot.ForwardMergeManualResults
 	built.DeployRecorderRows = boot.DeployRecorderRows
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
@@ -312,7 +310,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
 	built.DevSignIn = boot.DevSignIn
-	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
 	built.LargeFileStorage = boot.LargeFileStorage
 	built.Telemetry = telemetry.NewReader(boot.ClickHouse)

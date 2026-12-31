@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"log"
 	"log/slog"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -139,23 +141,26 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	h.mu.Lock()
 	view.computing = true
 	spec, epoch, heard := view.spec, g.epoch, g.heard
-	checks := view.legionSubsLocked()
 	h.mu.Unlock()
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
 
 	read, err := h.read(g, view, spec, epoch)
-	if err == nil {
-		err = h.recheckLegionSubs(g.readContext(), checks)
-	}
 	h.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq})
 
-	now := h.Clock.Now()
 	classes := spec.classes()
 	code, message, refused := classes.reads.refusal(err)
+	var viewers map[*deliverySub]model.Viewer
+	if LegionLiveView(spec.kind) && (err == nil || refused) {
+		var unchecked error
+		if viewers, unchecked = h.legionViewers(g, view); unchecked != nil {
+			err, refused = unchecked, false
+		}
+	}
+	now := h.Clock.Now()
 	h.mu.Lock()
 	view.computing, view.readingSeq = false, 0
-	if err == nil {
-		h.holdLegionSubsLocked(g, view, checks, now)
+	if viewers != nil {
+		h.holdLegionSubsLocked(g, view, viewers, now)
 	}
 	if read.p0 != nil {
 		g.installP0Locked(read.p0)
@@ -167,11 +172,12 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
 		for sub := range view.subs {
-			if !sub.told {
-				sub.conn.Send(LiveRefusal(sub.id, code, message))
-				sub.told = true
-				sent++
+			if h.joinedUncheckedLocked(g, sub, viewers, now) || sub.told == code {
+				continue
 			}
+			sub.conn.Send(LiveRefusal(sub.id, code, message))
+			sub.told = code
+			sent++
 		}
 	case err != nil:
 		if g.ctx.Err() == nil {
@@ -191,8 +197,8 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
-		if spec.kind == LegionBoardView {
-			sent = h.sendCheckedLocked(g, view, checks, now)
+		if LegionLiveView(spec.kind) {
+			sent = h.sendCheckedLocked(g, view, viewers, now)
 		} else {
 			sent = h.sendLocked(g, view)
 		}
@@ -222,12 +228,24 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	h.finishRecompute(spec, cause, started, read.prs, read.runs, subscribers, sent, read.times, read.marks)
 }
 
+var errLegionViewLeft = errors.New("no subscriber of the legion view may be sent its body")
+
 func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec, epoch int64) (deliveryViewRead, error) {
 	ctx, pool := g.readContext(), h.Server.Deps.Store.Pool
 	classes := spec.classes()
 	var read deliveryViewRead
 	started := time.Now()
-	if spec.reader != nil {
+	if LegionLiveView(spec.kind) {
+		if err := h.holdLegionSubs(g, view); err != nil {
+			return read, err
+		}
+		h.mu.Lock()
+		left := g.views[spec.key] != view
+		h.mu.Unlock()
+		if left {
+			return read, errLegionViewLeft
+		}
+	} else if spec.reader != nil {
 		if current := h.Server.SocketAccess.Epoch(); spec.readerEpoch != current {
 			reader := *spec.reader
 			viewer, err := h.Server.ViewerOf(ctx, reader)
@@ -237,6 +255,8 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 			reader.Viewer = &viewer
 			spec.reader, spec.readerEpoch = &reader, current
 		}
+	}
+	if spec.reader != nil {
 		ctx = model.WithSocketReader(ctx, *spec.reader)
 	}
 	head, err := delivery.ChangesHead(ctx, pool)
@@ -300,6 +320,9 @@ func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 }
 
 func (h *DeliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
+	if spec.reader != nil {
+		ctx = WithHeldViewer(ctx, *spec.reader.Viewer)
+	}
 	answer, err := h.Server.ReadLegionIssue(ctx, spec.issue, nil)
 	if err != nil {
 		return nil, err
@@ -481,22 +504,25 @@ func (h *DeliveryHub) sendLocked(g *hubGeneration, view *deliveryView) int {
 	return sent
 }
 
-func (h *DeliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, checks []legionSubCheck, now time.Time) int {
-	checked := make(map[*deliverySub]bool, len(checks))
-	for _, check := range checks {
-		checked[check.sub] = true
-	}
+func (h *DeliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, viewers map[*deliverySub]model.Viewer, now time.Time) int {
 	sent := 0
 	for sub := range view.subs {
-		if !checked[sub] {
-			h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
-			continue
-		}
-		if h.answerLocked(g, sub) {
+		if !h.joinedUncheckedLocked(g, sub, viewers, now) && h.answerLocked(g, sub) {
 			sent++
 		}
 	}
 	return sent
+}
+
+func (h *DeliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, viewers map[*deliverySub]model.Viewer, now time.Time) bool {
+	if !LegionLiveView(sub.view.spec.kind) {
+		return false
+	}
+	if _, checked := viewers[sub]; checked {
+		return false
+	}
+	h.markDirtyLocked(g, sub.view, now, deliveryCauseSubscribe)
+	return true
 }
 
 func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
@@ -512,7 +538,7 @@ func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 
 func (h *DeliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	view := sub.view
-	sub.told = false
+	sub.told = apicode.Code{}
 	if sub.needsSnapshot {
 		sub.conn.Send(view.body.snapshot(sub.id, view.seq, view.changedAt))
 		sub.revs, sub.needsSnapshot = view.body.revs, false

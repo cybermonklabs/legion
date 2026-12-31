@@ -330,8 +330,9 @@ func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull)
 }
 
 func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *TaskPull) bool {
-	if source.Report == nil || pull.Head == source.Report.Commit ||
-		!slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) {
+	facts := w.pullFacts(pull)
+	if source.Report == nil || pull.Head == source.Report.Commit || !slices.Contains(facts.carriedReceipts, source.Report.ID) ||
+		!w.HasJoinedApproval(pull, source.Report.ID) && !slices.Contains(facts.keptReceipts, source.Report.ID) {
 		return false
 	}
 	set := w.checkSet(w.pullCheckRepository(pull), pull.Head)

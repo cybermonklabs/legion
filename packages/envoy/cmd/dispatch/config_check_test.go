@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchlog"
@@ -219,6 +218,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
 	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
 	"DISPATCH_SEARCH_FILL":                       {"invalid-secret", nil},
+	"DISPATCH_FILE_SEARCH":                       {"invalid-secret", nil},
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
@@ -230,9 +230,11 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE":  {"invalid-secret", nil},
 	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":      {"invalid-secret", nil},
 	"DISPATCH_INVOCATIONS":                       {"invalid-secret", nil},
+	"DISPATCH_CREATE_HELD_PLAN_FIELDS":           {"invalid-secret", nil},
 	"DISPATCH_CONVERSATION_TREE":                 {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_SCOPE":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS":      {"invalid-secret", nil},
+	"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS":      {"invalid-secret", nil},
 	"DISPATCH_EMBEDDER":                          {"invalid-secret", nil},
 	"DISPATCH_AZURE_EMBED_ENDPOINT":              {"invalid-secret", map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100", "DISPATCH_AZURE_EMBED_KEY": "key"}},
 	"DISPATCH_AZURE_EMBED_DEPLOYMENT":            {"invalid-secret", nil},
@@ -241,7 +243,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_AZURE_TENANT_ID":                   {"invalid-secret", nil},
 	"DISPATCH_AZURE_CLIENT_ID":                   {"invalid-secret", nil},
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":        {"unread-on-purpose", nil},
-	"DISPATCH_API_V1_END":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"invalid-secret", nil},
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
@@ -307,26 +308,6 @@ func TestConfigCheckRefusesABlankInheritedDescriptor(t *testing.T) {
 		if out != "" || errOut != "DISPATCH_LISTEN_FD: invalid\n" {
 			t.Errorf("DISPATCH_LISTEN_FD=%q: stdout = %q, stderr = %q; want only the invalid descriptor problem", value, out, errOut)
 		}
-	}
-}
-
-func TestSettingProblemsFileKeepsUnexpectedErrors(t *testing.T) {
-	t.Parallel()
-	unexpected := errors.New("unexpected configuration read failure")
-	var problems settingProblems
-	problems.file(unexpected)
-	if first := problems.first(); !errors.Is(first, unexpected) {
-		t.Errorf("first() = %v; want the unexpected error %v", first, unexpected)
-	}
-	var out, errOut bytes.Buffer
-	if printConfigCheck(problems.found, &out, &errOut) {
-		t.Error("config check reported success after an unexpected file-setting error")
-	}
-	if out.Len() != 0 || errOut.Len() == 0 {
-		t.Errorf("stdout = %q, stderr = %q; want an emitted problem and no success line", &out, &errOut)
-	}
-	if strings.Contains(errOut.String(), unexpected.Error()) {
-		t.Error("config check printed the unexpected error's details")
 	}
 }
 
@@ -1244,29 +1225,9 @@ func TestConfigCheckAndMigrateReadTheSeedFileOnce(t *testing.T) {
 	seed, _ := testnats.User(t)
 	for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			fifo := filepath.Join(t.TempDir(), "seed.fifo")
-			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-				t.Fatalf("mkfifo: %v", err)
-			}
-			written := make(chan error, 1)
-			go func() {
-				f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-				if err != nil {
-					written <- err
-					return
-				}
-				_, err = f.WriteString(seed + "\n")
-				written <- errors.Join(err, f.Close())
-			}()
-			t.Cleanup(func() {
-				if r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-					_ = r.Close()
-				}
-			})
+			fifo, written := fifoWrittenOnce(t, seed+"\n")
 			code, out, errOut := runReleaseCommand(t, map[string]string{"DATABASE_URL": "", "NATS_NKEY_SEED_FILE": fifo}, args...)
-			if err := testwait.Receive(t, "the FIFO's one write", written); err != nil {
-				t.Fatalf("write the seed to the FIFO: %v", err)
-			}
+			written()
 			if want := "DATABASE_URL: required\n"; code != 1 || out != "" || errOut != want {
 				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
 			}

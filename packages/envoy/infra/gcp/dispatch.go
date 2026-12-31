@@ -158,6 +158,7 @@ type DispatchArgs struct {
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
 	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
+	ForwardMergeManualResults          bool `pulumi:"forwardMergeManualResults,optional"`
 
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
@@ -252,8 +253,6 @@ type DispatchArgs struct {
 	ProxyEphemeralStorage *string `pulumi:"proxyEphemeralStorage,optional"`
 
 	PprofPort *int `pulumi:"pprofPort,optional"`
-
-	ApiV1End string `pulumi:"apiV1End,optional"`
 
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
@@ -495,7 +494,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cancelAppId", args.CancelAppId},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
-		{"apiV1End", args.ApiV1End},
 		{"consumerNames", args.ConsumerNames},
 	} {
 		if bus.HoldsSeed(value.value) {
@@ -767,6 +765,7 @@ type dispatchSettings struct {
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	requireOutsideTaskArchitectSession          bool
+	forwardMergeManualResults                   bool
 	issueCreateOutageProjects                   []string
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
@@ -802,7 +801,6 @@ type dispatchSettings struct {
 	generatedPushKey, listenerSharedToken       bool
 	appResources                                dispatchAppResources
 	pprofPort                                   int
-	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
 	connectionBudgets                           map[string]dispatchConnectionBudget
 	disruption                                  dispatchDisruption
@@ -1095,6 +1093,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
+		{"forwardMergeManualResults", args.ForwardMergeManualResults},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
@@ -1184,7 +1183,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"appEphemeralStorage", args.AppEphemeralStorage != nil},
 		{"proxyEphemeralStorage", args.ProxyEphemeralStorage != nil},
 		{"pprofPort", args.PprofPort != nil},
-		{"apiV1End", args.ApiV1End != ""},
 		{"priorityClassName", args.PriorityClassName != nil},
 		{"appPdbMinAvailable", args.AppPdbMinAvailable != nil},
 		{"frontDoorPdbMinAvailable", args.FrontDoorPdbMinAvailable != nil},
@@ -2122,6 +2120,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
 	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession
+	s.forwardMergeManualResults = args.ForwardMergeManualResults
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2252,9 +2251,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {
-		return dispatchSettings{}, err
-	}
-	if s.apiV1End, err = newDispatchAPIV1End(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
@@ -2398,16 +2394,6 @@ func newDispatchPprofPort(args *DispatchArgs) (int, error) {
 		return 0, core.InputErrorf("pprofPort", "pprofPort %d is the cloud-sql-proxy sidecar's port in the same pod; choose another, such as 6060", port)
 	}
 	return port, nil
-}
-
-func newDispatchAPIV1End(args *DispatchArgs) (string, error) {
-	if args.ApiV1End == "" {
-		return "", nil
-	}
-	if _, err := time.Parse(time.RFC3339, args.ApiV1End); err != nil {
-		return "", core.InputErrorf("apiV1End", "apiV1End %q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", args.ApiV1End)
-	}
-	return args.ApiV1End, nil
 }
 
 func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {

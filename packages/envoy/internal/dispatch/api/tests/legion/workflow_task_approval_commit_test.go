@@ -20,7 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -316,30 +319,18 @@ func TestASameHeadCorrectionOrCancellationReachesTheGateAndKeepsTheDelivery(t *t
 // carry of proof's pass from H to F through the result-carries route, from the launch that merged
 // main or, after the daemon retired that launch, from its launch 2 at F, and the gate then passes
 // at F on that stored result. The merge bot reads the gate at each head it judges; the test reads it
-// in the bot's place.
+// in the bot's place. The gate runs with DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on.
+//
+// Red control: with the setting off (TestAMergeOfMainReusesTheEarlierPassWhileTheSettingIsOff), the
+// gate reuses proof's pass at H for F by itself, so it passes at F before any carry.
 func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *testing.T) {
 	t.Parallel()
 	for _, recorder := range []string{"the launch that merged main", "launch 2 at the merge of main"} {
 		t.Run(recorder, func(t *testing.T) {
 			t.Parallel()
-			r := newApprovalCommitRig(t)
+			r := newApprovalCommitRigWith(t, true)
 			f := r.f
-			slots := generatedRoleSlots(f.Workflow(t), "join", "review", "test", "accept")
-			at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
-			if at < 0 || !slots[at].Ready {
-				t.Fatalf("the delivery that passed at %s has no ready merger: %+v", r.reported, slots)
-			}
-			merger := slots[at]
-			attempt := testserver.TakeGeneratedRolesTask(t, f, merger)
-			worker := f.Worker(t, "session-approval-merger")
-			r.launch(t, attempt, worker, r.reported, true)
-			launchReady := func() bool {
-				t.Helper()
-				return apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady
-			}
-
-			r.readHead(t, r.forward, "main")
-			r.Settle(t)
+			attempt, worker, launchReady := r.mergerMergesMain(t)
 			if launchReady() {
 				t.Fatalf("the merger can launch at the merge of main %s before the gate proved that the delivery carries to it", r.forward)
 			}
@@ -349,6 +340,9 @@ func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *test
 					r.forward, before, err)
 			}
 			r.Settle(t)
+			if carries, kept := r.sourceCarries(t, r.forward); carries != 1 || kept != 1 {
+				t.Fatalf("at the merge of main %s the gate recorded %d carries of the delivery's receipt %s, %d of them kept; want one, kept while proof waits", r.forward, carries, r.receipt, kept)
+			}
 			if !launchReady() {
 				t.Fatalf("the merger cannot launch again at the merge of main %s to record proof's decision", r.forward)
 			}
@@ -389,6 +383,142 @@ func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *test
 	}
 }
 
+// TestAMergeOfMainReusesTheEarlierPassWhileTheSettingIsOff is the gate with
+// DISPATCH_FORWARD_MERGE_MANUAL_RESULTS off, its default, in the case of
+// TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry: the merger launches at H
+// and merges main, so the pull request's head moves to F. The gate reuses proof's pass at H for F
+// by itself (carryManualChecks), so it passes at F before any carry, and Dispatch stores no result
+// at F. The gate then records the delivery's carry at F and keeps no carry (carry_kept), and the
+// merger still cannot launch at F while proof holds no published result there: the merger's hold
+// lets it launch at a merge of the base only on a joined approval, which a delivery of one task
+// never has, or on a kept carry, which the gate writes only with the setting on.
+func TestAMergeOfMainReusesTheEarlierPassWhileTheSettingIsOff(t *testing.T) {
+	t.Parallel()
+	r := newApprovalCommitRig(t)
+	f := r.f
+	_, _, launchReady := r.mergerMergesMain(t)
+	passed, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull)
+	if err != nil || !passed.Read || !passed.AcceptancePassed || len(passed.Failing) != 0 {
+		t.Fatalf("the gate at the merge of main %s before any carry = %+v, %v; want it passed on proof's pass at %s", r.forward, passed, err, r.reported)
+	}
+	if stored := apitest.CountRows(t, f.Database, `select count(*) from check_results where commit_sha = $1`, r.forward); stored != 0 {
+		t.Fatalf("Dispatch stored %d check results at %s; want the pass at %s reused, not copied", stored, r.forward, r.reported)
+	}
+	r.Settle(t)
+	if carries, kept := r.sourceCarries(t, r.forward); carries != 1 || kept != 0 {
+		t.Fatalf("at the merge of main %s the gate recorded %d carries of the delivery's receipt %s, %d of them kept; want one, not kept", r.forward, carries, r.receipt, kept)
+	}
+	if launchReady() {
+		t.Fatalf("the merger can launch at the merge of main %s with the setting off; want it held, as proof holds no published result there and no joined approval or kept carry stands", r.forward)
+	}
+}
+
+func (r *approvalCommitRig) sourceCarries(t *testing.T, head string) (int64, int64) {
+	t.Helper()
+	carries := apitest.CountRows(t, r.f.Database, `select count(*) from workflow_task_carried_heads
+		where issue_key = $1 and head_sha = $2 and receipt_id = $3::uuid and not joined_withdrawn`, r.f.Issue.Key, head, r.receipt)
+	kept := apitest.CountRows(t, r.f.Database, `select count(*) from workflow_task_carried_heads
+		where issue_key = $1 and head_sha = $2 and receipt_id = $3::uuid and carry_kept`, r.f.Issue.Key, head, r.receipt)
+	return carries, kept
+}
+
+// TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain is a pair of a merge of main (R41)
+// and the merge bot's interim waiver of a check with no result (NoBranchNoResult). The merger
+// launches at H and merges main to F, where proof holds no result, and proof's run at F fails.
+// Main then moves to M and the merger merges M into H: the pull request's head moves to G, and F
+// becomes a head that a push replaced. proof holds no result at G either. With
+// DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, the gate fails proof at G and the bot does not waive
+// it, because proof's newest result at the pull request's heads is the fail at F. Controls: with
+// no fail at F, proof's newest result is the pass at H, so the bot waives proof at G (the
+// INFRA-7964 interim); with the setting off, the gate reuses the pass at H for G by itself. Where
+// the merger merges M into F instead, with the setting off, the gate's reuse walks G's chain back
+// to F and takes F's fail: proof fails at G, and the bot does not waive it.
+func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                          string
+		manualResults, failAtF, ontoF bool
+		failing, waived, botReady     bool
+	}{
+		{name: "a fail at F with the setting on", manualResults: true, failAtF: true, failing: true},
+		{name: "no result at F with the setting on", manualResults: true, failing: true, waived: true, botReady: true},
+		{name: "a fail at F with the setting off", failAtF: true, botReady: true},
+		{name: "a fail at F with the setting off, and G merges main into F", failAtF: true, ontoF: true, failing: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newApprovalCommitRigWith(t, row.manualResults)
+			f := r.f
+			r.mergerMergesMain(t)
+			if _, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull); err != nil {
+				t.Fatalf("the gate at the merge of main %s: %v", r.forward, err)
+			}
+			if row.failAtF {
+				apitest.WantStatus(t, "record proof's fail at "+r.forward, testserver.RecordResult(t, f.Handler, f.Issue.Key,
+					apitest.ResultBody("proof", "fail", r.forward, map[string]any{"role": "", "failed": 1,
+						"observed": "The delivered work failed at " + r.forward + "."})), http.StatusCreated)
+			}
+			r.Settle(t)
+
+			main := r.h.Origin.Commit(t, r.worktree, r.base, "main moves after the first merge of main", map[string]string{"main_next.txt": "next\n"})
+			r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
+			r.base = main
+			onto := r.reported
+			if row.ontoF {
+				onto = r.forward
+			}
+			tree := r.git(t, "merge-tree", "--write-tree", r.base, onto)
+			next := r.git(t, "commit-tree", tree, "-p", onto, "-p", r.base, "-m", "Merge the new main")
+			r.h.Origin.Push(t, r.worktree, next)
+			r.readHead(t, next, "main")
+			r.Settle(t)
+
+			results, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, next, mergewindowtest.Repo, r.base, apitest.SettlementPull)
+			if err != nil || !results.Read || !results.AcceptancePassed || slices.Contains(results.Failing, "proof") != row.failing ||
+				slices.Contains(results.NoBranchNoResult, "proof") != row.waived {
+				t.Fatalf("the gate at the next merge of main %s = %+v, %v; want the acceptance carried, proof failing=%t and waived=%t",
+					next, results, err, row.failing, row.waived)
+			}
+			if readiness := r.botReadiness(next, results); readiness.Ready != row.botReady ||
+				!row.botReady && readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
+				t.Fatalf("the bot at %s reads %+v; want ready=%t, or left out as its issue's results did not pass", next, readiness, row.botReady)
+			}
+		})
+	}
+}
+
+func (r *approvalCommitRig) mergerMergesMain(t *testing.T) (string, testserver.TourCaller, func() bool) {
+	t.Helper()
+	f := r.f
+	slots := generatedRoleSlots(f.Workflow(t), "join", "review", "test", "accept")
+	at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
+	if at < 0 || !slots[at].Ready {
+		t.Fatalf("the delivery that passed at %s has no ready merger: %+v", r.reported, slots)
+	}
+	merger := slots[at]
+	attempt := testserver.TakeGeneratedRolesTask(t, f, merger)
+	worker := f.Worker(t, "session-approval-merger")
+	r.launch(t, attempt, worker, r.reported, true)
+	r.readHead(t, r.forward, "main")
+	r.Settle(t)
+	return attempt, worker, func() bool {
+		t.Helper()
+		return apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady
+	}
+}
+
+func (r *approvalCommitRig) botReadiness(head string, results mergebot.IssueResults) mergebot.Readiness {
+	project, _, _ := strings.Cut(r.f.Issue.Key, "-")
+	own := deliveryrank.Base{Issue: r.f.Issue.Key, Project: project, Board: "a"}
+	priority := 1
+	pull := mergewindow.PullRequest{Number: apitest.SettlementPull, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "legion/work", BaseRef: "main",
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck},
+		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.f.Issue.Key, Project: project, Priority: &priority, BoardRank: "a",
+			Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
+	return mergebot.Ready(pull, mergewindow.Admission{Number: apitest.SettlementPull, Head: head, Kind: mergewindow.Free}, results, nil, nil, "main", mergewindow.ApprovalCheck{})
+}
+
 // requireDeliveryKept requires that join's delivery at head was not sent back: its receipt is
 // pass, it has one attempt, it is not ready, and the return answers not held and writes nothing.
 func (r *approvalCommitRig) requireDeliveryKept(t *testing.T, head string) {
@@ -421,6 +551,11 @@ type approvalCommitRig struct {
 
 func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 	t.Helper()
+	return newApprovalCommitRigWith(t, false)
+}
+
+func newApprovalCommitRigWith(t *testing.T, manualResults bool) *approvalCommitRig {
+	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	r := &approvalCommitRig{f: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}}
 	f := r.f
@@ -448,6 +583,7 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 	}}
 	deps.GitHub = r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: branches}))
 	deps.ConflictWorker = r.h.Evaluator.Worker
+	deps.ForwardMergeManualResults = manualResults
 	owner, name, _ := strings.Cut(repo, "/")
 	token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), owner, name)
 	if err != nil {

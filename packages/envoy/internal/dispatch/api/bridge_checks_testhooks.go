@@ -257,3 +257,5 @@ var ValidDeployFingerprintForTest = validDeployFingerprint
 var ValidDeployGenerationForTest = validDeployGeneration
 
 var ValidSpecCheckResultInputForTest = validSpecCheckResultInput
+
+var WithoutNewestFailuresForTest = withoutNewestFailures

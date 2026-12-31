@@ -771,6 +771,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.requireOutsideTaskArchitectSession {
 		appEnv = append(appEnv, valueEnv("DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION", "on"))
 	}
+	if s.forwardMergeManualResults {
+		appEnv = append(appEnv, valueEnv("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS", "on"))
+	}
 	if len(s.issueCreateOutageProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
 	}
@@ -934,9 +937,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			return base
 		}
 		return slices.Insert(slices.Clone(base), eventStoreAt, eventStoreEnv...)
-	}
-	if s.apiV1End != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
 	}
 	const dispatchCommand = "/usr/local/bin/envoy-dispatch"
 	appContainer := func(cpu, memory string, env corev1.EnvVarArray) corev1.ContainerArgs {

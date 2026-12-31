@@ -8,6 +8,7 @@ import (
 	"maps"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -30,6 +31,8 @@ func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnpl
 func (r Reader) seesSession(id string) bool { return id == r.Session || r.seesUnplaced() }
 
 // Failure is a panic of the code that cuts a Dispatch event, with the event that it was cutting.
+// It goes to a log, so EventID is a whole number or a fixed text, and Kind a type of
+// contracts.DispatchEventTypes or a fixed text.
 type Failure struct {
 	EventID, Kind string
 	Cause         any
@@ -42,7 +45,15 @@ func (f *Failure) Error() string {
 
 func recoverCut(event *map[string]json.RawMessage, err *error) {
 	if cause := recover(); cause != nil {
-		*err = &Failure{EventID: string((*event)["id"]), Kind: roleframe.JSONText((*event)["type"]), Cause: cause, Stack: debug.Stack()}
+		failure := &Failure{EventID: "not-a-number", Kind: "not-a-known-type", Cause: cause, Stack: debug.Stack()}
+		var id *int64
+		if json.Unmarshal((*event)["id"], &id) == nil && id != nil {
+			failure.EventID = strconv.FormatInt(*id, 10)
+		}
+		if kind := roleframe.JSONText((*event)["type"]); slices.Contains(contracts.DispatchEventTypes, kind) {
+			failure.Kind = kind
+		}
+		*err = failure
 	}
 }
 
@@ -58,6 +69,10 @@ var followerEventTypes = []string{
 
 // Cut returns the message without what its Dispatch event holds that the reader may not see, and
 // the text itself where there is nothing to cut.
+//
+// It does not ask whether the reader may see the message at all. So the caller asks Projects first,
+// together with Undelivered and the projects of the subject, and nobody who may not see one of them
+// gets the text. It leaves what the event holds for the servers alone (WithoutListenerFields).
 //
 // On an error the message is not to be shown: it can hold what the reader may not see.
 func (t Text) Cut(reader Reader) (shown []byte, err error) {
