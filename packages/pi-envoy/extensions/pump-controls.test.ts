@@ -2,18 +2,21 @@ import { expect, spyOn, test } from "bun:test";
 import {
   AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_REPLAY_WAIT_MS,
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
-import { LOOP_SLICE_MS, LoopSlice } from "@legion/pi-shared/loop-slice";
+import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
-import { settled, span, until } from "@legion/test-fixtures/wait";
+import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { replayAnswer, sendStreamControl } from "../test/agent-stream-harness";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
+  onPassClock,
+  type PassClock,
   rowProbe,
   rowSessionShutdown,
   sessionContext,
@@ -26,7 +29,6 @@ useExtensionHarness();
 
 const SESSION = "ses_pump";
 const LAST_LONG_ROW = "a1199";
-const realNow = performance.now.bind(performance);
 const replayNotice = z.object({ kind: z.literal("replay-needed"), seq: z.number() });
 
 function branchWithMessages(count: number) {
@@ -101,36 +103,55 @@ async function boot(branch: readonly unknown[], onCommands?: () => void) {
   };
 }
 
-function holdFirstOrderingYield(ms: number) {
+function holdFirstOrderingYield() {
   const started = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
-  let spent = false;
-  let holding = false;
-  const clock = spyOn(performance, "now").mockImplementation(() => {
-    const now = realNow();
-    if (spent) return now;
-    const stack = new Error().stack;
-    if (!stack?.includes("spent") || !stack.includes("agent-stream.ts:")) return now;
-    spent = true;
-    return now + LOOP_SLICE_MS;
-  });
-  const claim = (caller: string) => {
-    if (!spent || holding || !new Error().stack?.includes(caller)) return false;
-    holding = true;
-    started.resolve();
-    return true;
-  };
-  const originalNext = LoopSlice.prototype.next;
-  const next = spyOn(LoopSlice.prototype, "next").mockImplementation(async function (
-    this: LoopSlice
-  ) {
-    if (!claim("agent-stream.ts:")) return originalNext.call(this);
-    await Bun.sleep(ms);
+  let streamCalls = 0;
+  let state: "armed" | "yielding" | "held" | "released" = "armed";
+  let resume: (() => void) | undefined;
+  const during = <T>(work: () => T): T => {
+    streamCalls += 1;
     try {
-      await originalNext.call(this);
+      return work();
     } finally {
-      released.resolve();
+      streamCalls -= 1;
     }
+  };
+  const spent = Object.getOwnPropertyDescriptor(LoopSlice.prototype, "spent");
+  const readSpent = spent?.get;
+  if (spent === undefined || readSpent === undefined) {
+    throw new Error("LoopSlice keeps no spent getter");
+  }
+  Object.defineProperty(LoopSlice.prototype, "spent", {
+    configurable: true,
+    get(this: LoopSlice): boolean {
+      if (streamCalls === 0 || state !== "armed") return readSpent.call(this);
+      state = "yielding";
+      return true;
+    },
+  });
+  const hold = (continuation: () => void): void => {
+    state = "held";
+    resume = continuation;
+    started.resolve();
+  };
+  const originalRequest = AgentStreamPublisher.prototype.requestReplay;
+  const request = spyOn(AgentStreamPublisher.prototype, "requestReplay").mockImplementation(
+    function (this: AgentStreamPublisher, session: string) {
+      return during(() => originalRequest.call(this, session));
+    }
+  );
+  const originalViewer = AgentStreamPublisher.prototype.noteViewer;
+  const viewer = spyOn(AgentStreamPublisher.prototype, "noteViewer").mockImplementation(function (
+    this: AgentStreamPublisher
+  ) {
+    during(() => originalViewer.call(this));
+  });
+  const originalNext = LoopSlice.prototype.next;
+  const next = spyOn(LoopSlice.prototype, "next").mockImplementation(function (this: LoopSlice) {
+    if (state !== "yielding") return originalNext.call(this);
+    const resumed = Promise.withResolvers<void>();
+    hold(resumed.resolve);
+    return resumed.promise.then(() => originalNext.call(this));
   });
   const originalTimeout = globalThis.setTimeout;
   const timeout = spyOn(globalThis, "setTimeout").mockImplementation(((
@@ -138,28 +159,47 @@ function holdFirstOrderingYield(ms: number) {
     delay?: number,
     ...args: unknown[]
   ) => {
-    if (delay !== 0 || !claim("continueOrdering")) {
-      return originalTimeout(callback, delay, ...args);
-    }
-    return originalTimeout(() => {
-      try {
-        callback(...args);
-      } finally {
-        released.resolve();
-      }
-    }, ms);
+    if (state !== "yielding" || delay !== 0) return originalTimeout(callback, delay, ...args);
+    hold(() => callback(...args));
+    return originalTimeout(() => undefined, 0);
   }) as typeof setTimeout);
+  const release = (): void => {
+    const continuation = resume;
+    resume = undefined;
+    state = "released";
+    continuation?.();
+  };
   return {
     started: started.promise,
-    released: released.promise,
-    restore: async () => {
+    requests: () => request.mock.calls.length,
+    during,
+    release,
+    restore: (): void => {
       timeout.mockRestore();
       next.mockRestore();
-      clock.mockRestore();
-      if (holding) await released.promise;
-      await settle();
+      viewer.mockRestore();
+      request.mockRestore();
+      Object.defineProperty(LoopSlice.prototype, "spent", spent);
+      release();
     },
   };
+}
+
+interface ReplayReply {
+  readonly frames: readonly unknown[];
+  readonly earlier?: string | null;
+}
+
+function replyOn(inbox: string): ReplayReply | undefined {
+  const reply = natsState.published.find(({ subject }) => subject === inbox);
+  return reply === undefined ? undefined : JSON.parse(new TextDecoder().decode(reply.data));
+}
+
+async function answerOn(clock: PassClock, inbox: string): Promise<ReplayReply> {
+  await clock.wait(`the replay answer on ${inbox}`, () => publishedOn(inbox));
+  const answer = replyOn(inbox);
+  if (answer === undefined) throw new Error(`no answer on ${inbox}`);
+  return answer;
 }
 
 function notices(from = 0) {
@@ -173,7 +213,7 @@ function notices(from = 0) {
 
 const publishedOn = (inbox: string) => natsState.published.some(({ subject }) => subject === inbox);
 
-function expectMessage(answer: Awaited<ReturnType<typeof replayAnswer>>, id: string) {
+function expectMessage(answer: ReplayReply, id: string) {
   expect(answer.frames).toContainEqual(
     expect.objectContaining({ kind: "message", message: expect.objectContaining({ id }) })
   );
@@ -206,14 +246,23 @@ async function bootWithAnnouncedHistory(onCommands?: () => void) {
 
 test("T15a first replay includes the retained tail and cursor during a yielding restore", async () => {
   const host = await boot(compactedBranch());
-  const walk = holdFirstOrderingYield(1_000);
   try {
-    const answer = await replayAnswer(SESSION, "inbox-pump-yield");
-    await settled("the first ordering continuation to be held", walk.started);
-    expectMessage(answer, LAST_LONG_ROW);
-    expect(answer.earlier).toEqual(expect.any(String));
+    await onPassClock(async (clock) => {
+      const walk = holdFirstOrderingYield();
+      const inbox = "inbox-pump-yield";
+      try {
+        sendStreamControl(SESSION, "watch");
+        sendStreamControl(SESSION, "replay", inbox);
+        await clock.waitOn("the first ordering continuation to be held", walk.started);
+        walk.release();
+        const answer = await answerOn(clock, inbox);
+        expectMessage(answer, LAST_LONG_ROW);
+        expect(answer.earlier).toEqual(expect.any(String));
+      } finally {
+        walk.restore();
+      }
+    });
   } finally {
-    await walk.restore();
     await host.stop();
   }
 });
@@ -245,33 +294,38 @@ test("T15c first replay after the watch expires re-arms the branch", async () =>
 
 test("T15d a timed-out replay advances the previously announced recovery watermark", async () => {
   const host = await bootWithAnnouncedHistory();
-  const walk = holdFirstOrderingYield(2_000);
   const inbox = "inbox-pump-deadline";
-  let answeredAt: number | undefined;
-  natsState.onPublish = (subject) => {
-    if (subject === inbox) answeredAt ??= realNow();
-  };
   try {
-    const before = natsState.published.length;
-    host.restore();
-    const requestedAt = realNow();
-    const answer = await replayAnswer(SESSION, inbox, { watch: false });
-    await settled("the deadline walk to have reached its first yield", walk.started);
-    expect(answer.frames).toEqual([]);
-    expect((answeredAt ?? Infinity) - requestedAt).toBeLessThanOrEqual(1_600);
-    expect(notices(before)).toEqual([]);
+    await onPassClock(async (clock) => {
+      const walk = holdFirstOrderingYield();
+      try {
+        const before = natsState.published.length;
+        walk.during(() => host.restore());
+        await clock.waitOn("the deadline walk to have reached its first yield", walk.started);
+        sendStreamControl(SESSION, "replay", inbox);
+        await clock.wait("the replay to wait on the held walk", () => walk.requests() === 1);
 
-    const recovered = await until(
-      "a recovery notice after the pending replay reply",
-      rowProbe(() => notices(before)[0])
-    );
-    expect(recovered).toBeGreaterThan(Math.max(...host.earlier));
-    const next = await replayAnswer(SESSION, "inbox-pump-recovered", { watch: false });
-    expectMessage(next, LAST_LONG_ROW);
-    expect(notices(before)).toEqual([recovered]);
+        await clock.advance(AGENT_STREAM_REPLAY_WAIT_MS - 1);
+        expect(publishedOn(inbox)).toBe(false);
+        await clock.advance(1);
+        expect(replyOn(inbox)?.frames).toEqual([]);
+        expect(notices(before)).toEqual([]);
+
+        walk.release();
+        await clock.wait(
+          "a recovery notice after the pending replay reply",
+          () => notices(before).length > 0
+        );
+        const [recovered] = notices(before);
+        expect(recovered).toBeGreaterThan(Math.max(...host.earlier));
+        sendStreamControl(SESSION, "replay", "inbox-pump-recovered");
+        expectMessage(await answerOn(clock, "inbox-pump-recovered"), LAST_LONG_ROW);
+        expect(notices(before)).toEqual([recovered]);
+      } finally {
+        walk.restore();
+      }
+    });
   } finally {
-    natsState.onPublish = undefined;
-    await walk.restore();
     await host.stop();
   }
 });
@@ -281,50 +335,42 @@ test("T15d a timed-out viewer receives one fresh notice while another replay wai
   const host = await bootWithAnnouncedHistory(() => {
     reads += 1;
   });
-  const walk = holdFirstOrderingYield(2_000);
   const firstInbox = "inbox-pump-concurrent-a";
   const secondInbox = "inbox-pump-concurrent-b";
   try {
-    const before = natsState.published.length;
-    host.restore();
-    const readsBefore = reads;
-    sendStreamControl(SESSION, "replay", firstInbox);
-    await settled("the shared walk to reach its first yield", walk.started);
-    await span(1_000, "stagger the two replay deadlines across the held continuation");
-    sendStreamControl(SESSION, "replay", secondInbox);
-    await until(
-      "both replay requests to reach command refresh",
-      rowProbe(() => reads >= readsBefore + 2)
-    );
-    expect(publishedOn(firstInbox)).toBe(false);
-    expect(publishedOn(secondInbox)).toBe(false);
+    await onPassClock(async (clock) => {
+      const walk = holdFirstOrderingYield();
+      try {
+        const before = natsState.published.length;
+        walk.during(() => host.restore());
+        await clock.waitOn("the shared walk to reach its first yield", walk.started);
+        const readsBefore = reads;
+        sendStreamControl(SESSION, "replay", firstInbox);
+        await clock.wait("the first replay to wait on the held walk", () => walk.requests() === 1);
+        await clock.advance(1_000);
+        sendStreamControl(SESSION, "replay", secondInbox);
+        await clock.wait("the second replay to wait on the held walk", () => walk.requests() === 2);
+        expect(reads).toBe(readsBefore + 2);
+        expect(publishedOn(firstInbox)).toBe(false);
+        expect(publishedOn(secondInbox)).toBe(false);
 
-    const answer = await until(
-      "both viewer replies",
-      rowProbe(() => {
-        const first = natsState.published.find(({ subject }) => subject === firstInbox);
-        const second = natsState.published.find(({ subject }) => subject === secondInbox);
-        return first === undefined || second === undefined ? undefined : ([first, second] as const);
-      })
-    );
-    const decoder = new TextDecoder();
-    expect(JSON.parse(decoder.decode(answer[0].data))).toMatchObject({ frames: [] });
-    expect(JSON.parse(decoder.decode(answer[1].data))).toMatchObject({
-      frames: expect.arrayContaining([
-        expect.objectContaining({
-          kind: "message",
-          message: expect.objectContaining({ id: LAST_LONG_ROW }),
-        }),
-      ]),
+        await clock.advance(AGENT_STREAM_REPLAY_WAIT_MS - 1_000 - 1);
+        expect(publishedOn(firstInbox)).toBe(false);
+        await clock.advance(1);
+        expect(replyOn(firstInbox)?.frames).toEqual([]);
+        expect(publishedOn(secondInbox)).toBe(false);
+
+        walk.release();
+        expectMessage(await answerOn(clock, secondInbox), LAST_LONG_ROW);
+        await clock.wait("the shared recovery notice", () => notices(before).length > 0);
+        const [recovered] = notices(before);
+        expect(recovered).toBeGreaterThan(Math.max(...host.earlier));
+        expect(notices(before)).toEqual([recovered]);
+      } finally {
+        walk.restore();
+      }
     });
-    const recovered = await until(
-      "the shared recovery notice",
-      rowProbe(() => notices(before)[0])
-    );
-    expect(recovered).toBeGreaterThan(Math.max(...host.earlier));
-    expect(notices(before)).toEqual([recovered]);
   } finally {
-    await walk.restore();
     await host.stop();
   }
 });
@@ -333,40 +379,52 @@ test.each(["session switch", "same-session transport replacement"] as const)(
   "T15d %s invalidates a deferred replay before it can publish",
   async (move) => {
     const host = await boot(compactedBranch());
-    const walk = holdFirstOrderingYield(2_000);
     const oldInbox = "inbox-pump-obsolete";
     const old = natsState.controls.get(agentStreamControlSubject(SESSION));
     try {
-      const requestedAt = realNow();
-      sendStreamControl(SESSION, "replay", oldInbox);
-      await settled("the original replay to wait on ordering", walk.started);
-      expect(publishedOn(oldInbox)).toBe(false);
+      await onPassClock(async (clock) => {
+        const walk = holdFirstOrderingYield();
+        try {
+          const requestedAt = performance.now();
+          sendStreamControl(SESSION, "replay", oldInbox);
+          await clock.waitOn("the original replay to wait on ordering", walk.started);
+          expect(publishedOn(oldInbox)).toBe(false);
 
-      const currentSession = move === "session switch" ? "ses_pump_after_switch" : SESSION;
-      if (move === "session switch") {
-        await host.switchSession(currentSession);
-      } else {
-        const connection = natsState.connections[0];
-        if (connection === undefined || old === undefined)
-          throw new Error("Expected the original transport");
-        await connection.close();
-        old.end();
-      }
-      await until(
-        "the active control subscription after the move",
-        rowProbe(() => {
-          const current = natsState.controls.get(agentStreamControlSubject(currentSession));
-          return current !== old && current?.active() === true;
-        })
-      );
-      expect(realNow() - requestedAt).toBeLessThan(1_500);
-      await settled("the old ordering continuation to resume", walk.released);
-      const current = await replayAnswer(currentSession, "inbox-pump-current", { watch: false });
-      expectMessage(current, move === "session switch" ? "a100" : LAST_LONG_ROW);
-      await settle();
-      expect(publishedOn(oldInbox)).toBe(false);
+          const currentSession = move === "session switch" ? "ses_pump_after_switch" : SESSION;
+          const moving = async () => {
+            if (move === "session switch") {
+              await host.switchSession(currentSession);
+              return;
+            }
+            const connection = natsState.connections[0];
+            if (connection === undefined || old === undefined)
+              throw new Error("Expected the original transport");
+            await connection.close();
+            old.end();
+          };
+          await clock.stepping("the move", moving(), AGENT_STREAM_REPLAY_WAIT_MS / 2);
+          await clock.steppingUntil(
+            "the active control subscription after the move",
+            () => {
+              const current = natsState.controls.get(agentStreamControlSubject(currentSession));
+              return current !== old && current?.active() === true;
+            },
+            AGENT_STREAM_REPLAY_WAIT_MS / 2
+          );
+          expect(performance.now() - requestedAt).toBeLessThan(AGENT_STREAM_REPLAY_WAIT_MS);
+
+          walk.release();
+          await clock.advance(AGENT_STREAM_REPLAY_WAIT_MS);
+          sendStreamControl(currentSession, "replay", "inbox-pump-current");
+          const current = await answerOn(clock, "inbox-pump-current");
+          expectMessage(current, move === "session switch" ? "a100" : LAST_LONG_ROW);
+          await clock.turns(25, "the old replay to have had its chance to publish");
+          expect(publishedOn(oldInbox)).toBe(false);
+        } finally {
+          walk.restore();
+        }
+      });
     } finally {
-      await walk.restore();
       await host.stop();
     }
   }
