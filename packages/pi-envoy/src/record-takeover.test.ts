@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity";
+import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { HANDLED_ATTEMPT_ENTRY, HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
@@ -17,7 +18,7 @@ import {
 } from "../test/confirmed-host";
 import { shownByEarlierBuild } from "../test/recorded-rows";
 import { CONSUMER_STATE_ENTRY, REPLAY_STATE_ENTRY } from "./missed-messages";
-import { createRecordRuntime, type RecordRuntime } from "./record-runtime";
+import { createEntryRuntime } from "./record-runtime";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 
@@ -44,7 +45,7 @@ function runtimeOver(journal: ConfirmedJournal, header: SessionHeader = null): R
     getLeafId: () => journal.rows.at(-1)?.id ?? null,
     getSessionId: () => journal.sessionId,
   } as unknown as SessionContext["sessionManager"];
-  const runtime = createRecordRuntime({
+  const runtime = createEntryRuntime({
     host: {
       appendEntry: (customType, data) => void journal.append("custom", { customType, data }),
     },

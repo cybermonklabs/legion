@@ -493,3 +493,38 @@ test.each(["card", "person's message"] as const)(
     }).toEqual({ after: ["taken", "never"], before: ["taken", "never"] })
   },
 )
+
+test("a card ends as withdrawn once the mod says that it took the card back, and waits on after any other answer", async () => {
+  const ends: ModCallResults["session.take-back"]["end"][] = ["not-known", "seen", "withdrawn"]
+  const asked: ModCallArguments["session.take-back"][] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      request<N extends ModCallName>(call: N, args: ModCallArguments[N]) {
+        const answers: { readonly [Name in ModCallName]?: () => unknown } = {
+          "session.message": () => ({ as: "row", uuid: "held-row", waits: true }),
+          "session.take-back": () => {
+            asked.push(args as ModCallArguments["session.take-back"])
+            return { end: ends.shift() }
+          },
+        }
+        return Promise.resolve(answers[call]?.()) as Promise<ModCallResults[N]>
+      },
+    },
+    warn: () => undefined,
+  })
+  const shown = await session.show({ content: BLOCKS, eventId: EVENT, text: CARD })
+  let end: string | undefined
+  void shown.end?.then((as) => {
+    end = as
+  })
+
+  expect(await session.takeBack({ eventId: EVENT, text: CARD })).toBe("not-known")
+  expect(await session.takeBack({ eventId: EVENT, text: CARD })).toBe("seen")
+  await settled()
+  expect(end).toBeUndefined()
+  expect(await session.takeBack({ eventId: EVENT, text: CARD })).toBe("withdrawn")
+  await settled()
+  expect(end).toBe("withdrawn")
+  expect(asked).toEqual([{ eventId: EVENT }, { eventId: EVENT }, { eventId: EVENT }])
+})

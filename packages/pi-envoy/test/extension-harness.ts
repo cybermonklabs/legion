@@ -488,6 +488,13 @@ export async function settle(): Promise<void> {
   }
 }
 
+export async function settleUntil(
+  done: () => boolean,
+  step: () => Promise<void> = settle
+): Promise<void> {
+  for (let steps = 0; steps < 1_000 && !done(); steps += 1) await step();
+}
+
 export function rowProbe<T>(condition: () => T): () => T {
   const ownRow = rowCheck();
   return () => {
