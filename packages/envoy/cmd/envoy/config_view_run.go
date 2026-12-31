@@ -16,24 +16,13 @@ func runConfigView(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	config := configOps(cmd)
-	view, err := envoyops.ViewConfig(config)
+	var checks envoyops.ConfigChecks
+	if out.Fields != "" {
+		checks.Seed, checks.Bearer = configCredentialFields(out.Fields)
+	}
+	view, err := envoyops.ViewConfigChecked(cmd.Context(), configOps(cmd), checks)
 	if err != nil {
 		return configProblem(err)
-	}
-	resolveSeed, resolveBearer := false, false
-	if out.Fields != "" {
-		resolveSeed, resolveBearer = configCredentialFields(out.Fields)
-	}
-	if resolveSeed {
-		if err := envoyops.CheckSeed(cmd.Context(), config); err != nil {
-			return configProblem(err)
-		}
-	}
-	if resolveBearer {
-		if err := envoyops.CheckBearer(cmd.Context(), config); err != nil {
-			return configProblem(err)
-		}
 	}
 	body, err := json.Marshal(view)
 	if err != nil {
@@ -106,15 +95,15 @@ func configViewText(view envoyops.ConfigView) string {
 	} else {
 		line("url", "none")
 	}
-	switch {
-	case view.Bearer.Source == nil:
+	switch bearer := view.Reason.Bearer; {
+	case bearer.Source == nil:
 		line("bearer", "none")
-	case view.Bearer.Kind == "command":
-		line("bearer", "command (%s; not run)", *view.Bearer.Source)
-	case view.Bearer.Kind == "file":
-		line("bearer", "file (%s; not read)", *view.Bearer.Source)
+	case bearer.Kind == "command":
+		line("bearer", "command (%s; not run)", *bearer.Source)
+	case bearer.Kind == "file":
+		line("bearer", "file (%s; not read)", *bearer.Source)
 	default:
-		line("bearer", "%s (%s)", view.Bearer.Kind, *view.Bearer.Source)
+		line("bearer", "%s (%s)", bearer.Kind, *bearer.Source)
 	}
 	line("seed", "%s", view.Seed)
 	s := view.Session

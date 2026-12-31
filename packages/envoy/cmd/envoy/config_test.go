@@ -61,7 +61,11 @@ func TestConfigViewReadsTheSettingsFileOnce(t *testing.T) {
 		{[]string{"--fields", "seed,bearer"}, "seed: literal\nbearer: bearer\n"},
 		{[]string{"--fields", "bearer", "--json"}, "{\"bearer\":\"bearer\"}\n"},
 	} {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+		name := strings.Join(tc.args, " ")
+		if name == "" {
+			name = "text"
+		}
+		t.Run(name, func(t *testing.T) {
 			watch, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
 			if err != nil {
 				t.Fatal(err)
