@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -189,8 +188,7 @@ func TestEachKeyThatNamesTheHeadsRefusesTheLargestGroup(t *testing.T) {
 				t.Fatal(err)
 			}
 			write, err := storeBatch(t, s, batchOf(t, "acme/widgets", 64, key.stack), 101, key.verdict)
-			var refused *pgconn.PgError
-			if write != key.write || !errors.As(err, &refused) || refused.Code != pgerrcode.ProgramLimitExceeded || !strings.Contains(refused.Message, `"`+key.index+`"`) {
+			if write != key.write || !store.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) || !strings.Contains(err.Error(), `"`+key.index+`"`) {
 				t.Errorf("the write %q fails with %v; want the %s refused by %s", write, err, key.write, key.index)
 			}
 		})
