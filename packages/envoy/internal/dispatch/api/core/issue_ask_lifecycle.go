@@ -56,6 +56,6 @@ func holdClosedIssue(issueKey string) func(context.Context, store.Tx) (bool, err
 		`, []any{issueKey}, &closed); err != nil {
 			return false, fmt.Errorf("lock the closed issue: %w", err)
 		}
-		return closed, nil
+		return closed, docs.ClaimIssueDocuments(ctx, tx, issueKey)
 	}
 }

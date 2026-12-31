@@ -12,21 +12,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func (s *server) markedComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (model.Comment, error) {
+	if comment.Anchor != nil || comment.ReplyTo == nil {
+		return comment, nil
+	}
+	return s.LoadComment(ctx, tx, *comment.ReplyTo)
+}
+
+func (s *server) claimMarked(ctx context.Context, tx pgx.Tx, comment model.Comment) error {
+	marked, err := s.markedComment(ctx, tx, comment)
+	if err != nil {
+		return err
+	}
+	return core.ClaimCommented(tx, marked)
+}
+
 func (s *server) projectThreadMark(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, actor model.Actor) error {
-	marked := comment
+	marked, err := s.markedComment(ctx, tx, comment)
+	if err != nil {
+		return err
+	}
 	if marked.Anchor == nil {
-		if comment.ReplyTo == nil {
-			return nil
-		}
-		root, err := s.LoadComment(ctx, tx, *comment.ReplyTo)
-		if err != nil {
-			return err
-		}
-		if root.Anchor == nil {
-			return nil
-		}
-		marked = root
-	} else {
+		return nil
+	}
+	if marked.ID == comment.ID {
 		s.RegisterCommentAnchor(ledger, comment, actor)
 	}
 	replies, err := s.LoadReplyChain(ctx, tx, core.EveryReader, "reply_to", marked.ID)

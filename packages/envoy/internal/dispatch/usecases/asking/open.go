@@ -52,8 +52,10 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	var lock store.OwnerLock
 	var status *string
 	if err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
-		lock, status, err = a.Server.HoldOwner(ctx, tx, ask.Owner)
-		return err
+		if lock, status, err = a.Server.HoldOwner(ctx, tx, ask.Owner); err != nil {
+			return err
+		}
+		return a.Server.ClaimQuoted(ctx, tx, ask.Owner, ask.Quote)
 	}, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		opening, err := asks.NewFor(ctx, ledger.Asks, ask.Owner.IssueKey, ask.Owner.ArtifactID)
 		if err != nil {
