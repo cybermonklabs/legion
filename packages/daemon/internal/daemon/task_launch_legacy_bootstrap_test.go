@@ -153,6 +153,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		worker       bool
 		over         string
 		bootWake     bool
+		daemonStop   bool
 	}{
 		{name: "first_import", delivery: true},
 		// The boot found the release restart unfinished: its wake goes through the supervisor, which posts it again
@@ -176,6 +177,15 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "worker_live_continuation_after_another_session_takes_the_claim", worker: true, continuation: true, live: "replaced"},
 		{name: "released_continuation_after_a_refused_restart_advanced_the_generation", continuation: true, refused: true},
 		{name: "left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true},
+		// A release that leaves the Sandbox gives its claims the daemon's stop, which clears the release's mark, so the
+		// line says queued (project_release_settle_test.go). The operator gave the claim's unpushed work up, a later
+		// release deleted the Sandbox, and a boot ended that release.
+		{name: "daemon_stopped_left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true, daemonStop: true},
+		// A role of the issue started after the release that left the Sandbox, so a Sandbox of the issue may stand on
+		// another cluster: a later release's deletion of it proves nothing of the process left in the first one.
+		{name: "left_sandbox_deleted_by_a_later_release_after_a_start_elsewhere", laterDelete: true, unproved: "elsewhere"},
+		{name: "daemon_stopped_left_sandbox_deleted_by_a_later_release_after_a_start_elsewhere", laterDelete: true, daemonStop: true,
+			unproved: "elsewhere"},
 		{name: "deleted_sandbox_with_forecast_absent", delivery: true, release: "no_forecast"},
 		{name: "deleted_sandbox_before_release_interruption", continuation: true, delivery: true, release: "interrupted"},
 		{name: "deleted_sandbox_before_an_unrelated_release", delivery: true, release: "superseded"},
@@ -217,7 +227,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			if tc.live == "behind" {
 				owner.Generation = 2
 			}
-			if tc.unproved == "left_unmarked" {
+			if tc.unproved == "left_unmarked" || tc.daemonStop {
 				owner.ProjectReleaseStopped = false
 			}
 			lifetime, err := st.OpenTreeLifecycle(ctx, r.project, owner.Tree, treelifecycle.AuthorityWorkflow)
@@ -236,7 +246,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			if tc.unproved == "unmarked" {
 				current.ProjectReleaseStopped = false
 			}
-			if tc.live != "" || tc.release != "" {
+			if tc.live != "" || tc.release != "" || tc.daemonStop {
 				current.State, current.ProjectReleaseStopped = supervise.StateIdle, false
 				current.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: owner.Token, Incarnation: "1234:5678",
 					Tmux: &runtime.TmuxLocator{Window: "@101", Pane: "%101"}}
@@ -295,6 +305,20 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			if tc.delivery {
 				if p := machine.Claim().Pending; p == nil || p.ID != deliveryID || p.TaskLaunch != nil {
 					t.Fatalf("keep the exact positional delivery on the booted machine: %+v", p)
+				}
+			}
+			if tc.daemonStop {
+				// The release left the issue's Sandbox, so it gave the claim the daemon's stop (projectReleaser.stopHeld). The
+				// stop clears the release's mark, so the release's line says queued and no boot starts the claim.
+				if err := machine.Handle(ctx, supervise.RequestStop{Claim: owner.Token, By: supervise.AskedByDaemon}); err != nil {
+					t.Fatal(err)
+				}
+				stopped, found, err := st.ReadClaim(ctx, owner.Token)
+				if err != nil || !found || stopped.State != supervise.StateQueued || stopped.ProjectReleaseStopped || stopped.Locator != nil ||
+					stopped.Generation != owner.Generation || stopped.Session != owner.Session ||
+					api.ReleasedClaimEndOf(stopped) != api.ReleasedClaimEndOf(owner) || api.ReleasedClaimEndOf(owner) != "queued" {
+					t.Fatalf("the premise: the daemon's stop leaves the claim queued with no release mark and no process, as R1's line says: %+v, found %t, %v",
+						stopped, found, err)
 				}
 			}
 			const id = "2a706e82-b0d4-49e3-b7f6-a98c5a5d499d"
@@ -392,6 +416,26 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					recordDeletedImportSandbox(t, st, r, current, tc.release)
 				} else {
 					recordRelease(now.Add(-time.Hour), finishedAt, now.Add(-50*time.Minute), deleted)
+					if tc.unproved == "elsewhere" {
+						// The issue's implementer started after the release, on the cluster the daemon then ran on, and its
+						// process ended there before the later release, which deleted that cluster's Sandbox of the issue.
+						worker := owner
+						worker.Token, worker.Role, worker.Session = mustClaimToken(t, owner.Issue, claim.RoleImplementer), claim.RoleImplementer, "ses-implementer"
+						worker.State, worker.ProjectReleaseStopped = supervise.StateIdle, false
+						worker.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: worker.Token, Incarnation: "4321:8765",
+							Tmux: &runtime.TmuxLocator{Window: "@102", Pane: "%102"}}
+						if _, err := st.PutClaim(ctx, worker); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := st.Pool().Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)`,
+							terminalSource, launchEventID(worker.Token, worker.Generation), now.Add(-45*time.Minute)); err != nil {
+							t.Fatal(err)
+						}
+						worker.State, worker.Locator = supervise.StateQueued, nil
+						if _, err := st.PutClaim(ctx, worker); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if tc.laterDelete {
 						recordLaterSandboxDeletion(t, st, r.project, owner.Issue, now.Add(-40*time.Minute), now.Add(-35*time.Minute), now.Add(-30*time.Minute))
 					}
