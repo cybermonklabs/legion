@@ -381,6 +381,9 @@ func treeAsSent(members []workflow.NewsMember) *record.DeliveryTree {
 	for _, m := range members {
 		member := record.DeliveryTreeMember{Issue: m.Issue, Phase: m.Phase, Role: m.Role, State: string(m.State), Architect: m.Architect, Back: m.Back}
 		for _, item := range m.Items {
+			if judgeFault("the-picture-forgets-what-changed") {
+				break
+			}
 			member.Items = append(member.Items, record.DeliveryTreeChange{Step: item.Step, Changes: item.Changes, HistoryUnread: item.HistoryUnread})
 		}
 		kept.Members = append(kept.Members, member)

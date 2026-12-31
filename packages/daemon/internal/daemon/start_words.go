@@ -271,7 +271,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		return err
 	}
 	d, why, err := machine.DeliveryHolds(ctx, stored)
-	if err == nil && why == "" && last != nil && saysOf(d) != last.Message {
+	if err == nil && why == "" && last != nil && saysOf(d) != last.Message && !judgeFault("an-old-picture-under-new-words") {
 		stored.News = news
 		d, why, err = machine.DeliveryHolds(ctx, stored)
 	}

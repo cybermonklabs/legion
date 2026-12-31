@@ -552,6 +552,8 @@ var judge2FaultNames = []string{
 	"no-look-after-a-launch-cut-short",
 	"news-of-a-failed-agent-ends",
 	"the-tree-is-read-again",
+	"an-old-picture-under-new-words",
+	"the-picture-forgets-what-changed",
 }
 
 // TestJudge2Faults runs this test program again for each planted fault, first against the repository's tests and then
