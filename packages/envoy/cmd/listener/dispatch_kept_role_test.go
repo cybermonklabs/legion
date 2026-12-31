@@ -295,12 +295,18 @@ func TestAKeptRoutineDispatchNoticeWaitsForAnOrdinaryHolder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newHourRig(t)
+			rig.admitRoutineForwards()
 			listener := rig.listeners[0]
 			const role, dual, ordinary = "kept-reviewer", "ses_kept_dual", "ses_kept_ordinary"
 			const secondDual = "ses_kept_second_dual"
 			topic := contracts.RoleTopicPrefix + role
 			routine := listenerTestEnvelope(topic, "dispatch-"+tc.sourceEventID)
 			routine.EventID, routine.Source, routine.SourceEventID = routine.DedupeKey, "dispatch", tc.sourceEventID
+			// The outbox keeps a person's untargeted message for a role as routine and a named answer
+			// as deliberate (classifyOutboxRoleCopy). classifyLegacyRoleCopy classes neither of these
+			// hand-kept copies: the notice's payload carries no event id, and the legacy answer's
+			// source event id does not name the payload's.
+			routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
 			routine.Payload = `{"issue_key":"TT-1","project":"TT","type":"message.created","payload":{"body":"A routine update to TT-1"}}`
 			if tc.authoredByHolder {
 				routine.SourceSession = dual
@@ -313,6 +319,8 @@ func TestAKeptRoutineDispatchNoticeWaitsForAnOrdinaryHolder(t *testing.T) {
 			answer := listenerTestEnvelope(topic, "dispatch-"+tc.answerID)
 			answer.EventID, answer.Source, answer.SourceEventID = answer.DedupeKey, "dispatch", tc.answerID
 			answer.Payload = `{"id":42,"issue_key":"TT-1","project":"TT","type":"ask.answered","payload":{"named_targets":["role:kept-reviewer"]}}`
+			answer.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			answer = answer.ForBroker()
 			rig.keep(role, answer)
 			post := rig.keptForDispatch(listener, role, "btw").item
 
@@ -387,11 +395,13 @@ func TestAKeptRoutineDispatchNoticeWaitsForAnOrdinaryHolder(t *testing.T) {
 func TestADeferredRoutineNoticeWaitsWhenItsHolderClaimsControllerAtCursorAck(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
+	rig.admitRoutineForwards()
 	first, candidate := rig.listeners[0], rig.listeners[1]
 	const role, dual, holder, successor = "kept-reviewer", "ses_kept_dual", "ses_kept_candidate", "ses_kept_successor"
 	controller := contracts.ControllerRoleToken("zz")
 	routine := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-41")
 	routine.EventID, routine.Source, routine.SourceEventID = routine.DedupeKey, "dispatch", "41"
+	routine.ControllerDelivery = contracts.ControllerDeliveryRoutine // as the outbox keeps it (classifyOutboxRoleCopy)
 	routine.Payload = `{"issue_key":"TT-1","project":"TT","type":"message.created","payload":{"body":"A routine update to TT-1"}}`
 	rig.keep(role, routine)
 	rig.claim(first, dual, contracts.ControllerRoleToken("tt"), liveRoleActEntry)
@@ -475,6 +485,9 @@ func TestAnExpiredDeferredRoutineNoticeNamesItsOriginalKeptCopy(t *testing.T) {
 	const role, holder = "kept-reviewer", "ses_kept_dual"
 	routine := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-41")
 	routine.EventID, routine.Source, routine.SourceEventID = routine.DedupeKey, "dispatch", "41"
+	// The outbox keeps a person's untargeted message for a role as routine (classifyOutboxRoleCopy),
+	// and this payload carries none of what classifyLegacyRoleCopy reads to class a historical copy.
+	routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
 	routine.Payload = `{"issue_key":"TT-1","project":"TT","type":"message.created","payload":{"body":"A routine update to TT-1"}}`
 	keep := func(attempt int) uint64 {
 		t.Helper()
@@ -1107,9 +1120,18 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	}
 }
 
+// The role copy of a person's comment is routine (classifyOutboxRoleCopy in the outbox), and it
+// stays routine where it reaches a session under that session's own mention key: the class is
+// fixed when the outbox keeps the copy, before any holder is known, and both forwarders of it,
+// the drain and the outbox's handover behind the keep, store it through admission
+// (bus.PublishAutomaticEnvelope) under one MsgId. So the listener runs with the controller
+// delivery gate on, a reservation server stands in for the Dispatch worker, and the forward is
+// read from the copy the stream stored on the holder's subject.
 func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
+	enableRoleFixtureAtomicPublishing(t, harness.client)
+	harness.config.controllerDeliveryGate = true
 	const (
 		role   = "kept-for-the-mentioned-session"
 		holder = "ses_mentioned_by_the_held_comment"
@@ -1118,6 +1140,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 	roleTopic := contracts.RoleTopicPrefix + role
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	database := migratedDispatchDatabase(t)
+	gate, reservations := keptRoleAdmission(t, harness.client, database, holder)
 	broker := events.NewBroker()
 	outboxRoleIssue(t, database, key, role)
 	event, mentionKeys := outboxFailedRoleComment(t, database, broker, key, role, holder)
@@ -1132,23 +1155,130 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 
 	lane.register(t, holder)
 	lane.claim(t, holder, role)
-	handed := lane.await(t, 1)
-
-	if handed[0].holder != holder {
-		t.Fatalf("the copy reached %s, want the mentioned session %s, which claimed the role", handed[0].holder, holder)
-	}
-	if handed[0].key != mentionKey {
-		t.Fatalf("the copy was forwarded under %q, want the mention's own key %q, which that session's host drops",
-			handed[0].key, mentionKey)
-	}
-	if strings.HasPrefix(handed[0].key, roleForwardDedupePrefix) {
-		t.Fatalf("the copy forwarded to the session its own mention names carries %q, want no role forward's prefix",
-			handed[0].key)
-	}
 	subject := contracts.LegacyAgentSubject(holder)
-	if want := bus.ForwardMsgID(mentionKey, subject); handed[0].msgID != want {
-		t.Fatalf("the forward was made under %q, want %q: the outbox's own handover of a kept copy names it that, and the stream stores the two as one",
-			handed[0].msgID, want)
+	handed := awaitStoredForward(t, harness.client, subject, "the mentioned session's broker subject to store the kept copy the drain hands over")
+
+	if handed.stored.Subject != subject {
+		t.Fatalf("the copy reached %s, want the mentioned session's subject %s, which claimed the role", handed.stored.Subject, subject)
+	}
+	if handed.item.DedupeKey != mentionKey {
+		t.Fatalf("the copy was forwarded under %q, want the mention's own key %q, which that session's host drops",
+			handed.item.DedupeKey, mentionKey)
+	}
+	if strings.HasPrefix(handed.item.DedupeKey, roleForwardDedupePrefix) {
+		t.Fatalf("the copy forwarded to the session its own mention names carries %q, want no role forward's prefix",
+			handed.item.DedupeKey)
+	}
+	if want := bus.ForwardMsgID(mentionKey, subject); handed.msgID != want {
+		t.Fatalf("the forward was stored under %q, want %q: the outbox's own handover of a kept copy names it that, and the stream stores the two as one",
+			handed.msgID, want)
+	}
+	requireOneAdmittedForward(t, harness, lane.deps.delivery, gate, role, holder, handed, reservations)
+}
+
+// keptRoleAdmission serves the Dispatch worker's controller delivery operations on client from a
+// gate initialized on database, and counts the reservations made for holder: each is one guarded
+// forward to that session (bus.PublishAutomaticEnvelope), whichever forwarder made it.
+func keptRoleAdmission(t *testing.T, client *bus.Client, database *dispatchstore.Store, holder string) (*dispatchstore.ControllerDeliveryGate, *atomic.Int32) {
+	t.Helper()
+	gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
+	if err := gate.Initialize(testwait.Context(t), nil); err != nil {
+		t.Fatalf("initialize the role delivery gate: %v", err)
+	}
+	var reservations atomic.Int32
+	serveKeptControllerDelivery(t, client, gate, func(req bus.ControllerDeliveryReserveRequest) {
+		if req.SessionID == holder {
+			reservations.Add(1)
+		}
+	})
+	return gate, &reservations
+}
+
+// admitRoutineForwards turns the controller delivery gate on for both of the rig's listeners and
+// serves admission from a gate on a migrated Dispatch database, standing in for the Dispatch
+// worker. With the gate off a listener forwards no routine Dispatch copy
+// (checkRoleForwardDelivery), so a routine notice could never reach an ordinary holder.
+func (r *hourRig) admitRoutineForwards() {
+	r.t.Helper()
+	enableRoleFixtureAtomicPublishing(r.t, r.client())
+	gate := dispatchstore.NewControllerDeliveryGate(migratedDispatchDatabase(r.t).Pool)
+	if err := gate.Initialize(r.ctx, nil); err != nil {
+		r.t.Fatalf("initialize the role delivery gate: %v", err)
+	}
+	serveKeptControllerDelivery(r.t, r.client(), gate)
+	for _, l := range r.listeners {
+		l.cfg.controllerDeliveryGate = true
+		l.rewire(r.t)
+	}
+}
+
+// storedForward is a copy the stream stored on a session's agent subject: the envelope, the
+// Nats-Msg-Id it was stored under and the admission epoch it carries.
+type storedForward struct {
+	stored bus.StoredMessage
+	item   contracts.Envelope
+	msgID  string
+	epoch  string
+}
+
+func decodeStoredForward(t *testing.T, stored bus.StoredMessage) storedForward {
+	t.Helper()
+	var headers natsgo.Header
+	if len(stored.HeaderBlock) != 0 {
+		var err error
+		if headers, err = natsgo.DecodeHeadersMsg(stored.HeaderBlock); err != nil {
+			t.Fatalf("decode the broker headers stored at %d on %s: %v", stored.Sequence, stored.Subject, err)
+		}
+	}
+	forward := storedForward{stored: stored, msgID: headers.Get(natsgo.MsgIdHdr), epoch: headers.Get(bus.ControllerDeliveryEpochHeader)}
+	if err := json.Unmarshal(stored.Data, &forward.item); err != nil {
+		t.Fatalf("decode the copy stored at %d on %s: %v", stored.Sequence, stored.Subject, err)
+	}
+	return forward
+}
+
+// awaitStoredForward waits for the stream to store a copy on subject and returns the newest one.
+func awaitStoredForward(t *testing.T, client *bus.Client, subject, what string) storedForward {
+	t.Helper()
+	ctx := testwait.Context(t)
+	return decodeStoredForward(t, testwait.Until(t, what, func() (bus.StoredMessage, bool) {
+		stored, err := client.LastStoredMessage(ctx, subject)
+		return stored, err == nil
+	}))
+}
+
+// storedRoleForwards is every copy the stream holds on subject, oldest first, decoded.
+func storedRoleForwards(t *testing.T, client *bus.Client, subject string) []storedForward {
+	t.Helper()
+	copies, err := readStored(testwait.Context(t), client, subject)
+	if err != nil {
+		t.Fatalf("read the copies stored on %s: %v", subject, err)
+	}
+	forwards := make([]storedForward, 0, len(copies))
+	for _, stored := range copies {
+		forwards = append(forwards, decodeStoredForward(t, stored))
+	}
+	return forwards
+}
+
+// requireOneAdmittedForward checks that handed, the drain's forward of a routine kept copy to the
+// ordinary holder, went through admission under the holder's current epoch, and that once the
+// drain is idle the holder's subject holds that one copy from one guarded attempt.
+func requireOneAdmittedForward(t *testing.T, harness listenerDeliveryHarness, cfg *listenerDeliveryHandlerConfig, gate *dispatchstore.ControllerDeliveryGate, role, holder string, handed storedForward, reservations *atomic.Int32) {
+	t.Helper()
+	state, err := gate.State(testwait.Context(t), holder)
+	if err != nil || state.Epoch == 0 || state.Controller || state.Pending {
+		t.Fatalf("read the ordinary holder %s's confirmed membership: %+v, %v", holder, state, err)
+	}
+	if want := fmt.Sprint(state.Epoch); handed.epoch != want {
+		t.Fatalf("the forward carries admission epoch %q, want %q: a routine copy reaches an ordinary holder through admission", handed.epoch, want)
+	}
+	awaitKeptHandoversIdle(t, cfg, role)
+	if copies := storedRoleForwards(t, harness.client, handed.stored.Subject); len(copies) != 1 {
+		t.Fatalf("%s holds %d copies once the drain is idle, want the one forward of the kept copy", handed.stored.Subject, len(copies))
+	}
+	if attempts := reservations.Load(); attempts != 1 {
+		t.Fatalf("guarded forward attempts to %s = %d, want exactly one", holder, attempts)
 	}
 }
 
@@ -1157,6 +1287,39 @@ type keptUnderAClaim struct {
 	nth   int32
 	keeps atomic.Int32
 	claim func()
+
+	mu        sync.Mutex
+	automatic []string
+}
+
+// PublishAutomaticEnvelope and PublishAutomaticEnvelopeUntil record the dedupe key of each copy
+// the outbox stored through admission: its own handover of a routine role copy
+// (publishAutomaticCopy), which the listener's drain's forwards on the same subject are not.
+func (p *keptUnderAClaim) PublishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep bus.Keep) (bus.StoredAck, error) {
+	ack, err := p.Client.PublishAutomaticEnvelope(ctx, session, subject, item, messageID, keep)
+	p.recordAutomatic(item, err)
+	return ack, err
+}
+
+func (p *keptUnderAClaim) PublishAutomaticEnvelopeUntil(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep bus.Keep, deadline func() time.Time) (bus.StoredAck, error) {
+	ack, err := p.Client.PublishAutomaticEnvelopeUntil(ctx, session, subject, item, messageID, keep, deadline)
+	p.recordAutomatic(item, err)
+	return ack, err
+}
+
+func (p *keptUnderAClaim) recordAutomatic(item contracts.Envelope, err error) {
+	if err != nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.automatic = append(p.automatic, item.DedupeKey)
+}
+
+func (p *keptUnderAClaim) automaticKeys() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.automatic)
 }
 
 func (p *keptUnderAClaim) WindowUntil(deadline func() time.Time) bus.Sender {
@@ -1216,9 +1379,16 @@ func keptRoleCopies(t *testing.T, client *bus.Client, role string) []contracts.E
 	}
 }
 
+// Both copies are routine role copies of a person's message (classifyOutboxRoleCopy), so the
+// drain's forward and the outbox's own handover each store theirs through admission: the gate is
+// on for the listener and for the outbox, and a reservation server stands in for the Dispatch
+// worker. What each forwarder stored is read from the holder's subject and the outbox's record of
+// its own admitted handovers.
 func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
+	enableRoleFixtureAtomicPublishing(t, harness.client)
+	harness.config.controllerDeliveryGate = true
 	const (
 		role   = "kept-past-the-drains-cursor"
 		holder = "ses_past_the_drains_cursor"
@@ -1227,8 +1397,10 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	taken := takenForwards(t, harness, holder)
 	database := migratedDispatchDatabase(t)
+	_, reservations := keptRoleAdmission(t, harness.client, database, holder)
 	broker := events.NewBroker()
 	ctx := context.Background()
+	subject := contracts.LegacyAgentSubject(holder)
 
 	publisher := &keptUnderAClaim{Client: harness.client, nth: 2, claim: func() {
 		lane.register(t, holder)
@@ -1238,14 +1410,16 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	}}
 
 	first := outboxRoleEvent(t, database, broker, key, role)
-	runOutboxThrough(t, harness, database, broker, publisher, nil)
+	runOutboxWithRoleWake(t, harness, database, broker, publisher, nil, true, func(deps *outbox.Deps) { deps.ControllerDeliveryGate = true })
 	testwait.Eventually(t, "Dispatch's outbox to publish the first event of an unheld role", func() bool {
 		return publishedEventAt(t, database, first.ID) != nil
 	})
 	firstKept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", first.ID))
 	lane.register(t, holder)
 	lane.claim(t, holder, role)
-	lane.await(t, 1)
+	if forward := awaitStoredForward(t, harness.client, subject, "the drain's forward of "+firstKept.EventID+" to reach the holder's broker subject"); forward.item.EventID != firstKept.EventID {
+		t.Fatalf("the holder's subject first stored event %q, want the drain's forward of the kept %q", forward.item.EventID, firstKept.EventID)
+	}
 	awaitKeptHandoversIdle(t, lane.deps.delivery, role)
 	var drained bus.StoredKeptRoleCursor
 	testwait.Eventually(t, "the listener's drain to write role "+role+"'s cursor", func() bool {
@@ -1293,7 +1467,16 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 		t.Fatalf("role %s's kept lane holds %+v, want the copy the drain walked (%s) and then the copy the outbox kept for %s, each as its sender sent it with no kept_at of its own",
 			role, onTheLane, firstKept.EventID, secondKey)
 	}
-	if keys := lane.keys(); len(keys) != 1 || keys[0] != roleForwardDedupePrefix+firstKept.DedupeKey {
-		t.Fatalf("the listener's drain forwarded %v, want the first copy alone: the second reached the holder from the outbox's own handover", keys)
+	outboxKeys := publisher.automaticKeys()
+	var drainKeys []string
+	for _, forward := range storedRoleForwards(t, harness.client, subject) {
+		if !slices.Contains(outboxKeys, forward.item.DedupeKey) {
+			drainKeys = append(drainKeys, forward.item.DedupeKey)
+		}
+	}
+	if len(drainKeys) != 1 || drainKeys[0] != roleForwardDedupePrefix+firstKept.DedupeKey ||
+		!slices.Equal(outboxKeys, []string{roleForwardDedupePrefix + secondKey}) || reservations.Load() != 2 {
+		t.Fatalf("the listener's drain forwarded %v and the outbox's handover %v, in %d guarded forward attempts, want the drain's forward of the first copy alone: the second reached the holder from the outbox's own handover",
+			drainKeys, outboxKeys, reservations.Load())
 	}
 }
