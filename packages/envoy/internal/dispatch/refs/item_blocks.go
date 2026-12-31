@@ -1363,7 +1363,7 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
 		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
 		from p
-		left join refs r on r.from_kind = $6 and r.from_id = p.owner_id::text and `+isNamedTarget+`
+		left join refs r on r.from_kind = $6 and r.from_id = any(array[p.owner_id::text]) and `+isNamedTarget+`
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
 }

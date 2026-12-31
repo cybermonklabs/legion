@@ -194,7 +194,7 @@ const isNamedTarget = `(r.to_kind, r.to_id) >= (p.to_kind, p.to_id)
 		  and (r.to_kind, r.to_id) <= (p.to_kind, p.to_id)
 		  and (r.to_id || '') = p.to_id`
 
-const isNamedReference = `r.from_kind = p.from_kind and r.from_id = p.from_id and ` + isNamedTarget
+const isNamedReference = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and ` + isNamedTarget
 
 func (r Replacement) queueDropped(b *store.WriteBatch) {
 	if len(r.dropped) == 0 {

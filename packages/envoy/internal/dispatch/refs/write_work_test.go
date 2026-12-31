@@ -27,23 +27,32 @@ type listedWrite struct {
 	links                     int
 }
 
+type otherDocuments struct {
+	count int
+	named string
+}
+
+var namingEightEach = otherDocuments{2000, "1, 2, 3, 4, 5, 6, 7, 8"}
+
 func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, stored := range []struct {
 		name        string
 		links, most int
+		others      otherDocuments
 		statistics  bool
 		control     func(listedWrite) explaintest.Statement
 	}{
-		{"a long list with statistics", 1500, 1500 * 1500 / 10, true, listedWrite.deleteNamingItsDocumentByAConstant},
-		{"a long list without statistics", 1500, 1500 * 1500 / 10, false, nil},
-		{"a short list with statistics", 8, 500, true, nil},
-		{"a short list without statistics", 8, 500, false, listedWrite.deleteReadThroughItsTargets},
+		{"a long list with statistics", 1500, 1500 * 1500 / 10, namingEightEach, true, listedWrite.deleteNamingItsDocumentByAConstant},
+		{"a long list without statistics", 1500, 1500 * 1500 / 10, namingEightEach, false, nil},
+		{"a short list with statistics", 8, 500, namingEightEach, true, nil},
+		{"a short list without statistics", 8, 500, namingEightEach, false, listedWrite.deleteReadThroughItsTargets},
+		{"a short list without statistics among 20,000 rows of others", 8, 500, otherDocuments{10000, "1, 5"}, false, listedWrite.deleteComparingEachColumn},
 	} {
 		t.Run(stored.name, func(t *testing.T) {
 			t.Parallel()
-			write := seedListedWrite(t, ctx, stored.links, stored.statistics)
+			write := seedListedWrite(t, ctx, stored.links, stored.others, stored.statistics)
 			for _, part := range []struct {
 				name  string
 				sent  []explaintest.Statement
@@ -94,6 +103,16 @@ func (w listedWrite) deleteNamingItsDocumentByAConstant() explaintest.Statement 
 	`, Args: []any{w.document, blockIDs, kinds, toKinds, toIDs}}
 }
 
+func (w listedWrite) deleteComparingEachColumn() explaintest.Statement {
+	_, _, toKinds, toIDs := pairColumns(listedPairs(1, w.links))
+	return explaintest.Statement{SQL: `
+		with p as materialized (
+			select 'artifact'::text as from_kind, $1::text as from_id, named.* from unnest($2::text[], $3::text[]) as named (to_kind, to_id))
+		delete from refs r using p
+		where r.from_kind = p.from_kind and r.from_id = p.from_id and r.to_kind = p.to_kind and r.to_id = p.to_id
+	`, Args: []any{w.document, toKinds, toIDs}}
+}
+
 func (w listedWrite) deleteReadThroughItsTargets() explaintest.Statement {
 	_, _, _, toIDs := pairColumns(listedPairs(1, w.links))
 	return explaintest.Statement{SQL: `
@@ -106,7 +125,7 @@ var listedTables = map[string]string{
 	"comment_blocks": "comment_id", "comment_block_refs": "comment_id",
 }
 
-func seedListedWrite(t *testing.T, ctx context.Context, links int, statistics bool) listedWrite {
+func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherDocuments, statistics bool) listedWrite {
 	t.Helper()
 	write := listedWrite{database: storetest.Open(t), at: time.Now().UTC().Truncate(time.Microsecond), links: links}
 	for table := range listedTables {
@@ -129,9 +148,9 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, statistics bo
 		_, err := tx.Exec(ctx, fmt.Sprintf(`
 			set local session_replication_role = replica;
 			create temporary table source on commit drop as
-				select '%[1]s'::text as id, n from generate_series(1, %[2]d) n
+				select md5('other document ' || d)::uuid::text as id, n from generate_series(1, %[5]d) d, unnest(array[%[6]s]) n
 				union all
-				select md5('other document ' || d)::uuid::text, n from generate_series(1, 2000) d, generate_series(1, 8) n;
+				select '%[1]s'::text, n from generate_series(1, %[2]d) n;
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 				select id::uuid, 'b' || n, id || '#b' || n, 'paragraph', '', '', 1, now() from source;
 			insert into document_block_texts (artifact_id, block_id, version, text)
@@ -149,10 +168,10 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, statistics bo
 				select id::uuid, 'b' || n, id || '#b' || n, 'issue', 'CORE-' || n, 'mentions' from source where id <> '%[1]s';
 			insert into refs (from_kind, from_id, to_kind, to_id)
 				select 'comment', case when id = '%[1]s' then '%[4]s' else id end, 'issue', 'CORE-' || n from source;
-		`, write.document, links, write.refKey, write.comment))
+		`, write.document, links, write.refKey, write.comment, others.count, others.named))
 		return err
 	}); err != nil {
-		t.Fatalf("store the document among 2,000 others: %v", err)
+		t.Fatalf("store the document among %d others: %v", others.count, err)
 	}
 	for table, source := range listedTables {
 		if !statistics {

@@ -538,6 +538,8 @@ With the document's id beside the list, that plan reads the document's rows and 
 Such a statement compares the target columns that end the key as one row, with `>=` and `<=`, and the target's id once more as an expression, as `isLinkOfItsBlock` and `isNamedTarget` do.
 On tables without statistics PostgreSQL rates an index on the target as highly as the primary key and takes it where it is smaller, and then reads the rows of every document that names the same target.
 Only the primary key serves the row comparison well, and a hash join of long lists uses the expression.
+Where the source alone precedes the target in the key, as in `refs`, the statement compares it with `= any(array[…])`, as `isNamedReference` does.
+With `=`, PostgreSQL can join the list and the key's index on the source alone, since both are in that order, and then compares each of the document's references with each entry.
 For the same reason a condition on an empty column that begins an index is written `num_nulls(column) = 1`, which no index serves.
 Where a statement must keep both the list and the stored rows, it takes a full join, as `recordRuleWrites` does, because PostgreSQL never runs one by comparing each row with each entry.
 
