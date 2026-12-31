@@ -335,7 +335,7 @@
     },
     "reach": {
       "must_not": "`reach` is above every number heard of under this `mailbox_id`.",
-      "has_to": "It is the highest one heard of and not reached. That holds after a reset too. The number of a copy that a reset dropped may count, and need not."
+      "has_to": "It is the highest one heard of and not reached. That holds after a reset too. The number of a copy that a reset dropped may count or not until the library hears of it anew, and counts from then on."
     },
     "after": {
       "must_not": "`after` is above a copy that was dropped, put off from an earlier connection, or never brought.",
@@ -346,7 +346,7 @@
       "has_to": "The first answer to a request counts, in either order of the two. The tries of one `list` are one call: the first definite answer to any try ends it, and settles only what that try carried. `unavailable`, `bad_request` and an answer that cannot be read end their own try alone. For two tries of `mail` or `receipt` the other rows decide."
     },
     "place": {
-      "must_not": "A receipt names a place that passes a copy which is not handled, refused with an answer, hidden, gone or under a saved gap, or a place without the `log_seq` of its own copy. It passes no copy that the host still has, also where the copy itself is gone or the mailbox was left meanwhile, and no message of which the library has heard and which the host has not got; only a gap may pass one that a dropped page alone has shown. Judged on arrival, by the model's own record.",
+      "must_not": "A receipt names a place that passes a copy which is not handled, refused with an answer, hidden, gone or under a saved gap, or a place without the `log_seq` of its own copy. It passes no copy that the host still has, also where the copy itself is gone or the mailbox was left meanwhile, and no message of which the library has heard and which the host has not got, until a page whose read went out after that word has gone over its number without showing it. Only a gap may pass one that a dropped page alone has shown. Judged on arrival, by the model's own record.",
       "has_to": "Once the first unfinished copy changes, a receipt names the new place. It goes at once when no receipt is open, without waiting for another copy. A place that was sent and that an answer shows lower goes again with growing pauses, and a place never sent goes at once also in such a pause. A wait that the service named holds each receipt. On a new connection whose first copy is still open, a receipt for a gap alone can leave the place out."
     },
     "handled": {
@@ -415,7 +415,7 @@
     },
     "stop": {
       "must_not": "After the host's word a further copy starts. The list ends. The program is gone before its presence has ended.",
-      "has_to": "The presence ends within the bound, and not before the open calls and the receipts have their answers, unless 5 seconds or less are left. With nothing to wait for it ends at once."
+      "has_to": "The presence ends within the bound, and not before the open calls and the receipts have their answers, unless 5 seconds or less are left. It need not wait for a receipt whose next try would come too late for the end. With nothing to wait for it ends at once."
     },
     "end for good": {
       "must_not": "Another try of a `list` goes out after the host's word, or anything but the repeated end after the end, before the host opens the session again.",
@@ -3787,6 +3787,19 @@
         { "at": 20, "do": "live", "works": false },
         { "at": 21, "do": "store", "kinds": ["plain"] },
         { "at": 3750, "do": "live", "works": true }
+      ]
+    },
+    {
+      "name": "a confirmed gap comes back while the place stays lower",
+      "why": "rules 5 and 9: a receipt for a gap goes at once in the pause of a place, and one that repeats it waits",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 10, "do": "place_stays", "for": 900 },
+        { "at": 12, "do": "store", "kinds": ["plain"] },
+        { "at": 14, "do": "note_gap", "name": "lost" },
+        { "at": 14.05, "do": "moment", "name": "a" },
+        { "at": 100, "do": "restore", "store": "records", "to": "a", "identity": "same" },
+        { "at": 1000, "do": "store", "kinds": ["plain"] }
       ]
     },
     {

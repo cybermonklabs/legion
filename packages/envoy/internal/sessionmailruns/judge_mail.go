@@ -91,11 +91,13 @@ type mailKnown struct {
 	mayKeep    map[string]bool
 	namedAgain map[string]bool
 	confirms   map[string]bool
-	receiptAt  time.Time
-	finished   map[string]string
-	refusals   map[string]*refusalOwed
-	putOffAt   map[string]time.Time
-	highest    uint64
+	// everConfirmed are the gaps that a receipt of this program has ever named: one that the service names again is not new.
+	everConfirmed map[string]bool
+	receiptAt     time.Time
+	finished      map[string]string
+	refusals      map[string]*refusalOwed
+	putOffAt      map[string]time.Time
+	highest       uint64
 	// mayBeHighest is a number that only a dropped page has shown: it may count in at_host or not (HB13).
 	mayBeHighest uint64
 	// behindHoles counts the live copies behind one that the library has not got: it counts them as dropped or not.
@@ -355,7 +357,7 @@ type refusedAs struct {
 
 func newMailKnown() mailKnown {
 	return mailKnown{refusedAs: map[refusedAs]bool{}, others: map[boxCall]*otherRow{}, glimpsed: map[string]bool{}, lostUpTo: map[string]uint64{}, numberedTo: map[uint64]string{}, showsAt: map[uint64]string{}, passedAt: map[uint64]string{}, mayTell: map[string]bool{}, shownIn: map[inBox][]uint64{}, broughtIn: map[inBox][]uint64{}, unread: map[inBox]unread{}, shownAs: map[string]uint64{}, goneOver: map[string]bool{}, heardIn: map[string]uint64{}, movesAt: map[string]int{}, mayTake: map[string]native.SessionPlace{}, left: map[string]bool{}, givenBox: map[string]string{}, heardAs: map[string]uint64{}, forgets: map[string]bool{}, mayGive: map[string]native.SessionPlace{}, floorAt: map[string]native.SessionPlace{}, sentEver: map[string]uint64{}, waitOf: map[string][2]time.Time{}, backsAt: map[string]int{}, said: map[string]map[string]uint64{}, cameBack: map[string]uint64{},
-		gaps: map[string]gapStands{}, gapAs: map[string]native.SessionMailPageGap{}, overAt: map[string]time.Time{}, readNumber: map[string]int{}, keptUntil: map[string]int{}, mayKeep: map[string]bool{}, namedAgain: map[string]bool{}, confirms: map[string]bool{}, finished: map[string]string{},
+		gaps: map[string]gapStands{}, gapAs: map[string]native.SessionMailPageGap{}, overAt: map[string]time.Time{}, readNumber: map[string]int{}, keptUntil: map[string]int{}, mayKeep: map[string]bool{}, namedAgain: map[string]bool{}, confirms: map[string]bool{}, everConfirmed: map[string]bool{}, finished: map[string]string{},
 		refusals: map[string]*refusalOwed{}, putOffAt: map[string]time.Time{}, reset: true,
 	}
 }
@@ -1349,7 +1351,7 @@ func (w *world) wasShownAndFinished(seq uint64) bool {
 
 func (w *world) judgeReceipt(c call) {
 	for _, g := range c.receipt.Gaps {
-		w.confirms[gapName(g.GapID)] = true
+		w.confirms[gapName(g.GapID)], w.everConfirmed[gapName(g.GapID)] = true, true
 		delete(w.namedAgain, gapName(g.GapID))
 	}
 	w.backsAt[c.requestID], w.movesAt[c.requestID] = len(w.backsTo), w.moves

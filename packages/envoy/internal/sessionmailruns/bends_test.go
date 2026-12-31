@@ -267,6 +267,12 @@ var bentFlaws = []flaw{
 		word.Since = word.Since.Add(time.Minute)
 		return true
 	}}},
+	{name: "names no time since when a wish waits", statement: "standstill", says: "that a change has had no answer since", script: "a topic that cannot be judged for long", bend: bend{tell: func(_ *sample, word *runs.Told) bool {
+		if word.Kind == runs.ToldChangesSilent {
+			word.Since = time.Time{}
+		}
+		return true
+	}}},
 	{name: "keeps to itself what a topic leaves out", statement: "save", says: "left out, and it leaves out", script: "topics", bend: bend{save: func(_ *sample, news *runs.News) bool {
 		if news.List != nil {
 			news.List.LeavesOut = nil

@@ -210,7 +210,11 @@ func (w *world) judgeTold(t Told) {
 				first = at
 			}
 		}
-		if t.Since.Sub(first).Abs() > sinceSlack && !slices.ContainsFunc(t.Topics, func(topic string) bool { return t.Since.Sub(w.madeAt[topic]).Abs() <= sinceSlack }) {
+		isOwn := func(topic string) bool {
+			at, made := w.madeAt[topic]
+			return made && t.Since.Sub(at).Abs() <= sinceSlack
+		}
+		if t.Since.Sub(first).Abs() > sinceSlack && !slices.ContainsFunc(t.Topics, isOwn) {
 			w.fail("standstill", "the host hears that a change has had no answer since %s, and it was %s", t.Since.Sub(w.begin), first.Sub(w.begin))
 		}
 	case ToldChangesAnswered:

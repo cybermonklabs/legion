@@ -251,8 +251,9 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 			w.dropsPage(c, a.page)
 		}
 		if first && c.receipt != nil && a.places != nil && p.open != nil && p.open.receipt != nil && p.open.receipt.MailboxID == c.receipt.MailboxID && p.open.receipt.Places[sessionID] == c.receipt.Places[sessionID] && len(p.open.receipt.Gaps) == len(c.receipt.Gaps) {
-			w.hearsPlace(c, a.places)
-			w.olderAnswered = p.open.requestID
+			if w.hearsPlace(c, a.places) {
+				w.olderAnswered = p.open.requestID
+			}
 		}
 		if first && a.heartbeat != nil && a.heartbeat.Mail != nil && a.heartbeat.Mail.MailboxID == w.box && a.heartbeat.Mail.Newest[sessionID] > w.number {
 			w.mayRead, w.mayReach = true, max(w.mayReach, a.heartbeat.Mail.Newest[sessionID])

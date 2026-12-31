@@ -99,6 +99,7 @@ const (
 	strikesTheNewestAlone                  = "strikes the newest wish of a topic alone"
 	dropsAPassedRefusal                    = "drops a refusal once a page has gone over its number"
 	takesEndedForAnAnswer                  = "takes ended for an answer to a list that ends nothing"
+	hurriesForEachGap                      = "confirms a gap at once in a pause, also one that it has confirmed before"
 	confirmsWithoutAPause                  = "confirms a removal at once each time it is named again"
 	saysNothingIsMissingBesideADroppedCopy = "says that nothing is missing while a dropped copy waits for its page"
 	letsANamelessCopyHoldNothing           = "lets a late copy without a readable id hold nothing"
@@ -523,6 +524,7 @@ var flaws = []flaw{
 	{name: takesAFollowForAnExcuse, statement: "told", says: "changed_elsewhere", script: "a follow waits while another program takes the topic off"},
 	{name: goesBackAtALiveCopy, statement: "read", says: "no read goes out, though the library is at", script: "a late copy leads back to the old mailbox", call: "live 1", fault: "live_late"},
 	{name: tellsAGapAgain, statement: "gap", says: "which no page has brought or which it has saved", script: "a gap comes back while a read is owed"},
+	{name: hurriesForEachGap, statement: "waits", says: "before its time", script: "a confirmed gap comes back while the place stays lower"},
 	{name: passesOverAGapThatComesBack, statement: "gap", says: "no receipt confirms gap", script: "a gap comes back while a read is owed"},
 	{name: learnsALogByMailAlone, statement: "handled", says: "names nothing as handled", script: "the log is lost behind a follow"},
 	{name: waitsInTheRepair, statement: "place", says: "no receipt names the place", script: "two programs with other rights"},

@@ -265,7 +265,7 @@ func (w *world) tryOfThisList(c call) bool {
 }
 
 func (w *world) stepsForward(c call) bool {
-	isNew := func(g native.SessionGapID) bool { return !w.confirms[gapName(g.GapID)] }
+	isNew := func(g native.SessionGapID) bool { return !w.everConfirmed[gapName(g.GapID)] }
 	return c.list != nil && w.afterFollow || w.replacesOpenList(c) || c.receipt != nil && w.paceOf(c.verb).repairs &&
 		(slices.ContainsFunc(c.receipt.Gaps, isNew) || c.receipt.Places[sessionID].Seq > w.sentHighest)
 }

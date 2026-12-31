@@ -1968,6 +1968,9 @@ func (c *sample) sendReceipt() {
 	if ok && c.receipt.repair && place.seq > c.sent && !c.is(waitsInTheRepair) && (!c.receipt.named || c.is(repairsInANamedWait)) {
 		c.receipt.notYet = time.Time{}
 	}
+	if c.is(hurriesForEachGap) && c.receipt.repair && !c.receipt.named && slices.Contains(slices.Collect(maps.Values(c.gaps)), gapSaved) {
+		c.receipt.notYet = time.Time{}
+	}
 	if !c.receipt.may() {
 		return
 	}

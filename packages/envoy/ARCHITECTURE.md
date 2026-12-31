@@ -1817,7 +1817,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Its own tests play every script on a sample client, and one in 127 of the runs with a fault.
   Where the list leaves two ways, a client that takes the other one plays one in 17 of its runs.
   They also give the sample one defect at a time, which the statement that is for it has to find.
-  The test argument `-every` plays all of these runs, with each fault at each call, save, item of the host and live copy where it changes something, but for the heartbeats after a script's first hour, and a run whose fault changed nothing fails.
+  The test argument `-every` plays all of these runs, with each fault at each call, save, item of the host and live copy where it changes something, but for the heartbeats after a script's first hour.
+  A run that misses its fault fails, and one whose fault changes nothing of what happens is skipped.
 
 - `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
   A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish.
