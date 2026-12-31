@@ -45,7 +45,7 @@ func TestStoreContract(t *testing.T) {
 	t.Run("a spoiled value", func(t *testing.T) { spoiledValues(t, r, client) })
 	t.Run("groups", func(t *testing.T) {
 		storetest.TestGroups(t, func(t *testing.T) (roleservice.GroupRecords, func(roleservice.Groups)) {
-			return open(t, groupsStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
+			return open(t, groupsStream, copyStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
 		})
 	})
 	t.Run("presence", func(t *testing.T) {

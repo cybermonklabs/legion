@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Open opens every store of the role service over a connection, and starts to follow the leases until the
@@ -22,6 +25,8 @@ import (
 //
 // It makes no store. It is an error if one is missing, if one would drop a message or an outcome before
 // its time, if one could not put back a value that was spoiled, or if nobody could delete what has to end there.
+// Of the two stores of the groups' records one can be away, and is used once it is there again. It is an error
+// while the first of them says that the records are not written yet (topology.RoleGroupKeysMetadataKey).
 func Open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	stores, end, err := open(ctx, conn, calls, seen, signals, logger)
 	if err != nil {
@@ -36,39 +41,30 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 		return roleservice.Stores{}, nil, err
 	}
 	buckets := map[string]*Bucket{}
-	for _, name := range []string{
-		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket, bus.RoleGroupsBucket,
-		native.PresenceBucket, bus.PrivateProjectsBucket,
-	} {
+	for _, stream := range topology.RoleServiceStreams() {
+		name, isBucket := strings.CutPrefix(stream, "KV_")
+		if !isBucket || slices.Contains(groupBuckets[:], name) {
+			continue
+		}
 		if buckets[name], err = openBucket(ctx, conn, name, signals, logger); err != nil {
 			return roleservice.Stores{}, nil, err
 		}
-	}
-	for _, name := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleOutcomesBucket} {
 		info, err := buckets[name].info(ctx)
-		if err != nil {
-			return roleservice.Stores{}, nil, err
-		}
-		switch config := info.Config; {
-		case config.MaxMsgsPerSubject < KeptValues && name != bus.RoleOutcomesBucket:
-			err = fmt.Errorf("bucket %s keeps %d values of a key, not %d (max_msgs_per_subject)", name, config.MaxMsgsPerSubject, KeptValues)
-		case config.AllowRollup:
-			err = fmt.Errorf("bucket %s lets one message delete others (allow_rollup_hdrs)", name)
-		case config.AllowMsgTTL:
-			err = fmt.Errorf("bucket %s lets a message end before its time (allow_msg_ttl)", name)
-		case config.DenyPurge && name != bus.RoleOutcomesBucket:
-			err = fmt.Errorf("bucket %s lets nobody delete a key (deny_purge)", name)
+		if err == nil {
+			err = unfit(name, info.Config)
 		}
 		if err != nil {
 			return roleservice.Stores{}, nil, err
 		}
 	}
-	outcomes, err := buckets[bus.RoleOutcomesBucket].info(ctx)
+	groups, err := openGroups(ctx, conn, seen, signals, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	if age := outcomes.Config.MaxAge; age != rolelease.CopyAge {
-		return roleservice.Stores{}, nil, fmt.Errorf("bucket %s keeps an outcome for %s, not for %s", bus.RoleOutcomesBucket, age, rolelease.CopyAge)
+	for _, name := range []string{native.PresenceBucket, bus.PrivateProjectsBucket} {
+		if buckets[name], err = openBucket(ctx, conn, name, signals, logger); err != nil {
+			return roleservice.Stores{}, nil, err
+		}
 	}
 	mail := jsstore.New(conn)
 	if err := mail.Check(ctx); err != nil {
@@ -77,7 +73,7 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 	if _, err := streamInfo(ctx, conn, bus.Stream, ""); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	buckets[bus.RoleLeasesBucket].ask, buckets[bus.RoleGroupsBucket].ask = seen.ask, seen.groups.Ask
+	buckets[bus.RoleLeasesBucket].ask = seen.ask
 	held, err := follow(ctx, buckets[bus.RoleLeasesBucket], seen, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
@@ -89,9 +85,29 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 		Held:      held,
 		Mail:      mail,
 		MaxAnswer: int(conn.MaxPayload()),
-		Groups:    groups{buckets[bus.RoleGroupsBucket], seen},
+		Groups:    groups,
 		Presence:  presences{buckets[native.PresenceBucket], js, logger},
 		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
 		Notices:   notices{js, calls},
 	}, held.end, nil
+}
+
+func unfit(bucket string, config jetstream.StreamConfig) error {
+	outcomes := bucket == bus.RoleOutcomesBucket
+	switch {
+	case config.MaxMsgsPerSubject < KeptValues && !outcomes:
+		return fmt.Errorf("bucket %s keeps %d values of a key, not %d (max_msgs_per_subject)", bucket, config.MaxMsgsPerSubject, KeptValues)
+	case config.AllowRollup:
+		return fmt.Errorf("bucket %s lets one message delete others (allow_rollup_hdrs)", bucket)
+	case config.AllowMsgTTL:
+		return fmt.Errorf("bucket %s lets a message end before its time (allow_msg_ttl)", bucket)
+	case config.DenyPurge && !outcomes:
+		return fmt.Errorf("bucket %s lets nobody delete a key (deny_purge)", bucket)
+	case outcomes && config.MaxAge != rolelease.CopyAge:
+		return fmt.Errorf("bucket %s keeps an outcome for %s, not for %s", bucket, config.MaxAge, rolelease.CopyAge)
+	case bucket == bus.RoleGroupsBucket && config.Metadata[topology.RoleGroupKeysMetadataKey] == topology.RoleGroupKeysUnwritten:
+		return fmt.Errorf("bucket %s has no records of the groups yet, and whoever installs it still has to write them (%s is %s)",
+			bucket, topology.RoleGroupKeysMetadataKey, topology.RoleGroupKeysUnwritten)
+	}
+	return nil
 }

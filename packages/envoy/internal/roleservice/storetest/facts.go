@@ -185,6 +185,8 @@ func (w groups) Read(context.Context) (roleservice.Groups, error) {
 	return answer, nil
 }
 
+func (groups) MakeWhole(context.Context) error { return nil }
+
 type presences struct{ *World }
 
 func (w presences) Read(_ context.Context, session, process string) (rolelease.Presence, error) {

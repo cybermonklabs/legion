@@ -19,7 +19,7 @@ type Call struct{ Name, Key string }
 // Writes says whether the call changes the store.
 func (c Call) Writes() bool {
 	_, does, _ := strings.Cut(c.Name, ".")
-	return slices.Contains([]string{"Write", "Delete", "Put", "End", "EndStray", "Store", "Push", "Take"}, does)
+	return slices.Contains([]string{"Write", "Delete", "Put", "End", "EndStray", "Store", "Push", "Take", "MakeWhole"}, does)
 }
 
 // Hook decides what becomes of a call. do makes the call and says whether it failed. The engine gets the
@@ -124,6 +124,10 @@ type aroundGroups struct {
 
 func (g aroundGroups) Read(ctx context.Context) (roleservice.Groups, error) {
 	return around(ctx, g.hook, Call{Name: "Groups.Read"}, func() (roleservice.Groups, error) { return g.GroupRecords.Read(ctx) })
+}
+
+func (g aroundGroups) MakeWhole(ctx context.Context) error {
+	return g.hook(ctx, Call{Name: "Groups.MakeWhole"}, func() error { return g.GroupRecords.MakeWhole(ctx) })
 }
 
 type aroundPresence struct {
