@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -139,6 +140,13 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 	apitest.SeedPeople(t, database, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "PRIV")
 	apitest.SeedExec(t, database, "PRIV made private", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+	apitest.CreateTestProject(t, handler, "PUB")
+	for _, project := range []string{"PUB", "PRIV"} {
+		apitest.CreatedIssue(t, project, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": project, "title": "Issue in " + project, "force": true}, "alice"))
+	}
+	apitest.WriteHeadOnBase(t, database, "acme/widgets", 17, "0123456789abcdef0123456789abcdef01234567", "open", "PUB-1", "main")
+	apitest.SeedExec(t, database, "the stored head names the private issue", `update pull_request_heads set title='fix PRIV-1' where repo='acme/widgets' and number=17`)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	first := now.Add(-32 * 24 * time.Hour)
 	bot := mergebotstore.New(database.Pool)
@@ -150,16 +158,24 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 		t.Fatalf("record first group: %t %v", recorded, err)
 	}
 	floor := g
-	floor.ID, floor.PassAt, floor.BaseSHA, floor.Members = uuid.Must(uuid.NewV7()), now.Add(-31*24*time.Hour), "floor", nil
+	floor.ID, floor.PassAt, floor.BaseSHA = uuid.Must(uuid.NewV7()), now.Add(-31*24*time.Hour), "floor"
+	floor.Members = []mergebot.Member{{
+		Number: 17, Head: "0123456789abcdef0123456789abcdef01234567",
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-1", Project: "PUB", BoardRank: "public-rank"},
+	}}
 	floor.Judgement = storetest.Judgement(t, database.Pool, floor.PassAt)
 	if recorded, err := bot.RecordGroup(t.Context(), floor); err != nil || !recorded {
 		t.Fatalf("record carried group: %t %v", recorded, err)
 	}
 	stagingID := uuid.Must(uuid.NewV7())
+	members, err := json.Marshal(floor.Members)
+	if err != nil {
+		t.Fatal(err)
+	}
 	apitest.SeedExec(t, database, "active staging from the carried proposal", `insert into merge_bot_stagings
-		(repo,id,group_id,base_sha,members,commits,started_at)
-		values ($1,$2,$3,'floor','[{"number":17,"head":"0123456789abcdef0123456789abcdef01234567"}]','[]',$4)`,
-		g.Repo, stagingID, floor.ID, now.Add(-29*24*time.Hour))
+		(repo,id,group_id,base_sha,members,commits,started_at,retried)
+		values ($1,$2,$3,'floor',$4,'[]',$5,'["//private:retry_test"]')`,
+		g.Repo, stagingID, floor.ID, members, now.Add(-29*24*time.Hour))
 	latest := floor
 	latest.ID, latest.PassAt, latest.BaseSHA = uuid.Must(uuid.NewV7()), now, "latest"
 	latest.Judgement = storetest.Judgement(t, database.Pool, now)
@@ -181,7 +197,7 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 		Rank              *delivery.MergeBotRankV2ForTest `json:"rank"`
 		HistoryIncomplete bool                            `json:"history_incomplete"`
 	}
-	const path = "/api/v2/merge-bot/first-readiness?repo=acme/widgets&numbers=7,8,9"
+	const path = "/api/v2/merge-bot/first-readiness?repo=acme/widgets&numbers=7,8,9,17"
 	expiredStart := url.QueryEscape(floor.PassAt.Format(time.RFC3339Nano))
 	apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, path+"&at="+expiredStart, nil, "alice"),
 		http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
@@ -200,8 +216,8 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 			t.Fatal(err)
 		}
-		if len(answer.FirstReadiness) != 2 || !answer.FirstGroupAt.Equal(first) {
-			t.Fatalf("first readiness as %s = %+v, want two requested rows and first group at %s", login, answer, first)
+		if len(answer.FirstReadiness) != 3 || !answer.FirstGroupAt.Equal(first) {
+			t.Fatalf("first readiness as %s = %+v, want three requested rows and first group at %s", login, answer, first)
 		}
 		if answer.GroupAt == nil || answer.GroupAt.ID != floor.ID.String() || len(answer.ActiveStagings) != 1 ||
 			answer.ActiveStagings[0].ID != stagingID.String() {
@@ -216,6 +232,19 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 		}
 		if expired.Number != 8 || expired.FirstReadyAt != nil || !expired.HistoryIncomplete {
 			t.Errorf("first readiness of #8 as %s = %+v, want incomplete history without a new first time", login, expired)
+		}
+		attributed := answer.FirstReadiness[2]
+		staging := answer.ActiveStagings[0]
+		if attributed.Number != 17 || attributed.Rank == nil || len(answer.GroupAt.Members) != 1 || len(staging.Members) != 1 {
+			t.Fatalf("first readiness as %s lacks the attributed pull request or its group and staging", login)
+		}
+		for _, rank := range []delivery.MergeBotRankV2ForTest{*attributed.Rank, answer.GroupAt.Members[0].Rank, staging.Members[0].Rank} {
+			if login == "alice" && rank.BoardRank != "public-rank" || login == "bob" && (rank.IssueKey != "" || rank.BoardRank != "") {
+				t.Errorf("rank of the attributed pull request as %s = %+v", login, rank)
+			}
+		}
+		if login == "alice" && !slices.Equal(staging.Retried, []string{"//private:retry_test"}) || login == "bob" && len(staging.Retried) != 0 {
+			t.Errorf("staging retries as %s = %v", login, staging.Retried)
 		}
 	}
 }

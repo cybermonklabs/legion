@@ -23,7 +23,8 @@ func (s *Server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 	if !mergeBotKeepsDay(w, r, day, s.Clock().Now()) {
 		return
 	}
-	if _, err := s.ReadyPool(); err != nil {
+	pool, err := s.ReadyPool()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -37,9 +38,14 @@ func (s *Server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	sight, err := readMergeBotSight(r.Context(), pool, viewer, repo, mergeBotGroupPulls(groups), nil)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	answer := mergeBotGroupsV2{Groups: make([]mergeBotGroupV2, len(groups))}
 	for k, group := range groups {
-		answer.Groups[k] = mergeBotGroupV2Of(group, viewer)
+		answer.Groups[k] = mergeBotGroupV2Of(group, sight)
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -77,7 +78,8 @@ func (s *Server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	if _, err := s.ReadyPool(); err != nil {
+	pool, err := s.ReadyPool()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -92,17 +94,30 @@ func (s *Server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	ranked := make([]mergebot.Member, 0, len(rows))
+	for _, row := range rows {
+		for _, rank := range []*mergewindow.DeliveryRank{row.Rank, row.FirstRank} {
+			if rank != nil {
+				ranked = append(ranked, mergebot.Member{Number: row.Number, Rank: *rank})
+			}
+		}
+	}
+	sight, err := readMergeBotSight(ctx, pool, viewer, repo, ranked, numbers)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	answer := mergeBotFirstReadinessReportV2{FirstGroupAt: firstAt, FirstReadiness: make([]mergeBotFirstReadinessV2, 0, len(rows)), ActiveStagings: []mergeBotStagingV2{}}
-	visibleRank := func(rank *mergewindow.DeliveryRank) *mergeBotRankV2 {
+	visibleRank := func(number int, rank *mergewindow.DeliveryRank) *mergeBotRankV2 {
 		if rank == nil {
 			return nil
 		}
-		return new(mergeBotRankV2Of(*rank, viewer))
+		return new(mergeBotRankV2Of(number, *rank, sight))
 	}
 	for _, row := range rows {
-		entry := mergeBotFirstReadinessV2{Number: row.Number, FirstReadyAt: row.ReadyAt, Rank: visibleRank(row.Rank),
+		entry := mergeBotFirstReadinessV2{Number: row.Number, FirstReadyAt: row.ReadyAt, Rank: visibleRank(row.Number, row.Rank),
 			FirstUnknownAt: row.UnknownAt, FirstUnknownReason: row.UnknownReason, FirstRankAt: row.FirstRankAt,
-			FirstRank: visibleRank(row.FirstRank), HistoryIncomplete: row.HistoryIncomplete}
+			FirstRank: visibleRank(row.Number, row.FirstRank), HistoryIncomplete: row.HistoryIncomplete}
 		if row.ReadyGroup != nil {
 			entry.FirstReadyGroup = mergeBotID(*row.ReadyGroup)
 		}
@@ -118,14 +133,23 @@ func (s *Server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if found {
-			answer.GroupAt = new(mergeBotGroupV2Of(group, viewer))
+			groupSight, err := readMergeBotSight(ctx, pool, viewer, repo, mergeBotGroupPulls([]mergebot.Group{group}), nil)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			answer.GroupAt = new(mergeBotGroupV2Of(group, groupSight))
 		}
 		stagings, err := s.Deps.MergeBot.ActiveStagingsAt(ctx, repo, at)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		answer.ActiveStagings = mergeBotStagingRows(stagings, nil, viewer, repo)
+		answer.ActiveStagings, err = mergeBotStagingRows(ctx, pool, stagings, nil, viewer, repo)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
