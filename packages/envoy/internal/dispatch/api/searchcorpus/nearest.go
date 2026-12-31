@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const nearestKey = "nearest items fail at a search cut"
@@ -45,6 +46,42 @@ func NearestFilled(clock Clock) storetest.Filled {
 			})
 		},
 	}
+}
+
+// NearestFewFilled is the archive of the nearest corpus with a restricted reader.
+// Its builder applies the fill to a copy of NearestFilled's closed template.
+func NearestFewFilled() storetest.Filled {
+	return storetest.Filled{
+		Key: nearestKey + ", reader who may see few", Snapshot: true,
+		Fill: func(ctx context.Context, database *store.Store) error {
+			return SetCutReadsFewItems(ctx, database, true)
+		},
+	}
+}
+
+// SetCutReadsFewItems prepares the reader states used by the nearest and search-at-a-cut cases.
+func SetCutReadsFewItems(ctx context.Context, database *store.Store, few bool) error {
+	if !few {
+		if _, err := database.Pool.Exec(ctx, `delete from graph_nodes where source_event = -7`); err != nil {
+			return err
+		}
+	} else {
+		for _, part := range []struct{ kind, from string }{
+			{"issue", "select key as id from public.issues"},
+			{"artifact", "select ref_key as id from public.artifacts"},
+			{"comment", "select id::text from public.comments"},
+			{"ask", "select id::text from public.asks"},
+			{"message", "select id::text from public.messages"},
+		} {
+			if _, err := database.Pool.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				select $1, s.id, $1, case when hashtext('visibility:' || s.id) % 10 = 0 then 'project' else 'author' end,
+				       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
+				  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind); err != nil {
+				return err
+			}
+		}
+	}
+	return testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public.graph_nodes")
 }
 
 type nearestCensus struct {

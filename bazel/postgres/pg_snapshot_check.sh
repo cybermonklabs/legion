@@ -53,6 +53,6 @@ start restored PG_SNAPSHOT_ARCHIVE="$out" PG_SNAPSHOT_TAR="$tar"
 start built LD_PRELOAD="$clock" \
   -c autovacuum=off -c checkpoint_timeout=1d -c max_wal_size=16GB -c wal_level=minimal -c max_wal_senders=0 \
   -c max_parallel_maintenance_workers=0 -c max_parallel_workers_per_gather=0 -c synchronous_commit=on
-"$builder" "$work/built" || fail "the second build failed"
+PG_SNAPSHOT_DUMP="$bin/pg_dump" "$builder" "$work/built" || fail "the second build failed"
 "$builder" compare "$work/restored" "$work/built" || fail "the restored archive differs from a second build"
 echo "pg_snapshot_check.sh: the restored archive and a second build agree, in $((SECONDS - began)) seconds"

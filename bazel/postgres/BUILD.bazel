@@ -298,7 +298,7 @@ postgres_snapshot(
 
 postgres_server(
     name = "server_search_nearest_corpus",
-    # The parallel subtests each clone the corpus into their own database.
+    # Each serial subtest clones a checked reader template.
     shm_mib = 1536,
     snapshot = ":search_nearest_corpus_snapshot",
     visibility = ["//visibility:public"],

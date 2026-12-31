@@ -1,9 +1,14 @@
 package storetest
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 
@@ -125,6 +130,84 @@ func snapshotServerFacts(ctx context.Context, socket string) ([]string, error) {
 	}
 	slices.Sort(facts)
 	return facts, nil
+}
+
+// CheckSnapshotCopy compares the complete dumps of two independently filled templates on the
+// snapshot action's private server. It closes the checked template and drops the fresh copy before
+// the server is archived. On an error the build stops without archiving the server.
+func CheckSnapshotCopy(socket, pgDump, checked, fresh string) error {
+	if pgDump == "" || checked == fresh || !strings.HasPrefix(checked, snapshotPrefix) || !strings.HasPrefix(fresh, snapshotPrefix) {
+		return fmt.Errorf("check two distinct snapshot templates (%q and %q) with the declared pg_dump", checked, fresh)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotFillBound)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, snapshotSocketURL(socket, "postgres"))
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.Background())
+
+	// By default pg_dump generates a different psql restrict key on every run. Share one random
+	// key between the two runs so every byte of their dumps can be compared.
+	key := rand.Text()
+	dumps := make([]*os.File, 0, 2)
+	for _, name := range []string{checked, fresh} {
+		if _, err := conn.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" with allow_connections true"); err != nil {
+			return fmt.Errorf("open snapshot template %s to dump it: %w", name, err)
+		}
+		dump, err := os.CreateTemp(socket, "snapshot-dump-")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(dump.Name())
+		defer dump.Close()
+		cmd := exec.CommandContext(ctx, pgDump, "--no-password", "--restrict-key="+key,
+			"--dbname="+snapshotSocketURL(socket, name))
+		cmd.Stdout, cmd.Stderr = dump, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("dump snapshot template %s: %w", name, err)
+		}
+		if _, err := dump.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		dumps = append(dumps, dump)
+	}
+	size, err := equalSnapshotDumps(dumps[0], dumps[1])
+	if err != nil {
+		return fmt.Errorf("compare snapshot template %s with fresh setup %s: %w", checked, fresh, err)
+	}
+	if _, err := conn.Exec(ctx, "alter database "+pgx.Identifier{checked}.Sanitize()+" with allow_connections false"); err != nil {
+		return fmt.Errorf("close checked snapshot template %s: %w", checked, err)
+	}
+	if _, err := conn.Exec(ctx, "drop database "+pgx.Identifier{fresh}.Sanitize()); err != nil {
+		return fmt.Errorf("drop the fresh snapshot comparison copy %s: %w", fresh, err)
+	}
+	fmt.Printf("snapshot dump check: %s and its fresh setup agree on all %d bytes\n", checked, size)
+	return nil
+}
+
+func equalSnapshotDumps(first, second io.Reader) (int64, error) {
+	var a, b [64 * 1024]byte
+	var offset int64
+	for {
+		n, errA := io.ReadFull(first, a[:])
+		m, errB := io.ReadFull(second, b[:])
+		for _, err := range []error{errA, errB} {
+			if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+				return 0, err
+			}
+		}
+		if !bytes.Equal(a[:n], b[:m]) {
+			return 0, fmt.Errorf("the dumps differ in the block starting at byte %d", offset)
+		}
+		offset += int64(n)
+		if errA != nil || errB != nil {
+			if offset == 0 {
+				return 0, fmt.Errorf("the dumps are both empty")
+			}
+			return offset, nil
+		}
+	}
 }
 
 func snapshotSocketURL(socket, database string) string {

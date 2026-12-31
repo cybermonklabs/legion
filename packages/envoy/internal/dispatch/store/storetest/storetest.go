@@ -1003,7 +1003,7 @@ type Filled struct {
 	// from that archive holds it: where DISPATCH_TEST_BAZEL_FILLED is 1, makeFilled finds it there
 	// by its name and digest (findSnapshotFilled), runs no Fill, and Run leaves it on the server.
 	// Elsewhere it changes nothing: the first test that asks fills it, as it fills any Filled. A
-	// Snapshot Filled copies Open's template; it sets no From.
+	// Snapshot Filled leaves From unset. BuildSnapshotFilled supplies the archive's clone source.
 	Snapshot bool
 }
 

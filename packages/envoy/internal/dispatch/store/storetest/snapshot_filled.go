@@ -44,9 +44,8 @@ func snapshotTemplate(key string) (name, digest string, err error) {
 	return snapshotPrefix + digest[:16], digest, nil
 }
 
-// errSnapshotFrom refuses a Snapshot Filled that sets From: the action copies Open's template
-// alone.
-var errSnapshotFrom = errors.New("a Snapshot Filled copies Open's template, so it sets no From")
+// The snapshot builder supplies the clone source. Snapshot lookup needs only the Filled's key.
+var errSnapshotFrom = errors.New("a Snapshot Filled takes its clone source from the snapshot builder, so it sets no From")
 
 // snapshotLeftOpenWait bounds how long BuildSnapshotFilled waits for Postgres to end the backends of
 // the connections the Fill closed (fillThroughStore's), as noSessionLeftOpen waits for them through
@@ -61,14 +60,14 @@ const snapshotFillBound = 300 * time.Second
 
 // BuildSnapshotFilled makes filled's template under its Snapshot name (snapshotTemplate) on the
 // snapshot action's private PostgreSQL server, whose socket directory is socketDir, as makeFilled
-// makes a filled template: a file copy of open, Open's template, which BuildBazelTemplate made on
-// the same server, with JIT off and the role's statement timeout, filled by filled.Fill through a
-// store of its own (fillThroughStore) within snapshotFillBound, checked as makeFilled checks it for
-// a session the Fill left open (fillLeftNoSession), and closed to connections. It then gives the
-// template its digest as its comment, which findSnapshotFilled requires, and answers its name. It
-// is for the program the Bazel action runs before it archives the server's data directory
-// (bazel/postgres/pg_snapshot.sh); a server that already holds the template fails it.
-func BuildSnapshotFilled(socketDir, open string, filled Filled) (string, error) {
+// makes a filled template. It copies source, the migrated template from BuildBazelTemplate or a
+// closed snapshot made earlier on the same server, then applies its own fill with JIT off and
+// the role's statement timeout. It runs filled.Fill through a store of its own (fillThroughStore)
+// within snapshotFillBound and checks that it left no open session (fillLeftNoSession).
+// It closes the template to connections, assigns the required digest as its comment,
+// and returns its name. The snapshot action's builder calls it before archiving the
+// server's data directory. It fails if the server already holds the template.
+func BuildSnapshotFilled(socketDir, source string, filled Filled) (string, error) {
 	if !filled.Snapshot {
 		return "", fmt.Errorf("Filled %q does not set Snapshot, so no server would look for its template", filled.Key)
 	}
@@ -91,7 +90,7 @@ func BuildSnapshotFilled(socketDir, open string, filled Filled) (string, error) 
 		return "", fmt.Errorf("name the Snapshot template of Filled %q: %w", filled.Key, err)
 	}
 	for _, statement := range []string{
-		cloneStatement(name, open),
+		cloneStatement(name, source),
 		testdb.WithoutJIT(name),
 		testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout),
 	} {

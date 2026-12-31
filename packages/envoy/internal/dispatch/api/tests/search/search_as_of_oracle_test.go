@@ -206,12 +206,60 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
 	filled := searchcorpus.NearestFilled(searchcorpus.WaitClock{})
+	if os.Getenv("TEST_SRCDIR") != "" || os.Getenv("DISPATCH_TEST_BAZEL_FILLED") == "1" {
+		checkNearestArchiveCases(t, filled)
+		return
+	}
 	database := storetest.OpenFilled(t, filled)
-	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
-		if err := searchcorpus.FromArchive(t.Context(), database); err != nil {
-			t.Fatal(err)
+	check := newNearestReadCheck(t, database)
+	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
+		check.caseHolds(t, database, c)
+	})
+}
+
+func checkNearestArchiveCases(t *testing.T, all storetest.Filled) {
+	t.Helper()
+	few := searchcorpus.NearestFewFilled()
+	var check *nearestReadCheck
+	for _, every := range cutReadsChangeEveries {
+		for _, c := range cutReadsCasesOf(every) {
+			t.Run(c.Name(), func(t *testing.T) {
+				filled := all
+				if c.few {
+					filled = few
+				}
+				database := storetest.OpenFilled(t, filled)
+				if err := searchcorpus.FromArchive(t.Context(), database); err != nil {
+					t.Fatal(err)
+				}
+				database.TextVersionsReachMargin = searchcorpus.CutReadsReachMargin
+				if c.every == 0 && !c.few {
+					check = newNearestReadCheck(t, database)
+				}
+				if check == nil {
+					t.Fatal("the unmodified nearest archive did not validate")
+				}
+				for _, change := range cutReadsChangeEveries {
+					if change > 0 {
+						cutReadsChangeEvery(t, database, change, "")
+					}
+					if change == c.every {
+						break
+					}
+				}
+				check.caseHolds(t, database, c)
+			})
 		}
 	}
+}
+
+type nearestReadCheck struct {
+	live, main explaintest.Statement
+	raw        map[string]map[string]int
+}
+
+func newNearestReadCheck(t *testing.T, database *store.Store) *nearestReadCheck {
+	t.Helper()
 	project, _, cut, err := searchcorpus.CheckNearestRestored(t.Context(), database)
 	if err != nil {
 		t.Fatal(err)
@@ -228,20 +276,23 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	}
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args[:core.SearchWordsParamForTest-1]}
 	checkNearestCutClock(t, live.SQL, main.SQL, cutWalkRawCountsSQL)
-	raw := cutWalkRawCounts(t, database, cut, live)
-	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
-		checkNearestCutCase(t, database, c)
-		sampler := cutReadsSampler{database: database}
-		label := c.label()
-		kinds := searchKindsAsked(core.SearchMeaningUnindexedKindsForTest)
-		cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
-		headReads, mainReads := cutReadsHold(t, sampler, live, main, label)
-		if c.every == 0 && !c.few {
-			cutControlReadsMainAsHead(t, sampler, main, mainReads, label)
-			cutControlReadsExtraScan(t, sampler, live, mainReads, label, false)
-		}
-		cutControlReadsDoubledCheck(t, sampler, live, headReads, label)
-	})
+	return &nearestReadCheck{live: live, main: main, raw: cutWalkRawCounts(t, database, cut, live)}
+}
+
+func (check *nearestReadCheck) caseHolds(t *testing.T, database *store.Store, c cutReadsCase) {
+	t.Helper()
+	checkNearestCutCase(t, database, c)
+	sampler := cutReadsSampler{database: database}
+	label := c.label()
+	live, main := check.live, check.main
+	kinds := searchKindsAsked(core.SearchMeaningUnindexedKindsForTest)
+	cutWalksHold(t, database, check.raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
+	headReads, mainReads := cutReadsHold(t, sampler, live, main, label)
+	if c.every == 0 && !c.few {
+		cutControlReadsMainAsHead(t, sampler, main, mainReads, label)
+		cutControlReadsExtraScan(t, sampler, live, mainReads, label, false)
+	}
+	cutControlReadsDoubledCheck(t, sampler, live, headReads, label)
 }
 
 func checkNearestCutCase(t *testing.T, database *store.Store, c cutReadsCase) {
@@ -961,27 +1012,7 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMes
 
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
-	if !few {
-		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		for _, part := range []struct{ kind, from string }{
-			{"issue", "select key as id from public.issues"},
-			{"artifact", "select ref_key as id from public.artifacts"},
-			{"comment", "select id::text from public.comments"},
-			{"ask", "select id::text from public.asks"},
-			{"message", "select id::text from public.messages"},
-		} {
-			if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				select $1, s.id, $1, case when hashtext('visibility:' || s.id) % 10 = 0 then 'project' else 'author' end,
-				       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
-				  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
+	if err := searchcorpus.SetCutReadsFewItems(t.Context(), database, few); err != nil {
 		t.Fatal(err)
 	}
 }

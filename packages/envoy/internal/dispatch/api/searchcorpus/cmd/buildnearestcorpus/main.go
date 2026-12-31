@@ -70,5 +70,20 @@ func run(argument string) error {
 		return err
 	}
 	fmt.Printf("buildnearestcorpus: built %s in %s\n", name, time.Since(began).Round(time.Millisecond))
+	began = time.Now()
+	reader := searchcorpus.NearestFewFilled()
+	checked, err := storetest.BuildSnapshotFilled(argument, name, reader)
+	if err != nil {
+		return err
+	}
+	reader.Key += ", fresh setup for the dump check"
+	fresh, err := storetest.BuildSnapshotFilled(argument, name, reader)
+	if err != nil {
+		return err
+	}
+	if err := storetest.CheckSnapshotCopy(argument, os.Getenv("PG_SNAPSHOT_DUMP"), checked, fresh); err != nil {
+		return err
+	}
+	fmt.Printf("buildnearestcorpus: built and checked %s in %s\n", checked, time.Since(began).Round(time.Millisecond))
 	return nil
 }

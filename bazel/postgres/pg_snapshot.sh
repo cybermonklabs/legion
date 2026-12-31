@@ -48,7 +48,7 @@ if [[ $collation != "c|en_US.utf8|${libc#glibc }" ]]; then
 fi
 printf 'PostgreSQL snapshot: %s; collation %s\n' "$libc" "$collation"
 
-"$builder" "$work" || fail "$builder failed"
+PG_SNAPSHOT_DUMP="$bin/pg_dump" "$builder" "$work" || fail "$builder failed"
 "$bin/pg_ctl" -D "$data" -w -m fast stop
 # PostgreSQL leaves unset bytes between the records of its log. The stopped cluster needs no record.
 LD_PRELOAD=$clock "$bin/pg_resetwal" -D "$data"
