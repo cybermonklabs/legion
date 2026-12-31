@@ -93,11 +93,11 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	for _, issue := range cases {
 		run(issue.name, func(t *testing.T) {
 			ending := strings.TrimPrefix(issue.name, standing+"-")
-			checkerWaitStanding(t, rig, issue, standing)
-			first := checkerWaitOpen(t, rig, issue, 1)
+			move := checkerWaitStanding(t, rig, issue, standing)
+			first := checkerWaitOpen(t, rig, issue, 1, move)
 			var second record.ProductionCheck
 			if ending != "pending" {
-				second = checkerWaitOpen(t, rig, issue, 2)
+				second = checkerWaitOpen(t, rig, issue, 2, nil)
 			}
 			wake := clock.Now().Add(time.Hour).Truncate(time.Microsecond)
 			checkerWaitReport(t, rig, issue, first, "pending", &wake)
@@ -147,7 +147,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	var competing idleRigIssue
 	if standing == "verifying" {
 		competing = cases[0]
-		extra := checkerWaitOpen(t, rig, competing, 3)
+		extra := checkerWaitOpen(t, rig, competing, 3, nil)
 		wake := clock.Now().Add(time.Hour).Truncate(time.Microsecond)
 		checkerWaitReport(t, rig, competing, extra, "pending", &wake)
 		checks["extra"] = readCheckOpenedAt(t, rig.pool, rig.records, extra)
@@ -244,33 +244,32 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	rig.kube.requireServed(t)
 }
 
-func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, standing string) {
+type checkerWaitMove struct {
+	at     phase.Phase
+	status string
+	until  *time.Time
+}
+
+func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, standing string) *checkerWaitMove {
 	t.Helper()
 	r.tasks.report(issue.key, issue.role)()
 	idleRigEventually(t, "the daemon to settle the "+string(issue.role)+" task launch of "+issue.key+", whose report Dispatch holds", func() bool {
 		return r.api.claim(r.token(issue)).Pending == nil
 	})
-	at, status := phase.Done, "done"
-	var until *time.Time
+	move := &checkerWaitMove{at: phase.Done, status: "done"}
 	if standing == "verifying" {
-		at, status = phase.Verifying, "testing"
+		move.at, move.status = phase.Verifying, "testing"
 	}
 	if standing == "lingering" {
 		value := r.clock.Now().Add(idleRigLinger)
-		until = &value
+		move.until = &value
 	}
 	if issue.key == issue.tree {
-		r.board.show(issue.key, status)
+		r.board.show(issue.key, move.status)
 	} else {
-		r.board.place(issue.key, status, issue.tree, true)
+		r.board.place(issue.key, move.status, issue.tree, true)
 	}
-	if _, err := r.pool.Exec(t.Context(), `update issues set phase = $2, status = $3, linger_until = $4 where key = $1`, issue.key, string(at), status, until); err != nil {
-		t.Fatal(err)
-	}
-	if until != nil {
-		read := readIssue(t, r.pool, issue.key)
-		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.LingerClose{Generation: read.Generation}, *until))
-	}
+	return move
 }
 
 func checkerWaitIssue(r *idleWakeRig, key string) idleRigIssue {
@@ -283,10 +282,13 @@ func checkerWaitIssue(r *idleWakeRig, key string) idleRigIssue {
 	return idleRigIssue{}
 }
 
-func checkerWaitOpen(t *testing.T, r *idleWakeRig, issue idleRigIssue, number int) record.ProductionCheck {
+func checkerWaitOpen(t *testing.T, r *idleWakeRig, issue idleRigIssue, number int, move *checkerWaitMove) record.ProductionCheck {
 	t.Helper()
 	baseline := len(r.agents.prompts(issue.key, string(issue.role)))
 	read := readIssue(t, r.pool, issue.key)
+	if move != nil {
+		read.Phase, read.Status, read.LingerUntil = move.at, move.status, move.until
+	}
 	check := openCheck(*read, idleRigHead(issue.key))
 	check.OpenedAt = r.clock.Now().Add(time.Duration(number) * time.Microsecond).UTC().Truncate(time.Microsecond)
 	check.BoundAt = check.OpenedAt.Add(2 * time.Hour)
@@ -294,13 +296,36 @@ func checkerWaitOpen(t *testing.T, r *idleWakeRig, issue idleRigIssue, number in
 	check.LookID, check.LookIDOpenedAt, check.LookIDLook = rand.Text(), check.OpenedAt, 1
 	check.Generation, check.OpenedGeneration, check.Number, check.Repo = read.Generation, read.Generation, number, liveRepo
 	read.Merge = record.Merge{Repo: liveRepo, Number: number, SHA: check.MergeSHA, Head: check.MergeSHA, Base: "main", MergedAt: check.OpenedAt.Add(-time.Minute)}
-	putOutboxIssue(t, r.pool, r.records, *read)
-	putProductionCheck(t, r.pool, r.records, check)
-	row := record.SuperviseRequest{Op: "start", Tree: issue.tree, Role: issue.role, Generation: read.Generation,
+	start := record.SuperviseRequest{Op: "start", Tree: issue.tree, Role: issue.role, Generation: read.Generation,
 		CheckLook: 1, CheckOpenedAt: check.OpenedAt, LookID: check.LookID,
 		Task: fmt.Sprintf("Production check of %s. Look 1.\nLook id: %s\n", issue.key, check.LookID)}
-	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, row, r.clock.Now()))
-	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.CheckBound{OpenedAt: check.OpenedAt}, check.BoundAt))
+	rows := []record.OutboxRow{mustOutboxRow(t, issue.key, start, r.clock.Now()),
+		mustOutboxRow(t, issue.key, record.CheckBound{OpenedAt: check.OpenedAt}, check.BoundAt)}
+	if move != nil && move.until != nil {
+		rows = append(rows, mustOutboxRow(t, issue.key, record.LingerClose{Generation: read.Generation}, *move.until))
+	}
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, r.records, *read, read.Phase); err != nil {
+			return err
+		}
+		if move != nil {
+			if _, err := tx.Exec(ctx, `update issues set phase = $2, status = $3, linger_until = $4 where key = $1`,
+				issue.key, string(move.at), move.status, move.until); err != nil {
+				return err
+			}
+		}
+		if err := r.records.PutProductionCheck(ctx, tx, check); err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if err := r.records.Enqueue(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("open check %d of %s: %v", number, issue.key, err)
+	}
 	checkerWaitLook(t, r, check, 1, false, baseline)
 	return check
 }
