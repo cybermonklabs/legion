@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +18,7 @@ import (
 
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"google.golang.org/api/option"
 )
 
 func TestPruneKeepsRecentAndNewestOfUTCDays(t *testing.T) {
@@ -108,6 +112,77 @@ func TestRetireRereadsAfterConcurrentWithdrawal(t *testing.T) {
 	}
 	if retired := readRetirementsFromWire(t, fake, engine); !reflect.DeepEqual(retired, wantRetired) {
 		t.Fatalf("retry changed retired tombstones from %+v to %+v", wantRetired, retired)
+	}
+}
+
+// Retire never creates an index. The repository has an index for the engine in one bucket and
+// none in the other. In the bucket without one, Retire fails, sends no write request and leaves
+// the bucket as it was, and its error names neither repository content nor engine text. In the
+// bucket with the index, Retire retires the listed generation as usual, which also shows that the
+// write counter sees Retire's writes.
+func TestRetireRefusesMissingIndexInOneBucket(t *testing.T) {
+	fake, _ := newPublicationStore(t)
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	fake.advance(now)
+	writes := map[string]*atomic.Int32{publicationWest: new(atomic.Int32), publicationCentral: new(atomic.Int32)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), "/upload"), "/storage/v1/b/")
+		bucket, _, _ := strings.Cut(path, "/")
+		if counter := writes[bucket]; counter != nil && r.Method != http.MethodGet {
+			counter.Add(1)
+		}
+		fake.serve(w, r)
+	}))
+	t.Cleanup(server.Close)
+	client, err := codegraphbases.NewClient(t.Context(), option.WithEndpoint(server.URL+"/storage/v1/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	store := &codegraphbases.Store{Client: client, Now: fake.now}
+
+	const run = "9203156a-3237-49f1-8992-76b6d969e253"
+	const listedCommit = "fedcba9876543210fedcba9876543210fedcba98"
+	const plantedCommit = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+	input := publicationEntry(1, 1, now)
+	input.Run, input.Commit = run, listedCommit
+	listed := publishFixture(t, store, publicationWest, input, "old database")
+	engine := publicationEngine()
+	engine.Release = "planted-engine-release"
+	engine.Settings = map[string]string{"CODEGRAPH_PARSE_TIMEOUT_MS": "planted-engine-setting"}
+	private := []string{"planted-private-path", "secret-file.ts", "unexpected token", plantedCommit, listedCommit, engine.Release, engine.Settings["CODEGRAPH_PARSE_TIMEOUT_MS"]}
+	orphan := publicationGeneration(7)
+	fake.put(publicationCentral, publicationObject(engine, orphan, "manifest.json"),
+		[]byte(`{"commit":"`+plantedCommit+`","files":["planted-private-path/src/secret-file.ts"]}`), now)
+	fake.put(publicationCentral, publicationObject(engine, orphan, "codegraph.db.zst"), []byte("planted-private-path/src/secret-file.ts: unexpected token"), now)
+	centralBefore := fake.bucketObjects(publicationCentral)
+
+	err = Retire(t.Context(), store, publicationCentral, publicationRepo, publicationRepositoryID, engine, now)
+	if !errors.Is(err, storage.ErrObjectNotExist) {
+		t.Fatalf("Retire in %s, which has no index, returned %v; want the index's absence", publicationCentral, err)
+	}
+	if got := writes[publicationCentral].Load(); got != 0 {
+		t.Fatalf("Retire sent %d write requests to %s, which has no index; want none", got, publicationCentral)
+	}
+	if after := fake.bucketObjects(publicationCentral); !reflect.DeepEqual(after, centralBefore) {
+		t.Fatalf("Retire changed %s, which has no index: %v -> %v", publicationCentral, slices.Sorted(maps.Keys(centralBefore)), slices.Sorted(maps.Keys(after)))
+	}
+	for _, text := range private {
+		if strings.Contains(err.Error(), text) {
+			t.Errorf("Retire's error names repository content or engine text %q: %v", text, err)
+		}
+	}
+
+	westBefore := writes[publicationWest].Load()
+	if err := Retire(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, engine, now); err != nil {
+		t.Fatalf("Retire in %s, which has the index: %v", publicationWest, err)
+	}
+	if writes[publicationWest].Load() == westBefore {
+		t.Fatalf("the write counter saw no write from Retire in %s", publicationWest)
+	}
+	index := readPublicationIndex(t, store, publicationWest, engine)
+	if len(index.Entries) != 0 || len(index.Retired) != 1 || index.Retired[0].Generation != listed.Generation {
+		t.Fatalf("index in %s after Retire = %+v, want generation %s retired", publicationWest, index, listed.Generation)
 	}
 }
 

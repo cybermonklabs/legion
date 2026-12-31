@@ -332,6 +332,19 @@ func (f *publicationStorage) object(bucket, name string) (publicationStoredObjec
 	return obj, exists
 }
 
+// bucketObjects returns a copy of every object stored in bucket, keyed by name.
+func (f *publicationStorage) bucketObjects(bucket string) map[string]publicationStoredObject {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	objects := make(map[string]publicationStoredObject)
+	for key, obj := range f.objects {
+		if key.bucket == bucket {
+			objects[key.name] = obj
+		}
+	}
+	return objects
+}
+
 // remove deletes an object as if it was lost, without a request through the fake server.
 func (f *publicationStorage) remove(bucket, name string) {
 	f.mu.Lock()
