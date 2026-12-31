@@ -175,8 +175,9 @@ func displayStatusRefusal(step IssueWriteStep, status string) error {
 }
 
 // AuthorizeManagementWrite decides whether writer may change the status or the parent of an issue. A
-// session whose token lost the issue's project keeps the refusals that its role brings and none of the
-// role's rights: its write has to be open to the role's holder, and to a session that holds no role.
+// session whose token is bound to another project, or lost the issue's project, keeps the refusals that
+// its role brings and none of the role's rights: its write has to be open to the role's holder, and to
+// a session that holds no role.
 func (s *Server) AuthorizeManagementWrite(ctx context.Context, q Queryer, writer IssueWriter, step IssueWriteStep, provenSessions bool, labels *[]string, attribute bool) (statusAuthorization, error) {
 	if step.fold {
 		return authorizeChildFold(ctx, q, writer, step)
