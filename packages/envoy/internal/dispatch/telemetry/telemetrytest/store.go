@@ -499,7 +499,9 @@ func (s *Store) takeDown(t testing.TB, name, action, signal string) {
 	if s.down[name] {
 		t.Fatalf("%s the store's server %s: it is down already", action, name)
 	}
-	serviceReplicaRequest(t, name, "kill", signal)
+	if action != "stop" {
+		serviceReplicaRequest(t, name, "kill", signal)
+	}
 	s.down[name] = true
 }
 
