@@ -16,14 +16,14 @@ const checkStepsColumns = "* EXCEPT (age_minutes)"
 
 var (
 	nextCheckControls = []viewControl{
-		{"counts the results of one check at one time as one", []string{"least(-n.3, 2)", "1"}},
-		{"takes a result of the instant the visit ended", []string{"(k, ended, toInt64(j)", "(k, ended - INTERVAL 1 MILLISECOND, toInt64(j)"}},
-		{"takes the next result of any check", []string{" AND n.1 = e.1", ""}},
+		{"counts the results of one check at one time as one", []string{"least(-n.3, 2)", "1"}, ""},
+		{"takes a result of the instant the visit ended", []string{"(k, ended, toInt64(j)", "(k, ended - INTERVAL 1 MILLISECOND, toInt64(j)"}, ""},
+		{"takes the next result of any check", []string{" AND n.1 = e.1", ""}, ""},
 	}
 	checkJoinControls = []viewControl{
-		{"joins a result to the oldest visit that holds it", []string{"arrayLastIndex((started_at", "arrayFirstIndex((started_at"}},
-		{"gives a visit its results newest first", []string{"arraySort(r -> (r.1, r.2), ", "arraySort(r -> (r.1, r.2 > 0, -toInt64(r.2)), "}},
-		{"makes one check run of all the results that joined no visit", []string{"arraySplit(x -> x.2 = 1, ", "arraySplit(x -> x.2 = 0, "}},
+		{"joins a result to the oldest visit that holds it", []string{"arrayLastIndex((started_at", "arrayFirstIndex((started_at"}, "stage_visit_lists"},
+		{"gives a visit its results newest first", []string{"arraySort(r -> (r.1, r.2), ", "arraySort(r -> (r.1, r.2 > 0, -toInt64(r.2)), "}, "stage_visit_lists"},
+		{"makes one check run of all the results that joined no visit", []string{"arraySplit(x -> x.2 = 1, ", "arraySplit(x -> x.2 = 0, "}, "stage_visit_lists"},
 	}
 )
 

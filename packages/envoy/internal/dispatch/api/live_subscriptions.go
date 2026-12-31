@@ -112,14 +112,14 @@ func (s *server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 		var caller model.Actor
 		var readerEpoch <-chan struct{}
 		var err error
-		if kind == core.LegionBoardView {
+		if core.LegionLiveView(kind) {
 			readerEpoch = s.SocketAccess.Epoch()
 			caller = socket.Caller
 			var viewer model.Viewer
 			viewer, err = s.ViewerOf(ctx, caller)
 			caller.Viewer = &viewer
 		} else {
-			caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
+			caller, readerEpoch, err = s.liveSocketReader(ctx, socket, false)
 		}
 		if err != nil {
 			slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)

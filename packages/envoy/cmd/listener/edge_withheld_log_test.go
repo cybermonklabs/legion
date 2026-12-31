@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -85,13 +86,14 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 						newEdgeWithheldCounter(met), logging.NewWithWriter("test", logs))}
 				m.delivery.admissions.admit(payloadSession, []string{"PRIV"})
 
-				if verdict := m.edgeWithholds(payloadSession, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}); verdict.action != framePass || verdict.projected != nil {
+				if verdict := m.edgeCheckedWithholds(payloadSession, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}, checkedStoredFrame(t, own, control)); verdict.action != framePass || verdict.projected != nil {
 					t.Fatalf("UNKNOWN: the control frame of the token's project = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
 				}
 				msg := bus.SessionMessage{Subject: stored, Data: tc.data, SessionAcker: nakAcker{}}
-				verdict := m.edgeWithholds(payloadSession, msg)
+				frame, _ := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+				verdict := m.edgeCheckedWithholds(payloadSession, msg, frame)
 				if verdict.action != frameDrop || verdict.reason != tc.reason {
-					t.Fatalf("UNKNOWN: edgeWithholds = {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, tc.reason)
+					t.Fatalf("UNKNOWN: edgeCheckedWithholds = {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, tc.reason)
 				}
 				m.acknowledgeWithheld(payloadSession, "stream-1", msg, verdict.reason)
 

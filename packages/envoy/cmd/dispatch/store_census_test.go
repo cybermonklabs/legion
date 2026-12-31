@@ -39,7 +39,7 @@ var censusKinds = []string{"comment", "block", "block_ref", "person", "session",
 var addedCensusKinds = []string{
 	"interaction", "frame", "interaction_visibility_state", "lens_visibility_state",
 	"finding_visibility_state", "risk_visibility_state", "constraint_visibility_state",
-	"lens_kind_visibility_state",
+	"lens_kind_visibility_state", "block_visibility_project",
 }
 
 const (
@@ -63,7 +63,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	older := baseBuild(t)
 
 	before := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: older, SigningKey: censusSigningKey,
+		Binary: older, EarlierBuild: true, SigningKey: censusSigningKey,
 		Env: map[string]string{"ENVOY_URL": censusListener(t)},
 	})
 	before.waitHealthy(t)
