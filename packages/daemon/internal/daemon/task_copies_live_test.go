@@ -128,11 +128,16 @@ func (l *taskCopiesLive) selectPlan(issue scratchIssue, conflicting bool) {
 		if id != "a" && id != "b" && (id != "c" || len(needs["c"]) != 0) {
 			from = " --from <revision>"
 		}
-		placement := ""
+		// The daemon's brief sends a, placed in the issue's working copy, to its own copy with the
+		// working-copy command (taskbranch.Choice.OwnCopy), so a's text names none: a passes only
+		// where the daemon names a's branch. For a worktree placement the brief names the branch
+		// alone, and the plan gives the command.
+		placement, command := "", ""
 		if id != "a" {
 			placement = ` workspace="worktree"`
+			command = fmt.Sprintf("`\"$(which legion)\" working-copy --branch %s%s`\n\n", l.branch(id), from)
 		}
-		fmt.Fprintf(&markdown, ":::plan_task{#%s%s}\n`\"$(which legion)\" working-copy --branch %s%s`\n\n%s\n:::\n\n", id, placement, l.branch(id), from, text)
+		fmt.Fprintf(&markdown, ":::plan_task{#%s%s}\n%s%s\n:::\n\n", id, placement, command, text)
 		task := composedOutsideTask(id, needs[id]...)
 		task["agent"] = id
 		plan = append(plan, task)

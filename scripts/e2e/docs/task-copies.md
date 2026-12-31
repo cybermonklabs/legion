@@ -23,6 +23,7 @@ Run it on Linux with jj 0.38 or newer.
 The two issues use the same native Dispatch plan.
 A is placed in the issue's working copy and B in a separate worktree, and they produce independent work.
 The daemon names each task that produces work its own branch, `legion/<KEY>.<task>`, so A also works in a copy of its own.
+The daemon's brief alone gives A its working-copy command; the plan gives the command to each task placed in a worktree, whose brief names only the branch.
 C waits for B's report and its separate review.
 D waits for A and C and their reviews.
 E waits for D and its review.

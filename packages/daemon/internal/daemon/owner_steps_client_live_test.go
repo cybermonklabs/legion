@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -549,34 +550,79 @@ func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string)
 	} else {
 		task.worker.startTurn(received)
 	}
-	if task.start.Branch != "" {
+	// The daemon names each task that produces work its own branch, and sends the implementer,
+	// placed in the issue's working copy, to that branch's own copy (taskbranch.Choice.OwnCopy); the
+	// tester produces no work and keeps the issue's working copy.
+	want := ""
+	if role == claim.RoleImplementer {
+		want = claim.TaskBranch(l.key, id)
+	}
+	if task.start.Branch != want {
+		t.Fatalf("the daemon names %s of %s the branch %q in its report identity, want %q: %q", id, l.key, task.start.Branch, want, task.message)
+	}
+	if want != "" {
 		l.openTaskCopy(task)
 	}
 	return task
 }
 
 // openTaskCopy does what the brief's working-copy command does for a task the daemon names its
-// own branch (taskbranch.Choice.Brief): it puts the branch on origin at the issue's head and opens
-// the branch's copy beside the issue's working copy, where the client reads the task's work.
+// own branch (taskbranch.Choice.Brief, workspace.WorkingCopyStart.Prepare): a branch missing on
+// origin starts at the command's --from, or at origin's default head without one, and a branch
+// origin has stays where it is. The branch's copy opens beside the issue's working copy, and a copy
+// an earlier launch opened is reused only where it still stands on the branch's head. Then it does
+// the agent's push: the issue's work, which must descend from that head, moves the branch on origin,
+// and the copy moves onto it, where the client reads the task's work.
 func (l *ownerStepsClientLive) openTaskCopy(task attestationTask) {
 	t := l.t
 	t.Helper()
 	branch := task.start.Branch
-	if got, _, ok := workingCopyStart(task.message); !ok || got != branch {
-		t.Fatalf("the brief names the task's branch %s with no working-copy command for it: %q", branch, task.message)
+	got, from, ok := workingCopyStart(task.message)
+	if !ok || got != branch || from != task.placement.Revision {
+		t.Fatalf("the brief names the task's branch %s with no working-copy command for it from %q: %q", branch, task.placement.Revision, task.message)
+	}
+	origin, ref := l.repo.Dir(), "refs/heads/"+branch
+	start := l.fixture.Run(origin, "git", "for-each-ref", "--format=%(objectname)", ref)
+	made := "kept"
+	if start == "" {
+		start = from
+		if start == "" {
+			start = l.fixture.Run(origin, "git", "rev-parse", "HEAD")
+		}
+		l.fixture.Run(origin, "git", "update-ref", ref, start, "")
+		made = "made"
 	}
 	dir, err := workspace.TaskDir(l.workspaces[l.key], branch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(dir); err == nil {
-		return
+	opened := "reused"
+	switch info, err := os.Lstat(dir); {
+	case errors.Is(err, os.ErrNotExist):
+		l.fixture.Run(l.home, "jj", "git", "clone", "--colocate", origin, dir)
+		l.fixture.Run(dir, "jj", "bookmark", "track", branch+"@origin")
+		l.fixture.Run(dir, "jj", "new", branch+"@origin")
+		opened = "opened"
+	case err != nil:
+		t.Fatal(err)
+	case !info.IsDir():
+		t.Fatalf("the copy %s of %s is not a directory: %s", dir, branch, info.Mode())
+	default:
+		if at := l.fixture.Run(dir, "jj", "log", "--no-graph", "-r", "@-", "-T", "commit_id"); at != start {
+			t.Fatalf("the copy %s an earlier launch opened stands on %s, not on %s's head %s on origin", dir, at, branch, start)
+		}
 	}
-	l.fixture.Run(l.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, l.heads[l.key])
-	l.fixture.Run(l.home, "jj", "git", "clone", "--colocate", l.repo.Dir(), dir)
-	l.fixture.Run(dir, "jj", "bookmark", "track", branch+"@origin")
-	l.fixture.Run(dir, "jj", "new", branch+"@origin")
-	l.note("the daemon names %s's own branch %s: its copy %s stands on %s at %s@origin", task.start.Run, branch, dir, l.heads[l.key], branch)
+	head := l.heads[l.key]
+	if _, err := l.fixture.Try(origin, "git", "merge-base", "--is-ancestor", start, head); err != nil {
+		t.Fatalf("the agent's work %s does not descend from %s's head %s on origin, so origin refuses its push: %v", head, branch, start, err)
+	}
+	if head != start {
+		l.fixture.Run(origin, "git", "update-ref", ref, head, start)
+		l.fixture.Run(dir, "jj", "git", "fetch")
+		l.fixture.Run(dir, "jj", "new", branch+"@origin")
+	}
+	l.note("the daemon names %s's own branch %s: the working-copy command %s it on origin at %s and %s its copy %s; the agent's push moves it to %s, where the copy stands",
+		task.start.Run, branch, made, start, opened, dir, head)
 }
 
 // receiptOf reads Dispatch's receipt from the client's answer and checks that Dispatch holds it on
