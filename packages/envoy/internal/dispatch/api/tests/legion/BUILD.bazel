@@ -89,6 +89,7 @@ go_test(
         "workflow_historical_defect_boundary_test.go",
         "workflow_joined_input_ancestry_test.go",
         "workflow_joined_merger_test.go",
+        "workflow_merge_task_dependents_test.go",
         "workflow_merged_through_default_branch_test.go",
         "workflow_merger_return_test.go",
         "workflow_open_round_regression_test.go",
