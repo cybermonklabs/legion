@@ -758,7 +758,9 @@ So an entry for a new migration starts as a hold.
 `reviewed.json` also says which rows are the protected classes: live sessions, attempts, workspaces, pauses, queued starts, wait deadlines and valid evidence.
 Each line has a table, a condition, the line of the daemon's source from which the condition comes, and a control row.
 The report counts each class before and after, and a row that is added to a class needs an entry too, also in a table that the move makes, so a second start or a second attempt is refused.
-An entry compares agents as the daemon names them (`record.SuperviseRequest.ClaimOf`), so a start that names its agent and one that leaves it to the daemon are starts of one agent.
+An entry compares agents as the daemon names them (`record.ClaimOrOwn`), so a start that names its agent and one that leaves it to the daemon are starts of one agent.
+A start that names no agent of its issue and project counts as no start, so an entry for an added start holds it.
+A start that settles an obligation must be for the agent whose open attempt that obligation names.
 The condition must also find the control row, which the query adds to the table and nothing stores; otherwise the class is not counted, and the run cannot end with exit 0.
 The control row shows a wrong condition, and not one that is too narrow.
 At the end the check restores the dump again and compares it with the first restore, row by row.

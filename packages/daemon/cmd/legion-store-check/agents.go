@@ -12,8 +12,6 @@ import (
 
 type agents struct{ tables, rows, tokens []string }
 
-const noAgent = "no agent"
-
 var agentRows = []struct{ table, query string }{
 	{"outbox", `select id::text, issue, coalesce(payload->>'role', ''), coalesce(payload->>'claim', '') from outbox where kind = 'supervise' and payload->>'op' = 'start'`},
 	{"pod_wake_backstops", `select id::text, issue, role, coalesce(to_jsonb(pod_wake_backstops)->>'claim', '') from pod_wake_backstops`},
@@ -33,9 +31,13 @@ func readAgents(ctx context.Context, conn *pgx.Conn) (*agents, error) {
 		if err != nil {
 			return nil, err
 		}
-		var row, issue, role, named string
+		var row, issue string
+		var role claim.Role
+		var named claim.Token
 		if _, err := pgx.ForEachRow(rows, []any{&row, &issue, &role, &named}, func() error {
-			read.tables, read.rows, read.tokens = append(read.tables, from.table), append(read.rows, row), append(read.tokens, agentOf(issue, role, named))
+			if agent, stands := agentOf(issue, role, named); stands {
+				read.tables, read.rows, read.tokens = append(read.tables, from.table), append(read.rows, row), append(read.tokens, string(agent))
+			}
 			return nil
 		}); err != nil {
 			return nil, err
@@ -44,16 +46,17 @@ func readAgents(ctx context.Context, conn *pgx.Conn) (*agents, error) {
 	return read, nil
 }
 
-func agentOf(issue, role, named string) string {
+func agentOf(issue string, role claim.Role, named claim.Token) (claim.Token, bool) {
 	project, err := claim.ProjectToken(claim.ProjectOfKey(issue))
 	if err != nil {
-		return noAgent
+		return "", false
 	}
-	token, err := record.SuperviseRequest{Role: claim.Role(role), Claim: claim.Token(named)}.ClaimOf(project, issue)
+	token, err := record.ClaimOrOwn(project, issue, role, named)
 	if err != nil {
-		return noAgent
+		return "", false
 	}
-	return string(token)
+	of, _ := token.IssueKey()
+	return token, of == issue
 }
 
 func agentsAs(name string, first int) string {

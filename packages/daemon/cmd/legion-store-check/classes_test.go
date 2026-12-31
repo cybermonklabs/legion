@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -313,6 +314,82 @@ func TestAStartThatAMigrationOwesIsReviewedAndASecondOneIsNot(t *testing.T) {
 					requireRefused(t, o, "diff", "outbox added kind=supervise op=start", "2 row(s) ("+c.issue+")", "hold (outbox.start-", "The rows do not prove what this entry says")
 				})
 			}
+		})
+	}
+}
+
+const heldForItsChildren = `
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, issue_state, hold_reason, held_from, repo, github_repo, default_branch)
+	values ('FIX-8', 'FIX-8', 'FIX', 'held at a step', 'held', 1, 'in_progress', 'g', 17, 'admitted', 'children', 'testing', 'acme/widgets', 'acme/widgets', 'main');
+insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values ('FIX-8', 1, 1, 'default', 'a-FIX-8', 'seed', now());
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state, hold_reason, running_kind, position, steps_by_default)
+	values ('FIX-8', 1, 'default', 1, 'test it', 'held', 'children', 'step', 2, true);
+insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+	values ('FIX-8', 1, 'default', 1, 'implementer', 'implementation', '', 'implementer'), ('FIX-8', 1, 'default', 2, 'tester', 'testing', '', 'tester');
+insert into step_starts (issue, task, kind, place, starts, claim, started_at, run, generation, entry, branch, role, entry_task)
+	values ('FIX-8', 'default', 'step', 2, 1, 'legion-fix-fix-8-tester', now(), 'open', 1, 3, 'legion/FIX-8', 'tester', 'Test it.');`
+
+func TestAStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t *testing.T) {
+	t.Parallel()
+	const starts = `where kind = 'supervise' and issue = 'FIX-8' and payload->>'op' = 'start'`
+	said := func(payload string) string {
+		return `update outbox set payload = payload || '` + payload + `' ` + starts + `;`
+	}
+	member := func(columns, claim, role string) string {
+		return `update plan_tasks set steps_by_default = false where issue = 'FIX-8'; update plan_steps set ` + columns + ` where issue = 'FIX-8' and position = 2;
+			update step_starts set claim = 'legion-fix-fix-8-` + claim + `', role = '` + role + `' where issue = 'FIX-8';`
+	}
+	queued := func(payload string) string {
+		return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('supervise', 'FIX-8', '{"op":"start","tree":"FIX-8","generation":1,"entry":3,"planTask":"default","task":"Do it."}'::jsonb || '` + payload + `', 0, now(), '');`
+	}
+	const owed, named = "outbox.start-owed", "outbox.start-named"
+	for name, c := range map[string]struct {
+		before, after, entry string
+		holds                bool
+		issue                string
+	}{
+		"its agent, which it leaves to the daemon": {entry: owed},
+		"its agent, by name":                       {after: said(`{"claim":"legion-fix-fix-8-tester"}`), entry: owed},
+		"a numbered agent of a key":                {before: member(`agent_key = 'second', agent = 'tester-2'`, "tester-2", "tester"), entry: owed},
+		"a numbered agent of a key, in a start that stood before": {before: member(`agent_key = 'second', agent = 'tester-2'`, "tester-2", "tester") +
+			queued(`{"role":"tester","claim":"legion-fix-fix-8-tester-2","phase":"testing","agent":"key:second","resumeTask":true}`), entry: named},
+		"an agent of a role of the plan": {before: member(`role = 'critic', type = 'review', agent = 'critic'`, "critic", "critic") + `
+			insert into plan_roles (issue, generation, role, plan_version, type, prompt) values ('FIX-8', 1, 'critic', 1, 'review', 'Judge it.');`, entry: owed},
+		"the merger, whose place in the plan is not the one of its attempt": {before: `update issues set held_from = 'merging' where key = 'FIX-8';
+			update plan_tasks set running_kind = 'merge', position = 0 where issue = 'FIX-8';
+			update step_starts set kind = 'merge', place = 0, role = 'merger', claim = 'legion-fix-fix-8-merger' where issue = 'FIX-8';`, entry: owed},
+		"another agent of the issue, by name": {after: said(`{"claim":"legion-fix-fix-8-reviewer"}`), entry: owed, holds: true},
+		"another agent of the issue, by role": {after: said(`{"role":"reviewer"}`), entry: owed, holds: true},
+		"another agent of the issue, in a start that stood before": {before: queued(`{"role":"reviewer","phase":"reviewing"}`), after: `
+			update outbox set payload = outbox.payload || jsonb_build_object('resendEntry', true, 'owedEffect', owed.payload->'owedEffect',
+				'obligation', owed.payload->'obligation', 'obligationGeneration', owed.payload->'obligationGeneration')
+				from outbox owed where outbox.issue = 'FIX-8' and outbox.payload->>'role' = 'reviewer' and owed.issue = 'FIX-8' and owed.payload->>'role' = 'tester';
+			delete from outbox ` + starts + ` and payload->>'role' = 'tester';`, entry: named, holds: true},
+		"an agent of another project":   {after: said(`{"claim":"legion-other-fix-8-tester"}`), entry: owed, holds: true},
+		"an agent of another issue":     {after: said(`{"claim":"legion-fix-fix-9-tester"}`), entry: owed, holds: true},
+		"a claim that is no agent's":    {after: said(`{"claim":"legion-fix-fix-8"}`), entry: owed, holds: true},
+		"the controller":                {after: said(`{"role":"controller"}`), entry: owed, holds: true},
+		"a role that no agent can have": {after: said(`{"role":"No Role"}`), entry: owed, holds: true},
+		"a key that is no issue key": {after: `update core_live_obligations set issue = 'FIX' where issue = 'FIX-8'; update outbox set issue = 'FIX' ` + starts + `;`,
+			entry: owed, holds: true, issue: "(no issue key)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := seededStore(t)
+			alter(t, store, heldForItsChildren+c.before)
+			o := rehearse(t, store, losingAtTheEnd(t, c.after), "read")
+			issue := cmp.Or(c.issue, "FIX-8")
+			if !c.holds {
+				requireOK(t, o)
+				if !slices.ContainsFunc(o.groups(t), func(g reportedGroup) bool {
+					return slices.Contains(g.Issues, issue) && g.reviewed(c.entry, string(verdictKept))
+				}) {
+					t.Errorf("no start of %s rests on the entry %s", issue, c.entry)
+				}
+				return
+			}
+			requireRefused(t, o, "diff", "kind=supervise op=start", "1 row(s) ("+issue+")", "hold ("+c.entry+"): The rows do not prove what this entry says")
 		})
 	}
 }
