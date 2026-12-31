@@ -5,7 +5,7 @@ use crate::back;
 use crate::clock::{self, Clock};
 use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
-use crate::left::{self, Left, Leftover, Leftovers};
+use crate::left::{self, Left, Leftover, Leftovers, Marks};
 use crate::load;
 use crate::makers::Makers;
 use crate::message::{
@@ -27,7 +27,7 @@ use crate::world::{self, At, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, W
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
 use std::borrow::Borrow;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -3104,7 +3104,7 @@ impl<'a> Engine<'a> {
         self.note_made(unit, ats);
         // A unit that can read them starts after the next decision, whose tick of the clock gives their moment.
         self.settled_since.push(unit.to_owned());
-        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs })
+        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs, marks: OnceCell::new() })
     }
 
     /// Notes the paths that a run of this unit wrote and that no output stands for. They are no outputs: the engine keeps
@@ -3976,11 +3976,17 @@ impl<'a> Engine<'a> {
         }
         let places = self.world.places();
         now.iter().for_each(|(unit, outputs)| left.has(unit, outputs.iter().flat_map(|all| all.values()), true));
-        for (unit, settled) in self.settled.iter().filter(|(unit, _)| !now.contains_key(unit.as_str())) {
-            left.has(unit, settled.outputs.values(), true);
-            // Those are not among its outputs of now.
-            let as_they_are = self.left.get(unit).into_iter().flat_map(|left| left.values());
-            as_they_are.filter_map(|path| places.at(path)).for_each(|at| left.has_left(unit, &at));
+        let is_settled = |unit: &str| !now.contains_key(unit) && self.settled.contains_key(unit);
+        // Each round in which a file was left comes through here, and few units have anything to do with it.
+        for (unit, settled) in &self.settled {
+            let marks = settled.marks.get_or_init(|| Marks::of(settled.outputs.values()));
+            if left.can_be_among(marks) && is_settled(unit) {
+                left.has(unit, settled.outputs.values(), true);
+            }
+        }
+        // Those are not among the outputs of now of their units.
+        for (unit, as_they_are) in self.left.iter().filter(|(unit, _)| is_settled(unit)) {
+            as_they_are.values().filter_map(|path| places.at(path)).for_each(|at| left.has_left(unit, &at));
         }
         for unit in self.refused.iter().filter(|unit| !now.contains_key(unit.as_str())) {
             let outputs =
