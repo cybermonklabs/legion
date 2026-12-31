@@ -7,6 +7,10 @@
 -- catalog still holds whose body names a message table after it runs, so a function a later
 -- migration adds that reads one is named there before the deletion release ships.
 --
+-- The functions generated from store/row_security_classes.go that read a message table are dropped
+-- with their triggers. The deletion release generates them again from classes without the message
+-- tables.
+--
 -- The view graph_edges is rebuilt from its own definition with each top-level arm that names a
 -- message table left out, so a later arm added to it is kept as it is.
 
@@ -18,6 +22,22 @@ drop trigger name_question_comment_of_message on ask_rewrites;
 drop trigger write_message_attempt_of_comment on comment_deliveries;
 drop trigger delete_message_of_comment on comments;
 drop trigger name_recipient_of_older_reply on events;
+
+do $$
+declare
+  v_function regprocedure;
+begin
+  for v_function in
+    select p.oid::regprocedure
+    from pg_catalog.pg_proc p
+    join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.proname ~ '_row_security_(stamp|propagate)$'
+      and p.prosrc ~ '\m(messages|message_[a-z_]+|question_message|user_agent_thread_dismissed)\M'
+  loop
+    execute format('drop function %s cascade', v_function);
+  end loop;
+end $$;
 
 do $$
 declare
