@@ -4,6 +4,7 @@ import type { Host } from "./host";
 import type { Seen } from "./judge";
 import { OTHER_MAILBOX } from "./mailbox";
 import { NOTHING } from "./nothing";
+import { begins, CONNECTION } from "./standstill";
 import type { Ways } from "./ways";
 
 function saidFacts(
@@ -82,8 +83,9 @@ export function placedFacts(
   return { facts: { ...facts, passed, place: { store, seq } }, faults };
 }
 
-/** @internal Another program starts with what the host has saved. What the service has said to the one before is lost. */
-export function restartFacts(facts: Facts, { at, isAsked, topics }: Host): Facts {
+/** @internal Another program starts with what the host has saved. What the service has said to the one before is lost. It has no
+ * connection yet, and its mail stands still from now on. */
+export function restartFacts(facts: Facts, { at, isAsked, topics }: Host, now: number): Facts {
   const { rights, place, passed, progress, causes, newest, link } = facts;
   const { confirmedList, gapsAtChange, lacking, lostLists, listStores } = facts;
   return {
@@ -99,6 +101,7 @@ export function restartFacts(facts: Facts, { at, isAsked, topics }: Host): Facts
     lostLists,
     listStores,
     gapsAtChange,
+    stands: begins(NOTHING.stands, CONNECTION, now),
     slept: { ...NOTHING.slept, isLost: isAsked },
     lacking: { open: lacking.saved, saved: lacking.saved, due: [] },
     logHeard: at?.logId,

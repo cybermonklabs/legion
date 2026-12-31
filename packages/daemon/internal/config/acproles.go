@@ -50,9 +50,6 @@ func checkACPRoles(cfg Config) error {
 				acpRolesKey, role, role, acpRolesKey)
 		case cfg.BackendFor(role) != runtime.BackendClaude:
 			return fmt.Errorf("%s names %s, which needs worker_backends.%s to be claude (it is %s)", acpRolesKey, role, role, cfg.BackendFor(role))
-		case cfg.Runtime.Kubernetes == nil:
-			return fmt.Errorf("%s needs runtime.kubernetes: the launcher speaks to the agent's program in a pod, and this deployment runs %s",
-				acpRolesKey, cfg.Runtime.Name)
 		}
 	}
 	return nil

@@ -44,8 +44,8 @@ func (g *startingGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 	g.logger.Warn("request refused while starting",
 		slog.String("gate", g.name),
-		slog.String("method", r.Method),
-		slog.String("path", r.URL.Path),
+		slog.String("method", callerText(r.Method)),
+		requestPath(r),
 	)
 	if isListRead(r) {
 		writeListRefilling(w)
