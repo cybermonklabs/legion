@@ -59,6 +59,7 @@ type privateRigOptions struct {
 	noBucket     bool
 	nakDelay     time.Duration
 	url          string
+	connect      []bus.ConnectOption
 	operatorMade bool
 	logs         io.Writer
 	relay        *relayRig
@@ -80,6 +81,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	met := metrics.New()
 	configure := func(relays *sessionRelays) {
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
+		relays.cfg.privateProjects = private.current
 		outcomes := newDeliveryOutcomes(met)
 		relays.delivery.outcomes = outcomes
 		outcomes.follow(relays)
@@ -94,10 +96,14 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	switch {
 	case options.relay != nil:
 		rig = newEdgeRigServingOn(t, nil, options.relay, configure)
-	case options.url == "":
+	case options.url == "" && options.connect == nil:
 		rig = newEdgeRigServing(t, nil, configure)
 	default:
-		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
+		url := options.url
+		if url == "" {
+			url = testnats.URL(t)
+		}
+		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, url, options.connect...), url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection
 	if options.operatorMade {
@@ -115,6 +121,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
+	rig.deps.delivery.privateProjects = private.current
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	rig.deps.dispatchPrincipal = listenerListedSubject
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
@@ -168,6 +175,14 @@ func (p *privateRig) withheld(t *testing.T, reason string) int64 {
 	recorder := httptest.NewRecorder()
 	p.met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	return counterValue(t, recorder.Body.String(), `envoy_private_frames_withheld_total{reason="`+reason+`"}`)
+}
+
+func (p *privateRig) awaitWithheld(t *testing.T, reason string, want int64, what string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("envoy_private_frames_withheld_total{reason=%q} to read %d: %s", reason, want, what), func() (int64, bool) {
+		got := p.withheld(t, reason)
+		return got, got == want
+	})
 }
 
 func (p *privateRig) makePrivate(t *testing.T, project string) {

@@ -42,8 +42,11 @@ type TestHooks struct {
 	// ProcessID returns the process's serving registration ID, by which each process acknowledges
 	// the forget hook (HookForgetDatabase). nil acknowledges by the listener's backend PID, as the
 	// other hooks do (cmd/dispatch: processIDTestHook).
-	ProcessID func() string
+	ProcessID              func() string
+	ListenerRosterUncached bool
 }
+
+func (h TestHooks) skipsStoredRoster() bool { return h.ListenerRosterUncached }
 
 type ServerHooks struct {
 	Fanout           *TestHookFanout                  `json:"-" dispatch:"private"`
