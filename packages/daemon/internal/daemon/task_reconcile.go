@@ -1120,11 +1120,6 @@ func (q *taskIssueQueue) applyIssueLinks(ctx context.Context, snapshot dispatch.
 		q.work.wakeIssueReconcile(hint.Issue)
 		return nil
 	}
-	if fact.Seq <= recorded.LinksSeq {
-		q.work.log.Debug("issue worker: a link event older than the links the issue holds leaves them", "issue", hint.Issue,
-			"seq", fact.Seq, "links_seq", recorded.LinksSeq)
-		return nil
-	}
 	if !snapshot.PositionalPlan() {
 		fact.Blockers = nil
 	}

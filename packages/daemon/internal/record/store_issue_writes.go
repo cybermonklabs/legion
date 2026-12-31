@@ -211,11 +211,10 @@ func (s *Postgres) ClaimLinksSeq(ctx context.Context, tx pgx.Tx, key string, seq
 	if seq <= 0 {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, "update issues set links_seq = $2 where key = $1 and links_seq < $2", key, seq)
-	if err != nil {
+	if _, err := tx.Exec(ctx, "update issues set links_seq = $2 where key = $1 and links_seq < $2", key, seq); err != nil {
 		return false, fmt.Errorf("claim the links of %s at sequence %d: %w", key, seq, err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return true, nil
 }
 
 // MarkStopped records which issue stopped each target that has no stop source yet. It names no
