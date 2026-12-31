@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -33,8 +34,22 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"train-parts-swap-their-declared-labels":              {6, "each part has two or one results it does not declare, and lacks the results of the labels it does"},
 		"merge-call-beside-an-unread-first-run":               {2, "the first run's unread BEP reads UNKNOWN beside the merge call"},
 		"merge-call-beside-a-base-run-part-at-another-commit": {2, "the base's unknown records read UNKNOWN beside the merge call"},
+		"merge-call-beside-an-unread-head-check":              {2, "the unread merge-bot check runs read UNKNOWN beside the merge call"},
+		"merge-call-beside-unread-window-actions":             {2, "the unread Actions runs read UNKNOWN beside the merge call"},
 		"second-run-has-no-result-of-a-named-target": {4, "the report of //a:a_test claims a result and output that the part lacks (2 lines), and with no " +
 			"result no failure is left, so the train's new failure is on one side only"},
+	}
+	mergeCall := func(w *shadowWorld) {
+		w.journal = append(w.journal, dispatchJournalEntry{ID: 3, Staging: g, Action: mergebot.MergeIntended, MainBefore: sha("c0c0"), Layers: []dispatchJournalLayer{},
+			IntendedAt: shadowTime("2026-12-24T10:21:00Z")})
+	}
+	// also names the UNKNOWN line that a case gives beside its FAIL.
+	also := map[string]string{
+		"merge-call-beside-an-unread-first-run": "UNKNOWN: run " + g + "/1: part mbb-0001-1-p1's object bep.json at " + stubObjects + "mbb-0001-1-p1/bep.json#",
+		"merge-call-beside-a-base-run-part-at-another-commit": "UNKNOWN: main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1 tested " + shadowOther +
+			", so the base's failure records are unknown",
+		"merge-call-beside-an-unread-head-check":  "UNKNOWN: GitHub's merge-bot check runs at #101's head " + sha("a1a1") + " were not read: ",
+		"merge-call-beside-unread-window-actions": "UNKNOWN: GitHub's Actions runs created from 2026-12-24T10:00:00Z to 2026-12-26T12:00:00Z were not read: ",
 	}
 	for _, tc := range []struct {
 		name  string
@@ -107,6 +122,11 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			comment + "#104 and //c:c_test: comment c-1 names //c:c_test but not #104"},
 		{"comment-names-a-longer-number", nil, func(w *shadowWorld) { w.comments[0].Body = "Planted break: #1040 makes //c:c_test fail." }, 1,
 			comment + "#104 and //c:c_test: comment c-1 names //c:c_test but not #104"},
+		{"comment-names-the-member-before-letters", nil, func(w *shadowWorld) {
+			w.comments[0].Body = "Planted break: #104version2 makes //c:c_test fail."
+		}, 1, comment + "#104 and //c:c_test: comment c-1 names //c:c_test but not #104"},
+		{"comment-names-the-member-after-a-letter", nil, func(w *shadowWorld) { w.comments[0].Body = "Planted break: PR#104 makes //c:c_test fail." }, 1,
+			comment + "#104 and //c:c_test: comment c-1 names //c:c_test but not #104"},
 		{"comment-names-another-test", nil, func(w *shadowWorld) { w.comments[0].Body = "Planted break: #104 makes //c:c_test2 fail." }, 1,
 			comment + "#104 and //c:c_test: comment c-1 names #104 but not //c:c_test"},
 
@@ -141,6 +161,26 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			w.failOn = "mbb-0001-1-p1/bep.json"
 			w.journal = append(w.journal, dispatchJournalEntry{ID: 3, Staging: g, Action: mergebot.MergeIntended, MainBefore: sha("c0c0"), Layers: []dispatchJournalLayer{},
 				IntendedAt: shadowTime("2026-12-24T10:21:00Z")})
+		}, 1, "the merge journal holds entry 3, a merge call (action merge), for stage group " + g},
+		{"merge-call-beside-an-unread-head-check", nil, func(w *shadowWorld) {
+			mergeCall(w)
+			w.answer = func(rw http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/repos/acme/widgets/commits/"+sha("a1a1")+"/check-runs" {
+					return false
+				}
+				http.Error(rw, `{"message":"unavailable"}`, http.StatusServiceUnavailable)
+				return true
+			}
+		}, 1, "the merge journal holds entry 3, a merge call (action merge), for stage group " + g},
+		{"merge-call-beside-unread-window-actions", nil, func(w *shadowWorld) {
+			mergeCall(w)
+			w.answer = func(rw http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/repos/acme/widgets/actions/runs" || !r.URL.Query().Has("created") {
+					return false
+				}
+				http.Error(rw, `{"message":"unavailable"}`, http.StatusServiceUnavailable)
+				return true
+			}
 		}, 1, "the merge journal holds entry 3, a merge call (action merge), for stage group " + g},
 		{"merge-bot-check-run-at-a-member-head", nil, func(w *shadowWorld) {
 			w.checks[sha("a1a1")] = []shadowCheckRun{{ID: 9, Name: "merge-bot", HeadSHA: sha("a1a1"), StartedAt: shadowTime("2026-12-24T10:21:00Z")}}
@@ -351,7 +391,10 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			}
 			w := world(t)
 			tc.edit(w)
-			checkShadowWorld(t, w, fixtureCase{tc.name, tc.code, tc.fault}, several)
+			text := checkShadowWorld(t, w, fixtureCase{tc.name, tc.code, tc.fault}, several)
+			if want := also[tc.name]; want != "" && !strings.Contains(text, want) {
+				t.Errorf("output does not name %q:\n%s", want, text)
+			}
 		})
 	}
 }
@@ -442,6 +485,9 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 			land.MainRuns[0].Build.Jobs = land.MainRuns[0].Build.Jobs[:1]
 			setPart(w, "mbm-0000-1-p1", func(r *buildPartRead) { r.BEP.Commit = shadowOther })
 		}, "UNKNOWN: main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1 tested " + shadowOther + ", so the base's failure records are unknown"},
+		{"base-run-with-a-part-that-has-no-result", newShadowWorldB, func(w *shadowWorld) {
+			w.staging(shadowLandStaging).MainRuns[0].Build.Jobs[1].End = "lost"
+		}, "UNKNOWN: main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p2 ended lost with no result, so the base's failure records are unknown"},
 		{"base-run-with-no-readable-part", newShadowWorldB, func(w *shadowWorld) {
 			jobs := w.staging(shadowLandStaging).MainRuns[0].Build.Jobs
 			for i := range jobs {
