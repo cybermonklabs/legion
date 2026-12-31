@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 )
 
 type threadTypeSeed struct {
@@ -83,15 +83,15 @@ func TestAThreadRowCarriesTheTypeOfTheItemItsThreadStartsFrom(t *testing.T) {
 			}
 		}
 	}
-	read(api.MyRepliesStateInboxForTest)
-	rows := []string{api.InboxDismissAgentPrefixForTest + seed.agent}
+	read(inbox.MyRepliesStateInboxForTest)
+	rows := []string{inbox.InboxDismissAgentPrefixForTest + seed.agent}
 	for _, thread := range []string{seed.question, seed.approval, seed.decision, seed.comment, seed.message} {
-		rows = append(rows, api.InboxDismissReplyPrefixForTest+thread)
+		rows = append(rows, inbox.InboxDismissReplyPrefixForTest+thread)
 	}
 	if got := testserver.DismissRows(t, seed.Handler, seed.Database, "alice", rows...); got != len(rows) {
 		t.Fatalf("dismissed %d threads, want %d", got, len(rows))
 	}
-	read(api.MyRepliesStateDismissedForTest)
+	read(inbox.MyRepliesStateDismissedForTest)
 }
 
 const (
@@ -153,11 +153,11 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	if dismissed := dismissedByType(t, seed.Handler, "alice", time.Now(), replies); dismissed != 2 {
 		t.Fatalf("a dismissal under Comment and Message took %d threads, want the comment and the message thread", dismissed)
 	}
-	if got, want := apitest.ThreadsInState(t, seed.Handler, "alice", api.MyRepliesStateInboxForTest),
+	if got, want := apitest.ThreadsInState(t, seed.Handler, "alice", inbox.MyRepliesStateInboxForTest),
 		sorted(seed.question, seed.approval, seed.decision, seed.agent); !slices.Equal(got, want) {
 		t.Fatalf("after the dismissal under Comment and Message, the Inbox holds %v, want the ask threads and the agent thread %v", got, want)
 	}
-	if got, want := apitest.ThreadsInState(t, seed.Handler, "alice", api.MyRepliesStateDismissedForTest),
+	if got, want := apitest.ThreadsInState(t, seed.Handler, "alice", inbox.MyRepliesStateDismissedForTest),
 		sorted(seed.comment, seed.message); !slices.Equal(got, want) {
 		t.Fatalf("after the dismissal under Comment and Message, the Dismissed view holds %v, want %v", got, want)
 	}
@@ -166,7 +166,7 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	if restored := dismissedByType(t, seed.Handler, "alice", time.Now(), restore); restored != 1 {
 		t.Fatalf("a restore under Message put back %d threads, want the message thread", restored)
 	}
-	if got, want := apitest.ThreadsInState(t, seed.Handler, "alice", api.MyRepliesStateDismissedForTest), []string{seed.comment}; !slices.Equal(got, want) {
+	if got, want := apitest.ThreadsInState(t, seed.Handler, "alice", inbox.MyRepliesStateDismissedForTest), []string{seed.comment}; !slices.Equal(got, want) {
 		t.Fatalf("after the restore under Message, the Dismissed view holds %v, want the comment thread %v", got, want)
 	}
 }
@@ -199,7 +199,7 @@ func TestAWriteNarrowedByAnAskTypeTakesThatTypesThreadsAlone(t *testing.T) {
 	if dismissed := dismissedByType(t, seed.Handler, "alice", time.Now(), approval); dismissed != 1 {
 		t.Fatalf("a dismissal under Approval took %d threads, want the approval's", dismissed)
 	}
-	if got, want := apitest.ThreadsInState(t, seed.Handler, "alice", api.MyRepliesStateDismissedForTest), []string{seed.approval}; !slices.Equal(got, want) {
+	if got, want := apitest.ThreadsInState(t, seed.Handler, "alice", inbox.MyRepliesStateDismissedForTest), []string{seed.approval}; !slices.Equal(got, want) {
 		t.Fatalf("after the dismissal under Approval, the Dismissed view holds %v, want the approval's thread %v", got, want)
 	}
 }
