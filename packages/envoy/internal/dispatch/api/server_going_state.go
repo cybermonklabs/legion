@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
@@ -37,12 +38,6 @@ func registerGoingAgentReads(s *server) *http.ServeMux {
 	return agentReads
 }
 
-func registerGoingAgentRead(agentReads *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if route.Method == http.MethodGet && apigoing.GoingAgentReadRoute(route.Pattern) {
-		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
-	}
-}
-
 func registerGoingWrites(s *server) *http.ServeMux {
 	// Only command-write routes are mounted here, never the document socket or
 	// any other HTTP handler that would resolve the caller again.
@@ -51,8 +46,22 @@ func registerGoingWrites(s *server) *http.ServeMux {
 	return goingWrites
 }
 
-func registerGoingWrite(goingWrites *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if apigoing.GoingWriteRoute(route.Method, route.Pattern) {
-		goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
+type servedMux struct {
+	RouteMux
+	agentReads, goingWrites *http.ServeMux
+}
+
+func (mux servedMux) Handle(pattern string, handler http.Handler) {
+	mux.RouteMux.Handle(pattern, handler)
+	method, path, _ := strings.Cut(pattern, " ")
+	if method == http.MethodGet && apigoing.GoingAgentReadRoute(path) {
+		mux.agentReads.Handle(pattern, handler)
 	}
+	if apigoing.GoingWriteRoute(method, path) {
+		mux.goingWrites.Handle(pattern, handler)
+	}
+}
+
+func (mux servedMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+	mux.Handle(pattern, http.HandlerFunc(handler))
 }
