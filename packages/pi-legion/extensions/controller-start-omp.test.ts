@@ -721,7 +721,7 @@ const STUCK_TURN_GUARD_MS = 25_000;
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
-  "the daemon-launched controller continues its turn after a stuck tool reaches its deadline",
+  "the daemon-launched controller continues its turn after a stuck tool reaches its deadline (planted rename)",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const ready = newHold();
