@@ -10,35 +10,36 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type StreamOrigins struct {
-	server *Server
-	viewer model.Viewer
-	unread error
-	seen   map[string]bool
+	server     *Server
+	viewer     model.Viewer
+	unread     error
+	seen       map[string]bool
+	unanswered bool
 }
 
 func (s *Server) StreamOriginsFor(ctx context.Context, w http.ResponseWriter) *StreamOrigins {
-	layer := originWriterWithin(w)
-	if layer == nil || !layer.ByBlock {
+	layer := blockPasserWithin(w)
+	if layer == nil {
 		return nil
 	}
-	_, unread := s.RequestViewer(ctx)
-	viewer, _ := ViewerFrom(ctx)
+	viewer, unread := s.RequestViewer(ctx)
 	if access.SeesEveryRow(viewer) {
 		return nil
 	}
-	layer.passes = true
+	layer.PassBlocks()
 	return &StreamOrigins{server: s, viewer: viewer, unread: unread, seen: map[string]bool{}}
 }
 
-func originWriterWithin(w http.ResponseWriter) *OriginWriter {
+type blockPasser interface{ PassBlocks() }
+
+func blockPasserWithin(w http.ResponseWriter) blockPasser {
 	for {
-		if layer, found := w.(*OriginWriter); found {
+		if layer, found := w.(blockPasser); found {
 			return layer
 		}
 		wrapper, wraps := w.(interface{ Unwrap() http.ResponseWriter })
@@ -49,11 +50,11 @@ func originWriterWithin(w http.ResponseWriter) *OriginWriter {
 	}
 }
 
-func (origins *StreamOrigins) Hide(ctx context.Context, tx pgx.Tx, texts [][]byte) error {
+func (origins *StreamOrigins) Hide(ctx context.Context, tx pgx.Tx, texts []*[]byte) error {
 	named := make([]contracts.DispatchAgents, len(texts))
 	var placed []contracts.DispatchWorkflowActor
 	for index, text := range texts {
-		agents, err := contracts.FindDispatchAgents(text)
+		agents, err := contracts.FindDispatchAgents(*text)
 		if err != nil {
 			return err
 		}
@@ -67,13 +68,16 @@ func (origins *StreamOrigins) Hide(ctx context.Context, tx pgx.Tx, texts [][]byt
 		return err
 	}
 	hides := AgentsHiddenFrom(origins.viewer, origins.seen)
-	for index := range texts {
-		texts[index] = named[index].HideOrigins(hides)
+	for index, text := range texts {
+		*text = named[index].HideOrigins(hides)
 	}
 	return nil
 }
 
 func (origins *StreamOrigins) ask(ctx context.Context, tx pgx.Tx, agents []contracts.DispatchWorkflowActor) error {
+	if origins.unanswered {
+		return nil
+	}
 	asked := slices.DeleteFunc(AgentsToAskFor(origins.viewer, agents), func(id string) bool {
 		_, known := origins.seen[id]
 		return known
@@ -95,7 +99,7 @@ func (origins *StreamOrigins) ask(ctx context.Context, tx pgx.Tx, agents []contr
 	if err := errors.Join(origins.unread, unasked); err != nil {
 		origins.server.Log().WarnContext(ctx, "dispatch: a block of a list leaves without the origins of agents, since it could not be read which of them its caller sees",
 			append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
-		origins.unread = nil
+		origins.unread, origins.unanswered = nil, unasked != nil
 	}
 	return nil
 }

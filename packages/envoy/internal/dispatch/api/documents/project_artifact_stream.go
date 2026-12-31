@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,7 +35,7 @@ type projectArtifactStream struct {
 	controller   *http.ResponseController
 	line         accesslog.Stream
 	body         *bufio.Writer
-	origins      *apiMoveCore.StreamOrigins
+	origins      *core.StreamOrigins
 	artifactJSON bytes.Buffer
 	artifacts    *json.Encoder
 	versionJSON  bytes.Buffer
@@ -167,7 +166,7 @@ func (s *Server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 	var shown [][]byte
 	if stream.origins != nil {
 		var err error
-		if shown, err = stream.withoutHiddenOrigins(tx, reads, versions); err != nil {
+		if shown, err = stream.hideOrigins(tx, reads, versions); err != nil {
 			return err
 		}
 	}
@@ -240,25 +239,36 @@ func (stream *projectArtifactStream) encodeRead(read *core.ArtifactRead) ([]byte
 	return stream.artifactJSON.Bytes()[:stream.artifactJSON.Len()-1], nil
 }
 
-func (stream *projectArtifactStream) withoutHiddenOrigins(tx pgx.Tx, reads []core.ArtifactRead, versions []projectArtifactVersion) ([][]byte, error) {
-	texts := make([][]byte, 0, len(reads)+len(versions))
+func (stream *projectArtifactStream) hideOrigins(tx pgx.Tx, reads []core.ArtifactRead, versions []projectArtifactVersion) ([][]byte, error) {
+	shown := make([][]byte, len(reads))
+	texts := versionTexts(versions)
 	for i := range reads {
 		encoded, err := stream.encodeRead(&reads[i])
 		if err != nil {
 			return nil, err
 		}
-		texts = append(texts, bytes.Clone(encoded))
-	}
-	for _, version := range versions {
-		texts = append(texts, version.text)
+		shown[i] = bytes.Clone(encoded)
+		texts = append(texts, &shown[i])
 	}
 	if err := stream.origins.Hide(stream.ctx, tx, texts); err != nil {
 		return nil, fmt.Errorf("hide the origins of agents in a project's artifacts: %w", err)
 	}
-	for i := range versions {
-		versions[i].text = texts[len(reads)+i]
+	return shown, nil
+}
+
+func (stream *projectArtifactStream) hideVersions(tx pgx.Tx, versions []projectArtifactVersion) error {
+	if err := stream.origins.Hide(stream.ctx, tx, versionTexts(versions)); err != nil {
+		return fmt.Errorf("hide the origins of agents in a page of versions: %w", err)
 	}
-	return texts[:len(reads)], nil
+	return nil
+}
+
+func versionTexts(versions []projectArtifactVersion) []*[]byte {
+	texts := make([]*[]byte, len(versions))
+	for i := range versions {
+		texts[i] = &versions[i].text
+	}
+	return texts
 }
 
 type projectArtifactVersion struct {
@@ -275,8 +285,7 @@ func (stream *projectArtifactStream) fetchVersions(tx pgx.Tx, artifacts []model.
 	if err != nil || stream.origins == nil {
 		return versions, err
 	}
-	_, err = stream.withoutHiddenOrigins(tx, nil, versions)
-	return versions, err
+	return versions, stream.hideVersions(tx, versions)
 }
 
 func (stream *projectArtifactStream) collectVersions(rows pgx.Rows, artifacts []model.Artifact) ([]projectArtifactVersion, error) {

@@ -137,7 +137,7 @@ func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string
 		if last && stream.origins == nil {
 			release()
 		}
-		if err := stream.Encode(ctx, read.tx, issues, last); err != nil {
+		if err := stream.encode(ctx, read.tx, issues, last); err != nil {
 			return accesslog.StreamEndWrite, err
 		}
 		if last {
@@ -202,7 +202,7 @@ func (stream *IssueStream) nextRun(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (stream *IssueStream) Encode(ctx context.Context, tx pgx.Tx, issues []displaymodel.IssueSummary, last bool) error {
+func (stream *IssueStream) encode(ctx context.Context, tx pgx.Tx, issues []displaymodel.IssueSummary, last bool) error {
 	out := &stream.encoder
 	out.out = out.out[:0]
 	for index := range issues {
@@ -220,11 +220,11 @@ func (stream *IssueStream) Encode(ctx context.Context, tx pgx.Tx, issues []displ
 	if stream.origins != nil && len(issues) > 0 {
 		opener := out.out[0]
 		out.out[0] = '['
-		texts := [][]byte{append(out.out, ']')}
-		if err := stream.origins.Hide(ctx, tx, texts); err != nil {
+		text := append(out.out, ']')
+		if err := stream.origins.Hide(ctx, tx, []*[]byte{&text}); err != nil {
 			return fmt.Errorf("hide the origins of agents in a streamed listing: %w", err)
 		}
-		out.out = texts[0][:len(texts[0])-1]
+		out.out = text[:len(text)-1]
 		out.out[0] = opener
 	}
 	switch {

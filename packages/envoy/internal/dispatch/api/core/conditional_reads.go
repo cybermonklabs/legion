@@ -1,13 +1,11 @@
 package core
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 
 	"net/http"
 	"strings"
-	"sync"
 )
 
 func (route ApiRoute) TagsItsAnswers() bool {
@@ -65,12 +63,4 @@ func QuotedTag(sum []byte) string {
 	quoted[0], quoted[len(quoted)-1] = '"', '"'
 	hex.Encode(quoted[1:len(quoted)-1], sum)
 	return string(quoted[:])
-}
-
-var HeldAnswers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
-
-func HoldAnswer() *bytes.Buffer {
-	held := HeldAnswers.Get().(*bytes.Buffer)
-	held.Reset()
-	return held
 }
