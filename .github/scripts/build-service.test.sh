@@ -2,8 +2,8 @@
 # Tests build-service.sh and its use by ci-build-and-test.sh: the logged skip without the secret or
 # an OIDC token, a sign-in that fails once both are there, the options and credential helper of a
 # sign-in, where Bazel gets those options, how only redacted copies of Bazel's files reach what CI
-# uploads, that Bazel never gets the OIDC request, and the private endpoint and join values that
-# BUILD_SERVICE_TAILNET adds.
+# uploads, that Bazel never gets the OIDC request, the private endpoint and join values that
+# BUILD_SERVICE_TAILNET adds, and which comparison bases ci.yaml lets Build and test sign in from.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -660,5 +660,33 @@ tailnet_run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET='{"client": "private%2
 check "encodes % and a line break in a mask as the runner decodes them" \
   "$(is "$(contains "$err" '^::add-mask::private%2525client$'):$(contains "$err" '^::add-mask::private.test/tailnet%0Asecond-line$')" true:true)"
 check "prints no later line of a value outside its mask" "$(is "$(contains "$err" '^second-line$')" false)"
+
+echo "ci.yaml lets Build and test sign in only from a comparison base whose build-service.sh reads the resolver:"
+base_check=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/ci.yaml" << 'PY'
+import sys
+
+import yaml
+
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["ci"]["steps"]
+print(next(step["run"] for step in steps if step.get("name") == "Check whether the comparison base can sign in"))
+PY
+)
+base_run() {
+  : > "$work/base-env"
+  status=0
+  out=$(GITHUB_WORKSPACE="$1" GITHUB_ENV="$work/base-env" bash -e -c "$base_check" 2>&1) || status=$?
+  base_env=$(< "$work/base-env")
+}
+mkdir -p "$work/new-base/.github/scripts" "$work/old-base/.github/scripts" "$work/no-base"
+cp "$script" "$work/new-base/.github/scripts/build-service.sh"
+grep -vF 'dir/resolver' "$script" > "$work/old-base/.github/scripts/build-service.sh"
+base_run "$work/new-base"
+check "a base with this build-service.sh signs in, with no notice" "$(is "$status:$base_env:$out" 0::)"
+base_run "$work/old-base"
+check "a base whose build-service.sh does not read the resolver builds on the runner" \
+  "$(is "$status:$base_env" 0:LEGION_BASE_SIGNS_IN=false)"
+check "says so in one notice" "$(contains "$out" "^::notice::Build service: the comparison base's build-service.sh cannot sign in")"
+base_run "$work/no-base"
+check "a base without build-service.sh builds on the runner" "$(is "$status:$base_env" 0:LEGION_BASE_SIGNS_IN=false)"
 
 summary "build-service.sh signs in, skips with a reason, and publishes only redacted files"

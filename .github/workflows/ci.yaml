@@ -328,6 +328,14 @@ jobs:
             fi
           done
 
+      - name: Check whether the comparison base can sign in
+        if: github.event_name == 'pull_request'
+        run: |
+          if ! grep -qF 'dir/resolver' "$GITHUB_WORKSPACE/.github/scripts/build-service.sh" 2> /dev/null; then
+            echo "::notice::Build service: the comparison base's build-service.sh cannot sign in through the private network, so Build and test runs on this runner."
+            printf 'LEGION_BASE_SIGNS_IN=false\n' >> "$GITHUB_ENV"
+          fi
+
       - uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'true'
@@ -402,8 +410,8 @@ jobs:
         id: inventory
         timeout-minutes: 6
         env:
-          # The build service's switch: true when this run holds the build service's secret.
-          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
+          # The build service's switch: true when this run holds the build service's secret and its comparison base can sign in.
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' && env.LEGION_BASE_SIGNS_IN != 'false' }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]] && ! python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" inventory; then
@@ -612,7 +620,7 @@ jobs:
           success() || (!cancelled() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         env:
-          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' && env.LEGION_BASE_SIGNS_IN != 'false' }}
         run: exec bash -e .github/scripts/ci-steps/select-affected-targets.sh
 
       - name: Release the comparison Bazel server
@@ -686,7 +694,7 @@ jobs:
       - name: Read the build service's private network
         id: tailnet
         env:
-          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE: ${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE || '' }}
           BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
         run: '[[ -z $BUILD_SERVICE ]] || bash "$GITHUB_WORKSPACE/.github/scripts/build-service.sh" tailnet >> "$GITHUB_OUTPUT"'
 
@@ -707,7 +715,7 @@ jobs:
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
         env:
-          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE: ${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE || '' }}
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT

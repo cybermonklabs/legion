@@ -143,11 +143,13 @@ tool_harness_test(
         ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
+        ".github/workflows/ci.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
     tools = [
         "jq",
+        "pyyaml",
         "zstd",
     ],
 )
