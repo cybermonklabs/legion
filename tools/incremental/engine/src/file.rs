@@ -11,13 +11,13 @@ use crate::reason::{Gap, Missing};
 use crate::store::{Maker, Record, Sees};
 use crate::today::{Back, Found, Key, Layer};
 use crate::views::{Digest, Item, Pair, ViewNo, Views, Written, WrittenItem};
-use crate::world::{Known, Stamp, Stamps, digest};
+use crate::world::{Known, ReadOnce, Stamp, Stamps, digest};
 use crate::{Error, On, Result};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 // Two lines of this engine came together at version 8, so each older one has only a part of it:
@@ -47,7 +47,7 @@ const VIEWS: &str = "incremental views 3";
 const KEEPS: &str = "incremental keeps 1";
 const DIFFERS: &str = "incremental differs 3";
 const LAYERS: &str = "incremental layers 7";
-const STAMPS: &str = "incremental stamps 2";
+const STAMPS: &str = "incremental stamps 3";
 
 /// The version of this engine's rules, which each file of records names. It goes up when a fault is repaired that let a wrong
 /// record in, or that made one look better than it was.
@@ -1084,17 +1084,27 @@ pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
     to.count(stamps.files.len());
     // They come in no order: a reader puts them into a map again, and to sort many paths takes longer than all the rest.
     for (path, Known { stamp, content, may }) in &stamps.files {
-        to.bytes(path.as_os_str().as_bytes());
-        for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
-            to.number(number);
-        }
-        for number in [stamp.changed.0, stamp.changed.1, stamp.modified.0, stamp.modified.1] {
-            to.number(number.cast_unsigned());
-        }
+        write_stamp(&mut to, path, stamp);
         to.maybe(content.as_ref(), |to, content| to.text(content));
         to.0.push(*may);
     }
+    to.count(stamps.once.len());
+    for (path, ReadOnce { stamp, content, at }) in &stamps.once {
+        write_stamp(&mut to, path, stamp);
+        to.text(content);
+        to.number(*at);
+    }
     to.finish(STAMPS).1
+}
+
+fn write_stamp(to: &mut Writer, path: &Path, stamp: &Stamp) {
+    to.bytes(path.as_os_str().as_bytes());
+    for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
+        to.number(number);
+    }
+    for number in [stamp.changed.0, stamp.changed.1, stamp.modified.0, stamp.modified.1] {
+        to.number(number.cast_unsigned());
+    }
 }
 
 /// Reads a file of stamps.
@@ -1102,15 +1112,23 @@ pub fn read_stamps(bytes: &[u8]) -> Result<Stamps> {
     let mut from = Reader::open(STAMPS, None, bytes)?;
     let whose = from.string();
     let files = from.all(|from| {
-        let path = PathBuf::from(OsString::from_vec(from.bytes()?.to_vec()));
-        let file = (from.number()?, from.number()?);
-        let (size, mode) = (from.number()?, u32::try_from(from.number()?).ok()?);
-        let mut time = || Some((from.number()?.cast_signed(), from.number()?.cast_signed()));
-        let (changed, modified) = (time()?, time()?);
-        let stamp = Stamp { file, size, mode, changed, modified };
+        let (path, stamp) = read_stamp(from)?;
         Some((path, Known { stamp, content: from.maybe(Reader::string)?, may: from.byte()? }))
     });
-    let stamps = whose.zip(files).filter(|_| from.0.is_empty());
-    let (whose, files) = stamps.ok_or_else(|| Error::new("it is not written as this version says"))?;
-    Ok(Stamps { files: files.into_iter().collect(), whose })
+    let once = from.all(|from| {
+        let (path, stamp) = read_stamp(from)?;
+        Some((path, ReadOnce { stamp, content: from.string()?, at: from.number()? }))
+    });
+    let stamps = whose.zip(files).zip(once).filter(|_| from.0.is_empty());
+    let ((whose, files), once) = stamps.ok_or_else(|| Error::new("it is not written as this version says"))?;
+    Ok(Stamps { files: files.into_iter().collect(), whose, once: once.into_iter().collect() })
+}
+
+fn read_stamp(from: &mut Reader) -> Option<(PathBuf, Stamp)> {
+    let path = PathBuf::from(OsString::from_vec(from.bytes()?.to_vec()));
+    let file = (from.number()?, from.number()?);
+    let (size, mode) = (from.number()?, u32::try_from(from.number()?).ok()?);
+    let mut time = || Some((from.number()?.cast_signed(), from.number()?.cast_signed()));
+    let (changed, modified) = (time()?, time()?);
+    Some((path, Stamp { file, size, mode, changed, modified }))
 }

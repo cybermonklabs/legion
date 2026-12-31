@@ -21,18 +21,33 @@ fn later() {
     sleep(Duration::from_millis(60));
 }
 
-/// The first bytes of a file, mapped for reading and writing. The file itself is closed.
-struct Map(*mut u8);
+/// Whether this is on a layered file system, which does not say that somebody has the file mapped who closed it.
+fn is_layered(path: &Path) -> bool {
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    let mut of: libc::statfs = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::statfs(path.as_ptr(), &raw mut of) }, 0);
+    of.f_type == libc::OVERLAYFS_SUPER_MAGIC
+}
+
+/// The first bytes of a file, mapped for reading and writing, and the file where it is open beside that.
+struct Map(*mut u8, #[allow(dead_code, reason = "it is only held")] Option<File>);
 
 const PAGE: usize = 4096;
 
 impl Map {
+    /// The file itself is closed. A layered file system does not count such a map where it says who has the file open.
     fn new(path: &Path) -> Self {
+        let mut map = Self::held(path);
+        map.1 = None;
+        map
+    }
+
+    fn held(path: &Path) -> Self {
         let file = File::options().read(true).write(true).open(path).unwrap();
         let rights = libc::PROT_READ | libc::PROT_WRITE;
         let at = unsafe { libc::mmap(std::ptr::null_mut(), PAGE, rights, libc::MAP_SHARED, file.as_raw_fd(), 0) };
         assert_ne!(at, libc::MAP_FAILED);
-        Self(at.cast())
+        Self(at.cast(), Some(file))
     }
 
     fn put(&self, letter: u8) {
@@ -61,7 +76,7 @@ fn ran(end: &End) -> bool {
 
 /// Plays a scene until the time of its file stays the same when a page of a map is written to once more. The kernel can write
 /// the pages out to the disk at any moment. The first write to a page after that moves the time, and the scene shows nothing.
-fn until_the_time_stays(scene: fn() -> bool) {
+fn until_the_time_stays(scene: impl Fn() -> bool) {
     let shown = (0..10).any(|_| scene());
     assert!(shown, "the write moved the time in each of ten scenes, so this shows nothing");
 }
@@ -70,10 +85,11 @@ fn until_the_time_stays(scene: fn() -> bool) {
 /// took for it would hold in the second one.
 #[test]
 fn an_input_that_is_written_to_through_a_map_makes_its_unit_run() {
-    until_the_time_stays(an_input_is_written_to_through_a_map);
+    until_the_time_stays(|| an_input_is_written_to_through_a_map(Map::new));
+    until_the_time_stays(|| an_input_is_written_to_through_a_map(Map::held));
 }
 
-fn an_input_is_written_to_through_a_map() -> bool {
+fn an_input_is_written_to_through_a_map(map: fn(&Path) -> Map) -> bool {
     let scratch = Scratch::new();
     scratch.write("in", &"a".repeat(PAGE));
     let (input, out) = (scratch.path("in"), scratch.path("out"));
@@ -86,7 +102,7 @@ fn an_input_is_written_to_through_a_map() -> bool {
         _ => yes(asked),
     };
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
-    let map = Map::new(&input);
+    let map = map(&input);
     map.put(b'b');
     later();
     assert!(ran(&scratch.drive(&mut plugin)["u"]));
@@ -98,11 +114,80 @@ fn an_input_is_written_to_through_a_map() -> bool {
     }
     let end = &scratch.drive(&mut plugin)["u"];
     assert_eq!(scratch.read("out"), "c", "a result of the old bytes was kept: {end:?}");
-    // Once nobody can write to it any more, it is as any other file.
+    // Once nobody can write to it any more, it is as any other file. The record of a run beside which somebody has it open is not
+    // used. Where nobody says that, the file is only read again, and it holds what that run saw.
+    let is_said = map.1.is_some() || !is_layered(&input);
     drop(map);
-    assert!(ran(&scratch.drive(&mut plugin)["u"]));
+    assert_eq!(ran(&scratch.drive(&mut plugin)["u"]), is_said);
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
     true
+}
+
+/// The same where the unit reads the file itself, and the engine sees that: it takes the digest that the recorder worked out.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn what_a_unit_read_and_somebody_writes_to_through_a_map_makes_it_run() {
+    until_the_time_stays(|| what_a_unit_read_is_written_to(Map::new));
+    until_the_time_stays(|| what_a_unit_read_is_written_to(Map::held));
+}
+
+#[cfg(target_arch = "x86_64")]
+fn what_a_unit_read_is_written_to(map: fn(&Path) -> Map) -> bool {
+    let scratch = Scratch::new();
+    scratch.write("in", &"a".repeat(PAGE));
+    let input = scratch.path("in");
+    let run = || {
+        let mut engine = engine_program();
+        engine.args(["run", "--watch", "--store"]).arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
+        let done = engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin"), "u=read:in"]).output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).into_owned();
+        assert!(done.status.success(), "{said}{}", String::from_utf8_lossy(&done.stderr));
+        said
+    };
+    let map = map(&input);
+    map.put(b'b');
+    later();
+    let said = run();
+    assert!(said.starts_with("ran "), "{said}");
+    let before = time(&input);
+    map.put(b'c');
+    if time(&input) != before {
+        return false;
+    }
+    let said = run();
+    assert!(said.starts_with("ran "), "a result of the old bytes was kept: {said}");
+    // Once nobody can write to it any more, it is as any other file.
+    drop(map);
+    run();
+    let said = run();
+    assert!(said.starts_with("kept "), "nothing changed: {said}");
+    true
+}
+
+/// The scenes of this file about a map on a layered file system, with the layer that takes the writes on a disk and in memory. There the
+/// kernel says that nobody has a file open for writing where somebody closed it and has it mapped.
+#[test]
+#[ignore = "it mounts a file system, which few machines allow"]
+fn a_map_of_a_file_counts_on_a_layered_file_system_too() {
+    let scenes = [
+        "an_input_that_is_written_to_through_a_map_makes_its_unit_run",
+        "an_output_that_is_written_to_through_a_map_after_its_unit_ended_is_not_kept",
+        "what_a_unit_read_and_somebody_writes_to_through_a_map_makes_it_run",
+    ];
+    for below in [std::env::temp_dir(), "/dev/shm".into()] {
+        let at = below.join(format!("incremental-layers-{}", std::process::id()));
+        ["lower", "upper", "work", "all"].iter().for_each(|dir| fs::create_dir_all(at.join(dir)).unwrap());
+        let mount = r#"at=$0; mount -t overlay overlay -o "lowerdir=$at/lower,upperdir=$at/upper,workdir=$at/work" "$at/all" &&
+            TMPDIR=$at/all exec "$@""#;
+        let mut again = std::process::Command::new("/usr/bin/unshare");
+        again.args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c", mount]).arg(&at);
+        let done = again.arg(std::env::current_exe().unwrap()).arg("--exact").args(scenes).output().unwrap();
+        // The kernel leaves a directory there that nobody may open.
+        fs::set_permissions(at.join("work/work"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&at).unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success() && said.contains("3 passed"), "above {}: {said}", below.display());
+    }
 }
 
 /// The unit leaves its output mapped, and what it left behind writes to it after the store took a copy. The time of the
@@ -136,6 +221,11 @@ fn an_output_is_written_to_through_a_map_after_its_unit_ended() -> bool {
     }
     let ends = scratch.drive(&mut plugin);
     assert_eq!(first(&out), "b", "the output is not what the unit made: {:?}", ends["u"]);
+    if is_layered(&out) {
+        // Nobody says that somebody has it mapped, so only what it holds tells, and the store has what the unit made.
+        assert!(matches!(ends["u"], End::Restored(..)), "{:?}", ends["u"]);
+        return true;
+    }
     assert!(ran_without(&ends["u"], "incomplete/output_open", "its output text"), "{:?}", ends["u"]);
     assert!(ran_without(&ends["u"], "incomplete/output_open", "open for writing"), "{:?}", ends["u"]);
     true

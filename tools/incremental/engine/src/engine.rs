@@ -563,6 +563,7 @@ impl<'a> Engine<'a> {
             plugin.clock(&Clock::new(store.clock_dir(), world.places().clone()));
         }
         world.hide_with(|| store.key())?;
+        crate::start::try_in(store.clock_dir());
         let ready = match ready {
             Some(ready) if ready.maker == maker => ready,
             _ => Ready::of(&mut store, maker.clone())?,
@@ -855,7 +856,7 @@ impl<'a> Engine<'a> {
         self.raced.clear();
         self.wrote_first = Some(HashMap::new());
         if let Some(read) = &self.read_in_run {
-            read.lock().unwrap_or_else(PoisonError::into_inner).files.clear();
+            *read.lock().unwrap_or_else(PoisonError::into_inner) = Stamps::default();
         }
     }
 
@@ -4269,8 +4270,9 @@ impl<'a> Engine<'a> {
             Event::Stamps(stamps) => {
                 if let Some(read) = &self.read_in_run {
                     let digests = stamps.files.iter().filter(|(_, known)| known.content.is_some());
-                    let mut read = read.lock().unwrap_or_else(PoisonError::into_inner);
-                    read.files.extend(digests.map(|(path, known)| (path.clone(), known.clone())));
+                    let files = digests.map(|(path, known)| (path.clone(), known.clone())).collect();
+                    let digests = Stamps { files, once: stamps.once.clone(), ..Stamps::default() };
+                    read.lock().unwrap_or_else(PoisonError::into_inner).take(digests);
                 }
                 self.world.learn(stamps);
             }

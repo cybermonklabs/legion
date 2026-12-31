@@ -20,6 +20,7 @@ mod filter;
 mod guard;
 mod mem;
 mod net;
+pub mod nobody;
 mod notify;
 mod own;
 mod span;
@@ -166,6 +167,9 @@ pub struct Settings {
     pub cache: Option<PathBuf>,
     /// The same from a client that keeps them itself, without the ` x` of a file that may be run.
     pub known: Arc<std::collections::HashMap<answer::Stamp, String>>,
+    /// What a client has from one read of a file for which one is not enough ([`Digest::first`]): the digest, as in `known`, and when
+    /// that read was over.
+    pub once: Arc<std::collections::HashMap<answer::Stamp, (String, i64)>>,
     /// A planted fault: these calls pass the filter unseen, so that the recorder misses what they did. Only the controls
     /// of the tests give any, to show that a check of the record can fail at all.
     pub blind: Vec<i64>,
@@ -187,6 +191,7 @@ impl Default for Settings {
             threads: 2,
             cache: None,
             known: Arc::default(),
+            once: Arc::default(),
             blind: Vec::new(),
             sockets: None,
             errors_into_output: false,
@@ -205,6 +210,10 @@ pub struct Digest {
     pub mode: u32,
     /// Its content, as the answer to [`Ask::File`].
     pub content: String,
+    /// Where nobody can tell who writes to it ([`nobody::stands_after`]): when the first read of it was over, in milliseconds since
+    /// 1970. The content stands for the stamp once another read, [`nobody::AGAIN_MS`] later, gives the same. `None` where it does
+    /// already.
+    pub first: Option<i64>,
 }
 
 /// What one unit, or one whole process, used.

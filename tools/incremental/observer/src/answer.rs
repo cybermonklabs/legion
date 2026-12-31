@@ -5,6 +5,7 @@
 //! its bytes with ` x` where it may be run, the content of a directory is the digest of a list of its names and kinds, and a
 //! path that cannot be read is `not readable`.
 
+use crate::nobody::stands_after;
 use crate::own::split;
 use crate::{Ask, Got, mem};
 use libc::*;
@@ -396,7 +397,11 @@ pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
     const F_SETSIG: c_int = 10;
     #[cfg(test)]
     if tests::NOBODY_TELLS.get() {
-        return Err(EINVAL);
+        return Err(EACCES);
+    }
+    #[cfg(test)]
+    if tests::MISSES_MAPS.get() {
+        return Ok(false);
     }
     let ask = |command, value: c_int| match unsafe { fcntl(file.as_raw_fd(), command, value) } {
         -1 => Err(errno()),
@@ -410,12 +415,23 @@ pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
     }
 }
 
-/// Whether somebody can be in the middle of a `write` to this file, or write to it through a map, so that it holds other bytes
-/// later and has the same time. Whoever opens it after this question moves its time.
+/// Whether what is read of a file from now on stands for its stamp, so that it holds that for as long as the stamp stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    /// It does.
+    Yes,
+    /// Somebody can be in the middle of a `write` to it, or write to it through a map: then it holds other bytes later under the same
+    /// stamp.
+    No,
+    /// Nobody can tell. It does once a second read, long enough after the first, gives the same ([`crate::nobody::AGAIN_MS`]).
+    Untold,
+}
+
+/// Whether what is read of this file from now on stands for its stamp. Whoever opens it after this question moves its time.
 ///
-/// Where nobody can tell who has it open, the write counts that gave the file its time ([`mem::can_go_on`]). The kernel tells only
-/// the owner of a file and who has `CAP_LEASE`, so for a file of somebody else that costs no call.
-pub fn may_be_in_a_write(path: &[u8], there: &stat64) -> bool {
+/// The kernel says who has a file open only to its owner and to who has `CAP_LEASE`. So of a file of somebody else only the write
+/// counts that gave it its time ([`mem::can_go_on`]). What the answer "nobody" is worth says [`stands_after`].
+pub fn stands(path: &[u8], there: &stat64) -> Stands {
     let me = unsafe { geteuid() };
     let told = if me == 0 || there.st_uid == me {
         let file = File::open(Path::new(OsStr::from_bytes(path))).map_err(|error| error.raw_os_error().unwrap_or(EIO));
@@ -423,7 +439,18 @@ pub fn may_be_in_a_write(path: &[u8], there: &stat64) -> bool {
     } else {
         Err(EACCES)
     };
-    told.unwrap_or_else(|_| mem::can_go_on((there.st_ctime, there.st_ctime_nsec), there.st_size))
+    let changed = (there.st_ctime, there.st_ctime_nsec);
+    let is = |stands| if stands { Stands::Yes } else { Stands::No };
+    match told {
+        Ok(true) => Stands::No,
+        Err(EACCES) => is(!mem::can_go_on(changed, there.st_size)),
+        Err(_) => Stands::Untold,
+        Ok(false) => match stands_after(path) {
+            // The clock of a file can be ahead of this one by a tick.
+            Some(age) => is(age == 0 || mem::age_ms(changed) >= age),
+            None => Stands::Untold,
+        },
+    }
 }
 
 /// The digest of a file's bytes as they are, also where somebody has it open for writing.
@@ -824,6 +851,8 @@ pub(crate) mod tests {
     thread_local! {
         /// Whether the kernel tells this thread nothing about who writes to a file, as of a file of another user.
         pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Whether the kernel tells this thread that nobody writes to a file that somebody has mapped, as a layered file system does.
+        pub static MISSES_MAPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     /// The answer is kept for the whole disk, and no other test is on this one.

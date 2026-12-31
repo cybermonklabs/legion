@@ -236,9 +236,12 @@ worker.
   file of a stranger the recorder asks the kernel, by a lease, whether somebody has it open for writing or mapped so. If so, it
   reads the file then and again at the end, and the record is incomplete where the two are not the same. For the moment of that
   question, some microseconds, a stranger who opens the file for writing waits, and one who opens it with `O_NONBLOCK` is refused.
-  - The kernel tells only the owner of a file and who has `CAP_LEASE`, and some file systems have no leases. There a file counts
-    as written to for ten seconds after its time and one more for each 4 MB of it. A single write that takes longer, or one
-    through a map, goes unnoticed.
+  - The kernel tells only the owner of a file and who has `CAP_LEASE`. A file of somebody else counts as written to for ten
+    seconds after its time and one more for each 4 MB of it. A single write that takes longer, or one through a map, goes unnoticed.
+  - That nobody has the file open is so on ext4, XFS, Btrfs and tmpfs. On overlayfs it leaves out who closed the file and has it
+    mapped, so there a file counts as written to for 60 seconds after its time, which is when the kernel has put such a write on the
+    disk. Where that layer is in memory, on any other file system, and where the kernel can't be asked, a file counts as written to
+    until its digest was the same in two reads at least a minute apart. `src/nobody.rs` says how each case is told from the others.
   - Who maps a file for writing after the look moves its time with the first change of a page. On `tmpfs`, and on a mount that
     `virtiofs` or the like brings in, that is not always so, and such a change goes unnoticed.
   - A writer on another machine that shares the mount is seen only by the time of the file.

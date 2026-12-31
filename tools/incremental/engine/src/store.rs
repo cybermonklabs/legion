@@ -46,7 +46,7 @@ const WRITES_WITHIN: Duration = Duration::from_secs(1);
 pub const LOOKED_AT: usize = 16;
 
 /// A time in milliseconds since 1970.
-fn millis(time: SystemTime) -> u64 {
+pub(crate) fn millis(time: SystemTime) -> u64 {
     let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }

@@ -13,7 +13,7 @@
 //!    gap; so is every call whose effect is not known here. A gap that nobody accepted makes the record incomplete.
 
 use crate::accept;
-use crate::answer::{self, Stamp};
+use crate::answer::{self, Stamp, Stands};
 use crate::cache::Cache;
 use crate::guard::Guard;
 use crate::mem::Whose;
@@ -29,6 +29,7 @@ use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
 const RESOLVE_IN_ROOT: u64 = 0x10;
@@ -82,6 +83,9 @@ struct Answers {
     /// What the file held at the question, where the stamp does not stand for that: somebody can be in the
     /// middle of a write, or the next change can have the same time.
     held: Option<Result<String, i32>>,
+    /// When the read was over that gave `held`, in milliseconds since 1970, where nobody can tell who writes to the file. What it holds
+    /// then stands for the stamp once a later read gives the same.
+    first: Option<i64>,
     /// The work changed the path after these answers, so they are not asked again.
     closed: bool,
     /// Which span asked last.
@@ -235,7 +239,9 @@ impl World {
         Self {
             mark: settings.mark.as_deref().map(Mark::new),
             st: Mutex::new(state),
-            cache: Mutex::new(Cache::open(settings.cache.as_deref(), settings.known.clone())),
+            cache: Mutex::new(
+                Cache::open(settings.cache.as_deref(), settings.known.clone()).with_once(settings.once.clone()),
+            ),
             read: Mutex::default(),
             settings,
             given,
@@ -638,10 +644,11 @@ impl World {
                         Some(there) => {
                             had.stamp = Some((answer::stamp(&there), there.st_mode));
                             // The clock of another machine can be behind this one, so there the content itself has to tell.
-                            if answer::may_be_in_a_write(&had.path, &there)
-                                || !mem::tells(&had.path, answer::stamp(&there).ctime)
-                            {
-                                had.held = Some(answer::digest_at(&had.path));
+                            let tells = mem::tells(&had.path, answer::stamp(&there).ctime);
+                            match answer::stands(&had.path, &there) {
+                                Stands::Yes if tells => {}
+                                Stands::Untold if tells => self.look_once_more(had, &there),
+                                _ => had.held = Some(answer::digest_at(&had.path)),
                             }
                         }
                         None => had.file = Some(Got::Unknown),
@@ -655,6 +662,45 @@ impl World {
         // A file that may not be read has the same answer as one that nobody gets to.
         if is_shut.get() {
             self.right(tid, split(path).0, RUN);
+        }
+    }
+
+    /// Reads a file for which nobody can tell who writes to it, unless that was done twice before for this stamp. Where a read long enough
+    /// before gave the same, the stamp stands for it from now on, as for any other file.
+    fn look_once_more(&self, had: &mut Answers, there: &stat64) {
+        let stamp = answer::stamp(there);
+        if self.digests().get(&stamp).is_some() {
+            return;
+        }
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as i64);
+        let began = now();
+        let (sum, tells) = answer::read_for(&had.path, stamp, || answer::digest_at(&had.path));
+        let over = now();
+        let is_done = tells.is_some() && !mem::can_go_on(stamp.ctime, stamp.size);
+        if let Ok(sum) = &sum
+            && is_done
+            && self.digests().is_the_same_again(&stamp, sum, began)
+            && answer::stat(&had.path, true).is_ok_and(|there| answer::stamp(&there) == stamp)
+        {
+            self.note(&had.path, stamp, there.st_mode, sum, None);
+            return;
+        }
+        (had.held, had.first) = (Some(sum), Some(over));
+    }
+
+    /// Keeps this digest for the stamp of the file, and gives it to the client. `first` is as in [`Digest::first`].
+    fn note(&self, path: &[u8], stamp: Stamp, mode: u32, sum: &str, first: Option<i64>) {
+        let is_new = match first {
+            None => {
+                self.digests().note(stamp, sum);
+                true
+            }
+            Some(at) => self.digests().note_once(stamp, sum, at),
+        };
+        if is_new {
+            let content = if answer::runs(mode) { format!("{sum} x") } else { sum.to_owned() };
+            let digest = Digest { path: answer::path(path), stamp, mode, content, first };
+            self.read.lock().unwrap_or_else(|held| held.into_inner()).push(digest);
         }
     }
 
@@ -838,10 +884,8 @@ impl World {
                 // Somebody wrote to it behind the stamp, and the work read it before that, after it or in the middle.
                 (now, _) if held.as_ref().is_some_and(|before| *before != now) => Got::Unknown,
                 (Ok(sum), stamp) if is_same() => {
-                    if let Some(stamp) = stamp.filter(|_| held.is_none()) {
-                        self.digests().note(stamp, &sum);
-                        let digest = Digest { path: answer::path(&had.path), stamp, mode, content: content(&sum) };
-                        self.read.lock().unwrap_or_else(|held| held.into_inner()).push(digest);
+                    if let Some(stamp) = stamp.filter(|_| held.is_none() || had.first.is_some()) {
+                        self.note(&had.path, stamp, mode, &sum, had.first);
                     }
                     Got::Found(content(&sum))
                 }
@@ -2895,9 +2939,37 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::answer::tests::NOBODY_TELLS;
+    use crate::answer::tests::{MISSES_MAPS, NOBODY_TELLS};
+    use crate::mem::tests::LATER_MS;
+    use crate::nobody::{AGAIN_MS, tests::PLANTED};
     use crate::span::Target;
     use std::os::fd::AsRawFd;
+
+    /// What the kernel says of who writes to a file.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Says {
+        /// Who does.
+        All,
+        /// Nothing, as of a file of another user.
+        Nothing,
+        /// That nobody does, also where somebody has it mapped. An old file stands for its time all the same.
+        NobodyOnLayers,
+        /// The same, and the time says nothing either.
+        Nobody,
+    }
+
+    impl Says {
+        /// Has it say so in this thread from now on.
+        fn set(self) {
+            NOBODY_TELLS.set(self == Self::Nothing);
+            MISSES_MAPS.set(matches!(self, Self::NobodyOnLayers | Self::Nobody));
+            PLANTED.set(match self {
+                Self::All | Self::Nothing => None,
+                Self::NobodyOnLayers => Some(Some(60_000)),
+                Self::Nobody => Some(None),
+            });
+        }
+    }
 
     /// Where the clock of the stamps is coarse, a file can change right after it was read and keep its stamp. By the end of a long
     /// read it is old, and it was not when that began.
@@ -3085,8 +3157,8 @@ mod tests {
         let me = std::process::id().cast_signed();
         // Writes these letters one after the other. The work asks after the first. Gives what the record says of it, or nothing where
         // the kernel wrote the page out to the disk in between: then the next letter moves the time, and that shows nothing.
-        let once = |letters: &[u8], is_told: bool| {
-            NOBODY_TELLS.set(!is_told);
+        let once = |letters: &[u8], says: Says| {
+            says.set();
             std::fs::write(&at, "a").unwrap();
             let file = std::fs::File::options().read(true).write(true).open(&at).unwrap();
             let map = unsafe { mmap(std::ptr::null_mut(), 1, PROT_READ | PROT_WRITE, MAP_SHARED, file.as_raw_fd(), 0) };
@@ -3105,16 +3177,16 @@ mod tests {
             world.close_one(&mut state, place);
             is_shown.then(|| state.answers[place].file.clone())
         };
-        let recorded = |letters: &[u8], is_told: bool| {
-            let shown = (0..10).find_map(|_| once(letters, is_told));
+        let recorded = |letters: &[u8], says: Says| {
+            let shown = (0..10).find_map(|_| once(letters, says));
             shown.expect("the write moved the time in each of ten scenes, so this shows nothing")
         };
-        for is_told in [true, false] {
-            let changed = recorded(b"bc", is_told);
-            let unchanged = recorded(b"b", is_told);
+        for says in [Says::All, Says::Nothing, Says::NobodyOnLayers, Says::Nobody] {
+            let changed = recorded(b"bc", says);
+            let unchanged = recorded(b"b", says);
             let sum = answer::hash(path).unwrap();
-            assert_eq!(changed, Some(Got::Unknown), "told: {is_told}; the work read `b`, and the file holds `c`");
-            assert_eq!(unchanged, Some(Got::Found(sum)), "told: {is_told}; somebody had it open and changed nothing");
+            assert_eq!(changed, Some(Got::Unknown), "{says:?}: the work read `b`, and the file holds `c`");
+            assert_eq!(unchanged, Some(Got::Found(sum)), "{says:?}: somebody had it open and changed nothing");
         }
         std::fs::remove_file(&at).unwrap();
     }
@@ -3123,7 +3195,6 @@ mod tests {
     #[test]
     fn what_somebody_writes_through_a_map_after_the_answer_is_seen_though_nobody_tells() {
         let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
-        NOBODY_TELLS.set(true);
         let at = std::env::temp_dir().join(format!("observer-mapped-after-{}", std::process::id()));
         let path = at.as_os_str().as_encoded_bytes();
         // Whether the time stayed. The kernel can write the page out to the disk at any moment, and the next letter moves the time then.
@@ -3153,10 +3224,70 @@ mod tests {
             assert_eq!(unsafe { munmap(map, 1) }, 0);
             has_stayed
         };
-        for (next, is_same) in [(b'b', true), (b'c', false)] {
-            let shown = (0..10).any(|_| is_shown(next, is_same));
-            assert!(shown, "the write moved the time in each of ten scenes, so this shows nothing");
+        for says in [Says::Nothing, Says::NobodyOnLayers, Says::Nobody] {
+            says.set();
+            for (next, is_same) in [(b'b', true), (b'c', false)] {
+                let shown = (0..10).any(|_| is_shown(next, is_same));
+                assert!(shown, "{says:?}: the write moved the time in each of ten scenes, so this shows nothing");
+            }
         }
+        std::fs::remove_file(&at).unwrap();
+    }
+
+    /// Where the time of a file says nothing of who writes to it, its digest stands for its stamp once it was the same in two reads a
+    /// minute apart, by whichever recorders. Where it does once the file is old enough, that is so without a second read.
+    #[test]
+    fn a_digest_stands_for_a_stamp_after_a_second_read_or_once_the_file_is_old_where_that_is_enough() {
+        let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let at = std::env::temp_dir().join(format!("observer-again-{}", std::process::id()));
+        let path = at.as_os_str().as_encoded_bytes();
+        std::fs::write(&at, "a").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let stamp = answer::stamp(&answer::stat(path, true).unwrap());
+        let sum = answer::hash(path).unwrap();
+        // What the client gets from a unit that reads the file: when the first read of it was, or that its digest stands.
+        let look = |once: Option<(&str, i64)>, known: Option<&str>| {
+            let once = once.map(|(sum, at)| (stamp, (sum.to_owned(), at)));
+            let known = known.map(|sum| (stamp, sum.to_owned()));
+            let settings = Settings {
+                once: std::sync::Arc::new(once.into_iter().collect()),
+                known: std::sync::Arc::new(known.into_iter().collect()),
+                ..Settings::default()
+            };
+            let world = World::new(settings, &[], String::new());
+            world.look(std::process::id().cast_signed(), path);
+            let mut state = world.state();
+            let place = state.places[path];
+            world.settle(&mut state.answers[place]);
+            assert_eq!(state.answers[place].file, Some(Got::Found(sum.clone())));
+            let is_held = state.answers[place].held.is_some();
+            let read = world.read_now();
+            assert!(read.iter().all(|one| one.content == sum && one.stamp == stamp), "{read:?}");
+            (is_held, read.into_iter().map(|one| one.first).collect::<Vec<_>>())
+        };
+        const STANDS: Option<i64> = None;
+        Says::Nobody.set();
+        let first_of = |(is_held, read): (bool, Vec<Option<i64>>)| match read[..] {
+            [Some(first)] if is_held => first,
+            _ => panic!("the first read stands for nothing: {read:?}"),
+        };
+        let first = first_of(look(None, None));
+        assert_eq!(look(Some((&sum, first)), None), (true, vec![]), "the client has the first read");
+        assert_eq!(look(Some((&sum, first - AGAIN_MS)), None), (true, vec![]), "the write can still go on");
+        LATER_MS.set(2 * AGAIN_MS);
+        assert_eq!(look(Some((&sum, first - AGAIN_MS / 2)), None), (true, vec![]), "it was too soon after the first");
+        assert_eq!(look(Some((&sum, first - AGAIN_MS)), None), (false, vec![STANDS]));
+        assert_eq!(look(None, Some(&sum)), (false, vec![]), "nothing is read any more");
+        let anew = first_of(look(Some(("another", first - AGAIN_MS)), None));
+        assert!(anew >= first, "it held something else at the first read");
+        LATER_MS.set(0);
+        Says::NobodyOnLayers.set();
+        assert_eq!(look(None, None), (true, vec![]), "the file is young");
+        LATER_MS.set(AGAIN_MS);
+        assert_eq!(look(None, None), (false, vec![STANDS]));
+        LATER_MS.set(0);
+        Says::All.set();
+        assert_eq!(look(None, None), (false, vec![STANDS]));
         std::fs::remove_file(&at).unwrap();
     }
 

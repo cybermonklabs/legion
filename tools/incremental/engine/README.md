@@ -633,7 +633,8 @@ A unit that is kept by such a record gets one in this version, and records that 
 `views` holds the lists of what units saw, each once.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
-`stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
+`stamps` keeps the digest of each file for as long as its time, size and inode stay the same ([when that is enough](#when-the-time-of-a-file-is-enough)).
+An engine reads each file once more where an older engine wrote `stamps`.
 It also keeps each "yes" to a `may` for as long as these, the user (with its groups and capabilities) and the mounts stay the same, so such a question costs no call.
 Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
@@ -643,5 +644,36 @@ Other engines can use the store meanwhile, and it can be killed at any moment: o
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.
 Several can share a store.
-A program that writes a file through a memory map may leave its times as they were, and the engine then does not see the change.
 The engine compares file times, so the store and the project have to be on file systems with the same clock.
+
+### When the time of a file is enough
+
+A program that has a file mapped into its memory can change the file and leave its time as it was.
+So before the engine keeps a digest for the time of a file, it asks the kernel whether somebody has the file open for writing.
+If somebody has, no digest is kept.
+What the answer "nobody" is worth depends on the file system:
+
+- On ext4, XFS, Btrfs and tmpfs it is enough.
+- On overlayfs it leaves out a program that closed the file and still has it mapped.
+  Where the layer that takes the writes is on a disk, the kernel writes such a change to the disk by itself, and the next change gives the file a new time.
+  So a digest is kept there once the file has not changed for 60 seconds.
+  Before that each run reads the file again.
+  The 60 seconds are `dirty_expire_centisecs` and `dirty_writeback_centisecs` in `/proc/sys/vm` with the kernel's usual values, and 25 seconds more for a disk that is behind.
+  To find out whether that layer is on a disk, the engine makes a file on that mount once in each process, changes it through a map, and looks at its time.
+- On any other file system, on overlayfs with that layer in memory, and where the kernel can't be asked, nobody can tell.
+  A digest is kept there once two reads that are at least a minute apart gave the same.
+  Each run says once that nobody can tell, with the first file for which that is so.
+
+The kernel says nothing about a file that belongs to another user, unless the engine has the capability `CAP_LEASE`.
+A digest of such a file is kept once a single `write` can't still be going on: ten seconds after its time, and one more for each 4 MB.
+
+These changes are not seen:
+
+- one through a map that a program makes after the engine has kept the digest, on tmpfs and on file systems such as virtiofs, where that does not move the time;
+- one through a map on overlayfs, where the disk is further behind than those 25 seconds;
+- one through a map that comes after a unit read the file and before the engine read it.
+  This is so where the plug-in names the file only after the run and doesn't say what the unit read, as for a stage that reports only the names of its files.
+  A recorder closes it, and so does a plug-in that gives the answer itself, from the bytes that the unit read.
+  The engine doesn't take each young file for one that may have changed, since after a checkout every file is young and every unit would run twice.
+
+If you think that this happened, end the program that has the file mapped, give the file a new time with `touch`, and run again.

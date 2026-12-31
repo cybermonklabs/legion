@@ -43,6 +43,8 @@ impl Digests {
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(stamp) = stamp else { return copy(path, None) };
+        // This is enough here on each file system. These files are read before the tool starts, so a digest that is older than its
+        // file differs from the one that the next run takes, and the module or the step only runs once more.
         let is_unsure = std::fs::metadata(path).is_ok_and(|there| may_be_in_a_write(path, &there, looked));
         // Who writes a file can set the time of its bytes, and not that of its state.
         let (digest, tells) = read_for(path, (stamp[5], stamp[6]), || copy(path, None));

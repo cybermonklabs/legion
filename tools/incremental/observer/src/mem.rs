@@ -1022,10 +1022,12 @@ pub fn below(first: i32) -> Vec<i32> {
 
 /// How long ago this time of a file was at least. One without nanoseconds is of a file system that keeps whole seconds, or steps of
 /// two: what has that time can have come at any moment in them.
-fn age_ms(t: (i64, i64)) -> i64 {
+pub fn age_ms(t: (i64, i64)) -> i64 {
     let mut now: timespec = unsafe { std::mem::zeroed() };
     unsafe { clock_gettime(CLOCK_REALTIME, &mut now) };
     let step = if t.1 == 0 { 2000 } else { 0 };
+    #[cfg(test)]
+    let step = step - tests::LATER_MS.get();
     (now.tv_sec - t.0) * 1000 + (now.tv_nsec - t.1) / 1_000_000 - step
 }
 
@@ -1072,9 +1074,14 @@ pub fn outlast(t: (i64, i64)) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Read;
+
+    thread_local! {
+        /// So much older each file is in this thread than it is.
+        pub static LATER_MS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
 
     /// The fine clock says nothing of that: the one of the files was up to 20 ms behind it on a busy machine, with ticks of 1 ms.
     #[test]
