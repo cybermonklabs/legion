@@ -244,13 +244,20 @@ var unreachableStores = map[string]string{
 //
 //nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads(t *testing.T) {
+	phaseStart := time.Now()
+	phase := func(name string) {
+		fmt.Printf("AUDIENCE_PHASE %s %s\n", name, time.Since(phaseStart))
+		phaseStart = time.Now()
+	}
 	store := migratedStore(t)
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "NAPUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "NAPRIV", EventID: 1, Visibility: model.ProjectPrivate}}); err != nil {
 		t.Fatal(err)
 	}
+	phase("start_store_and_visibility")
 	refreshes := refreshableViews(t, store)
 	holdRefreshes(t, store, refreshes...)
+	phase("inventory_and_hold_refreshes")
 	public := conversationTreeEvents("NAPUB", "0a0a0a0a", 97100, model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: "ses_napub02"})
 	private := conversationTreeEvents("NAPRIV", "0b0b0b0b", 97200, model.Actor{Kind: "session", ID: "ses_napriv01"}, model.Actor{Kind: "user", ID: "bob"})
 	sent, begun := map[string][]string{}, time.Now().UTC()
@@ -273,6 +280,7 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 		telemetrytest.Direct(t, store, publish)
 	}
 	store.Settle(t)
+	phase("publish_and_settle")
 
 	ids := func(events []treeEvent) string {
 		var named []string
@@ -310,11 +318,16 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 		"WHERE event_id BETWEEN 97100 AND 97206 AND NOT (least(issued_at, written_at) >= '%s' AND greatest(issued_at, written_at) < '%s')", since.Format(time.DateTime), until.Format(time.DateTime))); outside != "" {
 		t.Fatalf("UNKNOWN: the time bounds %s and %s do not hold events %s of the fixture, so a view read between them cannot show them", since, until, outside)
 	}
+	phase("read_ingress_and_time_bounds")
 
 	const privateRow = "positionCaseInsensitive(row, 'napriv') > 0 OR position(row, '0b0b0b0b') > 0"
 	for _, view := range refreshes {
+		fmt.Printf("AUDIENCE_REFRESH_BEGIN %s\n", view)
+		started := time.Now()
 		runRefreshable(t, store, view)
+		fmt.Printf("AUDIENCE_REFRESH_END %s %s\n", view, time.Since(started))
 	}
+	phase("run_refreshes")
 	snapshots, logs := refreshedTables(t, store, refreshes)
 	var holding []string
 	for _, table := range snapshots {
@@ -333,6 +346,7 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 		t.Fatalf("UNKNOWN: no table the refreshes alone write, of %v, holds a row of NAPRIV-1 after them, so the search cannot see a stored view show one", snapshots)
 	}
 	t.Logf("after the refreshes %s, the admin reads rows of NAPRIV-1 in %s", strings.Join(refreshes, " "), strings.Join(holding, " "))
+	phase("prove_rows_reached_stored_tables")
 	matched := func(login telemetry.Login, table, id, where string) string {
 		t.Helper()
 		return store.Query(t, login, "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(id))), ',') FROM (SELECT "+id+
@@ -383,6 +397,7 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 		t.Errorf("control: with events.dispatch_events_public's project rule taken out, legion_reader's match finds events %q of NAPRIV-1, want %s, so the view's rule is what keeps them out", seen, ids(private))
 	}
 	restore()
+	phase("run_public_reads_and_positive_controls")
 
 	var read, reached []string
 	for _, table := range strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name")) {
@@ -390,7 +405,10 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 			read = append(read, table)
 		}
 	}
+	phase("enumerate_reader_views")
 	arguments, blind, problems := treeArguments(t, store, read, since, until)
+	phase("resolve_view_arguments")
+	fmt.Printf("AUDIENCE_READER_PLAN %d\n", len(read)-len(problems))
 	for _, table := range read {
 		if problem, ok := problems[table]; ok {
 			t.Error(strings.Join(problem, "; "))
@@ -399,10 +417,15 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 		if arguments[table] != "" && blind[table] == nil {
 			reached = append(reached, table+arguments[table])
 		}
-		if rows := store.Query(t, telemetrytest.Reader, "SELECT row FROM (SELECT formatRowNoNewline('TSV', *) AS row FROM events."+table+arguments[table]+") WHERE "+privateRow+" LIMIT 5"); rows != "" {
+		fmt.Printf("AUDIENCE_READER_BEGIN %s\n", table)
+		started := time.Now()
+		rows := store.Query(t, telemetrytest.Reader, "SELECT row FROM (SELECT formatRowNoNewline('TSV', *) AS row FROM events."+table+arguments[table]+") WHERE "+privateRow+" LIMIT 5")
+		fmt.Printf("AUDIENCE_READER_END %s %s\n", table, time.Since(started))
+		if rows != "" {
 			t.Errorf("legion_reader reads rows of private NAPRIV-1 in events.%s%s:\n%s", table, arguments[table], rows)
 		}
 	}
+	phase("read_all_views_as_legion_reader")
 	if !slices.Contains(read, "dispatch_events_public") || !slices.Contains(read, "dispatch_records_public") {
 		t.Fatalf("UNKNOWN: the tables legion_reader reads, %v, lack events.dispatch_events_public or events.dispatch_records_public, so the search read the wrong store", read)
 	}
