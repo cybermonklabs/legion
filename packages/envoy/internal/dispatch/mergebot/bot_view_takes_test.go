@@ -610,7 +610,7 @@ func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) 
 		pending         bool
 	}{
 		{name: "nothing else against it", results: acceptedIssueResults(), ownCI: passed, pending: true},
-		{name: "a required check still running", results: acceptedIssueResults(), ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}, running: true, pending: true},
+		{name: "a required check still running", results: acceptedIssueResults(), ownCI: passed, running: true, pending: true},
 		{name: "its issue's results unread", ownCI: passed, pending: true},
 		{name: "its own CI unread", results: acceptedIssueResults(), ownCI: mergebot.OwnCI{State: mergebot.OwnCIUnread}, pending: true},
 		{name: "a required check failed", results: acceptedIssueResults(), ownCI: passed, failed: true},
@@ -644,8 +644,11 @@ func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) 
 			if (answered.Take || answered.Running || answered.Unread != "") != row.pending {
 				t.Fatalf("precondition: WouldTake of a mergeable #1 = %+v, want a possible holder = %t", answered, row.pending)
 			}
+			// Every writer of GitHub's facts drops the test merge and its checks with an UNKNOWN
+			// answer, so the unanswered record holds neither.
 			unanswered := *candidate.GitHubReadiness
 			unanswered.Conflict = mergewindow.MergeableUnknown
+			unanswered.MergeCommit, unanswered.MergeChecks = "", nil
 			candidate.GitHubReadiness = &unanswered
 			got := view.WouldTake(t.Context(), s, candidate, botBaseSHA)
 			if got.Take || got.Running || got.ResultsUnread || (got.Unread != "") != row.pending {

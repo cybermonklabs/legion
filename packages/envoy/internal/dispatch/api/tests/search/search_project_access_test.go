@@ -393,6 +393,25 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 	})
 }
 
+func TestASearchOfAProjectItsCallerMayNotReadComparesNoTextOfIt(t *testing.T) {
+	t.Parallel()
+	held := testserver.SeedProjectAccess(t, true)
+	embedder := api.ServerDepsForTest(held.Served).Embedder.(*apitest.FakeEmbedder)
+	target := "/api/v1/search/results?q=" + apitest.ProjectAccessWord + "&project=VAULT"
+	for _, at := range []struct{ name, target string }{{"now", target}, {"at the cut", testserver.WithAsOf(t, target, held.Cut)}} {
+		for login, want := range map[string]int{"bob": 0, "alice": queryEmbeddingCalls} {
+			before := embedderCalls(embedder)
+			found := held.Search(t, at.target, login)
+			if made := embedderCalls(embedder) - before; made != want {
+				t.Errorf("%s, as %s: the search embedded its query %d times, want %d", at.name, login, made, want)
+			}
+			if (len(found.Hits) > 0) != (want > 0) || found.Degraded != "" {
+				t.Errorf("%s, as %s: the search found %v, degraded %q", at.name, login, found.Hits, found.Degraded)
+			}
+		}
+	}
+}
+
 // TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the
 // related-item check and the answerer hold every item to the projects their caller may read now
 // (access.Resolve over the request's credential), before any candidate limit, count or rank.

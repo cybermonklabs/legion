@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (t *MergeBotTeller) MainFailureWriter(document string, lastPackageCommit func(context.Context, string, string, string) (string, error)) func(context.Context, mergebot.Staging, int, string, map[string]string) error {
@@ -54,8 +55,8 @@ func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string,
 	group := staging.Group.String()
 	packageOwners := map[string]string{}
 	var rows []mainFailureRow
-	for _, Target := range slices.Sorted(maps.Keys(failures)) {
-		row := mainFailureRow{Target: failureMarkdownCell(Target), evidence: failures[Target]}
+	for _, target := range slices.Sorted(maps.Keys(failures)) {
+		row := mainFailureRow{target: failureMarkdownCell(target), evidence: failures[target]}
 		link, err := url.Parse(row.evidence)
 		if err != nil || link.Scheme != "https" || link.Host == "" || link.User != nil || strings.ContainsAny(row.evidence, "<>\r\n") {
 			return errors.New("a main failure has no accepted HTTPS build-object link")
@@ -64,7 +65,7 @@ func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string,
 			continue
 		}
 		row.owner = fallback
-		if pkg, _, ok := strings.Cut(strings.TrimPrefix(Target, "//"), ":"); ok && strings.HasPrefix(Target, "//") {
+		if pkg, _, ok := strings.Cut(strings.TrimPrefix(target, "//"), ":"); ok && strings.HasPrefix(target, "//") {
 			person, seen := packageOwners[pkg]
 			if !seen {
 				changed, err := lastPackageCommit(ctx, staging.Repo, commit, pkg)
@@ -123,12 +124,12 @@ func (s *Server) mainFailurePackageOwner(ctx context.Context, repo, commit strin
 }
 
 type mainFailureRow struct {
-	Target, evidence, owner string
+	target, evidence, owner string
 }
 
 func (r mainFailureRow) present(markdown, run, commit string) bool {
 	for line := range strings.Lines(markdown) {
-		if strings.HasPrefix(line, "|") && strings.Contains(line, "`"+r.Target+"`") &&
+		if strings.HasPrefix(line, "|") && strings.Contains(line, "`"+r.target+"`") &&
 			strings.Contains(line, "`"+run+"`") && strings.Contains(line, "`"+commit+"`") &&
 			(strings.Contains(line, "("+r.evidence+")") || strings.Contains(line, "(<"+r.evidence+">)")) {
 			return true
@@ -142,12 +143,6 @@ func failureMarkdownCell(value string) string {
 }
 
 func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artifact, run, group, commit string, rows []mainFailureRow) error {
-	loaded, release, err := s.Deps.Docs.LoadBeforeLock(ctx, artifact.ID, true)
-	if err != nil {
-		return err
-	}
-	defer release()
-	ctx = loaded
 	text, token, err := s.Deps.Docs.TextWithToken(ctx, artifact.ID)
 	if err != nil {
 		return err
@@ -156,26 +151,27 @@ func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artif
 	for _, row := range rows {
 		if !row.present(text, run, commit) {
 			fmt.Fprintf(&entries, "| `%s` | `%s` | `%s` | `%s` | [Build evidence](<%s>) | %s |\n",
-				row.Target, run, group, commit, row.evidence, failureMarkdownCell(row.owner))
+				row.target, run, group, commit, row.evidence, failureMarkdownCell(row.owner))
 		}
 	}
 	if entries.Len() == 0 {
 		return nil
 	}
 	owner := core.OwnerForArtifact(artifact)
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return s.RequireOpenOwner(ctx, tx, owner)
+	ctx, load := s.Deps.Docs.LoadBeforeLock(ctx, artifact.ID, *store.OwnerOf(artifact.IssueKey, &artifact.ID))
+	tx, err := s.BeginInTurnLoading(ctx, load, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.RequireOpenOwner(ctx, tx, owner); err != nil {
+			return err
+		}
+		if err := core.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
+			return err
+		}
+		return core.RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID)
 	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := core.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
-		return err
-	}
-	if err := core.RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
-		return err
-	}
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	actor := model.Actor{Kind: "system", ID: "merge-bot"}

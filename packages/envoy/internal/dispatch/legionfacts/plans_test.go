@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -87,6 +88,109 @@ func requireIndexReads(t *testing.T, read, relation, index string, plans map[str
 		}
 		t.Logf("%s, %s reads %v", how, read, scans)
 	}
+}
+
+// TestTheIdleProbeNeverScansTheEventLog asks for an untaken event often enough on one connection for
+// Postgres to settle on the plan of a statement it keeps prepared.
+func TestTheIdleProbeNeverScansTheEventLog(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := factsDatabase(t)
+	seedEventsPastTriggers(t, pool, 20_000, `{"kind":"system","id":"test"}`)
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze events`); err != nil {
+		t.Fatalf("seed the event log: %v", err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction whose scans are counted: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	var newest int64
+	if err := tx.QueryRow(ctx, `select max(id) from events`).Scan(&newest); err != nil {
+		t.Fatalf("read the newest event: %v", err)
+	}
+	for range 10 {
+		untaken, err := untakenEventAbove(ctx, tx, newest-2, []int64{newest - 1, newest})
+		if err != nil || untaken {
+			t.Fatalf("an untaken event above %d = %v, %v; want none, since both above it are taken", newest-2, untaken, err)
+		}
+	}
+	var scans int64
+	if err := tx.QueryRow(ctx, `select seq_scan from pg_stat_xact_user_tables where relid = 'events'::regclass`).Scan(&scans); err != nil {
+		t.Fatalf("count the scans of the event log: %v", err)
+	}
+	if scans != 0 {
+		t.Errorf("ten probes on one connection scanned the whole event log %d times, want none", scans)
+	}
+}
+
+// TestAPageAboveManyTakenEventsIsReadInTime reads above 40,000 events that the worker took while a
+// write below them stayed open. It reads under the generic plan that Postgres settles on for a
+// prepared statement, which a first call does not show.
+func TestAPageAboveManyTakenEventsIsReadInTime(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := factsDatabase(t)
+	seed := func(session string, count int, title string) []int64 {
+		t.Helper()
+		return seedEventsPastTriggers(t, pool, count, fmt.Sprintf(`{"kind":"session","id":%q,"origin":{"session_title":%q}}`, session, title))
+	}
+	taken := slices.Concat(seed("S", 40_000, "before"), seed("T", 1, "same"))
+	untaken := slices.Concat(seed("S", 3, "after"), seed("T", 1, "same"))
+	position := slices.Min(taken) - 1
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan; set local statement_timeout = '2s'`); err != nil {
+		t.Fatal(err)
+	}
+	page, err := readEventPage(ctx, tx, position, taken, position, 1000)
+	if err != nil {
+		t.Fatalf("read the page above %d taken events: %v", len(taken), err)
+	}
+	read := []int64{}
+	for _, event := range page.events {
+		read = append(read, event.id)
+	}
+	if !slices.Equal(read, untaken) {
+		t.Errorf("the page above the taken events holds %v, want the untaken %v", read, untaken)
+	}
+	retitled, err := retitledSessions(ctx, tx, position, taken, map[string]map[string]bool{"S": {"after": true}, "T": {"same": true}})
+	if err != nil || !slices.Equal(retitled, []string{"S"}) {
+		t.Errorf("the sessions retitled since the taken events = %v, %v; want S, which they call before, and not T, which they call the same", retitled, err)
+	}
+	if found, err := untakenEventAbove(ctx, tx, position, taken); err != nil || !found {
+		t.Errorf("an untaken event above the taken ones = %v, %v; want one", found, err)
+	}
+}
+
+func seedEventsPastTriggers(t *testing.T, pool *store.Pool, count int, actor string) []int64 {
+	t.Helper()
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("seed %d events: %v", count, err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+		t.Fatalf("seed %d events: %v", count, err)
+	}
+	rows, err := tx.Query(t.Context(), `
+		insert into events (seq, type, actor, payload, notify)
+		select 0, 'test.seeded', $2::jsonb, '{}', false from generate_series(1, $1::int)
+		returning id`, count, actor)
+	if err != nil {
+		t.Fatalf("seed %d events: %v", count, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("seed %d events: %v", count, err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("seed %d events: %v", count, err)
+	}
+	return ids
 }
 
 func TestTheOtherBuildsRowsReadReadsTheWrittenBuildIndex(t *testing.T) {

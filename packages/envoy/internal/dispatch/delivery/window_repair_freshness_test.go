@@ -366,7 +366,13 @@ func TestBoundedReadKeepsOlderRepairWhenStackIsRefused(t *testing.T) {
 	}
 }
 
-func TestPartialCompleteReadRetiresProvedRepairs(t *testing.T) {
+// TestPartialCompleteReadRetiresProvedRepairsWithoutAdvancingFreshness: a complete read (Pass)
+// that GitHub refuses for #101 still ends the repair of #100, which it read whole, and leaves #101's
+// owed. Pass reads none of the window's events, so it cannot tell that the delivery durable is caught
+// up, and its failed read leaves read_at and complete_read_at where they were. The repair pass's
+// failed complete read, which reads the events, moves read_at while they are caught up
+// (TestAFailedReadOfACaughtUpRepositoryStillMovesReadAt).
+func TestPartialCompleteReadRetiresProvedRepairsWithoutAdvancingFreshness(t *testing.T) {
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
 	ctx := t.Context()
@@ -388,8 +394,8 @@ func TestPartialCompleteReadRetiresProvedRepairs(t *testing.T) {
 	if got := windowRepairNumbers(t, r); !slices.Equal(got, []int{101}) {
 		t.Errorf("partial complete read left repairs %v, want only the refused #101", got)
 	}
-	if after, stillComplete := windowReadAt(t, ctx, r.pool); !after.After(before) || !stillComplete.Equal(complete) {
-		t.Errorf("partial complete read recorded read_at=%v complete_read_at=%v, want read_at past %v, since the events are caught up, and complete_read_at %v", after, stillComplete, before, complete)
+	if after, stillComplete := windowReadAt(t, ctx, r.pool); !after.Equal(before) || !stillComplete.Equal(complete) {
+		t.Errorf("partial complete read recorded read_at=%v complete_read_at=%v, want the previous %v and %v: Pass reads no window events, so it cannot count them caught up", after, stillComplete, before, complete)
 	}
 }
 

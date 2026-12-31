@@ -239,9 +239,11 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // GitHub has not answered mergeable or conflicting, unless the bot would leave it out also where
 // GitHub answers MERGEABLE: GitHub drops that answer at each push to the base, and a head that
 // GitHub's other facts, its own ci or its issue keep out holds nothing whatever GitHub answers
-// next. An answer that read every fact is kept in Takes, and given again while its digest stands
-// (takeDigest) and the CI records its read folded keep their version (Records), unless a check the
-// listener's CI record could not decide decided it (IssueResults.RecordUndecided). A read in the
+// next. GitHub drops the test merge and its checks with that answer, so that read takes missing
+// merge checks as a new test merge with no checks of its own. An answer that read every fact is
+// kept in Takes, and given again while its digest stands (takeDigest) and the CI records its read
+// folded keep their version (Records), unless a check the listener's CI record could not decide
+// decided it (IssueResults.RecordUndecided). A read in the
 // event serving mode (Snapshot.EventCIEvidence) folds none of those records, so Records neither
 // keeps nor fences its answer, and an answer that rests on CI (IssueResults.DependsOnCI) is read
 // again each time: no input of the digest moves when a read of its evidence starts to fail. That
@@ -268,6 +270,9 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	if r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable {
 		answered := *pr.GitHubReadiness
 		answered.Conflict = mergewindow.MergeableYes
+		if answered.MergeChecks == nil {
+			answered.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: "unanswered", Contexts: []mergewindow.GitHubCheckEvidence{}}
+		}
 		mergeable := pr
 		mergeable.GitHubReadiness = &answered
 		if take := v.WouldTake(ctx, s, mergeable, base); !take.Take && !take.Running && take.Unread == "" {
