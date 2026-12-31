@@ -290,7 +290,7 @@ func issue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 }
 
 func withoutMovement(issue record.Issue) record.Issue {
-	issue.MovedAt = time.Time{}
+	issue.MovedAt, issue.RowVersion = time.Time{}, 0
 	return issue
 }
 

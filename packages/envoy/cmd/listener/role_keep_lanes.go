@@ -66,22 +66,22 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 	return lanes, err
 }
 
-func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, guard *keptRoleGuard) error {
+func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, guard *keptRoleGuard) ([]keptLaneOutcome, error) {
 	ctx = bus.WithLockHeld(ctx)
 	lanes, err := keptRoleLanes(ctx, cfg, role, guard)
 	if !guard.held {
-		return err
+		return nil, err
 	}
-	_, walkErr := handOverKeptLanes(ctx, cfg, lanes, now, guard)
+	outcomes, walkErr := handOverKeptLanes(ctx, cfg, lanes, now, guard)
 	if err == nil || ctx.Err() != nil {
-		return walkErr
+		return outcomes, walkErr
 	}
 	var failure *keptRoleDrainError
 	if !errors.As(walkErr, &failure) {
 		failure = &keptRoleDrainError{}
 	}
 	failure.discovery = err
-	return failure
+	return outcomes, failure
 }
 
 func handOverKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, lanes []keptLane, now func() time.Time, guard *keptRoleGuard) ([]keptLaneOutcome, error) {
@@ -157,8 +157,9 @@ type keptLaneOutcome struct {
 }
 
 type keptRoleHandover struct {
-	resolved roles.State
-	waiting  uint64
+	resolved  roles.State
+	waiting   uint64
+	unsettled bool
 }
 
 type keptRoleDrainError struct {
@@ -267,6 +268,7 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 		slog.Duration("bound", bound),
 		slog.String("error", cause.Error()),
 		slog.Bool("claim_read_failed", claimErr != nil))
+	s.outcome.unsettled = claimErr != nil
 	return false
 }
 
@@ -395,6 +397,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 			slog.String("role", role),
 			slog.String("session_id", holder),
 			slog.Int("idle_walks", s.idle))
+		s.outcome.unsettled = true
 		return true
 	}
 	return false
