@@ -112,6 +112,8 @@ type Rig struct {
 	podKey          *oidctest.Key
 	secondIssuer    *oidctest.Issuer
 	secondKey       *oidctest.Key
+	googleIssuer    *oidctest.Issuer
+	googleKey       *oidctest.Key
 	serviceLogins   map[string]enroll.ServiceLogin
 	podOperators    map[string]string
 	deps            api.Deps
@@ -140,6 +142,7 @@ type rigConfig struct {
 	startAirlock         func(*requests.Machine)
 	edge                 bool
 	secondPodIssuer      bool
+	googleSignIn         bool
 	edgeDeviceLimit      *ratelimit.Limit
 	edgeDeviceLogin      func(api.DeviceLoginFunc) api.DeviceLoginFunc
 	dispatchSignInOff    bool
@@ -175,6 +178,12 @@ func WithSecondPodIssuer() Option {
 	return func(c *rigConfig) { c.secondPodIssuer = true }
 }
 
+// WithGoogleSignIn has the broker take a person's own sign-in on a machine of GoogleMachineAccount, the
+// trade that Rig.SignInForm makes.
+func WithGoogleSignIn() Option {
+	return func(c *rigConfig) { c.googleSignIn = true }
+}
+
 type ProviderOption func(*providerConfig)
 
 type providerConfig struct {
@@ -184,6 +193,7 @@ type providerConfig struct {
 	identities     *identity.Registry
 	dispatchSignIn bool
 	google         *oidctest.Issuer
+	googleSignIn   bool
 	secondCluster  *oidctest.Issuer
 	keysWaitArm    oidc.WaitArm
 	actorPilot     *exchange.ActorPilot
@@ -424,10 +434,19 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		podRegistrars[pair] = struct{}{}
 		serviceLogins[pair.Registrar] = enroll.ServiceLogin{Service: "legion-daemon", Issuers: loginIssuers}
 	}
+	var googleIssuer *oidctest.Issuer
+	var googleKey *oidctest.Key
+	var signInDomain string
+	if config.googleSignIn {
+		googleIssuer = oidctest.New(t)
+		googleKey = googleIssuer.PublishKey(t, "google-signing-key")
+		signInDomain = SignInDomain
+	}
 	arm := testwait.BoundArm(t)
-	booted := newIdentities(t, issuer, nil, second, arm, map[string]string{
+	booted := newIdentities(t, issuer, googleIssuer, second, arm, map[string]string{
 		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
 		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
+		"BROKER_SIGNIN_DOMAIN":         signInDomain,
 	})
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
@@ -473,6 +492,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	providerOptions = append(providerOptions, func(c *providerConfig) {
 		c.accessLifetime, c.dispatchSignIn = config.accessLifetime, !config.dispatchSignInOff
+		c.googleSignIn = config.googleSignIn
 	})
 	provider := NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach, err := machine.New(machine.Service{
@@ -526,6 +546,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Registry:  registry,
 		Policy:    cur,
 		podIssuer: issuer, podKey: podKey, secondIssuer: second, secondKey: secondKey,
+		googleIssuer: googleIssuer, googleKey: googleKey,
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
 	}
@@ -646,7 +667,7 @@ func identitySettings(t testing.TB, env map[string]string) identityboot.Settings
 	if err != nil {
 		t.Fatalf("identityboot.Load: %v", err)
 	}
-	return settings
+	return settings.WithShared(identity.Shared{SignInDomain: env["BROKER_SIGNIN_DOMAIN"]})
 }
 
 func ClusterAccount(t testing.TB, subject string) identity.Account {
@@ -719,7 +740,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	for _, account := range config.paneAccounts {
 		exchangeConfig.PaneRegistrars = append(exchangeConfig.PaneRegistrars, identity.Account{Kind: pods, Address: account})
 	}
-	if config.google != nil {
+	if config.google != nil || config.googleSignIn {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()
 		exchangeConfig.PersonSignIns = enrollments.PersonSignIns(true)
 	}
@@ -808,6 +829,27 @@ func (r *Rig) Introspect(t *testing.T, token string) oauthwire.Introspection {
 	return read
 }
 
+// SignInForm is the trade of person's own sign-in, made on a machine of GoogleMachineAccount, for session.
+func (r *Rig) SignInForm(t *testing.T, person, session string) url.Values {
+	t.Helper()
+	if r.googleIssuer == nil {
+		t.Fatal("ciphertest: SignInForm needs WithGoogleSignIn")
+	}
+	now := time.Now()
+	mint := func(claims map[string]any, audience string) string {
+		claims["iss"], claims["aud"] = r.googleIssuer.URL(), audience
+		claims["iat"], claims["exp"] = now.Add(-time.Minute).Unix(), now.Add(30*time.Minute).Unix()
+		return r.googleIssuer.Mint(t, r.googleKey, claims)
+	}
+	machine := map[string]any{"sub": "sub-" + GoogleMachineAccount, "email": GoogleMachineAccount, "email_verified": true}
+	return url.Values{
+		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
+		"subject_token": {mint(Person(person), GooglePersonAudience)}, "subject_token_type": {oauthwire.SubjectTokenTypePerson},
+		"actor_token": {mint(machine, GoogleMachineAudience)}, "actor_token_type": {oauthwire.ActorTokenTypeMachine},
+		"session": {session},
+	}
+}
+
 func (r *Rig) NewSession(t *testing.T, operator string) (enrollmentID string, key *ecdsa.PrivateKey) {
 	t.Helper()
 	return InsertSession(t, r.Store.Pool, operator)
@@ -835,6 +877,35 @@ func InsertSession(t *testing.T, db Execer, operator string) (enrollmentID strin
 		t.Fatalf("insert enrollments: %v", err)
 	}
 	return enrollmentID, key
+}
+
+// InsertPod enrolls a pod that runs as account, under a login that names no person and no service.
+func InsertPod(t *testing.T, db Execer, account string) (enrollmentID string, key *ecdsa.PrivateKey) {
+	t.Helper()
+	key = NewSigningKey(t)
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, credentialID := context.Background(), uuid.New()
+	enrollmentID = uuid.NewString()
+	if _, err := db.Exec(ctx, `insert into launcher_credentials (id, host, key_thumbprint, public_jwk, expires_at)
+		values ($1,'test-host',$2,'{}'::jsonb, now() + interval '30 days')`, credentialID, thumbprint); err != nil {
+		t.Fatalf("insert launcher_credentials: %v", err)
+	}
+	if _, err := db.Exec(ctx, `insert into enrollments (id, kind, runtime_id, thumbprint, subject, launcher_credential_id, lease_expires_at)
+		values ($1,'pod',$2,$3,$4,$5, now() + interval '1 hour')`, enrollmentID, "pod-"+enrollmentID, thumbprint, account, credentialID); err != nil {
+		t.Fatalf("insert enrollments: %v", err)
+	}
+	return enrollmentID, key
+}
+
+// MapAccounts gives m the entries of a broker whose BROKER_EXCHANGE_ACCOUNTS is entries. How m reads an
+// account stays as it is.
+func MapAccounts(t *testing.T, m *requests.Machine, issuer *oidctest.Issuer, entries string) {
+	t.Helper()
+	booted := newIdentities(t, issuer, nil, nil, testwait.BoundArm(t), map[string]string{"BROKER_EXCHANGE_ACCOUNTS": entries})
+	m.Issuers, m.Exchange = booted.Issuers, booted.Registry.Policy()
 }
 
 func Principal(t testing.TB, m *requests.Machine, enrollmentID string) requests.SessionPrincipal {

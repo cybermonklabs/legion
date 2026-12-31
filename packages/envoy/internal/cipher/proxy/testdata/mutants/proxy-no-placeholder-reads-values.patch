@@ -7,10 +7,10 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -341,6 +341,14 @@
- 	// a released name with no rule of its own.
- 	info.unswapped = unswappedCredential(holdsPlaceholder, way, isGitHubHost(info.host, s.gitHubAPIHost), r.Header)
- 	var secret *requests.AirlockSecret
+@@ -371,6 +371,14 @@
+ 	var limit *requests.ChannelLimit
+ 	// checkedAtSend is false for a call that takes nothing of the grant, which has no secret to check.
+ 	checkedAtSend := false
 +	// MUTANT: the grant's values are read for a call that carries none of them.
 +	if info.unswapped != "" {
 +		if _, err := s.valuesFor(reads, info.grant); err != nil {

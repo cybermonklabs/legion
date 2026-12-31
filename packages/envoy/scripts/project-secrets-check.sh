@@ -19,13 +19,13 @@ REGISTER_WAIT=20
 F_TRADE_REFUSAL="machine_not_registered"
 F_ENROLL_REFUSAL="MACHINE_NOT_REGISTERED"
 STACK_ROWS=16
-LIVE_ROWS=3
+LIVE_ROWS=4
 
 usage() {
   cat <<'EOF'
 usage: project-secrets-check.sh [--database-url <postgres url>] [--binaries <dir>]
                                 [--control untagged]
-       project-secrets-check.sh --broker-url <url> --secret <NAME>
+       project-secrets-check.sh --broker-url <url> --secret <NAME> [--machine-login]
 
 Drive dispatch://INFRA-3862's R11 on the binaries production runs: a private project's secret goes
 only to a credential that names the project. With no --broker-url it starts one dev-stack.sh run
@@ -45,7 +45,14 @@ of its own and drives every caller against it.
                    nothing. Its environment names the pod's exchange token
                    (AGENT_SECRETS_MACHINE_TOKEN_FILE), the pod's key dir (AGENT_SECRETS_KEY_DIR),
                    the operator's helper (AGENT_SECRETS_HELPER_SOCK) and an account token the
-                   broker lets introspect (AGENT_SECRETS_ACCOUNT_TOKEN_FILE)
+                   broker lets introspect (AGENT_SECRETS_ACCOUNT_TOKEN_FILE). Run it outside every
+                   session of that helper, and once for each address of the broker: one run
+                   shows nothing of the others
+  --machine-login
+                   live mode: say that the helper holds the machine login of a full member who sees
+                   the pod's project, on a registered machine on which nobody is signed in with
+                   agent-secrets login. No command shows which login a helper enrolled under, so
+                   without this the helper's request is UNKNOWN, whatever the broker answered
 EOF
 }
 
@@ -54,6 +61,7 @@ BINARIES_OPTION=""
 CONTROL=""
 LIVE_BROKER_URL=""
 LIVE_SECRET=""
+MACHINE_LOGIN=false
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --database-url) DATABASE_URL_OPTION="${2:-}"; shift 2 ;;
@@ -70,6 +78,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --broker-url) LIVE_BROKER_URL="${2:-}"; shift 2 ;;
     --secret) LIVE_SECRET="${2:-}"; shift 2 ;;
+    --machine-login) MACHINE_LOGIN=true; shift ;;
     --help | -h) usage; exit 0 ;;
     *)
       echo "project-secrets-check: unexpected argument $1" >&2
@@ -102,6 +111,9 @@ if [ -n "$LIVE_BROKER_URL$LIVE_SECRET" ]; then
     echo "project-secrets-check: live mode reads the pod and the operator from its environment, and it names no ${missing[*]}" >&2
     exit 2
   fi
+elif [ "$MACHINE_LOGIN" = true ]; then
+  echo "project-secrets-check: --machine-login speaks of live mode's helper, so it needs --broker-url and --secret" >&2
+  exit 2
 fi
 
 tools=(bun jq curl)
@@ -283,17 +295,47 @@ if [ "$LIVE" = true ]; then
   fi
   capture live-pod-request env -i "${pod_env[@]}" agent-secrets request "$PRIV_SECRET" --json
   expect_granted "$POD" "$PRIV_SECRET"
-  OPERATOR="the operator's machine session listing ${PROJECT:-the project of the pod}"
+  pod_state="$(request_field '.state')"
+  OPERATOR="a session of the operator's helper listing ${PROJECT:-the project of the pod}"
   if [ -z "$PROJECT" ]; then
+    row_fail "$OPERATOR: its enrollment: UNKNOWN: no project to list, since the pod's introspection was not read"
     row_fail "$OPERATOR: $PRIV_SECRET: UNKNOWN: no project to list, since the pod's introspection was not read"
   else
-    capture live-operator-request env -i "${live_env[@]}" AGENT_SECRETS_HELPER_SOCK="$AGENT_SECRETS_HELPER_SOCK" \
-      AGENT_SECRETS_KEY_DIR="$WORK_DIR/no-keys" AGENT_SECRETS_PROJECTS="$PROJECT" \
-      agent-secrets register --wait "$REGISTER_WAIT" --exec -- agent-secrets request "$PRIV_SECRET" --json
+    helper_env=("${live_env[@]}" AGENT_SECRETS_HELPER_SOCK="$AGENT_SECRETS_HELPER_SOCK" AGENT_SECRETS_KEY_DIR="$WORK_DIR/no-keys")
+    named="$WORK_DIR/live-operator-named"
+    # self also lists the session's requests and grants, so nothing of it is kept or printed: a call
+    # that succeeds and names this one project leaves an empty file.
+    # shellcheck disable=SC2016 # the inner sh expands its own arguments
+    capture live-operator-request env -i "${helper_env[@]}" AGENT_SECRETS_PROJECTS="$PROJECT" \
+      agent-secrets register --wait "$REGISTER_WAIT" --exec -- sh -c '
+        said="$(agent-secrets self --json 2>/dev/null)" &&
+          printf "%s\n" "$said" | jq -es --arg project "$2" "length == 1 and .[0].projects == [\$project]" >/dev/null 2>&1 &&
+          : >"$3"
+        exec agent-secrets request "$1" --json' sh "$PRIV_SECRET" "$PROJECT" "$named"
+    login_unread="UNKNOWN: a refused enrollment shows nothing of a person's machine login; run this with the helper of a registered machine that holds one"
     if grep -qF -- "$F_ENROLL_REFUSAL" "$ERR"; then
       expect_f_refusal "$OPERATOR" "$PRIV_SECRET"
+      row_fail "$OPERATOR: $PRIV_SECRET: $login_unread"
+    elif [ -e "$named" ]; then
+      row_pass "$OPERATOR: its enrollment: taken, naming $PROJECT"
+      state="$(request_field '.state // "none"')"
+      state="${state:-none}"
+      if [ "$pod_state" != granted ]; then
+        row_fail "$OPERATOR: $PRIV_SECRET: UNKNOWN: $POD did not get it either, so the state $state shows nothing of this session's login"
+      elif [ "$MACHINE_LOGIN" != true ]; then
+        row_fail "$OPERATOR: $PRIV_SECRET: UNKNOWN: state $state under an unverified login: a helper enrolls under a sign-in on its machine before its machine login, and no command shows which it used; see --machine-login"
+      elif ! env -i "${helper_env[@]}" agent-secrets machine login-status >/dev/null 2>&1; then
+        row_fail "$OPERATOR: $PRIV_SECRET: UNKNOWN: state $state, and the helper shows no machine login, though --machine-login says it holds one"
+      else
+        expect_not_named "$OPERATOR, under the machine login --machine-login states" "$PRIV_SECRET"
+        [ "$state" != granted ] || note "any login gets $PRIV_SECRET if its project is public, so read its project before you call this a leak"
+      fi
+    elif [ "$(request_field '.state')" != granted ] && grep -qF -- PROJECTS_NEED_A_PERSON "$ERR"; then
+      row_pass "$OPERATOR: its enrollment: refused, since the helper's login acts for no person (PROJECTS_NEED_A_PERSON)"
+      row_fail "$OPERATOR: $PRIV_SECRET: $login_unread"
     else
-      expect_granted "$OPERATOR" "$PRIV_SECRET" "(before F's check)"
+      row_fail "$OPERATOR: its enrollment: want it taken naming $PROJECT, or refused by F's check ($F_ENROLL_REFUSAL); got $(describe_request)"
+      row_fail "$OPERATOR: $PRIV_SECRET: UNKNOWN: this run read no session of the helper that names $PROJECT, so its answer shows nothing of the helper's login"
     fi
   fi
   finish "$LIVE_ROWS"

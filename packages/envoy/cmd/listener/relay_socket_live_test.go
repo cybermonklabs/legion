@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,6 +71,8 @@ type relayLiveOptions struct {
 	stub         bool
 	edgeProjects string
 	accessClock  func() time.Time
+	// signIn has the broker take a person's own sign-in, and makes PRIV private and both people full members.
+	signIn bool
 }
 
 func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
@@ -110,15 +114,23 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		rig.stub = ciphertokentest.NewStubBroker(t)
 		brokerURL, accountToken = rig.stub.Server.URL, edgeAccountToken
 	} else {
+		// A restricted member's machine login names a public project alone, and sees one that lists them.
+		visibility, kind := "public", projectaccess.MemberRestricted
+		if options.signIn {
+			visibility, kind = "private", projectaccess.MemberFull
+		}
 		rig.access = projectaccesstest.NewServer(t,
-			map[string]projectaccesstest.Row{relayLiveProject: {Visibility: "private", Owner: "owner@example.com", Listed: []string{relayLivePerson, relayLiveOtherPerson}}},
-			map[string]string{relayLivePerson: "restricted", relayLiveOtherPerson: "restricted"})
+			map[string]projectaccesstest.Row{relayLiveProject: {Visibility: visibility, Owner: "owner@example.com", Listed: []string{relayLivePerson, relayLiveOtherPerson}}},
+			map[string]string{relayLivePerson: kind, relayLiveOtherPerson: kind})
 		rig.projects = projectaccess.New(rig.access.URL, rig.access.Account, nil)
 		if options.accessClock != nil {
 			rig.projects.UseClock(options.accessClock)
 		}
-		rig.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(relayLiveTokenLife),
-			ciphertest.WithProjectAccess(rig.projects))
+		brokerOptions := []ciphertest.Option{ciphertest.WithAccessLifetime(relayLiveTokenLife), ciphertest.WithProjectAccess(rig.projects)}
+		if options.signIn {
+			brokerOptions = append(brokerOptions, ciphertest.WithGoogleSignIn())
+		}
+		rig.broker = ciphertest.NewRig(t, brokerOptions...)
 		target, err := url.Parse(rig.broker.URL)
 		if err != nil {
 			t.Fatalf("read the broker's URL: %v", err)
@@ -223,14 +235,10 @@ type tradeAnswer struct {
 func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnswer, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	pastGiveUp := func() bool {
-		deadline, bounded := ctx.Deadline()
-		return bounded && !time.Now().Before(deadline)
-	}
 	if time.Since(s.renewed) > relayLiveTokenLife/2 {
 		renewed, err := s.login.Refresh(t, s.key, s.machine)
 		if err != nil {
-			if pastGiveUp() {
+			if relayLivePastGiveUp(ctx) {
 				return tradeAnswer{}, err
 			}
 			t.Fatalf("renew %s's device login: %v", s.id, err)
@@ -245,6 +253,16 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 		"session":              {s.id},
 		oauthwire.FormProjects: {relayLiveProject},
 	}
+	return r.postTrade(ctx, t, s, form)
+}
+
+func relayLivePastGiveUp(ctx context.Context) bool {
+	deadline, bounded := ctx.Deadline()
+	return bounded && !time.Now().Before(deadline)
+}
+
+func (r *relayLiveRig) postTrade(ctx context.Context, t *testing.T, s *relayLiveSession, form url.Values) (tradeAnswer, error) {
+	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.broker.URL+"/v1/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatalf("build the trade: %v", err)
@@ -253,10 +271,10 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 	asked := time.Now()
 	response, err := (&http.Client{Transport: s.signer.Transport}).Do(request)
 	if err != nil {
-		if pastGiveUp() {
+		if relayLivePastGiveUp(ctx) {
 			return tradeAnswer{}, err
 		}
-		t.Fatalf("trade %s's device login: %v", s.id, err)
+		t.Fatalf("trade %s's login: %v", s.id, err)
 	}
 	defer response.Body.Close()
 	var answer struct {
@@ -265,7 +283,7 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 		Description string `json:"error_description"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		if pastGiveUp() {
+		if relayLivePastGiveUp(ctx) {
 			return tradeAnswer{}, err
 		}
 		t.Fatalf("decode the trade's answer (%d): %v", response.StatusCode, err)
@@ -282,6 +300,33 @@ func (r *relayLiveRig) mustTrade(t *testing.T, s *relayLiveSession) tradeAnswer 
 	}
 	if answer.status != http.StatusOK || answer.token == "" {
 		t.Fatalf("the trade of %s was answered %d %q", s.id, answer.status, answer.description)
+	}
+	return answer
+}
+
+// signIn trades person's own sign-in for a token that names PRIV, again while the broker answers 503: a
+// loaded machine can keep its reads of Dispatch and of the issuer's keys from ending in time.
+func (r *relayLiveRig) signIn(t *testing.T, s *relayLiveSession, person string) tradeAnswer {
+	t.Helper()
+	for {
+		form := r.broker.SignInForm(t, person, s.id)
+		form.Set(oauthwire.FormProjects, relayLiveProject)
+		answer, err := r.postTrade(testwait.Context(t), t, s, form)
+		if err != nil {
+			t.Fatalf("trade %s's own sign-in: %v", person, err)
+		}
+		if answer.status != http.StatusServiceUnavailable {
+			return answer
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func (r *relayLiveRig) mustSignIn(t *testing.T, s *relayLiveSession, person string) tradeAnswer {
+	t.Helper()
+	answer := r.signIn(t, s, person)
+	if answer.status != http.StatusOK || answer.token == "" {
+		t.Fatalf("the trade of %s's own sign-in was answered %d %q", person, answer.status, answer.description)
 	}
 	return answer
 }
@@ -734,7 +779,7 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	rig.register(t, removed, removedToken.token, "epoch-1")
 	rig.register(t, kept, keptToken.token, "epoch-1")
 
-	rig.access.SetRow(relayLiveProject, projectaccesstest.Row{Visibility: "private", Owner: "owner@example.com", Listed: []string{relayLiveOtherPerson}})
+	rig.access.SetRow(relayLiveProject, projectaccesstest.Row{Visibility: "public", Owner: "owner@example.com", Listed: []string{relayLiveOtherPerson}})
 	removedAt := answers.Now()
 	closed := requireClosed(t, removedClient, testwait.UntilGiveUp(t), relaySocketCloseExpired, relaySocketReasonExpired,
 		relayLivePerson+"'s token, after the person left "+relayLiveProject)
@@ -766,6 +811,41 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 			relayLivePerson, reopened.status, reopened.description, projectaccess.CacheTTL, relayLiveProject)
 	}
 	rig.open(t, kept, rig.mustTrade(t, kept).token)
+	rig.requireNoViolation(t)
+}
+
+// TestASignedInPersonGetsNoTokenOfAPrivateProjectTheyLeft: a socket closes when its token ends whether or
+// not its person may still see PRIV, so what shows the loss is the next trade. A neighbour who stays on
+// PRIV's list trades again and connects. The same person's shared login gets a token that names no project,
+// so the token that names PRIV came from the sign-in.
+func TestASignedInPersonGetsNoTokenOfAPrivateProjectTheyLeft(t *testing.T) {
+	t.Parallel()
+	answers := clocktest.New(time.Now())
+	rig := newRelayLiveRig(t, relayLiveOptions{accessClock: answers.Now, signIn: true})
+	shared := rig.login(t, "ses_live_shared_login", relayLivePerson)
+	if named := rig.broker.Introspect(t, rig.mustTrade(t, shared).token).Projects; len(named) != 0 {
+		t.Fatalf("%s's shared login has a token that names %v, want no project", relayLivePerson, named)
+	}
+	removed, kept := newRelayLiveSession(t, "ses_live_signed_in_removed"), newRelayLiveSession(t, "ses_live_signed_in_kept")
+	removedToken, keptToken := rig.mustSignIn(t, removed, relayLivePerson), rig.mustSignIn(t, kept, relayLiveOtherPerson)
+	for person, token := range map[string]string{relayLivePerson: removedToken.token, relayLiveOtherPerson: keptToken.token} {
+		if named := rig.broker.Introspect(t, token).Projects; !slices.Equal(named, []string{relayLiveProject}) {
+			t.Fatalf("%s's own sign-in has a token that names %v, want %s", person, named, relayLiveProject)
+		}
+	}
+	removedClient, keptClient := rig.open(t, removed, removedToken.token), rig.open(t, kept, keptToken.token)
+
+	rig.access.SetRow(relayLiveProject, projectaccesstest.Row{Visibility: "private", Owner: "owner@example.com", Listed: []string{relayLiveOtherPerson}})
+	removedAt := answers.Now()
+	requireClosed(t, removedClient, testwait.UntilGiveUp(t), relaySocketCloseExpired, relaySocketReasonExpired, relayLivePerson+"'s token")
+	requireClosed(t, keptClient, testwait.UntilGiveUp(t), relaySocketCloseExpired, relaySocketReasonExpired, relayLiveOtherPerson+"'s token")
+
+	answers.Set(removedAt.Add(projectaccess.CacheTTL))
+	if refused := rig.signIn(t, removed, relayLivePerson); refused.status != http.StatusBadRequest || refused.token != "" || !strings.Contains(refused.description, relayLiveProject) {
+		t.Fatalf("the next trade of %s, who left %s, was answered %d %q (a token: %t), want 400 naming %s",
+			relayLivePerson, relayLiveProject, refused.status, refused.description, refused.token != "", relayLiveProject)
+	}
+	rig.open(t, kept, rig.mustSignIn(t, kept, relayLiveOtherPerson).token)
 	rig.requireNoViolation(t)
 }
 

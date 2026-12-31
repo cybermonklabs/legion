@@ -62,7 +62,7 @@ func (m *Machine) responsiblePerson(e enrollmentRow, req policy.Requester, assig
 	if person == "" {
 		switch e.Kind {
 		case "session":
-			if e.Subject != nil {
+			if e.Subject != nil && m.Subjects != nil {
 				if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
 					person, _, _ = m.Exchange.MappedProjects(read.Principal)
 				}

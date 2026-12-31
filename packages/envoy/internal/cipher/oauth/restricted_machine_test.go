@@ -78,6 +78,7 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			access := newFakeAccess()
 			access.kinds[person] = projectaccess.MemberRestricted
+			access.public = []string{project}
 			f := newExchangeFixture(t, func(cfg *oauth.Config) {
 				cfg.Exchange.Projects = access
 				cfg.AccessLifetime = c.lifetime
@@ -111,6 +112,8 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 			}
 			status, body = f.machineTrade(t, machine, "SECRET", key)
 			refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "The token names a project its person cannot see: SECRET.")
+			status, body = f.machineTrade(t, machine, "PRIV", key)
+			refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "The token names the private project PRIV, and a restricted member's machine login names a public one")
 		})
 	}
 }
@@ -122,6 +125,7 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 	fake.Set(fake.Now().Add(-hold))
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
+	access.public = []string{project}
 	f := newExchangeFixture(t, func(cfg *oauth.Config) {
 		cfg.Exchange.Projects = access
 		cfg.Exchange.Clock = fake
@@ -210,19 +214,12 @@ func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 			})
 			key := newKey(t)
 			machine := f.devBoxToken(t, key, person)
-			for _, c := range []struct {
-				asked string
-				want  []string
-			}{
-				{"", nil},
-				{project, []string{project}},
-				{"PRIV " + project, []string{project, "PRIV"}},
-			} {
-				status, body := f.machineTrade(t, machine, c.asked, key)
+			for _, asked := range []string{"", project, "PRIV " + project} {
+				status, body := f.machineTrade(t, machine, asked, key)
 				token := accessTokenOf(t, status, body)
-				f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, c.want)
+				f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, nil)
 				if got := expiresIn(t, body); got <= exchange.RestrictedLifetime {
-					t.Fatalf("a %s member's trade asking for %q expires_in %s, want the broker's own hour", kind, c.asked, got)
+					t.Fatalf("a %s member's trade asking for %q expires_in %s, want the broker's own hour", kind, asked, got)
 				}
 			}
 		})
@@ -234,6 +231,7 @@ func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
+	access.public = []string{project}
 	f := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = access })
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)

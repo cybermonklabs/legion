@@ -1,0 +1,14 @@
+# proxy-send-check-body-limited-names-alone: only the body of a call with a channel limit is held until the command ends
+# it, so the last byte of a project's long call leaves after its grant ended.
+# must fail: TestALongBodyOfAProjectsCallEndsWithItsGrant
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -774,7 +774,7 @@
+ 			}
+ 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+ 			channel, bodyRead, slackBody = to, true, body
+-		} else if checkedAtSend {
++		} else if checkedAtSend && limit != nil {
+ 			// The command decides when its body ends, and a project can turn private before that,
+ 			// so nothing of the call leaves until its body is whole.
+ 			slackBody, bodyRead = holdBody(r, func() error {

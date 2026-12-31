@@ -1,0 +1,15 @@
+# proxy-send-hold-kept-answer: the check at the send takes the answer about the person that the client keeps
+# from the start of the call.
+# must fail: TestAPersonWhomDispatchHoldsIsHeardAtTheSend
+--- a/packages/envoy/internal/cipher/proxy/channel_limit.go
++++ b/packages/envoy/internal/cipher/proxy/channel_limit.go
+@@ -64,7 +64,8 @@
+ 	reads, endReads := s.grantReads(ctx)
+ 	defer endReads()
+ 	refused := info.callFor(chosen)
+-	if status, code, why := s.holdRefusal(projectaccess.Fresh(reads), info.grant.Operator); status != 0 {
++	_ = projectaccess.Fresh
++	if status, code, why := s.holdRefusal(reads, info.grant.Operator); status != 0 {
+ 		return &limitRefusal{call: refused, status: status, code: code, why: why}
+ 	}
+ 	grant, removed, err := s.readConnection(reads, cmp.Or(info.handledBy, info.password))

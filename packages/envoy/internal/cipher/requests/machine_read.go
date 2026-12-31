@@ -2298,10 +2298,10 @@ candidates:
 				case errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed):
 					// The list dropped this requester while the grant was live, the secret
 					// became an administrator's, which a person approves every release of, or
-					// the credential no longer names the private project the secret is tagged
-					// with: end the grant here as Values does, rather than leave it live and
-					// unrevoked, and answer no reusable grant so Create goes on to ask for the
-					// names afresh.
+					// the credential no longer names the private project the secret is tagged with, or
+					// its login no longer opens it: end the grant here as Values does, rather than leave
+					// it live and unrevoked, and answer no reusable grant so Create goes on to ask for
+					// the names afresh.
 					if ended := m.endGrant(ctx, tx, match.grantID, err); !errors.Is(ended, ErrGrantNotLive) {
 						return "", ended
 					}

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -139,6 +140,7 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 		Store: st, Policy: current, Secrets: local, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, Skew: time.Minute, Replay: enr.Replay, Projects: setup.projects,
 		Groups: setup.groups,
+		Subjects: ciphertest.Identities(t),
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	reqMachine.Chain.Groups = setup.groups
@@ -373,6 +375,19 @@ func (r *rig) requestDenied(t *testing.T, enrollmentID string, key *ecdsa.Privat
 func (r *rig) benSession(t *testing.T, host string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	return r.enroll(t, host, host+"-session", "")
+}
+
+// signInByHand makes the login of ben's session a sign-in that he confirmed by hand on the machine. A
+// session under any other login may not ask for a private project's secret. The enrollment's id stands
+// for the machine's key, so each session's sign-in has a subject of its own.
+func (r *rig) signInByHand(t *testing.T, enrollmentID string) {
+	t.Helper()
+	tag, err := r.st.Pool.Exec(t.Context(), `update launcher_credentials set service=$2, subject=$3, record_id=null
+		where id=(select launcher_credential_id from enrollments where id=$1)`, enrollmentID, "example-fleet",
+		google.PersonSubject(ben, ciphertest.GoogleMachineAccount, enrollmentID))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make the login of enrollment %s a sign-in: %v, %d rows; want one", enrollmentID, err, tag.RowsAffected())
+	}
 }
 
 func (r *rig) state(t *testing.T, recordID string) string {

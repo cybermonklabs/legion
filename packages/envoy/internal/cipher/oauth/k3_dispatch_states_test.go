@@ -36,6 +36,8 @@ func TestK3TradesByDispatchState(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]string{"person": person, "member_kind": kind})
 			case "/api/v1/projects/ACC/membership":
 				_ = json.NewEncoder(w).Encode(map[string]any{"project": "ACC", "visibility": "private", "person": person, "member_kind": kind, "visible": true})
+			case "/api/v1/projects/OPEN/membership":
+				_ = json.NewEncoder(w).Encode(map[string]any{"project": "OPEN", "visibility": "public", "person": person, "member_kind": kind, "visible": true})
 			default:
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"code":"NOT_FOUND"}`))
@@ -91,7 +93,9 @@ func TestK3TradesByDispatchState(t *testing.T) {
 			want: []string{"invalid_request", minted, "server_error", "temporarily_unavailable"}, wantScope: oauthwire.ProjectScopePerson},
 		{name: "restricted member's machine, no project", tokenType: tokenTypeAccessToken, person: outside,
 			want: []string{minted, "invalid_request", "server_error", "temporarily_unavailable"}, wantScope: oauthwire.ProjectScopePerson},
-		{name: "restricted member's machine, project ACC", tokenType: tokenTypeAccessToken, person: outside, projects: []string{"ACC"},
+		{name: "restricted member's machine, private project ACC", tokenType: tokenTypeAccessToken, person: outside, projects: []string{"ACC"},
+			want: []string{"invalid_request", "invalid_request", "server_error", "temporarily_unavailable"}},
+		{name: "restricted member's machine, public project OPEN", tokenType: tokenTypeAccessToken, person: outside, projects: []string{"OPEN"},
 			want: []string{"invalid_request", minted, "server_error", "temporarily_unavailable"}, wantScope: oauthwire.ProjectScopeNamed},
 	}
 	for _, trade := range trades {

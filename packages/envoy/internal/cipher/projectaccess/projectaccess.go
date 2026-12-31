@@ -27,6 +27,11 @@ const CacheTTL = 30 * time.Second
 
 const KeptAnswerTTL = time.Hour
 
+// KeptProjectAnswerTTL is how long after its question a kept answer about a project is used while
+// Dispatch does not answer. KeptAnswerTTL is the limit for a person's member kind, counted from the
+// time that Dispatch gives with it.
+const KeptProjectAnswerTTL = 10 * time.Minute
+
 const RelayedReadBound = 2 * time.Second
 
 func ReadContext(ctx context.Context, limit, reserve time.Duration) (context.Context, context.CancelFunc) {
@@ -106,6 +111,12 @@ type NotVisibleError struct{ Project string }
 func (e *NotVisibleError) Error() string { return ErrNotVisible.Error() + ": " + e.Project }
 
 func (e *NotVisibleError) Unwrap() error { return ErrNotVisible }
+
+type NotPublicError struct{ Project string }
+
+func (e *NotPublicError) Error() string {
+	return "projectaccess: names a project that is not public: " + e.Project
+}
 
 const UncheckableCode = "MEMBER_KIND_UNCHECKABLE"
 
@@ -238,7 +249,7 @@ func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *
 func NewOn(clk clock.Timeouts, baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
 	return &Client{
 		read:     dispatchread.NewOn(clk, program, baseURL, account, httpClient, requestTimeout, maxAnswerBytes),
-		now:      time.Now,
+		now:      wallNow,
 		answers:  map[accessKey]cachedAnswer{},
 		people:   map[string]cachedPerson{},
 		failures: map[string]failedRead{},
@@ -309,6 +320,16 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	return answer, nil
 }
 
+// wallNow has no monotonic reading. That one stops while the machine sleeps, and an answer ages then too.
+func wallNow() time.Time { return time.Now().Round(0) }
+
+// young is whether at is less than ttl before now. A time after now is not young: the machine's clock was set
+// back, so the age is not known.
+func young(now, at time.Time, ttl time.Duration) bool {
+	age := now.Sub(at)
+	return age >= 0 && age < ttl
+}
+
 func (c *Client) UseClock(now func() time.Time) { c.now = now }
 
 func (c *Client) States(ctx context.Context, projects []string) (map[string]Answer, error) {
@@ -343,7 +364,7 @@ func (c *Client) cachedAnswer(key accessKey) (cachedAnswer, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cached, ok := c.answers[key]
-	if !ok || c.now().Sub(cached.at) >= CacheTTL {
+	if !ok || !young(c.now(), cached.at, CacheTTL) {
 		return cachedAnswer{}, false
 	}
 	return cached, true
@@ -352,7 +373,7 @@ func (c *Client) cachedAnswer(key accessKey) (cachedAnswer, bool) {
 func (c *Client) keepAnswer(key accessKey, answer cachedAnswer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if held, ok := c.answers[key]; ok && !held.at.Before(answer.at) {
+	if held, ok := c.answers[key]; ok && !held.at.Before(answer.at) && !held.at.After(c.now()) {
 		return
 	}
 	if len(c.answers) >= maxCached {
@@ -366,18 +387,18 @@ func (c *Client) keepAnswer(key accessKey, answer cachedAnswer) {
 func (c *Client) sweepLocked() {
 	now := c.now()
 	for key, cached := range c.answers {
-		if now.Sub(cached.at) >= CacheTTL {
+		if !young(now, cached.at, CacheTTL) {
 			delete(c.answers, key)
 		}
 	}
 	for person, cached := range c.people {
-		if now.Sub(cached.at) >= CacheTTL {
+		if !young(now, cached.at, CacheTTL) {
 			delete(c.people, person)
 		}
 	}
 	ttl := c.failureTTL()
 	for person, failed := range c.failures {
-		if now.Sub(failed.at) >= ttl {
+		if !young(now, failed.at, ttl) {
 			delete(c.failures, person)
 		}
 	}
@@ -420,7 +441,18 @@ func Visible(ctx context.Context, a Access, person string, projects []string) er
 	return err
 }
 
+// VisiblePublic is Visible, and answers a NotPublicError for a project that the person sees and that
+// is not public.
+func VisiblePublic(ctx context.Context, a Access, person string, projects []string) error {
+	_, err := visibleAsOf(ctx, a, person, projects, true)
+	return err
+}
+
 func VisibleAsOf(ctx context.Context, a Access, person string, projects []string) (time.Time, error) {
+	return visibleAsOf(ctx, a, person, projects, false)
+}
+
+func visibleAsOf(ctx context.Context, a Access, person string, projects []string, publicOnly bool) (time.Time, error) {
 	asked := make(map[string]time.Time, len(projects))
 	pending := projects
 	for pass := 0; len(pending) > 0; pass++ {
@@ -437,6 +469,9 @@ func VisibleAsOf(ctx context.Context, a Access, person string, projects []string
 			}
 			if !answer.Visible {
 				return time.Time{}, &NotVisibleError{Project: project}
+			}
+			if publicOnly && !answer.Public() {
+				return time.Time{}, &NotPublicError{Project: project}
 			}
 			asked[project] = answer.AskedAt
 		}

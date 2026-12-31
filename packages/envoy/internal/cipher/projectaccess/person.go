@@ -119,7 +119,7 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 		return c.personAnswerNow(ctx, person, keep)
 	}
 	c.mu.Lock()
-	if cached, ok := c.people[person]; ok && c.now().Sub(cached.at) < keep(cached) {
+	if cached, ok := c.people[person]; ok && young(c.now(), cached.at, keep(cached)) {
 		c.mu.Unlock()
 		return cached, nil
 	}
@@ -128,7 +128,7 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 		return cachedPerson{}, fmt.Errorf("%w: %s", ErrNotCached, person)
 	}
 	ttl := c.failureTTL()
-	if failed, ok := c.failures[person]; ok && c.now().Sub(failed.at) < ttl {
+	if failed, ok := c.failures[person]; ok && young(c.now(), failed.at, ttl) {
 		c.mu.Unlock()
 		return cachedPerson{}, failed.err
 	}
@@ -157,7 +157,7 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 
 func (c *Client) personAnswerNow(ctx context.Context, person string, keep func(cachedPerson) time.Duration) (cachedPerson, error) {
 	c.mu.Lock()
-	if cached, ok := c.people[person]; ok && !fresh(ctx) && c.now().Sub(cached.at) < keep(cached) {
+	if cached, ok := c.people[person]; ok && !fresh(ctx) && young(c.now(), cached.at, keep(cached)) {
 		c.mu.Unlock()
 		return cached, nil
 	}
@@ -199,7 +199,7 @@ func (c *Client) settleLocked(person string, answer cachedPerson, err error) {
 		return
 	}
 	delete(c.failures, person)
-	if kept, ok := c.people[person]; (!ok || kept.at.Before(answer.at)) && len(c.people) < maxCached {
+	if kept, ok := c.people[person]; (!ok || kept.at.Before(answer.at) || kept.at.After(c.now())) && len(c.people) < maxCached {
 		c.people[person] = answer
 	}
 }

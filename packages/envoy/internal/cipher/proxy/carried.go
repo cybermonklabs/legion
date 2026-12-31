@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -90,6 +91,24 @@ type grantWatch struct {
 
 	// latest is the last reading the entry published, nil before its first read.
 	latest *grantReading
+
+	// known is the read of the grant that began last of those that answered: the entry's own reads, and the
+	// one that each call's request made before the call joined.
+	known *knownGrant
+}
+
+// grantReadStart is the start of one read of a grant: its number in the order of joins and reads
+// (carriedCalls.seq), and its moment with no monotonic reading, so that its age counts the time that the
+// machine sleeps.
+type grantReadStart struct {
+	seq uint64
+	at  time.Time
+}
+
+// knownGrant is a read of a grant that answered, and the names it gave.
+type knownGrant struct {
+	grantReadStart
+	names map[string]requests.AirlockGrantName
 }
 
 // carriedCall is one call the proxy carries: what its check reads (info, chosen), what its line
@@ -120,6 +139,13 @@ type grantReading struct {
 	began uint64
 	// grant is what the connection read answered, the zero value when the read failed.
 	grant requests.AirlockConnection
+	// known is what the entry knew as this reading was published (grantWatch.known), and nil for a reading that
+	// no entry has published.
+	known *knownGrant
+	// kindUnread is set where the connection read failed because the member kind of the grant's person could be
+	// neither asked for nor read from what the broker kept: the end of the calls once that has lasted
+	// (answerEnds).
+	kindUnread *cutCall
 	// decided is whether the reading decides every call that depends on the grant without the
 	// call's own name and slot, and cut is the end it decides, nil for none: a connection read
 	// that failed ends the calls on a refusal of the grant and otherwise leaves them to the hold
@@ -155,10 +181,10 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, info connInf
 	defer w.mu.Unlock()
 	w.seq++
 	call.joined = w.seq
-	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, call)
+	call.presented = s.joinLocked(now, presented, info.password, info.ownRead, call)
 	call.handled = call.presented
 	if info.handledBy != "" {
-		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
+		call.handled = s.joinLocked(now, info.grant, info.handledBy, info.handledRead, call)
 	}
 	if info.unswapped == "" {
 		call.handled.carrying++
@@ -189,24 +215,39 @@ func (s *Server) settleCarried(call *carriedCall, route, slot string) *cutCall {
 	return why
 }
 
-// joinLocked makes call a member of grantID's entry, and makes the entry, its timer and the
-// goroutine of its reads when the grant has none.
-func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator string, call *carriedCall) *grantWatch {
+// beginGrantRead is the start of a read of a grant that a request is about to make.
+func (s *Server) beginGrantRead() grantReadStart {
+	// Read before the lock is taken, as publishCarried reads it.
+	now := s.clock.Now()
 	w := s.carried
-	g, ok := w.watches[grantID]
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.seq++
+	return grantReadStart{w.seq, now.Round(0)}
+}
+
+// joinLocked makes call a member of the entry of grant, and makes the entry, its timer and the goroutine of
+// its reads when the grant has none. read is the start of the read by which the call's own request got
+// grant. The entry can have read the grant since, and then keeps what it knows.
+func (s *Server) joinLocked(now time.Time, grant requests.AirlockConnection, placeholder string, read grantReadStart, call *carriedCall) *grantWatch {
+	w := s.carried
+	g, ok := w.watches[grant.GrantID]
 	if !ok {
 		ctx, stop := context.WithCancel(context.Background())
 		g = &grantWatch{
-			grant:       grantID,
+			grant:       grant.GrantID,
 			placeholder: placeholder,
-			operator:    operator,
+			operator:    grant.Operator,
 			members:     map[*carriedCall]struct{}{},
 			timer:       s.clock.NewTimer(s.watch),
 			due:         now.Add(s.watch),
 			stop:        stop,
 		}
-		w.watches[grantID] = g
+		w.watches[grant.GrantID] = g
 		go s.watchGrant(ctx, g)
+	}
+	if g.known == nil || read.seq > g.known.seq {
+		g.known = &knownGrant{read, grant.Names}
 	}
 	g.members[call] = struct{}{}
 	return g
@@ -302,7 +343,15 @@ func (s *Server) beginCarriedRead(g *grantWatch) (start time.Time, began uint64,
 // error logged where grantRefusal logs one, once for the read and not once for each call: a read
 // that failed says nothing about the grant, and a database failover must cut no WebSocket and no
 // stream the airlock carries. Nor is such a read any answer for a request: each request reads its
-// grant for itself. A grant the connection read finds ended leaves this pod's value cache at once
+// grant for itself.
+//
+// Reads that keep failing do end calls, before the last answer is ten minutes old (answerEnds): a call
+// that carries a project's secret, since the project can have turned private, and every call while it is
+// the member kind of the grant's person that cannot be read. A person whose kept kind may not be served
+// ends the calls at once (carryRead). One failed read also ends a call whose name the last read that
+// answered no longer gave (carryRefusal).
+//
+// A grant the connection read finds ended leaves this pod's value cache at once
 // (endedRead), as it does at a request's read, by the generation the cache had made as this read
 // began.
 //
@@ -351,6 +400,10 @@ func (s *Server) readCarried(watch context.Context, placeholder, operator string
 			if reading.cut == nil {
 				reading.cut = s.carryHold(ctx, operator)
 			}
+			var uncheckable *projectaccess.MemberKindUncheckable
+			if errors.As(err, &uncheckable) && !uncheckable.CallerEnded() {
+				reading.kindUnread = &cutCall{http.StatusServiceUnavailable, projectaccess.UncheckableCode, uncheckable.Error()}
+			}
 			return reading
 		}
 	}
@@ -395,6 +448,10 @@ func (s *Server) publishCarried(g *grantWatch, reading *grantReading, start time
 		w.mu.Unlock()
 		return false
 	}
+	if reading.grant.GrantID != "" && reading.began > g.known.seq {
+		g.known = &knownGrant{grantReadStart{reading.began, start.Round(0)}, reading.grant.Names}
+	}
+	reading.known = g.known
 	g.latest = reading
 	checks := make([]check, 0, len(g.members))
 	for call := range g.members {
@@ -421,6 +478,19 @@ func (s *Server) publishCarried(g *grantWatch, reading *grantReading, start time
 	g.due = nextWatch(g.due, start, s.watch)
 	g.timer.ResetAt(g.due)
 	return true
+}
+
+// projectUnread is what a call that carries a project's secret is ended with by answerEnds.
+const projectUnread = "the broker could not check this secret's project for almost ten minutes; make the call again"
+
+// keptReadMargin is how far a read can run past grantReadBound: the reads of what the broker kept about a
+// person run outside that bound, for up to a second each.
+const keptReadMargin = 2 * time.Second
+
+// answerEnds is whether an answer asked for at at can be projectaccess.KeptProjectAnswerTTL old before the
+// watch's next read has ended. at is zero where there is no such answer to grow old.
+func (s *Server) answerEnds(now, at time.Time) bool {
+	return !at.IsZero() && now.Add(s.watch+s.grantReadBound+keptReadMargin).Sub(at) >= projectaccess.KeptProjectAnswerTTL
 }
 
 // readingFor is g's latest reading where it began after call joined, and nil where g has not been

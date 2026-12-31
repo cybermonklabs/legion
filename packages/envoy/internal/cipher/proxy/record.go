@@ -228,6 +228,14 @@ func (w *answerWriter) mayHaveLeft() bool {
 	return w != nil && w.left.Load()
 }
 
+// unsent marks the answer's request as one that has not left after all: a connection was held for it and
+// nothing of it was written there (serveBound's last check). A nil answerWriter takes it.
+func (w *answerWriter) unsent() {
+	if w != nil {
+		w.left.Store(false)
+	}
+}
+
 // WriteHeader records the answer's status and sets its id header. A 1xx informational answer
 // goes on as it is, and the final status still follows it.
 func (w *answerWriter) WriteHeader(status int) {
@@ -304,7 +312,7 @@ const (
 // carried never carries one, to a bound host (serveBound's ModifyResponse, statusWriter) or in the
 // clear to an unbound one (servePlain's ModifyResponse, plainWriter); a tunnel's bytes the proxy
 // never reads. So the header reads as the proxy's own only on an answer that says
-// Cipher-Proxy-Forwarded: false.
+// Cipher-Proxy-Forwarded: false or unknown.
 const valuesRemovedHeader = "Cipher-Proxy-Values-Removed"
 
 // ownAnswer marks an answer the proxy writes itself, before its status is written.

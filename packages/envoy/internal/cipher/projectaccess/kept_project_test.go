@@ -123,7 +123,7 @@ func TestAVisibleKeptProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	dispatch.SetDown(true)
 
 	r.clock.advance(projectaccess.CacheTTL)
-	r.clock.advance(projectaccess.KeptAnswerTTL - projectaccess.CacheTTL - time.Nanosecond)
+	r.clock.advance(projectaccess.KeptProjectAnswerTTL - projectaccess.CacheTTL - time.Nanosecond)
 	r.shown(t, "PRIV", keptAda, projectaccess.VisibilityPrivate, "a nanosecond before the kept-answer bound")
 	if got := r.projectUnchecked(t, "visible"); got != 1 {
 		t.Fatalf(`broker_project_visibility_unchecked_total{kept="visible"} before the bound = %d, want 1`, got)
@@ -148,7 +148,7 @@ func TestAPublicKeptProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	dispatch.SetDown(true)
 
 	r.clock.advance(projectaccess.CacheTTL)
-	r.clock.advance(projectaccess.KeptAnswerTTL - projectaccess.CacheTTL - time.Nanosecond)
+	r.clock.advance(projectaccess.KeptProjectAnswerTTL - projectaccess.CacheTTL - time.Nanosecond)
 	r.shown(t, "PUB", keptAda, projectaccess.VisibilityPublic, "a nanosecond before the kept-answer bound")
 	if got := r.projectUnchecked(t, "public"); got != 1 {
 		t.Fatalf(`broker_project_visibility_unchecked_total{kept="public"} before the bound = %d, want 1`, got)
@@ -173,7 +173,7 @@ func TestAKeptNoProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	dispatch.SetDown(true)
 
 	r.clock.advance(projectaccess.CacheTTL)
-	r.clock.advance(projectaccess.KeptAnswerTTL - projectaccess.CacheTTL - time.Nanosecond)
+	r.clock.advance(projectaccess.KeptProjectAnswerTTL - projectaccess.CacheTTL - time.Nanosecond)
 	r.noProject(t, "SHA", keptAda, "a nanosecond before the kept-answer bound")
 	if got := r.projectUnchecked(t, "missing"); got != 1 {
 		t.Fatalf(`broker_project_visibility_unchecked_total{kept="missing"} before the bound = %d, want 1`, got)

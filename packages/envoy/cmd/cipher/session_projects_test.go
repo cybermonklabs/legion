@@ -21,6 +21,11 @@ func TestADenialForAnUnnamedProjectSaysHowToNameIt(t *testing.T) {
 		if exit != exitDenied || !strings.Contains(stderr, projectNotNamedHint+"\n") || strings.Contains(stdout, "ran-the-child") {
 			t.Errorf("%q = exit %d stdout %q stderr %q; want exit %d and the line %q", args, exit, stdout, stderr, exitDenied, projectNotNamedHint)
 		}
+		for _, advice := range []string{cipherclient.ProjectsVar + " naming that project", "signed in with `agent-secrets login`"} {
+			if !strings.Contains(stderr, advice) {
+				t.Errorf("%q told the session %q; want the advice %q", args, stderr, advice)
+			}
+		}
 	}
 	for _, args := range [][]string{{"request", "DETAIL_DENIED"}, {"request", "DENY_ME"}} {
 		_, stderr, _ := runAgentSecrets(t, binary, broker.URL, keyDir, nil, args...)

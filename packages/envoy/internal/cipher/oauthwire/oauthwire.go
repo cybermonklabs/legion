@@ -70,6 +70,13 @@ const (
 	MembershipHeld               = "membership_held"
 )
 
+// The projects of a trade whose token names fewer than it asked for: all that it asked for, and those
+// that the token names. Every other trade's answer has neither.
+const (
+	ExtraIssuedProjects = "issued_projects"
+	ExtraProjects       = "projects"
+)
+
 // The names of a session's mail path (internal/cipher/sessionpath) in a token request, its answer and
 // an introspection.
 const (
@@ -490,7 +497,8 @@ type Introspection struct {
 	// acts as the account, always one for a job's token, and the one project a restricted
 	// member's machine login asked for; for a ProjectScopePerson token, the 0 to MaxProjects
 	// projects its trade asked for, each one its person could see then, and none for a token that
-	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
+	// names a service or that a machine login or a person's pod was traded for; for a
+	// ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
 	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
@@ -498,6 +506,9 @@ type Introspection struct {
 	Projects []string `json:"projects,omitzero"`
 	// IssuedProjects is the token's original project list when the listener requests effective
 	// projects. It preserves the issued identity while Projects reflects current authorization.
+	// A ProjectScopePerson or ProjectScopeReadPerson token that a machine login or a person's pod was
+	// traded for was issued none, whatever its trade named, and reads as one whose trade named none.
+	// Only the answer of that trade tells what it named (ExtraIssuedProjects).
 	IssuedProjects []string `json:"issued_projects,omitzero"`
 	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
 	// including refused ones, in Unix milliseconds. Tokens without a person or issued project

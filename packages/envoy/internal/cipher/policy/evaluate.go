@@ -40,11 +40,12 @@ type Requester struct {
 	// any transaction opens (requests.Machine.Projects), so the policy reads it as plain data.
 	// Evaluate denies such a requester every secret, ReasonRestrictedMember.
 	Restricted bool
-	// Projects is the projects the credential names that its person may see, as the caller
-	// resolved them: a session's enrollment's list, or the project an operator's entry maps a
-	// pod to. Evaluate reads it for a secret tagged with a private project alone.
+	// Projects is the projects the credential names that its person may see and its login opens, as
+	// the caller resolved them: a session's enrollment's list under a sign-in its person confirmed
+	// by hand, or the project an operator's entry maps the session's own account to. Evaluate reads
+	// it for a secret tagged with a private project alone.
 	Projects []string
-	// Named is the projects the credential names, before the visibility filter Projects is the
+	// Named is the projects the credential names, before the filters Projects is the
 	// result of. ListsPrivate reads it, so a credential that named a private project stays
 	// limited once its person can no longer see that project, which is exactly the moment its
 	// limit must not fall away. Evaluate's dispatch-project rule reads Projects and never this.
@@ -91,8 +92,8 @@ const ReasonRestrictedMember = "restricted-member"
 const ReasonNoReason = "a reason is necessary; ask again with --reason"
 
 // ReasonProjectNotNamed is the Reason of a Deny the project tag decided: the secret belongs to
-// a private project and the asking credential does not name it, so it is refused whatever its
-// owner and tier would have given it.
+// a private project that the asking credential does not name, or whose secrets its login does not
+// open, so it is refused whatever its owner and tier would have given it.
 const ReasonProjectNotNamed = "project-not-named"
 
 // ReasonProjectMissing is the Reason of a Deny for a secret whose project tag names a key
@@ -204,9 +205,9 @@ func (s *Set) RequesterRestriction(name string, r Requester) (reason string, unr
 // tier are read at all; ReasonRequesterGroupUnread where a group entry's group is not read fresh
 // and might name the person, with those groups in Decision.UnreadGroups. A secret tagged with a project (Secret.Project, which a profile
 // holds from its source) is then read by ProjectRule: no state is ErrNoProjectState, a project
-// Dispatch does not hold is denied to everyone (ReasonProjectMissing), and a private project is
-// denied to a credential that does not name it (ReasonProjectNotNamed); a public project, and a
-// private one r names, go on to owner and tier unchanged. An agent-tier secret a group owns goes
+// Dispatch does not hold is denied to everyone (ReasonProjectMissing), and a private project that
+// is not among Requester.Projects is denied (ReasonProjectNotNamed); a public project, and a private
+// one among them, go on to owner and tier unchanged. An agent-tier secret a group owns goes
 // to a session whose person the group reader admits to that group, and is an approval request to
 // the group for anyone else. A name withheld from r (Requester.Withheld), or served from the
 // source of a name that is (Set.Withholds), is decided as a human-tier secret: what r would have

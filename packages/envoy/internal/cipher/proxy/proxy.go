@@ -63,9 +63,11 @@ const (
 // the cut finish within two seconds of the read's start. A slower read ends the calls when it
 // finishes. Where a read already runs as the revocation commits, and still runs at the next moment
 // of the grid, the next one begins as it ends (watchGrant), and the calls can end later than that.
-// A read that fails ends no call (readCarried), so a database failover cuts no stream the airlock
-// carries, and the next read decides. The fifteen-second bound therefore applies while the broker
-// can complete those reads.
+// A read that fails says nothing of the grant (readCarried), so a short database failover cuts no stream
+// that the grant still allows, and the next read decides. Reads that keep failing end some calls before
+// the last answer is ten minutes old (answerEnds). One failed read ends a call whose name the last read
+// that answered no longer gave, and the calls of a person whose kept member kind may not be served. The
+// fifteen-second bound therefore applies while the broker can complete those reads.
 // Thirteen seconds is short beside the shortest grant the broker issues. A call that ends within the
 // interval reads nothing more. While any call of a grant runs longer, the grant costs one connection
 // read per interval, the three indexed reads AirlockConnection makes, whatever the count of its
@@ -405,10 +407,18 @@ type connInfo struct {
 	// proves (handledFor), and "" otherwise: the watch of the call reads that grant again by it
 	// (watchCarried). It is set on the copy of this one request, never on the connection's own.
 	handledBy string
+	// ownRead and handledRead are, on the copy one request reads, the starts of its read of the connection's
+	// own grant and of its read of the enrollment's other grants, which gives the grant of handledBy. The
+	// watch of the call may have read either grant since (joinLocked).
+	ownRead, handledRead grantReadStart
 	// unswapped is, on the copy one request reads, unswappedCredential's word for a request that
 	// takes nothing of the grant it is handled for to GitHub, and "" for every other: serveBound and
 	// the watch of the call read no value of the grant for it.
 	unswapped string
+	// joins is, on the copy one request reads, whether it asks its service for another protocol. The
+	// proxy reads no request in what crosses after that, so it can hold none of it to a channel limit
+	// (carryRefusal).
+	joins bool
 	// cut is the connection under this one's TLS, which the cut of a joined connection
 	// stops before it writes close_notify (cutJoined). It travels here so that the watcher
 	// of a join reaches it as it reaches everything else it was opened with, rather than
@@ -662,8 +672,8 @@ func requestHost(r *http.Request) string {
 // grantReads is the context the grant reads and the hold check of one proxied request run under,
 // taken once as its handler starts reading, or those of one watch read of a grant that carried
 // calls depend on, taken as the read starts (readCarried), or one read that comes after the proxy
-// read the command's body or called an upstream, taken at that read (placeholderGrant,
-// exchangeToken): ctx, so a caller that goes away still ends them, and ended grantReadBound after
+// read the command's body, called an upstream or dialled, taken at that read (placeholderGrant,
+// exchangeToken, limitAtSend): ctx, which a caller that leaves still ends, ended grantReadBound after
 // that. A command's request through this port has no deadline of its own - gh, git and curl give
 // up when their own timeouts say, or never - so without it a store or an upstream minter that
 // stalls would hold the request until the command gave up, which ends the read as

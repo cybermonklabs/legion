@@ -139,7 +139,7 @@ func jobPods(t *testing.T, m *Machine, lists ...string) []jobPod {
 // newProjectFixture is newPlaceholderFixture on a broker that checks projects: its loader serves
 // projectSecrets (policy.Configuration.ProjectChecks), each name rules binds is behind its kind as
 // a profile of its own name (rulesProfiles), and Dispatch answers rows. The enrollment is a
-// session of the fixture's operator naming no project.
+// session of the fixture's operator, under a sign-in they confirmed by hand, naming no project.
 func newProjectFixture(t *testing.T, rules proxyrules.Rules, team projectaccesstest.Row) (m *Machine, enrollmentID string, key *ecdsa.PrivateKey, dispatch *projectaccesstest.Server) {
 	t.Helper()
 	return newProfiledProjectFixture(t, rulesProfiles(t, rules), team)
@@ -174,6 +174,7 @@ func newProfiledProjectFixture(t *testing.T, file string, team projectaccesstest
 	}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 	m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
+	handSignIn(t, m, enrollmentID)
 	return m, enrollmentID, key, answerFrom(t, m, dispatchRows(team))
 }
 

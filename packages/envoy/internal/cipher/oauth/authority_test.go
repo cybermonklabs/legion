@@ -240,15 +240,17 @@ func TestAClientAndTheAuthServiceComputeOneSendSubjectFromEachTrade(t *testing.T
 			key := newKey(t)
 			form := withProjects(exchangeForm(subject(key), oauthwire.SubjectTokenTypeAccessToken, session), "PRIV "+project)
 			answer := f.tradeAnswer(t, narrowingTrade{form: form, key: key}, "")
-			behind := itsPerson
+			// A machine login shows whom the session acts for and not whose project runs there, so its
+			// authority names no project, whatever the trade names.
+			behind, projects := itsPerson, noProjects
 			if signIn := f.introspected(t, tokenOfAClient(t, key, session, answer).AccessToken).SignIn; signIn != "" {
-				behind = oauthwire.ConsentedPrincipal(person, signIn)
+				behind, projects = oauthwire.ConsentedPrincipal(person, signIn), `["`+project+`","PRIV"]`
 			}
 			if consented := strings.HasPrefix(behind, "consented:"); consented != (session == "ada-signin") {
 				t.Fatalf("%s is held on behalf of %s, want an approved sign-in for ada-signin alone", session, behind)
 			}
 			f.requireOneAuthority(t, key, session, answer,
-				authorityRow{scope: "person", projects: `["` + project + `","PRIV"]`, connects: true, onBehalfOf: behind, principal: behind})
+				authorityRow{scope: "person", projects: projects, connects: true, onBehalfOf: behind, principal: behind})
 		}
 	})
 	t.Run("a sign-in whose request to approve waits", func(t *testing.T) {
