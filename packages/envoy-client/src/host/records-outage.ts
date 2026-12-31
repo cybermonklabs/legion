@@ -102,14 +102,15 @@ export function recordsOutage({
       began = undefined;
       last = undefined;
       opening = false;
-      if (!isTold) return;
+      if (!isTold || stopping()) return;
       isTold = false;
-      if (!closed && !stopping()) show(RESTORED);
+      show(RESTORED);
     },
     close() {
+      waiting.clear();
+      if (opening && !stopping()) return;
       closed = true;
       cancel();
-      waiting.clear();
     },
   };
 }
