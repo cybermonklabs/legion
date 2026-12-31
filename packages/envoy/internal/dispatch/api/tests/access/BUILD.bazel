@@ -12,6 +12,7 @@ go_test(
         "access_cases_test.go",
         "access_cases_world_test.go",
         "access_log_test.go",
+        "agent_origins_test.go",
         "agent_token_expiry_test.go",
         "agent_token_mint_test.go",
         "agent_tokens_p0_test.go",
@@ -46,6 +47,7 @@ go_test(
         "hidden_target_repeats_test.go",
         "iap_socket_test.go",
         "identity_cache_test.go",
+        "kept_refusals_sight_test.go",
         "lists_of_hidden_projects_test.go",
         "main_test.go",
         "me_inbox_test.go",
@@ -128,7 +130,7 @@ go_test(
     data = glob(
         [
             "testdata/**",
-            "test_membership/sight_walk_*/*",
+            "test_membership/sight_walk/*",
         ],
         allow_empty = True,
     ) + API_DATA,  # keep
