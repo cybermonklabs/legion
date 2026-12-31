@@ -1947,7 +1947,9 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 	for _, issue := range own {
 		_, running := live[issue.Tree]
 		root := byKey[issue.Tree]
-		if facts.NeedsSlot(issue, root, running) {
+		seen, current := facts.VisibleBlockersOf(issue)
+		linkedChild := issue.Key != issue.Tree && issue.Generation > 1 && issue.Status == "todo" && current && len(seen.Keys) != 0
+		if facts.NeedsSlot(issue, root, running) && !linkedChild {
 			continue
 		}
 		if store.InAdmission(ctx) {
