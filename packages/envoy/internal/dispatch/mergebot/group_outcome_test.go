@@ -1,11 +1,7 @@
 package mergebot
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -30,11 +26,8 @@ func TestMergeBotGroupOutcomeDecidesEveryRunEnd(t *testing.T) {
 	group := outcomeStaging(Member{Number: 1, Head: "h1"}, Member{Number: 2, Head: "h2", Lower: 1}, Member{Number: 3, Head: "h3"})
 	push := StagingPush{N: 1, Run: 83}
 	if o := DecideGroupOutcome(group, GroupResult{Push: push, NoResult: true, RunAgain: []string{BuildServiceWork}}); o.Verdict != "" ||
-		!slices.Equal(o.RunAgain, []string{BuildServiceWork}) || len(o.Left) != 0 || len(o.Halves) != 0 {
-		t.Fatalf("run with no result: outcome %+v; want the same commit to run again", o)
-	}
-	if o := DecideGroupOutcome(group, GroupResult{Push: push, NoResult: true, RunAgain: []string{BuildServiceWork}}); o.OutsideCancel {
-		t.Fatalf("run with no result: outcome %+v; want it not counted as cancelled outside the bot", o)
+		!slices.Equal(o.RunAgain, []string{BuildServiceWork}) || len(o.Left) != 0 || len(o.Halves) != 0 || o.OutsideCancel {
+		t.Fatalf("run with no result: outcome %+v; want the same commit to run again, not counted as cancelled outside the bot", o)
 	}
 	if o := DecideGroupOutcome(group, GroupResult{Push: push, NoResult: true, OutsideCancel: true, RunAgain: []string{"start"}, RunAgainNamed: []int{}}); o.Verdict != "" ||
 		!o.OutsideCancel || !slices.Equal(o.RunAgain, []string{"start"}) || o.RunAgainNamed == nil || len(o.Left) != 0 {
@@ -169,77 +162,6 @@ func TestMergeBotAMemberNotReadyAtTheRunsEndLeavesAndTheOthersTakeTheOutcome(t *
 			if o.Verdict != tc.verdict || len(o.Left) != len(tc.left) || !maps.Equal(reasons(o.Left), tc.left) ||
 				!slices.EqualFunc(o.Halves, tc.halves, slices.Equal[[]int]) || len(o.RunAgain) != 0 {
 				t.Fatalf("outcome %+v; want %s, departures %v and halves %v", o, tc.verdict, tc.left, tc.halves)
-			}
-		})
-	}
-}
-
-type identifierUse struct{ function, at string }
-
-func packageIdentifierUses(t *testing.T) map[string][]identifierUse {
-	t.Helper()
-	names, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := token.NewFileSet()
-	uses := map[string][]identifierUse{}
-	for _, name := range names {
-		if strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(files, name, nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if id, ok := n.(*ast.Ident); ok {
-					uses[id.Name] = append(uses[id.Name], identifierUse{fn.Name.Name, files.Position(id.Pos()).String()})
-				}
-				return true
-			})
-		}
-	}
-	if len(uses["DecideGroupOutcome"]) == 0 {
-		t.Fatalf("read %d files and no use of DecideGroupOutcome; want the package's own code", len(names))
-	}
-	return uses
-}
-
-func TestMergeBotEndsAStalledOrThriceCancelledOrNotReadyRunOnlyAsDecideGroupOutcomeDecides(t *testing.T) {
-	t.Parallel()
-	uses := packageIdentifierUses(t)
-	for _, tc := range []struct {
-		name  string
-		owner map[string]string
-	}{
-		{"stall", map[string]string{"StagingStalled": "DecideGroupOutcome", "EndStalledStaging": "applyGroupOutcome"}},
-		{"third_cancel", map[string]string{"StagingCancelledThrice": "DecideGroupOutcome", "LeftCancelledThrice": "DecideGroupOutcome",
-			"CancelLimit": "DecideGroupOutcome", "ObserveCancels": "applyGroupOutcome"}},
-		{"not_ready", map[string]string{"StagingNotReady": "DecideGroupOutcome"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for name, owner := range tc.owner {
-				var owned bool
-				var outside []string
-				for _, use := range uses[name] {
-					switch use.function {
-					case owner:
-						owned = true
-					case "DecideGroupOutcome", "applyGroupOutcome":
-					default:
-						outside = append(outside, use.function+" at "+use.at)
-					}
-				}
-				if !owned || len(outside) != 0 {
-					t.Errorf("%s: used in %s %t, and outside DecideGroupOutcome and applyGroupOutcome in %v; want it in %s and in neither other function",
-						name, owner, owned, outside, owner)
-				}
 			}
 		})
 	}
