@@ -197,6 +197,15 @@ func (r *commandArchitect) changeTheDesign() {
 	})
 }
 
+func (r *commandArchitect) toldVersion() (version int) {
+	r.t.Helper()
+	if err := r.pool.QueryRow(r.ctx, "select (versions ->> 'spec')::int from design_news_told where issue = $1 and audience = $2",
+		r.root.Key, string(record.AudienceArchitect)).Scan(&version); err != nil {
+		r.t.Fatal(err)
+	}
+	return version
+}
+
 func enqueueID(t *testing.T, pool *store.Pool, records record.Store, row record.OutboxRow) int64 {
 	t.Helper()
 	var id int64
@@ -420,6 +429,84 @@ func TestWhatOnlyAStartRowSaysReachesAnArchitectByCommand(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAnOpeningOfTheGateAfterItsNewsWasReadStaysOwed(t *testing.T) {
+	t.Parallel()
+	r := newCommandArchitect(t)
+	r.takeTheImplementersTask()
+	r.startTheImplementersProcess()
+	r.changeTheDesign()
+	moves := func(ways ...bool) {
+		r.inTx(func(ctx context.Context, tx pgx.Tx) (err error) {
+			for _, opens := range ways {
+				err = errors.Join(err, r.records.SettleOpening(ctx, tx, r.root.Key, record.AudienceArchitect, "", opens))
+			}
+			return err
+		})
+	}
+	owed := func() (owed bool) {
+		if err := r.pool.QueryRow(r.ctx, "select opening_owed from design_news_told where issue = $1 and audience = $2",
+			r.root.Key, string(record.AudienceArchitect)).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		return owed
+	}
+	moves(true)
+	r.runner.failFinish = func(record.OutboxRow) error {
+		r.runner.failFinish = nil
+		moves(false, true)
+		return nil
+	}
+	r.run(r.architectStart(record.SuperviseRequest{News: true}))
+	if !owed() {
+		t.Fatal("the gate opened again after the start read its news, and nothing owes the architect that opening")
+	}
+	r.run(r.architectStart(record.SuperviseRequest{News: true}))
+	if owed() {
+		t.Fatal("the next start said the opening, and it is still owed")
+	}
+}
+
+func TestAStartEndsOnlyWhenItsWordsAreStored(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string]string{
+		"the message":                       "before insert on outbox for each row when (new.kind = 'agent_message')",
+		"that the design change is told of": "before insert or update on design_news_told for each row",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newCommandArchitect(t)
+			r.takeTheImplementersTask()
+			r.startTheImplementersProcess()
+			r.changeTheDesign()
+			id := r.architectStart(record.SuperviseRequest{News: true})
+			exec := func(statement string) {
+				t.Helper()
+				if _, err := r.pool.Exec(r.ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec("create function refuse_words() returns trigger language plpgsql as $$ begin raise exception 'the disk is full'; end $$")
+			exec("create trigger refuse_words " + refused + " execute function refuse_words()")
+			r.run(id)
+			row, _, held := rowUnder(t, r.pool, id)
+			if !held || row.Kind != record.OutboxKindSupervise {
+				t.Fatalf("the store refused %s, and the start is held=%t as %s, want it kept", name, held, row.Kind)
+			}
+			if told := r.toldVersion(); told != 4 {
+				t.Fatalf("the store refused %s, and the architect counts as told of version %d, want 4", name, told)
+			}
+			exec("drop function refuse_words cascade")
+			r.run(id)
+			r.run(id)
+			wantRowDone(t, r.pool, id)
+			oneMessage(t, r.sent, "ses-implementer", "Retry limits")
+			if told := r.toldVersion(); told != 5 {
+				t.Fatalf("the message was sent, and the architect counts as told of version %d, want 5", told)
+			}
+		})
 	}
 }
 

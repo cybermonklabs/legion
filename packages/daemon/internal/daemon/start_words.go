@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -82,32 +81,10 @@ func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseR
 	if len(words.news) == 0 {
 		return finished
 	}
-	var carried record.DeliveryNews
-	if err := json.Unmarshal(words.news, &carried); err != nil {
-		return fmt.Errorf("outbox row %d: decode the news its start says: %w", row.ID, err)
+	finished.told = func(ctx context.Context, tx pgx.Tx) error {
+		return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), words.news, r.now().UTC())
 	}
-	finished.told = func(ctx context.Context, tx pgx.Tx) error { return r.newsTold(ctx, tx, carried) }
 	return finished
-}
-
-func (r *outbox) newsTold(ctx context.Context, tx pgx.Tx, carried record.DeliveryNews) error {
-	for _, listener := range listenersOf(carried) {
-		items := make([]record.NewsItem, len(listener.items))
-		for i, at := range listener.items {
-			items[i] = carried.Items[at].NewsItem()
-		}
-		if len(items) > 0 {
-			if err := r.records.RaiseTold(ctx, tx, listener.issue, listener.audience, listener.agent, items, r.now().UTC()); err != nil {
-				return err
-			}
-		}
-		if listener.opening != nil {
-			if err := r.records.SettleOpening(ctx, tx, listener.issue, listener.audience, listener.agent, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // agentMessage sends the words of a start to the session its claim runs, once that session answered.
