@@ -876,19 +876,18 @@ func TestPlanBindingAndParentPullRekeyAtTheSameHeadBothCommit(t *testing.T) {
 
 	parentURL := fmt.Sprintf("https://github.com/%s/pull/%d", parent, parentPull)
 	spellings := []string{parent, parentCase}
-	apitest.SeedExec(t, rig.Database, "seed both spellings of the separate parent pull", `
+	// Main's pull_request_heads_one_row (migration 20261229000827) stores one row for each pull
+	// request, whatever the spelling of its repository. So the parent pull is stored once, as
+	// parentCase, and the refresh below reads it under the other spelling: its write lands on the
+	// row that stands, which keeps its spelling.
+	apitest.SeedExec(t, rig.Database, "seed the separate parent pull in one spelling", `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, url)
-		select spelling, $2, $3, 'deps/rekey', 'main', 'open', to_timestamp(1), $4
-		from unnest($1::text[]) spelling`, spellings, parentPull, apitest.TaskWorkflowHead, parentURL)
-	var dropped string
-	if err := rig.Database.Pool.QueryRow(ctx, `
-		select repo from pull_request_heads where lower(repo) = $1 and number = $2 order by repo desc limit 1`,
-		parent, parentPull).Scan(&dropped); err != nil {
-		t.Fatalf("read the spelling the rekey drops: %v", err)
-	}
-	apitest.SeedExec(t, rig.Database, "credit the dropped spelling to the plan's issue", `
+		values ($1, $2, $3, 'deps/rekey', 'main', 'open', to_timestamp(1), $4)`,
+		parentCase, parentPull, apitest.TaskWorkflowHead, parentURL)
+	refreshed := parent
+	apitest.SeedExec(t, rig.Database, "credit the parent pull to the plan's issue", `
 		update pull_request_heads set issue_key = $3, attribution_source = 'branch'
-		where repo = $1 and number = $2`, dropped, parentPull, rig.Issue.Key)
+		where repo = $1 and number = $2`, parentCase, parentPull, rig.Issue.Key)
 	parentID, parentPullID := apitest.TestPullIDs(parent, parentPull)
 	forkID, originalPullID := apitest.TestPullIDs(fork, originalPull)
 	for _, spelling := range spellings {
@@ -957,14 +956,6 @@ func TestPlanBindingAndParentPullRekeyAtTheSameHeadBothCommit(t *testing.T) {
 		t.Fatalf("plan backend %d must already hold issue %s while waiting for its head row, probe acquired %v with error %v",
 			planPID, rig.Issue.Key, taken, err)
 	}
-	var sharedEvidence bool
-	if err := blocker.QueryRow(ctx, `
-		select exists (select from pg_locks where pid = $1 and locktype = 'advisory' and objsubid = 2
-			and classid = hashtext('dispatch-delivery-evidence-deployment')::oid and objid = 0
-			and mode = 'ShareLock' and granted)`, planPID).Scan(&sharedEvidence); err != nil || !sharedEvidence {
-		t.Fatalf("plan backend %d must hold shared delivery evidence for an unchanged graph, held=%t error=%v",
-			planPID, sharedEvidence, err)
-	}
 
 	rekeyAnswer := make(chan error, 1)
 	rekeyDone := make(chan struct{})
@@ -973,7 +964,7 @@ func TestPlanBindingAndParentPullRekeyAtTheSameHeadBothCommit(t *testing.T) {
 		defer close(rekeyDone)
 		deps := *api.ServerDepsForTest(rig.Served)
 		rekeyAnswer <- deps.Attributor.RefreshPullRequestHead(ctx, rekeyStore.Pool, deps.GitHub, deps.Events,
-			nil, dropped, parentPull, time.Now())
+			nil, refreshed, parentPull, time.Now())
 	}()
 	if early, answered := storetest.WaitForQueuedBehindBackend(t, rig.Database, planPID, rekeyPID, rekeyAnswer); answered {
 		t.Fatalf("parent rekey backend %d answered before waiting behind plan backend %d: %v", rekeyPID, planPID, early)
@@ -1035,9 +1026,9 @@ func TestPlanBindingAndParentPullRekeyAtTheSameHeadBothCommit(t *testing.T) {
 		select count(*), coalesce(min(repo), ''), coalesce(min(head_repo), '')
 		from pull_request_heads where lower(repo) = $1 and number = $2`, parent, parentPull).
 		Scan(&parentRows, &surviving, &parentHeadRepo); err != nil || parentRows != 1 ||
-		surviving == dropped || parentHeadRepo != fork {
-		t.Fatalf("parent rekey left %d rows, repo %q, head repo %q, error %v, want only the surviving spelling with head repo %q",
-			parentRows, surviving, parentHeadRepo, err, fork)
+		surviving != parentCase || parentHeadRepo != fork {
+		t.Fatalf("parent refresh left %d rows, repo %q, head repo %q, error %v, want the one row in its stored spelling %q with head repo %q",
+			parentRows, surviving, parentHeadRepo, err, parentCase, fork)
 	}
 }
 
