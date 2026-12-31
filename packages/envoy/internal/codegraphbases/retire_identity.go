@@ -179,8 +179,8 @@ func (c retirementTargetClaims) checkDiscoveryAliases(checkoutDir int, path, tok
 	return nil
 }
 
-func excludeRetirementTokens(ctx context.Context, checkout string) error {
-	common, err := retirementGitDirectory(ctx, checkout)
+func (c Consumer) excludeRetirementTokens(ctx context.Context, checkout string) error {
+	common, err := c.retirementGitDirectory(ctx, checkout)
 	if err != nil {
 		return err
 	}
@@ -617,7 +617,7 @@ func readRetirementReceiptRoute(path string) (pendingIndexDeletion, error) {
 	return route, nil
 }
 
-func (r pendingIndexDeletion) resolveCheckout(ctx context.Context, proposed string) (observedRetirementDirectory, error) {
+func (r pendingIndexDeletion) resolveCheckout(ctx context.Context, c Consumer, proposed string) (observedRetirementDirectory, error) {
 	paths := []string{r.Checkout, proposed}
 	for _, parent := range slices.Compact([]string{filepath.Dir(r.Checkout), filepath.Dir(proposed)}) {
 		children, err := retirementDirectoryCandidates(parent)
@@ -633,7 +633,7 @@ func (r pendingIndexDeletion) resolveCheckout(ctx context.Context, proposed stri
 	initial := match
 	common := r.GitDirectory
 	if match.path != "" {
-		common, err = retirementGitDirectory(ctx, match.path)
+		common, err = c.retirementGitDirectory(ctx, match.path)
 		if err != nil {
 			return observedRetirementDirectory{}, err
 		}
@@ -650,7 +650,7 @@ func (r pendingIndexDeletion) resolveCheckout(ctx context.Context, proposed stri
 				continue
 			}
 		}
-		worktrees, err := retirementGitWorktrees(ctx, registry)
+		worktrees, err := c.retirementGitWorktrees(ctx, registry)
 		if err != nil {
 			return observedRetirementDirectory{}, err
 		}
@@ -664,7 +664,7 @@ func (r pendingIndexDeletion) resolveCheckout(ctx context.Context, proposed stri
 		return observedRetirementDirectory{}, err
 	}
 	if match.path != initial.path || match.identity != initial.identity {
-		current, err := retirementGitDirectory(ctx, match.path)
+		current, err := c.retirementGitDirectory(ctx, match.path)
 		if err != nil {
 			return observedRetirementDirectory{}, err
 		}
@@ -676,8 +676,8 @@ func (r pendingIndexDeletion) resolveCheckout(ctx context.Context, proposed stri
 	return match, nil
 }
 
-func retirementGitDirectory(ctx context.Context, checkout string) (string, error) {
-	body, err := gitCommand(ctx, checkout, "rev-parse", "--path-format=absolute", "--show-cdup", "--git-common-dir").Output()
+func (c Consumer) retirementGitDirectory(ctx context.Context, checkout string) (string, error) {
+	body, err := gitCommandWaiting(ctx, c.retirementWait(), checkout, "rev-parse", "--path-format=absolute", "--show-cdup", "--git-common-dir").Output()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -688,8 +688,8 @@ func retirementGitDirectory(ctx context.Context, checkout string) (string, error
 	return common, nil
 }
 
-func retirementGitWorktrees(ctx context.Context, common string) ([]string, error) {
-	body, err := gitCommand(ctx, "/", "--git-dir="+common, "worktree", "list", "--porcelain", "-z").Output()
+func (c Consumer) retirementGitWorktrees(ctx context.Context, common string) ([]string, error) {
+	body, err := gitCommandWaiting(ctx, c.retirementWait(), "/", "--git-dir="+common, "worktree", "list", "--porcelain", "-z").Output()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

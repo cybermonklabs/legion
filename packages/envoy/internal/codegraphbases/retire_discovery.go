@@ -33,7 +33,7 @@ type legacyFile struct {
 	modified unix.Timespec
 }
 
-func checkoutRetirementToken(ctx context.Context, root, pending string) (string, error) {
+func (c Consumer) checkoutRetirementToken(ctx context.Context, root, pending string) (string, error) {
 	dir, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return "", fmt.Errorf("%w: open checkout %q: %v", errRetirementUnknown, root, err)
@@ -42,7 +42,7 @@ func checkoutRetirementToken(ctx context.Context, root, pending string) (string,
 	if err := checkOpenIndexEntry(unix.AT_FDCWD, root, dir, unix.S_IFDIR); err != nil {
 		return "", err
 	}
-	if err := excludeRetirementTokens(ctx, root); err != nil {
+	if err := c.excludeRetirementTokens(ctx, root); err != nil {
 		return "", err
 	}
 	token, err := readRetirementDirectoryToken(dir)
@@ -69,8 +69,8 @@ func checkoutRetirementToken(ctx context.Context, root, pending string) (string,
 	return token, checkOpenIndexEntry(unix.AT_FDCWD, root, dir, unix.S_IFDIR)
 }
 
-func retirementCheckoutRoot(ctx context.Context, checkout string) (string, error) {
-	root, err := checkoutRoot(ctx, checkout)
+func (c Consumer) retirementCheckoutRoot(ctx context.Context, checkout string) (string, error) {
+	root, err := checkoutRoot(ctx, c.retirementWait(), checkout)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr
 	}

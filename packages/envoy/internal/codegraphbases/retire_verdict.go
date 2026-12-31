@@ -107,7 +107,7 @@ func (c Consumer) retirementStatus(ctx context.Context, checkout string) (retire
 	args := retirementStatusArgs
 	cmd := c.command(ctx, args...)
 	cmd.Dir = checkout
-	cmd.WaitDelay = retirementReportAllowance
+	cmd.WaitDelay = c.retirementWait()
 	cmd.Env = append(cmd.Environ(), "CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"))
 	var stderr retirementOutputDigest
 	cmd.Stderr = &stderr

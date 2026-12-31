@@ -528,7 +528,7 @@ func (c Consumer) prepare(ctx context.Context, checkout string, collect bool) (r
 	if err != nil {
 		return Prepared{}, err
 	}
-	checkout, checkoutErr := checkoutRoot(ctx, checkout)
+	checkout, checkoutErr := checkoutRoot(ctx, retirementReportAllowance, checkout)
 	var origins [2]string
 	if checkoutErr == nil {
 		origins, checkoutErr = checkoutOrigins(ctx, checkout)

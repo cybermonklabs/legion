@@ -71,12 +71,12 @@ func (c Consumer) RetireIndex(ctx context.Context, checkout string) error {
 }
 
 func (c Consumer) retireRequestedIndex(ctx context.Context, checkout string) error {
-	root, err := retirementCheckoutRoot(ctx, checkout)
+	root, err := c.retirementCheckoutRoot(ctx, checkout)
 	if err != nil {
 		return err
 	}
 	queue := filepath.Join(c.Root, pendingDeletions)
-	token, err := checkoutRetirementToken(ctx, root, filepath.Join(queue, checkoutHash(root)+".json"))
+	token, err := c.checkoutRetirementToken(ctx, root, filepath.Join(queue, checkoutHash(root)+".json"))
 	if err != nil {
 		return err
 	}
@@ -218,7 +218,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	var resolvedIdentity retirementIdentity
 	var gitDir string
 	if witnessed {
-		resolved, err := record.resolveCheckout(ctx, checkout)
+		resolved, err := record.resolveCheckout(ctx, c, checkout)
 		if err != nil {
 			markOpaque()
 			return err
@@ -251,7 +251,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	}
 	if checkoutStage != "" && !witnessed {
 		unbound := pendingIndexDeletion{Checkout: checkout, CheckoutToken: checkoutToken}
-		if _, err := unbound.resolveCheckout(ctx, checkout); err != nil {
+		if _, err := unbound.resolveCheckout(ctx, c, checkout); err != nil {
 			return err
 		}
 	}
@@ -259,7 +259,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 		if err := unix.Flock(checkoutDir, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 			return fmt.Errorf("%w: lock checkout %q for its directory token: %v", errRetirementUnknown, checkout, err)
 		}
-		publishErr := excludeRetirementTokens(ctx, checkout)
+		publishErr := c.excludeRetirementTokens(ctx, checkout)
 		var token string
 		if publishErr == nil {
 			token, publishErr = ensureRetirementDirectoryToken(checkoutDir)
@@ -287,7 +287,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	}
 	if !witnessed {
 		unbound := pendingIndexDeletion{Checkout: checkout, CheckoutToken: checkoutToken}
-		resolved, err := unbound.resolveCheckout(ctx, checkout)
+		resolved, err := unbound.resolveCheckout(ctx, c, checkout)
 		if err != nil {
 			return err
 		}

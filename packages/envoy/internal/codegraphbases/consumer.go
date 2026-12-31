@@ -70,6 +70,7 @@ type Consumer struct {
 	retirementNative     retirementNativeReader
 	retirementFilesystem func(*os.File) (int64, error)
 	retirementHeld       func(checkout, index string, checkoutDir int)
+	retirementWaitDelay  time.Duration
 }
 
 // EngineID identifies the engine selected by the installed CLI and its environment.
@@ -582,14 +583,25 @@ func lockRepo(ctx context.Context, root, repo string) (*os.File, error) {
 	return lockFile(ctx, filepath.Join(root, repo, "fetch.lock"))
 }
 
+func (c Consumer) retirementWait() time.Duration {
+	if c.retirementWaitDelay > 0 {
+		return c.retirementWaitDelay
+	}
+	return retirementReportAllowance
+}
+
 func gitCommand(ctx context.Context, checkout string, args ...string) *exec.Cmd {
+	return gitCommandWaiting(ctx, retirementReportAllowance, checkout, args...)
+}
+
+func gitCommandWaiting(ctx context.Context, wait time.Duration, checkout string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-lazy-fetch", "--no-optional-locks", "-C", checkout}, args...)...)
-	cmd.WaitDelay = retirementReportAllowance
+	cmd.WaitDelay = wait
 	return cmd
 }
 
-func checkoutRoot(ctx context.Context, checkout string) (string, error) {
-	body, err := gitCommand(ctx, checkout, "rev-parse", "--show-toplevel").Output()
+func checkoutRoot(ctx context.Context, wait time.Duration, checkout string) (string, error) {
+	body, err := gitCommandWaiting(ctx, wait, checkout, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return "", fmt.Errorf("git checkout root at %q: %w", checkout, err)
 	}

@@ -2363,6 +2363,7 @@ printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","conten
 
 func TestRetirementStatusEndsAtCancellationWhileItsChildHoldsTheOutput(t *testing.T) {
 	c, checkout, index, _ := retireFixture(t)
+	c.retirementWaitDelay = 100 * time.Millisecond
 	started := filepath.Join(t.TempDir(), "status-started")
 	lifecycleWrite(t, started, "")
 	holder := filepath.Join(t.TempDir(), "output-holder")
@@ -2400,6 +2401,7 @@ wait
 
 func TestRetirementGitEndsAtCancellationWhileItsChildHoldsTheOutput(t *testing.T) {
 	c, checkout, index, _ := retireFixture(t)
+	c.retirementWaitDelay = 100 * time.Millisecond
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -2452,6 +2454,17 @@ exec "$RECORDED_GIT" "$@"
 		t.Fatalf("the git child that holds the output exited before retirement returned: %v", err)
 	}
 	assertLegacyIndex(t, index, true)
+}
+
+func TestRetirementCommandsWaitTheReportAllowanceUnlessAWaitIsSet(t *testing.T) {
+	c := Consumer{Root: t.TempDir()}
+	if got := c.retirementWait(); got != retirementReportAllowance {
+		t.Fatalf("a consumer built without a wait waits %v for child output, want the report allowance %v", got, retirementReportAllowance)
+	}
+	c.retirementWaitDelay = time.Millisecond
+	if got := c.retirementWait(); got != time.Millisecond {
+		t.Fatalf("a consumer with a wait of %v waits %v for child output", time.Millisecond, got)
+	}
 }
 
 // SLOW(>=2s): each arm runs two retirement passes that start real status and verifier commands for two checkouts.
