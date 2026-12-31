@@ -31,6 +31,25 @@ index 3e186ca5ad9dac9e7ee5bec2f2d2b93a0e099f5d..ed4dcb6e42827e7159121314c9893062
  		};
  	} catch (error) {
  		// A cancel can land just as flock(1) took the lock on this process's
+diff --git a/src/build_lock.ts b/src/build_lock.ts
+index 3eaa6dccc08b63cf1244e7afdf4f05f0b86cd119..ce5e2bac2c3e0c445683312a96c62dbc738e0165 100644
+--- a/src/build_lock.ts
++++ b/src/build_lock.ts
+@@ -181,12 +181,12 @@ export function describe_holder(fd: number) {
+ 			.subarray(0, readSync(fd, buffer, 0, buffer.length, 0))
+ 			.toString();
+ 	} catch {}
+-	const [pid, action, since, ...root] = text.split("\n");
++	const [pid, , since, ...root] = text.split("\n");
+ 	const id = Number(pid);
+ 	if (!Number.isSafeInteger(id) || id <= 0 || !alive(id)) return NO_RECORD;
+ 	const age = Date.now() - Number(since);
+ 	const running = Number.isFinite(age) ? ` for ${minutes(age)}` : "";
+-	return `PID ${id} has run codegraph ${action} of ${root.join("\n").trim()}${running}`;
++	return `PID ${id} has been building the CodeGraph index of ${root.join("\n").trim()}${running}`;
+ }
+ 
+ /** The holder of a busy lock, read again until it names a live one or `by` passes. */
 diff --git a/src/help.ts b/src/help.ts
 index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..81dab722b4984a2034afaf97cc5511afe1b9f110 100644
 --- a/src/help.ts
@@ -924,7 +943,7 @@ index 05b249f53fc2af97f392740635e0d6dd9f85d734..47fa3b4a4609b30b3f24d84f4b72b6d8
  			};
  		}
 diff --git a/src/run.ts b/src/run.ts
-index e764ae26f9ba171db86e411cd9b4c9a011747b77..47961b33951686a913afac9c761591e73e4a727e 100644
+index e764ae26f9ba171db86e411cd9b4c9a011747b77..ce1e1600e5761513bcb5d785d6b9ecd0bbc74dad 100644
 --- a/src/run.ts
 +++ b/src/run.ts
 @@ -1,16 +1,16 @@
@@ -1094,19 +1113,39 @@ index e764ae26f9ba171db86e411cd9b4c9a011747b77..47961b33951686a913afac9c761591e7
  			const running = spawn(cli.executable, cli.args, {
  				cwd: working_dir,
  				env: cli.env,
-@@ -361,8 +386,9 @@ export const run_codegraph = (
+@@ -354,6 +379,7 @@ export const run_codegraph = (
+ 			const stdout_text = output_text(alias);
+ 			const stderr_text = output_text(alias);
+ 			let launch_error: string | undefined;
++			const pipes = { stdout: running.stdout, stderr: running.stderr };
+ 			const capture = (stream: "stdout" | "stderr", chunk?: Buffer) => {
+ 				if (chunk) activity++;
+ 				const text =
+@@ -361,8 +387,21 @@ export const run_codegraph = (
  				if (!text && !chunk) return;
  				if (stream === "stdout")
  					stdout_head = append_bounded(stdout_head, text, MAX_HEAD_BYTES);
 -				else stderr += text;
 -				if (!output.destroyed) output.write(alias || !chunk ? text : chunk);
 +				else stderr = append_bounded(stderr, text, MAX_HEAD_BYTES);
++				// Without an alias the file takes the CLI's bytes, so the decoder's tail is already in it.
++				const data = alias ? text : chunk;
 +				const { file } = spilled[stream];
-+				if (!file.destroyed) file.write(alias || !chunk ? text : chunk);
++				if (!data || file.destroyed || file.write(data) || !chunk) return;
++				// Hold the pipe until the file drains, as a pipeline would.
++				const pipe = pipes[stream];
++				pipe?.pause();
++				const resume = () => {
++					file.off("drain", resume);
++					file.off("close", resume);
++					pipe?.resume();
++				};
++				file.once("drain", resume);
++				file.once("close", resume);
  			};
  			running.stdout?.on("data", (chunk: Buffer) => capture("stdout", chunk));
  			running.stderr?.on("data", (chunk: Buffer) => capture("stderr", chunk));
-@@ -382,7 +408,7 @@ export const run_codegraph = (
+@@ -382,7 +421,7 @@ export const run_codegraph = (
  					void descendants_exited(known_children).then((exited) => {
  						// A silent worker can outlive the launcher and its pipes.
  						// Keep hard escalation armed until that worker has gone.
@@ -1115,7 +1154,7 @@ index e764ae26f9ba171db86e411cd9b4c9a011747b77..47961b33951686a913afac9c761591e7
  					});
  				} else if (launch_error) {
  					void close(failed(launch_error));
-@@ -397,7 +423,7 @@ export const run_codegraph = (
+@@ -397,7 +436,7 @@ export const run_codegraph = (
  							: undefined;
  						if (holder) return describe_holder(holder);
  						if (directory && (await reused_lock_pid(directory)) !== undefined)
@@ -1124,6 +1163,15 @@ index e764ae26f9ba171db86e411cd9b4c9a011747b77..47961b33951686a913afac9c761591e7
  						return busy_message(undefined, undefined, pid);
  					};
  					void Promise.race([
+@@ -472,7 +511,7 @@ function output_text(alias: IndexAlias | undefined) {
+ 	const decoder = new StringDecoder("utf8");
+ 	let prefix = "";
+ 	return (chunk?: Buffer): string => {
+-		if (!alias) return chunk?.toString("utf8") ?? "";
++		if (!alias) return chunk ? decoder.write(chunk) : decoder.end();
+ 		const text = prefix + (chunk ? decoder.write(chunk) : decoder.end());
+ 		let keep = chunk ? Math.min(text.length, alias.temporary.length - 1) : 0;
+ 		while (keep > 0 && !text.endsWith(alias.temporary.slice(0, keep))) keep--;
 diff --git a/src/wal_flush.ts b/src/wal_flush.ts
 index d88b48e7bc20a89ea99da7a0a38aec149297167b..3a33c20cb75926d9ee0dd415d66aa7fa2aa52176 100644
 --- a/src/wal_flush.ts

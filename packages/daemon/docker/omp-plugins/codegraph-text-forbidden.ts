@@ -30,12 +30,12 @@ const FORBIDDEN_PATTERNS = [
   {
     id: 6,
     name: "run, use or call a maintenance action, in any case",
-    pattern: /\b(?:run|use|call|try)\b[^.\n]*\b(?:init|index|sync|unlock)\s+action\b/gi,
+    pattern: /\b(?:run|use|call|try)\b[^.\n]*\b(?:init|index|sync|unlock)["'`]?\s+action\b/gi,
   },
   {
     id: 7,
     name: "retry",
-    pattern: /\bre-?try\b/gi,
+    pattern: /\bre-?try\b(?!\s*\()/gi,
   },
 ] as const;
 

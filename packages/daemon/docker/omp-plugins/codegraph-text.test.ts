@@ -128,7 +128,7 @@ function* strings(
 }
 
 describe("F rules catch the plugin's own maintenance advice", () => {
-  // Planted control: each line is advice a plugin answer gave a session before this patch reworded it.
+  // Planted control: each line names maintenance a session must not run, and the rule beside it must catch it.
   for (const [line, id] of [
     [
       "Error: CodeGraph is not initialized in linked worktree /w. Run the CodeGraph tool's init action for this worktree.",
@@ -137,6 +137,11 @@ describe("F rules catch the plugin's own maintenance advice", () => {
     ["CodeGraph found a stale index lock. Run its unlock action, then retry.", 6],
     ["CodeGraph found a stale index lock. Run its unlock action, then retry.", 7],
     ["CodeGraph did not start the index: another build holds the lock. Retry once that build ends.", 7],
+    ['Use the "unlock" action.', 6],
+    [
+      "Waiting for the pod's CodeGraph build lock /l: PID 42 has run codegraph index of /w for 5 s.",
+      1,
+    ],
     [
       "CodeGraph's build lock /l was replaced during this init: another build may have run at the same time. Re-run index if the results look wrong.",
       3,
@@ -153,6 +158,8 @@ describe("F rules catch the plugin's own maintenance advice", () => {
     "CodeGraph index busy: PID 1, action index, age 1.0s.",
     "CodeGraph index is not initialized in this project.",
     "Removed stale lock file from the CodeGraph index.",
+    "Waiting for the pod's CodeGraph build lock /l: PID 42 has been building the CodeGraph index of /w for 5 s.",
+    "3\texport function retry() { return 1; }",
   ])
     test(`no rule fires on: ${line.slice(0, 60)}`, () => {
       expect(findForbiddenMatches(line)).toEqual([]);
@@ -312,7 +319,11 @@ describe("C — guards refuse without invoking the CLI", () => {
   }
   const guards: [string, Params, string][] = [
     ["search no query", { action: "search" }, 'missing the required "query" parameter'],
-    ["unlock without an index", { action: "unlock" }, "CodeGraph index is not initialized in this project."],
+    [
+      "unlock without an index",
+      { action: "unlock", project_path: projectDir },
+      "CodeGraph index is not initialized in this project.",
+    ],
     ["node no file or symbol", { action: "node" }, 'requires at least one of "file" or "symbol"'],
     ["unknown action", { action: "not-an-action" }, 'Unknown codegraph action: "not-an-action"'],
     ["missing action", {}, 'Unknown codegraph action: "(missing action)"'],
@@ -425,7 +436,7 @@ describe("D — CLI argv remains unchanged", () => {
     ],
     ["init", { project_path: projectDir, verbose: true }, ["init", projectDir, "-v"]],
     ["index", { project_path: projectDir, force: true }, ["index", projectDir, "-f"]],
-    // The plugin drops a write action's quiet flag and answers a quiet success with no text; unlock runs no CLI (C).
+    // The plugin drops a write action's quiet flag (the quiet sync row below); unlock runs no CLI (C).
     ["sync", { project_path: "/p" }, ["sync", "/p"]],
   ];
   for (const [action, params, args] of cases)
@@ -434,6 +445,15 @@ describe("D — CLI argv remains unchanged", () => {
       expect(argv).toEqual(args);
       expect(textOf(result)).toBe("stub ran");
     });
+  test("sync with quiet", async () => {
+    const { result, argv } = await stub(
+      { action: "sync", project_path: "/p", quiet: true },
+      { stdout: "stub ran" }
+    );
+    expect(argv).toEqual(["sync", "/p"]);
+    expect(textOf(result)).toBe("");
+    expect(result.details.exit_code).toBe(0);
+  });
 });
 
 function formatted({
