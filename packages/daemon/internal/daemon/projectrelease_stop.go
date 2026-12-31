@@ -571,6 +571,14 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return bootForecast{}, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
 	}
 	for token, root := range roots {
+		waits, err := r.taskImportHoldsStart(ctx, token)
+		if err != nil {
+			return bootForecast{}, err
+		}
+		if waits != "" {
+			forecast.unknown[token], forecast.leaves[token] = waits, true
+			continue
+		}
 		starts, unknown, err := r.releasedArchitectStarts(ctx, root.issue, token, root.released, root.route)
 		if err != nil {
 			return bootForecast{}, err
@@ -581,6 +589,26 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		forecast.leaves[token] = !starts
 	}
 	return forecast, nil
+}
+
+func (r *outbox) taskImportHoldsStart(ctx context.Context, token claim.Token) (string, error) {
+	if r.taskStore == nil {
+		return "", nil
+	}
+	c, found, err := r.taskStore.ReadClaim(ctx, token)
+	if err != nil || !found {
+		return "", err
+	}
+	c.State, c.ProjectReleaseStopped, c.Locator = supervise.StateQueued, true, nil
+	pending, err := pendingArchitectTaskImport(ctx, r.taskStore, c)
+	if err != nil {
+		return "", fmt.Errorf("read whether a task import holds the start of %s: %w", token, err)
+	}
+	if !pending {
+		return "", nil
+	}
+	return fmt.Sprintf("%s waits for the task import of %s, which the daemon has still to finish, and that import decides whether the next boot starts it",
+		token, c.Issue), nil
 }
 
 // releasedAsTheReleaseLeavesIt is the claim as the release's stop leaves it for the next boot: queued, marked stopped
