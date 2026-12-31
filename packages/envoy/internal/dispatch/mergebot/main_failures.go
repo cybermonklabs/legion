@@ -35,7 +35,7 @@ func failedTargetObjectLink(settings BuildSettings, job string, object BuildObje
 	return link.String()
 }
 
-func mainFailureEvidence(tester *BuildTester, events []BuildEvent, fromMain bool) (map[string]string, error) {
+func mainFailureEvidence(events []BuildEvent, fromMain bool) (map[string]string, error) {
 	read, _ := replayResult(events)
 	if read.State != BuildFailed || read.Cause == nil {
 		return nil, errors.New("a red build landing has no complete recorded cause")
@@ -72,7 +72,7 @@ func mainFailureEvidence(tester *BuildTester, events []BuildEvent, fromMain bool
 			}
 			if link == "" {
 				var err error
-				link, err = acceptedFailureLink(tester, parts[job.Name])
+				link, err = acceptedFailureLink(parts[job.Name])
 				if err != nil {
 					return nil, err
 				}
@@ -88,20 +88,13 @@ func mainFailureEvidence(tester *BuildTester, events []BuildEvent, fromMain bool
 	return links, nil
 }
 
-// acceptedFailureLink gives the failed-targets object of a part's evidence row: the link the row
-// recorded, or, for a row that recorded none, the link to the generation that the row names.
-func acceptedFailureLink(tester *BuildTester, event BuildEvent) (string, error) {
-	if event.FailedTargetsURL != "" {
-		return event.FailedTargetsURL, nil
+// acceptedFailureLink gives the link to the failed-targets object that a part's evidence row
+// recorded. Each evidence row records it where the part stored that object.
+func acceptedFailureLink(event BuildEvent) (string, error) {
+	if event.FailedTargetsURL == "" {
+		return "", fmt.Errorf("the accepted failed-target object location is unknown for Job %s", event.Job)
 	}
-	if tester != nil {
-		for _, object := range event.Objects {
-			if object.Name == BuildFailedObject && object.Generation > 0 {
-				return failedTargetObjectLink(tester.Settings, event.Job, object), nil
-			}
-		}
-	}
-	return "", fmt.Errorf("the accepted failed-target object location is unknown for Job %s", event.Job)
+	return event.FailedTargetsURL, nil
 }
 
 func (b *Bot) RunMainFailureRecords(ctx context.Context) {
@@ -165,7 +158,7 @@ func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecord
 	if err != nil {
 		return err
 	}
-	failures, err := mainFailureEvidence(b.BuildTester, events, batch.Main)
+	failures, err := mainFailureEvidence(events, batch.Main)
 	if err != nil {
 		return err
 	}

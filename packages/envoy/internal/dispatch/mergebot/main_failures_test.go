@@ -1,23 +1,14 @@
 package mergebot
 
 import (
-	"context"
-	"errors"
 	"maps"
 	"strings"
 	"testing"
 )
 
-type refusingBucket struct{ reads int }
-
-func (b *refusingBucket) Read(context.Context, string, int64, int64) ([]byte, bool, error) {
-	b.reads++
-	return nil, false, errors.New("the bucket refuses every read")
-}
-
-// A main failure's link to the failed-targets object comes from the run's recorded rows. A row
-// with no recorded link gives it from the object's generation in that row, and the bucket is not
-// read again.
+// A main failure's link to the failed-targets object is the link that the part's evidence row
+// recorded. A row that recorded none gives no link, also where it names the object's generation:
+// every evidence row records the link where the part stored that object.
 func TestMainFailureLinkComesFromTheRecordedRows(t *testing.T) {
 	t.Parallel()
 	const target = "//pkg/x:x_test"
@@ -30,24 +21,18 @@ func TestMainFailureLinkComesFromTheRecordedRows(t *testing.T) {
 		err      string
 	}{
 		{name: "recorded_link", evidence: BuildEvent{Kind: BuildEvidence, Job: "p1", Objects: []BuildObjectRef{failed}, FailedTargetsURL: recorded}, want: recorded},
-		{name: "object_generation", evidence: BuildEvent{Kind: BuildEvidence, Job: "p1", Objects: []BuildObjectRef{failed}},
-			want: "https://console.cloud.google.com/storage/browser/_details/runs/merge-bot/p1/failed-targets.json;generation=7"},
+		{name: "object_without_link", evidence: BuildEvent{Kind: BuildEvidence, Job: "p1", Objects: []BuildObjectRef{failed}}, err: "location is unknown for Job p1"},
 		{name: "no_object", evidence: BuildEvent{Kind: BuildEvidence, Job: "p1"}, err: "location is unknown for Job p1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			bucket := &refusingBucket{}
-			tester := &BuildTester{Bucket: bucket, Settings: BuildSettings{Bucket: "runs", Prefix: "merge-bot/"}}
 			events := []BuildEvent{
 				tc.evidence,
 				{Kind: BuildResult, Result: "failed", FailedParts: []BuildFailedPart{{Job: "p1",
 					File: &FailedTargetsFile{Targets: []FailedTarget{{Label: target, Status: "FAILED"}}}}}},
 				{Kind: BuildEvidence, Cause: &Cause{Complete: true, Targets: []CauseTarget{{Label: target, Status: "FAILED"}}}},
 			}
-			links, err := mainFailureEvidence(tester, events, true)
-			if bucket.reads != 0 {
-				t.Fatalf("the bucket was read %d times; the recorded rows give the link", bucket.reads)
-			}
+			links, err := mainFailureEvidence(events, true)
 			if tc.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("links = %v, err = %v; want an error with %q", links, err, tc.err)
