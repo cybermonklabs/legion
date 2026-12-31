@@ -33,7 +33,7 @@ func NewDependencyPlanIssue(t *testing.T, tour *RouteTour, tasks ...string) Depe
 		spec.WriteString(":::plan_task{#" + task + "}\nCarry out " + task + ".\n:::\n\n")
 		planTasks = append(planTasks, apitest.GraphTask(task))
 	}
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": "Dependency plan", "spec": spec.String(),
 	}, "alice")
 	issue := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create issue with task blocks", created, http.StatusCreated))

@@ -2,7 +2,6 @@ package requests
 
 import (
 	"encoding/json"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -17,27 +16,6 @@ import (
 // The rule at the cut has no minimum: an argument the cut ended loses any end, down to one byte,
 // that starts a value of this length or more.
 const minRedactedBytes = 8
-
-// signedTokenAtCut matches what a cut leaves of a whole signed JWT, which can end in any of its
-// parts: a header that ended before the cut has the least length of a whole one's
-// (credentialform), and one that the cut ran through can have any. So other base64 text that starts
-// with eyJ and ends an argument record.ReachesTheCut accepts is redacted too, also where the
-// argument was that long to begin with.
-const signedTokenAtCut = `eyJ(?:[A-Za-z0-9_-]*|[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_.\-]*)`
-
-// knownCredentialAtCut matches the start of a form of credentialform running to an argument's end,
-// which is what a cut leaves of a token that crossed it: too short for the token's own length, and
-// still its first bytes. A PEM private key needs none here, since its whole form runs to the end of
-// a text that a cut ended.
-var knownCredentialAtCut = credentialAtCut()
-
-func credentialAtCut() *regexp.Regexp {
-	starts := []string{signedTokenAtCut}
-	for _, token := range credentialform.Tokens {
-		starts = append(starts, token.Prefix+token.Body+"*")
-	}
-	return regexp.MustCompile(`(?:` + strings.Join(starts, "|") + `)\z`)
-}
 
 // loggedCommand is command as a release records it: its first record.MaxCommandArguments
 // arguments, each cut by record.ClipArgument, then with every secret redactArgument names
@@ -67,9 +45,9 @@ func redactCommand(command, handedOut []string, redact func(arg string, values [
 // redactArgument is arg with each run that holds a secret replaced by one credentialform.Mark: every
 // place a value of values occurs or a credential of a known form stands (credentialform.Spans),
 // overlapping ones included; and, in an argument that record.ReachesTheCut, an end that is the start
-// of a value or of a known form, which is what a cut leaves of a secret it ran through. It finds
-// every such run before it writes anything, so two secrets that overlap are one run with no tail of
-// either left over, and a marker the replacement writes is never matched again.
+// of a value or of a known form (credentialform.BegunAtEnd), which is what a cut leaves of a secret it
+// ran through. It finds every such run before it writes anything, so two secrets that overlap are one
+// run with no tail of either left over, and a marker the replacement writes is never matched again.
 func redactArgument(arg string, values []string) string {
 	ends := make([]int, len(arg))
 	hide := func(from, to int) { ends[from] = max(ends[from], to) }
@@ -92,8 +70,8 @@ func redactArgument(arg string, values []string) string {
 				}
 			}
 		}
-		if match := knownCredentialAtCut.FindStringIndex(arg); match != nil {
-			hide(match[0], match[1])
+		if begun, ok := credentialform.BegunAtEnd(arg); ok {
+			hide(begun.From, begun.To)
 		}
 	}
 	secrets := credentialform.Spans(arg)

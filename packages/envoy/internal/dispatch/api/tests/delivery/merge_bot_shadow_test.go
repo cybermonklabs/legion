@@ -126,7 +126,7 @@ func (run shadowRun) item() map[string]any {
 	return item
 }
 
-func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun) (http.Handler, *store.Store) {
+func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun, serving ...func(*testserver.TestServerOptions)) (http.Handler, *store.Store) {
 	t.Helper()
 	available := slices.Clone(groupRuns)
 	for _, run := range otherRuns {
@@ -180,11 +180,15 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 		}
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) })
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+	options := testserver.TestServerOptions{
 		App:              &auth.AppConfig{ClientID: "Iv1.test", PEM: apitest.FixtureAppPEM(t)},
 		GithubAPIBase:    githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
 		MergeWindowRepos: []string{shadowRepo},
-	})
+	}
+	for _, serve := range serving {
+		serve(&options)
+	}
+	handler, database, _ := testserver.NewTestServer(t, options)
 	records.Seed(t, database)
 	return handler, database
 }

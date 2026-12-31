@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -114,7 +115,7 @@ var runtimeOwned = func() map[string]bool {
 
 var composed = map[string]string{
 	settingsOverlays:                "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)",
-	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue and role",
+	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue, role, repository and experiment arms",
 }
 
 var runtimeOwnedOrComposed = func() map[string]bool {
@@ -250,6 +251,7 @@ type launch struct {
 	codex            codexInputs
 	codexArms        codexArmExposure
 	omp              ompInputs
+	ompRules         bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
@@ -675,7 +677,11 @@ func (l launch) agentArgv(agent []string) []string {
 		slot := l.slot()
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
 	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
+	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion)
+	if l.ompRules {
+		argv = append(argv, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
+	}
+	argv = append(argv, "--model", l.spec.OhMyPiModel())
 	resumed := true
 	switch {
 	case l.spec.ResumeSession != "":
@@ -1216,7 +1222,7 @@ func roleEnvironment(slot claim.Agent) []corev1.EnvVar {
 }
 
 func roleStateHome(slot claim.Agent) string {
-	return scratchRoot + "/state/" + string(slot)
+	return launcher.RoleStateHome(string(slot))
 }
 
 func claudeConfigDir(slot claim.Agent) string {
