@@ -213,6 +213,9 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 	idleRigEventually(t, "the end of the turn of "+worked.key+"'s role", func() bool {
 		return rig.api.claim(rig.token(worked)).LastTurnEnd != nil
 	})
+	// A Sandbox of another project's issue in the same namespace: the release names, stops and deletes nothing of it.
+	const foreign = "legion-other-other-7"
+	rig.kube.putSandbox(foreign, map[string]string{"legion.dev/project": "other", "legion.dev/issue": "OTHER-7", "legion.dev/tree": "OTHER-7"})
 
 	started := rig.startRelease("45s")
 	release, _ := rig.awaitReleaseFinished()
@@ -238,6 +241,15 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 			if rig.kube.sandbox(issue.pod) != nil {
 				t.Errorf("the Sandbox %s of %s is still there", issue.pod, issue.key)
 			}
+		}
+	})
+
+	t.Run("another project's Sandbox has no line and stands", func(t *testing.T) {
+		if line, listed := releaseLineNow(release, foreign); listed {
+			t.Errorf("the release names %s, a Sandbox of another project, as %s; want no line of it", foreign, lineJSON(line))
+		}
+		if rig.kube.sandbox(foreign) == nil {
+			t.Errorf("the Sandbox %s of another project is gone after the release, want it standing", foreign)
 		}
 	})
 
