@@ -16,7 +16,7 @@ import {
 } from "./delivery";
 import { subscriptionRemoval } from "./dispatch-subscribe";
 import { messageFor } from "./errors";
-import { removalTopics } from "./host/removals";
+import type { FollowedTopics } from "./host/followed-topics";
 import { rememberedTopics } from "./stream-topics";
 
 export const DELIVERY_LEDGER_TTL_MS = DELIVERY_DUPLICATE_WINDOW_MS;
@@ -35,6 +35,7 @@ export type LedgerEntry = z.infer<typeof LedgerEntrySchema>;
 
 export const LedgerStateSchema = z.object({
   topics: z.array(z.string()).default([]),
+  asked: z.array(z.string()).optional(),
   unfollowed: z.array(z.string()).optional(),
   unreleasedShortKeys: z.array(z.string()).optional(),
   rowTaken: z.literal(true).optional(),
@@ -102,7 +103,7 @@ export interface DeliveryLedgerHost {
   sessionID(): string | undefined;
   writeSessionID?(): string | undefined;
   followedSubjects(): readonly string[];
-  /** The topics that only subagents of the session follow. No subagent outlives the process, so each is saved as one to take out. */
+  askedSubjects?(): readonly string[];
   relayedSubjects?(): readonly string[];
   showFailureNotice(
     sessionID: string,
@@ -125,7 +126,6 @@ export interface DeliveryLedger {
   followedChanged(unfollowed?: readonly string[], shortKeys?: readonly string[]): Promise<boolean>;
   unfollow(topics: readonly string[], shortKeys?: readonly string[]): Promise<boolean>;
   released(topics: readonly string[], shortKeys?: readonly string[]): Promise<void>;
-  /** Saves that the follows hold what the listener's row held, so that a topic which only the row holds later is none of them. */
   rowTaken(): Promise<boolean>;
   state(): LedgerState;
   delivered(frame: DedupeIdentity): boolean;
@@ -153,6 +153,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   const now = options.now ?? Date.now;
   const ledger = createLedger(now);
   let topics: string[] = [];
+  let asked: string[] = [];
   let unfollowed = new Set<string>();
   let unreleasedShortKeys = new Set<string>();
   let isRowTaken = false;
@@ -196,14 +197,18 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   };
   const bind = () => bindTo(currentSession(), currentSession);
 
-  const stateWith = (owed: ReadonlySet<string>): LedgerState => ({
-    topics: [...topics].sort(),
-    ...(owed.size === 0 ? {} : { unfollowed: [...owed].sort() }),
-    ...(unreleasedShortKeys.size === 0
-      ? {}
-      : { unreleasedShortKeys: [...unreleasedShortKeys].sort() }),
-    ...(isRowTaken ? { rowTaken: true } : {}),
-  });
+  const stateWith = (owed: ReadonlySet<string>): LedgerState => {
+    const named = asked.filter((topic) => topics.includes(topic));
+    return {
+      topics: [...topics].sort(),
+      ...(named.length === 0 ? {} : { asked: named.sort() }),
+      ...(owed.size === 0 ? {} : { unfollowed: [...owed].sort() }),
+      ...(unreleasedShortKeys.size === 0
+        ? {}
+        : { unreleasedShortKeys: [...unreleasedShortKeys].sort() }),
+      ...(isRowTaken ? { rowTaken: true } : {}),
+    };
+  };
   const currentState = (): LedgerState => stateWith(unfollowed);
   const isEmpty = (state: LedgerState): boolean => {
     const inbox = legacyAgentSubject(writeSession() ?? "");
@@ -271,6 +276,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
 
   const syncFollowed = (unfollowedNow: readonly string[]) => {
     topics = [...new Set(host.followedSubjects())];
+    asked = [...(host.askedSubjects?.() ?? [])];
     for (const topic of rememberedTopics(unfollowedNow))
       unfollowed.add(normalizeSubscriptionTopic(topic));
     for (const topic of formsOf(topics)) unfollowed.delete(topic);
@@ -376,6 +382,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       epoch += 1;
       ledger.restore(snapshot.ledger);
       topics = [...new Set(snapshot.state?.topics.map(normalizeSubscriptionTopic))];
+      asked = [...new Set(snapshot.state?.asked)];
       unfollowed = new Set(snapshot.state?.unfollowed?.map(normalizeSubscriptionTopic));
       unreleasedShortKeys = new Set(snapshot.state?.unreleasedShortKeys);
       isRowTaken = snapshot.state?.rowTaken === true;
@@ -421,6 +428,7 @@ export function envoyNoticeText(fields: Readonly<Record<string, string>>): strin
 export interface ReplayedRemovalHost {
   readonly sessionID: string;
   readonly relay: RelayFollowClock | undefined;
+  readonly followed: Pick<FollowedTopics, "endedBy">;
   close(topic: string): boolean;
   unregister(topics: readonly string[]): Promise<void> | void;
   followedChanged(closed: readonly string[]): Promise<unknown>;
@@ -436,9 +444,9 @@ export async function closeReplayedRemoval(
 ): Promise<readonly string[]> {
   const { topics = [], askedAt = frame.storedAtMs } =
     subscriptionRemoval(frame.data, host.sessionID) ?? {};
-  const closed = removalTopics(topics).filter(
-    (topic) => host.relay?.followedBefore(topic, askedAt) !== false && host.close(topic)
-  );
+  const closed = host.followed
+    .endedBy(topics)
+    .filter((topic) => host.relay?.followedBefore(topic, askedAt) !== false && host.close(topic));
   if (closed.length === 0) return closed;
   const unregistering = host.unregister(closed);
   await host.followedChanged(closed);

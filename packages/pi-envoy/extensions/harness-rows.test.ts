@@ -74,7 +74,7 @@ async function failedUnfollow(
   await failing.reached;
   failing.fail(400);
   const { details } = await scheduler.settled("the failed unfollow", pending);
-  return String(details.registrationError ?? "");
+  return String(details.registration_error ?? "");
 }
 
 describe("what a Pi session follows, at the listener and across a restart", () => {
@@ -721,7 +721,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
       mail(host, label, 1, storedAt, topic);
       await takeFrame(scheduler, host);
       return {
-        failed: details.registrationError,
+        failed: details.registration_error,
         answered: host.process.nats.published.some(
           ({ subject, data }) =>
             subject === `_INBOX.${label}` && (data === "received" || data === "done")

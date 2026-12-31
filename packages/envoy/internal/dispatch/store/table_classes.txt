@@ -245,6 +245,7 @@ meaning_vectors_residency_epochs none content
 meaning_vectors_stale_sweep server content
 merge_bot_groups owned repositories
 merge_bot_judgements server repositories
+merge_bot_marks server repositories
 merge_bot_merges owned repositories
 merge_bot_outcome_claims server repositories
 merge_bot_outcomes link repositories

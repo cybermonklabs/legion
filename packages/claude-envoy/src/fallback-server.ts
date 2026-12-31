@@ -1,7 +1,16 @@
-import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
+import {
+  legacyAgentSubject,
+  normalizeSubscriptionTopic,
+  UNKNOWN_TRANSCRIPT_SOURCES,
+} from "@legion/contracts"
 import { z } from "zod"
 import { renderInbound } from "../../envoy-client/src/delivery"
-import { removalTopics } from "../../envoy-client/src/host/removals"
+import {
+  followRefusal,
+  subscribeAnswer,
+  unsubscribeAnswer,
+} from "../../envoy-client/src/host/follow-answers"
+import { FollowedTopics } from "../../envoy-client/src/host/followed-topics"
 import type {
   InboundConnection,
   InboundSubscription,
@@ -18,7 +27,7 @@ import {
 } from "../../envoy-client/src/launcher-client"
 import { machineID } from "../../envoy-client/src/machine"
 import { decodeRelayFrame } from "../../envoy-client/src/relay-frame"
-import { refusingEmptyTopics } from "../../envoy-client/src/stream-topics"
+import { refusingEmptyTopics, warningsForNamedTopics } from "../../envoy-client/src/stream-topics"
 import {
   EnvoyToolOperation,
   envoyToolSpecs,
@@ -357,43 +366,12 @@ export function mcpResult(value: unknown): {
 }
 
 export interface TopicTracker {
-  add(topics: readonly string[]): string[]
-  remove(topics?: readonly string[]): string[]
-  topics(): readonly string[]
   readonly epoch: string
+  readonly followed: FollowedTopics
 }
 
 export function createTopicTracker(): TopicTracker {
-  const followed = new Set<string>()
-  const epoch = crypto.randomUUID()
-  return {
-    epoch,
-    add(topics: readonly string[]): string[] {
-      const added: string[] = []
-      for (const t of topics) {
-        if (!followed.has(t)) {
-          followed.add(t)
-          added.push(t)
-        }
-      }
-      return added
-    },
-    remove(topics?: readonly string[]): string[] {
-      if (topics === undefined) {
-        const removed = [...followed]
-        followed.clear()
-        return removed
-      }
-      const removed: string[] = []
-      for (const t of topics) {
-        if (followed.delete(t)) removed.push(t)
-      }
-      return removed
-    },
-    topics(): readonly string[] {
-      return [...followed]
-    },
-  }
+  return { epoch: crypto.randomUUID(), followed: new FollowedTopics() }
 }
 
 export async function executeFallbackTool(
@@ -402,7 +380,12 @@ export async function executeFallbackTool(
   topicTracker: TopicTracker,
   name: string,
   input: unknown,
+  stopping: boolean,
 ): Promise<unknown> {
+  const refusal = followRefusal(name, { stopping })
+  if (refusal !== undefined) throw new Error(refusal)
+  const { epoch, followed } = topicTracker
+  const inbox = legacyAgentSubject(identity.id)
   const spec = envoyToolSpecs.find((candidate) => candidate.name === name)
   if (spec === undefined) throw new Error(`unsupported Envoy tool: ${name}`)
   const op = spec.operation
@@ -452,33 +435,42 @@ export async function executeFallbackTool(
     case EnvoyToolOperation.subscribe: {
       const args = parseArguments(spec, input)
       const { named, refusals } = refusingEmptyTopics(args.topics)
-      const added = topicTracker.add(expandSubscriptionTopics(named))
-      const allTopics = topicTracker.topics() as string[]
+      const requested = expandSubscriptionTopics(named)
+      const followedBefore = new Set(
+        requested.filter((topic) => topic === inbox || followed.has(topic)),
+      )
+      const fresh = requested.filter((topic) => !followedBefore.has(topic))
+      const askedBefore = new Set(followed.asked())
+      for (const topic of fresh) followed.add(topic)
+      followed.ask(named)
       try {
-        const result = await client.subscribe({
+        const answer = await client.subscribe({
           sessionID: identity.id,
-          topics: allTopics,
+          topics: [...followed],
           exactTopics: true,
           directory: identity.directory,
           port: 0,
           title: "envoy-fallback",
           driving: false,
-          delivery: { consumer: true, epoch: topicTracker.epoch },
+          delivery: { consumer: true, epoch },
           plugin: { name: "envoy-fallback", version: "1.0.0" },
           transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
         })
-        if (refusals.length === 0) return { added, ...result }
-        return { added, ...result, warnings: [...refusals, ...(result.warnings ?? [])] }
+        const warnings = [...refusals, ...warningsForNamedTopics(answer, named)]
+        return subscribeAnswer({ requested, followedBefore, warnings })
       } catch (error) {
-        topicTracker.remove(added)
+        for (const topic of fresh) followed.delete(topic)
+        for (const topic of named.map(normalizeSubscriptionTopic)) {
+          if (!askedBefore.has(topic)) followed.unask(topic)
+        }
         throw error
       }
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
-      const removed = topicTracker.remove(
-        args.topics === undefined ? undefined : removalTopics(args.topics),
-      )
+      const askedBefore = followed.asked()
+      const named = args.topics === undefined ? undefined : followed.endedBy(args.topics)
+      const removed = (named ?? [...followed]).filter((topic) => followed.delete(topic))
       if (removed.length > 0) {
         try {
           await client.unsubscribe({
@@ -487,16 +479,17 @@ export async function executeFallbackTool(
             exactTopics: true,
           })
         } catch (error) {
-          topicTracker.add(removed)
+          for (const topic of removed) followed.add(topic)
+          followed.ask(askedBefore)
           throw error
         }
       }
-      return { removed, kept: topicTracker.topics() }
+      return unsubscribeAnswer({ named, removed, inbox })
     }
     case EnvoyToolOperation.listInterests: {
       parseArguments(spec, input)
       const registry = await client.getInterest(identity.id)
-      const interests = mergeInterestSources(registry.topics, topicTracker.topics() as string[])
+      const interests = mergeInterestSources(registry.topics, [...followed])
       return {
         ...registry,
         topics: [...interests.keys()],

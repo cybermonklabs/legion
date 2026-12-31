@@ -26,11 +26,6 @@ export type InterestTurn = {
   readonly waitedOut: () => Error;
 };
 
-/**
- * Runs `send` once every earlier call of the session through the same `fetch` is over, and at once
- * when there is none. A task subagent takes its turns with its parent session. A call that has
- * waited `waitMs` is never sent: it rejects with `waitedOut()`.
- */
 export async function inInterestTurn<Result>(
   { fetch, sessionID, waitMs, waitedOut }: InterestTurn,
   send: () => Promise<Result>

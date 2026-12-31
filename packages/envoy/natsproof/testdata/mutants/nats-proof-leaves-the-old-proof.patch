@@ -4,11 +4,12 @@
 # must fail: TestLiveAccountsOfAFileThatComesBackAreProvedAnew
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -179,7 +179,6 @@
+@@ -181,7 +181,7 @@
+ 	if err != nil {
+ 		return "", fmt.Errorf("natsproof: remove the proof: read %s: %w", ProofsConfigMap, err)
  	}
- 	data := map[string]string{}
- 	maps.Copy(data, object.Data)
--	delete(data, LayoutKey)
- 	data[LayoutRunKey] = rand.Text()
- 	if object, err = proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data}); err != nil {
+-	if object, err = takeOut(ctx, proofs, object, LayoutKey); err != nil {
++	if object, err = takeOut(ctx, proofs, object); err != nil {
  		return "", fmt.Errorf("natsproof: remove the proof from %s: %w", ProofsConfigMap, err)
+ 	}
+ 	if object.Version == "" {

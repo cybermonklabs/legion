@@ -825,7 +825,12 @@ func TestTheTaskRunStartsEndReadSaysOwedForVersionsWrittenBehindThePassAndAfterT
 			return
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if saved, err = versions.TaskRunStartsForWrite(ctx, tx, second, 4, task, nil); err != nil {
+		ids, err := versions.StoredPlanTaskIDs(task)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if saved, err = versions.TaskRunStartsForWrite(ctx, tx, second, 4, ids, nil); err != nil {
 			t.Error(err)
 			return
 		}

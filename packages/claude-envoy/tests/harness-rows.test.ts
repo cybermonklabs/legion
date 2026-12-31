@@ -240,7 +240,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
         registered: listener.row(sessionID)?.topics.includes(topic),
       }).toEqual({
         followedWhileHeld: true,
-        removed: { removed: [topic] },
+        removed: { removed: [topic], kept: [] },
         followed: true,
         registered: true,
       })
@@ -281,7 +281,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
           .log()
           .filter(removes(topic))
           .map(({ end }) => end),
-      }).toEqual({ removed: { removed: [topic] }, ends: ["aborted", "answered"] })
+      }).toEqual({ removed: { removed: [topic], kept: [] }, ends: ["aborted", "answered"] })
       expect({ registered, followed: session.topics().includes(topic) }).toEqual({
         registered: [true, false, true],
         followed: true,
@@ -344,7 +344,8 @@ describe("what a Claude session follows, at the listener and across a restart", 
       expect({ failed, registeredAtTheCrash }).toEqual({
         failed: {
           removed: [topic],
-          registrationError: expect.stringContaining("failed this call with status 400"),
+          kept: [],
+          registration_error: expect.stringContaining("failed this call with status 400"),
         },
         registeredAtTheCrash: true,
       })

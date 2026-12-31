@@ -21,6 +21,7 @@ import {
   roleClaimMayLand,
   type UnsubscribeInput,
 } from "../transport";
+import type { FollowedTopics } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import {
   type Binding,
@@ -51,11 +52,12 @@ export interface RemovalHost {
   readonly signal: AbortSignal;
   readonly followsBack?: Promise<void>;
   dispatch(timeoutMs: number): Promise<RemovalDispatch | undefined>;
+  readonly followed: Pick<FollowedTopics, "endedBy">;
   readonly turns: TopicTurns;
   isFollowed(topic: string): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
   claim(removal: Removal): Promise<RecordView | undefined>;
-  takeOut(topics: readonly string[]): Promise<void>;
+  takeOut(topics: readonly string[], named: readonly string[]): Promise<void>;
   save(removal: Removal): Promise<void>;
   inTurn<T>(topics: readonly string[], ask: () => Promise<T>): Promise<T>;
   unfollow(topics: readonly string[]): Promise<UnfollowAnswer>;
@@ -74,13 +76,12 @@ export interface WaitingFollow {
 
 export interface TopicTurns {
   follow(topics: readonly string[], at?: number): void;
-  wait(topics: readonly string[], at: number): WaitingFollow;
+  wait(named: readonly string[], at: number): WaitingFollow;
   remove(topics: readonly string[]): number;
   isFollowedSince(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
-  /** Whether a follow of the topic still waits for its answer and no later removal overtook it. */
   isAwaited(topic: string): boolean;
-  /** The topics of a listener's row that this process removed so long ago that no older call can still arrive, each named once. */
+  isAwaitedByName(topic: string): boolean;
   returned(row: readonly string[]): Pick<OwnRemoval, "topics" | "turn">;
 }
 
@@ -155,6 +156,7 @@ interface TopicWish {
 
 interface AskedFollow {
   readonly interests: readonly string[];
+  readonly names: readonly string[];
   readonly turn: number;
   readonly at: number;
 }
@@ -183,9 +185,14 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         wishes.set(interestOf(topic), { followed: turn, removed, followedAt: at });
       }
     },
-    wait(topics, at) {
+    wait(named, at) {
       turn += 1;
-      const asked: AskedFollow = { interests: topics.map(interestOf), turn, at };
+      const asked: AskedFollow = {
+        interests: expandSubscriptionTopics(named).map(interestOf),
+        names: named.map(interestOf),
+        turn,
+        at,
+      };
       waiting.add(asked);
       return {
         isOvertaken: (topic) => wishFor(topic).removed > asked.turn,
@@ -210,6 +217,8 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       return askedAt < newest - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
     isAwaited: (topic) => standing(topic).length > 0,
+    isAwaitedByName: (topic) =>
+      standing(topic).some(({ names }) => names.includes(interestOf(topic))),
     returned(row) {
       const left = new Set<string>();
       for (const [interest, { removedAt, ...wish }] of wishes) {
@@ -537,21 +546,26 @@ export function createRemovals(
     inBackground(settle(removal, asked).finally(() => running.delete(removal.eventId)));
   };
 
-  const takeOut = async (asked: Removal, askedAt: number | undefined): Promise<void> => {
+  const takeOut = async (
+    eventId: string,
+    named: readonly string[],
+    askedAt: number | undefined
+  ): Promise<void> => {
     await host.followsBack;
     host.signal.throwIfAborted();
-    const topics =
-      askedAt === undefined
-        ? asked.topics
-        : asked.topics.filter((topic) => !host.isFollowedAfter(topic, askedAt));
-    const removal = { ...asked, topics };
+    const topics = host.followed
+      .endedBy(named)
+      .filter((topic) => askedAt === undefined || !host.isFollowedAfter(topic, askedAt));
+    const removal: Removal = { eventId, topics, state: "taken-out" };
     const turn = host.turns.remove(topics);
     const records = await host.claim(removal);
     host.signal.throwIfAborted();
     const claimed = records === undefined ? removal : claimedBefore(records, removal);
     known.set(claimed.eventId, claimed);
+    const ended = claimed.topics.filter((topic) => !host.turns.isFollowedSince(topic, turn));
     const dropped = host.takeOut(
-      claimed.topics.filter((topic) => !host.turns.isFollowedSince(topic, turn))
+      ended,
+      named.filter((topic) => ended.includes(topic))
     );
     if (claimed.state !== "reported") run(claimed, turn);
     await dropped;
@@ -565,12 +579,8 @@ export function createRemovals(
       if (named.length === 0) return;
     }
     if (!known.has(eventId) && !takenOut.has(eventId)) {
-      const removal: Removal = {
-        eventId,
-        topics: removalTopics(named),
-        state: "taken-out",
-      };
-      takenOut.set(eventId, takeOut(removal, askedAt));
+      const spellings = named.map(normalizeSubscriptionTopic).flatMap(topicForms);
+      takenOut.set(eventId, takeOut(eventId, spellings, askedAt));
     }
     try {
       await takenOut.get(eventId);

@@ -59,7 +59,6 @@ export function namedShortRegistryRemovals(
   return exact;
 }
 
-/** Whether a topic is a private address or a role's lane, which no session follows by name. */
 export function isInboxOrRoleTopic(topic: string): boolean {
   return topic.startsWith(AGENT_TOPIC_PREFIX) || topic.startsWith(ROLE_TOPIC_PREFIX);
 }

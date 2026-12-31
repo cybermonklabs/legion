@@ -103,10 +103,10 @@ async function unfollowed(
 ): Promise<ActOutcome> {
   const identities = topics.map(topicIdentity)
   const followed = session.topics().some((each) => identities.includes(topicIdentity(each)))
-  const { removed, registrationError } = await session.unfollow([topic])
+  const { removed, registration_error: error } = await session.unfollow([topic])
   if (!followed || !removed.some((each) => identities.includes(topicIdentity(each))))
     return "failed"
-  return registrationError === undefined ? "removed" : "owed"
+  return error === undefined ? "removed" : "owed"
 }
 
 function openRun(run: number): ExploreRun {
