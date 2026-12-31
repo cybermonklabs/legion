@@ -5,6 +5,8 @@ import type { MyRepliesResponse } from "../web/src/api/types";
 import { dismissInbox, listMyReplies } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
 
+const THREADS_IN_A_STATEMENT = 1_000;
+
 export async function seedDismissedThreads({
   count,
   issueKey,
@@ -18,7 +20,15 @@ export async function seedDismissedThreads({
   olderThan?: number;
   prefix: string;
 }): Promise<void> {
-  await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix });
+  for (let written = 0; written < count; written += THREADS_IN_A_STATEMENT) {
+    await seedBulkReplyThreads({
+      count: Math.min(THREADS_IN_A_STATEMENT, count - written),
+      issueKey,
+      login,
+      olderThan: olderThan + 2 * written,
+      prefix,
+    });
+  }
   const { dismissed } = await dismissInbox(
     { dismiss_through: new Date().toISOString(), issue: issueKey },
     { login }
