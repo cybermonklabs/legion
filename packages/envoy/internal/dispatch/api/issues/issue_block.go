@@ -282,7 +282,7 @@ var issueRowsQuery = `select i.key, i.project_key, i.title, i.status, i.priority
 	       i.tasks_done, i.tasks_total, i.repo, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
 	from (select $1::text[] as keys offset 0) block
 	cross join lateral (
-		select ` + issueListRowColumns + `
+		select ` + core.IssueListRowColumns + `
 		from issues i
 		where i.key = any(block.keys)
 		offset 0
