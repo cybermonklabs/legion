@@ -23,30 +23,6 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit, offset, err := ownhistory.Page(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	filters, err := ownhistory.Parse(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	response, err := s.readMyReviews(r.Context(), caller, model.Viewer{All: true}, filters, limit, offset)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.shapeMyReviews(r, response.Rows)
-	core.WriteJSON(w, http.StatusOK, response)
-}
-
-func (s *server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
 	viewer, err := s.CallerViewer(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -58,29 +34,23 @@ func (s *server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	listed, err := s.readMyReviews(r.Context(), caller, viewer, filters, query.Limit, query.Offset)
-	if err == nil && len(listed.Rows) == 0 && query.Offset > 0 {
-		var first core.MyReviewsRead
-		first, err = s.readMyReviews(r.Context(), caller, viewer, filters, 1, 0)
-		listed.Total = first.Total
+	reviews, total, err := s.readMyReviews(r.Context(), caller, viewer, filters, query.Limit, query.Offset)
+	if err == nil && len(reviews) == 0 && query.Offset > 0 {
+		_, total, err = s.readMyReviews(r.Context(), caller, viewer, filters, 1, 0)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.shapeMyReviews(r, listed.Rows)
-	core.WriteJSON(w, http.StatusOK, core.NewPage(listed.Rows, listed.Total, query.PageQuery))
-}
-
-func (s *server) shapeMyReviews(r *http.Request, rows []core.MyReviewRead) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	for index := range rows {
-		rows[index].Shape(reader)
+	for index := range reviews {
+		reviews[index].Shape(reader)
 	}
 	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, core.NewPage(reviews, total, query.PageQuery))
 }
 
-func (s *server) readMyReviews(ctx context.Context, caller model.Actor, viewer model.Viewer, filters ownhistory.Filters, limit, offset int) (core.MyReviewsRead, error) {
+func (s *server) readMyReviews(ctx context.Context, caller model.Actor, viewer model.Viewer, filters ownhistory.Filters, limit, offset int) ([]core.MyReviewRead, int, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	seen, under, everyRow := "", refs.IssuesUnder, access.SeesEveryRow(viewer)
 	if !everyRow {
@@ -132,25 +102,25 @@ func (s *server) readMyReviews(ctx context.Context, caller model.Actor, viewer m
  order by review.created_at desc, e.id desc nulls last, review.id desc
  limit $2 offset $3 - (select count(*) from mine where created_at > (select newest from page))`, args...)
 	if err != nil {
-		return core.MyReviewsRead{}, err
+		return nil, 0, err
 	}
-	return collectMyReviews(rows, viewer, limit, offset)
+	return collectMyReviews(rows, viewer)
 }
 
-func collectMyReviews(rows pgx.Rows, viewer model.Viewer, limit, offset int) (core.MyReviewsRead, error) {
+func collectMyReviews(rows pgx.Rows, viewer model.Viewer) ([]core.MyReviewRead, int, error) {
 	defer rows.Close()
-	response := core.MyReviewsRead{Rows: []core.MyReviewRead{}, Limit: limit, Offset: offset}
+	reviews, total := []core.MyReviewRead{}, 0
 	for rows.Next() {
 		var row core.MyReviewRead
 		var actor []byte
 		var issue, root *string
 		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,
 			&actor, &row.Reason, &row.AskID, &row.CreatedAt, &row.ContentSHA256, &row.ContentSHA256Source, &row.ParentIssueKey,
-			&row.Document.Project, &row.Document.Slug, &row.Document.Name, &issue, &root, &response.Total); err != nil {
-			return response, fmt.Errorf("scan my review: %w", err)
+			&row.Document.Project, &row.Document.Slug, &row.Document.Name, &issue, &root, &total); err != nil {
+			return nil, 0, fmt.Errorf("scan my review: %w", err)
 		}
 		if err := json.Unmarshal(actor, &row.Actor); err != nil {
-			return response, fmt.Errorf("decode my review actor: %w", err)
+			return nil, 0, fmt.Errorf("decode my review actor: %w", err)
 		}
 		row.Document.ID = row.ArtifactID
 		if root != nil && access.ShowsIssueKey(viewer, *root) {
@@ -166,7 +136,7 @@ func collectMyReviews(rows pgx.Rows, viewer model.Viewer, limit, offset int) (co
 			row.Ref = "dispatch://" + row.Document.Project + "/artifact/" + url.PathEscape(row.Document.Slug)
 		}
 		row.Ref += "@v" + strconv.Itoa(row.Version)
-		response.Rows = append(response.Rows, row)
+		reviews = append(reviews, row)
 	}
-	return response, rows.Err()
+	return reviews, total, rows.Err()
 }

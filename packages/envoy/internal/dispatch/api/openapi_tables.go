@@ -84,7 +84,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(core.ArtifactReferencesRead{}):  "ArtifactReferences",
 	reflect.TypeOf(core.MyReviewRead{}):            "MyReviewRow",
 	reflect.TypeOf(core.Page[core.MyReviewRead]{}): "PageOfMyReviewRow",
-	reflect.TypeOf(core.MyReviewsRead{}):           "MyReviewsResponse",
 
 	reflect.TypeOf(displaymodel.ReferencedByWithTree{}):     "ReferencedBy",
 	reflect.TypeOf(displaymodel.SessionAnswerWithTrees{}):   "SessionAnswer",

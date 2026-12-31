@@ -54,64 +54,7 @@ func TestMyReviewsFilters(t *testing.T) {
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+standalone.ID+"/reviews", map[string]any{"state": "approved"}, "bob"); response.Code != http.StatusCreated {
 		t.Fatalf("bob review: %d %s", response.Code, response.Body)
 	}
-	require := func(query string, indices ...int) {
-		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews"+query, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", query, response.Code, response.Body)
-		}
-		var page struct {
-			Rows []struct {
-				model.ArtifactReview
-				Document           struct{ ID, Name, Project, Slug string }
-				Project, Root, Ref string
-			}
-			Total, Limit, Offset int
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
-			t.Fatal(err)
-		}
-		if len(page.Rows) != len(indices) || page.Total != len(indices) {
-			t.Fatalf("%s: %s; want %d rows", query, response.Body, len(indices))
-		}
-		for index, want := range indices {
-			row := page.Rows[index]
-			if row.ID != reviews[want].ID || row.Document.ID != row.ArtifactID || row.Document.Name == "" || row.Document.Project == "" || row.Document.Slug == "" || row.State != "changes_requested" || row.Version != 1 || row.Actor.ID != "alice" || row.Ref == "" || row.CreatedAt.IsZero() {
-				t.Fatalf("%s row = %+v want %s", query, row, reviews[want].ID)
-			}
-			if want == 1 && (row.Actor.Act == nil || row.Actor.Act.TokenName != "review-reader" || row.Root != root.Key || row.Project != "TEST") {
-				t.Fatalf("review provenance/tree = %+v", row)
-			}
-		}
-	}
-	require("", 3, 2, 1, 0)
-	require("?root="+root.Key, 1, 0)
-	require("?root="+child.Key, 1)
-	require("?through_token=no", 3, 2, 0)
-	require("?since="+url.QueryEscape(reviews[2].CreatedAt.Format(time.RFC3339Nano)), 3, 2)
-	require("?until="+url.QueryEscape(reviews[1].CreatedAt.Format(time.RFC3339Nano)), 1, 0)
-	require("?since="+url.QueryEscape(reviews[2].CreatedAt.Add(time.Nanosecond).Format(time.RFC3339Nano)), 3)
-	require("?until="+url.QueryEscape(reviews[1].CreatedAt.Add(-time.Nanosecond).Format(time.RFC3339Nano)), 0)
-	require("?project=TEST&project=OTHER", 3, 2, 1, 0)
-	require("?through_token=yes", 1)
-	require("?through_token=review-reader", 1)
-	require("?project=OTHER", 3, 2)
-	require("?root="+child.Key+"&through_token=yes", 1)
-	require("?project=TEST&root="+root.Key+"&through_token=review-reader&since="+url.QueryEscape(reviews[1].CreatedAt.Format(time.RFC3339Nano))+"&until="+url.QueryEscape(reviews[1].CreatedAt.Format(time.RFC3339Nano)), 1)
-	for _, query := range []string{"?project=NONE", "?root=TEST-999999", "?through_token=absent", "?since=2099-01-01T00:00:00Z"} {
-		require(query)
-	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews?since=bad", nil, "alice"); response.Code != http.StatusBadRequest {
-		t.Fatalf("bad time: %d %s", response.Code, response.Body)
-	}
-	if response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil); response.Code != http.StatusForbidden {
-		t.Fatalf("shared credential: %d %s", response.Code, response.Body)
-	}
-
-	const v2 = "/api/v2/me/reviews"
-	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice"); response.Header().Get("Link") != apitest.SuccessorLinkOf(v2) {
-		t.Fatalf("the v1 read's Link = %q, want %q", response.Header().Get("Link"), apitest.SuccessorLinkOf(v2))
-	}
+	const route = "/api/v2/me/reviews"
 	at := func(when time.Time) string { return url.QueryEscape(when.Format(time.RFC3339Nano)) }
 	second := reviews[2].CreatedAt
 	for _, want := range []struct {
@@ -140,21 +83,28 @@ func TestMyReviewsFilters(t *testing.T) {
 		{"?token_name=absent", nil, 0, 50, 0},
 		{"?project=TEST&root=" + root.Key + "&through_token=true&token_name=review-reader&from=" + at(reviews[1].CreatedAt) + "&to=" + at(second), []int{1}, 1, 50, 0},
 	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, v2+want.query, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, route+want.query, nil, "alice")
 		if response.Code != http.StatusOK {
-			t.Errorf("GET %s%s: %d %s", v2, want.query, response.Code, response.Body)
+			t.Errorf("GET %s%s: %d %s", route, want.query, response.Code, response.Body)
 			continue
 		}
-		page := apitest.DecodeBody[core.PageForTest[model.ArtifactReview]](t, response)
+		page := apitest.DecodeBody[core.PageForTest[core.MyReviewRead]](t, response)
 		var got, ids []string
 		for _, item := range page.Items {
 			got = append(got, item.ID)
+			if item.Document.ID != item.ArtifactID || item.Document.Name == "" || item.Document.Project == "" || item.Document.Slug == "" ||
+				item.State != "changes_requested" || item.Version != 1 || item.Actor.ID != "alice" || item.Ref == "" || item.CreatedAt.IsZero() {
+				t.Errorf("GET %s%s: item = %+v, want alice's changes_requested of version 1 with its document and ref", route, want.query, item)
+			}
+			if item.ID == reviews[1].ID && (item.Actor.Act == nil || item.Actor.Act.TokenName != "review-reader" || item.Root != root.Key || item.Project != "TEST") {
+				t.Errorf("GET %s%s: the child's review = %+v, want its token, its project and the tree's root %s", route, want.query, item, root.Key)
+			}
 		}
 		for _, index := range want.rows {
 			ids = append(ids, reviews[index].ID)
 		}
 		if page.Items == nil || !slices.Equal(got, ids) || page.Total != want.total || page.Limit != want.limit || page.Offset != want.offset {
-			t.Errorf("GET %s%s = %s; want items %v, total %d, limit %d, offset %d", v2, want.query, response.Body, ids, want.total, want.limit, want.offset)
+			t.Errorf("GET %s%s = %s; want items %v, total %d, limit %d, offset %d", route, want.query, response.Body, ids, want.total, want.limit, want.offset)
 		}
 	}
 	for query, code := range map[string]apicode.Code{
@@ -165,16 +115,14 @@ func TestMyReviewsFilters(t *testing.T) {
 		"?through_token=yes": apicode.InvalidQuery,
 		"?limit=201":         apicode.InvalidLimit,
 	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, v2+query, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, route+query, nil, "alice")
 		if refused, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || refused != code.Name() {
-			t.Errorf("GET %s%s: %d %s, want 400 %s", v2, query, response.Code, response.Body, code.Name())
+			t.Errorf("GET %s%s: %d %s, want 400 %s", route, query, response.Code, response.Body, code.Name())
 		}
 	}
-	was := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil)
-	refused := apitest.SessionRequest(t, handler, http.MethodGet, v2, nil)
-	wasCode, _ := testserver.RefusalOf(t, was)
-	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != wasCode {
-		t.Errorf("shared credential: %d %s, want the v1 read's 403 %s", refused.Code, refused.Body, wasCode)
+	refused := apitest.SessionRequest(t, handler, http.MethodGet, route, nil)
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() {
+		t.Errorf("shared credential: %d %s, want 403 %s", refused.Code, refused.Body, apicode.OAuthScopeRequired.Name())
 	}
 }
 
@@ -218,16 +166,14 @@ func TestMyReviewsOrderMatchesAnswersAcrossOwners(t *testing.T) {
 	want := []string{newer.ID, old.ID}
 	requireOrder := func() {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/reviews", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("history: %d %s", response.Code, response.Body)
 		}
-		page := apitest.DecodeBody[struct {
-			Rows []model.ArtifactReview `json:"rows"`
-		}](t, response)
-		got := make([]string, len(page.Rows))
-		for index, row := range page.Rows {
-			got[index] = row.ID
+		page := apitest.DecodeBody[core.PageForTest[model.ArtifactReview]](t, response)
+		got := make([]string, len(page.Items))
+		for index, item := range page.Items {
+			got[index] = item.ID
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("review order=%v want newer owner first %v", got, want)
@@ -259,7 +205,7 @@ func TestMyReviewsFindsAPersonsReviewsByTheirIndexes(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder})
 	spec := apitest.CreateInteractionIssue(t, handler, "TEST", "Reviewed", "A spec").PrimaryArtifactID
 	apitest.ReviewDocument(t, handler, spec, "alice", "approved", "")
-	if listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice"); listed.Code != http.StatusOK {
+	if listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/reviews", nil, "alice"); listed.Code != http.StatusOK {
 		t.Fatalf("list alice's reviews: status=%d body=%s", listed.Code, listed.Body)
 	}
 	sent := recorder.Matching("from artifact_reviews review", "user_threads_login")

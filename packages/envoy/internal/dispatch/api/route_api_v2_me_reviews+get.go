@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"nor total, and root= of an issue there answers as for an issue that does not exist. " +
 			ownhistory.V2QueryDescription + " limit 1 to 200 (default 50) and offset; {items, total, limit, offset}, " +
 			"total exact also on a page past the last item.",
-		Handler:  (&server{Server: s}).listMyReviewsV2,
+		Handler:  (&server{Server: s}).listMyReviews,
 		Resource: "reviews", Kind: core.KindCollectionForAPI,
 		TimeFields:  []string{"created_at"},
 		Query:       ownhistory.V2Query{},
