@@ -476,8 +476,6 @@ linux_tool(
     target = "yq",
 )
 
-# codegraph on a test's PATH (the codegraph tool of defs.bzl): codegraph-cli.sh with this launcher's
-# own runfiles path and the runfiles path of the CodeGraph CLI's declared install written in.
 genrule(
     name = "codegraph",
     srcs = [
