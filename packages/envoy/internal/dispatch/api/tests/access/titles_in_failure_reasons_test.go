@@ -580,6 +580,10 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.read("/api/v2/issues/{key}/comment-threads", everyone, issue+"/comment-threads", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
+		inTree := r.posted(t, r.member, "/api/v1/issues/"+r.Seen.Issue+"/comments",
+			map[string]any{"body": "The tree holds this one.", "under": "dispatch://" + r.Seen.Issue}, "")
+		r.plantOnComment(t, inTree)
+		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnComment)
 		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)
 		r.read("/api/v2/reference-reads", everyone,
 			"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/comments/" + r.Seen.Comment}}.Encode(), reasonsOnComment)
