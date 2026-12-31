@@ -58,7 +58,9 @@ go_library(
         "turns_testhooks.go",
         "twin.go",
         "upkeep_clock.go",
+        "vector_writes.go",
         "version_form.go",
+        "window_membership.go",
     ],
     embedsrcs = [
         "outside_turn.txt",

@@ -9,7 +9,8 @@ export function dispatch_architecture_sync() {
       "Import components from a project's saved architecture sources now, rather than waiting for the five-minute schedule. " +
       "Each result gives the imported commit or an error. A failure leaves that source's previous components intact. " +
       "On failure, the result identifies what remains: the previous commit, the retained component count if the branch changed before import, or no previous import. " +
-      "When importing all sources, check each line for failures. On SOURCE_ACCESS for one source, check GitHub App access and the branch name. " +
+      "After it prints every result, the command exits with an error if a source failed. " +
+      "If the reason names the GitHub App, its installation or the branch, check GitHub App access and the branch name. " +
       "On SOURCE_NOT_FOUND, check the saved sources in Settings or with dispatch architecture-source --action list.",
     arguments: (z) => ({
       project: z.string().describe("Project key whose architecture sources to sync, such as CORE."),

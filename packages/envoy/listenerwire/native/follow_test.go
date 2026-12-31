@@ -40,6 +40,8 @@ var followCases = map[native.Refusal][]string{
 		"notifications.envoy.notice.DEMO." + followingSession,
 		"notifications.envoy.notice.*." + followingSession,
 		"notifications.dispatch.agent._." + followingSession,
+		"notifications.dispatch.agent.*." + followingSession,
+		"notifications.envoy.brokerwake." + followingSession,
 		"notifications.github._._.merge_state." + followingSession + ".>",
 		"notifications.github._._.merge_state." + followingSession + ".example.app.12",
 		subagentOfOwn,
@@ -92,7 +94,7 @@ var followCases = map[native.Refusal][]string{
 		"notifications.envoy.list." + followingSession,
 		"notifications.envoy.kept.role.DEMO.reviewer",
 		"notifications.envoy.exceptions.notifications.agent." + otherSession,
-		"notifications.envoy.brokerwake." + followingSession,
+		"notifications.envoy.brokerwake." + otherSession,
 	},
 	{Kind: native.OnlyOldPath, Reason: native.SessionTopicReasonPrivateLane}: {
 		"notifications.envoy.github_rate.example._",
@@ -101,12 +103,13 @@ var followCases = map[native.Refusal][]string{
 }
 
 var carriedAndStillForNobody = map[string]string{
-	"notifications.legion.DEMO.controller":                                     native.SessionTopicReasonPrivateLane,
-	"notifications.dispatch.iss*":                                              native.SessionTopicReasonNotATopic,
-	"notifications.dispatch.agent.DEMO." + otherSession:                        native.SessionTopicReasonPrivateLane,
-	"notifications.dispatch.agent.>":                                           native.SessionTopicReasonPrivateLane,
-	"notifications.github._._.merge_state." + otherSession + ".example.app.12": native.SessionTopicReasonPrivateLane,
-	"notifications.github._._.merge_state.>":                                   native.SessionTopicReasonPrivateLane,
+	"notifications.legion.DEMO.controller":                                      native.SessionTopicReasonPrivateLane,
+	"notifications.dispatch.iss*":                                               native.SessionTopicReasonNotATopic,
+	"notifications.dispatch.agent.DEMO." + otherSession:                         native.SessionTopicReasonPrivateLane,
+	"notifications.dispatch.agent.>":                                            native.SessionTopicReasonPrivateLane,
+	"notifications.github._._.merge_state." + otherSession + ".example.app.12":  native.SessionTopicReasonPrivateLane,
+	"notifications.github._._.merge_state.>":                                    native.SessionTopicReasonPrivateLane,
+	"notifications.github._._.merge_state." + followingSession + ".example.app": native.SessionTopicReasonPrivateLane,
 }
 
 func TestTheNativePathTakesATopicOrSaysWhyNot(t *testing.T) {

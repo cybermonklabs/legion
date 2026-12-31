@@ -14,13 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/listenertest"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
+	"github.com/sjawhar/envoy/sessiontiming"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs l-v-dispatch-lines: Dispatch's
@@ -175,11 +177,11 @@ func (r *eventLinesRig) unacknowledged(t *testing.T) {
 
 func (r *eventLinesRig) unresponsive(t *testing.T) {
 	holder := holderOf(unresponsiveRole)
-	conn := bustest.Connect(t, r.server.URL())
-	past := listenertest.OpenSessionRegistry(t, conn, session.WithSessionClock(func() time.Time {
-		return time.Now().Add(-session.LiveWindow - 5*time.Minute)
+	conn := envoybustest.ConnectFixture(t, r.server.URL())
+	past := roleresolutiontest.OpenSessionRegistry(t, conn, roleresolutiontest.WithSessionClock(func() time.Time {
+		return time.Now().Add(-sessiontiming.LiveWindow - 5*time.Minute)
 	}))
-	if err := past.Put(holder, session.SessionEntry{MachineID: "event-lines", Title: holder, SelfSubscribed: true}); err != nil {
+	if err := past.Put(holder, roleresolution.SessionEntry{MachineID: "event-lines", Title: holder, SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s as last seen past the live window: %v", holder, err)
 	}
 	if _, _, err := r.roles.SetRole(holder, "event-lines", unresponsiveRole, false); err != nil {
@@ -335,18 +337,18 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 	}))
 	state := publish(contracts.LegionStateSubject(strings.ToLower(r.project)), "not a state message")
 	r.run.answered(
-		ackFact{bus.DispatchDeliveryDurable, workflow, "github", "ack", 1},
-		ackFact{bus.DispatchDeliveryDurable, owed, "github", "nak", 1},
-		ackFact{bus.DispatchDeliveryDurable, owed, "github", "ack", eventLinesHeadWriteCap},
-		ackFact{bus.DispatchDeliveryDurable, givenUp, "github", "give_up", 1},
-		ackFact{bus.DispatchDeliveryDurable, job, "github", "ack", 1},
-		ackFact{bus.DispatchLegionStateDurable, state, "legion", "ack", 1},
+		ackFact{consumernames.DispatchDeliveryDurable, workflow, "github", "ack", 1},
+		ackFact{consumernames.DispatchDeliveryDurable, owed, "github", "nak", 1},
+		ackFact{consumernames.DispatchDeliveryDurable, owed, "github", "ack", eventLinesHeadWriteCap},
+		ackFact{consumernames.DispatchDeliveryDurable, givenUp, "github", "give_up", 1},
+		ackFact{consumernames.DispatchDeliveryDurable, job, "github", "ack", 1},
+		ackFact{envoybustest.DispatchLegionStateDurable, state, "legion", "ack", 1},
 	)
 	for durable, last := range map[string]uint64{
-		bus.DispatchDeliveryDurable: max(workflow, owed, givenUp, job), bus.DispatchLegionStateDurable: state,
+		consumernames.DispatchDeliveryDurable: max(workflow, owed, givenUp, job), envoybustest.DispatchLegionStateDurable: state,
 	} {
 		testwait.Until(t, durable+" to acknowledge through stream sequence "+strconv.FormatUint(last, 10)+" (its state)", func() (string, bool) {
-			info, err := r.publisher.JS().ConsumerInfo(bus.Stream, durable)
+			info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable)
 			if err != nil {
 				return err.Error(), false
 			}
