@@ -121,6 +121,7 @@ func TestTheEndOfTheSessionIsNoGiveBack(t *testing.T) {
 	p := startPod(t, http.NotFoundHandler())
 	p.pluginClaims(t, plugin)
 	p.sayEnded()
+	p.stop()
 	p.program.WaitExit(t, "the end of the session")
 	require.Equal(t, 1, p.program.Cmd.ProcessState.ExitCode(), "%s", p.program.Output.String())
 	require.Equal(t, hubSession, p.registered(t).SessionID)
