@@ -370,7 +370,7 @@ function connectionReset(): Error {
 
 /** `HARNESS_LISTENER=older` in the environment gives every model that names no age the older rule. */
 export function createListenerModel({
-  age = process.env.HARNESS_LISTENER === "older" ? "older" : "newer",
+  age = process.env["HARNESS_LISTENER"] === "older" ? "older" : "newer",
 }: {
   readonly age?: ListenerAge;
 } = {}): ListenerModel {
