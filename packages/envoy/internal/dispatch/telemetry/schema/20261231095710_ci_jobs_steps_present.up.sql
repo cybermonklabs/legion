@@ -19,7 +19,7 @@
 -- query the view already has and CREATE OR REPLACE VIEW. The view keeps its grants, by name.
 
 ALTER TABLE events.ci_jobs
-    ADD COLUMN IF NOT EXISTS steps_present Nullable(UInt8);
+    ADD COLUMN IF NOT EXISTS steps_present UInt8;
 
 ALTER TABLE events.ci_jobs_mv MODIFY QUERY
 WITH
@@ -57,15 +57,9 @@ SELECT
             started_at Nullable(DateTime64(3, 'UTC')), completed_at Nullable(DateTime64(3, 'UTC')))),
         JSONExtractArrayRaw(github, 'workflow_job', 'steps')) AS steps,
     toUInt8(1) AS steps_read,
-    toNullable(JSONHas(github, 'workflow_job', 'steps')) AS steps_present
+    toUInt8(1) AS steps_present
 FROM events.bus
 WHERE stream = 'ENVOY_CI_EVENTS'
     AND endsWith(subject, '.workflow_job')
     AND NOT JSONHas(github, 'body_omitted')
     AND job_id > 0;
-
-CREATE OR REPLACE VIEW events.ci_jobs_public
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.ci_jobs
-PREWHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
-    AND repository NOT IN (SELECT repository FROM events.private_repositories);
