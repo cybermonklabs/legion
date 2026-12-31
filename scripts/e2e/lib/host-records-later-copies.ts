@@ -574,6 +574,7 @@ async function correctedComment(
   const { relay, id: target, tag } = session;
   const [old, corrected] = [tag(`${label}-older`), tag(`${label}-corrected`)];
   const floor = relay.deliveries.length;
+  await relay.offers(target, "steer");
   const { id } = await relay.commentIssue(issue, `dispatch://agent/${target} ${old}`);
   const first = await relay.delivery(target, old, floor, COMMENT_MS).catch(async (error) => {
     const kept = await fetch(`${relay.rig.dispatch}/api/v1/comments/${id}`, {
