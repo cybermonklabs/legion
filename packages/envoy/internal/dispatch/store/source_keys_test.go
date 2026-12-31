@@ -68,7 +68,7 @@ func TestASourceGetsTheKeysThatTheKeyFillGivesIt(t *testing.T) {
 	t.Parallel()
 	filled := openOldSources(t)
 	fillClock(t, filled)
-	if err := filled.FillKeys(t.Context(), discardLog); err != nil {
+	if err := filled.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the reference store: %v", err)
 	}
 	for _, source := range []struct {

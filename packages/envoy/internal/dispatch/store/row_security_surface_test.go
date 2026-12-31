@@ -72,13 +72,21 @@ func takesRowSecurityKeyCase(test string, place int) bool {
 	return part == nil || part[1] == strconv.Itoa(place%rowSecurityKeyCaseParts+1)
 }
 
+func requirePartOf(t *testing.T, test string) {
+	t.Helper()
+	if part := rowSecurityKeyCasePart.FindString(t.Name()); part == "" || t.Name() != test+part {
+		t.Fatalf("%s runs the body of %s", t.Name(), test)
+	}
+}
+
 func TestEachRowSecurityKeyCaseIsInOnePart(t *testing.T) {
+	t.Parallel()
 	for _, parts := range [][rowSecurityKeyCaseParts]func(*testing.T){
 		{TestTheKeyFillFillsEveryStoredRowPart1, TestTheKeyFillFillsEveryStoredRowPart2, TestTheKeyFillFillsEveryStoredRowPart3, TestTheKeyFillFillsEveryStoredRowPart4},
 		{TestTheKeyFillChangesNothingElsePart1, TestTheKeyFillChangesNothingElsePart2, TestTheKeyFillChangesNothingElsePart3, TestTheKeyFillChangesNothingElsePart4},
 		{TestAnUnfilledRowTakesTheOldWritersUpdatesPart1, TestAnUnfilledRowTakesTheOldWritersUpdatesPart2, TestAnUnfilledRowTakesTheOldWritersUpdatesPart3, TestAnUnfilledRowTakesTheOldWritersUpdatesPart4},
 	} {
-		for place := range len(RowSecurityClasses) {
+		for place := range rowSecurityKeyCaseParts {
 			var takers []string
 			for _, part := range parts {
 				if name := runtime.FuncForPC(reflect.ValueOf(part).Pointer()).Name(); takesRowSecurityKeyCase(name, place) {
@@ -92,12 +100,20 @@ func TestEachRowSecurityKeyCaseIsInOnePart(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestTheKeyFillFillsEveryStoredRowPart1(t *testing.T) { theKeyFillFillsEveryStoredRow(t) }
+
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestTheKeyFillFillsEveryStoredRowPart2(t *testing.T) { theKeyFillFillsEveryStoredRow(t) }
+
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestTheKeyFillFillsEveryStoredRowPart3(t *testing.T) { theKeyFillFillsEveryStoredRow(t) }
+
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestTheKeyFillFillsEveryStoredRowPart4(t *testing.T) { theKeyFillFillsEveryStoredRow(t) }
 
 func theKeyFillFillsEveryStoredRow(t *testing.T) {
+	requirePartOf(t, "TestTheKeyFillFillsEveryStoredRow")
 	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {
 		stamped := rowSecurityKeyRows(t, database, fixture.Tables)
 		stripRowSecurityProtection(t, database, fixture.Tables)
@@ -113,12 +129,20 @@ func theKeyFillFillsEveryStoredRow(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestTheKeyFillChangesNothingElsePart1(t *testing.T) { theKeyFillChangesNothingElse(t) }
+
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestTheKeyFillChangesNothingElsePart2(t *testing.T) { theKeyFillChangesNothingElse(t) }
+
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestTheKeyFillChangesNothingElsePart3(t *testing.T) { theKeyFillChangesNothingElse(t) }
+
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestTheKeyFillChangesNothingElsePart4(t *testing.T) { theKeyFillChangesNothingElse(t) }
 
 func theKeyFillChangesNothingElse(t *testing.T) {
+	requirePartOf(t, "TestTheKeyFillChangesNothingElse")
 	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {
 		stripRowSecurityProtection(t, database, fixture.Tables)
 		before := rowSecurityContentRows(t, database, fixture.Tables)
@@ -151,6 +175,7 @@ func waitForTheirFill(tables []string) map[string]bool {
 }
 
 func TestAnUnfilledRowTakesTheOldWritersUpdatesToAMessage(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -175,20 +200,29 @@ func TestAnUnfilledRowTakesTheOldWritersUpdatesToAMessage(t *testing.T) {
 // TestAnUnfilledRowTakesTheOldWritersUpdatesPart1 and the parts after it: no fill has started. The update gives a row
 // its keys where its parents have theirs, and the fill gives the rest theirs without losing what the update wrote: a
 // parent's first key passes to the rows of a table only once the fill of that table has started.
+//
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestAnUnfilledRowTakesTheOldWritersUpdatesPart1(t *testing.T) {
 	anUnfilledRowTakesTheOldWritersUpdates(t)
 }
+
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestAnUnfilledRowTakesTheOldWritersUpdatesPart2(t *testing.T) {
 	anUnfilledRowTakesTheOldWritersUpdates(t)
 }
+
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestAnUnfilledRowTakesTheOldWritersUpdatesPart3(t *testing.T) {
 	anUnfilledRowTakesTheOldWritersUpdates(t)
 }
+
+//nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestAnUnfilledRowTakesTheOldWritersUpdatesPart4(t *testing.T) {
 	anUnfilledRowTakesTheOldWritersUpdates(t)
 }
 
 func anUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
+	requirePartOf(t, "TestAnUnfilledRowTakesTheOldWritersUpdates")
 	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {
 		if fixture.WriteOld == nil {
 			t.Logf("%v: no earlier build updates these rows: %s", fixture.Tables, fixture.WriteOldNotApplicable)
@@ -474,7 +508,7 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 func fillRowSecurityKeys(t *testing.T, database *Store) {
 	t.Helper()
 	ctx := context.Background()
-	if err := database.FillKeys(ctx, discardLog); err != nil {
+	if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
 	if done, err := database.KeyFillsDone(ctx); err != nil || !done {

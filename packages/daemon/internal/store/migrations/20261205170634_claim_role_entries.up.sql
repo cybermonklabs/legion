@@ -26,8 +26,8 @@
 -- such value; what they held of the other roles' entries is lost, and a claim of two roles is then
 -- read as the earlier release read it, by the one entry given_entry holds. Run it with every daemon
 -- that shares the database stopped, before an earlier image boots, in its place among the ways
--- back the store's recorded application order determines ("The ways back a rollback runs" in
--- docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and absent from the destination release.
+-- back the store's recorded application order determines,
+-- only where recorded and absent from the destination release.
 -- Rolling forward adds both columns again, empty.
 --
 -- begin;

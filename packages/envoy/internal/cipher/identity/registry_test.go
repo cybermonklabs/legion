@@ -133,6 +133,29 @@ func TestReadSubjectAsksEachProviderInTheOrderGivenAndAnswersOtherForNone(t *tes
 	}
 }
 
+type stubCloud struct{ stub }
+
+func (stubCloud) CloudProject(subject, host string) string { return subject + " on " + host }
+
+// Control: ask every provider rather than the one that claims the subject, and the subject both
+// claim is answered by the second.
+func TestCloudProjectIsAskedOfTheProviderThatClaimsTheSubject(t *testing.T) {
+	first := identity.Subject{Kind: identity.SubjectMachine, Account: identity.Account{Kind: "first", Address: "a"}}
+	second := identity.Subject{Kind: identity.SubjectMachine, Account: identity.Account{Kind: "second", Address: "a"}}
+	registry, err := identity.NewRegistry([]identity.Provider{
+		stub{kind: "first", subjects: map[string]identity.Subject{"both": first}},
+		stubCloud{stub{kind: "second", subjects: map[string]identity.Subject{"both": second, "second only": second}}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	for subject, want := range map[string]string{"both": "", "second only": "second only on host", "nobody's": ""} {
+		if got := registry.CloudProject(subject, "host"); got != want {
+			t.Errorf("CloudProject(%q) = %q, want %q", subject, got, want)
+		}
+	}
+}
+
 func TestPolicyListsEveryProvidersListings(t *testing.T) {
 	listing := exchange.Listing{Where: "stub entry 1", Principal: "stub:listed", Person: "ada@example.com", Project: "ACME", Service: "fleet"}
 	registry, err := identity.NewRegistry([]identity.Provider{

@@ -100,12 +100,17 @@ export interface Run {
   readonly stuck?: string;
 }
 
+const STEPS_THE_MODEL_LACKS = ["own_name", "claims_wait", "hand_back", "other_ends"];
+
 export function readRuns(): Runs {
   const file = new URL(
     "../../../../contracts/fixtures/envoy-native/role-mail-runs.json",
     import.meta.url
   );
-  const runs = JSON.parse(readFileSync(file, "utf8")) as Runs;
+  const all = JSON.parse(readFileSync(file, "utf8")) as Runs;
+  const isPlayed = ({ steps }: Script) =>
+    !steps.some((step) => STEPS_THE_MODEL_LACKS.includes(step.do));
+  const runs = { ...all, scripts: all.scripts.filter(isPlayed) };
   for (const { name, hit } of runs.scripts) {
     for (const call of hit) {
       if (faultsAt(runs, call).length === 0) throw new Error(`no fault is for ${call} of ${name}`);

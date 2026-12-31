@@ -137,7 +137,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
 			if err != nil {
 				w.log.Warn("could not settle the child before admitting its listed todo", "issue", fact.Key, "error", err)
-				w.taskIssues.deferRead(hint)
+				if recorded.StoppedBy != "" {
+					w.taskIssues.deferAdmissionRead(fact.Key)
+				} else {
+					w.taskIssues.deferRead(hint)
+				}
 				continue
 			}
 			if settled {
@@ -145,12 +149,12 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			events, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq)
 			if err != nil {
-				w.log.Warn("could not read whether the stopped child's todo waits for its own event", "issue", fact.Key, "error", err)
-				w.taskIssues.deferRead(hint)
+				w.log.Warn("could not read whether the stopped child's todo waits for its own event; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+				w.taskIssues.deferAdmissionRead(fact.Key)
 				continue
 			}
 			if len(events) > 0 {
-				w.offerListedEvents(ctx, events, hint, func([]intake.IssueHint) { w.taskIssues.deferRead(hint) })
+				w.offerListedEvents(ctx, events, hint, func(rest []intake.IssueHint) { w.taskIssues.deferReplay(rest, hint) })
 				continue
 			}
 		}
@@ -291,18 +295,13 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				mirrored = listed
 			}
 		}
-		// UsesTypedAdmission reads an issue this pass did not ask Dispatch about as native, which is
-		// right for admission. A refill also writes such issues, a closed one for example: each keeps
-		// the blockers its listing shows.
-		asked := blockers.WithNativeAdmission(ctx, func(ctx context.Context, key string) bool {
+		typedOnlyIfAsked := blockers.WithNativeAdmission(ctx, func(ctx context.Context, key string) bool {
 			_, read := keys[key]
 			return read && w.admission.UsesTypedAdmission(ctx, key)
 		})
-		if err := blockers.Reconcile(asked, tx, w.records, w.dispatchProject, mirrored); err != nil {
+		if err := blockers.Reconcile(typedOnlyIfAsked, tx, w.records, w.dispatchProject, mirrored); err != nil {
 			return err
 		}
-		// The catch-up hold comes after the priorities: their WriteIssue derives the phase that
-		// record.CatchesUp reads (workflow.derivedStanding).
 		reconcile := w.admission.Recover
 		if boot {
 			if err := w.holdForCatchUp(ctx, tx); err != nil {
