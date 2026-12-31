@@ -1352,7 +1352,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A Slack message waits unless the listener holds a fresh synced private-project list, or the static user's empty one: a Slack subject names no project that can independently permit its channel.
   That holds for every session, one without a broker token too.
   The followed-topic wake of a stopped session does not wait: it holds none of the message's text, and the relay holds the message itself for the woken session until the list stands.
-  A frame is Slack's where its origin or its topic is a Slack subject (`visible.Copy.OriginFamily`), since the listener can store a copy without its origin.
+  A frame is Slack's where its origin or its topic is a Slack subject (`visible.Copy.OriginFamily`), since the listener can store a copy without its origin, and one whose topic cannot be read counts as Slack's.
   Where no synced list ever comes, as without Dispatch, such a frame is lost when `ENVOY_NOTIFICATIONS` drops it, at 72 hours, and its session is not told, because the expiry record waits by the same rule.
   A recorded frame's origin family is a fact, not an admission decision, so live delivery and expiry use the same private-list rule.
   An earlier build's record has no origin family; until a synced list stands, the reader holds that unknown family as it holds Slack.

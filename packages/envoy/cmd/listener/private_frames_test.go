@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -403,17 +402,13 @@ func TestRecordedPrivateVisibilityUsesTheStoredProjectionError(t *testing.T) {
 		name       string
 		payload    string
 		outer      bool
-		member     visible.Member
 		list       visible.ListState
 		relay      visible.Answer
-		record     visible.Answer
 		readReason string
 	}{
-		{"limited-unconditional", `{"blocked_by":["PUB-3","INFRA-2"],"x":1,"X":2}`, false, visible.LimitedMember, visible.ListWhole, visible.Withheld, visible.Withheld, withheldAmbiguousKey},
-		{"full-unconditional", `{"blocked_by":["PUB-3","INFRA-2"],"x":1,"X":2}`, false, visible.FullMember, visible.ListWhole, visible.Whole, visible.Whole, withheldAmbiguousKey},
-		{"full-unconditional-list-unread", `{"blocked_by":["PUB-3","INFRA-2"],"x":1,"X":2}`, false, visible.FullMember, visible.ListUnread, visible.NotNow, visible.NotNow, withheldAmbiguousKey},
-		{"limited-conditional", `{"blocked_by":["PUB-3","INFRA-2"]}`, true, visible.LimitedMember, visible.ListWhole, visible.Withheld, visible.Cut, ""},
-		{"full-conditional", `{"blocked_by":["PUB-3","INFRA-2"]}`, true, visible.FullMember, visible.ListWhole, visible.Whole, visible.Whole, ""},
+		{"full-unconditional", `{"blocked_by":["PUB-3","INFRA-2"],"x":1,"X":2}`, false, visible.ListWhole, visible.Whole, withheldAmbiguousKey},
+		{"full-unconditional-list-unread", `{"blocked_by":["PUB-3","INFRA-2"],"x":1,"X":2}`, false, visible.ListUnread, visible.NotNow, withheldAmbiguousKey},
+		{"full-conditional", `{"blocked_by":["PUB-3","INFRA-2"]}`, true, visible.ListWhole, visible.Whole, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -432,26 +427,18 @@ func TestRecordedPrivateVisibilityUsesTheStoredProjectionError(t *testing.T) {
 			if row.outer && !slices.Contains(facts.Referenced, "PUB") {
 				t.Fatalf("recorded facts %+v, want the PUB mention", facts)
 			}
-			reader := visible.Reader{Session: payloadSession, Projects: []string{"INFRA"}, RightsKnown: true, Member: row.member, ScopeOpensMail: true}
+			reader := visible.Reader{Session: payloadSession, Projects: []string{"INFRA"}, RightsKnown: true, Member: visible.FullMember, ScopeOpensMail: true}
 			private := relays.private.visibilityList()
 			live := visible.Judge(reader, private, copyScopeOf(payloadSession, subject, subject, data).copied)
-			recorded := visible.RecordedFacts{OriginFamily: visible.OriginFamily(facts.OriginFamily), Projects: facts.Projects, MentionedProjects: facts.Referenced}
-			if facts.ReferencesUnread != "" {
-				recorded.MentionErr = roleframe.ErrUnreadable
+			if live.Answer != row.relay {
+				t.Fatalf("relay answer %d, error %v, want %d", live.Answer, live.Err, row.relay)
 			}
-			answer, err := visible.JudgeRecorded(reader, private, recorded)
-			wantErr := row.readReason != "" && row.record != visible.Whole
-			if live.Answer != row.relay || answer != row.record || (err != nil) != wantErr {
-				t.Fatalf("relay answer %d, error %v; record answer %d, error %v; want %d and %d, record error present %t", live.Answer, live.Err, answer, err, row.relay, row.record, wantErr)
+			want := framePasses()
+			if row.list == visible.ListUnread {
+				want = frameDrops(withheldAmbiguousKey)
 			}
-			if row.member == visible.FullMember {
-				want := framePasses()
-				if row.list == visible.ListUnread {
-					want = frameDrops(withheldAmbiguousKey)
-				}
-				if verdict := relays.expiryVerdict(payloadSession, facts); verdict != want {
-					t.Fatalf("expiry verdict %+v, want %+v for record answer %d, error %v", verdict, want, answer, err)
-				}
+			if verdict := relays.expiryVerdict(payloadSession, facts); verdict != want {
+				t.Fatalf("expiry verdict %+v, want %+v for the live answer %d, error %v", verdict, want, live.Answer, live.Err)
 			}
 		})
 	}

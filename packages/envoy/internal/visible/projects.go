@@ -78,10 +78,8 @@ func unmarkedProjects(text frameprojects.Text) ([]string, error) {
 	return append(contracts.SubjectProjects(text.Topic), event...), nil
 }
 
-const dispatchStartedSubject = "notifications.dispatch.server.started"
-
 func dispatchAnnouncement(subject, topic string, data []byte) bool {
-	if subject != dispatchStartedSubject || topic != dispatchStartedSubject {
+	if subject != contracts.DispatchServerStartedSubject || topic != contracts.DispatchServerStartedSubject {
 		return false
 	}
 	raw, present, err := roleframe.Field(data, "payload")

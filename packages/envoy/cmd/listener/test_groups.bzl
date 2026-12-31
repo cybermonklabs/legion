@@ -905,6 +905,7 @@ GROUPS = [
         "TestAMarkedSendWithKeepForReachesItsLiveTargetWhileTheSessionsCopyIsBehind",
         "TestAMessageNATSCannotTakeWholeIs413BeforeTheBusIsAskedWhateverIsLeftOfTheDeadline",
         "TestAMessageOnATopicTheSessionNeverFollowedWakesNothing",
+        "TestAMessageThatCannotBeCutIsNotHeldForAWake",
         "TestAMessageTheSessionPublishedItselfWakesNothing",
         "TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemon",
         "TestAMissingBucketDoesNotHideAnotherFailureFromHealthz",

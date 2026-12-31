@@ -193,6 +193,7 @@ func TestJudge(t *testing.T) {
 	quoting := issueCopy(t, "INFRA", "comment.created",
 		`{"id":"c1","author":{"kind":"user","id":"alice"},"body":"a plain reply","reply_block":{"node":"comment/1#b2","block_id":"b2","text":"a quoted secret"}}`)
 	child := issueCopy(t, "PUB", "child.status", `{"child_key":"PRIV-2","from":"todo","to":"done"}`)
+	twoTopics := on(ownSubject, []byte(`{"topic":"`+ownSubject+`","topic":"`+slackLane+`","source":"slack","payload":"a text"}`))
 	ambiguous := on(infra.frame.Subject(), []byte(`{"topic":"`+infra.frame.Subject()+`","Topic":"`+priv.frame.Subject()+`"}`))
 	doubled := func(copied Copy) Copy {
 		return on(copied.frame.Subject(), append(bytes.TrimSuffix(bytes.Clone(copied.text.Data), []byte("}")), `,"x":1,"X":2}`...))
@@ -207,7 +208,7 @@ func TestJudge(t *testing.T) {
 		return on(teamLane, envelope(t, teamLane, "dispatch", issueEvent(project, "issue.updated", payload)))
 	}
 	merged := plain(t, mergeState, "github")
-	started := on(dispatchStartedSubject, envelope(t, dispatchStartedSubject, "dispatch", `{"commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`))
+	started := on(contracts.DispatchServerStartedSubject, envelope(t, contracts.DispatchServerStartedSubject, "dispatch", `{"commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`))
 	instruction := func(session string) Copy {
 		subject, err := native.AgentInputSubject("infra", session, native.AgentInputInstruction)
 		if err != nil {
@@ -264,6 +265,8 @@ func TestJudge(t *testing.T) {
 			copied: on(ownSubject, smallCopy(t, directPost(t, reads, nil))), want: Whole},
 		{name: "direct-message-to-another-session", reader: full("INFRA"), list: listed,
 			copied: on(ownSubject, directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
+		{name: "direct-message-to-another-session-list-unread", reader: full("INFRA"), list: unlisted,
+			copied: on(ownSubject, directMessage(t, other)), want: NotNow},
 		{name: "direct-message-on-another-sessions-subject", reader: full("INFRA"), list: listed,
 			copied: on(contracts.LegacyAgentSubject(other), directMessage(t, reads)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
 		{name: "dispatch-form-of-an-own-project-list-unread", reader: full("INFRA"), list: unlisted, copied: formed("INFRA", reads), want: Whole},
@@ -318,7 +321,8 @@ func TestJudge(t *testing.T) {
 		{name: "github-event-list-partial", reader: full("INFRA"), list: partial, copied: github, want: Whole},
 		{name: "private-project-list-absent", reader: full("INFRA"), list: absent, copied: priv, want: Whole},
 		{name: "github-event-list-absent", reader: full("INFRA"), list: absent, copied: github, want: Whole},
-		{name: "ambiguous-text-list-absent", reader: full("INFRA"), list: absent, copied: ambiguous, want: Whole},
+		{name: "ambiguous-text-list-absent", reader: full("INFRA"), list: absent, copied: ambiguous, want: NotNow},
+		{name: "ambiguous-text-no-project-private", reader: full("INFRA"), list: allPublic, copied: ambiguous, want: Whole},
 		{name: "private-project-rights-unread", reader: rightsUnread(), list: listed, copied: priv, want: NotNow},
 		{name: "public-project-rights-unread", reader: rightsUnread(), list: listed, copied: pub, want: Whole},
 		{name: "ambiguous-text", reader: full("INFRA"), list: listed, copied: ambiguous, want: Withheld, err: roleframe.ErrAmbiguousKey},
@@ -348,6 +352,8 @@ func TestJudge(t *testing.T) {
 		{name: "slack-topic-on-own-subject", reader: full("INFRA"), list: listed, copied: about(slackLane), want: Whole},
 		{name: "slack-topic-on-own-subject-list-absent", reader: full("INFRA"), list: absent, copied: about(slackLane), want: NotNow},
 		{name: "slack-source-on-own-subject-list-absent", reader: full("INFRA"), list: absent, copied: plain(t, ownSubject, "slack"), want: Whole},
+		{name: "two-topics-on-own-subject", reader: full("INFRA"), list: allPublic, copied: twoTopics, want: Whole},
+		{name: "two-topics-on-own-subject-list-absent", reader: full("INFRA"), list: absent, copied: twoTopics, want: NotNow},
 		{name: "team-topic-list-absent", reader: full("INFRA"), list: absent, copied: team, want: Whole},
 		{name: "meeting-list-absent", reader: full("INFRA"), list: absent, copied: meeting, want: Whole},
 
@@ -490,8 +496,39 @@ func TestAWakeForSlackWaitsForNoList(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			if got := JudgeWake(full("INFRA"), row.list, row.copied); got != row.want {
+			if got, _ := JudgeWake(full("INFRA"), row.list, row.copied); got != row.want {
 				t.Errorf("answer %d, want %d", got, row.want)
+			}
+		})
+	}
+}
+
+func TestAWakeHasTheAnswerOfItsCopy(t *testing.T) {
+	t.Parallel()
+	listed, allPublic := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}, PrivateList{State: ListWhole}
+	uncuttable, record := issueCopy(t, "INFRA", "issue.updated", `{"x":1,"X":2}`), recordCopy(t, planOfPriv, `{}`)
+	for _, row := range []struct {
+		name   string
+		reader Reader
+		list   PrivateList
+		copied Copy
+		want   Answer
+		err    error
+	}{
+		{"uncuttable-list-unread", full("INFRA"), PrivateList{}, uncuttable, NotNow, roleframe.ErrAmbiguousKey},
+		{"uncuttable-private-project", full("INFRA"), listed, uncuttable, Withheld, roleframe.ErrAmbiguousKey},
+		{"uncuttable-no-project-private", full("INFRA"), allPublic, uncuttable, Whole, nil},
+		{"private-name-outside-the-list", full("INFRA"), allPublic, record, Withheld, nil},
+		{"private-name-in-the-rights", full("INFRA", "PRIV"), allPublic, record, Whole, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := JudgeWake(row.reader, row.list, row.copied)
+			if got != row.want || !errors.Is(err, row.err) {
+				t.Errorf("answer %d, error %v, want %d, %v", got, err, row.want, row.err)
+			}
+			if copied := Judge(row.reader, row.list, row.copied); got != copied.Answer || !errors.Is(err, copied.Err) {
+				t.Errorf("answer %d, error %v; the copy has %d, %v", got, err, copied.Answer, copied.Err)
 			}
 		})
 	}

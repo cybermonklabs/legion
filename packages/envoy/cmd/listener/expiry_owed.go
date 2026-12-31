@@ -376,7 +376,7 @@ func (m *sessionRelays) expiryAnswerMarked(sessionID string) bool {
 	return held && record.Expiry != nil && record.Expiry.Told
 }
 
-func (m *sessionRelays) expiryAnswerCounts(sessionID string, key session.ExpiryKey) bool {
+func (m *sessionRelays) expiryAnswerCountsLocked(sessionID string, key session.ExpiryKey) bool {
 	record, held := m.cfg.known.Get(sessionID)
 	return held && (record.Expiry.AnswerCounts(key) || record.Expiry.Unsettled() && m.lastOldAnswerLocked(sessionID, key))
 }

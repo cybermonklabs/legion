@@ -2,8 +2,6 @@
 # package: ./internal/visible/
 # must fail: TestRecordedVisibility/limited-uncuttable-no-project-private
 # must fail: TestRecordedUncuttableTextAgreesWithRelay/limited
-# package: ./cmd/listener/
-# must fail: TestRecordedPrivateVisibilityUsesTheStoredProjectionError/limited-unconditional
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -314,6 +314,9 @@

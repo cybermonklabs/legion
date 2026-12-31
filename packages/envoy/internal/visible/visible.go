@@ -146,7 +146,8 @@ func (p PrivateList) sightOf(origin OriginFamily) sight {
 type OriginFamily string
 
 const (
-	// SlackOrigin is a message of Slack. It waits until the list of private projects is whole.
+	// SlackOrigin is a message of Slack, or one whose topic cannot be read. It waits until the list of
+	// private projects is whole.
 	SlackOrigin OriginFamily = "slack"
 	// OtherOrigin is every other message. A record without a word waits as one of Slack does.
 	OtherOrigin OriginFamily = "other"
@@ -184,9 +185,10 @@ func CopyOf(frame copyrules.StoredFrame, origin string) Copy {
 func (c Copy) Text() frameprojects.Text { return c.text }
 
 // OriginFamily returns SlackOrigin for a copy whose origin or whose topic is one of Slack's. The topic
-// counts because a copy can be stored without its origin (bus.OriginNamesMore).
+// counts because a copy can be stored without its origin (bus.OriginNamesMore), and one that cannot be
+// read counts as Slack's.
 func (c Copy) OriginFamily() OriginFamily {
-	if contracts.VisibilityEventFamily(c.origin) == contracts.SlackEvents || contracts.VisibilityEventFamily(c.text.Topic) == contracts.SlackEvents {
+	if c.text.TopicErr != nil || contracts.VisibilityEventFamily(c.origin) == contracts.SlackEvents || contracts.VisibilityEventFamily(c.text.Topic) == contracts.SlackEvents {
 		return SlackOrigin
 	}
 	return OtherOrigin
@@ -223,11 +225,12 @@ func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
 	return judgeCopy(reader, private, copied, private.sightOf(copied.OriginFamily()))
 }
 
-// JudgeWake says whether reader may be woken for copied now. It is the answer of Judge, but a message of
-// Slack does not wait for the list of private projects: a wake holds none of the text, and the copy is
-// judged again before the session gets it.
-func JudgeWake(reader Reader, private PrivateList, copied Copy) Answer {
-	return judgeCopy(reader, private, copied, seen).Answer
+// JudgeWake says whether reader may be woken for copied now. It has the answer and the error of Judge, but
+// a message of Slack does not wait for the list of private projects: a wake holds none of the text, and the
+// copy is judged again before the session gets it. An error with NotNow means what Verdict.Err says.
+func JudgeWake(reader Reader, private PrivateList, copied Copy) (Answer, error) {
+	verdict := judgeCopy(reader, private, copied, seen)
+	return verdict.Answer, verdict.Err
 }
 
 func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Verdict {
@@ -291,7 +294,9 @@ func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Ve
 //
 // Private is what Copy.PrivateName returned, and nil for a copy without a private name.
 //
-// Projects are those of the copy's subjects and text, and ProjectErr says why they could not be read.
+// Projects are those of the copy's subjects and text, and ProjectErr says why they could not be read. A
+// refusal of copyrules.ReadStoredFrame counts there as any other error, so a full member's record is Whole
+// for it where no project is private. Judge withholds such a message always, so a caller keeps no record of one.
 // MentionedProjects are the other projects that the text speaks of. MentionErr is an error found while
 // reading mentions with every project visible, not one found only when hiding a mention.
 //
@@ -302,7 +307,8 @@ func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Ve
 // without one of them. Undelivered are the projects of the event that a notice says reached no session. In
 // both lists a project that the event does not tell stands as "", and the event's own project is left out.
 //
-// OriginFamily is that of the copy. A record without it can be one of Slack's, so it waits as one.
+// OriginFamily is that of the copy. A record without it can be one of Slack's, so it waits as one. It does not
+// count beside Private: the project of the name decides, and the record does not wait as one of Slack.
 type RecordedFacts struct {
 	OriginFamily      OriginFamily
 	Private           *PrivateName

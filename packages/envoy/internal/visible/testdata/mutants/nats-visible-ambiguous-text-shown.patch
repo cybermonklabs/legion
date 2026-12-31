@@ -2,7 +2,7 @@
 # package: ./internal/visible/
 # must fail: TestJudge/ambiguous-text
 # must fail: TestJudge/direct-message-to-another-session
-# must fail: TestJudge/ambiguous-text-list-unread
+# must fail: TestJudge/direct-message-to-another-session-list-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -294,9 +294,6 @@
