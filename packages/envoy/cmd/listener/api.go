@@ -4010,10 +4010,6 @@ func knownRecordUnsettled(err error) bool {
 	return err != nil && !storeAnswer(err) && !errors.Is(err, session.ErrRecordWrittenSince) && !errors.Is(err, session.ErrKnownSessionsUnavailable)
 }
 
-func proofMetadataContext(d *listenerDeps, r *http.Request, final time.Time) (context.Context, context.CancelFunc) {
-	return boundedUntil(d, r, knownRecordLeaderRead, final)
-}
-
 func boundedUntil(d *listenerDeps, r *http.Request, bound time.Duration, final time.Time) (context.Context, context.CancelFunc) {
 	ends := d.clk().Now().Add(bound)
 	if final.Before(ends) {
@@ -4100,7 +4096,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		return false, landed
 	}
 	if err == nil && d.known != nil && record.KeyThumbprint != "" {
-		bucketCtx, cancelBucket := proofMetadataContext(d, r, final)
+		bucketCtx, cancelBucket := boundedUntil(d, r, knownRecordLeaderRead, final)
 		bucket := d.known.RegistrationBucket(bucketCtx, admission)
 		cancelBucket()
 		if bucket != "" {
