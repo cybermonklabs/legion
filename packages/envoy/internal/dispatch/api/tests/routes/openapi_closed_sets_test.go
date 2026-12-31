@@ -103,18 +103,20 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	otherNames := map[string]string{"IssueStateInput.state": "status", "WorkflowStatus.value": "status"}
 	listsOfTheirOwn := map[string]bool{"InvocationStep.state": true, "IssueCloseState.state": true}
 	alsoLists := map[string]any{
-		"InboxThreadFilters.urgency":    core.QueryNone,
-		"CreateMessageInput.urgency":    nil,
-		"EditAskV2Input.urgency":        nil,
-		"EditAskPreflightInput.urgency": nil, // TestAnEditPreflightTakesANullUrgencyAsThePatchDoes sends it and keeps the urgency.
-		"PatchIssueV2Input.status":      nil,
+		"InboxThreadFilters.urgency": core.QueryNone,
+		"CreateMessageInput.urgency": nil,
+		"EditAskV2Input.urgency":     nil,
+		"PatchIssueV2Input.status":   nil,
 	}
+	// A member that describes the same field of a write as another member lists what that one lists.
+	// The edit preflight checks the edit that the PATCH sends, so it takes the urgencies the PATCH takes.
+	sameAs := map[string]string{"EditAskPreflightInput.urgency": "EditAskV2Input.urgency"}
 
 	documents, err := testserver.RenderedOpenAPI()
 	if err != nil {
 		t.Fatalf("render the documents: %v", err)
 	}
-	seen, offered, listing := map[string]bool{}, map[string]bool{"": true}, map[string]int{}
+	seen, offered, listing, listedOf := map[string]bool{}, map[string]bool{"": true}, map[string]int{}, map[string][]any{}
 	readMembers := func(path string, node map[string]any) {
 		enum, _ := node["enum"].([]any)
 		for _, entry := range enum {
@@ -142,6 +144,10 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 			}
 			seen[key] = true
 			listed, _ := member["enum"].([]any)
+			listedOf[key] = listed
+			if _, mirrors := sameAs[key]; mirrors {
+				continue
+			}
 			want := openAPIEnumOf(set.values)
 			if also, more := alsoLists[key]; more {
 				want = append(want, also)
@@ -170,7 +176,12 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		}
 		apitest.WalkOpenAPI(tree, "", readMembers)
 	}
-	for _, keys := range []iter.Seq[string]{maps.Keys(openAPIMembersOfOtherSets), maps.Keys(otherNames), maps.Keys(listsOfTheirOwn), maps.Keys(alsoLists)} {
+	for key, other := range sameAs {
+		if len(listedOf[other]) == 0 || !slices.Equal(listedOf[key], listedOf[other]) {
+			t.Errorf("%s lists %v, want what %s lists, %v", key, listedOf[key], other, listedOf[other])
+		}
+	}
+	for _, keys := range []iter.Seq[string]{maps.Keys(openAPIMembersOfOtherSets), maps.Keys(otherNames), maps.Keys(listsOfTheirOwn), maps.Keys(alsoLists), maps.Keys(sameAs)} {
 		for key := range keys {
 			if !seen[key] {
 				t.Errorf("the documents have no string member %s, which this test names", key)

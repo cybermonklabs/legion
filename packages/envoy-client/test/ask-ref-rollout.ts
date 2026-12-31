@@ -372,6 +372,31 @@ try {
         }
       );
       await check(
+        "the candidate CLI's reword of a standalone ask, named by its bare ID, at a named delete count keeps the reference and picture",
+        async () => {
+          const { key, id, route, target, picture } = await openPictured(
+            "Reword at a named delete count"
+          );
+          const changed = join(work, `${key}-reword.md`);
+          await Bun.write(changed, afterWording);
+          await good(
+            candidate,
+            "edit-ask",
+            "--ask",
+            id,
+            "--question-file",
+            changed,
+            "--delete-count",
+            "0"
+          );
+          const { ask } = await api("GET", route);
+          assert.equal(
+            ask.question,
+            `${afterWording}\n\nRef: ${target}\n\n${picture("north-buoy")}`
+          );
+        }
+      );
+      await check(
         "the candidate CLI's --image with wording its picture line takes past 1,000 units edits the ask",
         async () => {
           const { key, id, route, target, picture } = await openPictured(
@@ -505,7 +530,7 @@ try {
       await stack.stop();
     }
   }
-  assert.equal(count, 19, "UNKNOWN: some rollout cases did not run");
+  assert.equal(count, 21, "UNKNOWN: some rollout cases did not run");
   assert.deepEqual(failures, []);
 } finally {
   await rm(work, { recursive: true, force: true });

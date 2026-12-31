@@ -651,12 +651,17 @@ async function prepareEdit(
   const urgency = askUrgency(args);
   const given = optionalNumber(args, "delete_count");
   const { id, read } = await resolveAskArgument(tool, args, client, sessionId);
-  // A named delete_count is the count of the document that holds the ask's block. Such an ask
-  // takes its reference and pictures from the block, so a reword made at a count carries none
-  // from its stored question and reads nothing for it.
+  // A named delete_count is the count of the document that holds the ask's block, so the edit
+  // reads no document for a newer one. It still reads the ask when the edit rewords it or changes
+  // its reference or pictures: a standalone ask's stored question holds the reference and picture
+  // lines an older server keeps only if the new wording carries them, and the count says nothing
+  // about whether the ask is block-backed.
   const current =
     read?.ask ??
-    (given === undefined || ref !== undefined || pictureChange !== undefined
+    (given === undefined ||
+    question !== undefined ||
+    ref !== undefined ||
+    pictureChange !== undefined
       ? (await client.getAsk(id)).ask
       : undefined);
   const block = current?.block_artifact?.id;

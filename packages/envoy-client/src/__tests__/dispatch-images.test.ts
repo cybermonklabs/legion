@@ -1468,6 +1468,22 @@ describe("asks check their pictures before any upload", () => {
     expect(server.patched[0]?.question).toBe(`${REWORDED}\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`);
   });
 
+  test("edit-ask of a standalone ask at a named delete count still carries its stored reference and picture lines", async () => {
+    // An older server takes a count on a standalone ask and stores the new wording whole.
+    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`);
+
+    await run(
+      "dispatch_edit_ask",
+      { ask: ASK_ID, question: REWORDED, delete_count: 0 },
+      server.fetchImpl
+    );
+
+    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, `PATCH ${ASK_ROUTE}`]);
+    expect(server.patched).toMatchObject([
+      { question: `${REWORDED}\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`, delete_count: 0 },
+    ]);
+  });
+
   test("an edit Dispatch refuses after the uploads names each picture version it stored", async () => {
     const server = editDispatch("Which route is open now?", {
       listed: [EDIT_PREFLIGHT_ROUTE],
