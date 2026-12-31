@@ -48,9 +48,12 @@ type liveTaskRequest struct {
 	readiness           int64
 }
 
+// liveTaskAttempt is one task attempt a team took; report is the receipt of the report its worker sent, which the
+// workflow snapshot answers as the attempt's report (reportTask).
 type liveTaskAttempt struct {
 	id, task, team, previous string
 	launches                 []*liveTaskLaunch
+	report                   *report.Receipt
 }
 
 // liveTaskLaunch is one workflow_run_launches row of a task attempt, as ConfirmTaskLaunch writes it.
@@ -171,8 +174,8 @@ func (b *liveDispatch) childOpenLocked(child string) bool {
 	return !held || issue.status != record.DoneStatus
 }
 
-// needsMetLocked says whether each task a slot needs stands: a delegation once its child closed. The board holds no
-// task reports, so a task that needs another role's task waits.
+// needsMetLocked says whether each task a slot needs stands: a delegation once its child closed. No seeded task needs
+// another role's task, so the board reads no task report for a need.
 func (b *liveDispatch) needsMetLocked(work *liveTaskWork, slot *liveTaskSlot) bool {
 	for _, need := range slot.task.Needs {
 		i := slices.IndexFunc(work.plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == need })
@@ -218,8 +221,11 @@ func (b *liveDispatch) taskSlotReadyLocked(key string, work *liveTaskWork, slot 
 		slot.task.ChildIssue == "" && b.needsMetLocked(work, slot)
 }
 
-func (b *liveDispatch) taskSlotLaunchReadyLocked(key string, slot *liveTaskSlot) bool {
-	return b.issues[key].status != record.DoneStatus && slot.attempt != ""
+// taskSlotLaunchReadyLocked answers launch_ready as workflowstore LaunchAllowed does (task_custody.go:313-326): the
+// open issue's current attempt may confirm a launch until it holds a report.
+func (b *liveDispatch) taskSlotLaunchReadyLocked(key string, work *liveTaskWork, slot *liveTaskSlot) bool {
+	held := work.attempt(slot.attempt)
+	return b.issues[key].status != record.DoneStatus && held != nil && held.report == nil
 }
 
 // taskSnapshotLocked sets plan, tasks, attempts, parent and children of a workflow snapshot from the task custody
@@ -245,7 +251,7 @@ func (b *liveDispatch) taskSnapshotLocked(key string, snapshot map[string]any) {
 	for _, slot := range work.slots {
 		answered := dispatch.WorkflowTaskSlot{ID: slot.task.ID, Key: liveTaskSlotKey(slot.task), Role: slot.task.Role,
 			ReadinessRevision: slot.readiness, Attempt: slot.attempt, ClosedAt: slot.closedAt,
-			Ready: b.taskSlotReadyLocked(key, work, slot), LaunchReady: b.taskSlotLaunchReadyLocked(key, slot)}
+			Ready: b.taskSlotReadyLocked(key, work, slot), LaunchReady: b.taskSlotLaunchReadyLocked(key, work, slot)}
 		if held := work.attempt(slot.attempt); held != nil {
 			answered.TeamRun = held.team
 		}
@@ -282,6 +288,9 @@ func (b *liveDispatch) taskSnapshotLocked(key string, snapshot map[string]any) {
 			"independent_for": []any{}, "findings": []any{}}
 		if attempt.previous != "" {
 			answered["previous_attempt"] = attempt.previous
+		}
+		if attempt.report != nil {
+			answered["report"] = *attempt.report
 		}
 		attempts = append(attempts, answered)
 	}
@@ -627,6 +636,66 @@ func (a *liveTaskAttempt) latest() *liveTaskLaunch {
 	return a.launches[len(a.launches)-1]
 }
 
+// reportTask holds the report the worker of the role's task of key sends from its current launch, as Dispatch
+// accepts a task report on an open issue: bound to the current attempt's latest launch, which holds a session and a
+// placement and is not retired (envoy dispatch/api/workflow_tasks.go:1326-1338), with its summary (:1356-1358), and
+// kept as a receipt of status accepted that names the issue, the attempt as its run, the launch and its session
+// (api/workflow_reports.go:1115). Dispatch keeps a report on a closed issue as historical (workflow_tasks.go:1334),
+// which this board does not model, so it takes none. The snapshot answers the receipt as the attempt's report, so the
+// attempt may confirm no launch (workflowstore/task_custody.go:318). The board stores the workflow.report.accepted
+// event that names the run and the receipt (workflow_reports.go:1156) at the issue's next revision and returns it with
+// its event id, for the caller to publish as Dispatch's broker does.
+func (b *liveDispatch) reportTask(key, role string) (report.Receipt, json.RawMessage, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	work := b.taskWork[key]
+	if work == nil {
+		b.t.Fatalf("report the %s task of %s, an issue whose plan the board holds no task of", role, key)
+	}
+	if b.issues[key].status == record.DoneStatus {
+		b.t.Fatalf("report the %s task of %s, a closed issue, whose report Dispatch keeps as historical", role, key)
+	}
+	if _, fed := b.fed[key]; !fed {
+		b.t.Fatalf("report the %s task of %s, whose log the board does not feed", role, key)
+	}
+	i := slices.IndexFunc(work.slots, func(slot *liveTaskSlot) bool { return slot.task.Role == role && slot.task.ChildIssue == "" })
+	if i < 0 {
+		b.t.Fatalf("report the %s task of %s, whose plan holds no task of that role", role, key)
+	}
+	attempt := work.attempt(work.slots[i].attempt)
+	if attempt == nil || attempt.report != nil {
+		b.t.Fatalf("report the %s task of %s: no current attempt without a report holds it (%+v)", role, key, attempt)
+	}
+	launch := attempt.latest()
+	if launch == nil || launch.retired || launch.session == "" || launch.bindingID == "" {
+		b.t.Fatalf("report the %s task of %s: attempt %s holds no bound launch with a session (%+v)", role, key, attempt.id, launch)
+	}
+	receipt := report.Receipt{ID: fmt.Sprintf("00000000-0000-4000-8002-%012d", len(b.reportReceipts)+1), Issue: key, Run: attempt.id,
+		Launch: launch.number, Session: launch.session, Status: report.Accepted,
+		Facts: report.Facts{Summary: "The " + role + " task of " + key + " is done."}}
+	attempt.report = &receipt
+	b.reportReceipts[receipt.ID] = receipt
+	b.latestReports["/api/v2/issues/"+key+"/runs/"+attempt.id] = receipt.ID
+	issue := b.issues[key]
+	issue.listedSeq = b.lastSeq(key) + 1
+	b.issues[key] = issue
+	actor := map[string]string{"kind": "session", "id": launch.session}
+	payload := map[string]any{"run": attempt.id, "receipt": receipt.ID}
+	if len(b.retained[key]) > 0 || b.retainedWrites[key] {
+		b.keepEvent(key, issue.listedSeq, report.Event, actor, payload)
+	}
+	id := b.nextEventIDLocked()
+	raw, err := json.Marshal(map[string]any{
+		"id": id, "issue_key": key, "project": b.project, "seq": issue.listedSeq, "type": report.Event,
+		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": payload,
+	})
+	if err != nil {
+		b.t.Fatalf("encode the report event of %s: %v", key, err)
+	}
+	b.putEvent(key, id, raw)
+	return receipt, raw, fmt.Sprintf("dispatch-%d", id)
+}
+
 // confirmTaskLaunchLocked answers PUT /api/v2/issues/{key}/runs/{attempt}/launches/{number} with a team_run as
 // Dispatch's bindTaskLaunch and ConfirmTaskLaunch do (workflow_tasks.go:840, task_custody.go:828): the current
 // attempt of the team that holds a launch-ready slot binds its next launch at the slot's readiness revision, in the
@@ -663,7 +732,7 @@ func (b *liveDispatch) confirmTaskLaunchLocked(key string, work *liveTaskWork, a
 	case b.issues[key].status == record.DoneStatus:
 		answerRefusal(w, http.StatusConflict, "ISSUE_CLOSED", "issue "+key+" is closed")
 		return
-	case !b.taskSlotLaunchReadyLocked(key, slot):
+	case !b.taskSlotLaunchReadyLocked(key, work, slot):
 		liveTaskConflict(w, "the task may not launch")
 		return
 	}
@@ -738,7 +807,7 @@ func (b *liveDispatch) authorizeTaskLaunchLocked(key string, work *liveTaskWork,
 		answerRefusal(w, http.StatusForbidden, "RUN_REPORT_FORBIDDEN", "the caller does not hold the launch")
 		return
 	}
-	if !b.taskSlotLaunchReadyLocked(key, slot) {
+	if !b.taskSlotLaunchReadyLocked(key, work, slot) {
 		liveTaskConflict(w, "the task may not launch")
 		return
 	}

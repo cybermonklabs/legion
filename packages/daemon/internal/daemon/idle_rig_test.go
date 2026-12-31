@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"k8s.io/client-go/util/flowcontrol"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -125,6 +126,8 @@ type idleRigOptions struct {
 	Parents                  map[string]string
 	reviewedPulls            []string
 	StageBound               time.Duration
+	// MergingRole names the role whose task merges its issue's pull request in each plan selectTaskPlans holds.
+	MergingRole claim.Role
 }
 
 type idleRigSeed struct {
@@ -225,6 +228,10 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	}
 	if options.workspaces {
 		rig.work = newIdleRigWorkspaces(t, keys)
+		rig.pods.workspaceOf = func(pod string) (string, bool) {
+			live, ok := rig.work.running(pod)
+			return live.dir, ok
+		}
 		rig.agents.setWorkspaces(func(pod string) (idleRigWorkspaceAnswer, bool) {
 			for _, seeded := range rig.issues {
 				if seeded.key == pod {
@@ -998,12 +1005,35 @@ func (r *idleWakeRig) selectTaskPlans() {
 				continue
 			}
 			tasks = append(tasks, dispatch.WorkflowTask{ID: string(role), BlockID: string(role), Role: string(role), Agent: string(role),
-				Type: string(roles[string(role)].Type), Needs: slices.Clone(needs), Merges: new(false)})
+				Type: string(roles[string(role)].Type), Needs: slices.Clone(needs), Merges: new(role == r.options.MergingRole)})
 		}
 		if len(tasks) > len(needs) {
 			r.board.selectTaskPlan(issue.key, tasks)
 		}
 	}
+}
+
+// reportTask stands the role of issue as done with its task: the board holds the report its worker sends
+// (liveDispatch.reportTask), Dispatch's broker publishes its workflow.report.accepted event, and the daemon drops the
+// task's delivery. Only that report lets another delivery reach the worker: the claim keeps its task-launch delivery
+// for the life of the launch and refuses every other delivery while it does (supervise/delivery.go:396-397,
+// 1612-1614). The daemon reads the issue's workflow on each Dispatch notification of the issue (task_reconcile.go
+// reconcile), and drops a confirmed task delivery whose attempt's report stands once its worker is out of a turn
+// (task_launch_delivery.go:37-52). So the report waits until the claim is idle with its role's own taken task, and
+// the wait after it reads the drop itself: the claim holds no delivery.
+func (r *idleWakeRig) reportTask(issue idleRigIssue) {
+	r.t.Helper()
+	token := r.token(issue)
+	idleRigEventually(r.t, fmt.Sprintf("the %s of %s idle with its own taken task, to report it", issue.role, issue.key), func() bool {
+		c, ok := r.claimsByToken()[token]
+		return ok && c.Pending != nil && idleRigNoUntakenTask(c, issue, issue.role) && claimHeldIn(c, supervise.StateIdle, r.api.stored(token))
+	})
+	receipt, event, eventID := r.board.reportTask(issue.key, string(issue.role))
+	r.publish("notifications.dispatch.issue."+issue.key+"."+report.Event, "dispatch", eventID, string(event))
+	idleRigEventually(r.t, fmt.Sprintf("the daemon dropping the delivery of the %s task of %s, whose report %s Dispatch holds", issue.role, issue.key, receipt.ID), func() bool {
+		c, ok := r.claimsByToken()[token]
+		return ok && c.Pending == nil
+	})
 }
 
 // awaitChildrenWait checks that no role of a parent works while its children are open. The parent's selected plan
