@@ -3,7 +3,7 @@ package routing
 import (
 	"reflect"
 
-	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
 )
 
 // PageQuery is the part of a list's query that names a page of it.

@@ -7,10 +7,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 )
 
 func TestTheDeleteMarkHookSendsOneSignalForItsMark(t *testing.T) {

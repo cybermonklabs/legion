@@ -21,14 +21,14 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/config"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/linequery"
-	"github.com/sjawhar/envoy/internal/listenertest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/config"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/linequery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/listenertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const (

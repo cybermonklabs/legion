@@ -13,13 +13,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 )
 
 func TestTheCredentialStateAnswersItsOwnRecordAlone(t *testing.T) {

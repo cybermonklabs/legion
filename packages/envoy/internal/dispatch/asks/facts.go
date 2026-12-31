@@ -8,14 +8,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // Facts are what a request that names an ask must know of it before it answers or writes.

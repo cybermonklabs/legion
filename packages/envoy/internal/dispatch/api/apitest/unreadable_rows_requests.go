@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 const UnreadableRowSession = "session-fedcba9876543210"

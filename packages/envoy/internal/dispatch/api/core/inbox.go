@@ -5,15 +5,15 @@ import (
 
 	"strings"
 
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	askroutes "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/routes"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/usecases/asking"
 )
 
 type InboxAsk struct {

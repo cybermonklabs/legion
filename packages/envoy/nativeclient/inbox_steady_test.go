@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 type steadyAnswer struct {

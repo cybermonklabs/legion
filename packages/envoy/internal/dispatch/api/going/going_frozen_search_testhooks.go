@@ -9,7 +9,7 @@ import (
 
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
 )
 
 var errGoingQuestionNotFrozen = errors.New("the frozen search holds no answer for this question")

@@ -37,7 +37,7 @@ go_library(
         "source_maps.go",
         "v2_misc.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/platform",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/platform",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

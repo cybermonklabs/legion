@@ -6,8 +6,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func RegisterProcess(t *testing.T, database *store.Store, build string, ageSeconds float64) string {

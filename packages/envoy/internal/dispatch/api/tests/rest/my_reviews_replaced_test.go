@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 func replacedMyReviews(t *testing.T, served *api.ServerForTest, login string, filters ownhistory.Filters, limit, offset int) core.MyReviewsRead {

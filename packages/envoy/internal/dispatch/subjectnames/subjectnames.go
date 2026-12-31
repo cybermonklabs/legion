@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // RoleTopic is the topic that Dispatch sends to role on. Each sender takes it from here, so that the

@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/roleresolution"
 )
 
 func owedExpiry(t *testing.T, database *store.Store, eventID int64, role string, attempt int, sequence uint64, next *time.Duration) {

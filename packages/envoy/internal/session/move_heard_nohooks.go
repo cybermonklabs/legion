@@ -2,6 +2,6 @@
 
 package session
 
-import "github.com/sjawhar/envoy/internal/kvwatch"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 
 func (c sessionCache) hear(entry kvwatch.Entry) { c.apply(entry) }

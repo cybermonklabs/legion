@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
 func NewCarryRig(t *testing.T, verification string) *MarksRig {

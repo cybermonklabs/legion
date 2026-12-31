@@ -10,7 +10,7 @@ go_library(
         "tx.go",
     ],
     embedsrcs = glob(["migrations/**"]),  # keep
-    importpath = "github.com/sjawhar/envoy/internal/cipher/logindb",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/logindb",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/store",

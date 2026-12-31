@@ -5,15 +5,15 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/treelifecycle"
 )
 
 func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testing.T) {

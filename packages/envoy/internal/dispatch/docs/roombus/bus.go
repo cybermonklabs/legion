@@ -12,9 +12,9 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 const (

@@ -17,16 +17,16 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
 const pastServerClocks = 10 * time.Second

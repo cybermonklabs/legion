@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
 type ApproveOnlyVersion struct {

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 func TestProjectReleaseMissingReaderKeepsOnlyObservedWorkEvidence(t *testing.T) {

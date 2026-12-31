@@ -9,12 +9,12 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
 func olderBuildsJobConsumer() natsgo.ConsumerConfig {

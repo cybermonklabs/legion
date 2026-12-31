@@ -4,9 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {

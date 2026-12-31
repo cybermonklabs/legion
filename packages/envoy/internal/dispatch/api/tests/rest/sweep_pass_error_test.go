@@ -14,13 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) {

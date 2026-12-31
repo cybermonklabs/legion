@@ -5,10 +5,10 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/weborigin"
 )
 
 type githubBootConfig struct {

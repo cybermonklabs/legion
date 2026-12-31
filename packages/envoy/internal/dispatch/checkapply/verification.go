@@ -4,8 +4,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 // VerificationBasis is what a joined approval proves of an issue's Verification: the document

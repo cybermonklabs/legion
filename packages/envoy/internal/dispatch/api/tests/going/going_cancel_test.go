@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/going"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
+	apiMoveGoing "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
 type heldCardAnswerer struct {

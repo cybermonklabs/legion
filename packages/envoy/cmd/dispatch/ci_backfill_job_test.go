@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 //go:embed ci-backfill-job.jq

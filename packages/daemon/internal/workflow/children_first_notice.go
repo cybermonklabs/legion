@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	coreworkflow "github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 const ChildrenFirstNoticeKind = record.NoticeKind("children-first")

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/githubreceipts"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/githubreceipts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {

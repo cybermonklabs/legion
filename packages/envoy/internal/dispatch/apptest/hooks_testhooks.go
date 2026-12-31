@@ -3,7 +3,7 @@
 package apptest
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func testHooks(on bool) core.TestHooks { return core.TestHooks{Enabled: on} }

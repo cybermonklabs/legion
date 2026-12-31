@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 const fillRecordReread = time.Second

@@ -5,14 +5,14 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/listenfd"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	dispatchroles "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/subjectnames"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/listenfd"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 type bootConfig struct {

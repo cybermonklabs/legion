@@ -17,9 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/aborttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const (

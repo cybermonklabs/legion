@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 type listedProjects struct {

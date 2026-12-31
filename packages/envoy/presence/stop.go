@@ -9,9 +9,9 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/kvpublish"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvpublish"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 type StopConditions struct {

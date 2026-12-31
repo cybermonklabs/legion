@@ -7,15 +7,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cichecks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubreads"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 type syncFlight struct {

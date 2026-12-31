@@ -12,8 +12,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 )
 
 // GetListedFromLeader reads a key from the stream's leader and answers nats.ErrKeyNotFound only where

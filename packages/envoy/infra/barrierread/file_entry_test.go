@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 // Each read takes a hub's file that names itself as it takes the same file without the name, in the

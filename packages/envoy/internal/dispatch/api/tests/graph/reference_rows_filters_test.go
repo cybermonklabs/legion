@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 var referenceRowsRoutes = []string{"/api/v2/reference-rows", "/api/v2/reference-row-count"}

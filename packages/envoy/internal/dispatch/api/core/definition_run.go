@@ -1,22 +1,22 @@
 package core
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
 
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody/lineending"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modelrun"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reviewer"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"time"
 )
 

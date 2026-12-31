@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modelpace"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reviewer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
 )
 
 func testHookModels(built *routes.AppContextOptions, cfg writingSettings, pacer *modelpace.Pacer) error {

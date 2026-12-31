@@ -7,9 +7,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/accessrule"
 )
 
 func deferredCarryViewer(ctx context.Context, tx pgx.Tx, document model.AskApprovalDocument) (context.Context, error) {

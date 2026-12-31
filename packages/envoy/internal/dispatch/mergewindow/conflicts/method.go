@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 const StackNotUpToDatePrefix = "the stack is not up to date:"

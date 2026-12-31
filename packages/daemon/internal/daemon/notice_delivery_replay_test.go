@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/modelreplay"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay"
 
-	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/notify"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 const (

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 type presentingTransport struct{ authorization string }

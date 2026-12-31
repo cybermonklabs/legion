@@ -3,7 +3,7 @@ package roombus
 import (
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // ErrOwnerGone says that nothing subscribes to the asked process's owner subject, so that process

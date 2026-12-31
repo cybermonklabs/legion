@@ -10,11 +10,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/credential"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/credential"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 )
 
 func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req PlanRegisterRequest, generation uint64, grant credential.Grant, given plan.Plan, current *dispatch.WorkflowSnapshot) {

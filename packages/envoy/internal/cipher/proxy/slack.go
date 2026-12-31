@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 )
 
 const (

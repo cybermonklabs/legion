@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func outsideServiceList(services core.ServiceList, refuses core.CallerRefusal) core.CallerRefusal {

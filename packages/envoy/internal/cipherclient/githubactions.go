@@ -10,9 +10,9 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
 )
 
 const githubActionsTimeout = 20 * time.Second

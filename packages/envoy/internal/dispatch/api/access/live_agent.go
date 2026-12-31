@@ -10,13 +10,13 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/agentstream"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 const (

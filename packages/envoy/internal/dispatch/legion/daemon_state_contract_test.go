@@ -19,9 +19,9 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 
-	"github.com/sjawhar/envoy/contractshape"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/contractshape"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 var daemonStateSchemaNames = []string{"state", "observed-state", "state-message"}

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // TestAUseHasToBeRecordedOnlyWhereItsRecordHidesTheAgent: each case that asks for the record has beside it the nearest

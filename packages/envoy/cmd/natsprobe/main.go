@@ -12,12 +12,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/natsconn"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 const (

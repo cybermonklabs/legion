@@ -20,18 +20,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testgo"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testgo"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/stream"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/stream"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testtmp"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 const fakeOMPEnv = "LEGION_STREAM_FAKE_OMP"
@@ -177,7 +177,7 @@ func buildLegion(t *testing.T) string {
 			return
 		}
 		build := exec.CommandContext(testwait.Context(t, testwait.Span(15*time.Minute)), "go", "build", "-o", filepath.Join(legionDir, "legion"),
-			"github.com/sjawhar/legion/daemon/cmd/legion")
+			"github.com/cybermonklabs/legion/packages/daemon/cmd/legion")
 		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
 			return
 		}

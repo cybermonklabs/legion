@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 )
 
 func searchedIssues(results []displaymodel.SearchResult) []string {

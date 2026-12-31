@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttreefill"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 var textTreeFillDeferral = logLine("dispatch: the display tree fill is deferred; this process fills and drops no display tree", "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")

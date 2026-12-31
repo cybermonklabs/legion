@@ -18,14 +18,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/cipherappops"
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherappops"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/githubrest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 const refreshWindow = 20 * time.Minute

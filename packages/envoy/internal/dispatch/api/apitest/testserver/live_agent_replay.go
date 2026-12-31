@@ -5,7 +5,7 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 )
 
 func EndedReasonOf(t *testing.T, frame any, sub string) string {

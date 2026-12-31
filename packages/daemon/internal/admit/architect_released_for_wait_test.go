@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
 )
 
 func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {

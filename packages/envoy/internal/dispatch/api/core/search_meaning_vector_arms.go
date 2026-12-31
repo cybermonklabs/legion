@@ -1,8 +1,8 @@
 package core
 
 import (
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 var (

@@ -18,7 +18,7 @@ go_library(
         "slots.go",
         "testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/upkeep",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/upkeep",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/duty",

@@ -5,8 +5,8 @@ package search_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // evictRelations asks again until no block is left, since PostgreSQL leaves a pinned buffer where it

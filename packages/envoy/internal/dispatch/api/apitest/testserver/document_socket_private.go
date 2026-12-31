@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
 func (rig *PrivateDocumentRig) SayToken(token, person string, projects ...string) string {

@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func logExtensionVersions(ctx context.Context, pool *store.Pool, logger *slog.Logger, name string) {

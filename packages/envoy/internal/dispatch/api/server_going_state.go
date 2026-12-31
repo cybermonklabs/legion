@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	apigoing "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
 )
 
 func registerGoingRunEvents(s *server, deps core.Deps) {

@@ -18,12 +18,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsconn"
-	"github.com/sjawhar/envoy/relaywire"
-	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
+	"github.com/cybermonklabs/legion/packages/envoy/relaywire"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
 const sessionDeliveryConsumer = "consumer"

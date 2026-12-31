@@ -5,11 +5,11 @@ import (
 
 	"net/http"
 
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
 )
 
 func (s *Server) getLegionBoard(w http.ResponseWriter, r *http.Request) {

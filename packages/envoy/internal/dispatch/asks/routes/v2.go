@@ -12,18 +12,18 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text/mentions"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/usecases/asking"
 )
 
 // AskListV2Query asks for asks across the projects that the caller reads.

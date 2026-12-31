@@ -15,14 +15,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
-	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/kepttriggers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/hubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/upkeep"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestAWriteIsAppliedAfterItsCommit(t *testing.T) {

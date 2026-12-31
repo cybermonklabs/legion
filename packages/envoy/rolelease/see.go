@@ -1,6 +1,6 @@
 package rolelease
 
-import "github.com/sjawhar/envoy/listenerwire/native"
+import "github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 
 // MaySee says whether a caller may see a copy: only if it sees every project that the copy names. One
 // hidden project is enough for a No, whatever nobody can say about the others. A copy that could not

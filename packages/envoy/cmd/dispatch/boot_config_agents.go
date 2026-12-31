@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/podview"
 )
 
 type agentsBootConfig struct {

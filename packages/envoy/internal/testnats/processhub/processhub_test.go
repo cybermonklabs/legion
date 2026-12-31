@@ -8,9 +8,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testnats/processhub"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats/processhub"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }

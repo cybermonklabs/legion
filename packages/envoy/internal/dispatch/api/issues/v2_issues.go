@@ -12,17 +12,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody/lineending"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
 
 var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: apicode.StepNotFound}

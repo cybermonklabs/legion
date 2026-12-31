@@ -11,15 +11,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/config"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
 func TestTheSessionCopyFormIsOffUnlessOn(t *testing.T) {

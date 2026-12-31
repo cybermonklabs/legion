@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 const probeRule OwnerRule = "a rule of this test"

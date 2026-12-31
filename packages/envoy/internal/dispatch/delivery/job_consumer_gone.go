@@ -7,9 +7,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 )
 
 const jobConsumerRemovalTimeout = 5 * time.Second

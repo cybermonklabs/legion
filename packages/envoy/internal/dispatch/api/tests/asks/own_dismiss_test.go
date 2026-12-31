@@ -7,11 +7,11 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	apiMoveInbox "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *testing.T) {

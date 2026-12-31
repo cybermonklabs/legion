@@ -5,8 +5,8 @@ package search
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it

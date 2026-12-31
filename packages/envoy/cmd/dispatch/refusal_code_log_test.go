@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // The server main builds writes the code of each refusal on the one dispatch: request line of the

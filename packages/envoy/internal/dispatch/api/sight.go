@@ -7,11 +7,11 @@ import (
 	"slices"
 	"strings"
 
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its

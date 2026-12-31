@@ -4,10 +4,10 @@ import (
 	"context"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/threads"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func mentionedPeople(out *[]string) func([]string, *string) error {

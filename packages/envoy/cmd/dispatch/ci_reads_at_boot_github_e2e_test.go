@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cievents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const bootReadsOwner = "cybermonklabs"

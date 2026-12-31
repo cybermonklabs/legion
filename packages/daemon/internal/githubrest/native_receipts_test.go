@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testlog"
 )
 
 //nolint:paralleltest // SetTransport owns the process-wide HTTP client.

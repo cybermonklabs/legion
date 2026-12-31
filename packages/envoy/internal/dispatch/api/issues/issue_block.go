@@ -9,10 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/prioritystore"
 )
 
 type issueFact int

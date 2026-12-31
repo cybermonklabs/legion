@@ -19,11 +19,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/stream/transport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/launcher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/stream/transport"
 )
 
 func TestWorkerStreamOverTLS(t *testing.T) {

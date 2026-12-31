@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){

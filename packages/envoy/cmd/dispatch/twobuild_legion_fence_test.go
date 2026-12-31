@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func fenceOf(t *testing.T, p *dispatchProcess, project string) int64 {

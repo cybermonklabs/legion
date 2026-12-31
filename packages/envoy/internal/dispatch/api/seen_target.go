@@ -7,13 +7,13 @@ import (
 
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func (s *server) withinSeenTarget(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {

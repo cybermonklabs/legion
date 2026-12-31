@@ -5,7 +5,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/sjawhar/envoy/envoybus"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus"
 )
 
 // SealWindow is the age, by its sender's clock, past which a query is dropped unanswered.

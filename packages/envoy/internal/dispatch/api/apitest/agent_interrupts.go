@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/agentstream"
 )
 
 const InterruptTestPath = "/agents/" + InterruptTestSession + "/interrupts"

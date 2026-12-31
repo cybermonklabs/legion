@@ -3,7 +3,7 @@ package cipheraddr
 import (
 	"net/netip"
 
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/netaddr"
 )
 
 var (

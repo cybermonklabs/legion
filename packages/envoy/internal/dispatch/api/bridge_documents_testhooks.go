@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 )
 
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it

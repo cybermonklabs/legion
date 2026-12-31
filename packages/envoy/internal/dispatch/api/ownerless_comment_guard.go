@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func (s *server) refuseOwnerlessCommentAfterDecoder(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {

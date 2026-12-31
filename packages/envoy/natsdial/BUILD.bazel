@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "natsdial",
     srcs = ["natsdial.go"],
-    importpath = "github.com/sjawhar/envoy/natsdial",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natsdial",
     visibility = ["//packages/envoy/nativeclient:__pkg__"],  # keep
     deps = [
         "//packages/envoy/natsconn",

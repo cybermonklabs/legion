@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/moves/internal/carry"
-	"github.com/sjawhar/legion/tools/moves/internal/manifest"
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
-	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/cybermonklabs/legion/tools/moves/internal/carry"
+	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
+	"github.com/cybermonklabs/legion/tools/moves/internal/transform"
 )
 
 func TestCarryIgnoresTheCallersGitEnvironment(t *testing.T) {

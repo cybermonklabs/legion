@@ -5,7 +5,7 @@ package apitest
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 )
 
 const ExclusionRosterService = "roster-reader"

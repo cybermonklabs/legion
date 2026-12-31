@@ -6,8 +6,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 // RunBlockIndexReconciliationOnWake lets tests wake the same index pass and lease without

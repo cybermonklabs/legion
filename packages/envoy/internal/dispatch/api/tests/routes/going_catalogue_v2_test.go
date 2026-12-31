@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingtools"
 )
 
 func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []core.ApiRouteForTest) {

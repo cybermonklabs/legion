@@ -601,7 +601,7 @@ go_library(
         "write_advice_declined_asks.go",
         "write_answers.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest",
     visibility = [
         "//packages/envoy/checks/dead-code:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/internal/roleservice/storetest"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 func (s *passScene) holders(engine *roleservice.Engine, limit int) (roles []string, pages int, last native.RoleHoldersAnswer) {

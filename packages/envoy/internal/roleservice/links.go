@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 // Chain names every session that a session replaced, directly or through another. A page goes on after

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 var secret = []byte("the service's own key")

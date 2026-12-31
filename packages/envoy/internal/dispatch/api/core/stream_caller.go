@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/draftstream"
 )
 
 func (s *Server) WhileCallerStands(r *http.Request, read draftstream.Source) draftstream.Source {

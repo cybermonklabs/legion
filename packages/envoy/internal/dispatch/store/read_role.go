@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 const readRole = "dispatch_reader"

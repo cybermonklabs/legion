@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/hubcompare"
+	"github.com/cybermonklabs/legion/packages/envoy/hubcompare"
 )
 
 func TestRecoveryPermissionWritesOneServerAndRemovesIt(t *testing.T) {

@@ -10,8 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/census"
-	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/census"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/censusfixturetest"
 )
 
 func censusLog(t *testing.T, reading census.Reading) string {

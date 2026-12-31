@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline/eventlinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // A role forward writes its route's role-send line on the pass that settles the route itself. A

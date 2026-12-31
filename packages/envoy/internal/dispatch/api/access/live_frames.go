@@ -1,7 +1,7 @@
 package access
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire/live"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/live"
 )
 
 const (

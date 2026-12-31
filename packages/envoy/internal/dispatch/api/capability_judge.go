@@ -11,10 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 type plannedStep struct {

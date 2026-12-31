@@ -54,7 +54,7 @@ Each item below names an input and its default, then what it means.
 
 - `LEGION_E2E_NATS_BIN` — unset
 
-  a nats-server; unset, the run builds the `nats-server` `packages/envoy/go.mod` links, v2.15.4, into its own work directory (`require_nats_server` in `scripts/e2e/lib/nats-server.sh`)
+  a nats-server; unset, the run builds the `nats-server` the root `go.mod` links, v2.15.4, into its own work directory (`require_nats_server` in `scripts/e2e/lib/nats-server.sh`)
 
 - `DISPATCH_SUBSCRIBER_READS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`
 

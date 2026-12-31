@@ -16,9 +16,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/catchup"
-	"github.com/sjawhar/envoy/internal/serviceboot"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serviceboot"
 )
 
 const name = "envoy-catchup"

@@ -15,12 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 var listingStatements = slices.Concat(statements(*issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest)), statements(*issues.ListingTextsRoutedForTest(&issues.ListingTextsV1ForTest)), plainV2KeysTexts(), []string{issues.PriorityListingTextsKeysForTest(&issues.PriorityListingsForTest)}, priorityPageStatements)

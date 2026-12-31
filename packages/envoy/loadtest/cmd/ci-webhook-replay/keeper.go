@@ -8,8 +8,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/sjawhar/envoy/testnatsstream"
-	"github.com/sjawhar/envoy/topicmatch"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
+	"github.com/cybermonklabs/legion/packages/envoy/topicmatch"
 )
 
 func keeper(args []string, out io.Writer) error {

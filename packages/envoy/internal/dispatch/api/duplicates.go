@@ -3,7 +3,7 @@ package api
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func nearCopyCheckUnrecordedKey(note string) (key string, ok bool) {

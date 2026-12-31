@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveLegion "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
 )
 
 func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {

@@ -6,7 +6,7 @@ go_library(
         "stateevent.go",
         "wire.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/stateevent",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/stateevent",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

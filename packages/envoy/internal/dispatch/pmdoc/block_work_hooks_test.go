@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 func workOf(t *testing.T, count func(func(bytes int)) (stop func())) *[]int {

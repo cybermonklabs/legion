@@ -7,7 +7,7 @@ import (
 	"runtime/debug"
 	"sync"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // requireRefusalCode holds a 503 refusal to naming its cause in its code, one of listenerwire's

@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchwire/invocations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/invocations"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 )
 
 func (s *server) addInvocationStepsToRefusals(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {

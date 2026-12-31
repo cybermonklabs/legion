@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestViewsAddNoListenConnection reads the LISTEN sessions of one process from Postgres's own list of

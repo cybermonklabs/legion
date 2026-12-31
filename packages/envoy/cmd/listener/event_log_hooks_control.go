@@ -10,7 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 )
 
 const eventLogWriterHold = "event-log-writer"

@@ -479,7 +479,7 @@ with_tools_test(
     size = "small",
     args = [
         "packages/envoy",
-        "github.com/sjawhar/envoy",
+        "github.com/cybermonklabs/legion/packages/envoy",
         "$(rootpath :forced_order_linked_binaries)",
         "$(rootpath //bazel/go:test2json)",
     ] + _FORCED_ORDER_LINKED,
@@ -505,7 +505,7 @@ with_tools_test(
         size = "small",
         args = [
             "packages/envoy",
-            "github.com/sjawhar/envoy",
+            "github.com/cybermonklabs/legion/packages/envoy",
             "$(rootpath :forced_order_dispatch_binaries)",
             "$(rootpath //bazel/go:test2json)",
         ] + packages,
@@ -535,7 +535,7 @@ with_tools_test(
     size = "small",
     args = [
         "packages/envoy",
-        "github.com/sjawhar/envoy",
+        "github.com/cybermonklabs/legion/packages/envoy",
         "$(rootpath :forced_order_v2_10_29_binaries)",
         "$(rootpath //bazel/go:test2json)",
     ] + _FORCED_ORDER_V2_10_29,

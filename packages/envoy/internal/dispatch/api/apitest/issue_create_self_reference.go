@@ -3,7 +3,7 @@
 package apitest
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func NamesReference(references []model.ChangedReference, kind, id string) bool {

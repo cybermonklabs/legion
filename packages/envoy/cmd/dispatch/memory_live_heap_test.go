@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
 )
 
 const liveHeapGCPercent = 5

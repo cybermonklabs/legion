@@ -7,7 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/presence"
+	"github.com/cybermonklabs/legion/packages/envoy/presence"
 )
 
 var (

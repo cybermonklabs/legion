@@ -9,9 +9,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reviewer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/safedeletehooks"
 )
 
 // TestHooks is the switch of the server's test hooks (Deps.TestHooks). Enabled mounts each hook

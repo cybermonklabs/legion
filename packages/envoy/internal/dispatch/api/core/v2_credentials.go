@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cipher"
 )
 
 var (

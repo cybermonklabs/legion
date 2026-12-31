@@ -3,10 +3,10 @@ package conversations
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rolesend"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/subjectnames"
 )
 
 func (s *Server) throughRoleService(d resolvedDelivery) bool {

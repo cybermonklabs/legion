@@ -16,18 +16,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/agentloop"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/executor"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/tools"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbuild"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 const toolwrapBinEnv = "LEGION_TEST_TOOLWRAP"
@@ -71,7 +71,7 @@ func resolveToolwrap() (string, func(), error) {
 		return "", nil, err
 	}
 	path := filepath.Join(dir, executor.ToolwrapName)
-	build := exec.Command("go", "build", "-o", path, "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap")
+	build := exec.Command("go", "build", "-o", path, "github.com/cybermonklabs/legion/packages/daemon/cmd/legion-toolwrap")
 	if output, err := build.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", nil, fmt.Errorf("build %s: %v\n%s", executor.ToolwrapName, err, output)

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 var ghRelayKeyMarker = regexp.MustCompile(`\n\n<!-- legion-key: [0-9a-f]{16} -->$`)

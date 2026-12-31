@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/api/core"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
 type server struct {
 	*core.Server

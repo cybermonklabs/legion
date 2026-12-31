@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // Taken is the events that a reader of the log has taken above its position. A reader that acts on

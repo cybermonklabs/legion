@@ -8,10 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cipher/natshold"
-	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natshold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 )
 
 func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {

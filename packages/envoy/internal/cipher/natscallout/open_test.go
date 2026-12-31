@@ -11,9 +11,9 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslevel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natslevel"
 )
 
 var emptyDirections = map[string]natsgrant.Permissions{

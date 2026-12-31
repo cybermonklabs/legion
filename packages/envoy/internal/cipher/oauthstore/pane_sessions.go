@@ -8,8 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
 )
 
 // ErrPaneSessionHeld is what RegisterPaneSession's refusal (*PaneSessionHeldError) is: the session

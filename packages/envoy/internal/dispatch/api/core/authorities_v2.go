@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 var sessionAddressingType = reflect.TypeFor[routing.SessionAddressing]()

@@ -24,16 +24,16 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/nettimeout"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/listenerclient"
-	"github.com/sjawhar/envoy/listenerconn"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleholder"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/subjectnames"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/nettimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerclient"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerconn"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/roleholder"
 )
 
 // ErrUnavailable reports that the Envoy listener could not serve a request.

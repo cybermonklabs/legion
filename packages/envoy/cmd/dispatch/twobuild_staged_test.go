@@ -11,7 +11,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
 )
 
 // If this test fails because it is brittle, delete it.

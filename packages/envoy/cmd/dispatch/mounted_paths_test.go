@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 func TestMountedPathsExportsRepresentativeRoutes(t *testing.T) {

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // c-index-give-way part (1). At bound 1, with the small-build budget shortened to B

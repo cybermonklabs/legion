@@ -3,8 +3,8 @@ package checks
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{

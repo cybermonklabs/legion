@@ -3,7 +3,7 @@ package subjectnames
 import (
 	"cmp"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // SessionCopyForm says where Dispatch stores each copy that it addresses to one session: on its own

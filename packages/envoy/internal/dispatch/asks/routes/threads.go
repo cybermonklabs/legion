@@ -4,11 +4,11 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/threadpage"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/usecases/asking"
 )
 
 // AskThreadsV2Query asks for the asks on an issue by the last activity in their threads.

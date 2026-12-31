@@ -3,7 +3,7 @@ package delivery
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 )
 
 func UnderBackgroundWriteSchema(ctx context.Context, step func(context.Context) error) error {

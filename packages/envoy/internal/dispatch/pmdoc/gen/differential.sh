@@ -90,9 +90,12 @@ echo "corpus: $(wc -l < "$corpus") documents in $out" >&2
 build() {
   local tree=$pmdoc
   if [ -n "$2" ]; then
-    local root=$out/$1-tree
+    local root=$out/$1-tree paths
     rm -rf "$root" && mkdir -p "$root"
-    git -C "$repo" archive "$2" packages/envoy | tar -x -C "$root"
+    # The module files lie at the root, or in packages/envoy in a commit from before.
+    paths=$(git -C "$repo" ls-tree --name-only "$2" -- go.mod go.sum)
+    # shellcheck disable=SC2086 # one path a word
+    git -C "$repo" archive "$2" packages/envoy $paths | tar -x -C "$root"
     tree=$root/packages/envoy/internal/dispatch/pmdoc
     cp "$pmdoc/differential_test.go" "$tree/"
     if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi

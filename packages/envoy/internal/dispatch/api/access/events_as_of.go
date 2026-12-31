@@ -5,7 +5,7 @@ import (
 
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 )
 
 func (s *Server) newestEventIDAtTheCut(ctx context.Context) (int64, error) {

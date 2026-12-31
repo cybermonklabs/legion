@@ -3,7 +3,7 @@ package core
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 )
 
 const DocumentSocketPattern = "/ws/doc/{room}"

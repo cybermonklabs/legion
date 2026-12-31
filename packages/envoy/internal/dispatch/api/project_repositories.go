@@ -6,10 +6,10 @@ import (
 
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
 )
 
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {

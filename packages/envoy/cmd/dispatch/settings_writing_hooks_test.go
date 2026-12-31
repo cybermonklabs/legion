@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){

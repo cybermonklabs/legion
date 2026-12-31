@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/sessiontiming"
+	"github.com/cybermonklabs/legion/packages/envoy/sessiontiming"
 )
 
 const refreshesBeforeExpiry = 3

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
 var goalWeekStart = time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)

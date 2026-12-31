@@ -21,7 +21,7 @@ go_library(
         "tidy.go",
         "wake.go",
     ],
-    importpath = "github.com/sjawhar/envoy/rolelease",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/rolelease",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",

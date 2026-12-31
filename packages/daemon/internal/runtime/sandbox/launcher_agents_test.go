@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 func TestTheRuntimeAnswersForTheAgentsOfItsOwnLaunchers(t *testing.T) {

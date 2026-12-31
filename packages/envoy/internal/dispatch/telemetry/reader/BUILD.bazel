@@ -10,6 +10,6 @@ go_library(
     name = "reader",
     srcs = ["config.go"],
     embedsrcs = ["redpanda-connect.yaml"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/reader",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry/reader",
     visibility = ["//packages/envoy:__subpackages__"],
 )

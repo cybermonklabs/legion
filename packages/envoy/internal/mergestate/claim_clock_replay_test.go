@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/modelreplay"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay"
 )
 
 func TestMergeStateClaimClockAgreesWithTheModel(t *testing.T) {

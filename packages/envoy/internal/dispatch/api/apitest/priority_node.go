@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 )
 
 func CreateTestPriority(t *testing.T, handler http.Handler, body map[string]any, login string) displaymodel.Priority {

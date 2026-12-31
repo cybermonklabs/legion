@@ -19,9 +19,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/hosttool"
+	"github.com/cybermonklabs/legion/packages/envoy/hosttool"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
 )
 
 const plansAnswerEnv = "PLAN_RATINGS_PLANS_ANSWER"

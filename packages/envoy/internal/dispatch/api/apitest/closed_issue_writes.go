@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 func ClosedIssueListener(t *testing.T) (*httptest.Server, *atomic.Int32) {

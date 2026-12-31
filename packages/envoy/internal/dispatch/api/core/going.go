@@ -1,7 +1,7 @@
 package core
 
 import (
-	"github.com/sjawhar/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
 )
 
 type GoingEvent struct {

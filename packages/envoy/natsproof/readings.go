@@ -11,8 +11,8 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/natscensus"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natscensus"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 type accountOn struct{ server, account string }

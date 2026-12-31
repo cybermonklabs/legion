@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/logindb"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/logindb"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func asRead(t *testing.T, s Store, r ChangeRequest) ChangeRequest {

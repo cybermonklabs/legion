@@ -5,9 +5,9 @@ package cireconcile
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/cirecord/cirecordtest"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/cybermonklabs/legion/packages/envoy/cirecord"
+	"github.com/cybermonklabs/legion/packages/envoy/cirecord/cirecordtest"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 )
 
 var _ cirecord.SummaryObserver = (*summaryWitness)(nil)

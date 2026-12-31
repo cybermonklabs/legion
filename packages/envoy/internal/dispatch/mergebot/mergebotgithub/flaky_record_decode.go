@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 // MainRecord is the public retry record. Only this file knows its JSON schema.

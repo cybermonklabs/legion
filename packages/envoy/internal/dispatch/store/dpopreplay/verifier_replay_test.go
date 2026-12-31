@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertoken"
-	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 const (

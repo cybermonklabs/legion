@@ -3,9 +3,9 @@ package ciphertest
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest/brokercontract"
-	"github.com/sjawhar/envoy/internal/cipher/judge"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest/brokercontract"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/judge"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 )
 
 type (

@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
 )
 
 const attemptKeyTriggersAlways = `(select count(*) = 3 from pg_catalog.pg_trigger

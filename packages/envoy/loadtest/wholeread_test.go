@@ -22,9 +22,9 @@ import (
 	"testing"
 	"time"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	dispatchapi "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
 func issuesJSON(keys ...string) string {

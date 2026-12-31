@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry"
 )
 
 const proofSourceProbeDeniedRepo = "theorem-labs/machcsl-riscv"

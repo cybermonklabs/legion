@@ -6,6 +6,7 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
+
 single_version_override(
     module_name = "gazelle",
     patch_strip = 1,
@@ -79,7 +80,7 @@ include("//bazel/images:images.MODULE.bazel")
 include("//bazel/tools:tools.MODULE.bazel")
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
-go_sdk.from_file(go_work = "//:go.work")
+go_sdk.from_file(go_mod = "//:go.mod")
 use_repo(go_sdk, "go_host_compatible_sdk_label")
 
 go_sdk_license = use_repo_rule("//bazel/images:sdk_license.bzl", "go_sdk_license")
@@ -109,42 +110,16 @@ go_module_proxy_repository(
 )
 
 go_module_proxy_repository(
-    name = "go_module_proxy_go_licenses",
-    kind = "go_licenses",
-)
-
-go_module_proxy_repository(
     name = "go_module_proxy_graph",
     kind = "graph",
 )
 
 pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go_module_proxy")
 
-pinned_go_module_proxy(
-    name = "nats_config_reloader_proxy",
-    srcs = [
-        "//tools:pinned/nats-server-config-reloader/go.mod",
-        "//tools:pinned/nats-server-config-reloader/go.sum",
-    ],
-)
-
-pinned_go_module_proxy(
-    name = "go_jsonschema_proxy",
-    srcs = [
-        "//tools:pinned/go-jsonschema/go.mod",
-        "//tools:pinned/go-jsonschema/go.sum",
-    ],
-)
-
 pmdoc_module_pins = [
-    "//packages/envoy:go.mod",
-    "//packages/envoy:go.sum",
+    "//:go.mod",
+    "//:go.sum",
 ]
-
-pinned_go_module_proxy(
-    name = "pmdoc_head_proxy",
-    srcs = pmdoc_module_pins,
-)
 
 baseline_history_repository = use_repo_rule(
     "//packages/envoy/internal/dispatch/store/cmd/baseline:history_fixture.bzl",
@@ -157,8 +132,7 @@ baseline_history_repository(
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
-go_deps.from_file(go_work = "//:go.work")
-
+go_deps.from_file(go_mod = "//:go.mod")
 go_deps.module(
     path = "go.ate.dev/substrate",
     version = "v0.0.0-20261222091443-ef10c1dfc027",
@@ -176,7 +150,6 @@ go_deps.module(
     sum = "h1:eXZMLsu+3MLEPJyGJkolqtVrteZfQdUpOWj6LTiDl/E=",
     version = "v2.8.1",
 )
-
 go_deps.gazelle_override(
     directives = [
         "gazelle:build_file_name BUILD.bazel",
@@ -222,6 +195,7 @@ go_deps.module_override(
     patches = ["//patches:nats-server-stamp.patch"],
     path = "github.com/nats-io/nats-server/v2",
 )
+
 # The upstream native parser tests need HuJSON; no workspace package imports it.
 go_deps.module(
     indirect = True,
@@ -235,6 +209,7 @@ use_repo(
     "com_authelia_provider_oauth2",
     "com_github_1password_onepassword_sdk_go",
     "com_github_anthropics_anthropic_sdk_go",
+    "com_github_atombender_go_jsonschema",
     "com_github_aws_aws_sdk_go_v2",
     "com_github_aws_aws_sdk_go_v2_config",
     "com_github_aws_aws_sdk_go_v2_credentials",
@@ -257,8 +232,10 @@ use_repo(
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
+    "com_github_golangci_golangci_lint_v2",
     "com_github_google_go_containerregistry",
     "com_github_google_go_github_v93",
+    "com_github_google_go_licenses_v2",
     "com_github_google_pprof",
     "com_github_google_uuid",
     "com_github_googleapis_enterprise_certificate_proxy",
@@ -275,6 +252,7 @@ use_repo(
     "com_github_jackc_puddle_v2",
     "com_github_klauspost_compress",
     "com_github_nats_io_jwt_v2",
+    "com_github_nats_io_nack",
     "com_github_nats_io_nats_go",
     "com_github_nats_io_nats_server_v2",
     "com_github_nats_io_nkeys",
@@ -283,6 +261,8 @@ use_repo(
     "com_github_pganalyze_pg_query_go_v6",
     "com_github_pires_go_proxyproto",
     "com_github_pmezard_go_difflib",
+    "com_github_prometheus_common",
+    "com_github_prometheus_prometheus",
     "com_github_pulumi_pulumi_aws_sdk_v7",
     "com_github_pulumi_pulumi_command_sdk",
     "com_github_pulumi_pulumi_docker_sdk_v5",
@@ -553,6 +533,8 @@ change_base(
     name = "pmdoc_base",
     archive = True,
     paths = [
+        "go.mod",
+        "go.sum",
         "packages/envoy/checknames/",
         "packages/envoy/cievidence/",
         "packages/envoy/commitid/",
@@ -586,6 +568,8 @@ change_base(
 change_base(
     name = "pmdoc_base_modules",
     paths = [
+        "go.mod",
+        "go.sum",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
     ],

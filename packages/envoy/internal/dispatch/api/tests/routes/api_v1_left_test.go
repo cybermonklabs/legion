@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
 )
 
 const v1RoutesDir = "../../testdata/v1-routes"

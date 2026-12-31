@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 )
 
 var discardLog = slog.New(slog.DiscardHandler)

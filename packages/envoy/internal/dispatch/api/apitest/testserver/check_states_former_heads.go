@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 func (r *MarksRig) WriteHead(t *testing.T, repo string, number int, issue string, w apitest.HeadWrite) {

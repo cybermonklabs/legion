@@ -6,8 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/cipherappops"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherappops"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api/unreadablekeysettest"
 )
 
 type bearer string

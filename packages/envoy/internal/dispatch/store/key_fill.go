@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 // ErrKeyFillsGone is key_fills or key_fill_control not being there to read, which no later try mends.

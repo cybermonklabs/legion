@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/kubeclient"
 )
 
 const (

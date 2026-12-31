@@ -3,7 +3,7 @@ package sqlparse
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/internal/sqlclass"
 )
 
 func TestClassOfKeepsParserEffectsAndErrors(t *testing.T) {

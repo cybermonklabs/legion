@@ -3,17 +3,17 @@ package api
 import (
 	"fmt"
 
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/checks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	apidelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
+	apigoing "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
+	apiissues "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingtools"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 )
 
 type goingToolRoute struct {

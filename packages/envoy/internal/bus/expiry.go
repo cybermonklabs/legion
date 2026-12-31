@@ -11,7 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 )
 
 // ExpiryStreamState is how the notification stream ends its messages, at the time At of the server that answered.

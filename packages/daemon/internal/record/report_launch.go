@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 type ReportLaunch struct {

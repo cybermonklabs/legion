@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/copyrules"
 )
 
 // WrittenByClient says whether a client surely published the message that a stream stores with this header

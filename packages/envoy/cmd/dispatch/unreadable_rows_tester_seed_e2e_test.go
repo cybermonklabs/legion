@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var unreadableQuotes = []string{"amber", "birch", "cedar", "dune"}

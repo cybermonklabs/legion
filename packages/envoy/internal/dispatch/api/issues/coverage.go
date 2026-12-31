@@ -3,9 +3,9 @@ package issues
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 )
 
 func (s *Server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {

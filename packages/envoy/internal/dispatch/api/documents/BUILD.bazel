@@ -175,7 +175,7 @@ go_library(
         "version_pass_hook.go",
         "write_pause_test_hooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/documents",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

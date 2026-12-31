@@ -3,7 +3,7 @@ package storetest
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // CompleteSessionHistory records that Dispatch knows every person who ever used each session of

@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations"
 )
 
 func TestRollbackColumnReads(t *testing.T) {
@@ -236,8 +236,8 @@ func TestIndexesRespectTemporaryTablesCreatedEarlierInTheMigration(t *testing.T)
 
 func TestComparePublishedReplayRuns(t *testing.T) {
 	t.Parallel()
-	const store = "github.com/sjawhar/legion/daemon/internal/store"
-	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	const store = "github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	const record = "github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	pass := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"pass"}` + "\n"
 	clone := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"` + cloneMarker + `\n"}` + "\n"
 	writeFailure := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"fail"}` + "\n"
@@ -277,11 +277,17 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 		return events.String()
 	}
 	const noStatement = "sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none"
+	ofADaemonModule := strings.NewReplacer("github.com/cybermonklabs/legion/packages/daemon/", "github.com/sjawhar/legion/daemon/").Replace
 	for _, tc := range []struct {
 		name, baseline, migrated, wantError, wantOutput string
 	}{
 		{"identical failure", base, good, "", "not covered: fails on the untouched v41.11.9 schema"},
 		{"identical failure with different trace counts", base + traceSummary("12"), good + traceSummary("16"), "", "not covered: fails on the untouched v41.11.9 schema"},
+		{
+			"identical failure in a release whose daemon is a module of its own",
+			ofADaemonModule(base + packageLines("frame", "FAIL\t"+record+"\t119.873s")), ofADaemonModule(good + packageLines("frame", "FAIL\t"+record+"\t69.087s")),
+			"", "not covered: fails on the untouched v41.11.9 schema",
+		},
 		{"new failure", base, clone + writeFailure + recordClone + recordPass + failure + packages, store + "/TestOldWrite", ""},
 		{"changed failure", base, clone + pass + recordClone + recordPass + oldFailure("missing column") + packages, "failure changed", ""},
 		{"a failure whose port and duration change", base, clone + pass + recordClone + recordPass + progress + oldFailure("missing relation at 127.0.0.1:40961 in 43.7ms") + packages, "failure changed", ""},
@@ -340,8 +346,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 
 func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	t.Parallel()
-	const store = "github.com/sjawhar/legion/daemon/internal/store"
-	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	const store = "github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	const record = "github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	const test = "TestOutboxProjectReadsUseTheProjectIndex"
 	event := func(pkg, name, action, output string) string {
 		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
@@ -486,7 +492,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			"\t\t"+test+" (10m0s)",
 			"",
 			"goroutine 77 ["+state+"]:",
-			"github.com/sjawhar/legion/daemon/internal/record.(*Postgres).HolderClaims(...)",
+			"github.com/cybermonklabs/legion/packages/daemon/internal/record.(*Postgres).HolderClaims(...)",
 		) + result(test, "fail")
 	}
 	timeout := func(state string) string {
@@ -497,7 +503,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			"\t\t" + test + " (10m0s)",
 			"",
 			"goroutine 77 [" + state + "]:",
-			"github.com/sjawhar/legion/daemon/internal/record.(*Postgres).HolderClaims(...)",
+			"github.com/cybermonklabs/legion/packages/daemon/internal/record.(*Postgres).HolderClaims(...)",
 		}, "\n")
 	}
 	const parent = "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope"
@@ -967,8 +973,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 // or ERROR record, an outbox notice at another level, or a last line without a newline. Each still refuses.
 func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
 	t.Parallel()
-	const store = "github.com/sjawhar/legion/daemon/internal/store"
-	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	const store = "github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	const record = "github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	const test = "TestOutboxProjectReadsUseTheProjectIndex"
 	event := func(pkg, name, action, output string) string {
 		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})

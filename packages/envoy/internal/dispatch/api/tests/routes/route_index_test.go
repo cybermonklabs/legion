@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/app"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/app"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest"
 )
 
 // The route index app.WriteRouteIndex prints is what `envoy-dispatch routes` prints and the docs

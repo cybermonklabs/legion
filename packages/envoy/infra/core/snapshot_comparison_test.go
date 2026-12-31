@@ -7,7 +7,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 // The snapshot comparison refuses every static user that admits one of the four protected

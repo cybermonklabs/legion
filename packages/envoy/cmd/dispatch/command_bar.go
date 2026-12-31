@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
-	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/changeplan"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modelpace"
 )
 
 func newAnswerer(group modelGroup, pacer *modelpace.Pacer) (*going.Answerer, *changeplan.Writer, error) {

@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/internal/sqlclass"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 // ErrUnsupportedBody is a function body in a string form that Read does not decode.

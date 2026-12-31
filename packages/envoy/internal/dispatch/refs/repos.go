@@ -3,7 +3,7 @@ package refs
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/reponame"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reponame"
 )
 
 //go:fix inline

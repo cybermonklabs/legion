@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
+	coreworkflow "github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/jackc/pgx/v5"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const operatorRetryReason = "the operator retried this phase's worker"

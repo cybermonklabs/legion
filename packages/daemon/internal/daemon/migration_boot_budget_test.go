@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestDaemonCompletesAMigrationLongerThanTheOrdinaryBootBudget(t *testing.T) {

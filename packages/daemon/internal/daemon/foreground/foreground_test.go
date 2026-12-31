@@ -11,9 +11,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/testkernel"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/shellprefix"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testkernel"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 func startsIgnoring(t *testing.T, wrap func(string) string, sig string) bool {

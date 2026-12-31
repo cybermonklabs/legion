@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 //go:embed schema/*.up.sql

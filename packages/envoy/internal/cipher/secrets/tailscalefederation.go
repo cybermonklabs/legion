@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
 )
 
 // tailscaleTokenURL is Tailscale's token exchange:

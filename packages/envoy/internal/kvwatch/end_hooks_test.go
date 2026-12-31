@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 )
 
 func TestEndsWaitTakesAResultSentAsItsContextEnded(t *testing.T) {

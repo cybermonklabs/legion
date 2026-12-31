@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 const controllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second

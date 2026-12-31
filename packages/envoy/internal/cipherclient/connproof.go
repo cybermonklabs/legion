@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/dpopproof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dpopproof"
 )
 
 var ErrNoNonce = errors.New("brokerclient: the NATS server sent no nonce to sign, so it runs no auth service and takes no session's broker token")

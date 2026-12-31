@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 )
 
 func PersonPageRequest(t *testing.T, handler http.Handler, target, credential string) *httptest.ResponseRecorder {

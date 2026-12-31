@@ -55,12 +55,10 @@ oci_image_index(
 )
 
 tree_files(
-    name = "nats_hub_go_modules",
+    name = "nats_hub_go_mod",
     srcs = ["//:go_work"],
     paths = [
-        "packages/daemon/go.mod",
-        "packages/envoy/go.mod",
-        "packages/envoy/infra/go.mod",
+        "go.mod",
     ],
 )
 
@@ -75,7 +73,7 @@ tool_harness_test(
     data = [
         "nats_hub_image_test.py",
         ":nats-hub",
-        ":nats_hub_go_modules",
+        ":nats_hub_go_mod",
         "//bazel/go:nats_server_stamp.bzl",
         "@ci_nats_2_15_4_alpine",
     ],

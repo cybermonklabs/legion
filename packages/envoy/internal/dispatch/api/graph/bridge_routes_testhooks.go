@@ -3,7 +3,7 @@
 package graph
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it

@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 func helloOf(generation uint64, thumbprint, podToken string) supervise.Event {

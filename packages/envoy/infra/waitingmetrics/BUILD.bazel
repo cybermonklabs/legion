@@ -11,7 +11,7 @@ go_library(
         "command.go",
         "metrics.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/waitingmetrics",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/waitingmetrics",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/metrics",

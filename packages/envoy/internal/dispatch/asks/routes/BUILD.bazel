@@ -14,7 +14,7 @@ go_library(
         "threads.go",
         "v2.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/asks/routes",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/routes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

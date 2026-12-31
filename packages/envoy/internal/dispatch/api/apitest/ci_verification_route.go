@@ -5,7 +5,7 @@ package apitest
 import (
 	"net/url"
 
-	"github.com/sjawhar/envoy/cirecord"
+	"github.com/cybermonklabs/legion/packages/envoy/cirecord"
 )
 
 func CiVerificationHead() cirecord.State {

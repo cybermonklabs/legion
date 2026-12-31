@@ -4,9 +4,9 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
 )
 
 func ReportOf(key string, fact intake.HandoffComplete) workflow.Report {

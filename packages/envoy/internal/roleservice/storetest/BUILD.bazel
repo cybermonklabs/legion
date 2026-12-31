@@ -13,7 +13,7 @@ go_library(
         "facts.go",
         "faults.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/roleservice/storetest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/roleservice/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/metrics",

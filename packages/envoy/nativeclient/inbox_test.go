@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 var everyMailOrder = flag.Bool("every-mail-order", false, "play every order of five events of session mail, and not only of three, and each pair of wrong answers from each start")

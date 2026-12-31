@@ -3,7 +3,7 @@
 package apitest
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
 
 func EvidenceOfKind(items []workflowstore.MissingEvidence, kind string) []workflowstore.MissingEvidence {

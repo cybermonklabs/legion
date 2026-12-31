@@ -5,7 +5,7 @@ package docs
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // An owed row of an issue that is gone - task_progress_owed has no foreign key, so nothing deletes

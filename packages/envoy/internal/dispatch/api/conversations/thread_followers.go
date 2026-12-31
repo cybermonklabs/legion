@@ -10,10 +10,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/outbox/threadreach"
 )
 
 func ThreadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, askID string, err error) {

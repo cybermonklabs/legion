@@ -5,7 +5,7 @@
 package apitest
 
 import (
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // historicalTreeShapes is every object of the issue tree answered at a stored version

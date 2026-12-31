@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
 )
 
 const apiBodyLimit = 4 << 20

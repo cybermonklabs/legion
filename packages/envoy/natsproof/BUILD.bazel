@@ -9,7 +9,7 @@ go_library(
         "natsproof.go",
         "readings.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natsproof",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natsproof",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",

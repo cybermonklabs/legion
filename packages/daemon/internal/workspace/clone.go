@@ -16,14 +16,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/programfile"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/programbound"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/shellprefix"
 )
 
 var CloneBound = CloneTimeout

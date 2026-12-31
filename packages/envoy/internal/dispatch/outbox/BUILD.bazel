@@ -66,7 +66,7 @@ go_library(
         "testhooks.go",
         "write_recipients.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/outbox",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

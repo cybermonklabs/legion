@@ -16,16 +16,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {

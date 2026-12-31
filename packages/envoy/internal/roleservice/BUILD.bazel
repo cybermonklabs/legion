@@ -29,7 +29,7 @@ go_library(
         "suspend.go",
         "tidy.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/roleservice",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/roleservice",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",

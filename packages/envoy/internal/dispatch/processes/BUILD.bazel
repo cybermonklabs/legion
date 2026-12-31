@@ -11,7 +11,7 @@ go_library(
         "processes.go",
         "testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/processes",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

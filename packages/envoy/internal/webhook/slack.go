@@ -5,11 +5,11 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/verify"
 )
 
 func typeName(value any) string {

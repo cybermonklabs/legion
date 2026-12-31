@@ -7,8 +7,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/topology"
+	reconcile "github.com/cybermonklabs/legion/packages/envoy/internal/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 const presenceKey = "s1.i1"

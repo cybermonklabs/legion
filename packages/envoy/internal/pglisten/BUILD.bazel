@@ -10,7 +10,7 @@ go_library(
         "nohooks.go",
         "testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/pglisten",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/pglisten",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

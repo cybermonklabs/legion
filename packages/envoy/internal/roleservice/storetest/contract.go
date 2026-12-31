@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
 )
 
 // Record is a value that a store takes for one of the service's own, since it has a version.

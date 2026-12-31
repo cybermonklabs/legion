@@ -15,7 +15,7 @@ const (
 	ProcessMux = "process"
 	RouterMux  = "router"
 
-	modulePrefix = "github.com/sjawhar/envoy/"
+	modulePrefix = "github.com/cybermonklabs/legion/packages/envoy/"
 )
 
 type Row struct {

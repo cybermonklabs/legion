@@ -8,8 +8,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 const loginAnswer = 5 * time.Second

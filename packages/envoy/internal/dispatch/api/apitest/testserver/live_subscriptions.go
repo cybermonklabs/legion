@@ -11,13 +11,13 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 type FakeLiveKind struct {

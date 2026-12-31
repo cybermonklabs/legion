@@ -5,8 +5,8 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/platform"
 )
 
 func slowWriteLayerCodes() []apicode.Code { return []apicode.Code{apicode.SlowWriteCutOff} }

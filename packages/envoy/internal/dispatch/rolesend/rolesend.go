@@ -9,8 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // Sender makes one try of a send. It returns no error, so that every try has a decision: a try that

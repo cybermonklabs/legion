@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	askroutes "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/routes"
 )
 
 func OpenAskAs(t *testing.T, handler http.Handler, issueKey, sessionID, question string) string {

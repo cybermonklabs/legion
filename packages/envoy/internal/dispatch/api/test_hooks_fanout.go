@@ -5,8 +5,8 @@ package api
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pglisten"
 )
 
 func (s *server) startTestHooks(lifetime context.Context) {

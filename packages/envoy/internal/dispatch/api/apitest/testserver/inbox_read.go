@@ -5,8 +5,8 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 func SeedInboxRead(t *testing.T) apitest.InboxReadSeed {

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 func TestAnOrderGoesToTheLauncherOfThePresentRun(t *testing.T) {

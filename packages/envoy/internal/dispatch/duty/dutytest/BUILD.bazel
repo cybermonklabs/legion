@@ -6,7 +6,7 @@ go_library(
         "dutytest.go",
         "woken_testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/duty/dutytest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty/dutytest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/duty",

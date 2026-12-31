@@ -5,7 +5,7 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func DefaultDependencyIssue(t *testing.T, tour *RouteTour) TaskWorkflowRig {

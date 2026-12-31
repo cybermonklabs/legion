@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 type registrationRefusal string

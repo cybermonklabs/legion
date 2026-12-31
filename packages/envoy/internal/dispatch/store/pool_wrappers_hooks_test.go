@@ -13,8 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/aborttest"
 )
 
 // TestAPooledConnectionKeepsTheRegistrysClockAndTheAbortsSocketOnEitherTransport: PoolConfig wraps

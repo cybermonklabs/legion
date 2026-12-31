@@ -5,9 +5,9 @@ package testserver
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 var SweepRunnerSchedule = *api.NewSuggestionScheduleForTest(api.SuggestionScheduleFieldsForTest{MinGap: api.SuggestionScheduleMinGapForTest(&api.SuggestionOutcomeScheduleForTest), Page: api.SuggestionOutcomePageForTest})

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 )
 
 var routePolicyViolations struct {

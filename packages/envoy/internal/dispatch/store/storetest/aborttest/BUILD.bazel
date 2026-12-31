@@ -6,7 +6,7 @@ go_library(
         "aborttest.go",
         "cancel_proxy.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/aborttest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/accesslog",

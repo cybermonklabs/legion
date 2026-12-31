@@ -10,12 +10,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	apiMoveCore "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	dispatchenvoy "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 const deliverySweepWorkers = 4

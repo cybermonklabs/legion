@@ -3,7 +3,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func (s *Server) RefuseOwnerlessComment(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {

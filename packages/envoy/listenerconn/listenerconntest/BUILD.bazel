@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "listenerconntest",
     srcs = ["listenerconntest.go"],
-    importpath = "github.com/sjawhar/envoy/listenerconn/listenerconntest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/listenerconn/listenerconntest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/listenerconn"],
 )

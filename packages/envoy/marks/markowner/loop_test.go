@@ -14,11 +14,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/marks"
-	"github.com/sjawhar/envoy/marks/markowner"
-	"github.com/sjawhar/envoy/marks/markstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/marks"
+	"github.com/cybermonklabs/legion/packages/envoy/marks/markowner"
+	"github.com/cybermonklabs/legion/packages/envoy/marks/markstore"
 )
 
 const (

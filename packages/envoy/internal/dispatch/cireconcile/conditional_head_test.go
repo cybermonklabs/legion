@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 )
 
 func headReader(t *testing.T, github *fakeGitHub, options ...githubapp.Option) (*Reconciler, pullHead) {

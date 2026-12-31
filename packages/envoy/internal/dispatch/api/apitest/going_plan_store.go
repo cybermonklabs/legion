@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/cybermonklabs/legion/packages/envoy/going/agentwire"
 )
 
 func E4Rename(t *testing.T, issue, title string, needs ...int) agentwire.PlanChange {

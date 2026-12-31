@@ -6,11 +6,11 @@ import (
 
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/draftstream"
 )
 
 func (s *Server) streamDefinition(w http.ResponseWriter, r *http.Request) {

@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingtools"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 const (

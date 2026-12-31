@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 var VersionBlocksFixtures = filepath.Join("../../..", "..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks")

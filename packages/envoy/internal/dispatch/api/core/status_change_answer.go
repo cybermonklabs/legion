@@ -3,8 +3,8 @@ package core
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func BelowHiddenIssues(ctx context.Context, q store.Queryer, named string) (map[string]bool, error) {

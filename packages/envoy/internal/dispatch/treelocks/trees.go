@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Trees are the issue trees that a transaction holds, and the Holder of its later reads: it takes

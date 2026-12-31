@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 )
 
 func TestAnOldAnswerIsToldFromARealLossByWhenAMessageWasStored(t *testing.T) {

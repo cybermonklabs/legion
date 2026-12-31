@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cirecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 type listenerRecord struct {

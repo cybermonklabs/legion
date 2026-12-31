@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/hubcompare"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/hubcompare"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 // FileSource reads projected ConfigMap files and the two other servers, without Kubernetes credentials.

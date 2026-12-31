@@ -16,9 +16,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/marks"
-	"github.com/sjawhar/envoy/marks/markstore"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/marks"
+	"github.com/cybermonklabs/legion/packages/envoy/marks/markstore"
 )
 
 // PassEvery is how often an owner looks at the keys of each agent that is not at rest.

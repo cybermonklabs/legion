@@ -7,8 +7,8 @@ import (
 
 	"time"
 
-	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/going/agentwire"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it

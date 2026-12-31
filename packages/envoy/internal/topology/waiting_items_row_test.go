@@ -8,9 +8,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/testwait"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	reconcile "github.com/cybermonklabs/legion/packages/envoy/internal/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 const waitingStream = "KV_envoy_waiting_items"

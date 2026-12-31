@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/rolemailbox"
-	"github.com/sjawhar/envoy/internal/rolemailbox/jsstore"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox/jsstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 func TestStoreContractBehind(t *testing.T) {

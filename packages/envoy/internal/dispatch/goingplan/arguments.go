@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingtools"
 )
 
 func decodeArguments(raw json.RawMessage) (goingtools.Arguments, error) {

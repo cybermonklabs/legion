@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 func forwardedRequest(peer string, forwarded []string) *http.Request {

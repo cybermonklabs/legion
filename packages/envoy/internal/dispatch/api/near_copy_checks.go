@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 var NearCopyOutcomes = []string{core.NearCopyRefused, core.NearCopyForced, core.NearCopyNudged, core.NearCopyPassed, core.NearCopyNotMade}

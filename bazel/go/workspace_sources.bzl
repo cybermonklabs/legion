@@ -1,4 +1,5 @@
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")
+load(":vet_roots.bzl", "vet_root")
 
 _LOCAL_GROUPS = {
     "all": ["all_files"],
@@ -15,10 +16,11 @@ def workspace_source_labels(package, kind):
     """Return the labels in a workspace source group."""
     prefix = package + "/" if package else ""
     module = _MODULE_BY_PACKAGE.get(package)
+    root = vet_root(package)
     return [
         "//%s:%s" % (child, group)
         for child, child_module in PACKAGES
-        if (child == package or child[:len(prefix)] == prefix) and (kind not in ["go", "go_files"] or child_module == module)
+        if (child == package or child[:len(prefix)] == prefix) and (kind not in ["go", "go_files"] or child_module == module and vet_root(child) == root)
         for group in _LOCAL_GROUPS[kind]
     ]
 

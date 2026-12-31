@@ -5,7 +5,7 @@ package delivery
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 )
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it

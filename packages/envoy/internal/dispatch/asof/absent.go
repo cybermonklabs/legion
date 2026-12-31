@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/absent"
 )
 
 // AbsentField is absent.Field, which a route's policy names without importing asof.

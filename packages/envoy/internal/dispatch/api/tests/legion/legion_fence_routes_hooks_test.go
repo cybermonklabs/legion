@@ -3,11 +3,11 @@
 package legion_test
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 func TestARaiseOfAMissingProjectsFenceNeverReachesItsHandler(t *testing.T) {

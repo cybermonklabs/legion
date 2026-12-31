@@ -16,7 +16,7 @@ go_library(
         "topology.go",
         "waiting_items.go",
     ],
-    importpath = "github.com/sjawhar/envoy/topology",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/topology",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 func termCounter(t *testing.T, met *metrics.Registry, name, labels string) int64 {

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "hubcomparetest",
     srcs = ["cluster.go"],
-    importpath = "github.com/sjawhar/envoy/hubcompare/hubcomparetest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/hubcompare/hubcomparetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = select({
         "@rules_go//go/platform:aix": [

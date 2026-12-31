@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rank"
 )
 
 func TestTheNextTimePlaceIsTheLeastTimePlaceAfterAPlace(t *testing.T) {

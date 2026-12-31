@@ -9,11 +9,11 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatscallout"
 
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/natsauth"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testnkeys"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 const (

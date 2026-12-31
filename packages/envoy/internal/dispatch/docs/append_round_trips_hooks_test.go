@@ -11,7 +11,7 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/xidwindowtest"
 )
 
 // A batch's commit goes by itself, since the batch takes its room's state between its writes and

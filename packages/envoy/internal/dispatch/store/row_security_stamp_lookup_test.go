@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 )
 
 var writtenRowValue = regexp.MustCompile(`(?:\(\$1\)|\b[a-z_][a-z0-9_]*)\."?([a-z_]+)"?|\(InitPlan \d+\)`)

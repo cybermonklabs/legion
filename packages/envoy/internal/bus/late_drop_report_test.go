@@ -12,10 +12,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func lateDropReport(t *testing.T, before func(*Client), opts ...ConnectOption) (client *Client, old <-chan struct{}, letGo func()) {
@@ -194,13 +194,13 @@ func TestALifeTakenAfterAReconnectIsNotEndedByTheDropsLateReport(t *testing.T) {
 
 func waitsForTheDrain(id uint64) bool {
 	trace, live := goroutinetest.Trace(id)
-	return live && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
+	return live && blockedIn(trace, "github.com/cybermonklabs/legion/packages/envoy/internal/bus.(*connLife).settle(")
 }
 
 func contextWatcherWaits(taker uint64) bool {
-	started := fmt.Sprintf("created by github.com/sjawhar/envoy/internal/bus.connWatch.bound in goroutine %d\n", taker)
+	started := fmt.Sprintf("created by github.com/cybermonklabs/legion/packages/envoy/internal/bus.connWatch.bound in goroutine %d\n", taker)
 	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-		return strings.Contains(trace, started) && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.connWatch.bound.func1(")
+		return strings.Contains(trace, started) && blockedIn(trace, "github.com/cybermonklabs/legion/packages/envoy/internal/bus.connWatch.bound.func1(")
 	})
 }
 

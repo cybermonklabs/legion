@@ -3,7 +3,7 @@ package core
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
 
 func HasJoinedMerge(w *workflowstore.TaskWorkflow) bool {

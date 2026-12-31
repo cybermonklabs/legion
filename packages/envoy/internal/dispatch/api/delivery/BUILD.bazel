@@ -62,7 +62,7 @@ go_library(
         "v2_misc.go",
         "workflow_tasks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/delivery",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cicase",

@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 )
 
 const searchSnippetOriginMissEvent = "dispatch: a search snippet's source could not be traced"

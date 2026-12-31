@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
 )
 
 type ratedWant struct {

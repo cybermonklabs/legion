@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 const documentRemovedStatement = `select not exists(select 1 from artifacts a where a.id = $1

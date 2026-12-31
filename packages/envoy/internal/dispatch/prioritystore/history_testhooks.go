@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {

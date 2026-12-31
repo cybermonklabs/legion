@@ -3,7 +3,7 @@ package cireconcile
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 )
 
 const PassRetention = 48 * time.Hour

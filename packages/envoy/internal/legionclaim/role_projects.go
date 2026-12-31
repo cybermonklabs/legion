@@ -3,7 +3,7 @@ package legionclaim
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // RoleProjects lists each project that the name of a role gives, once: before the dot of a claim key, after

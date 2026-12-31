@@ -15,10 +15,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/aws/rendering"
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/aws/rendering"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func listenerEnv() rendering.ListenerEnv {

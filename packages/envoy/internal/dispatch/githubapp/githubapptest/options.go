@@ -2,8 +2,8 @@
 package githubapptest
 
 import (
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 )
 
 // WithRateLimitClock sets the client's RateLimitClock. A test passes a clock whose moment is the one

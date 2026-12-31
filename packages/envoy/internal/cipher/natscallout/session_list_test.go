@@ -11,9 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 )
 
 type listsFunc = func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error)

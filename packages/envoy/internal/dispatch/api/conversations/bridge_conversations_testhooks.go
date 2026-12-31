@@ -5,9 +5,9 @@ package conversations
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 )
 
 var _ = declareSettingGroup(settingGroup{

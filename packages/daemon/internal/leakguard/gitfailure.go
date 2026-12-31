@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) error) (string, error) {

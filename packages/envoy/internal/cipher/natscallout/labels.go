@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 const labelKeyBytes = 32

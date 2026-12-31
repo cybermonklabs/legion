@@ -26,7 +26,7 @@ inputs:
     default: "false"
   host-go:
     description: >-
-      'true' to put the go of Bazel's Go SDK (the version go.work names) first on PATH for the
+      'true' to put the go of Bazel's Go SDK (the version the root go.mod names) first on PATH for the
       job's later steps, with GOTOOLCHAIN=local, as actions/setup-go does, and to
       register setup-go's go problem matcher; a job that sets this runs no actions/setup-go.
     required: false

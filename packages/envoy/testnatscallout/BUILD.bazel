@@ -6,7 +6,7 @@ go_library(
         "ending_logins.go",
         "testnatscallout.go",
     ],
-    importpath = "github.com/sjawhar/envoy/testnatscallout",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/testnatscallout",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/bus/signedrecord",

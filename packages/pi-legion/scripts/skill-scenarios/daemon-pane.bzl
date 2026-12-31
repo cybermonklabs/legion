@@ -1,7 +1,7 @@
 """daemon_pane_programs: daemon-pane.go and its test binary built in this checkout's daemon module
 by an action Bazel caches, which daemon-pane.ts runs in place of building them at each run of the
 tests (daemon-pane-build.sh). The action reaches no network: its modules come from
-@go_module_proxy, the declared GOPROXY=file:// tree of every module go.work's modules require."""
+@go_module_proxy, the declared GOPROXY=file:// tree of every module the root go.mod requires."""
 
 def _daemon_pane_programs_impl(ctx):
     sources = {}

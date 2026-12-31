@@ -5,10 +5,10 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/argumentbytes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumentbytes"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A batch tracer sees the opening T0 argument before pgx calls its rewriter. Walking that

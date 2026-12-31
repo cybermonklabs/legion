@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cirecord"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (h *harness) putOlderListenerRecord(st cirecord.State) {

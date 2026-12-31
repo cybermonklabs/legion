@@ -5,8 +5,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 func TestAPublishAtOwnerLockProtocolZeroIsRefused(t *testing.T) {

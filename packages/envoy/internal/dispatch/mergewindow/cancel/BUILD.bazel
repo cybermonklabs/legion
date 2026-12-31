@@ -11,7 +11,7 @@ go_library(
         "runs.go",
         "worker.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/cancel",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

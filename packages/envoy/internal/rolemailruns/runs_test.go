@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/rolemailruns"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailruns"
 )
 
 const sampleWaits = 20 * time.Second

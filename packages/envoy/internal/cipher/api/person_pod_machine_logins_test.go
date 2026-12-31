@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 )
 
 func daemonTokenLogin(t *testing.T, rig *ciphertest.Rig) string {

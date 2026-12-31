@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 func StartOwnAgentReply(t *testing.T, handler http.Handler, parent string) <-chan *httptest.ResponseRecorder {

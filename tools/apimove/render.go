@@ -217,7 +217,7 @@ func (r *fileRenderer) importAlias(spec *ast.ImportSpec, p string) string {
 }
 
 func renderImportGroup(p string) int {
-	if p == "github.com/sjawhar/envoy" || strings.HasPrefix(p, "github.com/sjawhar/envoy/") {
+	if p == "github.com/cybermonklabs/legion/packages/envoy" || strings.HasPrefix(p, "github.com/cybermonklabs/legion/packages/envoy/") {
 		return 2
 	}
 	first, _, _ := strings.Cut(p, "/")

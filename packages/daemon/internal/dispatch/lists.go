@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
 )
 
 const (

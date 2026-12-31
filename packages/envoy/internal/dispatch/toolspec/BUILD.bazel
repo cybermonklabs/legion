@@ -13,7 +13,7 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/toolspec",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/toolspec",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/model",

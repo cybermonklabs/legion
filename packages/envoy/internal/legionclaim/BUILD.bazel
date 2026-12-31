@@ -7,7 +7,7 @@ go_library(
         "project_token.go",
         "role_projects.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/legionclaim",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/legionclaim",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/contracts"],
 )

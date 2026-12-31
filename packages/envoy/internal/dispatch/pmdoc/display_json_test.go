@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/bytelru"
 )
 
 func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {

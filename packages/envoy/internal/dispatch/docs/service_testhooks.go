@@ -6,7 +6,7 @@ import (
 	"context"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 )
 
 // TestHooks is the switch of the document service's test hooks (Deps.TestHooks). A service built

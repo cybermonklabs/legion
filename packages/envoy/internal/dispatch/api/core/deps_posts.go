@@ -1,8 +1,8 @@
 package core
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rolesend"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/subjectnames"
 )
 
 type PostsDeps struct {

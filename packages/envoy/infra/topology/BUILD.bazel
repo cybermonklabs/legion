@@ -10,7 +10,7 @@ go_library(
         "command.go",
         "list.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/topology",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/topology",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",

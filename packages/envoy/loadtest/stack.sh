@@ -7,7 +7,7 @@
 #   stack.sh setup          build envoy-dispatch, envoy-listener, dev-oidc-issuer, fixturebuckets,
 #                           loadgen and dispatch-seed-harness (cmd/dispatch-seed, which seed
 #                           --asks-census runs) into $LOADTEST_ROOT/bin, build nats-server (the version
-#                           packages/envoy/go.mod pins), select an installed PostgreSQL 18, initdb,
+#                           go.mod pins), select an installed PostgreSQL 18, initdb,
 #                           write stack.json. Idempotent: a rerun rebuilds incrementally.
 #                           Writes bin/envoy-dispatch.json, the build's record (below). envoy-dispatch
 #                           alone comes from LOADTEST_DISPATCH_SRC's checkout, or, with

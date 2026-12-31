@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 // The kinds of MissingEvidence. Each kind is the word that the merge gate's Failing list uses for it.

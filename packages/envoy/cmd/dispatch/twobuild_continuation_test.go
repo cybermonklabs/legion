@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 // TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt proves how /api/v2 issue-list

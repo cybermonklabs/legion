@@ -11,7 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/assert"
 
-	reconcile "github.com/sjawhar/envoy/internal/topology"
+	reconcile "github.com/cybermonklabs/legion/packages/envoy/internal/topology"
 )
 
 type grantRefusalClock struct {

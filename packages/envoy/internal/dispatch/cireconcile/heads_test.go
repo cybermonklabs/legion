@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 func TestAListedCommitStatusMapsEachFieldAndANullLinkAndDescriptionAsEmpty(t *testing.T) {

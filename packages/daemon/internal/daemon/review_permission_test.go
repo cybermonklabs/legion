@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/appauth"
 )
 
 type forgettingTokens struct {

@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/push/webpush"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/push/webpush/webpushtest"
 	"github.com/go-jose/go-jose/v4"
-	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
-	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
 )
 
 const (

@@ -6,8 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/presence"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/presence"
 )
 
 func TestStateAtFollowsTheNewestRecordsAge(t *testing.T) {

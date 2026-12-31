@@ -5,7 +5,7 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 )
 
 func SettleServed(t *testing.T, served *api.ServerForTest) {

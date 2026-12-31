@@ -3,8 +3,8 @@ package core
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 type ServerFenceState struct {

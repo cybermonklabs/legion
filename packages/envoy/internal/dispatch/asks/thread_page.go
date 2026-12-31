@@ -3,8 +3,8 @@ package asks
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/threadpage"
 )
 
 // ThreadPageStatements select a page of the asks on an issue by the last activity in their threads,

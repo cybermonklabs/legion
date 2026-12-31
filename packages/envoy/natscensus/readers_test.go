@@ -8,7 +8,7 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/natscensus"
+	"github.com/cybermonklabs/legion/packages/envoy/natscensus"
 )
 
 func push(name, deliver string) *server.ConsumerInfo {

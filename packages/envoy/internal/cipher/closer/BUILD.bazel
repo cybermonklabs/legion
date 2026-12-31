@@ -6,7 +6,7 @@ go_library(
         "closer.go",
         "look.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/closer",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/closer",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

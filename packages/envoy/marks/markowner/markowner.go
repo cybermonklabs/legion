@@ -42,9 +42,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/marks"
-	"github.com/sjawhar/envoy/marks/markstore"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/marks"
+	"github.com/cybermonklabs/legion/packages/envoy/marks/markstore"
 )
 
 // ErrChanged is wrapped by the error of a Save whose record is no longer the one that was read. The loop then

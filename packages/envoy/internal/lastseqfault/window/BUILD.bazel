@@ -10,7 +10,7 @@ go_library(
         "secondbuild.go",
         "window.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/lastseqfault/window",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/window",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/lastseqfault/asks",

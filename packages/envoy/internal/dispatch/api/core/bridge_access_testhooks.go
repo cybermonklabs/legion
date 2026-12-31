@@ -7,7 +7,7 @@ import (
 
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it

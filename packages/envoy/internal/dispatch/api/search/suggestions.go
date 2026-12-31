@@ -3,7 +3,7 @@ package search
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func fixedRelatedViewer(viewer model.Viewer) func(context.Context) (model.Viewer, error) {

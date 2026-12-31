@@ -12,7 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 )
 
 const retentionDurablePrefix = "keep-to-max-age-g"

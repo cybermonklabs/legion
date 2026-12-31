@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture"
-	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cichecks"
 )
 
 const (

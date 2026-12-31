@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/openapifiles"
 )
 
 // Read is the document that path names, assembled from its committed entry files.

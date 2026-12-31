@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cirecord"
+	"github.com/cybermonklabs/legion/packages/envoy/cirecord"
 )
 
 func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListenerIsReadAgain(t *testing.T) {

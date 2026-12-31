@@ -45,7 +45,7 @@ go_library(
         "stream_caller.go",
         "v2_misc.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/going",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/agentloop",

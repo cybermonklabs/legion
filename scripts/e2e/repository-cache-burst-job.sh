@@ -242,11 +242,11 @@ for f in "${double_files[@]}"; do
     /^import \(/ { block = 1; next }
     block && /^\)/ { block = 0 }
     block || /^import "/ { if (match($0, /"[^"]+"/)) print substr($0, RSTART + 1, RLENGTH - 2) }' "$f" |
-    grep -E '^[^/]*\.' | grep -v '^github.com/sjawhar/legion/daemon/internal/repocache/fakegcs$' || true)
+    grep -E '^[^/]*\.' | grep -v '^github.com/cybermonklabs/legion/packages/daemon/internal/repocache/fakegcs$' || true)
   [ -z "$outside" ] || refuse "${f#"$repo_root"/} imports $outside, which the Job's scratch module cannot fetch: the double is standard-library only"
 done
-go_directive=$(grep -m 1 -E '^go [0-9]' "$repo_root/packages/daemon/go.mod" || true)
-[[ $go_directive =~ ^go\ [0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || refuse "packages/daemon/go.mod holds no go line the scratch module can repeat"
+go_directive=$(grep -m 1 -E '^go [0-9]' "$repo_root/go.mod" || true)
+[[ $go_directive =~ ^go\ [0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || refuse "the root go.mod holds no go line the scratch module can repeat"
 
 checkout_head=$(git -C "$repo_root" rev-parse HEAD 2> /dev/null || echo unread)
 checkout_state=$(git -C "$repo_root" status --porcelain -- "$double_pkg" "scripts/e2e/$probe_name" 2> /dev/null | wc -l || true)
@@ -316,7 +316,7 @@ stage_double_script() {
   local index rel
   printf 'set -eu\n'
   printf 'mkdir -p /scratch/burst/module/internal/repocache/fakegcs/cmd/fakegcs\n'
-  printf "cat > /scratch/burst/module/go.mod << 'BURST_GOMOD'\nmodule github.com/sjawhar/legion/daemon\n\n%s\nBURST_GOMOD\n" "$go_directive"
+  printf "cat > /scratch/burst/module/go.mod << 'BURST_GOMOD'\nmodule github.com/cybermonklabs/legion/packages/daemon\n\n%s\nBURST_GOMOD\n" "$go_directive"
   for index in "${!double_files[@]}"; do
     rel=${double_files[$index]#"$repo_root"/packages/daemon/}
     write_file "/scratch/burst/module/$rel" "BURST_SRC_$index" "${double_files[$index]}"
@@ -532,7 +532,7 @@ fi
 echo "comparison:    $revision_note"
 echo "repository:    $repo"
 echo "double:        $(printf '%s ' "${double_files[@]#"$repo_root"/}")"
-echo "go directive:  $go_directive, as packages/daemon/go.mod holds it"
+echo "go directive:  $go_directive, as the root go.mod holds it"
 echo "init scripts:  stage-double $(wc -c < "$work/stage-double.sh") bytes, stage-probe $(wc -c < "$work/stage-probe.sh") bytes (a container argument is at most 131072)"
 echo "service acct:  ${service_account:-namespace default}, no token mounted"
 echo "disk:          $disk of class $storage_class, deadline $deadline s"

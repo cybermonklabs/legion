@@ -2,8 +2,8 @@
 // family table captures, the users that can publish on it, by their publish allow minus deny
 // (Reaches) and by the imports of their accounts.
 //
-// The package imports nothing of the infra module, so a program that requires only
-// github.com/sjawhar/envoy can call it.
+// The package imports nothing under packages/envoy/infra, so a program that calls it links none of
+// Pulumi.
 package staticcensus
 
 import (
@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // Family is a row of a family table: a subject the topology's streams capture, and the declared

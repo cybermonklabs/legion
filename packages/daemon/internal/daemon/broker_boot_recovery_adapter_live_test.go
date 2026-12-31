@@ -6,9 +6,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/cipher"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/cipher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 const bootRecoveryCandidate = true

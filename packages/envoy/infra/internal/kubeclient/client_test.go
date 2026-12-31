@@ -17,7 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
-	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/kubeclient"
 )
 
 func TestExplicitKubeconfigNeverFallsBackToAmbientCredentials(t *testing.T) {

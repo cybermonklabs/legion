@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
-	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubauthority"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githuboauth"
 )
 
 func githubAuthorityExec(t *testing.T, database *Store, sql string, args ...any) {

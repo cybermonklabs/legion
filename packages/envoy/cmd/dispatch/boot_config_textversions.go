@@ -3,7 +3,7 @@ package main
 import (
 	"cmp"
 
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions"
 )
 
 type textversionsBootConfig struct {

@@ -9,7 +9,7 @@ go_library(
         "id.go",
         "publish.go",
     ],
-    importpath = "github.com/sjawhar/envoy/publish",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/publish",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",

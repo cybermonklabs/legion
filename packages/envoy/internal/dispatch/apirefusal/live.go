@@ -1,8 +1,8 @@
 package apirefusal
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 // LiveError constructs a live-socket refusal with the code's /api/v1 name, or its frame name

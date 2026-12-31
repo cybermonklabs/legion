@@ -4,7 +4,7 @@ go_library(
     name = "brokercontract",
     testonly = True,  # keep
     srcs = ["brokercontract.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/ciphertest/brokercontract",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest/brokercontract",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/agentloop",

@@ -97,7 +97,7 @@ def go(module: Path, args: list, **env) -> str:
     """The output of a go command run in the module, so with its own toolchain, under
     go_environment() with `env` added (GOOS and GOARCH, for a listing of another platform): a
     caller's GOTOOLCHAIN=local with an older go first on PATH, or a caller's GOFLAGS, then changes
-    no set. go_environment() drops GOTOOLCHAIN=local too, so where go.work or go.mod
+    no set. go_environment() drops GOTOOLCHAIN=local too, so where go.mod
     asks for a newer go than the one installed, the first go command here downloads that
     toolchain. go's standard error therefore goes to this script's as go writes it, so a download
     that stalls is named while it waits; standard output is kept."""
@@ -116,7 +116,7 @@ def toolchain_go(module: Path) -> str:
     """The go binary of the toolchain the module selects, resolved once per module.
 
     Resolve it with `go env GOROOT` under go_environment() and the machine's cache and proxy.
-    A bootstrap go can then fetch the version go.work or go.mod names before a listing sets
+    A bootstrap go can then fetch the version go.mod names before a listing sets
     GOPROXY=off. Run that listing with the resolved binary under GOTOOLCHAIN=local, so it
     neither switches toolchain nor fetches one. If the root names no go binary, use PATH's go.
     """
@@ -361,10 +361,7 @@ def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
 
 
 def _module_files(module: Path) -> list:
-    """The .go files of `module` (go_files), refusing a directory that holds no go.mod or no .go
-    file."""
-    if not (module / "go.mod").is_file():
-        raise SystemExit(f"go_build_tags.py: {module} holds no go.mod, so it is no Go module")
+    """The .go files of `module` (go_files), refusing a directory that holds none."""
     files = list(go_files(module))
     if not files:
         raise SystemExit(f"go_build_tags.py: {module} holds no .go file")

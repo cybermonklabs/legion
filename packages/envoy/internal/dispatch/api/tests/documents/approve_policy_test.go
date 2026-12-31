@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchapi "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func TestTheApprovePolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {

@@ -24,13 +24,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/tlsalert"
+	"github.com/cybermonklabs/legion/packages/envoy/fileerr"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/tlsalert"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/wakepace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wakepace"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 const launcherService = "legion-daemon"

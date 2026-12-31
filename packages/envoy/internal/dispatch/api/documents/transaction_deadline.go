@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func commitUnderBound(ctx context.Context, tx core.Committer) error {

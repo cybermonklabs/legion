@@ -12,8 +12,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/smithy-go/logging"
 
-	"github.com/sjawhar/envoy/awsbody"
-	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/cybermonklabs/legion/packages/envoy/awsbody"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files"
 )
 
 const (

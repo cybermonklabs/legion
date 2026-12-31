@@ -18,13 +18,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/barrierread"
-	"github.com/sjawhar/envoy/infra/census"
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/hubfile"
-	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/barrierread"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/census"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/hubfile"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/censusfixturetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 var readFloor = strings.Repeat("a", 40)

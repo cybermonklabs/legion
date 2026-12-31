@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	apiMoveDuty "github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/checks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	apidelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
+	apiMoveDuty "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 )
 
 // What the tests of checks alone borrow of this package's private parts. Each goes when the code it

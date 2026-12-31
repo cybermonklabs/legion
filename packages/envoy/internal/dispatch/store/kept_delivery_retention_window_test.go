@@ -3,8 +3,8 @@ package store
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/roleholder"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/roleholder"
 )
 
 func TestTheKeptDeliveryRetentionsHourIsTheKeepWindow(t *testing.T) {

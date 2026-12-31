@@ -14,7 +14,7 @@ plugin_url=$(.github/scripts/repo-paths.sh plugin_download_url)
 stamp=packages/envoy/scripts/nats-server-stamp.sh
 version_flags="-X main.version=$version"
 mapfile -t cli_flags < <("$stamp" "$version_flags")
-mapfile -t plugin_flags < <("$stamp" "$version_flags -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$plugin_url'")
+mapfile -t plugin_flags < <("$stamp" "$version_flags -X 'github.com/cybermonklabs/legion/packages/envoy/infra/provider.downloadURL=$plugin_url'")
 
 time_phase() {
   local phase=$1

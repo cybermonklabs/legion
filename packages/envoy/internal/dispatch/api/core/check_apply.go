@@ -1,8 +1,8 @@
 package core
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/checkapply"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 )
 
 func CheckapplyChecks(blocks []displaymodel.CheckBlock) []checkapply.Check {

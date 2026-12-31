@@ -7,8 +7,8 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
-	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	apiinbox "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 )
 
 // What the tests of asks alone borrow of this package's private parts. Each goes when the code it

@@ -6,7 +6,7 @@ go_library(
         "natsurl.go",
         "reach.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natsurl",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natsurl",
     visibility = ["//visibility:public"],
 )
 

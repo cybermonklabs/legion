@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "foreground",
     srcs = ["foreground.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/daemon/foreground",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/daemon/foreground",
     visibility = ["//packages/daemon/internal/daemon:__pkg__"],
     deps = [
         "@org_golang_x_sys//unix",

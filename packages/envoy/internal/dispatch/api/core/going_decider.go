@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
 )
 
 var ErrDecisionModelUnreachable = errors.New("the decision model cannot be reached")

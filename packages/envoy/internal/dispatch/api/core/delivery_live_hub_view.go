@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *dispatchwire.LiveError) {

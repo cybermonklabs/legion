@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 )
 
 var _ = declareSettingGroup(settingGroup{

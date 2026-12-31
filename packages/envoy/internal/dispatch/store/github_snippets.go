@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubauthority"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 )
 
 type GitHubSnippets struct{ Pool *Pool }

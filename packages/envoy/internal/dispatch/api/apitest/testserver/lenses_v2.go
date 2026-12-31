@@ -7,8 +7,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph"
 )
 
 func (r ReasoningRig) LensesV2Response(query url.Values, login string) *httptest.ResponseRecorder {

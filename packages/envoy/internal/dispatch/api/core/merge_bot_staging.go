@@ -5,7 +5,7 @@ import (
 
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 )
 
 type MergeBotStagingReads interface {

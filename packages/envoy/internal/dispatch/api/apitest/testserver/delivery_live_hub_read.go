@@ -3,7 +3,7 @@
 package testserver
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func NoteIs(what string) func(core.DeliveryHubNoteForTest) bool {

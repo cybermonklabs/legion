@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleframe"
 )
 
 const (

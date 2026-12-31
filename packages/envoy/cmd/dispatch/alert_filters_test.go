@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 )
 
 const indexBuildFailedLine = "dispatch: an index build failed"

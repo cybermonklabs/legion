@@ -5,7 +5,7 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
 func NewCommandReplyFixture(t *testing.T, version int) apitest.CommandReplyFixture {

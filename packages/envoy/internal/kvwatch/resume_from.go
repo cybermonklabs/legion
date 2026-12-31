@@ -1,6 +1,6 @@
 package kvwatch
 
-import "github.com/sjawhar/envoy/internal/bus"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 
 // The conditions under which a watch reads its bucket in full again after it moved to a new
 // connection, each the text ResumeFrom answers.

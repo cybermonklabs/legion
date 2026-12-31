@@ -1,14 +1,13 @@
-"""go_module_command: a main package of a Go module this repository does not build, at the release
-a go.mod of this repository pins, built in one action as go_sdk_command builds the SDK's commands.
+"""go_module_command: a main package of an upstream Go module, at the release a go.mod of this
+repository pins, built in one action as go_sdk_command builds the SDK's commands.
 
 A test that runs an upstream program whose release publishes no binary (the NATS chart's config
 reloader, nats-io/nack's cmd/nats-server-config-reloader) names this target, so Bazel keeps the
 binary and the test runs it from its runfiles, and no test runs `go install` with the runner's go.
-The program builds alone, with no workspace, at the versions its go.mod and go.sum pin: the
-module's own requirements, not this repository's go.work, so its build is the one
-`go install <package>@<version>` makes, and nothing in the workspace moves with it.
+The program builds at the versions that go.mod and go.sum pin. Under the root go.mod those are the
+versions this repository's own packages build with, which can be later than the upstream release's.
 
-The action runs the SDK rules_go selects for go.work, with that SDK as GOROOT, a build and module
+The action runs the SDK rules_go selects for the root go.mod, with that SDK as GOROOT, a build and module
 cache in a temporary directory of its own, no go env file, workspace or toolchain switch, and
 modules from `proxy` alone, a file proxy verified against the checksums of the same
 go.mod and go.sum. It builds for the target platform without cgo and with -trimpath.

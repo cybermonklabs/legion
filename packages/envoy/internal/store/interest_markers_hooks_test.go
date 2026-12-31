@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func passAfterScan(collector *interestMarkerCollector, js natsgo.JetStreamContext, afterScan func(*interestPass)) (uint64, error) {

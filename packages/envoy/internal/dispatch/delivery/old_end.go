@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 const serverClocksApart = 5 * time.Second

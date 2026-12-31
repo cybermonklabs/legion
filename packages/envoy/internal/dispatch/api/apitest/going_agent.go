@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/cybermonklabs/legion/packages/envoy/going/agentwire"
 )
 
 func RequireAgentCode(t *testing.T, err error, code string) {

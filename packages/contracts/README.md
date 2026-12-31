@@ -11,7 +11,7 @@ Run each from this directory.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
   `bun run check:go` names a stale one without changing any generated files in the checkout.
-  The daemon-state models come from go-jsonschema v0.24.1, which `tools/pinned/go-jsonschema` pins: `go tool` runs it with `GOWORK=off`, or `LEGION_GO_JSONSCHEMA` names the executable, as `//packages/contracts:check_go` does.
+  The daemon-state models come from go-jsonschema v0.24.1, which the root `go.mod` pins: `go tool` runs it, or `LEGION_GO_JSONSCHEMA` names the executable, as `//packages/contracts:check_go` does.
 
 - `bun run gen:go:envoy-web` writes every output but the daemon-state models, so it needs no Go.
   The Envoy image's web stage runs it, and so does `packages/envoy/scripts/build-dispatch-build.sh` at a commit that has it.

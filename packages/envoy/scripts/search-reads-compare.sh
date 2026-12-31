@@ -24,7 +24,7 @@ readonly head_envoy
 . "${head_envoy}/../../scripts/e2e/lib/nats-server.sh"
 readonly search_tests=internal/dispatch/api/tests/search
 readonly probe=search_reads_corpus_test.go
-[[ -f "${base_envoy}/go.mod" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
+[[ -d "${base_envoy}/internal/dispatch/api" ]] || { printf 'not a legion checkout: %s\n' "$1" >&2; exit 2; }
 base_package="$search_tests"
 # This checkout's probe imports the API's shared test helpers. A base that keeps its API tests in
 # the api package has no such helpers, so there the probe would not compile and the base runs its own.
@@ -49,9 +49,16 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "$base_package" == "$search_tests" ]]; then
+  head_root="$(cd "${head_envoy}/../.." && pwd)"
+  # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/target-go.sh
+  . "${head_root}/scripts/e2e/lib/target-go.sh"
+  target_go_dir="${workdir}/target-go"
+  head_prefix="$(target_go_prefix "$head_root" packages/envoy)"
+  base_prefix="$(target_go_prefix "$1" packages/envoy)"
+  target_go_rewrite "$head_prefix" "$base_prefix" "${head_envoy}/${search_tests}/${probe}" "${workdir}/${probe}"
   [[ -e "$base_probe" ]] && cp "$base_probe" "${workdir}/base-own-probe"
   restore=yes
-  cp "${head_envoy}/${search_tests}/${probe}" "$base_probe"
+  cp "${workdir}/${probe}" "$base_probe"
 fi
 (cd "$base_envoy" && go test -c $(nats_server_stamp .) -tags testhooks -o "${workdir}/base.test" "./${base_package}")
 (cd "$head_envoy" && go test -c $(nats_server_stamp .) -tags testhooks -o "${workdir}/head.test" "./${search_tests}")

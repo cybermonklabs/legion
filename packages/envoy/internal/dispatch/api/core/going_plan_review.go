@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
 )
 
 func (s *Server) OwnGoingSignInStands(ctx context.Context, q Queryer, signIn GoingGrant) error {

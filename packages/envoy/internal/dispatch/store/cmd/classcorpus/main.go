@@ -31,9 +31,9 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/internal/sqlparse"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 func main() {

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/mergegroupcancel"
+	"github.com/cybermonklabs/legion/packages/envoy/mergegroupcancel"
 )
 
 func TestDecideStarted(t *testing.T) {

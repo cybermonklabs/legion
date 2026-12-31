@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
-	"github.com/sjawhar/envoy/tlsalert"
+	githubwire "github.com/cybermonklabs/legion/packages/envoy/dispatchwire/github"
+	"github.com/cybermonklabs/legion/packages/envoy/tlsalert"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 const requestTimeout = 10 * time.Second

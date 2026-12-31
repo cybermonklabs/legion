@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/frameprojects"
+	wireevents "github.com/cybermonklabs/legion/packages/envoy/dispatchwire/events"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/frameprojects"
 )
 
 const foreignSession = "ses_foreign_member"

@@ -11,7 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 )
 
 func jsAPI(kind string, names ...string) string {

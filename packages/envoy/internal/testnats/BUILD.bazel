@@ -74,7 +74,7 @@ go_library(
         "testdata/host-permissions.json",
         "testdata/listener-permissions.json",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/testnats",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cmdtest",
@@ -209,7 +209,6 @@ go_test(
         "memory_directory_linux_test.go",
         "pipe_test.go",
         "proxy_test.go",
-        "release_test.go",
         "shifted_times_test.go",
         "shutdown_ownership_live_test.go",
         "snapshot_test.go",
@@ -217,10 +216,8 @@ go_test(
         "stream_copies_test.go",
     ],
     data = [
+        "//:go.mod",
         "//bazel/go:nats_server_stamp.bzl",
-        "//packages/daemon:go.mod",
-        "//packages/envoy:go.mod",
-        "//packages/envoy/infra:go.mod",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],  # keep
     embed = [":testnats"],
@@ -293,10 +290,8 @@ go_test(
 _HUB_IMAGE = "//bazel/images:ci_nats_hub"
 
 _RELEASE_FILES = [
+    "//:go.mod",
     "//bazel/go:nats_server_stamp.bzl",
-    "//packages/daemon:go.mod",
-    "//packages/envoy:go.mod",
-    "//packages/envoy/infra:go.mod",
 ]
 
 # keep

@@ -12,16 +12,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/launcherwire"
 
-	"github.com/sjawhar/legion/daemon/internal/agentrun"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/journal"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/taskway"
 )
 
 type startAgainRig struct {

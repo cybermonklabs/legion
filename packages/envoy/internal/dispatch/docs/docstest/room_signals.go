@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // SignalRecorder is a room bus transport that keeps the signals its process publishes, in the order

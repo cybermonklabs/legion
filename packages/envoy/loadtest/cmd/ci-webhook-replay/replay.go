@@ -25,7 +25,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/webhooksig"
+	"github.com/cybermonklabs/legion/packages/envoy/webhooksig"
 )
 
 const lateTolerance = 100 * time.Millisecond

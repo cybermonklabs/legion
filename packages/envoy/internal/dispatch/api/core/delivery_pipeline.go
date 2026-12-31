@@ -5,9 +5,9 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/measures"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 type deliveryPipelineResponse struct {

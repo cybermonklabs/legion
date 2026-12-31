@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/redirects"
-	"github.com/sjawhar/envoy/natscensus"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/packages/envoy/natscensus"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 const readersUsage = `usage: envoy-infra census readers --server <name>=<monitoring URL> [--server <name>=<monitoring URL> ...]

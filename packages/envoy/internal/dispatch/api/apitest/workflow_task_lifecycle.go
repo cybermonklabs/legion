@@ -5,7 +5,7 @@ package apitest
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
 
 const LifecycleNextHead = "abcdef0123456789abcdef0123456789abcdef01"

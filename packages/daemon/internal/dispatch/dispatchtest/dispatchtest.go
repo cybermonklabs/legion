@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
 )
 
 // PageLimit is the most rows a page of Dispatch holds, and the limit of a query that names none.

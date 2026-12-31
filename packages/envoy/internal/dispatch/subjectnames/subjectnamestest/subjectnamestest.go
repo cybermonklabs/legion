@@ -7,8 +7,8 @@ package subjectnamestest
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Name is a recorded subject and what it names. An empty Session, AnyForm or Claim is a subject

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 func RateLimitAt(status int, header http.Header, body []byte, now time.Time) *RateLimitError {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/infra/census"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/census"
 )
 
 const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> <census flags> [--deny <subject>]... [--rule <name>]... [--role-lease-keys]

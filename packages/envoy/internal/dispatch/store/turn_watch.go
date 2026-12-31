@@ -202,7 +202,7 @@ func turnOpener() (opener string, test bool) {
 	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
 	for {
 		frame, more := frames.Next()
-		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")
+		name, ours := strings.CutPrefix(frame.Function, "github.com/cybermonklabs/legion/packages/envoy/")
 		name = turnClosure.ReplaceAllString(name, "")
 		if test := turnTestCode.MatchString(frame.File); test || ours && !turnFrames.MatchString(name) {
 			return name, test

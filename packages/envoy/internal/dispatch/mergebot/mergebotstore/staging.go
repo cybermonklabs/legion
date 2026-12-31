@@ -7,10 +7,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing

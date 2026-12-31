@@ -79,7 +79,7 @@ func TestEachWayToRoleMailIsSeen(t *testing.T) {
 	} {
 		root := t.TempDir()
 		for name, source := range map[string]string{
-			"program.go":      "package program\nimport \"github.com/sjawhar/envoy/nativeclient\"\n" + body + "\n",
+			"program.go":      "package program\nimport \"github.com/cybermonklabs/legion/packages/envoy/nativeclient\"\n" + body + "\n",
 			"program_test.go": "package program\nvar c = Config{Roles: roles}\n",
 		} {
 			if err := os.WriteFile(filepath.Join(root, name), []byte(source), 0o600); err != nil {

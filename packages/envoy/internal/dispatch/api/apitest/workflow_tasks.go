@@ -3,7 +3,7 @@
 package apitest
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 )
 
 const TaskWorkflowHead = "0123456789abcdef0123456789abcdef01234567"

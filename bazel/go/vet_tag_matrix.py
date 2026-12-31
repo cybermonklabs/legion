@@ -16,7 +16,7 @@ that names a built-in it cannot decide, by the words of the constraint.
 So each name is read as the go command reads it for that build: a declared tag is on only in a
 set that holds it; a platform name (a GOOS, a GOARCH, `unix`) is decided by the platform; `gc` is
 on and the sanitizer tags off; `cgo` is on where a C toolchain is registered, which the
-darwin_arm64 variants have none of; a `go1.<n>` is on for go1.1 up to the release go.work pins,
+darwin_arm64 variants have none of; a `go1.<n>` is on for go1.1 up to the release go.mod names,
 so `go1.0` and a later release are off; an architecture feature tag (`amd64.v1`, `arm64.v8.0`)
 takes the toolchain's default, since nothing here sets GOAMD64 or GOARM64; and a tag no package
 declares is off, so a file under one asks for no set and `go_build_tags.py --covers` is what
@@ -36,7 +36,7 @@ the branch that adds it, never a later merge.
 
 Usage: vet_tag_matrix.py <input.json>, whose object maps a module's directory to
 {"tags": [declared tag], "files": [path of a Go file, relative to the workspace],
-"platforms": [[goos, goarch], ...], "release": <the go1.<n> go.work pins>}. It prints
+"platforms": [[goos, goarch], ...], "release": <the go1.<n> go.mod names>}. It prints
 {"<module>": ["<tag>,<tag>", ...]} on standard output. bazel/go/vet-tag-matrix.test.sh holds its
 cases.
 """
@@ -237,7 +237,7 @@ def _name_value(name: str, on: set, goos: str, goarch: str, release: int):
         if not rest.isdigit():
             raise Unmodelled(name)
         # The go command's release tags run go1.1 .. go1.<release>, so go1.0 is no release and a
-        # build satisfies none above the one go.work pins.
+        # build satisfies none above the one go.mod names.
         return 1 <= int(rest) <= release
     if "." in name:
         architecture, _, feature = name.partition(".")

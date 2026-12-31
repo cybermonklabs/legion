@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +

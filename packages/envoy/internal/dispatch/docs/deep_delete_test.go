@@ -16,9 +16,9 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
-	"github.com/sjawhar/envoy/internal/stacktest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docspeer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/stacktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 //nolint:paralleltest // under the race detector this test grows the binary by about 1.3 GB (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone), and beside the package's other tests that took the binary past the step's RACE_MEM_LIMIT_KB.

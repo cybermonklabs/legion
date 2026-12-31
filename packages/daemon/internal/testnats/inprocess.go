@@ -3,8 +3,8 @@ package testnats
 import (
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsinprocess"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/testnatsinprocess"
 )
 
 type InProcessServer = testnatsinprocess.Server

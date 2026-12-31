@@ -4,7 +4,7 @@ import (
 	"encoding/base64"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){

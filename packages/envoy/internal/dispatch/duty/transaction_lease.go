@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // TryTransactionLease takes the lease named name for the rest of tx's transaction, and reports

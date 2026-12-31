@@ -13,12 +13,12 @@ import (
 	validator "github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/swaggest/jsonschema-go"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/apifixture"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/stateevent"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/apifixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/stateevent"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 func TestStateContractCoversCustomMarshalers(t *testing.T) {

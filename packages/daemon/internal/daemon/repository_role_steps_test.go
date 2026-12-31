@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 const (

@@ -3,8 +3,8 @@ package workflowstore
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 func TestAReaddedTaskLosesItsPreviousCancellationReason(t *testing.T) {

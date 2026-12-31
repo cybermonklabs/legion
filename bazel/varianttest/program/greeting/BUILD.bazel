@@ -4,6 +4,6 @@ go_library(
     name = "greeting",
     srcs = ["greeting.go"],
     embedsrcs = glob(["migrations/**"]),  # keep
-    importpath = "github.com/sjawhar/legion/bazel/varianttest/program/greeting",
+    importpath = "github.com/cybermonklabs/legion/bazel/varianttest/program/greeting",
     visibility = ["//bazel/varianttest:__subpackages__"],
 )

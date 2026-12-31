@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serverwait"
 )
 
 type Grant struct {

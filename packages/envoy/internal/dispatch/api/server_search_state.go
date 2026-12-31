@@ -3,8 +3,8 @@ package api
 import (
 	"crypto/rand"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
 )
 
 func registerSearchState(s *server, deps core.Deps) {

@@ -3,7 +3,7 @@ package main
 import (
 	"io"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 )
 
 func writeRouteDeclarations(args []string, stdout, stderr io.Writer) int {

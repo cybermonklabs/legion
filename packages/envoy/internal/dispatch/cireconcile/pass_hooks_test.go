@@ -5,7 +5,7 @@ package cireconcile
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 func setAfterExpiryCheck(_ testing.TB, r *Reconciler, hook func()) {

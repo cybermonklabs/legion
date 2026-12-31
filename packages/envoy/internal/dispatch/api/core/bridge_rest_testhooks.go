@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	pgx "github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"time"
 )
 

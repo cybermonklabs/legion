@@ -5,7 +5,7 @@ package apitest
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/cybermonklabs/legion/packages/envoy/going/agentwire"
 )
 
 const PlannerWitness = "planner-witness"

@@ -10,9 +10,9 @@ import (
 
 	"github.com/swaggest/openapi-go/openapi31"
 
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	apilegion "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/legion"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it

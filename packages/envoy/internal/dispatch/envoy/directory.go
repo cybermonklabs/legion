@@ -3,7 +3,7 @@ package envoy
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // Directory is every question Dispatch asks Envoy about sessions, roles and follows, and every

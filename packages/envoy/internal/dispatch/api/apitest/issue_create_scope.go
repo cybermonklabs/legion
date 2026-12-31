@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func IssueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 {

@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist"
-	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/internal/functionlist"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/internal/sqlclass"
 )
 
 func TestTheBookkeepingTablesKeepTheirRules(t *testing.T) {

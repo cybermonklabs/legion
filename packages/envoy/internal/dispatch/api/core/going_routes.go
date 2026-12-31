@@ -3,7 +3,7 @@ package core
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
 )
 
 type Answerer interface {

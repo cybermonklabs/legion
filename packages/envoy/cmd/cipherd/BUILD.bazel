@@ -34,7 +34,7 @@ go_library(
         "stored_sessions.go",
         "test_time_unit.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/cipherd",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
@@ -132,7 +132,7 @@ go_binary(
     testonly = True,
     embed = [":cipherd_lib"],
     x_defs = {
-        "github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster": "on",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.testGiveUpInCluster": "on",
         "main.testTimeUnitFlag": "enabled",
     },
 )
@@ -146,9 +146,9 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     x_defs = {
-        "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "7s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "7s",
         "main.nativeGrantBuild": _NATIVE_GRANT_BUILD,
     },
 )
@@ -160,9 +160,9 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     x_defs = {
-        "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "20s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "5s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "25s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild": "20s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild": "5s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "25s",
         "main.nativeGrantBuild": _NATIVE_GRANT_BUILD,
     },
 )
@@ -174,9 +174,9 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     x_defs = {
-        "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
-        "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "5s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
+        "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "5s",
         "main.nativeGrantBuild": _NATIVE_GRANT_BUILD,
     },
 )
@@ -194,7 +194,7 @@ go_binary(
 go_binary(
     name = "cipherd_test_uppercase_off",
     embed = [":cipherd_lib"],
-    x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
+    x_defs = {"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
 
 # keep
@@ -283,9 +283,9 @@ _CIPHERD_NATIVE_BINARY = {
         "cipher_test_time_unit",
         "-ldflags",
         "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
-        " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
-        " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
-        " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s",
+        " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+        " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
+        " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s",
     ],
     "path": "$(rlocationpath :cipherd_test_native)",
 }
@@ -327,7 +327,7 @@ _CIPHERD_BINARIES = [
             {
                 "flags": [
                     "-ldflags",
-                    "-X github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault=off",
+                    "-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.uppercaseNamesDefault=off",
                 ],
                 "path": "$(rlocationpath :cipherd_test_uppercase_off)",
             },
@@ -348,7 +348,7 @@ _CIPHERD_BINARIES = [
                     "-tags",
                     "cipher_test_time_unit",
                     "-ldflags",
-                    "-X github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster=on",
+                    "-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.testGiveUpInCluster=on",
                 ],
                 "path": "$(rlocationpath :cipherd_test_time_unit_in_cluster)",
             },
@@ -364,9 +364,9 @@ _CIPHERD_BINARIES = [
                     "cipher_test_time_unit",
                     "-ldflags",
                     "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
-                    " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=5s",
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild=5s",
                 ],
                 "path": "$(rlocationpath :cipherd_test_native_no_reserve)",
             },
@@ -376,9 +376,9 @@ _CIPHERD_BINARIES = [
                     "cipher_test_time_unit",
                     "-ldflags",
                     "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
-                    " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=20s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=5s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=25s",
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild=20s" +
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild=5s" +
+                    " -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild=25s",
                 ],
                 "path": "$(rlocationpath :cipherd_test_native_frozen)",
             },

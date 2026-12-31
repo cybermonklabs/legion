@@ -17,12 +17,12 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
-	"github.com/sjawhar/envoy/internal/lastseqfault/window"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/window"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 // Run runs c in each of its trials (Case.Trials), each in a subtest of its own on servers of its
@@ -86,11 +86,11 @@ func headFiles() (window.Head, error) {
 		return window.Head{}, err
 	}
 	for dir := wd; ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, window.ModuleFile)); err == nil {
 			return window.ReadHead(dir, window.LinkedConstGo)
 		}
 		if filepath.Dir(dir) == dir {
-			return window.Head{}, fmt.Errorf("no directory at or above %s holds go.work", wd)
+			return window.Head{}, fmt.Errorf("no directory at or above %s holds %s", wd, window.ModuleFile)
 		}
 	}
 }

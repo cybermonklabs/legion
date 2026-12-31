@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchbody"
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody/lineending"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 type MessagePost struct {

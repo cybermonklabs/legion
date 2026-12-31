@@ -5,7 +5,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/sqlstate"
 )
 
 type SQLState = sqlstate.State

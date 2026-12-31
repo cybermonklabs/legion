@@ -1,6 +1,6 @@
 package main
 
-import "github.com/sjawhar/envoy/dispatchlog"
+import "github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
 
 func inactiveStepsAfter(output, group string) int {
 	lines := dispatchlog.ServerLines(output)

@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry"
 )
 
 // FixtureBackup is where a prebuilt store's backup lies, under the backups allowed_path of the

@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
 )
 
 // CacheIndexTimeout is the longest git may take to index a download that a first fill kept when

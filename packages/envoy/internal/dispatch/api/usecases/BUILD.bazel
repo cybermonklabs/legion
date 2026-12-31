@@ -10,7 +10,7 @@ go_library(
         "parent_status_rule.go",
         "server_embedding.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/usecases",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

@@ -5,7 +5,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // admissionDeadlockAttempts bounds the runs of a checked admission write (check_admission) that

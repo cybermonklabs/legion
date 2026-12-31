@@ -5,7 +5,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func (s *Server) disconnectLiveSockets(w http.ResponseWriter, r *http.Request) {

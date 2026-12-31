@@ -5,7 +5,7 @@ package apitest
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 )
 
 func TourMachineLogins(person string) []wire.LauncherCredentialResp {

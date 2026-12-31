@@ -9,7 +9,7 @@ go_library(
         "hooks_testhooks.go",
         "modules_testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/apptest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/api",

@@ -394,51 +394,20 @@ module_file="$(GOWORK=off go env GOMOD)" ||
 [ -f "$module_file" ] || die "$module has no owning go.mod"
 module_root="$(dirname "$module_file")"
 
-workspace="$(go env GOWORK)"
-uses=()
-in_workspace=""
-if [ -n "$workspace" ] && [ "$workspace" != off ]; then
-  workspace_dir="$(dirname "$workspace")"
-  go work edit -json "$workspace" >"$work/workspace.json" || die "go work edit -json could not read $workspace"
-  jq -j '.Use[].DiskPath + "\u0000"' "$work/workspace.json" >"$work/uses" ||
-    die "jq could not read the use paths of $workspace"
-  while IFS= read -r -d '' use; do
-    uses+=("$use")
-    [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module_root" ] || in_workspace=1
-  done <"$work/uses"
-  [ -n "$in_workspace" ] || die "$workspace names no use path that is $module_root"
-  path_replaces="$(jq '[(.Replace // [])[] | select(.New.Version == null)] | length' "$work/workspace.json")" ||
-    die "jq could not read the replaces of $workspace"
-  [ "$path_replaces" = 0 ] ||
-    die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
-fi
-[ -z "$preparing" ] || [ -n "$in_workspace" ] ||
-  die "-prepare prints a workspace file, and $module builds with no workspace"
-
-if [ -n "$in_workspace" ]; then
-  workfile="$work/go.work"
-  # A build action's source tree is read-only, and go work edit exits 0 when it cannot write its file.
-  install -m 644 "$workspace" "$workfile"
-  [ ! -f "$workspace.sum" ] || install -m 644 "$workspace.sum" "$workfile.sum"
-  for use in "${uses[@]}"; do
-    go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
-  done
-  go_cmd=(env "GOWORK=$workfile" go)
-  modflags=()
-  build="a copy of $workspace"
-else
-  cp "$module_file" "$work/go.mod"
-  [ ! -f "$module_root/go.sum" ] || cp "$module_root/go.sum" "$work/go.sum"
-  go_cmd=(env GOWORK=off "GOFLAGS=${GOFLAGS:+$GOFLAGS }-mod=mod" go)
-  modflags=(-modfile="$work/go.mod")
-  build="a copy of $module_file, with no workspace"
-fi
+# The build's own workspace leaves the module's files as they are, and lets the replace below name the
+# copy by a relative path.
+workfile="$work/go.work"
+go_line="$(go mod edit -json "$module_file" | jq -er .Go)" || die "$module_file has no go line"
+(cd "$work" && GOWORK=off go work init "$module_root" && go work edit -go="$go_line" "$workfile") ||
+  die "go work init could not use $module_root"
+go_cmd=(env "GOWORK=$workfile" go)
+build="a workspace of $module_root"
 tags=odatrace
 if [ "$module" = "$envoy" ]; then
   tags=odatrace,testhooks
 fi
-flags=(${modflags[@]+"${modflags[@]}"} -tags "$tags" -trimpath ${race:+"$race"})
-listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
+flags=(-tags "$tags" -trimpath ${race:+"$race"})
+listed="$("${go_cmd[@]}" list -m \
   -f '{{.Version}}{{with .Replace}} {{or .Version "-"}} {{.Path}}{{end}}' "$nats_server")" ||
   die "go list could not read the nats-server version $build links"
 read -r linked replaced_version replaced_path <<<"$listed"
@@ -672,11 +641,9 @@ if [ "$plan_window" = open ]; then
   export ENVOY_FORCED_ORDER_BUILD="$which_build"
 fi
 
-if [ -n "$in_workspace" ]; then
-  go work edit -replace="$nats_server=./nats-server" "$workfile"
-else
-  go mod edit -replace="$nats_server=$copy" "$work/go.mod"
-fi
+# Go writes a replace's path into each binary as the file gives it, so the workspace names the copy
+# beside it by a relative path: one tree then builds to one binary wherever $work is.
+go work edit -replace="$nats_server=./nats-server" "$workfile"
 echo "forced-order.sh: nats-server v$base ($copy_module), hooked by $patch_dir, source digest $digest${ENVOY_FORCED_ORDER_BUILD:+, build $ENVOY_FORCED_ORDER_BUILD}, in $module, built in $build" >&2
 if [ -n "$preparing" ]; then
   echo "GOWORK=$workfile"

@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 )
 
 // RoomSignals is what a transaction that no ledger knows announced to the rooms of its documents,

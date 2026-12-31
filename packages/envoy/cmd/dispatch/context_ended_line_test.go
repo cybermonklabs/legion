@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
 )
 
 const contextEndedLine = "dispatch: test hook: a request's context ended while its handler ran"

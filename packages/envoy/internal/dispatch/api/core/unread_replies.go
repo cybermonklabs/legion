@@ -1,6 +1,6 @@
 package core
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 const UnreadDirectRepliesCTE = `
 	direct_roots as (

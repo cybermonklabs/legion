@@ -1,6 +1,6 @@
 package main
 
-import "github.com/sjawhar/legion/bazel/varianttest/program/greeting"
+import "github.com/cybermonklabs/legion/bazel/varianttest/program/greeting"
 
 func main() {
 	println(greeting.Text())

@@ -4,10 +4,10 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 )
 
 const roomKeysInfo = "dispatch document rooms v1"

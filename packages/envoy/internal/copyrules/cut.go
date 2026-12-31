@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 
-	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/frameprojects"
 )
 
 // Cut takes out of text's body what its Dispatch event holds that reader may not see.

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/listseed"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {

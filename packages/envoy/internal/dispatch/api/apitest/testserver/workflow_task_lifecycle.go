@@ -5,8 +5,8 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
 func (f TaskSettlementFixture) ReportJoin(t *testing.T, attempt, checkout, head string) TourCaller {

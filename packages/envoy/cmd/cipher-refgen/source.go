@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	envoyModule = "github.com/sjawhar/envoy"
+	envoyModule = "github.com/cybermonklabs/legion/packages/envoy"
 	envoyDir    = "packages/envoy"
 )
 

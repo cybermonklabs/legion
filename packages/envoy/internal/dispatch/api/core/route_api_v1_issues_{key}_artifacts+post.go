@@ -1,8 +1,8 @@
 package core
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 var ArtifactUploadLimitsDescription = RouteDescriptionNumbers.Sprintf(

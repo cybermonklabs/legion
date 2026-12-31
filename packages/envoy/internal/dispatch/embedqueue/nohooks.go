@@ -2,7 +2,7 @@
 
 package embedqueue
 
-import "github.com/sjawhar/envoy/internal/dispatch/duty"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 
 type depsHooks struct{}
 

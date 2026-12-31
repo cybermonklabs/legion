@@ -6,7 +6,7 @@ import (
 
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 const MaintenanceSweepBatch = 1000

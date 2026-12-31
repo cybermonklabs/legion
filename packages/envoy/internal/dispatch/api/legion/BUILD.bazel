@@ -59,7 +59,7 @@ go_library(
         "workflow_task_waits.go",
         "workflow_tasks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/legion",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/legion",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",

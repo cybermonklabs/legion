@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testnats/processhub"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats/processhub"
 )
 
 const (

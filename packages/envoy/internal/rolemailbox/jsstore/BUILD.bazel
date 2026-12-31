@@ -5,7 +5,7 @@ _FAULTS = "^TestStoreContract$$/^(a_copy_that_cannot_be_read_is_never_gone|no_le
 go_library(
     name = "jsstore",
     srcs = ["jsstore.go"],
-    importpath = "github.com/sjawhar/envoy/internal/rolemailbox/jsstore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/rolemailbox/jsstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

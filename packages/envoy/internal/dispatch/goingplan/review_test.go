@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingtools"
 )
 
 func TestOnlyAnotherWritersChangeSendsARowBack(t *testing.T) {

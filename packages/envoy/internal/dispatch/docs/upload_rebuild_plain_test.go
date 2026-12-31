@@ -11,8 +11,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 //nolint:paralleltest // it holds a history of a million items, and run with the other tests of upload_rebuild_test.go, no race detector, it peaked at 535 MiB resident, and at 1.6 GiB under the race detector (a build Job).

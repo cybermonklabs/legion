@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
 func RequireSupersededByTheWrite(t *testing.T, handler http.Handler, fixture apitest.ReadingFixture, advice *TestWriteAdvice, what string) {

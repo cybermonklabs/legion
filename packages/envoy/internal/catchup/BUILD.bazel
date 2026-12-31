@@ -14,7 +14,7 @@ go_library(
         "service.go",
         "settings.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/catchup",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/catchup",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

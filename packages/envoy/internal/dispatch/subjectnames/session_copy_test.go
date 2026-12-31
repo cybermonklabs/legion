@@ -3,7 +3,7 @@ package subjectnames_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/subjectnames"
 )
 
 func TestASessionsCopyIsPlacedByTheSwitchAndItsEventsProject(t *testing.T) {

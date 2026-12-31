@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embedqueue"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){

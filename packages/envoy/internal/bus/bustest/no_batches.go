@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 var errNoBatches = errors.New("the test sender sends no fast batch")

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 var withoutOwableIndexes = os.Getenv(store.WithoutOwableIndexesEnv) == "1"

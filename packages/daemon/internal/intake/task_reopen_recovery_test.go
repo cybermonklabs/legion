@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 )
 
 func TestTaskReopenRecoveryUsesTheAuthorizedEventBeforeLaterRosterRevision(t *testing.T) {

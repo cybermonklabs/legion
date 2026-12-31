@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 const legiondModules = `
@@ -176,7 +176,7 @@ sigs.k8s.io/yaml
 
 func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 	t.Parallel()
-	const modulePath = "github.com/sjawhar/legion/daemon"
+	const modulePath = "github.com/cybermonklabs/legion/packages/daemon"
 	const appPackage = modulePath + "/internal/app"
 	dir := testcheckout.Dir(t)
 	mainFile, err := os.ReadFile(filepath.Join(dir, "main.go"))

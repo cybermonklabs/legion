@@ -1,8 +1,8 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func indexesSplittingReaders(graphs []store.MeaningGraphKind, counted, visibilities []string, admitted func(nodeKind, visibility string) bool) []string {

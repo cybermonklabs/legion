@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
 )
 
 func goroutinesParkedIn(state string, frames ...string) int {

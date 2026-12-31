@@ -14,7 +14,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
-	"github.com/sjawhar/envoy/accesswire"
+	"github.com/cybermonklabs/legion/packages/envoy/accesswire"
 )
 
 const wait = 2 * time.Second

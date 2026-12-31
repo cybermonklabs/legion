@@ -6,7 +6,7 @@ go_library(
         "control.go",
         "suite.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/runtimetest",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/runtime/runtimetest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

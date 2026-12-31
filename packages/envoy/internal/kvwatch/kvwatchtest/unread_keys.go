@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // UnreadKeys stands between a client and its NATS server, and has the leader of one bucket's stream

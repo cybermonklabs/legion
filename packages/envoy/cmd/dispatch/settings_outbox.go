@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/outbox"
 )
 
 const outboxLaneWindowSetting = "DISPATCH_OUTBOX_LANE_WINDOW"

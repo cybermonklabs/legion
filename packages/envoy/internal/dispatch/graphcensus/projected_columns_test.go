@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus/censustest"
 )
 
 var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))

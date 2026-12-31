@@ -7,7 +7,7 @@ go_library(
         "census.go",
         "readers.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natscensus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natscensus",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/bus",

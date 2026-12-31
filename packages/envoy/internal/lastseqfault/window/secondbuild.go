@@ -262,15 +262,11 @@ var plannerDirs = []string{
 
 // SecondBuildInputs are the files, by their paths from the root, that a target of build (2)
 // declares: every file that decides the window and the build without the fix, read from h's
-// checkout (go.work and the go.mod of each module it uses, every file of HookedDir, the planner's
-// Go sources, the shipped-fix records, the hub rule, Declaration and the recipe and wrapper that
-// make and run the build), and every file listing names, the files the target's test binaries were
-// built from.
+// checkout (ModuleFile, every file of HookedDir, the planner's Go sources, the shipped-fix records,
+// the hub rule, Declaration and the recipe and wrapper that make and run the build), and every file
+// listing names, the files the target's test binaries were built from.
 func (h Head) SecondBuildInputs(listing []string) ([]string, error) {
-	inputs := map[string]bool{}
-	for _, f := range h.Files {
-		inputs[f.Path] = true
-	}
+	inputs := map[string]bool{ModuleFile: true}
 	for _, path := range append(slices.Clone(secondBuildFiles), listing...) {
 		inputs[path] = true
 	}

@@ -1,6 +1,6 @@
 package runtime
 
-import "github.com/sjawhar/legion/daemon/internal/claim"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 
 const (
 	OMPWorkerSettingsFile = "omp-worker-settings.yml"

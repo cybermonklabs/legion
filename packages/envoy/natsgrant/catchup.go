@@ -1,6 +1,6 @@
 package natsgrant
 
-import "github.com/sjawhar/envoy/listenerwire/native"
+import "github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 
 const (
 	heartbeatVerb     = "heartbeat"

@@ -15,10 +15,10 @@ import (
 
 	"golang.org/x/mod/modfile"
 
-	"github.com/sjawhar/legion/tools/moves/internal/manifest"
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
-	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/sealedbazel"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
 )
 
 func shapeBuild(t *testing.T, files map[string]string, dir, visibility string) string {

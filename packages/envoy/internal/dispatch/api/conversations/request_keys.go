@@ -1,7 +1,7 @@
 package conversations
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func agentMessageReplay(s *core.Server) core.KeyedReplay {

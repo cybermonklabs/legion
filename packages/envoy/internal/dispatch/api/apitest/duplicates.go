@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func CreateIssueRequest(t *testing.T, handler http.Handler, body map[string]any) *httptest.ResponseRecorder {

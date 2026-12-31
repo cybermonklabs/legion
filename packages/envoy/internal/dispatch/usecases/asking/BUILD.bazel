@@ -17,7 +17,7 @@ go_library(
         "threads.go",
         "words.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/usecases/asking",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/usecases/asking",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",

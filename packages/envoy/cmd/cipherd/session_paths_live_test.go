@@ -22,17 +22,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 const (
@@ -65,9 +65,9 @@ func nativeBuild(times string) cmdtest.Command {
 func pathBuild(fromPathLasts string) cmdtest.Command { return timedBuild("5s", "2s", fromPathLasts) }
 
 func timedBuild(login, reserve, fromPathLasts string) cmdtest.Command {
-	return nativeBuild(" -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=" + login +
-		" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=" + reserve +
-		" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts)
+	return nativeBuild(" -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild=" + login +
+		" -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionlist.reserveBuild=" + reserve +
+		" -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts)
 }
 
 func newPathStand(t *testing.T) *pathStand {

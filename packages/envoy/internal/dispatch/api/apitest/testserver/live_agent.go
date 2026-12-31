@@ -5,7 +5,7 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func (c *SocketClient) AgentFrame(t *testing.T, sub, event string) string {

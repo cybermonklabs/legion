@@ -13,7 +13,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/internal/sqlparse"
 )
 
 type recordedStatement struct{ sql, class string }

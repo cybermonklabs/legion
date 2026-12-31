@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup"
 )
 
 func tokenFile(t *testing.T, contents string) string {

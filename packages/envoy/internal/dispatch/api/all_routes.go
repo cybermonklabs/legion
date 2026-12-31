@@ -2,4 +2,4 @@
 
 package api
 
-import _ "github.com/sjawhar/envoy/internal/dispatch/api/allroutes"
+import _ "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/allroutes"

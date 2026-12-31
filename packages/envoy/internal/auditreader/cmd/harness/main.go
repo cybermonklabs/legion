@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/auditreader"
-	"github.com/sjawhar/envoy/internal/auditreader/audithub"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/auditreader"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/auditreader/audithub"
 )
 
 const usage = `usage: harness keys

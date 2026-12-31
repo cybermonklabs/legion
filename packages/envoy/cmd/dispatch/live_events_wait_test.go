@@ -5,8 +5,8 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/horizontest"
 )
 
 func (p *dispatchProcess) waitEventsStart(t *testing.T, conn *gws.Conn, sub string) {

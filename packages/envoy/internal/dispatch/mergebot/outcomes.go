@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 // The bounds of the outcome step (recordOutcomes).

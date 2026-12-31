@@ -8,7 +8,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/jsaudit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/jsaudit"
 )
 
 func audited(t *testing.T, subject string, response any) []byte {

@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/id"
 )
 
 const (

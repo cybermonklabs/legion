@@ -39,7 +39,7 @@ go_library(
         "v2_issues.go",
         "v2_projects.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/checks",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/checks",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",

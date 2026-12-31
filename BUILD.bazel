@@ -127,7 +127,7 @@ harness_test(
     src = ".github/scripts/check-gitleaks-version.sh",
     data = [
         ".github/scripts/release-push.sh",
-        "//packages/daemon:go.mod",
+        "go.mod",
     ],
 )
 
@@ -357,8 +357,8 @@ _CI_REQUIRED_PARTS = [
         ["ci_required_test.NativeVetTest"],
     ),
     (
-        "ci_required_workspace_test",
-        ["ci_required_test.WorkspaceInputsTest"],
+        "ci_required_module_test",
+        ["ci_required_module_test"],
     ),
     (
         "ci_required_guards_test",
@@ -384,6 +384,7 @@ _CI_REQUIRED_PARTS = [
             ".github/scripts/ci-required.py",
             ".github/scripts/ci-steps/select-affected-targets.sh",
             ".github/scripts/ci_package_parts_test.py",
+            ".github/scripts/ci_required_module_test.py",
             ".github/scripts/ci_required_test.py",
             ".github/scripts/full-ci-earlier-run.py",
             ".github/workflows/ci.yaml",
@@ -495,6 +496,38 @@ tool_harness_test(
     ],
     tags = ["block-network"],
     tools = ["git"],
+)
+
+# keep
+harness_test(
+    name = "go_version_test",
+    size = "small",
+    timeout = "short",
+    src = ".github/actions/setup-bazel/go-version.test.sh",
+    data = [
+        ".github/actions/setup-bazel/go-version.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+tool_harness_test(
+    name = "release_plan_envoy_infra_test",
+    size = "small",
+    src = ".github/scripts/release-plan-envoy-infra.test.sh",
+    data = [
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-plan.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "jq",
+    ],
 )
 
 # keep
@@ -1059,6 +1092,11 @@ workspace_sources(
     kind = "gazelle",
 )
 
+workspace_sources(
+    name = "go_import_tree",
+    kind = "imports",
+)
+
 filegroup(
     name = "bazel_pins",
     srcs = [".bazelversion"],
@@ -1119,17 +1157,8 @@ genrule(
 filegroup(
     name = "go_work",
     srcs = [
-        "go.work",
-        "go.work.sum",
-        "//packages/daemon:go.mod",
-        "//packages/daemon:go.sum",
-        "//packages/daemon/stockgit:go.mod",
-        "//packages/envoy:go.mod",
-        "//packages/envoy:go.sum",
-        "//packages/envoy/infra:go.mod",
-        "//packages/envoy/infra:go.sum",
-        "//tools:go.mod",
-        "//tools:go.sum",
+        "go.mod",
+        "go.sum",
     ],
     visibility = ["//visibility:public"],
 )

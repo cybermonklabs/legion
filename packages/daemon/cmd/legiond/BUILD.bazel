@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "legiond_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/legion/daemon/cmd/legiond",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/cmd/legiond",
     visibility = ["//visibility:private"],
     deps = ["//packages/daemon/internal/app"],
 )
@@ -21,8 +21,8 @@ go_binary(
     embed = [":legiond_lib"],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
     x_defs = {
-        "github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion": "9.6.1",
-        "github.com/sjawhar/legion/daemon/internal/app.piLegionVersion": "9.7.0",
+        "github.com/cybermonklabs/legion/packages/daemon/internal/app.piEnvoyVersion": "9.6.1",
+        "github.com/cybermonklabs/legion/packages/daemon/internal/app.piLegionVersion": "9.7.0",
     },
 )
 
@@ -31,8 +31,8 @@ go_binary(
     testonly = True,
     embed = [":legiond_lib"],
     x_defs = {
-        "github.com/sjawhar/legion/daemon/internal/app.release": "v9.8.7",
-        "github.com/sjawhar/legion/daemon/internal/app.revision": "abc123",
+        "github.com/cybermonklabs/legion/packages/daemon/internal/app.release": "v9.8.7",
+        "github.com/cybermonklabs/legion/packages/daemon/internal/app.revision": "abc123",
     },
 )
 

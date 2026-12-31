@@ -3,8 +3,8 @@ package calloutinventory
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // Of is the protected-consumer inventory of a test's auth service that lists services. daemonProjects

@@ -9,9 +9,9 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/launcherwire"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
-	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/journal"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/backoff"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 )
 
 const unsavedTurns = 100

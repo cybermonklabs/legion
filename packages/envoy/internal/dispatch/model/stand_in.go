@@ -3,7 +3,7 @@ package model
 import (
 	"encoding/json"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // StandInFieldBytes is the most that one field of an event's payload may encode to for a stand-in to keep

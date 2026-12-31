@@ -16,9 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/http/httpproxy"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const sessionAccount = "account-session@example.iam.gserviceaccount.com"

@@ -7,7 +7,7 @@ go_library(
         "check.go",
         "start.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/app",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/app",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/api",

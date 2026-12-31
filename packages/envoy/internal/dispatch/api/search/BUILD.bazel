@@ -42,7 +42,7 @@ go_library(
         "v2_misc.go",
         "v2_projects.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/search",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

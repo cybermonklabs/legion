@@ -5,7 +5,7 @@ package graph
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // What the tests of graph alone borrow of this package's private parts. Each goes when the code it

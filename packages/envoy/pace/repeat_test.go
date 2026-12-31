@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/pace"
+	"github.com/cybermonklabs/legion/packages/envoy/pace"
 )
 
 func TestARepeatLeavesNoGapLongerThanAMinuteUnlessThePassesDo(t *testing.T) {

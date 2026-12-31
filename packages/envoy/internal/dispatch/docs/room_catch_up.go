@@ -17,8 +17,8 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 	"golang.org/x/sync/semaphore"
 
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/retry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 type documentHead struct {

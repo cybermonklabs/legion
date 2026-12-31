@@ -11,11 +11,11 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
-	"github.com/sjawhar/legion/daemon/internal/memoryguard"
-	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claudelaunch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/lookpath"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/memoryguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/sessionproxy"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 const ptraceScopeFile = "/proc/sys/kernel/yama/ptrace_scope"

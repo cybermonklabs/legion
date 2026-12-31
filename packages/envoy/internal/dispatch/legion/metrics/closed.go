@@ -3,8 +3,8 @@ package metrics
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/measures"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
 )
 
 // closed.go is the facts as a stored row holds them (dispatch://INFRA-2916, R21): each issue's

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
+	"github.com/cybermonklabs/legion/packages/envoy/checknames"
 )
 
 // ApprovalCheck is the deployment's approval check: the check run's name and the GitHub App

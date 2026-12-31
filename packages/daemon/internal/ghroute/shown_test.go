@@ -3,7 +3,7 @@ package ghroute
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghroute/ghroutetest"
 )
 
 // If this test fails because it is brittle, delete it.

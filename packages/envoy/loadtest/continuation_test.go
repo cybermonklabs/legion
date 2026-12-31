@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/continuation"
 )
 
 func continuationFixture(name string) string { return filepath.Join("testdata", "continuation", name) }

@@ -1,6 +1,6 @@
 package graphstore
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 // SameWriter reports whether writer is the writer that wrote written, the rule SameWriterSQL states
 // in SQL: the one person and the one session or token their credential acted through, as a node's

@@ -3,7 +3,7 @@ package census
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 // GateSourceLive and GateSourceOutput are a CensusGate's two sources: its own census through Start,

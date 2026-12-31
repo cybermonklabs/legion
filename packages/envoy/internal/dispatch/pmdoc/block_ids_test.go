@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody/lineending"
 )
 
 func TestEnsureBlockIDsStampsMissingBlocksInPreorder(t *testing.T) {

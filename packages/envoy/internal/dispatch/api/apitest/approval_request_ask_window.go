@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func AskPartBlockIDs(t *testing.T, database *store.Store, askID string) []string {

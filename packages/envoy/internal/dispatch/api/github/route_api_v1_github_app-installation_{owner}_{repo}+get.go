@@ -3,8 +3,8 @@ package github
 import (
 	"net/http"
 
-	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	githubwire "github.com/cybermonklabs/legion/packages/envoy/dispatchwire/github"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{

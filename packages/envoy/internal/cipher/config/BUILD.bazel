@@ -11,7 +11,7 @@ go_library(
         "nats_session_path.go",
         "policyinputs.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/config",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

@@ -21,10 +21,10 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 	"github.com/stretchr/testify/require"
 
-	envoyaws "github.com/sjawhar/envoy/infra/aws"
-	awsprovider "github.com/sjawhar/envoy/infra/aws-provider"
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	envoynats "github.com/sjawhar/envoy/infra/nats"
+	envoyaws "github.com/cybermonklabs/legion/packages/envoy/infra/aws"
+	awsprovider "github.com/cybermonklabs/legion/packages/envoy/infra/aws-provider"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
+	envoynats "github.com/cybermonklabs/legion/packages/envoy/infra/nats"
 )
 
 const (

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/rolemailruns"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolemailruns"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 type scripted struct {

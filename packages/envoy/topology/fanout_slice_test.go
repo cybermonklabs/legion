@@ -3,7 +3,7 @@ package topology_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 func TestFanoutSliceOf(t *testing.T) {

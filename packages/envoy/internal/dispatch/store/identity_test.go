@@ -9,8 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 //nolint:paralleltest // pgmigratetest.RunIdentityChecks swaps the default logger (logtest.SetDefault) to count the records pgmigrate logs through it.

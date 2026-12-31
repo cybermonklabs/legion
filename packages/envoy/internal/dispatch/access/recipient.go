@@ -3,7 +3,7 @@ package access
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // SessionUseRequired reports whether a request has to wait until the use of its session is recorded, where the credential

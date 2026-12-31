@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/itemblocks"
 )
 
 func TestNoticeInputKeepsRawBoundsAndExactMarker(t *testing.T) {

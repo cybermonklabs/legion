@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
 func frozenTakeImplementer(t *testing.T, rig TaskWorkflowRig, team, taskKey string) *httptest.ResponseRecorder {

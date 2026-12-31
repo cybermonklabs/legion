@@ -5,9 +5,9 @@ package delivery
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
 
 // What the tests of legion alone borrow of this package's private parts. Each goes when the code it

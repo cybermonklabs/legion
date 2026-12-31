@@ -6,7 +6,7 @@ go_library(
         "calibration.go",
         "main.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/cmd/coldmigration",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/store",

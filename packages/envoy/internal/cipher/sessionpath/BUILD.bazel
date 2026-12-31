@@ -7,7 +7,7 @@ go_library(
         "sessionpath.go",
         "store.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/sessionpath",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/ends",

@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const rolePassEnvelope = `{"event_id":"event-a","source":"agent","source_event_id":"source-a","topic":"notifications.role.INFRA.controller","dedupe_key":"publish.publication-a","issued_at":1, "payload_summary":"a <b> & c \u2028","trace_id":"trace-a"}`

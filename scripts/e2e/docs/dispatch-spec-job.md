@@ -52,7 +52,7 @@ It checks each download against the SHA-256 digest that the tree pins beside its
   The Job reads that row and checks the binary through the tree's `.github/scripts/ci-tools.sh` (`ci_tools_field`, `ci_tools_digest` and `ci_tools_verify`), the one reader of that manifest, as `.github/actions/setup-bun` does, with the image's python3 and PyYAML.
 
 Each of those files pins a version and its digest together, and the tree is the one the Job builds, so a run at the merged commit after the merge builds with what that commit pins, and the caller passes no value that could drift from it.
-`packages/envoy/go.mod` names Go's version but no digest.
+The root `go.mod` names Go's version but no digest.
 A tree that no longer pins a value the Job reads stops the run in its `tools` stage, naming the file.
 
 ## What the Job runs

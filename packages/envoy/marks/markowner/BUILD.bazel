@@ -7,7 +7,7 @@ go_library(
         "loop.go",
         "markowner.go",
     ],
-    importpath = "github.com/sjawhar/envoy/marks/markowner",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/marks/markowner",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/listenerwire/native",

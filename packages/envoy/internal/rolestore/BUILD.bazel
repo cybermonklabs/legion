@@ -21,7 +21,7 @@ go_library(
         "projects.go",
         "seen.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/rolestore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/rolestore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

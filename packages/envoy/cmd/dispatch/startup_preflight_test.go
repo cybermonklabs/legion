@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/processor"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processor"
 )
 
 func TestTheServersFirstLogLineNamesItsProcessor(t *testing.T) {

@@ -11,7 +11,7 @@ go_library(
         "commands.go",
         "sessionanswers.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sessionanswers",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",

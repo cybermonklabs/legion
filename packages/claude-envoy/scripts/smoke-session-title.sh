@@ -46,7 +46,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 nats_version=$(GOWORK=off go -C "${repo_root}/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
-  fail "go list could not read the nats-server version packages/envoy/go.mod requires"
+  fail "go list could not read the nats-server version go.mod requires"
 readonly nats_bin="${workdir}/nats-server"
 build_nats_server "${repo_root}/packages/envoy" "$nats_version" "$nats_bin" >"${workdir}/nats-build.log" 2>&1 ||
   fail "nats-server ${nats_version}, the module packages/envoy links, did not build: $(cat "${workdir}/nats-build.log")"

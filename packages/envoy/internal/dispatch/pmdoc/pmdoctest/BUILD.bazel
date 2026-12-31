@@ -11,7 +11,7 @@ go_library(
         "pmdoctest_testhooks.go",
         "tables.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/pmdoctest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/pmdoc"],
 )

@@ -33,7 +33,7 @@ go_library(
         "sizing_replay.go",
         "table_walk.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/graphcensus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

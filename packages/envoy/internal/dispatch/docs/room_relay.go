@@ -7,7 +7,7 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 )
 
 func (p *PgVersioned) publishRoomRelay(room string, generation int64, first, last persistence.Version, updates []BrowserUpdate) {

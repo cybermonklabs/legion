@@ -15,15 +15,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsversion"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const Stream = consumernames.NotificationStream

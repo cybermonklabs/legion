@@ -2,7 +2,7 @@
 
 package cirecordtest
 
-import "github.com/sjawhar/envoy/internal/cistore"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
 
 func WithSummaryObserver(observer cistore.SummaryObserver) Option {
 	return cistore.WithSummaryObserver(observer)

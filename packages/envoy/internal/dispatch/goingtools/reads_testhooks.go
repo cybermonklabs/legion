@@ -2,7 +2,7 @@
 
 package goingtools
 
-import "github.com/sjawhar/envoy/internal/dispatch/toolspec"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/toolspec"
 
 // Reads lists the installed read bindings in the generated specification's tool order.
 // The people directory supports planning but is not a Dispatch tool.

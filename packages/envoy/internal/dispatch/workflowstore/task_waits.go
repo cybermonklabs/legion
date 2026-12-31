@@ -5,9 +5,9 @@ import (
 	"errors"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const taskWaitRows = `select w.id::text, a.task_key, w.attempt::text, w.launch, w.session, w.waiting_on,

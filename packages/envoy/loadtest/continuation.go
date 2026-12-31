@@ -3,8 +3,8 @@ package main
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/continuation"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 )
 
 const (

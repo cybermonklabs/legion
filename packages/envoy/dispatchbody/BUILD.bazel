@@ -6,7 +6,7 @@ go_library(
         "dispatchbody.go",
         "notice.go",
     ],
-    importpath = "github.com/sjawhar/envoy/dispatchbody",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/dispatchbody",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/dispatchbody/lineending",

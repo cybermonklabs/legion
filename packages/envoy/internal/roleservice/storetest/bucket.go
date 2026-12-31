@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleservice"
 )
 
 // Bucket is a roleservice.Bucket in memory.

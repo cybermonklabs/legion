@@ -12,7 +12,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg"
 )
 
 var (

@@ -1,6 +1,6 @@
 package natsgrant
 
-import "github.com/sjawhar/envoy/natscred"
+import "github.com/cybermonklabs/legion/packages/envoy/natscred"
 
 // The kinds of identity the NATS auth service admits: each BROKER_NATS_SERVICES kind, and
 // ClickHouse's reader, admitted by its own credential. They are named here, beside the grants,

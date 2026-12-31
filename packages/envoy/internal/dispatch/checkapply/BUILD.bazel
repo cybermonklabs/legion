@@ -6,7 +6,7 @@ go_library(
         "checkapply.go",
         "verification.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/checkapply",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/checkapply",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/docs",

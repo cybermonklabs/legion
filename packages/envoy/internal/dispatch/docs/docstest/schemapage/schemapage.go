@@ -6,7 +6,7 @@ package schemapage
 import (
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 // Query is the query a page of this build presents on its document socket: schema_version, the

@@ -5,7 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/cybermonklabs/legion/packages/envoy/pgdsn"
 )
 
 func Connect(ctx context.Context, databaseURL, applicationName string) (*pgx.Conn, error) {

@@ -3,7 +3,7 @@
 package apitest
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 )
 
 const StatesSeen = int64(1_764_972_000_000)

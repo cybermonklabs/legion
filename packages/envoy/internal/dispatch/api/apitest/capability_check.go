@@ -12,7 +12,7 @@ import (
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 )
 
 var writeStatement = regexp.MustCompile(

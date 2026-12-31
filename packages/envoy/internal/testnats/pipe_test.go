@@ -5,8 +5,8 @@ import (
 	"io"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // An empty write to an in-memory pipe still waits for the other end to read. A server that made one

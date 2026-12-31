@@ -1,7 +1,7 @@
 package api
 
 import (
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 )
 
 func registerIssueMapsState(s *server) {

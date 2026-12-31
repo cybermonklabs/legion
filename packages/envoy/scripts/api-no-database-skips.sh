@@ -17,7 +17,7 @@ if [[ ! $label =~ ^//packages/envoy/(internal/dispatch/api/tests/[^/:]+): ]]; th
   echo "api-no-database-skips: $label is not a target of an API test package, //packages/envoy/internal/dispatch/api/tests/<subject>" >&2
   exit 2
 fi
-package="github.com/sjawhar/envoy/${BASH_REMATCH[1]}"
+package="github.com/cybermonklabs/legion/packages/envoy/${BASH_REMATCH[1]}"
 
 python3 - "$table" "$report" "$package" "$@" <<'PY'
 import json

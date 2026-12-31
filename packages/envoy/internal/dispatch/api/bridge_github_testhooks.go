@@ -5,8 +5,8 @@ package api
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/github"
 )
 
 // What the tests of github alone borrow of this package's private parts. Each goes when the code it

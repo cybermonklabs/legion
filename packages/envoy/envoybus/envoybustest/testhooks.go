@@ -2,7 +2,7 @@
 
 package envoybustest
 
-import "github.com/sjawhar/envoy/internal/bus"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 
 func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
 	return bus.HoldFirstConnectForTest(gate)

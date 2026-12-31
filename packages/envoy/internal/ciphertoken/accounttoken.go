@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sjawhar/envoy/fileerr"
+	"github.com/cybermonklabs/legion/packages/envoy/fileerr"
 )
 
 type Account interface {

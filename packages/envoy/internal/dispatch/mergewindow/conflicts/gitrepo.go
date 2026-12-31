@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 var maintainEvery int64 = 32768

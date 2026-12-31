@@ -14,7 +14,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/natsconn"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
 )
 
 // The server hangs up after a minute, so a connect that has no limit fails the test and does not

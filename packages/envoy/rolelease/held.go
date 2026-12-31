@@ -3,8 +3,8 @@ package rolelease
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/sessiontiming"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/sessiontiming"
 )
 
 const goneAfter = time.Hour

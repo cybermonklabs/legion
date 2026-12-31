@@ -4,8 +4,8 @@ import (
 	"crypto/ecdsa"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphertoken"
-	internal "github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
+	internal "github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
 )
 
 type (

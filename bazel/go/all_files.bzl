@@ -9,7 +9,8 @@ stack, unless a macro that stays there, such as go_test, made the call that decl
 
 load("//bazel/go:gofmt.bzl", "daemon_source_checks")
 load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/go:vet.bzl", "vet_module", "vet_tag_files", "vet_targets")
+load("//bazel/go:vet.bzl", "vet_tag_files", "vet_targets")
+load("//bazel/go:vet_roots.bzl", "vet_root")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
 load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("//tools:source_checks.bzl", "tools_source_checks")
@@ -85,8 +86,8 @@ def all_files(include_sleep_rule = True, exclude = []):
 
 def _vet_package_inputs():
     package = native.package_name()
-    module = vet_module(package)
-    if not module:
+    root = vet_root(package)
+    if not root:
         return
     vet_tag_files()
     nested = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
@@ -95,9 +96,9 @@ def _vet_package_inputs():
         children = [
             "//" + package + "/" + sub + ":vet_inputs_tree"
             for sub in native.subpackages(include = ["**"], allow_empty = True)
-            if vet_module(package + "/" + sub) == module and not any([sub.startswith(other) for other in nested])
+            if vet_root(package + "/" + sub) == root and not any([sub.startswith(other) for other in nested])
         ],
-        visibility = ["//" + module + ":__subpackages__"],
+        visibility = ["//" + root + ":__subpackages__"],
     )
 
 def _go_tree_srcs_impl(name, visibility):

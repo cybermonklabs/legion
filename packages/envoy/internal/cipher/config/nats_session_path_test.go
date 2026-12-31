@@ -9,7 +9,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/sessionpath"
 )
 
 func sessionPathSettings(settings map[string]string) (NATSSessionPaths, error) {

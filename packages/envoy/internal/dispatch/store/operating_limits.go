@@ -1,6 +1,6 @@
 package store
 
-import "github.com/sjawhar/envoy/oplimit"
+import "github.com/cybermonklabs/legion/packages/envoy/oplimit"
 
 var _ = oplimit.Declare(
 	oplimit.Count("sharedPoolSize", sharedPoolSize, "Default of DISPATCH_POOL_SIZE_SHARED whatever a Dispatch process's roles: the most connections the shared Postgres pool that serves requests opens where the roles leave out worker, and that pool and the background index builds' pool open together where they include worker."),

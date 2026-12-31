@@ -6,7 +6,7 @@ go_library(
         "junit.go",
         "namespaces.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/junit",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/junit",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

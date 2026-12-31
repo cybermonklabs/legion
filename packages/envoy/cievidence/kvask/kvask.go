@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/cievidence"
 )
 
 func Ask(ctx context.Context, kv jetstream.KeyValue, request cievidence.ReadRequest) (bool, error) {

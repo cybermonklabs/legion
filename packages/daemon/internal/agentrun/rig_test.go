@@ -21,12 +21,12 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/agentruntest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/claudecode"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/journal"
+	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/launcherwire"
-	"github.com/sjawhar/legion/daemon/internal/agentrun"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 type rig struct {

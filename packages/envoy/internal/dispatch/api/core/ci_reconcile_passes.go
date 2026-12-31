@@ -5,7 +5,7 @@ import (
 
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
 )
 
 func (s *Server) CiPassLiveWindow() time.Duration {

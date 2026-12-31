@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 )
 
 func TestArtifactMultipartHeaderKeepsFirstValue(t *testing.T) {

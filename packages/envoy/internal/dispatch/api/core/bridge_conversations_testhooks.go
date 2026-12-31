@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 )
 
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it

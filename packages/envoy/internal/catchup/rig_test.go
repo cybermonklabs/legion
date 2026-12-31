@@ -25,16 +25,16 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/catchup"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/presence"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/presence"
 )
 
 func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
@@ -380,7 +380,7 @@ func awaitInWave(t *testing.T, heartbeats int) {
 	testwait.Until(t, fmt.Sprintf("%d heartbeats to wait for their wave", heartbeats), func() (waiting int, all bool) {
 		for _, trace := range goroutinetest.Traces() {
 			header, frames, _ := strings.Cut(trace, "\n")
-			if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/sjawhar/envoy/internal/catchup.(*Service).serve(") {
+			if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/cybermonklabs/legion/packages/envoy/internal/catchup.(*Service).serve(") {
 				waiting++
 			}
 		}
@@ -395,7 +395,7 @@ func awaitIdle(t *testing.T) {
 	testwait.Until(t, "each goroutine of the replicas to wait for an event", func() (busy []string, none bool) {
 		for _, trace := range goroutinetest.Traces() {
 			header, frames, _ := strings.Cut(trace, "\n")
-			if strings.Contains(frames, "github.com/sjawhar/envoy/internal/catchup.") && !waitsForAnEvent.MatchString(header) {
+			if strings.Contains(frames, "github.com/cybermonklabs/legion/packages/envoy/internal/catchup.") && !waitsForAnEvent.MatchString(header) {
 				busy = append(busy, header)
 			}
 		}

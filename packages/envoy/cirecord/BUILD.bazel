@@ -8,7 +8,7 @@ go_library(
         "cirecord.go",
         "testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cirecord",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cirecord",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",

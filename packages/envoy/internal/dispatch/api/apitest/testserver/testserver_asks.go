@@ -3,8 +3,8 @@
 package testserver
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
 func asksTestServed(options apitest.AsksTestOptions, served *api.ServerForTest) {

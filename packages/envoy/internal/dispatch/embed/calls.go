@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // The outcomes of one call an embedding sent (Call.Outcome), in the words a search record's steps

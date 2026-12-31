@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/strictjson"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/strictjson"
 )
 
 var serverFields = []string{"name", "id", "varzBefore", "varzAfter", "healthz", "closedWindow", "connections"}

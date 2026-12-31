@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 )
 
 func TestNewAgentTokenIsDspAndThirtyTwoBytesWithItsHash(t *testing.T) {

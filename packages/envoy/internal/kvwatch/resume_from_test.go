@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 func TestResumeFromResumesOnlyWhileTheStreamHoldsEveryRevisionSinceTheLastRead(t *testing.T) {

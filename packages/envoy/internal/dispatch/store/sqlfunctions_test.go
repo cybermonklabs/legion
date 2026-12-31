@@ -17,9 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist"
-	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/eventidtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/internal/functionlist"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/internal/sqlclass"
 )
 
 func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {

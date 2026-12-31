@@ -7,11 +7,6 @@ all_files()
 
 workspace_sources(name = "tree")
 
-workspace_sources(
-    name = "go_import_tree",
-    kind = "imports",
-)
-
 # keep
 exports_files(
     [
@@ -21,54 +16,6 @@ exports_files(
     visibility = [
         "//tools/quality/internal/tools:__pkg__",
     ],
-)
-
-# keep
-exports_files(
-    [
-        "go.mod",
-        "go.sum",
-    ],
-    visibility = [
-        "//:__pkg__",
-        "//packages/daemon:__pkg__",
-        "//packages/daemon/internal/platform/pg:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
-    name = "pinned_go_licenses",
-    srcs = [
-        "pinned/go-licenses/go.mod",
-        "pinned/go-licenses/go.sum",
-    ],
-    visibility = [
-        "//bazel/tools:__pkg__",
-        "//packages/daemon:__pkg__",
-        "//packages/envoy:__pkg__",
-        "@go_module_proxy_go_licenses//:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
-    name = "pinned_nats_server_config_reloader",
-    srcs = [
-        "pinned/nats-server-config-reloader/go.mod",
-        "pinned/nats-server-config-reloader/go.sum",
-    ],
-    visibility = ["//bazel/tools:__pkg__"],
-)
-
-# keep
-filegroup(
-    name = "pinned_go_jsonschema",
-    srcs = [
-        "pinned/go-jsonschema/go.mod",
-        "pinned/go-jsonschema/go.sum",
-    ],
-    visibility = ["//bazel/tools:__pkg__"],
 )
 
 sh_binary(

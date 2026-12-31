@@ -7,7 +7,7 @@ the Debian layer grows from about 30 MiB to 307 MiB, almost all of it Chromium a
 the Go toolchain is 64 MiB and `gopls` 20 MiB; Node's tree with the two npm language servers is 66 MiB.
 The warm Go module cache is a layer of its own, 380 MiB over 419 module zips with their `.mod`, `.info` and hash files
 — the download cache alone, not the whole 2.2 GiB module cache, whose other half is the extracted trees
-— measured on disk from `go mod download` over `go.work`'s two modules in a worker pod on 2026-10-29 rather than from a built image:
+— measured on disk from `go mod download` over the requirements of the daemon and Envoy alone in a worker pod on 2026-10-29 rather than from a built image:
 the zips are compressed already, so the layer should land near that figure, and the image's first build is what measures it.
 The five client tools ([The tools a role's own work needs](the-tools-a-roles-own-work-needs.md#the-tools-a-roles-own-work-needs)) cost 7.9 MiB
 — not a slice of that 22-layer figure, but a difference measured like for like between a later pair of builds, this branch's head and the base it forks from:

@@ -5,8 +5,8 @@ import (
 	jsonv2 "encoding/json/v2"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // HandoffSummary is one phase handoff without its body: what GET /api/v1/issues/{key}/handoffs

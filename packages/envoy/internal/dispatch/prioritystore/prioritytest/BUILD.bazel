@@ -6,7 +6,7 @@ go_library(
         "members.go",
         "work.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/prioritystore/prioritytest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/displaymodel",

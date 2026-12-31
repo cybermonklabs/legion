@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 )
 
 func MakeDocumentUnloadable(t *testing.T, f RepairFixture, document string) int64 {

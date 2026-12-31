@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
 func HoldPlanGitHubRead(t *testing.T, rig TaskWorkflowRig, path string) (<-chan struct{}, func()) {

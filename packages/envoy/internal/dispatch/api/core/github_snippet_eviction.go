@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func (c *GitHubSnippetFiles) EvictInvalidated(ctx context.Context, pool *store.Pool) ([]string, error) {

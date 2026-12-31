@@ -5,7 +5,7 @@ package issues_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 // A /api/v2 issue-list text key that the builder wrote no text for, such as the examined count of

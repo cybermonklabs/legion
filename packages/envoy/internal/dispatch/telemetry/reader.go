@@ -1,6 +1,6 @@
 package telemetry
 
-import "github.com/sjawhar/envoy/internal/dispatch/telemetry/reader"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry/reader"
 
 var ReaderConfig = reader.Config
 

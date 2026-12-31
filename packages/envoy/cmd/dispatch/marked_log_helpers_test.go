@@ -1,6 +1,6 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/logtest"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 
 type markedLog struct {
 	logtest.Buffer

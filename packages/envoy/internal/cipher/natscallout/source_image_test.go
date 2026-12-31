@@ -5,7 +5,7 @@ package natscallout
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // TestNoNonOperatorGrantCanSourceTheNotificationStream on the nats-server of the image the hub

@@ -3,7 +3,7 @@ package access
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // Credential is what CredentialCovers reads of a caller, who may be a person or none: it holds no

@@ -1,6 +1,6 @@
 package platform
 
-import "github.com/sjawhar/envoy/oplimit"
+import "github.com/cybermonklabs/legion/packages/envoy/oplimit"
 
 var _ = oplimit.Declare(
 	oplimit.Duration("IndexBuildOverdueAfter", IndexBuildOverdueAfter, "Default age, read on the database's clock, past which an owed index build is overdue: every Dispatch process writes dispatch: an index build is overdue for it at each read of its overdue check, from its own owed set or from the declarations of every build. The deployment's overdue alert selects that line."),

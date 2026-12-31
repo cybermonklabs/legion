@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
 
 func RequireNativeMergeKept(t *testing.T, stage string, w workflowstore.TaskWorkflow, producer, producerReceipt string) {

@@ -122,7 +122,7 @@ go_library(
         "window_batch.go",
         "write_admission.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/bus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/bus",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",

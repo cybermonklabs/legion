@@ -13,7 +13,7 @@ go_library(
         "service_record.go",
         "stop.go",
     ],
-    importpath = "github.com/sjawhar/envoy/presence",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/presence",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/eventline",

@@ -6,7 +6,7 @@ package toolspec
 import (
 	"encoding/json"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = declareTool(600, DispatchTool{

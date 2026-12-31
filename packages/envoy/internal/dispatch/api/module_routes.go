@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 // Bindings is the routes module api serves on a server built with deps: its rows at each version

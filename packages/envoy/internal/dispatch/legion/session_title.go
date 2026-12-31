@@ -3,8 +3,8 @@ package legion
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/legionclaim"
 )
 
 // session_title.go holds the one reading of a Legion session's title. Both halves of the rule

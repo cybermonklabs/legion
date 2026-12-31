@@ -3,7 +3,7 @@ package cireconcile
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/retry"
 )
 
 const (

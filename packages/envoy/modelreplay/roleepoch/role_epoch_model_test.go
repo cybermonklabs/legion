@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/modelreplay"
+	"github.com/cybermonklabs/legion/packages/envoy/modelreplay"
 )
 
 const (

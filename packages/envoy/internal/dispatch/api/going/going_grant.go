@@ -5,7 +5,7 @@ import (
 
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 var errNoRunGrant = errors.New("api: a command-bar route was reached with no grant its caller rule built")

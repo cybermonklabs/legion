@@ -3,7 +3,7 @@ package mailrules
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // TopicFacts supplies rights and project-family facts known by the caller.

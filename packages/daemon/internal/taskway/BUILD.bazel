@@ -9,7 +9,7 @@ go_library(
         "registry.go",
         "report_section.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/taskway",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/taskway",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

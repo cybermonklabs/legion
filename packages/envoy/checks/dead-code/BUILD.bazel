@@ -116,7 +116,7 @@ dead_code_report(
         ":program_srcs",
         "//:go_work",
     ],
-    flags = ["-filter=^github.com/sjawhar/envoy/(cmd/dispatch|internal/dispatch)(/|$)"] +
+    flags = ["-filter=^github.com/cybermonklabs/legion/packages/envoy/(cmd/dispatch|internal/dispatch)(/|$)"] +
             ["./" + program for program in _PROGRAMS],
     memory = 7000,
     pending = _PENDING,

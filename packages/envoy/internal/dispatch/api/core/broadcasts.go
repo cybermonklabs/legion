@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	dispatchenvoy "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 )
 
 const broadcastResolveConcurrency = 8

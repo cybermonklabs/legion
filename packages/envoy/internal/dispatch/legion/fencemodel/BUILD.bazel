@@ -61,7 +61,7 @@ go_model_test(
     ],
     deadline = 60,
     declaration = {
-        "import_path": "github.com/sjawhar/envoy/internal/dispatch/legion/fencemodel",
+        "import_path": "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/fencemodel",
         "model": "dispatch-fence",
         "module": "packages/envoy",
         "package": "./internal/dispatch/legion/fencemodel",

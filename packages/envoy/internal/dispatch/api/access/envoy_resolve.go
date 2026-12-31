@@ -1,8 +1,8 @@
 package access
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 )
 
 func AdvertisesDelivery(target dispatchenvoy.Session, delivery string) bool {

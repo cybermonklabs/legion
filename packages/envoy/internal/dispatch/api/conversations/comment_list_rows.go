@@ -3,7 +3,7 @@ package conversations
 import (
 	"container/list"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 const CommentListCacheBytes = 64 << 20

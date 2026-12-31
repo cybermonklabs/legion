@@ -17,9 +17,9 @@ import (
 	"time"
 
 	"github.com/bazelbuild/buildtools/build"
-	"github.com/sjawhar/legion/tools/moves/internal/manifest"
-	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/moves/internal/sealedbazel"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
 )
 
 var nativeClockInputs = []struct{ name, variable string }{

@@ -1,7 +1,7 @@
-"""The build-tag sets each Go module's derived vets run under, read off the module's own files.
+"""The build-tag sets the derived vets of each tree of VET_ROOTS run under, read off the tree's own files.
 
 A vet's tag sets are a transition's input, so Bazel needs them while it loads the package, before
-any action runs. This repository rule reads them there: it walks the modules as the go command
+any action runs. This repository rule reads them there: it walks the trees as the go command
 does, takes each package's declared tags (`# gazelle:build_tags`, which Gazelle needs anyway) and
 gives bazel/go/vet_tag_matrix.py the Go files, which reads their build constraints as text and
 prints the sets that between them satisfy every file. `<name>_tag_sets` then checks those sets
@@ -9,9 +9,11 @@ against what `go list` compiles (bazel/go/go_build_tags.py --covers), so a set t
 gets wrong fails a test instead of leaving a file unvetted.
 
 It watches each Go file it reads, so a build constraint that changes changes the matrix. Only
-bazel/go/vet_tag_sets.bzl loads the result, and only the three Go module roots load that, so a Go
+bazel/go/vet_tag_sets.bzl loads the result, and only the roots of the trees load that, so a Go
 edit reanalyses those packages alone.
 """
+
+load(":vet_roots.bzl", "VET_ROOTS")
 
 # The platforms a derived vet checks: the Linux host (`derived_host`), on either architecture CI
 # runs, and the one the darwin_arm64 variants take.
@@ -74,14 +76,14 @@ def _prefetch_go_files(ctx, path, names):
         ctx.watch_tree(path)
 
 def _walk(ctx, not_vet_tags):
-    """(tags, files) of each Go module of the main repository, keyed by the module's directory.
+    """(tags, files) of each tree of VET_ROOTS, keyed by its directory.
 
     The walk passes over what the go command passes over, so the files are those its `./...`
-    pattern reads: testdata, node_modules and a name starting with `.` or `_`, and a directory of
-    a module of its own belongs to that module.
+    pattern reads: testdata, node_modules, a name starting with `.` or `_`, and a directory of
+    a module of its own. A directory belongs to the innermost tree that holds it.
     """
-    tags = {}
-    files = {}
+    tags = {root: [] for root in VET_ROOTS}
+    files = {root: [] for root in VET_ROOTS}
     workflow = (ctx.getenv("GITHUB_WORKFLOW_REF") or "").partition("@")[0]
     prefetch = ctx.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and workflow in [
         "cybermonklabs/legion/.github/workflows/ci.yaml",
@@ -95,17 +97,17 @@ def _walk(ctx, not_vet_tags):
         if depth:
             ctx.watch(level_breaks.get_child("legion-vet-tags-level-%d" % depth))  # keep: bazelbuild/bazel#30883, as in workspace_packages_repository.bzl. Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
         below = []
-        for path, relative, module in level:
+        for path, relative, root in level:
             entries = path.readdir(watch = "yes")
             names = {entry.basename: True for entry in entries}
-            if "go.mod" in names:
-                module = relative
-                tags.setdefault(module, [])
-                files.setdefault(module, [])
-            if module:
+            if relative and "go.mod" in names:
+                continue
+            if relative in VET_ROOTS:
+                root = relative
+            if root:
                 build_file = "BUILD.bazel" if "BUILD.bazel" in names else ("BUILD" if "BUILD" in names else None)
                 if build_file:
-                    tags[module] = tags[module] + _directive_tags(ctx, path.get_child(build_file), not_vet_tags)
+                    tags[root] = tags[root] + _directive_tags(ctx, path.get_child(build_file), not_vet_tags)
                 if prefetch:
                     _prefetch_go_files(ctx, path, names)
             for entry in entries:
@@ -114,38 +116,38 @@ def _walk(ctx, not_vet_tags):
                     if (name.startswith((".", "_")) or name in _SKIP or entry != entry.realpath):
                         continue
                     ctx.watch(entry)  # keep: a directory's type, which its parent's listing does not record (bazelbuild/bazel#30883). Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
-                    below.append((entry, relative + "/" + name if relative else name, module))
-                elif module and name.endswith(".go") and not name.startswith((".", "_")):
+                    below.append((entry, relative + "/" + name if relative else name, root))
+                elif root and name.endswith(".go") and not name.startswith((".", "_")):
                     ctx.watch(entry)
-                    files[module] = files[module] + [str(entry)]
+                    files[root] = files[root] + [str(entry)]
         level = below
     if level:
-        fail("could not walk the main repository's Go modules")
+        fail("could not walk the main repository's Go files")
     return tags, files
 
 def _go_release(ctx):
-    """The Go minor release go.work pins, so the matrix reads a `go1.<n>` constraint as the
+    """The Go minor release the root go.mod names, so the matrix reads a `go1.<n>` constraint as the
     toolchain does: true for this release and older, false for a newer one."""
-    for line in ctx.read(Label("//:go.work")).splitlines():
+    for line in ctx.read(Label("//:go.mod")).splitlines():
         words = [word for word in line.split(" ") if word]
         if len(words) == 2 and words[0] == "go" and words[1].startswith("1."):
             parts = words[1].split(".")
             if len(parts) >= 2 and parts[1].isdigit():
                 return int(parts[1])
-    fail("//:go.work names no `go 1.<n>` release for the build-tag matrix")
+    fail("//:go.mod names no `go 1.<n>` release for the build-tag matrix")
 
 def _vet_tags_repository_impl(ctx):
     release = _go_release(ctx)
     tags, files = _walk(ctx, _not_vet_tags(ctx))
     request = {
-        module: {
-            "tags": sorted({tag: True for tag in module_tags}),
-            "files": files[module],
+        root: {
+            "tags": sorted({tag: True for tag in root_tags}),
+            "files": files[root],
             "platforms": _PLATFORMS,
             "release": release,
         }
-        for module, module_tags in tags.items()
-        if files[module]
+        for root, root_tags in tags.items()
+        if files[root]
     }
     ctx.file("request.json", json.encode(request))
     scanner = ctx.path(Label("//bazel/go:vet_tag_matrix.py"))

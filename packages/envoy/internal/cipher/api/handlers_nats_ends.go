@@ -7,8 +7,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/ends"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ends"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
 )
 
 // NATSEnds is what the route that ends a pod or an account needs beside NATSHold, whose operator is its one

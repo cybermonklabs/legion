@@ -3,7 +3,7 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 )
 
 func NewAgentPublishRecorder() *conversations.AgentPublishRecorder {

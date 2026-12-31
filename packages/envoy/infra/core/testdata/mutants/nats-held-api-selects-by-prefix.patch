@@ -10,8 +10,8 @@
  	"slices"
 +	"strings"
  
- 	"github.com/sjawhar/envoy/natsgrant"
- 	"github.com/sjawhar/envoy/natslayout"
+ 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+ 	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 @@ -77,7 +78,7 @@
  }
  

@@ -5,7 +5,7 @@ package pmdoctest
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 func UseBlockSchema(t testing.TB, schema pmdoc.BlockSchema) {

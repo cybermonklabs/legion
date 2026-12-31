@@ -57,7 +57,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Different issues reconcile independently.
   The daemon recovers its own launches from runtime records.
 
-- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the role service, the Dispatch server and the secrets broker, four servers released in one image.
+- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Envoy listener, the role service, the Dispatch server and the secrets broker, four servers released in one image.
 
 - [`packages/envoy/infra/ARCHITECTURE.md`](packages/envoy/infra/ARCHITECTURE.md) covers the separately released Pulumi components, the `envoy-infra` command and the pinned AWS provider build.
 
@@ -83,7 +83,7 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - `packages/pi-legion/ARCHITECTURE.md`: the Oh My Pi plugin a Legion pane loads beside pi-envoy, with the `legion` tool and the task agents workers run.
 
-- `packages/daemon/stockgit/ARCHITECTURE.md`: the public Go module by which Legion's `workspace-init --virtual` reads the git cache and sends it the pod's GitHub token.
+- `packages/daemon/stockgit/ARCHITECTURE.md`: the public Go package by which Legion's `workspace-init --virtual` reads the git cache and sends it the pod's GitHub token.
 
 - `packages/pi-shared/ARCHITECTURE.md`: the private package pi-envoy and pi-legion bundle, with the interface between them.
 
@@ -114,16 +114,16 @@ Each package below belongs to one part or is shared by several; its line names t
 - The daemon calls Dispatch's HTTP API and the listener's `/v1` API, and takes Dispatch and GitHub events from Envoy's stream.
   Where `role_service` is set in its `legion.yaml`, it sends its messages to roles over NATS to the role service instead of the listener, and asks that service who holds a role.
 
-- `packages/daemon` and `packages/envoy` are two Go modules.
-  The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
+- `packages/daemon` and `packages/envoy` are two trees of one Go module.
+  The daemon imports only packages of Envoy that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
 
 - `packages/test-fixtures` depends on no workspace package, and each of the ten other TypeScript packages but `packages/design` and `packages/dispatch-client` depends on it for its tests alone.
 
 ## How it is built and run
 
 - The TypeScript packages are one Bun workspace.
-  The root `go.work` binds the Go modules (`packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
-  The test-only `packages/atefake` module has its own workspace so the Agent Substrate fork does not raise dependency versions in shipped modules.
+  The Go code is one module, `github.com/cybermonklabs/legion`, whose `go.mod` lies at the root, so Go and Bazel resolve one version of each dependency for the daemon, Envoy, its infrastructure and the tools.
+  These modules stay apart: the test-only `packages/atefake`, whose own workspace keeps the Agent Substrate fork from raising dependency versions in shipped modules; `scripts/red-at-base`, whose programs run inside worktrees of older commits; `packages/envoy/infra/frontdoor-tailscale/servetest`, which builds with Tailscale's Go; the pins of released versions under `bazel/tools/nats-server-modules` and `bazel/tools/served-modules`; and the fixtures under `testdata`.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.

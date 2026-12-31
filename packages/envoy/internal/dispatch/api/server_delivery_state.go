@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 const deliveryAcceptSeconds = "envoy_dispatch_delivery_accept_seconds"

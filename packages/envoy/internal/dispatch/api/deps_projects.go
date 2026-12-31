@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 type ProjectsDepsInput struct {

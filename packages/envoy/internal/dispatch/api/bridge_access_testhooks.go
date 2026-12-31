@@ -7,14 +7,14 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
+	apiinbox "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox"
+	apiissues "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
+	apiMoveModel "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it

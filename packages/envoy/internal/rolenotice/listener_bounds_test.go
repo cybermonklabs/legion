@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/rolenotice"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/rolenotice"
 )
 
 func TestAListenerLetterKeepsTheFirst1024KeyBytes(t *testing.T) {

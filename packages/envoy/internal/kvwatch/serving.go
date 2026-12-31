@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 var ErrRefilling = errors.New("kvwatch: the cache has no complete read of its bucket recent enough to serve")

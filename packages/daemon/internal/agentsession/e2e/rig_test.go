@@ -21,19 +21,19 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testport"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolwrap"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 var binaries = map[string]struct{ env, pkg string }{
-	"legion-harness":  {"LEGION_HARNESS_E2E_HARNESS", "github.com/sjawhar/legion/daemon/cmd/legion-harness"},
-	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap"},
-	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
-	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture"},
+	"legion-harness":  {"LEGION_HARNESS_E2E_HARNESS", "github.com/cybermonklabs/legion/packages/daemon/cmd/legion-harness"},
+	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/cybermonklabs/legion/packages/daemon/cmd/legion-toolwrap"},
+	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/e2e/mockmodel"},
+	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/e2e/historyfixture"},
 }
 
 var builds struct {

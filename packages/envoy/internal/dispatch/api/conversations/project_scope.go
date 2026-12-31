@@ -3,10 +3,10 @@ package conversations
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
 )
 
 func (s *Server) ProjectOfComment(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {

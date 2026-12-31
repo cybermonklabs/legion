@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 	"github.com/jackc/pgerrcode"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestAForeignKeyCanNameAnIssueWithItsProjectOnceTheIndexStands(t *testing.T) {

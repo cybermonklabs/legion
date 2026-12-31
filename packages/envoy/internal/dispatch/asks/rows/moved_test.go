@@ -3,7 +3,7 @@ package rows
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // The rule holds for every shape that an approval column or an older payload can have.

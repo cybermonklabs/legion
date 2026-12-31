@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 const LimitedEventAudience = " A limited member's thread_logins names only people visible on items in the event's project. The limited member's answer is not cached."

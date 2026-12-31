@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 func (g *Guard) fileLines(ctx context.Context, dir, kind, commit string, parents int, emit func(Record) error) error {

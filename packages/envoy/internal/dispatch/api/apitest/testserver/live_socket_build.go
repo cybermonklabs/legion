@@ -5,7 +5,7 @@ package testserver
 import (
 	"net/url"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 func LiveSocketOfBuild(rig *LiveSocketRig, build string) string {

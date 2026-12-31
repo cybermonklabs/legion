@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/hubcompare"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/hubcompare"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 // PermissionConfigMap is the hub-namespace ConfigMap of temporary empty-disk permissions.

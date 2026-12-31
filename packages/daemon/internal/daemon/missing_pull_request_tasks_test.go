@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 func openOn(number int, branch, head string) record.PullRequest {

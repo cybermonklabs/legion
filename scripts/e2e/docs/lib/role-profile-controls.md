@@ -6,14 +6,14 @@ the script sources it, and so does its bundle recipe, which builds every such dr
 ```sh
 . "$root/scripts/e2e/lib/role-profile-controls.sh"     # sourced, never run
 control_mutation CONTROL                       # sets mutation_file, mutation_sed, mutation_mark and mutation_count
-copy_control_tree ROOT TREE                    # the checkout's Go workspace into TREE
+copy_control_tree ROOT TREE                    # the checkout's Go code into TREE
 copy_control_plugin_tree ROOT TREE CONTROL     # scratch plugin source with CONTROL's behavior changed
 build_control_driver ROOT TREE CONTROL OUT     # CONTROL's driver into OUT
 ```
 
 The caller defines `note` and `fail`, which exits.
 `control_mutation CONTROL` sets the one change `CONTROL`'s driver is built with, and fails for a control that runs the proof's own driver: the `sed` script `mutation_sed` rewrites `mutation_file`, below the checkout, after which `mutation_count` of its lines hold `mutation_mark`.
-`copy_control_tree ROOT TREE` copies `go.work`, `go.work.sum` and every module that `ROOT`'s `go.work` names into `TREE`, an empty directory, at their original relative paths, with no `node_modules`.
+`copy_control_tree ROOT TREE` copies `go.mod`, `go.sum`, `packages/daemon`, `packages/envoy` and `tools` of `ROOT` into `TREE`, an empty directory, at their original relative paths, with no `node_modules`.
 `copy_control_plugin_tree ROOT TREE CONTROL` stages pi-legion's source and the scripts that pack it, linking its `node_modules` and the other workspace entries as `pack-plugin.sh` does.
 For `unfiltered-community-skills`, it changes only the scratch copy's `resources_discover` contribution: launches receive both complete community `skills/` roots instead of their role-specific community rows.
 The entry script names that tree in `LEGION_E2E_ROLE_PROFILE_PLUGIN_TREE`, and the control driver's one Go change makes `prepareTmux` use it only for plugin installation.

@@ -1,6 +1,6 @@
 package core
 
-import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 
 var HandlerJSONBodyRefusals = []apicode.Refusal{
 	{Condition: apicode.JSONBodyNotJSON, Code: apicode.JSONContentType},

@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -532,7 +532,7 @@ func (k *heldStreams) handle(kv bus.KeyValue) bus.KeyValue {
 func waitingInTheGate(id uint64) bool {
 	header, stack, _ := strings.Cut(traceOf(id), "\n")
 	return strings.Contains(header, "[chan receive") &&
-		strings.HasPrefix(stack, "github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).applyCurrent(")
+		strings.HasPrefix(stack, "github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch.(*Watcher).applyCurrent(")
 }
 
 func TestRecordsShareOneStalledReadOfTheStream(t *testing.T) {

@@ -3,7 +3,7 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func everyRouteDeps() core.Deps { return core.Deps{} }

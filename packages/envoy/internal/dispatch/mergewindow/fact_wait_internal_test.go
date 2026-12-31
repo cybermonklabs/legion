@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
+	"github.com/cybermonklabs/legion/packages/envoy/checknames"
 )
 
 func TestAHeadWaitsOnlyWhileEveryFactItLacksIsYoung(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/outbox/threadreach"
 )
 
 type threadFollowState struct {

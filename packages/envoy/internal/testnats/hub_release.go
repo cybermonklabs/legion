@@ -8,13 +8,10 @@ import "testing"
 // the fork's announce the same version.
 func requireReplacedRelease(t testing.TB, server, rawURL string) {
 	t.Helper()
-	linked, err := linkedReleaseOf(envoyGoMod, repositoryFile(t, envoyGoMod), repositoryFile(t, stampValueFile))
-	if err != nil {
-		t.Fatal(err)
-	}
+	linked := replacedRelease(t)
 	version, commit := serverAnnounces(t, rawURL)
 	if version != linked.version || commit != linked.commit[:7] {
 		t.Fatalf("%s announces version %q and git_commit %q in its INFO; %s links nats-server v%s at %s",
-			server, version, commit, envoyGoMod, linked.version, linked.commit)
+			server, version, commit, rootGoMod, linked.version, linked.commit)
 	}
 }

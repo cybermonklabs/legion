@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
 	"github.com/jackc/pgerrcode"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const issueListTimesVersion = 20261220171500

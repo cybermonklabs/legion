@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish: while LABL's document graph builds, a

@@ -3,7 +3,7 @@ package goingrun
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // The keys of what a run stores rest on its shape: from store.GoingRunShapeWithSources on, the database takes a run's row

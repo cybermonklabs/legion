@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 var propagationTrigger = regexp.MustCompile(`create or replace trigger zz_row_security_propagate after ([a-z ]+) on public\.`)

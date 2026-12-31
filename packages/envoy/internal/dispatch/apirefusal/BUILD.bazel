@@ -10,7 +10,7 @@ go_library(
         "logfields.go",
         "policy.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/apirefusal",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/dispatchwire",

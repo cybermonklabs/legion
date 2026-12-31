@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/testopen"
+	"github.com/cybermonklabs/legion/packages/envoy/testopen"
 )
 
 func watchPersonalTokenFile(t *testing.T, path string) personalTokenFileWatch {

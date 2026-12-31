@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/supervise"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 
 // 20261213110235 review-assignment: an architect of a tree assigns the reviewer of an issue of the
 // tree a pull request at a head, and that reviewer launches on it. `POST /legion/v1/reviews/assign`

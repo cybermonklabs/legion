@@ -9,7 +9,7 @@ go_library(
         "proxy.go",
         "reader.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapi",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapi",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",

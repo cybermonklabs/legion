@@ -6,7 +6,7 @@ standard library and some 800 packages of other modules at each edit of a file o
 those compiled, for one set of build flags. The action reads it in place through seedcache
 (bazel/go/internal/seedcache, `seedcache exec`) and compiles this repository's packages alone.
 
-The seed's action reads the workspace's module files, the declared module tree, the Go SDK, with cgo
+The seed's action reads the root module's files, the declared module tree, the Go SDK, with cgo
 also Zig, and the import paths of the packages its deps link, so an edit to a source file leaves it
 as it is and it comes from the remote cache. It imports every one of those packages, and every
 package of the standard library, in a test of its own and compiles that test with `go test -c` and
@@ -85,7 +85,7 @@ use() {
   fi
   cd "$work/ws/$module"
 }
-mkdir -p "$first/home" "$first/tmp" "$first/ws" "$out"
+mkdir -p "$first/home" "$first/tmp" "$first/ws/$module" "$out"
 tar -c -h -T "$module_files" -f - | tar -x -C "$first/ws" -f -
 ln -s "$sdk" "$first/sdk"
 go=$first/sdk/bin/go
@@ -158,7 +158,7 @@ go_module_seed = rule(
         "flags": attr.string_list(mandatory = True, doc = "The flags the served actions give go build or go test -c; -vet=off too where they run no vet."),
         "module": attr.string(mandatory = True, doc = "The directory of the Go module the seed is built from, from the root."),
         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
-        "_go_work": attr.label(default = "//:go_work", doc = "The workspace and module files, which name every module's version."),
+        "_go_work": attr.label(default = "//:go_work", doc = "The root go.mod and go.sum, which name every module's version."),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
         "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
         "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),

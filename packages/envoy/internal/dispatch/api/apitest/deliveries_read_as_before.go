@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 )
 
 func ReadDecoded[T any](t *testing.T, handler http.Handler, target string) T {

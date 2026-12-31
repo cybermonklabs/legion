@@ -7,12 +7,12 @@
 +++ b/packages/envoy/natslayout/verify/verify.go
 @@ -16,7 +16,6 @@
  
- 	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/internal/intake/stores"
--	"github.com/sjawhar/envoy/listenerwire/native"
- 	"github.com/sjawhar/envoy/natscred"
- 	"github.com/sjawhar/envoy/natsgrant"
- 	"github.com/sjawhar/envoy/natslayout"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/stores"
+-	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+ 	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+ 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+ 	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 @@ -197,7 +196,7 @@
  		for _, stream := range a.JetStream.Streams {
  			switch store, ok := declared[stream]; {

@@ -6,7 +6,7 @@ go_library(
         "compare.go",
         "monitor.go",
     ],
-    importpath = "github.com/sjawhar/envoy/hubcompare",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/hubcompare",
     visibility = ["//visibility:public"],
 )
 

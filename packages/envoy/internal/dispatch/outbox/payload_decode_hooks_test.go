@@ -5,7 +5,7 @@ package outbox
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func storedPayloadOf(t *testing.T, kind, raw string) any {

@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 )
 
 func ReadBlockSchemaRoute(t *testing.T, handler http.Handler) (documents.BlockSchemaReadForTest, []byte) {

@@ -8,7 +8,7 @@ go_library(
         "dpop_proofs.go",
         "testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/dpopreplay",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/store",

@@ -1,6 +1,6 @@
 package bus
 
-import "github.com/sjawhar/envoy/topology"
+import "github.com/cybermonklabs/legion/packages/envoy/topology"
 
 // WaitingItemsBucket is the bucket of the items that wait because a listener cannot learn whether their receiver may have
 // them. No listener of this release opens it.

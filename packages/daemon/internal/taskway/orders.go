@@ -3,8 +3,8 @@ package taskway
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // Orders gives the controller's orders to the agent of a claim, through the launcher that runs it.

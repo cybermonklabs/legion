@@ -4,8 +4,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modelpace"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){

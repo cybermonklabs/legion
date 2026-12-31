@@ -13,7 +13,7 @@ go_library(
         "receive.go",
         "transport.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/docs/roombus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

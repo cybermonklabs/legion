@@ -11,7 +11,7 @@ go_library(
         "roles.go",
         "testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/roles",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/roles",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

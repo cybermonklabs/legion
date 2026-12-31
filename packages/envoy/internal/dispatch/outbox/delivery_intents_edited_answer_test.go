@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 func agentWrite(t *testing.T, rig *relayRig, method, path, session string, body map[string]any) *httptest.ResponseRecorder {

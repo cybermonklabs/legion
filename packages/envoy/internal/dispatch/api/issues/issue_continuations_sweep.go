@@ -3,7 +3,7 @@ package issues
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 const issueContinuationSweepLimit = 1000

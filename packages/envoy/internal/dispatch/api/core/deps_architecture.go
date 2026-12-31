@@ -1,7 +1,7 @@
 package core
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture"
 )
 
 type ArchitectureDeps struct {

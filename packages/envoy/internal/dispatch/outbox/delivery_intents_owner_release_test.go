@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // TestAnOwnerWaitsForTheRelaysLaunchedAheadBeforeItsLaneGoesBack: a batch gives an owner's lane

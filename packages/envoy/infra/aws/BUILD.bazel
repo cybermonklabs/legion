@@ -45,7 +45,7 @@ go_library(
         "rds-global-bundle.pem",
         "secretsbroker_bootstrap.sql",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/aws",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/aws",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/aws-provider",
@@ -127,9 +127,9 @@ go_test(
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//:go.mod",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
-        "//packages/envoy/infra:go.mod",  # keep
         "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
     deadline = 60,  # keep

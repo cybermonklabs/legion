@@ -5,7 +5,7 @@ package legion
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 )
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it

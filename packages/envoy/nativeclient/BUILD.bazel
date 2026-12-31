@@ -32,7 +32,7 @@ go_library(
         "session.go",
         "status.go",
     ],
-    importpath = "github.com/sjawhar/envoy/nativeclient",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/nativeclient",
     visibility = [
         "//packages/envoy/cmd/envoy-probe/probe:__pkg__",
         "//packages/envoy/nativeclient:__pkg__",

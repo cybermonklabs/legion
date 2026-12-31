@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/marks"
+	"github.com/cybermonklabs/legion/packages/envoy/marks"
 )
 
 // recordAnswersWithin is the deadline of each call to the owner's record. A pass loads each row three times, and a fourth

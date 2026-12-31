@@ -5,7 +5,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 // ExpiryFrontMargin is how long a message must still have to live, on the clock of the server that leads the

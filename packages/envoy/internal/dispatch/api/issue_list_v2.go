@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 // V2IssueListTexts returns every statement text the /api/v2 issue-list builder wrote, keyed by its

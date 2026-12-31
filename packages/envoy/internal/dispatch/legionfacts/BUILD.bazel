@@ -15,7 +15,7 @@ go_library(
         "store.go",
         "workflow_feed.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/legionfacts",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legionfacts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

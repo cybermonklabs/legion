@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
 func outsideAnswer(t *testing.T, version, login, ask string, body map[string]any) func(http.Handler) *httptest.ResponseRecorder {

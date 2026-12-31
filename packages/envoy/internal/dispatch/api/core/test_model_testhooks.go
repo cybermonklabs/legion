@@ -2,7 +2,7 @@
 
 package core
 
-import "github.com/sjawhar/envoy/internal/dispatch/reviewer"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reviewer"
 
 func (s *Server) testModel(name string) (chosen reviewer.Model, listed, hooksOn bool) {
 	if !s.Deps.TestHooks.Enabled {

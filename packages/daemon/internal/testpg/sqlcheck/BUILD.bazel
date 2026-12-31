@@ -15,7 +15,7 @@ go_library(
         "plpgsql_nocgo.go",
         "sqlcheck.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/testpg/sqlcheck",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/treelock",

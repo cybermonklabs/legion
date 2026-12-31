@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 // RouteDeclaration is one route /api/v2 serves, with two declarations of its row that GET /api/v2

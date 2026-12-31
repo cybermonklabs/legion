@@ -3,7 +3,7 @@ package workflowstore
 import (
 	"encoding/json"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // WorkflowAsk holds the current question, answer and approval basis of one issue-owned ask.

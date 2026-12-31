@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/dispatchlog/dispatchlogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchlog/dispatchlogtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	dispatchversions "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
 )
 
 func TestTheRepackCheckLogsADocumentItsPassCannotRepackInTheCloudForm(t *testing.T) {

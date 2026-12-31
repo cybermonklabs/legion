@@ -3,7 +3,7 @@ package natsgrant
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // RoleServiceInbox is the inbox prefix (nats.CustomInboxPrefix) of the role service's connection. A

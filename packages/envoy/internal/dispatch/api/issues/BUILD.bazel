@@ -258,7 +258,7 @@ go_library(
         "workflow_reports.go",
         "workflow_tasks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

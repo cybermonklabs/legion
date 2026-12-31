@@ -5,8 +5,8 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func ReadSeededRequestKeyClaim(t *testing.T, database *store.Store, login, key string, attempt int) core.RequestKeyClaimForTest {

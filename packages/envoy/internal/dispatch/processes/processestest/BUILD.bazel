@@ -7,7 +7,7 @@ go_library(
         "testdata/20261202072449_search_text_versions_spec.up.sql",
         "testdata/20261205112557_reference_excerpt_owed.up.sql",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes/processestest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",

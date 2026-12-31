@@ -3,7 +3,7 @@ package core
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func PossibleDuplicateText(candidate model.DuplicateCandidate) string {

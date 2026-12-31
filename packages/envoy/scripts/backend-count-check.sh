@@ -58,6 +58,6 @@ pinned_jq="$envoy/scripts/pinned-jq"
 export PATH="$pinned_jq:$PATH"
 events=$(mktemp)
 trap 'rm -f "$events"' EXIT
-"$test2json" -p "github.com/sjawhar/envoy/$package" <"$log" >"$events"
+"$test2json" -p "github.com/cybermonklabs/legion/packages/envoy/$package" <"$log" >"$events"
 echo "backend-count-check: //packages/envoy/$package:${label##*:}"
 "$envoy/scripts/backend-count.sh" --report "$events" -- "${tests[@]}"

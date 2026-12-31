@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func startBlockedFill(t *testing.T, s *Store, what string, fill func(context.Context) error) chan error {

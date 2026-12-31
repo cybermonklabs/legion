@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 func TestTheHelperAnswersItsRunningVersion(t *testing.T) {
 	const tag = "legion-envoy-v0.0.0-test"
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "stamped", Flags: []string{
-		"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.tag=" + tag,
+		"-ldflags", "-X github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.tag=" + tag,
 	}})
 	dir := shortTempDir(t)
 	operator := filepath.Join(dir, "operator")

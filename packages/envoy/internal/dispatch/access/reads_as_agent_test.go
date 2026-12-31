@@ -3,7 +3,7 @@ package access
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func commandBarRun(change func(*model.Actor)) model.Actor {

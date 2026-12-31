@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/rolelease"
+	"github.com/cybermonklabs/legion/packages/envoy/rolelease"
 )
 
 func (e *Engine) passSuspended(ctx context.Context, standing map[string]rolelease.Mark, held []rolelease.Lease) error {

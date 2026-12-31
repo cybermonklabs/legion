@@ -12,7 +12,7 @@
 # <build> linked or without-fix; <output> the declared directory.
 #
 # Go runs with a HOME, a module cache and, over the seed, a build cache of the action's own, and
-# reads every module from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum and go.work.sum pin
+# reads every module from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum pins
 # each), so no step reaches the network.
 #
 # The go that forced-order.sh finds runs each go test, which compiles the test binaries, under

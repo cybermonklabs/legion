@@ -5,7 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 )
 
 func readUndeliveredEvent(ctx context.Context, tx pgx.Tx, eventID int64) (core.UndeliveredEvent, error) {

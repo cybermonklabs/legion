@@ -1,7 +1,7 @@
 package inboxsql
 
 import (
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
 )
 
 // MyReplyAnswers reads the answer of each of the asks $1 names as its row and its node hold it

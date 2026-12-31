@@ -1,6 +1,6 @@
 package access
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 // WriterMark names the agent that a caller is among those of its person: by its session or by its personal token's id. A
 // person at their own sign-in has none, and nor has the shared agent token, so an empty mark matches nobody.

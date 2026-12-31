@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/openapifiles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/openapifiles/openapifilestest"
 )
 
 func TestEntriesRoundTripAndCatchDrift(t *testing.T) {

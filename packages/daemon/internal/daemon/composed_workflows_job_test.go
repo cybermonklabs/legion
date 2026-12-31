@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbuild"
 )
 
 func TestComposedWorkflowsOutsideJob(t *testing.T) {

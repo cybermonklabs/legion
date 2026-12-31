@@ -5,7 +5,7 @@ package apitest
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 )
 
 func mainSearchKeywordLegs(rank func(searchColumn string) string) string {

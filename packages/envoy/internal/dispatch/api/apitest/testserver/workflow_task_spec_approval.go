@@ -5,7 +5,7 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 )
 
 func WriteTaskApprovalSpec(t *testing.T, rig TaskWorkflowRig, issue apitest.TourIssue, number int, words string) {

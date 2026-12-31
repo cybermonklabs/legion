@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // StopReachedEventType is the Dispatch event that tells this daemon a stop of another project's
@@ -14,7 +14,7 @@ import (
 // reader, which is a ranking watch and must not decide whether a stop is delivered.
 //
 // The literal is spelled here because the daemon cannot import the producer's constant:
-// `contracts.DispatchIssueStopped` lives under `github.com/sjawhar/envoy/internal`, which Go's
+// `contracts.DispatchIssueStopped` lives under `github.com/cybermonklabs/legion/packages/envoy/internal`, which Go's
 // internal rule closes to this module. `issueEventTypes` spells its types the same way, and the
 // two are kept equal by the composed proof that drives a real Dispatch, not by the compiler.
 const StopReachedEventType = "issue.stopped"

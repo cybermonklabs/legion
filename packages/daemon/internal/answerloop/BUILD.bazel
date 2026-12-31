@@ -7,7 +7,7 @@ go_library(
         "classify.go",
         "question.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/answerloop",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/answerloop",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/answer",

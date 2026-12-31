@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 // githubGraphQLPath is the path of GitHub's GraphQL endpoint on its API host.

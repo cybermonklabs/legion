@@ -150,8 +150,11 @@ git init -q "$work/baseline-git"
 git -C "$work/baseline-git" remote add origin "$origin"
 git -C "$work/baseline-git" fetch -q --depth 1 origin "$baseline" ||
   fail "could not fetch the baseline $baseline from the checkout's origin"
-git -C "$work/baseline-git" archive "$baseline" packages/envoy | tar -x -C "$work/baseline-src" ||
-  fail "could not take packages/envoy out of the baseline $baseline"
+baseline_modules=$(git -C "$work/baseline-git" ls-tree --name-only "$baseline" -- go.mod go.sum) ||
+  fail "could not list the root of the baseline $baseline"
+# shellcheck disable=SC2086 # one path a word
+git -C "$work/baseline-git" archive "$baseline" packages/envoy $baseline_modules | tar -x -C "$work/baseline-src" ||
+  fail "could not take packages/envoy and its module files out of the baseline $baseline"
 go -C "$work/baseline-src/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatch ||
   fail "the baseline's ./cmd/dispatch did not build"
 head_sha256=$(sha256sum "$head_bin" | cut -c1-64)

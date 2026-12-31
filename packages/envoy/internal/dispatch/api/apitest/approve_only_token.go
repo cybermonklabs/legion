@@ -3,7 +3,7 @@
 package apitest
 
 import (
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 )
 
 func ApproveOnlyAnswer(jkt string) ciphertoken.Introspection {

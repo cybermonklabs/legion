@@ -22,7 +22,7 @@ go_library(
         "woken_testhooks.go",
         "work.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/duty",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	rules "github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	rules "github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
 )
 
 func TestTopicGrantContainmentMatchesBusSubjects(t *testing.T) {

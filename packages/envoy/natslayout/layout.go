@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 // The accounts the steps declare. JETSTREAM holds the notification stream at every step, and every

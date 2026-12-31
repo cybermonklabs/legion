@@ -9,7 +9,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/strictjson"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/strictjson"
 )
 
 // SnapshotHeader requests and acknowledges verified hold-row snapshot semantics.

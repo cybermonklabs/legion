@@ -3,7 +3,7 @@ package model
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 )
 
 // WorkflowReportAccepted binds workflow.report.accepted writers and readers to its payload type.

@@ -23,17 +23,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/envoy/testgo"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/testgo"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/modelfake"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testbin"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/modelfake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbin"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 const liveOmpPathEnv = "LEGION_OMP_PATH"
@@ -255,11 +255,13 @@ func proofCheckoutRoot(t *testing.T) string {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
-		if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		metadata, err := os.ReadFile(filepath.Join(root, "go.mod"))
+		if err != nil {
 			t.Fatalf("%s holds neither go.work nor a root go.mod: %v", root, err)
 		}
-		if info, err := os.Stat(filepath.Join(root, "packages", "daemon", "cmd", "legion")); err != nil || !info.IsDir() {
-			t.Fatalf("%s is not the checkout root: its go.mod has no packages/daemon/cmd/legion directory beside it", root)
+		// A test's runfiles hold the module files and not the commands' sources.
+		if !strings.Contains("\n"+string(metadata), "\nmodule github.com/cybermonklabs/legion\n") {
+			t.Fatalf("%s is not the checkout root: its go.mod names another module", root)
 		}
 	}
 	return root

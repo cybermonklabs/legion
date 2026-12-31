@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 )
 
 // TestAnEditedEnvelopeAtAnUnchangedHeadReadsItsCommitListAndNothingElse: #N's issue comes from its

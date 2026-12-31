@@ -3,7 +3,7 @@ package core
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 )
 
 type SearchDeps struct {

@@ -76,6 +76,6 @@
 //     exp is expirationSeconds later: k8s.io/kubernetes pkg/serviceaccount/claims.go, Claims.
 //   - The fixture's hold route admits a Google ID token only when it carries ReaderServiceAccount's
 //     email with email_verified true, as the broker's reader verification does:
-//     github.com/sjawhar/envoy/internal/cipher/identity/google verify.go,
+//     github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/google verify.go,
 //     callerVerifier.VerifyCaller.
 package censusfixturetest

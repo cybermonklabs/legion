@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 )
 
 func TestTaskClosedPeriodReturnsOnlyFailuresBetweenVerifiedCloseAndReopen(t *testing.T) {

@@ -1,7 +1,7 @@
 package core
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func BlockEmbedding(states map[string]string, blockID string) string {

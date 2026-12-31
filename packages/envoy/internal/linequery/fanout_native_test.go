@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/linequery"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/linequery"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 const nativeStream = "KV_envoy_context_records"

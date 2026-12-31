@@ -2,7 +2,7 @@
 
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 
 // TestHooks is empty: the production build has no test hooks to switch on (Deps.TestHooks).
 type TestHooks struct{}

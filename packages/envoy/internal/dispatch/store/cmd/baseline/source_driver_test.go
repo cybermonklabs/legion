@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/pgdsn"
 )
 
 func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
@@ -47,9 +47,13 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := repo.commit(set)
-	repo.setMain(second)
-	want := []string{pgmigrate.Checksum([]byte(original)), pgmigrate.Checksum([]byte(set[name]))}
-	for i, commit := range []string{first, second} {
+	if err := moveFixtureModuleToRoot(repo.dir); err != nil {
+		t.Fatal(err)
+	}
+	inRoot := repo.commit(set)
+	repo.setMain(inRoot)
+	want := []string{pgmigrate.Checksum([]byte(original)), pgmigrate.Checksum([]byte(set[name])), pgmigrate.Checksum([]byte(set[name]))}
+	for i, commit := range []string{first, second, inRoot} {
 		driver, err := buildSourceDriver(ctx, repo.dir, commit, filepath.Join(t.TempDir(), "driver"))
 		if err != nil {
 			t.Fatal(err)

@@ -1,6 +1,6 @@
 package store
 
-import "github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/internal/sqlclass"
 
 //go:generate go run ./cmd/sqlfunctions
 

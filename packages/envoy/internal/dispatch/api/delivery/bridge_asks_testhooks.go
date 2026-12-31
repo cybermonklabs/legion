@@ -3,7 +3,7 @@
 package delivery
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
 
 // What the tests of asks alone borrow of this package's private parts. Each goes when the code it

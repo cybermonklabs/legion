@@ -2,7 +2,7 @@
 # capture.sh makes the fixtures of the answers the Envoy listener's publish route gives a role
 # publish request, one <id>.json per answer (README.md beside it lists the answers and the fixture
 # layout, and says how to run this script). It builds packages/envoy/cmd/listener at the commit it
-# is given, with the nats-server that commit's packages/envoy/go.mod requires, runs them on this
+# is given, with the nats-server that commit's Envoy module requires, runs them on this
 # machine's loopback, puts the role, the registry, the stream and NATS in each state through the
 # listener's own routes, the nats CLI and the NATS servers' processes, and makes each request
 # through the capture program (packages/daemon/internal/notify/publishcapture), built at the
@@ -42,11 +42,12 @@
 #                 set beneath the Job's collected output, separately for each command
 #
 # Each fixture names the checkout's HEAD as the commit the capture program was built at (base),
-# and the program and the notify test binary are built from the checkout's packages/daemon, whose
-# go.mod replaces github.com/sjawhar/envoy with ../envoy, and the listener test binary from its
-# packages/envoy. So the script refuses to start when git status shows a change under
-# packages/daemon or packages/envoy, before it builds anything, but to a fixture of this directory
-# (<id>.json, <id>.request.json.gz), which a run writes and no binary is built from.
+# and the program and the notify test binary are built from the checkout's packages/daemon, and the
+# listener test binary from its packages/envoy, each with the module versions that go.mod and go.sum
+# at the checkout's root choose. So the script refuses to start when git status shows a change to one
+# of those two files or under packages/daemon or packages/envoy, before it builds anything, but to a
+# fixture of this directory (<id>.json, <id>.request.json.gz), which a run writes and no binary is
+# built from.
 #
 # Each capture writes its fixture into this directory, where the tests read it, and first removes
 # the fixture of its id there, the committed one included, so a capture that writes no fixture
@@ -60,10 +61,10 @@
 # passes only where each binary exits 0 and prints the PASS line of each test and of each subtest
 # of its id. The run exits 0 when every fixture passed; 1 when one did not, a capture wrote none, or
 # the relay-room search met an answer it cannot use (relay_band_answer), after it has written every
-# fixture it could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or a change
-# under packages/daemon or packages/envoy); and, when a step of the run fails, such as a server
-# that does not start within its bound, 1 where the script stops the run itself (die), else the
-# status of the command that failed (set -e).
+# fixture it could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or a change to
+# go.mod or go.sum or under packages/daemon or packages/envoy); and, when a step of the run fails,
+# such as a server that does not start within its bound, 1 where the script stops the run itself
+# (die), else the status of the command that failed (set -e).
 set -euo pipefail
 
 usage() {
@@ -89,10 +90,10 @@ die() {
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 fixtures=$(git -C "$here" rev-parse --show-prefix)
-changed=$(git -C "$repo" status --porcelain -- packages/daemon packages/envoy \
+changed=$(git -C "$repo" status --porcelain -- packages/daemon packages/envoy go.mod go.sum \
 	":(exclude)${fixtures}*.json" ":(exclude)${fixtures}*.request.json.gz")
 [ -z "$changed" ] || {
-	echo "capture.sh: the checkout's packages/daemon and packages/envoy must be as HEAD holds them, but for the fixtures of $fixtures, since each fixture names HEAD as the commit its capture program was built at; commit or remove these changes first:" >&2
+	echo "capture.sh: the checkout's go.mod, go.sum, packages/daemon and packages/envoy must be as HEAD holds them, but for the fixtures of $fixtures, since each fixture names HEAD as the commit its capture program was built at; commit or remove these changes first:" >&2
 	printf '%s\n' "$changed" >&2
 	exit 2
 }

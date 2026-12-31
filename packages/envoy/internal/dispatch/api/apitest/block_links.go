@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func BlockLinksRequest(t *testing.T, handler http.Handler, query url.Values) *httptest.ResponseRecorder {

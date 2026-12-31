@@ -4,7 +4,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/internal/functionlist"
 )
 
 func main() {

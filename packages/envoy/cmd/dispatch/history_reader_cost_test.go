@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testbaseline"
 )
 
 const (

@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"text/template"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/reader"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry/reader"
 )
 
 const AccessSyncSeconds = 30

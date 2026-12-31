@@ -90,8 +90,8 @@ const ROOT_LISTED_FILES: readonly string[] = [
   ".bazelversion",
   ".bun-version",
   "bun.lock",
-  "go.work",
-  "go.work.sum",
+  "go.mod",
+  "go.sum",
 ];
 const PLUGIN_LISTED_FILES: readonly string[] = [
   "packages/pi-legion/README.md",

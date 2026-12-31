@@ -297,7 +297,7 @@ func TestGoCommandDocumentationIsNotAFileHeader(t *testing.T) {
 
 func TestGoPackageClauseKeepsFileDirectivesWithoutKeepingHeaders(t *testing.T) {
 	t.Parallel()
-	const boundary = "//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-1\n"
+	const boundary = "//envoyboundary:allow import github.com/cybermonklabs/legion/packages/envoy/internal/roles dispatch://INFRA-1\n"
 	const other = "//custom:check package\n"
 	const pkg = "package main\n"
 	checkRewrite(t, "boot_config.go", "// Remove this file header.\n\n"+boundary+other+pkg, boundary+other+pkg)

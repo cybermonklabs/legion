@@ -6,10 +6,10 @@ import (
 	"errors"
 	"net"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 const evidenceTable = `CREATE TABLE IF NOT EXISTS public.legion_session_evidence (

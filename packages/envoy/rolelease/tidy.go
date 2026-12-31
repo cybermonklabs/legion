@@ -3,7 +3,7 @@ package rolelease
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 // Tidy is what the clean-up does with a record.

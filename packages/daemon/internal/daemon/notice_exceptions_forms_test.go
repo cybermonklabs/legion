@@ -3,7 +3,7 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 func TestAStoredNoticeOfAnUnsupportedKindIsNoneOfThisDaemons(t *testing.T) {

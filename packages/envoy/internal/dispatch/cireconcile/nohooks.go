@@ -2,7 +2,7 @@
 
 package cireconcile
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 
 type passHooks struct{}
 

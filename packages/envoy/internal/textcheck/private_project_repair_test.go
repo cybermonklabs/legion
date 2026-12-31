@@ -10,7 +10,7 @@ import (
 
 func TestOnlyThePassRestoresAPrivateProject(t *testing.T) {
 	t.Parallel()
-	const accessImport = "github.com/sjawhar/envoy/internal/dispatch/access"
+	const accessImport = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	var callers []string
 	read, err := goFiles([]string{"../dispatch", "../../cmd/dispatch"}, false, func(at string, file *ast.File, _ *token.FileSet) {
 		names := importNames(file, accessImport)

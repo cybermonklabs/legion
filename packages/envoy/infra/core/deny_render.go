@@ -11,8 +11,8 @@ import (
 
 	"github.com/nats-io/nats-server/v2/conf"
 
-	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natslevel"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natslevel"
 )
 
 // The pod-template annotations a component that reloads its servers takes from a render

@@ -3,7 +3,7 @@ package refs
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // WritesMention reads every mention the grammar could resolve, resolved or not: a reference, a bare

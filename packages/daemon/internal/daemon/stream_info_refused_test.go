@@ -4,8 +4,8 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 // While the daemon's connection is down, Dispatch moves an issue, and the stream loses the move's message

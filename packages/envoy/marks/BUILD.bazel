@@ -6,7 +6,7 @@ go_library(
         "agent.go",
         "marks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/marks",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/marks",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/listenerwire/native"],
 )

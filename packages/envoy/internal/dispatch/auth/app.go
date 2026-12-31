@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubappjwt"
 )
 
 type AppConfig struct {

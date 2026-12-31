@@ -15,10 +15,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwstest"
-	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/vwsclient/vwstest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/vwsclient/vwsv1"
 )
 
 func (r *virtualRig) requireGitCacheOnly() {

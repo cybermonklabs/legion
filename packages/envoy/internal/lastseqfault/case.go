@@ -90,8 +90,8 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
-	"github.com/sjawhar/envoy/internal/lastseqfault/window"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/window"
 )
 
 // Fault is one of the three faults every case runs under, named as its subtest is.
@@ -437,7 +437,7 @@ type Outcome struct {
 	Reads   []string `json:"reads"`
 	// NATSServer is the release the run's servers announce, the hooked copy's VERSION, and
 	// HeadRelease the release the head's files link (window.Head.Release): the cut's VERSION under
-	// a replace, and otherwise the release Envoy's go.mod requires.
+	// a replace, and otherwise the release go.mod requires.
 	NATSServer  string `json:"nats_server"`
 	HeadRelease string `json:"head_release"`
 	// NATSVersion is the module version the run's build links, as forced-order.sh names it

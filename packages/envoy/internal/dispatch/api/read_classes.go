@@ -1,7 +1,7 @@
 package api
 
 import (
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 )
 
 const asOfCallerV2Row = "GET /api/v2/me"

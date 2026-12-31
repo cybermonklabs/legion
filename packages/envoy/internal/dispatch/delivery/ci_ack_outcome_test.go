@@ -3,8 +3,8 @@ package delivery
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cievents"
 )
 
 // A message the CI intake will never apply ends in a give-up, and every other committed message in

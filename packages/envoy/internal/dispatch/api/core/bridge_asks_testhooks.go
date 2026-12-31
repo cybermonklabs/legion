@@ -3,7 +3,7 @@
 package core
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 )
 
 // What the tests of asks alone borrow of this package's private parts. Each goes when the code it

@@ -3,7 +3,7 @@ package linequery_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/linequery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/linequery"
 )
 
 // The TestTheQueryFiles tests run each query file of packages/envoy/docs/queries but

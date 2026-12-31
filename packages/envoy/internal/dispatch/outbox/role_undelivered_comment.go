@@ -3,7 +3,7 @@ package outbox
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rolesend"
 )
 
 const (

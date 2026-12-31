@@ -1,6 +1,6 @@
 package outbox
 
-import "github.com/sjawhar/envoy/internal/bus"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 
 // stopPass stops a pass of sendChains once its ctx ended. It reads, without waiting, the answer of
 // each relay launched ahead and of each chain in inflight whose current send is a relay, then stops

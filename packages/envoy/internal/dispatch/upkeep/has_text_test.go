@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/upkeep"
 )
 
 // HasText answers for a whole text as the plain pattern does, though it reads the first 64

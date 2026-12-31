@@ -7,7 +7,7 @@ go_library(
         "lane.go",
         "wakes.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/wake",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wake",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

@@ -1,6 +1,6 @@
 package gcp
 
-import "github.com/sjawhar/envoy/infra/core"
+import "github.com/cybermonklabs/legion/packages/envoy/infra/core"
 
 const (
 	dispatchWebSearchKeyVolume = "web-search-key"

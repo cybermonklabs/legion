@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/lastseqfault/window"
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/window"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 const cut = "v2.0.0-20261224093000-abc1234def56"
@@ -18,8 +18,7 @@ func planted(t *testing.T, record string) (root, source string) {
 	t.Helper()
 	root, source = t.TempDir(), t.TempDir()
 	for path, text := range map[string]string{
-		filepath.Join(root, "go.work"):                    "go 1.27.3\n\nuse ./packages/envoy\n",
-		filepath.Join(root, "packages/envoy/go.mod"):      "module github.com/sjawhar/envoy\n\ngo 1.27.3\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 " + cut + "\n",
+		filepath.Join(root, window.ModuleFile):            "module example.com/m\n\ngo 1.27.3\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 " + cut + "\n",
 		filepath.Join(root, window.CutRecords, "abc1234"): record,
 		filepath.Join(source, "server/const.go"):          "package server\n\nconst (\n\tVERSION = \"2.15.4\"\n)\n",
 	} {

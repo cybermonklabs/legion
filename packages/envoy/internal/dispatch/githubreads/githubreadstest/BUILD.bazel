@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "githubreadstest",
     srcs = ["reads.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/githubreads/githubreadstest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubreads/githubreadstest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/githubreads"],
 )

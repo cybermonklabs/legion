@@ -14,7 +14,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 type lastRow func(txn *crdt.Transaction, fragment *crdt.YXmlFragment, marks *crdt.YMap, content string)

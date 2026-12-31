@@ -5,7 +5,7 @@ package storetest
 import (
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 var watchTurns = sync.OnceFunc(func() {

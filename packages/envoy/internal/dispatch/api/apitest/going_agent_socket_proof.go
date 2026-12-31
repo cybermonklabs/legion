@@ -9,8 +9,8 @@ import (
 	"net"
 	"testing"
 
-	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/going/agentwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func AgentSocketExchange(t *testing.T, client agentwire.Client, send func(net.Conn) error) []byte {

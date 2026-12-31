@@ -3,7 +3,7 @@ package docs
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
 )
 
 // Signalled takes another process's signal as a hint to read stored state. It never blocks, and a

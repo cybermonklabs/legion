@@ -6,7 +6,7 @@ go_library(
         "log.go",
         "threadpage.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/threadpage",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/threadpage",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",

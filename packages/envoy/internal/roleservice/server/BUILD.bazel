@@ -17,7 +17,7 @@ go_library(
         "settings.go",
         "shift.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/roleservice/server",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/roleservice/server",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

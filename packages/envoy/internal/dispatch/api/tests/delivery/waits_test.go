@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
 )
 
 func goroutinesStartedBy(parent uint64) []string {

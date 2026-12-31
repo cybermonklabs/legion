@@ -17,10 +17,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
 
-	"github.com/sjawhar/legion/daemon/internal/engine"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/engine"
 )
 
 func factTypeNames(t *testing.T, pkg *types.Package) []string {
@@ -60,7 +60,7 @@ func factTypesIn(t *testing.T, fset *token.FileSet, files []*ast.File) []string 
 	return factTypeNames(t, pkg)
 }
 
-const intakePackagePath = "github.com/sjawhar/legion/daemon/internal/intake"
+const intakePackagePath = "github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 
 // loadFactTypes type-checks this package's sources in dir, with each file of overlay read from
 // overlay, and returns the fact types they declare. Under Bazel the imports' types come from the

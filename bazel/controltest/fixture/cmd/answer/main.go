@@ -1,5 +1,5 @@
 package main
 
-import _ "github.com/sjawhar/legion/bazel/controltest/fixture"
+import _ "github.com/cybermonklabs/legion/bazel/controltest/fixture"
 
 func main() {}

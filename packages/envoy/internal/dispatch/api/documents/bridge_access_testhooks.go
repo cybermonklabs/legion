@@ -3,7 +3,7 @@
 package documents
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it

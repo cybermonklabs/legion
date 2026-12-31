@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // CapturesNow reads the stream's current subjects before a writer chooses an optional stored lane.

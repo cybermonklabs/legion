@@ -10,7 +10,7 @@ go_library(
         "session.go",
         "socks5.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natscred",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natscred",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",

@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 func TokenRequest(t *testing.T, handler http.Handler, method, target string, body any, token, key string) *httptest.ResponseRecorder {

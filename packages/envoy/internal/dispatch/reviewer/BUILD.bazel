@@ -22,7 +22,7 @@ go_library(
         "prompts/rewrite.md",
         "prompts/rules.md",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/reviewer",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reviewer",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/agentloop",

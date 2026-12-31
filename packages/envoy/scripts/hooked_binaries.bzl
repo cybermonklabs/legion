@@ -4,7 +4,7 @@ hooked-binaries.sh), rather than inside the target's own timed run, where every 
 again.
 
 The action reaches no network: its modules come from @go_module_proxy, the declared
-GOPROXY=file:// tree of every module go.work's modules require. It builds without the race
+GOPROXY=file:// tree of every module the root go.mod requires. It builds without the race
 detector, which needs cgo and a C compiler the action does not declare, so only targets that run
 -norace take its binaries. It runs the host's tar and patch, which its key does not hold: each
 applies the declared files and patch, and nothing else, so the declared files are a sound key.
@@ -12,8 +12,8 @@ applies the declared files and patch, and nothing else, so the declared files ar
 It builds one of the two builds of the fault cases' window (forced-order.sh -build): build (1),
 the module version Envoy links, or build (2), the same server without the fix, which outside the
 window builds nothing. The window is the planner's (internal/lastseqfault/window/cmd/plan), built
-by Bazel with the records and hub rule it compiles in, which reads the declared go.work, go.mod
-files and cut records."""
+by Bazel with the records and hub rule it compiles in, which reads the declared root go.mod and
+cut records."""
 
 def _hooked_test_binaries_resources(_os, _inputs_size):
     return {"cpu": 1, "memory": 3300}

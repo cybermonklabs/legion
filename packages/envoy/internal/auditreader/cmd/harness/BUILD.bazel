@@ -6,7 +6,7 @@ go_library(
         "main.go",
         "run.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/auditreader/cmd/harness",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/auditreader/cmd/harness",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/auditreader",

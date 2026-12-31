@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/hubcompare"
+	"github.com/cybermonklabs/legion/packages/envoy/hubcompare"
 )
 
 // PermissionStore reads PermissionConfigMap and writes its data against the resourceVersion read.

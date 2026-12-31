@@ -15,7 +15,7 @@ go_library(
         "read.go",
         "source.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/acpview",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/acpview",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/acpclient",

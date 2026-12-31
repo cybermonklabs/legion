@@ -918,10 +918,20 @@ fetch_commit() {
 }
 
 
+# envoy_paths <commit>: what a build of packages/envoy at the commit reads: the package tree, and the
+# root module files of a commit that has them.
+envoy_paths() {
+  echo packages/envoy
+  git -C "$src" ls-tree --name-only "$1" -- go.mod go.sum
+}
+
 export_base() {
+  local paths
   rm -rf -- "$1"
   mkdir -p -- "$1"
-  git -C "$src" archive "$base_commit" packages/envoy | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
+  paths=$(envoy_paths "$base_commit") || fail "could not list the root of $base_commit"
+  # shellcheck disable=SC2086 # one path a word
+  git -C "$src" archive "$base_commit" $paths | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
 }
 
 

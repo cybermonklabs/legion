@@ -1,11 +1,11 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:prefix github.com/sjawhar/legion/bazel/controltest/fixture
+# gazelle:prefix github.com/cybermonklabs/legion/bazel/controltest/fixture
 
 go_library(
     name = "fixture",
     srcs = ["fixture.go"],
-    importpath = "github.com/sjawhar/legion/bazel/controltest/fixture",
+    importpath = "github.com/cybermonklabs/legion/bazel/controltest/fixture",
     visibility = ["//bazel/controltest/fixture/cmd/answer:__pkg__"],
 )
 

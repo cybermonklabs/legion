@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/filetext"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/filetext"
 )
 
 // file_text (migrations 20261224024523 and 20261224024627) holds the file text of the latest

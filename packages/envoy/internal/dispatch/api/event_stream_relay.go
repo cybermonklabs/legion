@@ -5,8 +5,8 @@ import (
 
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 )
 
 func newEventStreamRelay(s *server, lifetime context.Context) *events.EventStreamRelay {

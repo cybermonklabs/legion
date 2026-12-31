@@ -5,7 +5,7 @@ package apitest
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 func RouteProbePath(pattern string) string {

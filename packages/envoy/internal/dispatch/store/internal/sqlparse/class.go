@@ -14,7 +14,7 @@ import (
 
 	pgquery "github.com/wasilibs/go-pgquery/parser"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/internal/sqlclass"
 )
 
 // Utility reports whether sql holds a statement other than a select, an insert, an update, a delete

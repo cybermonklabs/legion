@@ -50,7 +50,7 @@ go_library(
         "v2_logs.go",
         "v2_me.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/inbox",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",

@@ -8,10 +8,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/ghrename"
-	"github.com/sjawhar/envoy/internal/mergestate"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ghrename"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/mergestate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 )
 
 type mergeStateSubscribers struct {

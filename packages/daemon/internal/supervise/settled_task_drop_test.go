@@ -3,7 +3,7 @@ package supervise
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // A task's report can reach Dispatch before the end of the turn that wrote it reaches the daemon. The

@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/reponame"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reponame"
 )
 
 var externalRefPattern = regexp.MustCompile(`^(\S*)#([1-9][0-9]*)$`)

@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "listenerconn",
     srcs = ["listenerconn.go"],
-    importpath = "github.com/sjawhar/envoy/listenerconn",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/listenerconn",
     visibility = ["//packages/envoy:__subpackages__"],
 )

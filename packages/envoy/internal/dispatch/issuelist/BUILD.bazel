@@ -7,7 +7,7 @@ go_library(
         "keys.go",
         "terms.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/issuelist",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/issuelist",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

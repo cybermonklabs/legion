@@ -31,7 +31,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/lastseqfault/window"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/window"
 )
 
 func main() {

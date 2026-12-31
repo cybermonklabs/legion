@@ -74,7 +74,7 @@ The permission ConfigMap has one data key, `permissions.json`, holding one JSON 
 {"servers":{"envoy-nats-2":"2026-12-29T09:00:00Z"}}
 ```
 
-Writers import `github.com/sjawhar/envoy/emptydisk` and use `PermissionConfigMap`, `PermissionDataKey`, `Permissions`, and `EncodePermissions`.
+Writers import `github.com/cybermonklabs/legion/packages/envoy/emptydisk` and use `PermissionConfigMap`, `PermissionDataKey`, `Permissions`, and `EncodePermissions`.
 Readers use `DecodePermissions`.
 `InitContainerName` is the fixed init-container name.
 Each map entry names one exact server and its expiry.
@@ -191,7 +191,7 @@ Deployment alerts consume this fixed signal and distinguish this init container 
 
 ## Shared comparison
 
-`github.com/sjawhar/envoy/hubcompare` owns the comparison used by admission and recovery.
+`github.com/cybermonklabs/legion/packages/envoy/hubcompare` owns the comparison used by admission and recovery.
 `Monitor.ReadAll` returns each server's local store state, not a leader's aggregate copy, with all process identities read before and after both inventories.
 `Comparison.Observe` judges each store on its own by the last minute, and starts anew when either process start changes.
 A store keeps its pass while each later minute agrees, and loses it once one does not.

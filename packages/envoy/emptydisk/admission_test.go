@@ -14,7 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/sjawhar/envoy/hubcompare"
+	"github.com/cybermonklabs/legion/packages/envoy/hubcompare"
 )
 
 func TestPermissionsOnlyAdmitNamedUnexpiredServer(t *testing.T) {

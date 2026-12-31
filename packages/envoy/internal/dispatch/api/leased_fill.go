@@ -3,7 +3,7 @@ package api
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
 )
 
 // FillMinDuty is the smallest Duty that a setting may give a fill.

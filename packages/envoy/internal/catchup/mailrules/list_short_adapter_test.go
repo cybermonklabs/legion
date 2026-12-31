@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	rules "github.com/sjawhar/envoy/internal/catchup/mailrules"
+	rules "github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
 )
 
 const modelIDs = "_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
