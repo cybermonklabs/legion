@@ -133,7 +133,7 @@ export async function recoverKeyedFollow(
           stalls: next.stalls,
           next,
           ...(observed?.delivered && { delivery: observed.delivered }),
-          ...(observed?.cause && { cause: observed.cause }),
+          cause: observed?.cause ?? { reason: "unresolved", evidence: pending.decision.item },
         }),
     ...followWriteFields(write),
     ...(!receipt && { action_outcome: "unknown" }),

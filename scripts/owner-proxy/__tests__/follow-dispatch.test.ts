@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createDispatchInspector } from "../../../skills/owner-proxy/scripts/kinds/follow/dispatch.ts";
 import type { FollowRecord } from "../../../skills/owner-proxy/scripts/kinds/follow/records.ts";
+import { followReport } from "../../../skills/owner-proxy/scripts/kinds/follow/report.ts";
 import {
   type FollowDue,
   type FollowInspection,
@@ -558,12 +559,12 @@ test("round four B6 a wake reports unreadable approval steps even with a confirm
   expect(source.posted).toEqual([]);
 });
 
-function workerFixture() {
+function workerFixture(stalls = 0) {
   const decision = question.decision;
   const at = "2026-12-20T16:00:00.000Z";
   const records: FollowRecord[] = [
     { ...decision, at, type: "decision_observed", id: "decision", decision },
-    { ...decision, at, type: "next_due", id: "pending", follow: question },
+    { ...decision, at, type: "next_due", id: "pending", follow: { ...question, stalls } },
   ];
   const reports: unknown[] = [];
   const make = (
@@ -631,7 +632,7 @@ test.each([
 ] as const)(
   "keyed recovery settles a sending claim from its original binding after %s",
   async (_scenario, stopped, off, author, state) => {
-    const { make, records } = workerFixture();
+    const { make, records } = workerFixture(stopped || off ? 1 : 0);
     const first = fixture({ onPost: () => ({ status: "in_flight" }) });
     await followWorker(make(first), "pending");
     const checkpoint = records.at(-1);
@@ -664,6 +665,23 @@ test.each([
     });
     const settled = records.find((entry) => entry.claim_id === checkpoint.id);
     if (!settled) throw new Error("The recovery did not settle the claim");
+    if (stopped || off) {
+      expect(settled.stalls).toBe(2);
+      const report = followReport(
+        records.map((entry) => ({ ...entry, session: "agent-proxy", actor: "agent:agent-proxy" })),
+        "2026-12-20T00:00:00Z",
+        "2026-12-21T00:00:00Z"
+      );
+      expect(report.stalled).toEqual([
+        {
+          item: askRef,
+          kind: "questions",
+          step: "asker_action",
+          stalls: 2,
+          cause: { reason: "unresolved", evidence: askRef },
+        },
+      ]);
+    }
     expect(settled.action_receipt).toEqual(
       state === "stalled"
         ? { ref: `${issueRef}/comment/${commentId}`, ...proxyAttribution }
