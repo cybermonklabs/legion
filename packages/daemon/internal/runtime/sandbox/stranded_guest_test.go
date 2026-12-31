@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -113,45 +114,126 @@ func TestTheOrphanSweepSettlesAWarmPodAnIssueAdoptedThatNoLaunchSettled(t *testi
 
 // The issue's next launch, in the tree the issue is in, takes the warm pod it adopted and labels it with that
 // tree. Where the API server refuses that label, the launch deletes the warm pod and fails, naming why, and the
-// launch after it runs in another Sandbox: no launch of the issue tries the refused warm pod again.
+// launch after it runs in another Sandbox: no launch of the issue tries the refused warm pod again. Where the
+// label only did not land (the patch's own test failed, or the API server was busy or gave no answer), the launch
+// fails and keeps the warm pod, and the launch after it runs there.
 func TestANextLaunchWhoseTreeLabelTheAdoptedWarmPodRefusesDoesNotTryThatWarmPodAgain(t *testing.T) {
+	t.Parallel()
+	captured := func(name string) func(*testing.T) error {
+		return func(t *testing.T) error { return capturedAnswer(t, name).statusError(t) }
+	}
+	for name, row := range map[string]struct {
+		answer func(*testing.T) error
+		kept   bool
+	}{
+		"an admission policy denies it": {answer: captured("admission-denied")},
+		"the daemon may not patch it":   {answer: captured("forbidden")},
+		"its own test failed":           {answer: captured("test-failed-resourceversion"), kept: true},
+		"too many requests": {answer: func(*testing.T) error {
+			return apierrors.NewTooManyRequests("the server has received too many requests and has asked us to try again later", 1)
+		}, kept: true},
+		"no answer": {answer: func(*testing.T) error {
+			return errors.New("read tcp 10.0.0.1:443: connection reset by peer")
+		}, kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newWarmRig(t, 1)
+			guest := g.strandedGuest()
+			answer := row.answer(t)
+			var failing atomic.Bool
+			var failed atomic.Int32
+			failing.Store(true)
+			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				patch := string(a.(k8stesting.PatchAction).GetPatch())
+				if !failing.Load() || !strings.Contains(patch, string(guest.UID)) || !strings.Contains(patch, labelPatchPath(labelTree)) {
+					return false, nil, nil
+				}
+				failed.Add(1)
+				return true, nil, answer
+			})
+			spec := rootSpec(t)
+			spec.Tree = "LEGION-300"
+			g.launcher(rootToken)
+			_, err := g.r.Spawn(g.ctx, spec)
+			t.Logf("the issue's next launch answered %v after %d failed labels", err, failed.Load())
+			if !errors.Is(err, answer) || failed.Load() == 0 {
+				t.Fatalf("the issue's next launch = %v after %d failed labels, want it failed by the label's answer %v", err, failed.Load(), answer)
+			}
+			s := g.sandbox(guest.Name)
+			if stands := s != nil && s.UID == guest.UID; stands != row.kept || g.adoptionOf(testTree, guest.UID) != row.kept {
+				t.Fatalf("the warm pod whose tree label failed = %+v, adopted %t, after the launch; want it kept and adopted: %t",
+					s, g.adoptionOf(testTree, guest.UID), row.kept)
+			}
+			if !row.kept {
+				g.eventually("the runtime's store to drop the deleted warm pod", func() bool {
+					objs, err := g.r.sandboxes.GetIndexer().ByIndex(poolIssueIndex, labelValue(testTree))
+					return err == nil && len(objs) == 0
+				})
+			}
+			failing.Store(!row.kept)
+			before := failed.Load()
+			g.launcher(rootToken)
+			loc, err := g.r.Spawn(g.ctx, spec)
+			if err != nil || loc.Sandbox == nil {
+				t.Fatalf("the launch after the failed one = %+v, %v; want it running", loc.Sandbox, err)
+			}
+			next := g.sandbox(loc.Sandbox.Name)
+			if next == nil || (next.UID == guest.UID) != row.kept || failed.Load() != before {
+				t.Fatalf("the launch after the failed one runs in %+v after %d more failed labels; want it in warm pod %s: %t, and no failed label",
+					next, failed.Load()-before, guest.UID, row.kept)
+			}
+		})
+	}
+}
+
+// The pool makes a warm pod's name again once the name is free, so a launch that waited for the turn of the warm
+// pod its issue adopted can read another warm pod under that name. That one is no issue's, or another issue's by
+// the next moment: the launch writes nothing on it and fails as for a warm pod that is gone.
+func TestALaunchWritesNothingOnAnotherWarmPodUnderTheNameOfTheOneItsIssueAdopted(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)
 	guest := g.strandedGuest()
-	podUID := g.pod(guest.Name).UID
-	var refusals atomic.Int32
-	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-		patch := string(a.(k8stesting.PatchAction).GetPatch())
-		if !strings.Contains(patch, string(guest.UID)) || !strings.Contains(patch, labelPatchPath(labelTree)) {
+	const another = types.UID("uid-another-warm-pod")
+	var made atomic.Bool
+	g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if a.(k8stesting.GetAction).GetName() != guest.Name || made.Swap(true) {
 			return false, nil, nil
 		}
-		refusals.Add(1)
-		return true, nil, errors.New("the admission policy refuses the tree label")
+		g.trackerEdits.Lock()
+		defer g.trackerEdits.Unlock()
+		object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, guest.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		next := object.(*unstructured.Unstructured).DeepCopy()
+		next.SetUID(another)
+		next.SetResourceVersion(nextRigVersion())
+		labels := next.GetLabels()
+		delete(labels, labelIssue)
+		next.SetLabels(labels)
+		if err := g.dyn.Tracker().Update(sandboxGVR, next, testNamespace); err != nil {
+			return true, nil, err
+		}
+		return false, nil, nil
+	})
+	var written atomic.Int32
+	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		patch := a.(k8stesting.PatchAction)
+		if patch.GetName() == guest.Name && strings.Contains(string(patch.GetPatch()), labelPatchPath(labelTree)) {
+			written.Add(1)
+		}
+		return false, nil, nil
 	})
 	spec := rootSpec(t)
 	spec.Tree = "LEGION-300"
 	g.launcher(rootToken)
 	_, err := g.r.Spawn(g.ctx, spec)
-	t.Logf("the issue's next launch answered %v after %d refused labels", err, refusals.Load())
-	if err == nil || refusals.Load() == 0 {
-		t.Fatalf("the issue's next launch = %v after %d refused labels, want it refused by the warm pod's label", err, refusals.Load())
+	t.Logf("the launch answered %v after %d tree labels on the other warm pod", err, written.Load())
+	if want := "the warm pod " + guest.Name + " the issue adopted is gone"; !made.Load() || err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("the launch that read another warm pod under the name of its own = %v, want %q", err, want)
 	}
-	if s := g.sandbox(guest.Name); s != nil && s.UID == guest.UID || g.adoptionOf(testTree, guest.UID) {
-		t.Fatalf("the warm pod whose tree label was refused = %+v, adopted %t, after the launch; want it deleted and no adoption recorded",
-			s, g.adoptionOf(testTree, guest.UID))
-	}
-	g.eventually("the runtime's store to drop the deleted warm pod", func() bool {
-		objs, err := g.r.sandboxes.GetIndexer().ByIndex(poolIssueIndex, labelValue(testTree))
-		return err == nil && len(objs) == 0
-	})
-	before := refusals.Load()
-	g.launcher(rootToken)
-	loc, err := g.r.Spawn(g.ctx, spec)
-	if err != nil || loc.Sandbox == nil {
-		t.Fatalf("the launch after the refused one = %+v, %v; want it running", loc.Sandbox, err)
-	}
-	if s := g.sandbox(loc.Sandbox.Name); s == nil || s.UID == guest.UID || loc.Sandbox.PodUID == string(podUID) || refusals.Load() != before {
-		t.Fatalf("the launch after the refused one runs in %+v, pod %s, after %d more refused labels; want another Sandbox than warm pod %s and no refused label",
-			s, loc.Sandbox.PodUID, refusals.Load()-before, guest.UID)
+	if s := g.sandbox(guest.Name); written.Load() != 0 || s != nil && s.UID == another && s.Labels[labelTree] != "" {
+		t.Errorf("the other warm pod after the launch = %+v with %d tree labels written, want it with no tree's label", s, written.Load())
 	}
 }

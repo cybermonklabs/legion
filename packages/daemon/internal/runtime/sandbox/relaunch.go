@@ -1221,7 +1221,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			// An adopted warm pod that is gone is not made again under its name: the launch's
 			// next try names the issue's own Sandbox (sandboxOf), which it makes.
 			if strings.HasPrefix(l.name, poolNamePrefix) {
-				return nil, fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", l.name)
+				return nil, adoptedGuestGone(l.name)
 			}
 			if err := l.checkIssueVolume(nil); err != nil {
 				return nil, err
@@ -1250,6 +1250,9 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		if err != nil {
 			return nil, err
 		}
+		if strings.HasPrefix(l.name, poolNamePrefix) && s.Labels[labelIssue] != labelValue(l.spec.Issue) {
+			return nil, adoptedGuestGone(l.name)
+		}
 		if s.Labels[labelProject] != r.project {
 			return nil, fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", l.name, r.project, labelProject, s.Labels[labelProject])
 		}
@@ -1272,7 +1275,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 				if err == nil {
 					return labelled, nil
 				}
-				if fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient() {
+				if !patchRefused(err) {
 					return nil, fmt.Errorf("label the warm pod %s the issue adopted for tree %s: %w", l.name, tree, err)
 				}
 				refusal := fmt.Errorf("the warm pod %s the issue adopted refused its label for tree %s: %w", l.name, tree, err)
@@ -2426,6 +2429,10 @@ func (r *Runtime) patch(ctx context.Context, s *sandbox, ops ...jsonPatchOp) (*s
 		return nil, err
 	}
 	return decodeSandbox(u)
+}
+
+func adoptedGuestGone(name string) error {
+	return fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", name)
 }
 
 func treeLabelOps(s *sandbox, tree string) []jsonPatchOp {

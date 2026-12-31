@@ -166,7 +166,10 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				}
 			}
 			if row.endWithin {
-				t.Logf("the end during the confirmation answered %v, stopped %d processes and left the worker %s", within.err, within.stops, within.state)
+				if within.err != nil || within.stops != 1 || !supervise.RunsNothingState(within.state) {
+					t.Errorf("the end that came while Dispatch confirmed the kept worker's session answered %v, stopped %d processes and left the worker %s, want <nil>, one stop and a worker that runs nothing",
+						within.err, within.stops, within.state)
+				}
 			}
 			if len(first) > 0 {
 				r.sayReady(worker, m)

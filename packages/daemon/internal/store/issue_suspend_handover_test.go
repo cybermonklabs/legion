@@ -13,7 +13,7 @@ import (
 // A suspension decided at the close of a lingering root reaches a child that the root handed over to its own tree
 // after the decision: while that hand-over stands (a row in handovers that is not cancelled), the suspension does
 // not act, so the child's Sandbox stays. A child with no hand-over, or whose hand-over was cancelled, is still
-// suspended. INFRA-10020's reviewer proved this test red at 5663cf7b and the condition green.
+// suspended.
 func TestALateIssueSuspensionLeavesTheSandboxOfAChildWhoseHandOverStands(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
