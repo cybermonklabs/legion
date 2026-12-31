@@ -313,6 +313,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
+  A listing newer than the record of a root that waits or runs at `todo` offers each stop in the log between them to the issue worker and leaves the record where it stands, so the root neither starts nor runs on over that stop (`listingPassesStopOfRoot` in `internal/daemon/listed_writes.go`).
+  It reads that log once for each newer revision (`rootLogReadOnce`), because a queue can hold many roots and each comment raises a revision.
+  Of a running root it reads the log only at `todo`, so a park that another actor moves on to `in_progress` before the daemon reads either stops nothing.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
   Verification parks with no stop recorded still resume on an in-workflow status.
@@ -326,23 +329,35 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A root of its own tree stays one when a person links it under another issue: the link alone binds it to nothing, and only a parent task that Dispatch serves makes it wait as a child.
   So its architect starts after a readmission whatever parent link the root has, and an edit of that link after the `todo` takes nothing back.
-  The architect waits while Dispatch's log holds a stop, a close, a label change or another actor's status change after that `todo`, also one the daemon has not taken yet; a person's later `todo` frees it.
+  The architect waits while Dispatch's log holds a stop, a close, a park, a move to triage or the removal of the `legion` label after that `todo`, also one the daemon has not taken yet.
+  A later `todo` frees the start once the label is set: any `todo` where only a close holds it, else one of a person or one that the daemon writes for a person.
+  A move forward after the `todo`, such as one to `in_progress`, holds no start, whoever made it (`TaskRootStartHeldBy` in `internal/intake/task_issue.go`).
   The link itself makes the daemon record the new parent, in its copy of Dispatch's issues too, which decides whether a parent waits for a child.
+  For a root that waits in the queue it records the chain above it as well, which holds the root while a tree above it is live.
+  An older event that the daemon reads after a newer edit of the parent leaves that newer parent in place (`applyRootParent` in `internal/daemon/task_reparent.go`).
   It also makes the daemon tell the root and the architect of that parent's live tree once that the root stays its own tree.
   It moves nothing else of the record: a close, a stop or a `todo` in Dispatch's log that the daemon has not taken is still read and taken later, as for a root with no parent (`TaskRootNeedsHistory` in `internal/record/record.go`).
   A stop is taken also when the log before it shows a history that the daemon cannot settle; only a failed read of that log makes it wait for the next read.
-  The daemon reads no such history for a root that a parent task binds: it takes a stop or a `todo` at that event alone, which a listing hands to the issue worker where the event was lost, and a verified close from before the binding ends only on a person's own `todo` (`NeedsTaskRootReopen` in `internal/workflow/task_root_reopen.go`).
+  The daemon reads no such history for a root that a parent task binds: it takes a stop or a `todo` at that event alone, which a listing hands to the issue worker where the event was lost, and a session's `todo` never ends a verified close from before the binding (`NeedsTaskRootReopen` in `internal/workflow/task_root_reopen.go`).
+  A `todo` by the project's controller reopens the verified close of a root only straight from `done`; a person's `todo` does so from any status.
+  A `todo` that reopens nothing still leaves the close before it to be taken: the root stops, and the daemon logs why it stays closed.
 
 - A listing that shows the `legion` label gone stops the issue and releases every issue beneath it, as the delivered removal does, though a listing names nobody: Dispatch lets only a person or the project's controller remove that label.
   Where the same listing shows the issue parked or closed too, the daemon takes the removal first and then the status, so the issues beneath are released (`labelRemoved` in `internal/workflow/engine_dispatch.go`).
   A root that lost its label is stopped also where the listing shows it at `todo`, with a parent link or without one.
-  A root that waits for its first slot is stopped where it stands and keeps its place in the line, while the stop ends every run beneath it.
+  The removal is taken at its own event also where the issue has closed since, so a stop from above that came later does not hide it.
+  A root that waits for its first slot is stopped where it stands and takes no slot until a person sets the label and `todo` again, while the stop ends every run beneath it.
 
 - A stop that the daemon takes from a listing or another read applies only while the record is behind that read: the events that moved the record past it carry whatever stop still holds.
+  A later stop raises the place in the log of the stop that already holds the issue, whoever set that one, so a `todo` older than either stop clears nothing (`HoldStopSeq` in `internal/record/store_issue_writes.go`).
 
 - A `todo` that clears the stop of a root brings the root back in the same transaction, also where the record has already read past that `todo`; admission then takes the title, the parent and the rank from the record (`applyObservation` in `internal/admit/admit.go`).
   Two steps would leave a root with no stop and no run, which no later read can tell from a finished one.
   A listing that shows a stopped root at `todo` compares from the last stop that the record applied and not from how far the record has read, so a `todo` whose event never arrives still counts, and a stop after it wins.
+  It does so also where the listing shows a status that the root moved on to after that `todo`; there it reads no log for a root that runs with no stop.
+
+- A close that only a listing shows is recorded with the proof of its checks, which the daemon reads once from the event of that close (`listedVerifiedClose` in `internal/daemon/task_admission.go`).
+  Where that read fails, the close is taken without the proof and the daemon logs a warning, because a root that Dispatch shows closed must not run on; a session's `todo` can then reopen it.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.

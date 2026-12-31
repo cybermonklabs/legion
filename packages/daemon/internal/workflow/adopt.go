@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -139,21 +140,26 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 	return chain, nil
 }
 
-// ReparentRoot records the parent a person gave a root, and tells a root that ran, and the architect of
-// that parent's live tree, that the root stays a tree of its own. It leaves the root's place in
-// Dispatch's log, so an event the root has not taken is still owed.
-func (e *Engine) ReparentRoot(ctx context.Context, tx pgx.Tx, key string, parent *string) error {
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
+// ReparentRoot records the parent that Dispatch shows for a root, and the chain above it while the
+// root waits in the queue, and tells a root that ran, and the architect of that parent's live tree,
+// that the root stays a tree of its own. It leaves the root's place in Dispatch's log, so an event the
+// root has not taken is still owed.
+func (e *Engine) ReparentRoot(ctx context.Context, tx pgx.Tx, shown intake.DispatchIssue) error {
+	issue, err := e.store.Issue(ctx, tx, shown.Key)
+	if err != nil || issue == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Outdates(record.ReadSeq, shown.Seq) {
 		return err
 	}
-	if shown := intake.ParentKey(parent); shown != intake.ParentKey(issue.Parent) {
-		issue.Parent = record.ParentOf(shown)
+	ancestry, err := e.Ancestry(ctx, tx, *issue, shown.Ancestry)
+	if err != nil {
+		return err
+	}
+	if shown.Parent != intake.ParentKey(issue.Parent) || !slices.Equal(issue.Ancestry, ancestry) {
+		issue.Parent, issue.Ancestry = record.ParentOf(shown.Parent), ancestry
 		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 			return err
 		}
 	}
-	return e.tellReparented(ctx, tx, issue, intake.DispatchIssue{Key: key, Parent: intake.ParentKey(parent)})
+	return e.tellReparented(ctx, tx, issue, shown)
 }
 
 func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {

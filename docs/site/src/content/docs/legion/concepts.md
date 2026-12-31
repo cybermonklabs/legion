@@ -395,7 +395,9 @@ A child issue under a parent of its own project needs no label: it runs under it
 root is admitted. An issue under a parent of another project is the top of a tree of its own, and
 runs only with its own `legion` label, in its own project. Taking the label
 off a waiting root takes it out of line; a person or the controller taking it off a running tree
-stops the tree as a move to `backlog` does.
+stops the tree as a move to `backlog` does. An issue that already ran as a tree of its own stays
+its own tree when a parent of its project is set on it later; if that parent's tree is live, Legion
+tells the issue and that tree's architect.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
