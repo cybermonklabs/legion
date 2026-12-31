@@ -8,7 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var pullRequestClaimRoots = []string{"pull_request_heads", "delivery_pull_requests"}
+var (
+	pullRequestClaimRoots = []string{"pull_request_heads", "delivery_pull_requests"}
+	unreadItemTables      = append(slices.Clone(pullRequestClaimRoots), "pull_request_items")
+)
 
 var claimingIssues = rowOf("issues", `p.key = any(coalesce(t.item_claim_issue_keys, '{}'::text[]))`)
 
@@ -63,7 +66,7 @@ func configureRepositoryItems(classes RowSecurityList) {
 		table.giveTargets(name, targets)
 		classes[name] = table
 	}
-	for _, name := range append(slices.Clone(pullRequestClaimRoots), "pull_request_items") {
+	for _, name := range unreadItemTables {
 		table := classes[name]
 		table.Targets = append(table.Targets, claimingIssues)
 		table.EveryProjectWhen = "t.item_claims_unread is not false"

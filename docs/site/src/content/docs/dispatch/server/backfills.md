@@ -74,6 +74,7 @@ A vector in `embeddings` of the kind `document` or `comment`, which Dispatch no 
 The record of a search by an agent session that has no row gets the project `*`, so that once something is hidden only a person who sees every project reads it, and that session.
 A row that names a source which nothing knows yet gets no mark and stays without keys, and the fill ends all the same.
 `unsourced` counts the marked rows, those records and the rows without keys, but not the rows that took the mark over from their source.
+It does not count a pull request that Dispatch has not read yet: its rows hold the mark until the server has read its words.
 It counts the whole table once `done_at` is set, and until then the blocks that this walk has passed; it is empty for a table whose fill counts none.
 Where two tables take keys from each other, it stays empty for the one that is filled first until the other one is done.
 Where it is not 0 at the end, the job also logs it, as `rows` in `dispatch: the key fill leaves rows without their source`.

@@ -468,7 +468,7 @@ func (l RowSecurityList) unsourcedRow(name string) string {
 	if len(table.CustomKeyColumns) == 0 {
 		counted = append(counted, "("+l.unfilledRow(name, "t")+")")
 	}
-	if len(table.ownMarkers()) != 0 {
+	if len(table.ownMarkers()) != 0 && !slices.Contains(unreadItemTables, name) {
 		counted = append(counted, table.keepsOwnMarker())
 	}
 	if missing := l.missingSource(table.Parents, nil); missing != "" && !table.TargetOnly {
