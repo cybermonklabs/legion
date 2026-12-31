@@ -88,7 +88,7 @@ Whichever transaction commits second, the resume or the stop, saves the start so
 For an issue the project records, that transaction queues the workflow start in the outbox.
 For an issue the project has no record of, it records the owed launch on the claim so the daemon can resume the same worker after a restart.
 A start that the stop cuts short is owed its launch as a parked launch is, also when the resume commits before the stop's end, and also when that end fails once and the claim's own retry ends the start after the resume.
-For a Dispatch task worker whose launch the pause owes after the resume, the daemon then asks the task roster to read again, since only the roster starts that worker's process.
+For a Dispatch task worker whose launch the pause owes after the resume, the daemon then asks the task roster to read again once the end's decision has published the claim queued, since only the roster starts that worker's process.
 A record of the issue that another project's daemon keeps on the same database is no record of this daemon's, because its project is another: every read of an issue record by its key goes through the daemon's project-scoped records (`projectRecords.Issue`, `internal/daemon/daemon_records.go`), so the pause, its stop, the resume, a launch's ready and each failure after it read no such record.
 The daemon also queues no outbox row keyed by another project's issue, since only that project's daemon runs such a row, against its own claims: every write of an outbox row by its key takes one rule (`claim.KeyOfProject`, `internal/claim/token.go`), so neither the stop of such a spawn nor its agent's ready queues a row of that issue or changes one.
 

@@ -1852,9 +1852,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   it under the id memory holds; the claim decides every event after the one the refusal cost, and
   no restart is needed to bring the row and memory together. A person's decision the other row
   held is not lost: the tree's next start or catch-up names it again, at worst a second time.
-- **`supervise: a claim write the database did not take was made`** at Info, with `store=` (the
-  store method that landed), is the close of that story: the owed write landed, and the row says
-  what the daemon holds again. The reports that write carried — a turn that started, a claim that
+- **`supervise: a claim write landed, so the claim write the database did not take is owed no
+  longer`** at Info, with `store=` (the store method that landed) and `state=` (the claim's state
+  that write put in the row), is the close of that story: a write of the claim landed, and the row
+  says what the daemon holds again. That write is the owed one made again, or another write of the
+  whole claim that took its place, such as the admission of a spawn; `store=` and `state=` tell
+  which. The reports the owed write carried — a turn that started, a claim that
   went ready or failed — are made right behind it, oldest first and before the report of the
   decision whose write landed, except one of a generation the claim has left (`supervise: an owed
   report is dropped; the claim has left the generation it was owed at`, at Info with its `state=`

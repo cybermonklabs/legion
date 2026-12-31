@@ -22,7 +22,7 @@ type owedReport struct {
 
 const owedWriteLine = "supervise: a claim write the database did not take"
 
-const repairedWriteLine = "supervise: a claim write the database did not take was made"
+const repairedWriteLine = "supervise: a claim write landed, so the claim write the database did not take is owed no longer"
 
 const RefusedWriteLine = "supervise: a claim write the store refused"
 
@@ -163,7 +163,7 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 	if retire != "" {
 		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion}
 	}
-	m.log.Info(repairedWriteLine, "store", method)
+	m.log.Info(repairedWriteLine, "store", method, "state", m.claim.State)
 	m.act(ctx, after)
 	m.makeOwedReports(reports)
 }

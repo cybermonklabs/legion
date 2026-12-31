@@ -92,13 +92,20 @@ func (m *Machine) cutShortEndFailed(request RequestEnd, cutShort bool, err error
 	if !cutShort {
 		return err
 	}
+	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+	if m.claim.State == StateQueued {
+		if m.owedWrite != nil {
+			m.log.Warn("supervise: the write of the end of the start it cut short failed; the claim's next decision, at the probe interval at the latest, writes the end again",
+				"pause", request.Pause, "retry", m.deps.Timeouts.Probe, "error", err)
+		}
+		return err
+	}
 	if m.launchRecordsNoProcess() {
 		m.startMu.Lock()
 		m.startStopped = true
 		m.startMu.Unlock()
 	}
 	m.cutShortEnd = &request
-	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 	m.log.Warn("supervise: the end of the start it cut short failed; the claim's next decision, at the probe interval at the latest, ends it again",
 		"pause", request.Pause, "state", m.claim.State, "retry", m.deps.Timeouts.Probe, "error", err)
 	return err
@@ -200,6 +207,7 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	}
 	m.claim.State, m.claim.BootRelaunchOwed = StateQueued, false
 	m.claim.BootRelaunchCancelled = true
+	m.cutShortEnd = nil
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
 	if kind == askedStopEnd {
