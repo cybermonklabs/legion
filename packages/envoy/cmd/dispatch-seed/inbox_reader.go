@@ -56,6 +56,7 @@ type readerPlan struct {
 	firstAsk, firstComment                    int
 	questions, decisions, approvals, answered []int
 	roots                                     []int
+	agentProject                              string
 }
 
 func (reader readerPlan) holdsAsk(index int) bool {
@@ -109,7 +110,8 @@ func (p *seedPlan) planInboxReader(sizes inboxReaderSizes) error {
 		return fmt.Errorf("--inbox-reader needs %d free paragraphs of public briefs and notes for its decisions, and this scale plans %d", sizes.AsksOfEachType, len(blocks))
 	}
 	total := len(p.asks) + sizes.asks()
-	p.reader = readerPlan{inboxReaderSizes: sizes, firstAsk: len(p.asks), firstComment: len(p.comments)}
+	p.reader = readerPlan{inboxReaderSizes: sizes, firstAsk: len(p.asks), firstComment: len(p.comments),
+		agentProject: p.projects[p.issues[open[0]].Project].Key}
 	for k := range sizes.asks() {
 		index := len(p.asks)
 		ask := askPlan{
@@ -239,6 +241,9 @@ func (r *seedRun) writeReaderThreads(ctx context.Context, tx pgx.Tx) error {
 
 func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error {
 	reader := r.plan.reader
+	if err := r.writeReaderAgents(ctx, tx); err != nil {
+		return err
+	}
 	person := model.Actor{Kind: "user", ID: reader.Login}
 	author, err := json.Marshal(person)
 	if err != nil {
@@ -254,6 +259,13 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 		replyAuthor, err := json.Marshal(model.Actor{Kind: "session", ID: session})
 		if err != nil {
 			return err
+		}
+		parties := graphstore.ThreadParties(person, &target)
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{
+			graphstore.MessageNode(root, "", parties, person, at),
+			graphstore.MessageNode(reply, "", parties, agent, at.Add(time.Minute)),
+		}, nil); err != nil {
+			return fmt.Errorf("the nodes of the reader's message %s and its reply: %w", root, err)
 		}
 		if _, err := tx.Exec(ctx, `
 			insert into comments (id, direct_session_id, author, body, created_at, reply_to, node_kind, node_address)
@@ -308,6 +320,25 @@ func (s inboxReaderSizes) conversationNodes(person model.Actor) ([]graphstore.No
 		}
 	}
 	return nodes, tuples
+}
+
+func (r *seedRun) writeReaderAgents(ctx context.Context, tx pgx.Tx) error {
+	reader := r.plan.reader
+	sessions := []string{inboxReaderReadSession, inboxReaderUnreadSession}
+	if _, err := tx.Exec(ctx, `
+		with placed as (
+			insert into session_projects (session_id, project_key, first_at)
+			select session, $2, $4 from unnest($1::text[]) session
+		), tied as (
+			insert into session_owners (session_id, login, first_at)
+			select session, $3, $4 from unnest($1::text[]) session
+		)
+		insert into session_projects_filled (filled_at)
+		select $4 where not exists (select from session_projects_filled)
+	`, sessions, reader.agentProject, reader.Login, baseTime); err != nil {
+		return fmt.Errorf("the project and the person of the reader's agents: %w", err)
+	}
+	return nil
 }
 
 func (r *seedRun) reportInboxReader(ctx context.Context) error {
