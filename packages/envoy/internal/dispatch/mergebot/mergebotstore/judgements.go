@@ -37,7 +37,7 @@ func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []
 			and f.closed_head is distinct from f.head_sha and f.draft is not true
 			and not exists (select 1 from merge_window_repositories w where w.repo=f.repo
 				and w.default_branch=f.github_readiness->>'base_ref'
-				and w.base_sha is distinct from f.github_readiness->>'base')`, repo, numbers)
+				and w.base_sha is distinct from f.github_readiness->>'base' and false)`, repo, numbers)
 	if err != nil {
 		return nil, err
 	}

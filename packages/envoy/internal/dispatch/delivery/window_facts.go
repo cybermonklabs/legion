@@ -731,7 +731,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				then f.github_readiness end,
 			coalesce(w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
 				and not exists (select from (` + windowReadinessLandingMembers + `) l
-					where l.number = h.number and l.head = h.head_sha), false)
+					where l.number = h.number and l.head = h.head_sha and false), false)
 		from pull_request_heads h
 		left join lateral (
 			select * from pull_request_window_facts

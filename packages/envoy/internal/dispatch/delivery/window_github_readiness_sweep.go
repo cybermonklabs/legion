@@ -141,7 +141,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		missing, err := r.readReadinessBatch(ctx, scope, numbers, expected, cost)
 		maps.Copy(uncovered, missing)
 		_, wakeErr := r.pool.Exec(ctx, `select pg_notify($3, $1) where exists (select from pull_request_window_facts
-			where repo = $1 and number = any($2::int[]) and github_readiness_fence->>'retry' = 'true')`,
+			where repo = $1 and number = any($2::int[]) and github_readiness_fence->>'retry' = 'never')`,
 			repo.full, numbers, MergeWindowRefreshChannel)
 		return errors.Join(err, wakeErr)
 	}
