@@ -81,8 +81,9 @@ func metaOfTheConversation(t *testing.T, seen string) conversationMeta {
 func TestAnAgentProgramTakesItsModelKeyFromTheCommand(t *testing.T) {
 	t.Parallel()
 	for name, rig := range map[string]func(*testing.T) *agentLive{
-		"beside the launcher":         newAgentLive,
-		"in namespaces of the role's": newNamespacedAgentLive,
+		"beside the launcher":                         newAgentLive,
+		"with the private directory behind a symlink": newAgentLiveBehindASymlink,
+		"in namespaces of the role's":                 newNamespacedAgentLive,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
