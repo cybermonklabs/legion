@@ -220,6 +220,10 @@ _PARTS = {
         ["dependency_kinds"],
         check = _SKIPS_CHECK,
     ),
+    "dependency_lock_test": _part(
+        ["dependency_lock"],
+        check = _SKIPS_CHECK,
+    ),
     "dependency_tree_limit_test": _part(
         ["dependency_tree_limit"],
         check = _SKIPS_CHECK,
