@@ -182,7 +182,7 @@ begin
             or h.head_ref is distinct from s.own_inputs->>'head_ref'
             or h.title is distinct from s.own_inputs->>'title'
             or h.read_inputs_digest is distinct from s.own_inputs->>'read_inputs_digest')))
-            then '{}'::text[]
+            then i.own_issue_keys
             else array(select distinct k.key from (
                 select unnest(i.own_issue_keys) as key
                 union all
@@ -496,11 +496,11 @@ with norm as (
             else false
         end as own_decided
 ), decision as materialized (
-    -- The words that chose its issue can name others too. So until all of them were read, they lift neither a link nor a
-    -- linked GitHub issue that the pull request cites.
-    select s.*, exists (select from linked) or exists (select from cited)
+    -- Its own words count only against a GitHub issue that the pull request cites.
+    select s.*, exists (select from linked)
         or exists (select from heads where attribution_source in ('external_link', 'github_issue_link', 'task_binding'))
-        or not s.own_decided and not s.has_heads and exists (select from deliveries where issue_key is not null) as is_linked
+        or not s.own_decided and (exists (select from cited)
+            or not s.has_heads and exists (select from deliveries where issue_key is not null)) as is_linked
     from stored s
 ), claim_words as materialized (
     select * from words
@@ -533,7 +533,7 @@ with norm as (
         coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
         || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
     ) k(key)
-    where not dec.words_read
+    where not dec.words_present
     union
     select k.key
     from kept
@@ -552,7 +552,7 @@ with norm as (
     select lk.issue_key from linked lk
     union
     select c.issue_key from cited c cross join decision dec
-    where not dec.own_decided and not (c.late and dec.has_heads and dec.words_read)
+    where not dec.own_decided and not (c.late and dec.has_heads and dec.words_present)
     union
     select issue_key from own_named
 )

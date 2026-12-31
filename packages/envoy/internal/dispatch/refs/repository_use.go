@@ -29,9 +29,6 @@ func RepositoryNames(ctx context.Context, q store.Queryer, after string, limit i
 	if limit < 1 || limit > RepositoryNamesPageLimit {
 		return nil, fmt.Errorf("repository name page limit must be between 1 and %d", RepositoryNamesPageLimit)
 	}
-	if after != "" && !strings.Contains(strings.ToLower(after), "/") || after != strings.ToLower(after) {
-		return nil, fmt.Errorf("repository name cursor %q", after)
-	}
 	rows, err := q.Query(ctx, repositoryNamesQuery, after, limit)
 	if err != nil {
 		return nil, err
