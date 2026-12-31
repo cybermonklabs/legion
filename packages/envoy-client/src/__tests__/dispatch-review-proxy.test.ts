@@ -252,6 +252,25 @@ test("the proxy's own refusal, before anything left it, names the proxy and its 
   expect(refusal.message).not.toContain(PLACEHOLDER);
 });
 
+test("a refusal by the broker's approve rule names the address that the rule must hold, and no new try", async () => {
+  const fetchImpl = scriptedFetch([() => proxyAnswer(403, "REQUEST_NOT_ALLOWED", "false")]);
+  const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
+    writeRetry: NO_WAIT,
+  });
+
+  const refused = await client.reviewArtifact("artifact-1", 3, { state: "approved" }).then(
+    () => null,
+    (error: unknown) => error
+  );
+
+  expect(fetchImpl.sent).toHaveLength(1);
+  const { message } = refused as DispatchServiceError;
+  expect(message).toContain("nothing reached Dispatch");
+  expect(message).toContain("`approve` rule must hold POST /api/v2/artifacts/");
+  expect(message).toContain("a new `dispatch review` is refused in the same way");
+  expect(message).not.toContain("trades a new grant");
+});
+
 test("a proxy refusal redacts the placeholder, the proxy URL's password, and its Basic credential", async () => {
   const basic = btoa(`agent:${PROXY_PASSWORD}`);
   const fetchImpl = scriptedFetch([

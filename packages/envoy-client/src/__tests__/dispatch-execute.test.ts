@@ -16736,14 +16736,18 @@ describe("executeDispatchTool", () => {
     }
   );
 
-  // If this test fails because it is brittle, delete it.
+  const sendAgain = "Send the upload again once that call is answered.";
+  const refusedCredential =
+    "Dispatch refused this session's credential, so each upload is refused until that credential changes.";
+
   test.each([
-    [401, "UNAUTHENTICATED", "the bearer token is not valid"],
-    [500, "INTERNAL", "the document service is down"],
-    [413, "REQUEST_TOO_LARGE", "request body exceeds 6292480 bytes"],
+    [401, "TOKEN_EXPIRED", "the token is past its expiry", refusedCredential],
+    [403, "READ_ONLY_TOKEN", "this token may only read", refusedCredential],
+    [500, "INTERNAL", "the document service is down", sendAgain],
+    [413, "REQUEST_TOO_LARGE", "request body exceeds 6292480 bytes", sendAgain],
   ])(
     "refuses the upload when the round trip answers %i, naming what failed",
-    async (status, code, error) => {
+    async (status, code, error, remedy) => {
       const posts: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const { pathname } = new URL(String(url));
@@ -16779,7 +16783,7 @@ describe("executeDispatchTool", () => {
         "Dispatch could not say how it would store this text, so nothing was uploaded: POST /api/v2/markdown-round-trips failed with "
       );
       expect(message).toContain(error);
-      expect(message).toContain("Send the upload again once that call is answered.");
+      expect(message.endsWith(remedy)).toBe(true);
       expect(posts).toEqual([]);
     }
   );
