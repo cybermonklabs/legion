@@ -3189,6 +3189,10 @@ func TestEachRuleThatKeepsPlacesOrDropsARunAnswersWhatItChanged(t *testing.T) {
 		{"a redelivery of a kept run", []write{check(run(102)), check(run(101))}, check(run(101)), DecisionRepeat, isKept},
 		{"the result of a kept run again, at a later time", []write{check(run(102)), check(run(101))}, check(run(101, again)), DecisionTransition,
 			func(st State) bool { return own(st).CheckRunID == 102 && keptRun(st).ObservedAt == later }},
+		{"the result of a kept run again, at a later time, while the newest still runs", []write{check(run(101)), check(run(102, running))}, check(run(101, again)), DecisionTransition,
+			func(st State) bool {
+				return own(st).CheckRunID == 102 && own(st).Concluded.CheckRunID == 101 && own(st).Concluded.ObservedAt == later && keptRun(st).ObservedAt == later
+			}},
 		{"the end of a kept run", []write{check(run(102)), check(run(101, running))}, check(run(101)), DecisionTransition, isKept},
 		{"the late start of a kept run that ended", []write{check(run(102)), check(run(101))}, check(run(101, running)), DecisionRepeat, isKept},
 
