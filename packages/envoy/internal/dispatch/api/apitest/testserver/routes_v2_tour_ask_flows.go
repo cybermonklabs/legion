@@ -117,6 +117,9 @@ func askFlowTourSteps() []TourStep {
 				openAsks(t, tour, seen)
 				private, _, _ := strings.Cut(hidden.Key, "-")
 				public, _, _ := strings.Cut(seen.Key, "-")
+				document := CreateProjectDocument(t, tour.Handler, public, "tour-asked.md", "# Notes\n\nA passage the tour asks about.").ID
+				AwaitSettled(t, tour.Database, document)
+				tour.DocumentAsk(t, document)
 				MadePrivateUntilHeld(t, tour, private)
 				return TourRequest{Query: url.Values{"state": {"all"}, "sort": {"-created_at"}}, As: as(t, tour, public)}
 			},

@@ -41,6 +41,7 @@ func asksTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/asks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.Ask(t, tour.Issue(t))
+				tour.DocumentAsk(t, tour.Document(t))
 				return TourRequest{As: alice}
 			},
 		},

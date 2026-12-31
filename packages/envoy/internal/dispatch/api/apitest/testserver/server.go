@@ -77,8 +77,11 @@ import (
 // its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M) int {
-	if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
-		panic("set this package's default -parallel: " + err.Error())
+	if !flag.Parsed() {
+		if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
+			panic("set this package's default -parallel: " + err.Error())
+		}
+		flag.Parse()
 	}
 	accesslog.SetOutput(io.Discard)
 	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnARefusalAtACut)
@@ -93,6 +96,7 @@ func RunTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
+	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
 	code := listenerservertest.Run(func() int {
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
@@ -108,6 +112,11 @@ func RunTests(m *testing.M) int {
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
+		code = max(code, 1)
+	}
+	if refused := refusedUndeclaredRules(); len(refused) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
+			strings.Join(refused, "\n\t"))
 		code = max(code, 1)
 	}
 	census := takeContentWriteCensus()
@@ -204,6 +213,7 @@ type TestServerOptions struct {
 	DashboardAssets        core.DashboardAssets
 	Relay                  bool
 	Metrics                *metrics.Registry
+	Serve                  func(*api.ServerForTest) http.Handler
 	Shares                 *accesslog.Shares
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
@@ -438,6 +448,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 			publisher = &apitest.RecordingOutboxPublisher{}
 		}
 		runRelayBesideUntil(served, publisher, atEnd)
+	}
+	if options.Serve != nil {
+		return options.Serve(served), database, deps, served
 	}
 	return mux, database, deps, served
 }
