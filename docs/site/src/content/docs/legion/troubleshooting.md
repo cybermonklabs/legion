@@ -1523,8 +1523,9 @@ It tells the step again itself, with one more `owner-step`, while the run of the
 
 - after each catch-up the architect gets, where the last `owner-step` of the run did not reach the session the architect runs in: the catch-up after a launch, the launch after the operator's retry and the daemon's own restart of a failed architect among them, and the catch-up of a hand-over of a person's decision kept for the tree;
 
-- at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed.
-  The daemon runs that repair at every boot and tries it again until it lands; a later boot finds nothing more to repair.
+- once per project, at the first boot that applies the repair, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed.
+  The daemon records the repair under one event per project, `owners-acceptance-repair:<project>`, so a later boot applies nothing.
+  A repair that fails is tried again until it lands; if the daemon stops first, the next boot tries it.
 
 The architect's plugin asks again at `reminderMs` (5 minutes) when it finds no task recorded, for as long as the architect is between turns, so an acceptance that opens after that timer asked is still sent its step.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
