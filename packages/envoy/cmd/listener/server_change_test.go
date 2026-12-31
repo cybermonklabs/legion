@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"slices"
@@ -44,7 +45,6 @@ const (
 	serverChangeQuiet                 = 3 * time.Second
 	serverChangeConsumerRead          = time.Second
 	serverChangeSettle                = 8 * time.Second
-	serverChangeTail                  = 5 * time.Second
 	serverChangeReapInterval          = 10 * time.Second
 
 	serverChangeAttemptTimeout = contracts.ListenerCallTimeout
@@ -123,6 +123,8 @@ type serverChangeSoak struct {
 	dropped     chan time.Time
 	reconnected chan string
 	calls       sync.WaitGroup
+	marker      contracts.Envelope
+	markerDone  chan uint64
 
 	registration []byte
 
@@ -130,6 +132,7 @@ type serverChangeSoak struct {
 
 	mu               sync.Mutex
 	messages         []*soakMessage
+	publishPeers     map[string]int
 	frames           []soakFrame
 	holdNext         chan soakFrame
 	heldFrame        *soakFrame
@@ -197,16 +200,19 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 64
 	s := &serverChangeSoak{
-		cluster:     cluster,
-		holder:      holder,
-		sender:      sender,
-		via:         via,
-		js:          js,
-		streams:     streams,
-		client:      &http.Client{Transport: transport},
-		stopped:     make(chan struct{}),
-		dropped:     make(chan time.Time, 1),
-		reconnected: make(chan string, 1),
+		cluster:      cluster,
+		holder:       holder,
+		sender:       sender,
+		via:          via,
+		js:           js,
+		streams:      streams,
+		client:       &http.Client{Transport: transport},
+		stopped:      make(chan struct{}),
+		dropped:      make(chan time.Time, 1),
+		reconnected:  make(chan string, 1),
+		marker:       newEnvelope("agent", contracts.LegacyAgentSubject(serverChangeSession), "server-change final relay marker"),
+		markerDone:   make(chan uint64, 1),
+		publishPeers: make(map[string]int),
 	}
 	stop := sync.OnceFunc(func() { close(s.stopped) })
 	t.Cleanup(stop)
@@ -254,8 +260,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	case <-time.After(2*serverChangeAttemptTimeout + serverChangeRetryDelay + 5*time.Second):
 		t.Fatalf("publish calls were still running past envoy-client's two attempts after the last send")
 	}
-	time.Sleep(serverChangeTail)
-	s.awaitConsumerDrained(t)
+	s.awaitFinalRelay(t)
 	stop()
 
 	t.Logf("sent for %s with %d disruptions", sending.Round(time.Millisecond), len(s.disruptions))
@@ -367,9 +372,15 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		return
 	}
 	sequence, _ := strconv.ParseUint(msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
-	index, held := s.record(envelope, subject, msg.Reply, sequence, at)
-	if held {
-		return
+	marker := envelope.EventID == s.marker.EventID && envelope.Topic == s.marker.Topic &&
+		envelope.PayloadSummary == s.marker.PayloadSummary && subject == s.marker.Topic
+	index := -1
+	if !marker {
+		var held bool
+		index, held = s.record(envelope, subject, msg.Reply, sequence, at)
+		if held {
+			return
+		}
 	}
 	for _, reply := range []string{bus.RelayReplyReceived, bus.RelayReplyDone} {
 		if err := msg.Respond([]byte(reply)); err != nil {
@@ -379,7 +390,12 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 			return
 		}
 	}
-	if index >= 0 {
+	if marker {
+		select {
+		case s.markerDone <- sequence:
+		default:
+		}
+	} else if index >= 0 {
 		s.mu.Lock()
 		s.frames[index].donePublished = true
 		s.mu.Unlock()
@@ -477,11 +493,46 @@ func (s *serverChangeSoak) notReceived(first, end int) int {
 	return missing
 }
 
-func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
+func (s *serverChangeSoak) awaitFinalRelay(t *testing.T) {
+	t.Helper()
+	started := time.Now()
+	s.mu.Lock()
+	peers := maps.Clone(s.publishPeers)
+	s.mu.Unlock()
+	if len(peers) == 0 {
+		t.Fatal("no publish attempt acquired a connection before the final relay marker")
+	}
+	// A canceled HTTP client can leave the listener finishing its forward.
+	testwait.Until(t, "the listener to record the outcome of every publish attempt before the final relay marker", func() (map[string]int, bool) {
+		remaining := maps.Clone(peers)
+		for _, record := range linesIn(s.via.Output.String(), "listener publish", map[string]any{"route": publishRoute}) {
+			peer, _ := record["peer"].(string)
+			switch remaining[peer] {
+			case 0:
+			case 1:
+				delete(remaining, peer)
+			default:
+				remaining[peer]--
+			}
+		}
+		return remaining, len(remaining) == 0
+	})
+	ack, err := s.js.Publish(s.marker.Topic, marshalListenerEnvelope(t, s.marker), natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("store the final relay marker: %v", err)
+	}
+	sequence := testwait.Receive(t, "the stand-in to receive the final marker and publish Done", s.markerDone)
+	if sequence != ack.Sequence {
+		t.Fatalf("the final relay marker arrived at sequence %d, want %d", sequence, ack.Sequence)
+	}
+	s.awaitConsumerDrained(t, sequence)
+	t.Logf("final relay and receive barrier took %s through stream sequence %d", time.Since(started).Round(time.Millisecond), sequence)
+}
+
+func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T, through uint64) {
 	t.Helper()
 	if s.consumerMissingBeforeRegistration {
-		// The test already reported the missing consumer. The delivery assertion
-		// uses the normal tail even if registration made another consumer.
+		// The earlier assertion already reported that the original consumer went missing.
 		return
 	}
 	consumer, ok := bus.SessionConsumerName(serverChangeSession)
@@ -492,14 +543,14 @@ func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
 	for {
 		info, err := s.js.ConsumerInfo(bus.Stream, consumer)
 		switch {
-		case err == nil && consumerDrained(info):
+		case err == nil && consumerDrained(info) && info.AckFloor.Stream >= through:
 			return
 		case errors.Is(err, natsgo.ErrConsumerNotFound):
 			t.Errorf("the stand-in's consumer %s was missing while waiting for it to drain: %v", consumer, err)
 			return
 		case time.Now().After(deadline):
-			t.Logf("the stand-in's consumer still held messages %s after the last send: %+v, %v",
-				serverChangeRecovery, info, err)
+			t.Errorf("the stand-in's consumer did not drain through the final marker at sequence %d within %s: %+v, %v",
+				through, serverChangeRecovery, info, err)
 			return
 		}
 		select {
@@ -681,6 +732,11 @@ func (s *serverChangeSoak) call(port int, method, path string, body any, timeout
 	defer cancel()
 	if wrote != nil {
 		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				s.mu.Lock()
+				s.publishPeers[info.Conn.LocalAddr().String()]++
+				s.mu.Unlock()
+			},
 			WroteRequest: func(info httptrace.WroteRequestInfo) {
 				if info.Err == nil {
 					wrote(time.Now())
