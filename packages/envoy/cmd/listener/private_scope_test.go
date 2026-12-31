@@ -888,10 +888,11 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 	body := fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for the agent"}`, target, privIntruder)
 	for _, registry := range []struct {
 		name string
+		code string
 		open func(t *testing.T, rig *privateRig) *legionAgentRegistry
 	}{
-		{"the registry is not open", func(*testing.T, *privateRig) *legionAgentRegistry { return newLegionAgentRegistry(nil) }},
-		{"the registry's read fails", func(t *testing.T, rig *privateRig) *legionAgentRegistry {
+		{"the registry is not open", listenerwire.CodeLegionRegistryUnavailable, func(*testing.T, *privateRig) *legionAgentRegistry { return newLegionAgentRegistry(nil) }},
+		{"the registry's read fails", listenerwire.CodeBusUnanswered, func(t *testing.T, rig *privateRig) *legionAgentRegistry {
 			conn := testnats.Connect(t, rig.url)
 			store, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1))
 			if err != nil {
@@ -900,7 +901,7 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 			conn.Close()
 			return newLegionAgentRegistry(store)
 		}},
-		{"the registry's read is refused", func(t *testing.T, _ *privateRig) *legionAgentRegistry {
+		{"the registry's read is refused", listenerwire.CodeBusUnanswered, func(t *testing.T, _ *privateRig) *legionAgentRegistry {
 			adminSeed, adminPublic := testnats.User(t)
 			readerSeed, readerPublic := testnats.User(t)
 			_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
@@ -954,8 +955,8 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 					t.Errorf("the send's Retry-After is %q, want 1", answer.Header().Get("Retry-After"))
 				}
 				var refusal listenerwire.APIError
-				if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || refusal.Error != busUnansweredPrefix+": "+errLegionEntryUnread.Error() {
-					t.Errorf("the send's error is %s (%v), want the unreadable entry's alone, naming no cause", answer.Body.String(), err)
+				if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || refusal.Error != busUnansweredPrefix+": "+errLegionEntryUnread.Error() || refusal.Code != registry.code {
+					t.Errorf("the send answered %s (%v), want the unreadable entry's error alone, naming no cause, and code %q", answer.Body.String(), err, registry.code)
 				}
 				if storedOn(t, rig, target) {
 					t.Errorf("the refused send stored a message on %s", contracts.LegacyAgentSubject(target))

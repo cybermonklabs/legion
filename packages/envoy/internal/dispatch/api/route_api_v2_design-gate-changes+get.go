@@ -17,9 +17,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"open; a write that leaves the record as it was, a republish, is no change. The changes of an issue whose " +
 			"project the caller does not see are left out. day is the UTC date, YYYY-MM-DD; a missing day or one that is no " +
 			"date is 400 INVALID_QUERY.",
-		Handler:  (&server{Server: s}).getDesignGateChanges,
-		Query:    designGateChangesQuery{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: designGateChangesV2{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, {Condition: apicode.DesignGateChangesDayInvalid, Code: apicode.InvalidQuery}},
+		Handler:     (&server{Server: s}).getDesignGateChanges,
+		Query:       designGateChangesQuery{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: designGateChangesV2{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, {Condition: apicode.DesignGateChangesDayInvalid, Code: apicode.InvalidQuery}},
+		RefusalForm: core.RefusalProblem,
 	}
 })
