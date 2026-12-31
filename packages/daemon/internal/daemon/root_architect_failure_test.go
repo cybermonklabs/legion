@@ -70,7 +70,8 @@ const (
 // hold, and in its acceptance with no hold, the one standing in which the daemon started a failed root architect
 // again before. The causes are a system prompt too large to launch, a GitHub token not minted within the hour, a
 // session name the claim does not hold, and a provider error that cannot clear. A launch refused past the limit
-// is the control in its acceptance with no hold; elsewhere INFRA-3570's architect retry owns it.
+// is INFRA-3570's: its architect retry keeps the claim and launches it again once the hour of its failed launches
+// has passed, outside the acceptance, in the acceptance with a hold, and in the acceptance with no hold.
 func TestARootArchitectThatFailsGetsANextArchitectWithItsFaultAndTheControllerNoCopy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -84,6 +85,9 @@ func TestARootArchitectThatFailsGetsANextArchitectWithItsFaultAndTheControllerNo
 			hold: &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}, how: failsPromptTooLarge},
 		{name: "token not minted, outside its acceptance, in implementing", phase: phase.Implementing, how: failsCredentialWait},
 		{name: "session conflict at the boot, outside its acceptance, in implementing", phase: phase.Implementing, how: failsSessionConflict},
+		{name: "launches refused past the limit, outside its acceptance, in implementing", phase: phase.Implementing, how: failsPastTheLimit},
+		{name: "launches refused past the limit, in its acceptance while the root has an escalation hold", phase: phase.Held,
+			hold: &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}, how: failsPastTheLimit},
 		{name: "control: launches refused past the limit, in its acceptance with no hold", phase: phase.Accepting, how: failsPastTheLimit},
 		{name: "prompt too large, control: in its acceptance with no hold", phase: phase.Accepting, how: failsPromptTooLarge},
 		{name: "token not minted, control: in its acceptance with no hold", phase: phase.Accepting, how: failsCredentialWait},
