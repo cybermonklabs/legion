@@ -40,3 +40,19 @@ func TestTheControllerPromptListsNoIssueWait(t *testing.T) {
 		}
 	}
 }
+
+// v-fix: during a CI fix only the fix agent pushes to the implementation's branch. Each checker role
+// finishes its own work and sends its findings to the fix, and the implementer that holds the fix is
+// the one agent that pushes there.
+func TestOnlyTheFixAgentPushesToTheBranchDuringACIFix(t *testing.T) {
+	t.Parallel()
+	for name, sentence := range map[string]string{
+		"implementer.md": "During an assigned CI fix, you alone push to the delivery branch.",
+		"tester.md":      "If a CI fix is active, send those findings to its implementer and leave that branch's pushes to the fix agent.",
+		"reviewer.md":    "Push nothing to the reviewed branch while that fix runs: only the fix agent pushes there until it reports.",
+	} {
+		if !strings.Contains(rolePart(t, name), sentence) {
+			t.Errorf("%s does not hold %q, want its role told that only the fix agent pushes to the branch during a CI fix", name, sentence)
+		}
+	}
+}
