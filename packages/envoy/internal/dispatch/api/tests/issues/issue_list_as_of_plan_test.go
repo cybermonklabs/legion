@@ -20,7 +20,7 @@ import (
 func writeListingPlanWorld(t *testing.T, handler http.Handler, database *store.Store, settle func(), project, other string, count int) (asof.Cut, cutBulkTemplate) {
 	t.Helper()
 	for _, key := range []string{project, other} {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "A listing at a cut, planned " + key}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": key, "name": "A listing at a cut, planned " + key}, "alice")
 	}
 	parentA := apitest.CreateAtCutIssue(t, handler, project, "A parent", nil)
 	parentB := apitest.CreateAtCutIssue(t, handler, project, "Another parent", nil)

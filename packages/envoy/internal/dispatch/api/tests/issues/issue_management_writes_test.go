@@ -491,8 +491,8 @@ func TestWithProvenSessionsARefusedParentChangeNamesNoParentTheCallerCannotSee(t
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Private parent", nil)
 	rig.MakePrivate(t)
-	apitest.RequireTaken(t, "require proven sessions", rig.AsPerson(t, http.MethodPut,
-		"/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
+	apitest.RequireTaken(t, "require proven sessions", rig.AsPerson(t, http.MethodPatch,
+		"/api/v2/projects/"+apitest.BrokerTestProject, map[string]any{"proven_sessions": true}), http.StatusOK)
 	if hidden := rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil); hidden.Code == http.StatusOK {
 		t.Fatalf("the scoped caller reads the private parent %s: %s", parent, hidden.Body)
 	}
@@ -588,8 +588,8 @@ func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
 		"/api/v2/issues/"+root+"/role-holder-session-set", map[string]any{
 			"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.ChildStatusArchitect}},
 		}), http.StatusOK)
-	provenSessions := "/api/v1/projects/" + apitest.BrokerTestProject + "/proven-sessions"
-	apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPut, provenSessions, map[string]any{}), http.StatusOK)
+	project := "/api/v2/projects/" + apitest.BrokerTestProject
+	apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPatch, project, map[string]any{"proven_sessions": true}), http.StatusOK)
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	disabler, pid := testserver.OneConnectionHandler(t, rig.Deps)
 	var running sync.WaitGroup
@@ -606,7 +606,7 @@ func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
 	testwait.Receive(t, "the park to reach its hold, once it has read the child under its locks", hold.reached)
 	disabled := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
-		disabled <- apitest.DispatchRequest(t, disabler, http.MethodDelete, provenSessions, nil, apitest.BrokerTestPerson)
+		disabled <- apitest.DispatchRequest(t, disabler, http.MethodPatch, project, map[string]any{"proven_sessions": false}, apitest.BrokerTestPerson)
 	})
 	early := awaitAnswerOrQueueBehindIssuePatch(t, rig, pid, "the turn-off's backend to queue behind the park, or the turn-off to answer", disabled)
 	if early != nil {
@@ -798,8 +798,8 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 				}
 			})
 
-			apitest.RequireTaken(t, "require proven sessions", person.Send(t, http.MethodPut,
-				"/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
+			apitest.RequireTaken(t, "require proven sessions", person.Send(t, http.MethodPatch,
+				"/api/v2/projects/"+apitest.BrokerTestProject, map[string]any{"proven_sessions": true}), http.StatusOK)
 			otherTree := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, otherTree, testserver.ArchitectOf(manager))
 			requireDisplayHolder(t, rig, otherTree, manager, "architect", true)
