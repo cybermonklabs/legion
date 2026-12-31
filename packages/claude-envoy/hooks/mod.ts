@@ -89,6 +89,7 @@ const UNTAKEN_ROW = "A message from Dispatch stood here. The session could not t
 
 const SESSION_ID_WAIT_MS = 30
 const SESSION_ID_FOLLOW_MS = 5_000
+const SESSION_ID_LATE_WAIT_MS = 1_000
 
 const EVENT_QUEUE_MAX = 2048
 
@@ -186,7 +187,7 @@ interface SessionLink {
     next: (row: SessionAppendInput) => Promise<SessionAppendResult>,
   ) => Promise<SessionAppendResult>
   readonly followSessionId: () => Promise<void>
-  readonly sessionEnded: (reason: ModSessionEndReason) => void
+  readonly sessionEnded: (reason: ModSessionEndReason, sessionId: string) => void
   readonly endsForeignTurn: () => boolean
   readonly effortNow: () => ModEffort | null
 }
@@ -327,7 +328,11 @@ function createLink(): SessionLink {
   let submitting: string | undefined
   let currentSessionId: string | undefined
   let lastEnded:
-    | { readonly sessionId: string | undefined; readonly followed: PromiseWithResolvers<void> }
+    | {
+        readonly sessionId: string
+        readonly waited: PromiseWithResolvers<void>
+        readonly followed: PromiseWithResolvers<void>
+      }
     | undefined
   const endedSessions = new Set<string>()
   let claudeVersion: string | undefined
@@ -555,8 +560,9 @@ function createLink(): SessionLink {
     sessionId: () => currentSessionId,
     attribute,
     isSessionOver: async (sessionId) => {
-      if (!endedSessions.has(sessionId)) return false
-      await lastEnded?.followed.promise
+      if (lastEnded === undefined || !endedSessions.has(sessionId)) return false
+      const { followed, sessionId: left, waited } = lastEnded
+      await (sessionId === left ? waited : followed).promise
       return sessionId !== currentSessionId
     },
   })
@@ -886,21 +892,32 @@ function createLink(): SessionLink {
   const followSessionId = async (): Promise<void> => {
     const ended = lastEnded
     if (ended === undefined) return
-    const until = Date.now() + SESSION_ID_FOLLOW_MS
-    const isFollowed = (): boolean => ended === lastEnded && !sessionOver.signal.aborted
-    try {
-      while (host !== undefined && isFollowed() && Date.now() < until) {
-        await sleep(SESSION_ID_WAIT_MS)
-        const id = await host.sessionId()
-        if (id === ended.sessionId || ended !== lastEnded) continue
+    const lateAt = Date.now() + SESSION_ID_FOLLOW_MS
+    const search = new AbortController()
+    const isSearching = (): boolean => ended === lastEnded && !sessionOver.signal.aborted
+    if (isSearching()) {
+      void sleep(SESSION_ID_FOLLOW_MS, search.signal).then(() => ended.waited.resolve())
+    }
+    let isCutOff = false
+    while (host !== undefined && isSearching()) {
+      const isLate = Date.now() >= lateAt
+      const hasWaited = await sleep(isLate ? SESSION_ID_LATE_WAIT_MS : SESSION_ID_WAIT_MS)
+      if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
+      isCutOff = !hasWaited
+      let id: string | undefined
+      try {
+        id = await host.sessionId()
+      } catch {}
+      if (id === undefined || !isSearching()) continue
+      if (id !== currentSessionId) {
         enterSession(id)
         send({ kind: "session-id", sessionId: id })
-        return
       }
-    } catch {
-    } finally {
-      ended.followed.resolve()
+      if (id !== ended.sessionId) break
     }
+    search.abort()
+    ended.waited.resolve()
+    ended.followed.resolve()
   }
 
   const begin = async (engine: ModHost, interactive: boolean): Promise<void> => {
@@ -1124,13 +1141,17 @@ function createLink(): SessionLink {
     },
     appended,
     followSessionId,
-    sessionEnded(reason) {
+    sessionEnded(reason, sessionId) {
       send({ kind: "session-end", reason })
       if (reason !== "clear" && reason !== "resume") sessionOver.abort()
       writer.sessionEnded()
-      if (currentSessionId !== undefined) endedSessions.add(currentSessionId)
+      endedSessions.add(sessionId)
       lastEnded?.followed.resolve()
-      lastEnded = { sessionId: currentSessionId, followed: Promise.withResolvers<void>() }
+      lastEnded = {
+        sessionId,
+        waited: Promise.withResolvers<void>(),
+        followed: Promise.withResolvers<void>(),
+      }
     },
     endsForeignTurn() {
       const ends = startsForeignTurn
@@ -1238,7 +1259,7 @@ export function register(on: On): void {
   })
 
   on("session.end", async (_, e, next) => {
-    link.sessionEnded(e.reason)
+    link.sessionEnded(e.reason, e.sessionId)
     const result = await next(e)
     void link.followSessionId().catch(() => undefined)
     return result
