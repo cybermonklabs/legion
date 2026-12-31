@@ -449,6 +449,12 @@ func (w *workflowRuntime) withCurrentAncestors(ctx context.Context, member recor
 	if err != nil {
 		return issue, fmt.Errorf("read %s from Dispatch before its event %d moves it out of its tree: %w", member.Key, issue.Seq, err)
 	}
+	if !shown.HandedOver || shown.Status == "" || record.OutOfWorkflow(shown.Status) {
+		w.log.Info("workflow: Dispatch's current row shows a member without the legion label or out of the workflow, so its event does not move it out of its tree",
+			"issue", member.Key, "tree", member.Tree, "seq", issue.Seq, "current_seq", shown.LastSeq, "labelled", shown.HandedOver, "current_status", shown.Status)
+		issue.Ancestors, issue.AncestorsKnown = nil, false
+		return issue, nil
+	}
 	parent := intake.ParentKey(shown.Parent)
 	var chain []string
 	for ancestor := parent; ancestor != "" && ancestor != member.Key && !slices.Contains(chain, ancestor); {
