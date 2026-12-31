@@ -139,6 +139,7 @@ go_test(
         "launch_failure_window_test.go",
         "leakcheck_test.go",
         "left_pod_end_test.go",
+        "left_tree_relaunch_test.go",
         "lifecycle_test.go",
         "look_task_test.go",
         "machine_test.go",
