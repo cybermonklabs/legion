@@ -8,6 +8,12 @@ It needs the Lean of [sjawhar/lean4](https://github.com/sjawhar/lean4), whose `l
 The plug-in is written on the code of that Lean's own build tool, Lake: Lake says which modules there are, how each is compiled, and what the answers are.
 The engine does the rest: the order, the decision, the records and the store of outputs.
 
+Each result says which checkout made it, by the whole path of its root (`root` in the record's `by`), so that path is in the store.
+It does not decide whether a result holds: another checkout with the same store takes it as one of its own.
+It is there for one line: where you changed a file of a module that the project does not have any more, that file stays, and each build says `<path>, which a result of <module> left, stays: somebody changed it`, since Lean can find it.
+Checkouts that were made one after the other at one path count as one there, so the line can name a file of yours for a module that only the older one had.
+A file with the very bytes that such a module left goes, as before.
+
 ## Build and run
 
 ```sh

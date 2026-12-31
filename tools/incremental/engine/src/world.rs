@@ -267,6 +267,8 @@ pub fn path_of(question: &Question) -> Option<&str> {
 pub struct Way {
     /// Where each link on the way lies, without a link before it and without `..`.
     links: Vec<PathBuf>,
+    /// The directories out of which a `..` leads up, each as `links`. The path leads nowhere where one of them is not there.
+    ups: Vec<PathBuf>,
     /// Where the path ends, without a link and without `..`.
     end: PathBuf,
 }
@@ -297,6 +299,11 @@ impl At {
         let end = way.map(|way| (way.end.as_path(), self.has_below));
         let links = way.into_iter().flat_map(|way| &way.links).map(|link| (link.as_path(), false));
         [(self.path.as_path(), self.has_below)].into_iter().chain(end).chain(links)
+    }
+
+    /// The directories out of which the path goes up again: it needs them, though it does not end in one of them.
+    pub fn ups(&self) -> impl Iterator<Item = &Path> {
+        self.way.iter().flat_map(|way| &way.ups).map(PathBuf::as_path)
     }
 
     /// The path of an output as it is written, and where it is where that is not the same.
@@ -378,20 +385,21 @@ impl<'w> Ways<'w> {
         let above = self.dir(path.parent()?);
         let Some(Component::Normal(name)) = path.components().next_back() else {
             // `..` leads up from where the way is by then, and not from the text before it.
-            let (links, end) = above.map_or_else(
-                || (Vec::new(), path.parent().unwrap_or(path).to_owned()),
-                |above| (above.links.clone(), above.end.clone()),
+            let (links, mut ups, end) = above.map_or_else(
+                || (Vec::new(), Vec::new(), path.parent().unwrap_or(path).to_owned()),
+                |above| (above.links.clone(), above.ups.clone(), above.end.clone()),
             );
+            ups.push(end.clone());
             let end = end.parent().map(Path::to_owned).unwrap_or(end);
-            return Some(Rc::new(Way { links, end }));
+            return Some(Rc::new(Way { links, ups, end }));
         };
         let at = above.as_ref().map(|above| above.end.join(name));
         let there = at.as_deref().unwrap_or(path);
         let is_link =
             to_the_end && self.left > 0 && self.world.there(there, false).is_ok_and(|there| there.is_symlink());
         let to = if is_link { self.world.read_link(there) } else { None };
-        let mut links = above.map(|above| above.links.clone()).unwrap_or_default();
-        let Some(to) = to else { return at.map(|end| Rc::new(Way { links, end })) };
+        let (mut links, mut ups) = above.map(|above| (above.links.clone(), above.ups.clone())).unwrap_or_default();
+        let Some(to) = to else { return at.map(|end| Rc::new(Way { links, ups, end })) };
         self.left -= 1;
         links.push(there.to_owned());
         let to: PathBuf = there.parent().unwrap_or(there).join(to).components().collect();
@@ -399,10 +407,11 @@ impl<'w> Ways<'w> {
             None => to,
             Some(rest) => {
                 links.extend(rest.links.iter().cloned());
+                ups.extend(rest.ups.iter().cloned());
                 rest.end.clone()
             }
         };
-        Some(Rc::new(Way { links, end }))
+        Some(Rc::new(Way { links, ups, end }))
     }
 
     fn dir(&mut self, path: &Path) -> Option<Rc<Way>> {

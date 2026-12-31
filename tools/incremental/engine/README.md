@@ -330,7 +330,18 @@ Else all of it stays with such a line, as with `stays: not all that is in it is 
 A directory in which such a file was stays, also where nothing is in it any more, and then the engine says `... stays: it is empty, and nobody can tell who made it`.
 A directory that stays counts as a file that stays: until somebody deletes it, no result is kept of a unit that looked at it, at what was left in it, or listed a directory above it.
 So a unit that lists an empty directory of yours runs each time too, once a result had a file in it; with a file of yours in the directory it does not.
+An empty directory goes too that was an output as a whole, since there a result says that the unit made it.
+A unit that writes into a directory of which it only made sure that it is there can fail in that run, if the directory goes meanwhile for another unit; the next run starts it again.
 What a unit left which is kept, and not put back, has no line.
+A plug-in that read the whole project can say which units that has (`Engine::has_only`).
+What a unit left that is not among them stays too, and each run says `<path>, which a result of <unit> left, stays: the project does not have that unit any more; delete it, or declare it as an input`.
+It counts as every file that stays, so no result is kept of a unit that looked at it.
+A run of a part of the units makes none of the others gone, and without that list nothing of this is said.
+Only a result counts that names this project as the one that made it (`Engine::own_first`), since several projects can have one store; whether a result holds does not depend on that name.
+So what a unit left here whose result came from another project is not named.
+A project that was deleted and made anew at the same place with the same name is taken for the old one: a file of yours counts there too as what a unit left that only the old one had.
+Where something else is now at the place of such a file, the line says `stays: somebody changed it`, and that counts as somebody's own.
+What a unit reads and none makes, which the plug-in names with that list, was left by nobody, and the engine never takes it away.
 An output has to be below the project, and no two units can have the same one, or one inside the other.
 Where an output can not be put back, as in a directory that the engine may not write, its unit fails without a run, `failed    <unit>: its output <name> can not be put back: <path>: <reason>`; a unit that needs it gets `no run`, and all others go on.
 A plug-in that keeps files of people beside outputs says, before any output of a unit is put back, what happens to each one that is not in its place (the trait's `before_put`, or that of a Python host; a plug-in program has none): `"put"`; `{"refuse": "<words>"}`, where nothing of the unit is put back and it fails with `failed    <unit>: its output <name> is not put back: <words>`; or `{"leave": "<note>"}`, where what is there stays as it is, the engine says the note once in the run, and the unit is kept where it put nothing else back.

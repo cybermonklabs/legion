@@ -16,6 +16,7 @@ use leanplug::graph::Graph;
 use leanplug::plug::{Compiler, Lake, Lean, VERSION};
 use leanplug::project::{Project, changed_since_load};
 use leanplug::taken::Taken;
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -122,8 +123,11 @@ fn run(options: Options) -> Result<u8> {
     }
     // The layers and the stamps of the store, which the engine would read once it is made. They rest on the store and on
     // the maker alone, and this thread would otherwise only wait for Lake here.
-    let maker = Maker { plugin: "lean".to_owned(), version: VERSION.to_owned(), ..Maker::default() };
-    let ready = Ready::of(&mut store, maker)?;
+    // Several checkouts can have one store, and only what this one had says whose a file here can be.
+    let by: BTreeMap<String, String> = [("root".to_owned(), world.root().display().to_string())].into();
+    let own = by.iter().map(|(key, name)| (key.clone(), [(name.clone(), None)].into())).collect();
+    let maker = Maker { plugin: "lean".to_owned(), version: VERSION.to_owned(), by };
+    let ready = Ready::of(&mut store, maker.clone())?;
     drop(open);
     let start = profile::Span::new(profile::Class::Start);
     let (mut project, graph) = match loading {
@@ -143,7 +147,8 @@ fn run(options: Options) -> Result<u8> {
     let gone = store.units().filter(|unit| !plugin.has(unit)).cloned().collect();
     drop(start);
     let before = options.is_check.then(|| Before::of(&store));
-    let mut engine = Engine::with(world, store, Some(&mut plugin), Maker::default(), ready)?;
+    let mut engine = Engine::with(world, store, Some(&mut plugin), maker, ready)?;
+    engine.own_first(own);
     // Compile-time code can write where Lean's records do not say so.
     engine.look_back();
     if options.is_from_runs {
