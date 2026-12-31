@@ -169,24 +169,6 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 	return nil
 }
 
-// ExpiryNoticeRefusal is the outbox's judgement of stored, a message on the listener's expiry
-// notice lane (bus.KeptExpiredSubjectPrefix), made before the outbox's transaction: the notice's
-// decode and its kind, its role and the subject it was stored on, the text of its envelope id and
-// its dedupe key, and the kept-lane copy it names, which it reads through reader, in that order. It
-// answers the reason the outbox passes the notice over at one of those checks, or "" for a notice
-// that passes them all. The transaction can still pass over a notice this answers "" for: a
-// delivery's notice when the store holds no delivery of its post to the notice's role
-// (settleKeptDelivery), and an outbox copy's notice when its event was never routed to that role
-// (routedEventToRole). An error is a failed read of the kept lane, on which the outbox records
-// nothing and reads the notice again on its next pass.
-func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
-	read, err := readExpiryNotice(ctx, reader, stored)
-	if err != nil || read.refusal == nil {
-		return "", err
-	}
-	return read.refusal.Error(), nil
-}
-
 // maxKeptNoticeIdentity bounds, in bytes, each identity that a notice of a kept copy names and the
 // outbox writes: an expiry notice's role, envelope id and dedupe key, and a forward notice's role,
 // session and envelope id. PostgreSQL refuses a btree index entry larger than 2704 bytes (SQLSTATE
