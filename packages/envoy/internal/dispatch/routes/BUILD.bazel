@@ -18,7 +18,6 @@ go_library(
         "router.go",
         "rum.go",
         "service_desc.go",
-        "signin_refusal.go",
         "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/routes",

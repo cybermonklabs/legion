@@ -136,6 +136,13 @@ func (s sessionsFailingAt) EnsureSession(ctx context.Context, login string) (int
 	return s.memorySessionStore.EnsureSession(ctx, login)
 }
 
+func (s sessionsFailingAt) CurrentSessionGeneration(ctx context.Context, login string) (int64, bool, error) {
+	if err := s.during(ctx, "read"); err != nil {
+		return 0, false, err
+	}
+	return s.memorySessionStore.CurrentSessionGeneration(ctx, login)
+}
+
 func (s sessionsFailingAt) RevokeSessions(ctx context.Context, login string) error {
 	return cmp.Or(s.during(ctx, "revoke"), s.memorySessionStore.RevokeSessions(ctx, login))
 }
@@ -152,7 +159,7 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 		code, state := rig.issuer.Authorize(t, authURL.String())
 		return callbackRequest(code, state, cookie)
 	}
-	logout := func(t *testing.T, at failingAt) (http.Handler, *http.Request) {
+	signedIn := func(t *testing.T, method, path string, at failingAt) (http.Handler, *http.Request) {
 		t.Helper()
 		sessions := sessionsFailingAt{&memorySessionStore{generations: map[string]int64{linkEmail: 0}}, at}
 		handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
@@ -163,7 +170,7 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		request := httptest.NewRequest(http.MethodPost, refusalOrigin+"/auth/logout", nil)
+		request := httptest.NewRequest(method, refusalOrigin+path, nil)
 		request.Header.Set("Origin", refusalOrigin)
 		request.AddCookie(session)
 		return handler, request
@@ -180,6 +187,9 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 		name, code string
 		visit      func(*testing.T, stepEnd) (http.Handler, *http.Request)
 	}{
+		{"whoami reads the session", "IDENTITY_ERROR", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
+			return signedIn(t, http.MethodGet, "/auth/whoami", failingAt{"read", end})
+		}},
 		{"whoami reads the event log's head", "EVENT_HEAD_READ_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newLinkCompletionRigOn(t, &linkGitHub{}, nil, nil, func(ctx *AppContext) {
 				ctx.eventHead = func(read context.Context) (int64, error) {
@@ -235,11 +245,14 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 				options.People = peopleFailingAt{rig.people, failingAt{"confirm", end}}
 			}), request
 		}},
+		{"the sign-out reads the session", "IDENTITY_ERROR", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
+			return signedIn(t, http.MethodPost, "/auth/logout", failingAt{"read", end})
+		}},
 		{"the sign-out ends the sessions", "SESSION_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
-			return logout(t, failingAt{"revoke", end})
+			return signedIn(t, http.MethodPost, "/auth/logout", failingAt{"revoke", end})
 		}},
 		{"the sign-out forgets the refresh token", "", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
-			return logout(t, failingAt{"end", end})
+			return signedIn(t, http.MethodPost, "/auth/logout", failingAt{"end", end})
 		}},
 		{"the development sign-in records the person", "SIGNIN_RECORD_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			people := peopleFailingAt{newMemoryPeople(), failingAt{"record", end}}

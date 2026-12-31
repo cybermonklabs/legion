@@ -657,7 +657,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {
-			writeSignInRefusal(w, req, err)
+			core.WriteSignInRefusal(w, req, routeRefusalForm(req), err)
 			return
 		}
 		if verified {
@@ -711,7 +711,7 @@ func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) 
 	login, err := access.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		core.ForgetEndedCaller(req.Context(), w.Header(), err)
-		writeSignInRefusal(w, req, err)
+		core.WriteSignInRefusal(w, req, routeRefusalForm(req), err)
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
