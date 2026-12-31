@@ -637,8 +637,13 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		apitest.SeedExec(t, f.Rig.Database, "an answer that a hidden session wrote in the name of the agent that was asked",
-			`insert into messages (author, body, target, in_reply_to, created_at) values ($1::text::jsonb, 'In its name.', $2, $3, $4)`,
+		apitest.SeedExec(t, f.Rig.Database, "an answer that a hidden session wrote in the name of the agent that was asked", `
+			with answer as (
+				insert into messages (author, body, target, in_reply_to, created_at) values ($1::text::jsonb, 'In its name.', $2, $3::text::uuid, $4) returning id::text, author, created_at
+			)
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+			select root.kind, answer.id, root.supertag, root.visibility, root.state, answer.created_at, answer.author, root.source_event, root.parties
+			from answer, graph_nodes root where root.kind = 'message' and root.id = $3::text`,
 			string(author), "session:"+owner.session, answered.root, base.Add(50*time.Minute))
 		var page struct {
 			Items []struct {
@@ -650,7 +655,9 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 		if len(page.Items) == 0 || page.Items[0].ID != answered.root {
 			t.Errorf("once somebody answered in the name of %s, %s gives %s the conversations %v, want %s first", owner.session, path, owner.login, page.Items, answered.root)
 		}
-		apitest.SeedExec(t, f.Rig.Database, "take the answer back", `delete from messages where in_reply_to = $1`, answered.root)
+		apitest.SeedExec(t, f.Rig.Database, "take the answer back", `
+			with answer as (delete from messages where in_reply_to = $1 returning id::text)
+			delete from graph_nodes where kind = 'message' and id in (select id from answer)`, answered.root)
 	}
 
 	f.HiddenNoLonger(t)
