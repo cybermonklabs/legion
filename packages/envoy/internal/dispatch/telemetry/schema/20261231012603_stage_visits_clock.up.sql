@@ -516,7 +516,7 @@ FROM (
                 arrayFilter((y, ok) -> ok, visits, ordered_visits), arrayFilter((j, ok) -> ok, arrayEnumerate(visits), ordered_visits)))) AS work_sweep,
         arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims
     FROM (
-    SELECT project, issue_key, issue_type, issue_done, as_of, claims, comment_list, visits, numbers,
+    SELECT project, issue_key, issue_type, issue_done, now64(3, 'UTC') AS as_of, claims, comment_list, visits, numbers,
         arrayMap(s -> multiIf(s = 'working', 1, s IN ('registered', 'ready', 'idle'), 2,
             s IN ('queued', 'launch_uncertain', 'launching', 'shim_connected'), 3, 0), arrayMap(c -> c.state, claims)) AS claim_groups,
         arrayMap(c -> c.started_at <= ifNull(c.ended_at, as_of), claims) AS ordered_claims,
