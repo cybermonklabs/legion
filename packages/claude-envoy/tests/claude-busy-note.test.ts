@@ -138,6 +138,7 @@ interface ProcessOptions {
   readonly showMs?: number
   readonly holdsRequests?: true
   readonly isIdle?: true
+  readonly isOutsideTmux?: true
   readonly lateRowMs?: number
   readonly link?: Pick<ModLink, "connected" | "request">
   readonly now?: () => number
@@ -360,7 +361,12 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     reply: async (_target, result) => {
       told.push(result)
     },
-    unreadPersonMessages: async (timeoutMs) => (await session.stopState(timeoutMs)).unread,
+    ...(options.isOutsideTmux === true
+      ? {}
+      : {
+          unreadPersonMessages: async (timeoutMs: number) =>
+            (await session.stopState(timeoutMs)).unread,
+        }),
     stderr: () => undefined,
   })
   const bodies = new Map<string, string>()
@@ -1368,9 +1374,10 @@ test("an entered message whose UUID the store cannot save becomes a row once the
 })
 
 const RECONNECT_MS = 1_000
+const A_MINUTE_MS = 60_000
 const A_LONG_WAIT_MS = 90_000
 
-async function overARestart() {
+async function overARestart(terminal: Pick<ProcessOptions, "isOutsideTmux"> = {}) {
   const { clock, passes } = heldClock()
   const at = await conversation()
   const waiting: { readonly args: PromptSubmitArgs; readonly answer: (text: string) => void }[] = []
@@ -1396,6 +1403,7 @@ async function overARestart() {
   let link = mod.server
   const options: ProcessOptions = {
     ...ENTERS,
+    ...terminal,
     holdsRequests: true,
     link: {
       connected: () => link.connected(),
@@ -1422,6 +1430,7 @@ async function overARestart() {
     passes,
     waiting,
     server: () => server,
+    isLinked: () => link.connected(),
     writes: () => notes + waiting.length,
     taken: () => taken,
     async enters(door: "delivery" | "prompt"): Promise<string> {
@@ -1447,9 +1456,11 @@ async function overARestart() {
     async starts(): Promise<void> {
       server = await restarted(at, options)
       link = await mod.startServer()
-      await until("the mod to find the new server", () => {
+      let left = A_LONG_WAIT_MS
+      await until("the mod's time to find the new server", () => {
         passes(RECONNECT_MS)
-        return link.connected()
+        left -= RECONNECT_MS
+        return link.connected() || left <= 0
       })
     },
     async ends(turnId: string): Promise<void> {
@@ -1521,6 +1532,45 @@ test("a message that Envoy sends again over a minute later, while the plugin sti
   expect(await host.server().named(FIRST)).toBe(line)
   expect(await host.server().outcomes()).toEqual(["conversation"])
 })
+
+test.each([
+  ["once its turn has ended", {}],
+  ["while its turn still runs", {}],
+  ["while its turn still runs, outside tmux", { isOutsideTmux: true }],
+] as const)(
+  "a message whose line came while the plugin's server was away for over a minute, and that is sent again %s, is in the next request once",
+  async (when, terminal) => {
+    const host = await overARestart(terminal)
+    const { at, mod } = host
+    await host.stops()
+    let hasLine = false
+    void host.enters("delivery").then(() => {
+      hasLine = true
+    })
+    await until("the mod to stop waiting for its server", () => {
+      host.passes(RECONNECT_MS)
+      return hasLine
+    })
+    host.passes(A_MINUTE_MS)
+    const isOver = when === "once its turn has ended"
+    if (isOver) await host.ends(TURN)
+    await host.starts()
+
+    const again = host.server().send(FIRST)
+    if (!isOver) {
+      await until("the message to come again", () => host.writes() > 0 || !host.isLinked())
+      await host.ends(TURN)
+    }
+    await until("the prompt of the next turn", () => host.waiting.length > 0 || !host.isLinked())
+    if (host.waiting.length > 0) await host.enters("prompt")
+    await mod.run("turn.start", { text: "next", turnId: "next" })
+    expect({ copies: (await at.showing(WORDS)).length }).toEqual({ copies: 1 })
+    await mod.request("next")
+    await again.settled
+    expect(again.state.done).toBe(true)
+    expect(await host.server().outcomes()).toEqual(["conversation"])
+  },
+)
 
 test("a row that Claude Code heads as no user's says that the user wrote it, and is still known as the message", async () => {
   const at = await conversation()

@@ -1202,7 +1202,11 @@ Claude Code refuses a request body over 4,194,304 characters (`MOD_POST_CHARS_MA
 An event over the limit alone goes without the bytes of its pictures and documents, which no reader of the event uses: each such `source` names its size in `bytes` in place of its `data`.
 An event that is still over the limit keeps the first 65,536 and the last 1,024 characters of each long text, with the count of the characters left out between them.
 If even that is too large, the event carries one text that names its size.
-Both workers share one bounded reconnect attempt.
+Both workers share one reconnect attempt.
+After about half a minute without a server the mod drops its queued events, and a person's words enter the conversation without waiting for a record.
+In a terminal the mod then looks for a server every 5 s (`AWAY_PROBE_MS`), since a person can start the plugin's server again at any time.
+It takes a server that it finds twice in a row, so a server of another Claude Code process on the same session goes to the mod of that process first.
+A headless session stops looking, since a wait of the mod could hold its exit.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
 Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits.

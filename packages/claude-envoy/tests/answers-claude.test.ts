@@ -1,8 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { dirname, join, relative } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
+import { messageFor } from "@legion/envoy-client/errors"
 import type { PersonRowAttribution } from "@legion/envoy-client/host/records"
 import { renderSessionAnswers } from "@legion/envoy-client/session-answers"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -1595,6 +1596,163 @@ describe("over NATS", () => {
     },
   )
 
+  async function isQueued(setup: ClaudeSetup): Promise<boolean> {
+    const lines = (await readFile(await transcriptOf(setup), "utf8")).split("\n").slice(0, -1)
+    const operations = lines
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((row) => row["type"] === "queue-operation")
+    return operations.at(-1)?.["operation"] === "enqueue"
+  }
+
+  const TOLD_LINES = 20
+  const TOLD_CHARS = 400
+
+  async function stateOf(setup: RealClaudeSetup): Promise<string> {
+    const config = setup.env["CLAUDE_CONFIG_DIR"] as string
+    const home = setup.env["HOME"] as string
+    const tails = async (
+      what: string,
+      directory: string,
+      pattern: string,
+      part = "",
+    ): Promise<readonly string[]> => {
+      const files = [...new Bun.Glob(pattern).scanSync({ cwd: directory, dot: true })]
+      const tail = async (file: string): Promise<readonly string[]> => {
+        const lines = (await readFile(join(directory, file), "utf8")).trimEnd().split("\n")
+        const told = lines.filter((line) => line.includes(part)).slice(-TOLD_LINES)
+        return [`${what} ${file}:`, ...told]
+      }
+      return (await Promise.all(files.map(tail))).flat()
+    }
+    const records = relative(config, claudeHostRecordsFile(config, setup.session))
+    const told = [
+      "processes:",
+      ...processesOf([setup.root]).map(({ pid, command }) => `${pid} ${command}`),
+      "requests to Dispatch and Envoy, and what the other plugin said:",
+      ...setup.routes.requests
+        .slice(-TOLD_LINES)
+        .map(({ index, path, body }) => `${index} ${path} ${JSON.stringify(body)}`),
+      ...(await tails("queue in", config, "projects/**/*.jsonl", '"queue-operation"')),
+      ...(await tails("records in", config, records, '"identity"')),
+      ...(await tails("server's log", home, ".cache/**/mcp-logs-*/*")),
+    ]
+    return told.map((line) => line.slice(0, TOLD_CHARS)).join("\n")
+  }
+
+  async function overANewServer(setup: RealClaudeSetup, isOpen: boolean): Promise<void> {
+    const send = personMessage("OVER-A-NEW-SERVER")
+    const running = "Work until the tool ends."
+    const watcher = await otherPlugin(
+      setup,
+      "watcher",
+      `
+      const textOf = (message) =>
+        (message?.content ?? []).map((part) => part.text ?? "").join(" ")
+      const isOurs = (text) => text.includes(${JSON.stringify(send.body)})
+      export function register(on) {
+        on("prompt.submit", async ($, e, next) => {
+          if (isOurs(e.text)) await say($, { written: "prompt" })
+          return await next(e)
+        })
+        on("session.append", { door: "note" }, async ($, e, next) => {
+          if (isOurs(textOf(e.message))) await say($, { written: "note" })
+          return await next(e)
+        })
+        on("session.append", { door: "delivery" }, async ($, e, next) => {
+          if (!isOurs(textOf(e.message))) return await next(e)
+          await say($, { enters: true })
+          const stored = await next(e)
+          await say($, { stands: textOf(stored.message) })
+          return stored
+        })
+      }
+    `,
+    )
+    const { respond } = setup.routes
+    setup.standin.reference = {
+      ...setup.routes,
+      respond: async (request) => {
+        if (new URL(request.url).pathname !== `/api/v1/messages/${send.id}`) {
+          return await respond(request)
+        }
+        const accepted = { attempt: 1, session_id: setup.session, state: "sent" }
+        const deliveries = [{ ...accepted, accepted_at: new Date().toISOString() }]
+        return Response.json({ message: { id: send.id, body: send.body, deliveries } })
+      },
+    }
+    setup.routes.register(send)
+    const host = streamSession(setup, ["--session-id", setup.session], false, watcher.flags)
+    await host.turn("Establish the session.")
+    await modConnected(setup)
+
+    const toolEnds = join(setup.work, "the-tool-ends")
+    const answered = Promise.withResolvers<void>()
+    cleanup.push(async () => {
+      answered.resolve()
+      await writeFile(toolEnds, "").catch(() => undefined)
+    })
+    const hasTool = (request: Seen): boolean =>
+      carries(request, running) && JSON.stringify(request.body["messages"]).includes('"tool_use"')
+    setup.standin.respond = async (request) => {
+      if (carries(request, running) && !hasTool(request)) {
+        const command = `while [ ! -e ${JSON.stringify(toolEnds)} ]; do sleep 0.1; done`
+        return [{ type: "tool_use", name: "Bash", input: { command, description: "Work" } }]
+      }
+      if (isOpen && hasTool(request)) await answered.promise
+      return [{ type: "text", text: "Noted." }]
+    }
+    const turn = host.turn(running)
+    void turn.catch(() => undefined)
+    await until("the request of the running turn", () =>
+      setup.standin.messages.find((request) => carries(request, running)),
+    )
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
+    const frame = relay.hold(send)
+    const sends = async (what: string): Promise<void> => {
+      await until("Claude Code's queue to be empty", async () => !(await isQueued(setup)))
+      const before = watcher.said("written").length
+      await frame.release()
+      await until(
+        what,
+        async () => watcher.said("written").length > before || (await isQueued(setup)),
+      )
+    }
+    await sends("the message to wait for the turn")
+
+    const servers = () =>
+      processesOf([setup.root]).filter(({ command }) => command.includes("envoy-channel.js"))
+    const old = servers()
+    expect(old).not.toEqual([])
+    for (const { pid } of old) process.kill(pid, "SIGKILL")
+    await until("the end of the plugin's server", () => servers().length === 0)
+    await writeFile(toolEnds, "")
+    await until("the message's line", () => watcher.said("enters").length > 0)
+    const registered = setup.routes.requests.length
+    await host.control("mcp_reconnect", { serverName: "plugin:claude-envoy:envoy" })
+    await modConnected(setup, registered)
+    await until("the end of the line's wait", () => watcher.said("stands").length > 0)
+    await until("the request after the tool", () => setup.standin.messages.find(hasTool))
+    if (!isOpen) await turn
+
+    await sends("the message to be written again")
+    answered.resolve()
+    await turn
+    await until("a request with the message", () =>
+      setup.standin.messages.find((request) => carries(request, send.body)),
+    )
+    await host.turn("Go on with your own work.")
+
+    const last = setup.standin.messages.at(-1)
+    if (last === undefined) throw new Error("the last turn sent no request")
+    const stands = watcher.said("stands").map(String)
+    expect({
+      copies: providerTexts(last.body).join("\n").split(send.body).length - 1,
+      inTheLine: stands[0]?.includes(send.body),
+    }).toEqual({ copies: 1, inTheLine: false })
+    await takesRecorded(setup, send)
+    await host.end()
+  }
+
   test.skipIf(skipped).each([
     "once the turn has ended",
     "while the model's next request is open",
@@ -1602,110 +1760,11 @@ describe("over NATS", () => {
     "a person's message whose line comes while the plugin's server is dead, and that comes again to a new server %s, stands in the conversation once",
     async (when) => {
       const setup = await realSetUp()
-      const send = personMessage("OVER-A-NEW-SERVER")
-      const running = "Work until the tool ends."
-      const isOpen = when === "while the model's next request is open"
-      const watcher = await otherPlugin(
-        setup,
-        "watcher",
-        `
-        const textOf = (message) =>
-          (message?.content ?? []).map((part) => part.text ?? "").join(" ")
-        const isOurs = (text) => text.includes(${JSON.stringify(send.body)})
-        export function register(on) {
-          on("prompt.submit", async ($, e, next) => {
-            if (isOurs(e.text)) await say($, { written: "prompt" })
-            return await next(e)
-          })
-          on("session.append", { door: "note" }, async ($, e, next) => {
-            if (isOurs(textOf(e.message))) await say($, { written: "note" })
-            return await next(e)
-          })
-          on("session.append", { door: "delivery" }, async ($, e, next) => {
-            if (!isOurs(textOf(e.message))) return await next(e)
-            await say($, { enters: true })
-            const stored = await next(e)
-            await say($, { stands: textOf(stored.message) })
-            return stored
-          })
-        }
-      `,
-      )
-      const { respond } = setup.routes
-      setup.standin.reference = {
-        ...setup.routes,
-        respond: async (request) => {
-          if (new URL(request.url).pathname !== `/api/v1/messages/${send.id}`) {
-            return await respond(request)
-          }
-          const accepted = { attempt: 1, session_id: setup.session, state: "sent" }
-          const deliveries = [{ ...accepted, accepted_at: new Date().toISOString() }]
-          return Response.json({ message: { id: send.id, body: send.body, deliveries } })
-        },
+      try {
+        await overANewServer(setup, when === "while the model's next request is open")
+      } catch (error) {
+        throw new Error(`${messageFor(error)}\n${await stateOf(setup)}`, { cause: error })
       }
-      setup.routes.register(send)
-      const host = streamSession(setup, ["--session-id", setup.session], false, watcher.flags)
-      await host.turn("Establish the session.")
-      await modConnected(setup)
-
-      const toolEnds = join(setup.work, "the-tool-ends")
-      const answered = Promise.withResolvers<void>()
-      cleanup.push(async () => {
-        answered.resolve()
-        await writeFile(toolEnds, "").catch(() => undefined)
-      })
-      const hasTool = (request: Seen): boolean =>
-        carries(request, running) && JSON.stringify(request.body["messages"]).includes('"tool_use"')
-      setup.standin.respond = async (request) => {
-        if (carries(request, running) && !hasTool(request)) {
-          const command = `while [ ! -e ${JSON.stringify(toolEnds)} ]; do sleep 0.1; done`
-          return [{ type: "tool_use", name: "Bash", input: { command, description: "Work" } }]
-        }
-        if (isOpen && hasTool(request)) await answered.promise
-        return [{ type: "text", text: "Noted." }]
-      }
-      const turn = host.turn(running)
-      await until("the request of the running turn", () =>
-        setup.standin.messages.find((request) => carries(request, running)),
-      )
-      const relay = await heldRelay(setup.session, cleanup, natsUrl())
-      const frame = relay.hold(send)
-      await frame.release()
-      await until("the message to wait for the turn", () => watcher.said("written").length === 1)
-
-      const servers = () =>
-        processesOf([setup.root]).filter(({ command }) => command.includes("envoy-channel.js"))
-      const old = servers()
-      expect(old).not.toEqual([])
-      for (const { pid } of old) process.kill(pid, "SIGKILL")
-      await until("the end of the plugin's server", () => servers().length === 0)
-      await writeFile(toolEnds, "")
-      await until("the message's line", () => watcher.said("enters").length > 0)
-      const registered = setup.routes.requests.length
-      await host.control("mcp_reconnect", { serverName: "plugin:claude-envoy:envoy" })
-      await modConnected(setup, registered)
-      await until("the end of the line's wait", () => watcher.said("stands").length > 0)
-      await until("the request after the tool", () => setup.standin.messages.find(hasTool))
-      if (!isOpen) await turn
-
-      await frame.release()
-      await until("the message to be written again", () => watcher.said("written").length > 1)
-      answered.resolve()
-      await turn
-      await until("a request with the message", () =>
-        setup.standin.messages.find((request) => carries(request, send.body)),
-      )
-      await host.turn("Go on with your own work.")
-
-      const last = setup.standin.messages.at(-1)
-      if (last === undefined) throw new Error("the last turn sent no request")
-      const stands = watcher.said("stands").map(String)
-      expect({
-        copies: providerTexts(last.body).join("\n").split(send.body).length - 1,
-        inTheLine: stands[0]?.includes(send.body),
-      }).toEqual({ copies: 1, inTheLine: false })
-      await takesRecorded(setup, send)
-      await host.end()
     },
   )
 

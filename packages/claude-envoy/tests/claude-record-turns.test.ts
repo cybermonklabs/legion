@@ -109,8 +109,9 @@ function routerOn(
       ...modSession({
         link: {
           connected: () => false,
-          request: async () => {
-            throw new Error("not used")
+          request: async (call) => {
+            if (call !== "session.state") throw new Error("not used")
+            return { interactive: true, idle: true, unread: [] } as never
           },
         },
         warn: () => undefined,

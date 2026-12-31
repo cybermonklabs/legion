@@ -72,6 +72,8 @@ function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
 
 const CONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5_000, 5_000]
 
+const AWAY_PROBE_MS = 5_000
+
 const STEP_SNAPSHOT_MS = 100
 
 const UNSENT_STEP_MS = 250
@@ -310,6 +312,7 @@ function createLink(): SessionLink {
   let host: ModHost | undefined
   let socketPath: string | undefined
   let connected = false
+  let isAway = false
   let finished = false
   let started = false
   let isInteractive = false
@@ -399,6 +402,16 @@ function createLink(): SessionLink {
         if (!finished) await sleep(delay)
       }
       connected = !finished && (await probe())
+      if (connected || finished || !isInteractive) return connected
+      isAway = true
+      queued.length = 0
+      let isSeen = false
+      while (!connected && !finished && (await sleep(AWAY_PROBE_MS))) {
+        const isThere = await probe()
+        connected = isSeen && isThere
+        isSeen = isThere
+      }
+      isAway = false
       return connected
     }
     connecting = attempt().then((ready) => {
@@ -440,7 +453,7 @@ function createLink(): SessionLink {
   }
 
   const attribute = async (row: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
-    while (!finished) {
+    while (!finished && !isAway) {
       const text = await fetch(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row))
       if (text !== undefined) return readAttributionAnswer(text)
       await sleep(POLL_FLOOR_MS)
@@ -449,7 +462,7 @@ function createLink(): SessionLink {
   }
 
   const send = (event: ModEvent): void => {
-    if (finished) return
+    if (finished || isAway) return
     queued.push(event)
     if (queued.length > EVENT_QUEUE_MAX) queued.splice(0, queued.length - EVENT_QUEUE_MAX)
     wakeEvents?.()

@@ -7,8 +7,11 @@ import type {
   SessionAppendResult,
 } from "claude-code"
 import {
+  MOD_INSTANCE_HEADER,
   MOD_PLUGIN_NAME,
+  MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
+  MOD_URL_BASE,
   type ModRowAttributionAnswer,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
@@ -458,6 +461,68 @@ test("the line of a message is the message's own where an Escape breaks the wait
   engine.http.fetch = fetch
   await enters({ text: WORDS, uuid: "line" })
   expect(await written).toEqual({ as: "row", uuid: "line", waits: true })
+})
+
+const A_SECOND_MS = 1_000
+
+async function afterAnAbsence(isInteractive: boolean) {
+  const { clock, passes } = heldClock()
+  const mod = await startMod({ clock })
+  const { directory, enters, run, server, startServer, submits } = mod
+  await run("session.start", { cwd: directory, isInteractive })
+  await server.request("session.message", PERSON)
+  await until("the message's prompt", () => submits.length > 0)
+  await server.close()
+  let hasLine = false
+  void enters({ text: WORDS, uuid: "line" }).then(() => {
+    hasLine = true
+  })
+  await until("the mod to stop waiting for its server", () => {
+    passes(A_SECOND_MS)
+    return hasLine
+  })
+  passes(A_MINUTE_MS)
+  return { ...mod, passes, server: await startServer() }
+}
+
+test.each([
+  ["a terminal", true],
+  ["a headless session", false],
+] as const)(
+  "the mod of %s takes a server that comes back after over a minute: %p",
+  async (_, isInteractive) => {
+    const { passes, server } = await afterAnAbsence(isInteractive)
+    let left = A_MINUTE_MS
+    await until("a minute of the mod's time", () => {
+      passes(A_SECOND_MS)
+      left -= A_SECOND_MS
+      return server.connected() || left <= 0
+    })
+    expect(server.connected()).toBe(isInteractive)
+  },
+)
+
+test("a mod whose server was away leaves the server of another process on its session to the mod of that process", async () => {
+  const { engine, passes, server } = await afterAnAbsence(true)
+  const { fetch } = engine.http
+  let hasSeen = false
+  engine.http.fetch = async (url, init) => {
+    const response = await fetch(url, init)
+    if (url.endsWith(MOD_ROUTE_HEALTH)) hasSeen = true
+    return response
+  }
+  await until("the mod to see the server", () => {
+    if (!hasSeen) passes(A_SECOND_MS)
+    return hasSeen
+  })
+  await loopTurns()
+  const { status } = await fetch(`${MOD_URL_BASE}${MOD_ROUTE_EVENTS}`, {
+    method: "POST",
+    headers: { [MOD_INSTANCE_HEADER]: "the other process" },
+    body: JSON.stringify({ events: [] }),
+    socketPath: server.socketPath,
+  })
+  expect(status).toBe(200)
 })
 
 const COMPOSER = { kind: "composer" } as const
