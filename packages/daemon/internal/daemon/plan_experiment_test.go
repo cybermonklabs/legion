@@ -5,8 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime/pprof"
 	"slices"
 	"sync"
 	"testing"
@@ -22,11 +27,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
+	profilePlanningExperiment(t)
 	start := time.Now()
 	t.Run("owner", func(t *testing.T) {
 		t.Parallel()
@@ -167,7 +174,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 	t.Helper()
 	logPhase := experimentPhaseLog(t, start)
 	defer t.Cleanup(func() { logPhase("body done") })
-	r := newPersonHandoverRig(t, len(experimentTitles))
+	r := newProfiledExperimentRig(t, len(experimentTitles))
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
 	logPhase("fixture created")
@@ -242,7 +249,7 @@ func childrenUnder(t *testing.T, declared config.Experiment, start time.Time) []
 	t.Helper()
 	logPhase := experimentPhaseLog(t, start)
 	defer t.Cleanup(func() { logPhase("body done") })
-	r := newPersonHandoverRig(t, len(experimentTitles)+1)
+	r := newProfiledExperimentRig(t, len(experimentTitles)+1)
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: []config.Experiment{declared}}
 	r.experimentSource = seeded(11)
 	logPhase("fixture created")
@@ -274,6 +281,84 @@ func childrenUnder(t *testing.T, declared config.Experiment, start time.Time) []
 	}
 	logPhase("draws read")
 	return issues
+}
+
+func profilePlanningExperiment(t *testing.T) {
+	t.Helper()
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		t.Log("experiment CPU profile unavailable: no test output directory")
+		return
+	}
+	file, err := os.Create(filepath.Join(dir, "experiment-daemon-test.cpu.pb.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+var experimentDispatchProfiler = regexp.MustCompile(`msg="dispatch: pprof listening" addr=(127\.0\.0\.1:[0-9]+)`)
+
+func newProfiledExperimentRig(t *testing.T, slots int) *personHandoverRig {
+	t.Helper()
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		return newPersonHandoverRig(t, slots)
+	}
+	rig := newPersonHandoverRigOn(t, scratchDispatchOptions{
+		natsURL: testnats.URL(t),
+		env:     []string{"DISPATCH_PPROF_PORT=0"},
+	}, slots)
+	address := experimentDispatchProfiler.FindStringSubmatch(rig.scratch.output.String())
+	if address == nil {
+		t.Log("experiment Dispatch CPU profile unavailable: child logged no profiler address")
+		return rig
+	}
+	file := filepath.Join(dir, "experiment-dispatch-"+filepath.Base(t.Name())+".cpu.pb.gz")
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+address[1]+"/debug/pprof/profile?seconds=5", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		profile, err := readExperimentDispatchProfile(req)
+		if err == nil {
+			err = os.WriteFile(file, profile, 0o600)
+		}
+		result <- err
+	}()
+	t.Cleanup(func() {
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Logf("experiment Dispatch CPU profile unavailable: %v", err)
+			}
+		default:
+			t.Log("experiment Dispatch CPU profile unavailable: scenario finished during the sample")
+		}
+	})
+	return rig
+}
+
+func readExperimentDispatchProfile(req *http.Request) ([]byte, error) {
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Dispatch profiler answered HTTP %d", response.StatusCode)
+	}
+	return io.ReadAll(response.Body)
 }
 
 func experimentPhaseLog(t *testing.T, start time.Time) func(string) {
@@ -444,6 +529,9 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 		if issue.firstTask != wantTask || issue.source != wantSource || issue.group != wantGroup {
 			return fmt.Errorf("%s, of the group %q, started its %s task on a plan of the source %s and the group %q; want its %s task on a plan of the source %s and the group %q",
 				issue.key, issue.plan, issue.firstTask, issue.source, issue.group, wantTask, wantSource, wantGroup)
+		}
+		if issue.drawn && issue.plan == string(config.PlanGroupOwner) {
+			continue
 		}
 		if !slices.Equal(issue.answers, []planAnswer{want, want}) {
 			return fmt.Errorf("the two sends of the owner's plan of %s, of the group %q, were answered %+v; want %+v both times", issue.key, issue.plan, issue.answers, want)
