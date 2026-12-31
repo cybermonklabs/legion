@@ -43,6 +43,7 @@ import { withIssuePage } from "./issue-page-option";
 import {
   admissionMeetsRemoval,
   answerOf,
+  deleteRows,
   hasSavedEdit,
   keptEditEntry,
   missingSavedEdits,
@@ -251,6 +252,7 @@ export async function rollbackKeepsSavedEdits({ browser }: { browser: Browser })
       );
       await expect(previousPage.locator(entryScript)).toHaveAttribute("src", previousEntry);
       await expect(removedDocument(previousPage)).toBeVisible();
+      await deleteRows(previousPage, previousRows);
       await rowsStay(
         previousPage,
         document.id,
