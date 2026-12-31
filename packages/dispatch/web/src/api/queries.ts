@@ -809,9 +809,9 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
   });
 
 const wholeProjectDocumentList = wholeList<PageOfArtifactV2, ArtifactV2>({
-  keptChanging: "The documents kept changing while they were read. Try again.",
   keyOf: ({ id }) => id,
   limit: LARGEST_PAGE,
+  rowsJoinAtEnd: true,
   rowsOf: ({ items }) => items,
 });
 
