@@ -8,6 +8,7 @@ import type { DirectReplyStandIn } from "@legion/envoy-client/test/direct-reply-
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import type { DeliveryRecords } from "../src/claude-record-delivery"
@@ -90,9 +91,7 @@ async function settle(): Promise<void> {
 }
 
 const completionsIn = async (file: string): Promise<readonly string[]> =>
-  (await readFile(file, "utf8"))
-    .split("\n")
-    .filter((line) => line !== "")
+  completeLines(await readFile(file, "utf8"))
     .map((line) => JSON.parse(line))
     .filter(({ kind }) => kind === "completion")
     .map(({ payload }) => payload.outcome.kind)
