@@ -4,6 +4,7 @@ import {
   textSecondaryOnSurface,
 } from "../../../../../dispatch/web/src/theme/shell-classes";
 import type { Experiment } from "../../../../server/surfaces/experiment/contract";
+import { TableScroll } from "../../table-scroll";
 import { sourceAge } from "./source-age";
 
 export const recordHeading = "The experiment's own record";
@@ -48,8 +49,8 @@ const sentence = (label: string, reason: string) =>
  * and each reading in the window. A record that names no run says why in its reason, and a run
  * with readings whose window passes its last read says so above them. Values and steps are
  * printed as recorded, so no rounding or grouping changes them, and a value the record does not
- * hold stays absent. On a narrow screen the table scrolls sideways in its own box, and a line
- * above it says so.
+ * hold stays absent. When the table is wider than the page, it scrolls sideways in its own box
+ * under a line that says so.
  */
 function RecordRun({
   run,
@@ -81,10 +82,7 @@ function RecordRun({
               {sentence("Not complete", run.reason)}
             </p>
           )}
-          <p className={`mb-1 text-xs md:hidden ${textMutedOnSurface}`}>
-            {`The table scrolls sideways: it has ${2 + metrics.length} columns.`}
-          </p>
-          <div className="overflow-x-auto">
+          <TableScroll>
             <table className="w-full text-sm tabular-nums">
               <thead>
                 <tr className={`text-xs ${textMutedOnSurface}`}>
@@ -118,7 +116,7 @@ function RecordRun({
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
         </>
       )}
     </section>

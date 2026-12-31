@@ -17,6 +17,8 @@ import {
 import { experimentSurface } from "../../../../server/surfaces/experiment/storage";
 import type { Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
+import { withBoxWidth } from "../../../test/layout";
+import { scrollLine } from "../../table-scroll";
 import {
   ago,
   callsNotRead,
@@ -590,7 +592,10 @@ test("each grade measure shows all its runs in order, with tied retries and its 
     const tables = bootTables();
     expect(tables).toHaveLength(2);
     const baseline = tables?.[0];
-    expect(baseline?.parentElement?.previousElementSibling?.textContent).toBe("Baseline");
+    // The table sits in its scrolling box, inside the box's wrapper that follows the label.
+    expect(baseline?.parentElement?.parentElement?.previousElementSibling?.textContent).toBe(
+      "Baseline"
+    );
     expect(baseline?.querySelector("tbody tr")?.textContent).toContain("Run grade-26, attempt 2");
     expect(baseline?.querySelector("tbody tr")?.textContent).toContain("19 Dec, 10:00");
     expect(baseline?.querySelector("tbody tr")?.children[3]?.textContent).toBe("7");
@@ -2028,11 +2033,9 @@ function recordRun(experiment: Experiment) {
   if (!run) throw new Error("The fixture has no record run.");
   const view = render(createElement(ExperimentPage, { experiment }));
   const section = view.container.querySelector(`section[aria-label='Record of ${run.experiment}']`);
-  const lines = [...(section?.querySelectorAll("p") ?? [])];
   const table = section?.querySelector("table");
   const shown = {
-    lines: lines.map((p) => p.textContent ?? ""),
-    lineClasses: lines.map((p) => p.className.split(" ")),
+    lines: [...(section?.querySelectorAll("p") ?? [])].map((p) => p.textContent ?? ""),
     rows: section?.querySelectorAll("tbody tr").length ?? 0,
     columns: section?.querySelectorAll("thead th").length ?? 0,
     sectionClasses: section?.className.split(" ") ?? [],
@@ -2062,16 +2065,88 @@ test("a run with readings whose window passes its last read says so above its re
   expect(past.text.indexOf("Not complete")).toBeLessThan(past.text.indexOf("Time (UTC)"));
 });
 
-test("the record's table scrolls sideways in its own box, and on a narrow screen a line above it says so", () => {
-  const shown = recordRun(fixture());
-  const cue = shown.lines.findIndex((line) => line.includes("scrolls sideways"));
-  expect(shown.boxClasses).toContain("overflow-x-auto");
+test("the record's table scrolls sideways in its own box, under a line that says so while it does not fit", () => {
+  const narrow = withBoxWidth(390, () => recordRun(fixture()));
+  expect(narrow.boxClasses).toContain("overflow-x-auto");
   // The run's heading and lines wrap with the page; only the table scrolls.
-  expect(shown.sectionClasses).not.toContain("overflow-x-auto");
-  expect(shown.lines[cue]).toBe(`The table scrolls sideways: it has ${shown.columns} columns.`);
-  expect(shown.columns).toBe(2 + recordMetricKeys.length);
-  // Hidden from the medium breakpoint up, where the table fits.
-  expect(shown.lineClasses[cue]).toContain("md:hidden");
+  expect(narrow.sectionClasses).not.toContain("overflow-x-auto");
+  expect(narrow.columns).toBe(2 + recordMetricKeys.length);
+  expect(narrow.lines.filter((line) => line.includes("scrolls sideways"))).toEqual([
+    `The table scrolls sideways: it has ${narrow.columns} columns.`,
+  ]);
+  expect(narrow.text.indexOf("scrolls sideways")).toBeLessThan(narrow.text.indexOf("Time (UTC)"));
+  const wide = withBoxWidth(4000, () => recordRun(fixture()));
+  expect(wide.lines.filter((line) => line.includes("scrolls sideways"))).toEqual([]);
+});
+
+test("each table on the page scrolls sideways in its own box, under a line that gives its columns while it does not fit", () => {
+  // The fixture with one scoped grade, so the page shows each of its kinds of table.
+  const experiment = fixture();
+  experiment.graded = {
+    scoped: true,
+    repositories: [
+      {
+        repo: "acme/oak-three",
+        before: null,
+        grades: [
+          {
+            commit: "f0e1d2c3b4",
+            pushedAt: "2026-12-22T10:00:00.000Z",
+            gradedAt: "2026-12-22T11:00:00.000Z",
+            functions: 3,
+            proofs: 2,
+            links: 1,
+            points: 4,
+            reason: null,
+          },
+        ],
+        added: null,
+      },
+    ],
+    functionsAdded: null,
+    pointsAdded: null,
+    coversWindow: true,
+    reason: null,
+  };
+  const parsed = experimentSchema.parse(experiment);
+  const shownAt = (width: number) =>
+    withBoxWidth(width, () => {
+      const view = render(createElement(ExperimentPage, { experiment: parsed }));
+      const tables = [...view.container.querySelectorAll("table")].map((table) => {
+        const head = [...table.querySelectorAll("thead tr")].at(-1);
+        const cells = [...(head?.querySelectorAll("th, td") ?? [])] as HTMLTableCellElement[];
+        const box = table.parentElement;
+        return {
+          heading: cells[0]?.textContent ?? "",
+          columns: cells.reduce((sum, cell) => sum + cell.colSpan, 0),
+          boxClasses: box?.className.split(" ") ?? [],
+          lineAbove: box?.previousElementSibling?.textContent ?? null,
+        };
+      });
+      const scrolling = view.container.querySelectorAll(".overflow-x-auto").length;
+      const lines = [...view.container.querySelectorAll("p")].filter((p) =>
+        p.textContent?.includes("scrolls sideways")
+      ).length;
+      view.unmount();
+      return { tables, scrolling, lines };
+    });
+  const narrow = shownAt(390);
+  // Roles, tools, merges by day, the record and the grades.
+  expect(narrow.tables.map((table) => table.heading)).toEqual([
+    "Role",
+    "Kind of call",
+    "Day (UTC)",
+    "Time (UTC)",
+    "Commit",
+  ]);
+  for (const table of narrow.tables) {
+    expect(table.boxClasses).toContain("overflow-x-auto");
+    expect(table.lineAbove).toBe(scrollLine(table.columns));
+  }
+  // Only the tables' own boxes scroll sideways; each has one line.
+  expect(narrow.scrolling).toBe(narrow.tables.length);
+  expect(narrow.lines).toBe(narrow.tables.length);
+  expect(shownAt(4000).lines).toBe(0);
 });
 
 test("a record and a selected experiment that keeps none, under one name, each show as their own entry", () => {

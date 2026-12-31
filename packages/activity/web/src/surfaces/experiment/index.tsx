@@ -34,6 +34,7 @@ import {
   useNow,
 } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { TableScroll } from "../../table-scroll";
 import { RecordPanel, recordHeading } from "./record";
 import { sourceAge } from "./source-age";
 
@@ -380,7 +381,7 @@ function ToolTable({
         };
   const cell = "px-2 py-1 text-end tabular-nums";
   return (
-    <div className="overflow-x-auto">
+    <TableScroll>
       <table className="w-full min-w-[40rem] text-sm">
         <thead>
           <tr className={`text-xs ${textMutedOnSurface}`}>
@@ -409,7 +410,7 @@ function ToolTable({
           ))}
         </tbody>
       </table>
-    </div>
+    </TableScroll>
   );
 }
 
@@ -438,7 +439,7 @@ function GradeTable({
     repo ??
     (grades.every((grade) => gradeRepository(grade) === firstRepository) ? firstRepository : null);
   return (
-    <div className="mt-3 overflow-x-auto">
+    <TableScroll className="mt-3">
       <table className="w-full min-w-[32rem] text-sm tabular-nums">
         {caption !== null && <caption className="mb-1 text-start font-medium">{caption}</caption>}
         <thead>
@@ -505,7 +506,7 @@ function GradeTable({
           })}
         </tbody>
       </table>
-    </div>
+    </TableScroll>
   );
 }
 
@@ -665,7 +666,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
             </span>
           ))}
         </div>
-        <div className="overflow-x-auto">
+        <TableScroll>
           <table className="w-full min-w-[48rem] text-sm">
             <thead>
               {sessionNotes.length + callNotes.length > 0 && (
@@ -702,7 +703,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
               />
             ))}
           </table>
-        </div>
+        </TableScroll>
       </section>
 
       <section className={panel} aria-labelledby="experiment-tools">
@@ -784,30 +785,32 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
           (delivered.days.length === 0 ? (
             <p className={textSecondaryOnSurface}>{mergeCount(delivered.merges)} in the window.</p>
           ) : (
-            <table className="w-full text-sm tabular-nums">
-              <thead>
-                <tr className={`text-xs ${textMutedOnSurface}`}>
-                  <th className="text-start font-medium">Day (UTC)</th>
-                  <th className="text-end font-medium">Merges</th>
-                  <th className="text-end font-medium">Delivered proofs</th>
-                  <th className="text-end font-medium">Change a proof</th>
-                </tr>
-              </thead>
-              <tbody>
-                {delivered.days.map((row) => (
-                  <tr key={row.day}>
-                    <td>{day.format(new Date(row.day))}</td>
-                    <td className="text-end">{count.format(row.merges)}</td>
-                    <td className="text-end">
-                      {row.proofs === null ? "Unknown" : count.format(row.proofs)}
-                    </td>
-                    <td className="text-end">
-                      {row.proofChanges === null ? "Unknown" : count.format(row.proofChanges)}
-                    </td>
+            <TableScroll>
+              <table className="w-full text-sm tabular-nums">
+                <thead>
+                  <tr className={`text-xs ${textMutedOnSurface}`}>
+                    <th className="text-start font-medium">Day (UTC)</th>
+                    <th className="text-end font-medium">Merges</th>
+                    <th className="text-end font-medium">Delivered proofs</th>
+                    <th className="text-end font-medium">Change a proof</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {delivered.days.map((row) => (
+                    <tr key={row.day}>
+                      <td>{day.format(new Date(row.day))}</td>
+                      <td className="text-end">{count.format(row.merges)}</td>
+                      <td className="text-end">
+                        {row.proofs === null ? "Unknown" : count.format(row.proofs)}
+                      </td>
+                      <td className="text-end">
+                        {row.proofChanges === null ? "Unknown" : count.format(row.proofChanges)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableScroll>
           ))}
         {delivered.pulls.length > 0 && (
           <details className="mt-3">
