@@ -15,7 +15,12 @@ import {
   pictureSyntax,
 } from "@legion/contracts";
 import { textHead } from "../ask-answer";
-import { askInputProblem, askWordingProblem, withAskPictures } from "../dispatch-ask-input";
+import {
+  askInputProblem,
+  askWordingProblem,
+  fenceCloser,
+  withAskPictures,
+} from "../dispatch-ask-input";
 import {
   type AsOfRead,
   type DispatchClient,
@@ -322,12 +327,18 @@ async function previousAnswers(
   }
 }
 
+// The question an older server stores: the wording, a footer for the reference, then a paragraph
+// of the pictures, each after a fence that closes a code block the text before it ends inside, as
+// a current server renders it, so that a current server finds both again after an upgrade.
 function legacyQuestion(
   question: string,
   ref: string | undefined,
   pictureLines: readonly string[]
 ) {
-  return withAskPictures(ref ? `${question}\n\nRef: ${ref}` : question, pictureLines);
+  return withAskPictures(
+    ref ? `${question}${fenceCloser(question)}\n\nRef: ${ref}` : question,
+    pictureLines
+  );
 }
 
 function legacyQuestionAttachments(stored: string, replacement: string) {
@@ -392,6 +403,10 @@ async function preflight(client: DispatchClient, path: string, body: object): Pr
 // the event limit, and a new ask's whole rendered question to its question limit; an edit meets
 // no question limit there. Before any upload, the question it would store is judged with projected
 // picture addresses; the upload answers, not the projection, give the addresses that are sent.
+// What else such a server refuses in a write with pictures, the CLI refuses before any upload too:
+// the call's own check judges the options (askOptionsProblem) and each picture's size and type
+// (localPictures), and an edit refuses every picture change of an ask held in a document's block,
+// the only ask whose labels such a server holds to its ": " rule (ASK_BLOCK_TEXT).
 async function olderServerGate(
   tool: string,
   client: DispatchClient,

@@ -62,19 +62,21 @@ try {
         assert.ok(reply.ok, `${method} ${route}: ${reply.status} ${text}`);
         return JSON.parse(text);
       }
-      const env = dispatchCliEnvironment({
-        path: process.env.PATH,
-        state: join(work, server, "cli"),
-        session: "session-ask-rollout",
-        url: stack.url,
-        token: stack.token,
-      });
+      // The CLI's settings name the server the stack runs now, which an upgrade changes.
+      const env = () =>
+        dispatchCliEnvironment({
+          path: process.env.PATH,
+          state: join(work, server, "cli"),
+          session: "session-ask-rollout",
+          url: stack.url,
+          token: stack.token,
+        });
       async function cli(root: string, ...args: string[]) {
         const child = Bun.spawn(
           [process.execPath, join(root, "packages/envoy-client/bin/dispatch.ts"), ...args],
           {
             cwd: root,
-            env,
+            env: env(),
             stdin: "ignore",
             stdout: "pipe",
             stderr: "pipe",
@@ -422,6 +424,58 @@ try {
           assert.equal(ask.question, stored);
         }
       );
+      await check(
+        "the candidate CLI refuses repeated option labels with a picture before any upload, in the call and in --dry-run",
+        async () => {
+          const { key, id } = await openPictured("Refuse repeated labels before any upload");
+          const changed = join(work, `${key}-labels.md`);
+          await Bun.write(changed, afterWording);
+          const before = await snapshot(key);
+          const calls = [
+            ["ask", "--issue", key, "--question", beforeWording],
+            ["edit-ask", "--ask", id, "--question-file", changed],
+          ];
+          for (const call of calls) {
+            for (const dryRun of [[], ["--dry-run"]]) {
+              const result = await cli(
+                candidate,
+                ...call,
+                ...dryRun,
+                "--option",
+                "Yes",
+                "--option",
+                "Yes",
+                "--image",
+                pictureB
+              );
+              const output = result.out + result.err;
+              assert.notEqual(result.exit, 0, output);
+              assert.match(output, /INVALID_ASK: Options 1 and 2 have the same label/);
+              assert.deepEqual(
+                await snapshot(key),
+                before,
+                `${[call[0], ...dryRun].join(" ")} with repeated labels changed the asks or the artifacts`
+              );
+            }
+          }
+          // The control: the same ask with two labels uploads its picture and opens.
+          await good(
+            candidate,
+            "ask",
+            "--issue",
+            key,
+            "--question",
+            beforeWording,
+            "--option",
+            "Yes",
+            "--option",
+            "No",
+            "--image",
+            pictureB
+          );
+          assert.notDeepEqual(await snapshot(key), before);
+        }
+      );
       if (!previousServer) {
         // The candidate server records what an ask attaches. An older server has no such record,
         // so these two cases run on the candidate server alone.
@@ -525,12 +579,69 @@ try {
             );
           }
         );
+        await check(
+          "an ask the candidate CLI opens on the previous server with wording that ends inside a fenced code block keeps its reference and picture through the server upgrade and a question-only edit",
+          async () => {
+            const key = await issue(
+              "Keep a fenced ask's reference and picture through the upgrade"
+            );
+            await api("POST", `/api/v1/issues/${key}/artifacts`, {
+              name: "chart.md",
+              content: "# Chart\n\nThe inlet is east of the pier.\n",
+            });
+            const target = `dispatch://${key}/artifact/chart-md`;
+            const picture = `![north-buoy.png](dispatch://${key}/artifact/north-buoy-png@v1)`;
+            const fenced = "Which buoy does this log name?\n\n~~~text\nbuoy 7, east of the pier";
+            const opened = await good(
+              candidate,
+              "ask",
+              "--issue",
+              key,
+              "--question",
+              fenced,
+              "--ref",
+              target,
+              "--image",
+              pictureA
+            );
+            const id = /^Asked ([0-9a-f-]{36}) on /m.exec(opened)?.[1];
+            assert.ok(id, opened);
+            const route = `/api/v1/asks/${id}`;
+            assert.equal(
+              (await api("GET", route)).ask.question,
+              `${fenced}\n~~~\n\nRef: ${target}\n\n${picture}`
+            );
+            const listsEditPreflight = async () =>
+              ((await api("GET", "/api/v2")).items as { path: string }[]).some(
+                (item) => item.path === "/api/v2/asks/{id}/preflight"
+              );
+            assert.equal(
+              await listsEditPreflight(),
+              false,
+              "the previous server lists the preflight"
+            );
+            await stack.upgrade(candidate);
+            assert.equal(
+              await listsEditPreflight(),
+              true,
+              "the upgraded server lists no preflight"
+            );
+            console.log("UPGRADE", JSON.stringify({ from: previousSHA, to: candidateSHA }));
+            const changed = join(work, `${key}-reword.md`);
+            await Bun.write(changed, afterWording);
+            await good(candidate, "edit-ask", "--ask", id, "--question-file", changed);
+            assert.equal(
+              (await api("GET", route)).ask.question,
+              `${afterWording}\n\nRef: ${target}\n\n${picture}`
+            );
+          }
+        );
       }
     } finally {
       await stack.stop();
     }
   }
-  assert.equal(count, 21, "UNKNOWN: some rollout cases did not run");
+  assert.equal(count, 24, "UNKNOWN: some rollout cases did not run");
   assert.deepEqual(failures, []);
 } finally {
   await rm(work, { recursive: true, force: true });

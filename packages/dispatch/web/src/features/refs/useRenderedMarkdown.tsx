@@ -1,3 +1,4 @@
+import type { TextExtent } from "@legion/contracts/code-ranges";
 import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import {
@@ -22,7 +23,6 @@ import {
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
 import { drawCodeHighlights } from "./code-highlighting";
-import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { focusCopy } from "./focus-copies";

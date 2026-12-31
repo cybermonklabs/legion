@@ -1,3 +1,4 @@
+import type { TextExtent } from "@legion/contracts/code-ranges";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
@@ -32,7 +33,6 @@ import {
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
-import type { TextExtent } from "../refs/code-ranges";
 import { usePlainHeadline } from "../refs/plain-text";
 import { blockTextScope } from "../refs/task-comments";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";

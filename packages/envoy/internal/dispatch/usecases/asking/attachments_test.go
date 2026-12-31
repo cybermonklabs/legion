@@ -58,6 +58,14 @@ func TestTheWordingComesBackFromWhatDispatchRendered(t *testing.T) {
 			"Which output?\n\n~~~text\nvalue\n~~~\n\nRef: " + legacyTarget + "\n\n" + ridgeLine},
 		{"pictures after a wording that ends inside a fenced code block", "Which output?\n\n````\nvalue\n", "", []string{ridgeLine},
 			"Which output?\n\n````\nvalue\n````\n\n" + ridgeLine},
+		{"a wording that ends inside a fenced code block opened past three spaces", "Which output?\n\n   ```sh\nvalue", legacyTarget, nil,
+			"Which output?\n\n   ```sh\nvalue\n```\n\nRef: " + legacyTarget},
+		{"a wording that ends inside a fenced code block in a list item", "Which output?\n\n- ```\n  value", legacyTarget, nil,
+			"Which output?\n\n- ```\n  value\n\nRef: " + legacyTarget},
+		{"a wording that ends inside a fenced code block in a quote", "Which output?\n\n> ```\n> value", legacyTarget, nil,
+			"Which output?\n\n> ```\n> value\n\nRef: " + legacyTarget},
+		{"a wording that ends inside an indented code block", "Which output?\n\n    ```\n    value", legacyTarget, nil,
+			"Which output?\n\n    ```\n    value\n\nRef: " + legacyTarget},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

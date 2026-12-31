@@ -7,6 +7,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
+import { askOptionsProblem, fenceCloser } from "../dispatch-ask-input";
 import {
   askOnceWithinDryRun,
   DRY_RUN_DEADLINE_MS,
@@ -1051,6 +1052,20 @@ async function dryRun(
   });
 }
 
+// The call's own check, which the CLI runs before the call and before a dry run's step.
+function checkCall(tool: "dispatch_ask" | "dispatch_edit_ask", args: Record<string, unknown>) {
+  return checkDispatchCall({
+    tool,
+    args,
+    cwd: directory,
+    env: {},
+    exec: async () => {
+      throw new Error("no repository");
+    },
+    serverUrls: [config.url],
+  });
+}
+
 describe("asks check their pictures before any upload", () => {
   test("an ask on a server with the create preflight plans its uploads there and writes the addresses its uploads answered", async () => {
     const server = askDispatch([ASK_PREFLIGHT_ROUTE], retiredSlugs);
@@ -1502,6 +1517,148 @@ describe("asks check their pictures before any upload", () => {
     expect(error).toMatchObject({ status: 409, code: "ISSUE_CLOSED" });
     expect(error.message).toContain("dispatch://DSP-41/artifact/ridge-north-png@v1");
     expect(error.message).toContain("dispatch://DSP-41/artifact/ridge-south-png@v1");
+  });
+
+  // Dispatch, an older server or a current one, refuses these options only after the CLI has
+  // uploaded the pictures, which then stay; an older server's dry run asks it nothing about them.
+  test.each([
+    [
+      "two labels the same",
+      [{ label: "Yes" }, { label: "Yes" }],
+      "INVALID_ASK: Options 1 and 2 have the same label",
+    ],
+    [
+      "two labels the same once Go's strings.TrimSpace trims them",
+      [{ label: "Yes" }, { label: "\u3000Yes\t" }],
+      "INVALID_ASK: Options 1 and 2 have the same label",
+    ],
+    [
+      "two labels the same once their line endings are LF",
+      [{ label: "Go\r\nnow" }, { label: "Go\nnow" }],
+      "INVALID_ASK: Options 1 and 2 have the same label",
+    ],
+    [
+      "a label that is blank once trimmed",
+      [{ label: "Yes" }, { label: " \u00a0" }],
+      "INVALID_ASK: Option 2 has no label",
+    ],
+  ] as const)(
+    "an ask or an edit with pictures and %s is refused before any request, in the call and in its dry run",
+    async (_name, options, problem) => {
+      const asked = askDispatch([]);
+      const edited = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
+      const ask = {
+        issue: "DSP-41",
+        question: "Which ridge?",
+        options: [...options],
+        images: [file("ridge.png", PNG)],
+      };
+      const edit = {
+        ask: ASK_ID,
+        question: REWORDED,
+        options: [...options],
+        images: [file("south.png", PNG)],
+      };
+
+      const refused = [
+        await refusal(run("dispatch_ask", ask, asked.fetchImpl)),
+        await refusal(run("dispatch_edit_ask", edit, edited.fetchImpl)),
+      ];
+      const checked = [
+        await checkCall("dispatch_ask", ask),
+        await checkCall("dispatch_edit_ask", edit),
+      ];
+
+      for (const failure of refused) {
+        expect(failure).toBeInstanceOf(ToolInputError);
+        expect((failure as ToolInputError).problems).toHaveLength(1);
+        expect((failure as ToolInputError).problems[0]).toStartWith(problem);
+      }
+      for (const { problems } of checked) {
+        expect(problems).toHaveLength(1);
+        expect(problems[0]).toStartWith(problem);
+      }
+      expect([...asked.requests, ...edited.requests]).toEqual([]);
+    }
+  );
+
+  test("options an older server takes, one label holding ': ', pass the check and the pictures upload", async () => {
+    const server = askDispatch([]);
+    const options = [{ label: "Yes" }, { label: "Yes, after dusk: the north route" }];
+
+    await run(
+      "dispatch_ask",
+      { issue: "DSP-41", question: "Which ridge?", options, images: [file("ridge.png", PNG)] },
+      server.fetchImpl
+    );
+
+    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge.png"]);
+    expect(server.posted).toMatchObject([{ options }]);
+  });
+
+  test("the option count is the server's: 8 options pass and 9 are refused", () => {
+    const options = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ label: `Route ${index + 1}` }));
+
+    expect(askOptionsProblem(options(8))).toBeUndefined();
+    expect(askOptionsProblem(options(9))).toStartWith("CAP_EXCEEDED:");
+  });
+
+  test("on a server with no create preflight, pictures after wording that ends inside a fenced code block come after a closing fence", async () => {
+    const server = askDispatch([]);
+    const question = "Which output?\n\n~~~text\nvalue";
+
+    await run(
+      "dispatch_ask",
+      { issue: "DSP-41", question, images: [file("ridge.png", PNG)] },
+      server.fetchImpl
+    );
+
+    expect(server.posted).toMatchObject([
+      { question: `${question}\n~~~\n\n![ridge.png](dispatch://DSP-41/artifact/ridge-png@v1)` },
+    ]);
+  });
+
+  test("on a server with no edit preflight, the reference footer after wording that ends inside a fenced code block comes after a closing fence, and the pictures after it", async () => {
+    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
+    const question = "Which output?\n\n````\nvalue\n";
+
+    await run(
+      "dispatch_edit_ask",
+      { ask: ASK_ID, question, images: [file("south.png", PNG)] },
+      server.fetchImpl
+    );
+
+    expect(server.patched).toMatchObject([
+      {
+        question: `${question}\`\`\`\`\n\nRef: ${OLD_REF}\n\n![south.png](dispatch://DSP-41/artifact/south-png@v1)`,
+        authored_question: question,
+      },
+    ]);
+  });
+});
+
+// The closing fence the CLI writes before what Dispatch adds after an ask's wording is the one the
+// server's fenceCloser gives: these rows are the ones of the server's
+// TestTheWordingComesBackFromWhatDispatchRendered whose wording ends in a code block, a fence or a
+// container.
+describe("the closing fence before what Dispatch adds after an ask's wording", () => {
+  test.each([
+    ["a fenced code block", "Which output?\n\n~~~text\nvalue", "\n~~~"],
+    [
+      "a fenced code block, the wording ending with a line break",
+      "Which output?\n\n````\nvalue\n",
+      "````",
+    ],
+    ["a fenced code block opened past three spaces", "Which output?\n\n   ```sh\nvalue", "\n```"],
+    ["a fenced code block in a list item", "Which output?\n\n- ```\n  value", ""],
+    ["a fenced code block in a quote", "Which output?\n\n> ```\n> value", ""],
+    ["an indented code block", "Which output?\n\n    ```\n    value", ""],
+    ["spaces that end an indented code block", "Which output?\n\n    value  ", ""],
+    ["a closed fenced code block", "Which output?\n\n```\nvalue\n```", ""],
+    ["no code", "Which way?", ""],
+  ] as const)("%s", (_name, wording, closer) => {
+    expect(fenceCloser(wording)).toBe(closer);
   });
 });
 

@@ -1,6 +1,6 @@
+import { codeRanges } from "@legion/contracts/code-ranges";
 import { trimReference } from "@legion/contracts/reference-spans";
 
-import { codeRanges } from "./code-ranges";
 import { deliveryAddressOf } from "./party-mention";
 import type { DispatchReferenceRoute, PartyRoute } from "./routes";
 import { readTextReferences, type TextReference } from "./text-references";
