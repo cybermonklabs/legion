@@ -19,17 +19,6 @@ const (
 	DocumentEdit WriteClass = "document"
 )
 
-// UndoKind identifies the recorded way to reverse a write, if any.
-type UndoKind string
-
-const (
-	WriteBack        UndoKind = "write_back"
-	Reverse          UndoKind = "reverse"
-	CloseCreated     UndoKind = "close_created"
-	NotUndone        UndoKind = "not_undone"
-	RejectSuggestion UndoKind = "reject_suggestion"
-)
-
 const (
 	issueClaim      = Issue + "/claim"
 	issuePatch      = http.MethodPatch + " " + Issue
@@ -41,13 +30,11 @@ const (
 
 type fieldWrite struct {
 	class  WriteClass
-	undo   UndoKind
-	event  string
 	routes []Route
 }
 
 func (write fieldWrite) tool(spec toolspec.DispatchTool) Tool {
-	return Tool{Spec: spec, Routes: write.routes, Class: write.class, Undo: write.undo, Event: write.event}
+	return Tool{Spec: spec, Routes: write.routes, Class: write.class}
 }
 
 // Writes lists typed write metadata for planning in generated tool order. It
@@ -79,14 +66,14 @@ var endedCloseMembers = func() map[string]Member {
 
 var fieldWrites = map[string]fieldWrite{
 	"dispatch_issue": {
-		class: CreatePlain, undo: CloseCreated, event: "issue.created",
+		class: CreatePlain,
 		routes: []Route{{
 			Method: http.MethodPost, Pattern: "/api/v2/issues",
 			Relations: []string{"child_of", "blocked_by", "affects", "mentions"}, UndoRoutes: []string{issuePatch},
 		}},
 	},
 	"dispatch_issue_update": {
-		class: Field, undo: WriteBack, event: "issue.updated",
+		class: Field,
 		routes: []Route{
 			{
 				Method: http.MethodPost, Pattern: Issue + "/close", Path: map[string]string{"key": "issue"},
@@ -104,7 +91,7 @@ var fieldWrites = map[string]fieldWrite{
 		},
 	},
 	"dispatch_issue_blocker_add": {
-		class: Field, undo: WriteBack, event: "issue.updated",
+		class: Field,
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
 			Relations: []string{"blocked_by"}, UndoRoutes: []string{issuePatch},
@@ -112,7 +99,7 @@ var fieldWrites = map[string]fieldWrite{
 		}},
 	},
 	"dispatch_issue_blocker_remove": {
-		class: Field, undo: WriteBack, event: "issue.updated",
+		class: Field,
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
 			Relations: []string{"blocked_by"}, UndoRoutes: []string{issuePatch},
@@ -120,7 +107,7 @@ var fieldWrites = map[string]fieldWrite{
 		}},
 	},
 	"dispatch_claim": {
-		class: Claim, undo: Reverse, event: "issue.claimed",
+		class: Claim,
 		routes: []Route{
 			{
 				Method: http.MethodDelete, Pattern: issueClaim,
@@ -135,21 +122,21 @@ var fieldWrites = map[string]fieldWrite{
 	},
 	// Following records a choice by the calling session. Comment-thread rows have no v2 successor.
 	"dispatch_follow": {
-		class: Link, undo: NotUndone, event: "ask.follower_added",
+		class: Link,
 		routes: []Route{{
 			Method: http.MethodPut, Pattern: askFollower,
 			Path: map[string]string{"id": "ask", "session_id": CallerSession}, Relations: []string{"followed_by"},
 		}},
 	},
 	"dispatch_unfollow": {
-		class: Link, undo: NotUndone, event: "ask.follower_removed",
+		class: Link,
 		routes: []Route{{
 			Method: http.MethodDelete, Pattern: askFollower,
 			Path: map[string]string{"id": "ask", "session_id": CallerSession}, Relations: []string{"followed_by"},
 		}},
 	},
 	"dispatch_suggest": {
-		class: DocumentEdit, undo: RejectSuggestion, event: "comment.created",
+		class: DocumentEdit,
 		routes: []Route{
 			{
 				Method: http.MethodPost, Pattern: Issue + "/comments", Path: map[string]string{"key": "issue"},
@@ -165,7 +152,7 @@ var fieldWrites = map[string]fieldWrite{
 		},
 	},
 	"dispatch_doc_edit": {
-		class: DocumentEdit, undo: NotUndone, event: "artifact.version",
+		class: DocumentEdit,
 		routes: []Route{{
 			Method: http.MethodPost, Pattern: Document + "/edits", Path: map[string]string{"id": "artifact"},
 			Relations: []string{"mentions", "needs", "serves"},

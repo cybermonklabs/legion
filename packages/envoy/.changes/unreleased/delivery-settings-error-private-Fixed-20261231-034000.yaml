@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/settings/delivery` and `/api/v2/settings/delivery` give the words of the last error only to a caller who sees every project.
+  They can name a private project's issue, so anyone else reads "The last delivery reconcile failed.".
+time: 2026-12-31T03:40:00Z
+custom:
+  Issue: INFRA-10020
