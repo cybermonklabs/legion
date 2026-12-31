@@ -40,19 +40,24 @@ func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue
 		cause = record.StopLabelRemoved
 	}
 	in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: cause, BySeq: seq, Actor: actor}
-	if status == labelRemovedLeave {
+	if won, err := e.fenceLeavingStop(ctx, tx, issue, &in); err != nil || !won {
+		return err
+	}
+	return e.stopLeaving(ctx, tx, issue, status, by, in)
+}
+
+func (e *Engine) fenceLeavingStop(ctx context.Context, tx pgx.Tx, issue record.Issue, in *record.StopInput) (bool, error) {
+	if in.Cause == record.StopLabelRemoved {
 		reaches, err := e.stopReaches(ctx, tx, issue)
 		if err != nil {
-			return err
+			return false, err
 		}
 		in.SparesIssue = reaches[issue.Key] != stopReachesIssue
 	}
-	if !in.SparesIssue {
-		if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
-			return err
-		}
+	if in.SparesIssue {
+		return true, nil
 	}
-	return e.stopLeaving(ctx, tx, issue, status, by, in)
+	return e.fenceStop(ctx, tx, issue.Key, *in)
 }
 
 func (e *Engine) stopLeaving(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, in record.StopInput) error {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  If someone restores the legion label on an issue while it stays parked, removing the label again now ends the work that joined beneath that issue before the second removal.
+time: 2026-12-31T13:34:48Z
+custom:
+  Issue: INFRA-9179
