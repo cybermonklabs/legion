@@ -51,10 +51,10 @@ type Answerer struct {
 	Act  *model.ActorAct `json:"act,omitempty"`
 }
 
-// Read says how the session's comparison stands. It loads each named question again as viewer sees
-// it now, and leaves out one that is gone, open again, or in a project that is private. The
-// person's own answers stand first. For the id of another session, and for a comparison whose own
-// issue or document viewer no longer sees, it fails with ErrNotFound.
+// Read says how the session's comparison stands. It loads each question that the comparison kept
+// again as viewer sees it now, and leaves out one that is gone, open again, or in a project that is
+// private. For the id of another session, and for a comparison whose own issue or document viewer
+// no longer sees, it fails with ErrNotFound.
 func (c *Comparisons) Read(ctx context.Context, id, session string, viewer model.Viewer) (Reading, error) {
 	id, valid := access.CanonicalID(id)
 	if !valid {
@@ -92,17 +92,8 @@ func (c *Comparisons) repeat(ctx context.Context, id string, held held, viewer m
 	if err != nil {
 		return Reading{}, err
 	}
-	slices.SortStableFunc(named, func(a, b answered) int {
-		switch {
-		case a.own == b.own:
-			return 0
-		case a.own:
-			return -1
-		}
-		return 1
-	})
 	reading := Reading{ID: id, State: stateRepeat, WouldGoTo: person}
-	for _, a := range named[:min(len(named), mostShown)] {
+	for _, a := range named {
 		reading.Matches = append(reading.Matches, a.match(person))
 	}
 	return reading, nil

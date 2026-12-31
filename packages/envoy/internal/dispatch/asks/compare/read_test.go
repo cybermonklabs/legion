@@ -99,20 +99,25 @@ func TestARepeatSaysWhomTheNewQuestionWouldGoTo(t *testing.T) {
 	}
 }
 
-func TestThePersonsOwnAnswerIsPutFirstBeforeTheCutToFive(t *testing.T) {
+func TestARepeatKeepsAndShowsFiveWithThePersonsOwnFirst(t *testing.T) {
 	w := newWorld(t)
 	var asks []string
-	for range 5 {
+	for range 6 {
 		asks = append(asks, w.agents())
 	}
 	own := w.own()
-	w.Finder, w.Judge = finds(append(slices.Clone(asks), own)...), names(0, 1, 2, 3, 4, 5)
-	var shown []string
-	for _, match := range w.read(w.compared()).Matches {
+	w.Finder, w.Judge = finds(append(slices.Clone(asks), own)...), names(0, 1, 2, 3, 4, 5, 6)
+	id := w.compared()
+	want := append([]string{own}, asks[:4]...)
+	var kept, shown []string
+	if err := w.database.Pool.QueryRow(t.Context(), `select named::text[] from ask_comparisons where id = $1`, id).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	for _, match := range w.read(id).Matches {
 		shown = append(shown, match.Ask)
 	}
-	if want := append([]string{own}, asks[:4]...); !slices.Equal(shown, want) {
-		t.Errorf("the read shows %v, want %v", shown, want)
+	if !slices.Equal(kept, want) || !slices.Equal(shown, want) {
+		t.Errorf("the row keeps %v and the read shows %v, want %v in both", kept, shown, want)
 	}
 }
 

@@ -13,8 +13,9 @@
 --   not_made    the question was not compared, or its result came too late. reason says why.
 --   forced      the question was created with --force. refusal_id is the refusal that the command
 --               named, and refusal_unknown is true where it named none of this session.
--- earlier holds the asks that were compared, nearest first, and named those that settle the new
--- question. ask_id is the ask that was created after the comparison.
+-- earlier holds the asks that were compared, nearest first. named holds at most five of those that
+-- settle the new question, the person's own answers first, which are the ones that a refusal shows.
+-- ask_id is the ask that was created after the comparison.
 --
 -- The columns from target_project_keys on say who may read the row. The trigger at the end of this file
 -- fills them with the projects of the asks in earlier, as they are when earlier is written.

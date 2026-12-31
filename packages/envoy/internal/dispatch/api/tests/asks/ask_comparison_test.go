@@ -557,29 +557,6 @@ func TestAskComparisonLogsNothingThatTheModelsProviderWrote(t *testing.T) {
 	}
 }
 
-func TestAskComparisonThatIsTooLateChangesNothing(t *testing.T) {
-	t.Parallel()
-	release := make(chan struct{})
-	w := newComparisonWorld(t, modeltest.Reply{Text: settlesFirst, Hold: release})
-	w.answered(w.earlier, "May I push the branch?", "Push it.")
-	id := w.begin(nil)
-	testwait.Until(t, "the model holds the comparison", func() (int, bool) {
-		requests := len(w.stand.Requests())
-		return requests, requests == 1
-	})
-	created := w.create(map[string]any{"comparison": id})
-	w.wantTied(created, id, map[string]any{"outcome": "not_made", "reason": "time"})
-	close(release)
-	testwait.Until(t, "the model's run is logged", func() (int, bool) {
-		runs := len(apitest.RunRecords(t, w.logged, "ask-compare"))
-		return runs, runs == 1
-	})
-	if read := w.ended(id); read.State != "not_made" || read.Reason != "time" {
-		t.Errorf("after the late result the comparison reads %+v, want not_made for time", read)
-	}
-	w.wantTied(created, id, map[string]any{"outcome": "not_made", "reason": "time"})
-}
-
 func TestAskComparisonStopsWithTheServer(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})

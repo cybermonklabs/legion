@@ -79,7 +79,7 @@ A row's `outcome` is one of these:
 
 | `outcome` | What happened |
 | --- | --- |
-| `refused` | The question was refused. `named` holds the earlier questions that settle it. The command shows at most five of them, the person's own answers first. `question` holds the refused text with credentials replaced. |
+| `refused` | The question was refused. `named` holds the earlier questions that the command shows: at most five of those that settle it, the person's own answers first. `question` holds the refused text with credentials replaced. |
 | `no_match` | No earlier answer settles the question, so nothing refuses it. |
 | `agent_only` | Only answers that an agent gave for a person settle it, so nothing refuses it. |
 | `not_made` | The question was not compared, so nothing refuses it. `reason` says why. |
@@ -170,7 +170,7 @@ order by random()
 limit 40;
 ```
 
-`named` holds the ids of the earlier questions that the model named.
+`named` holds the ids of the earlier questions that the agent was shown.
 Read each question with its whole answer by `dispatch api --path /api/v1/asks/<id>`.
 A refusal is right where one of those answers decides what the new question asks, and leaves the person nothing to judge.
 Look also at what happened next: a refused question that nobody asked again, and that no earlier answer settles, is a decision that nobody made.

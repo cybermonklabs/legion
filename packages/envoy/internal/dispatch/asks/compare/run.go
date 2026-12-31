@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -153,10 +154,25 @@ func (c *Comparisons) compare(ctx context.Context, q New, started time.Time) fin
 	var named []answered
 	for _, index := range judgment.Named {
 		named = append(named, earlier[index])
-		found.named = append(found.named, earlier[index].id)
 	}
 	found.ending = endingOf(named, refused(question))
+	for _, a := range shown(named) {
+		found.named = append(found.named, a.id)
+	}
 	return found
+}
+
+func shown(named []answered) []answered {
+	slices.SortStableFunc(named, func(a, b answered) int {
+		switch {
+		case a.own == b.own:
+			return 0
+		case a.own:
+			return -1
+		}
+		return 1
+	})
+	return named[:min(len(named), mostShown)]
 }
 
 func (c *Comparisons) nearest(ctx context.Context, q New, started time.Time) ([]answered, error) {
