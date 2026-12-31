@@ -1852,11 +1852,43 @@ A restore that leaves the grants out loses the grants of every migration the dat
 Where `dispatch_reader` is absent when migrations next run on a database that records `20261224052013_dispatch_reader_columns`, the migration runner makes it before it applies a migration.
 A login that may not make roles, such as the one the AWS bootstrap makes, stops there with `permission denied to create role` before it applies a migration, and Dispatch's error says that the deployment must make the role first: make it as a login that may, then start Dispatch again.
 
-**After you restore a backup and before Dispatch starts, take off each project's list again whom somebody took off since the backup.**
-The backup holds each list, and each project's owner, as they were when it was taken, so a person who lost a private project since then would see it again.
+**After you restore a backup and before Dispatch starts, make each project private again that was private before the restore, and take off each project's list again whom somebody took off since the backup.**
+The backup holds each project's visibility, its list and its owner as they were when it was taken, so a project that turned private since then can be public again, and a person who lost a private project since then would see it again.
 Keep every Dispatch process and [the secrets broker](/legion/broker/operate/#restoring-a-database) stopped until these steps are done:
 
-1. Where you can still read the database that the backup replaces, ask it what changed since the backup:
+1. Compare the private projects with those from before the restore.
+   This query on the restored database names the ones it has:
+
+   ```sql
+   select key from projects where visibility = 'private' order by key;
+   ```
+
+   Where you can still read the database that the backup replaces, run the same query there.
+   Where you cannot, run `nats kv ls envoy_private_projects` on the NATS hub, which the restore does not touch.
+   It prints the key of each project that was private or was turning private, and `synced`, which is no project.
+   That list can lack a project, so then also ask the owner of each project that `DISPATCH_PRIVATE_SWITCH` names, where it is set, since only a project it names can turn private.
+
+   For each project that was private and that the restored database does not name, run this on the restored database as Dispatch's login:
+
+   ```sql
+   update projects set visibility = 'private' where key = '<KEY>';
+   ```
+
+   Where that prints `UPDATE 0`, the restored database does not have the project, because it was made after the backup.
+   Then make it again, private, with its owner's email in lower case, so that nobody else can take its key:
+
+   ```sql
+   begin;
+   insert into projects (key, name, default_assignee, visibility) values ('<KEY>', '<KEY>', '<email>', 'private');
+   insert into project_rank_orders (project_key) values ('<KEY>') on conflict do nothing;
+   commit;
+   ```
+
+   Once Dispatch has started, a warning in its log that names a project's key means that the restored database and the hub's list did not agree on that project.
+   It can also come for a project that you made private here, so run the first query again: if it does not name the project, this step missed it.
+   Do not count on a warning: a project whose key somebody deleted from the hub's list brings none.
+
+2. Where you can still read the database that the backup replaces, ask it what changed since the backup:
 
    ```sql
    select e.created_at, e.project_key, e.payload->>'change' as change, c.principal, c.owner
@@ -1872,7 +1904,7 @@ Keep every Dispatch process and [the secrets broker](/legion/broker/operate/#res
    Where you cannot read that database, ask each private project's owner.
    The event store's `project.access_changed` rows name the project, the change and the time, but not the person.
 
-2. For each person to take off, run this on the restored database as Dispatch's login, with the email in lower case:
+3. For each person to take off, run this on the restored database as Dispatch's login, with the email in lower case:
 
    ```sql
    begin;
@@ -1889,10 +1921,10 @@ Keep every Dispatch process and [the secrets broker](/legion/broker/operate/#res
    The second statement keeps the person's earlier agent sessions from everybody who does not see the project: without it, they are judged by what the person sees now.
    These statements record no event, so write down whom you took off.
 
-3. For each project that changed its owner, run `envoy-dispatch project-owner <KEY> <email>` with the new owner.
+4. For each project that changed its owner, run `envoy-dispatch project-owner <KEY> <email>` with the new owner.
    It needs no running Dispatch, and it records the change and the former owner's sessions itself.
 
-4. Start Dispatch, then the broker.
+5. Start Dispatch, then the broker.
 
 A list can also name a group, but no release build writes groups, and none puts a person on hold or makes one a limited member, so a restore brings nothing of these back.
 
