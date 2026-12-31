@@ -272,21 +272,30 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 	return claims, nil
 }
 
-// LiveTaskWorkers reads the workers that hold an open task of issue in a session that runs now. A worker that starts,
-// ended or failed is none of them, because a message to its role finds no holder.
-func LiveTaskWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
-	rows, err := tx.Query(ctx, `select distinct c.token from task_agent_launches l join claims c on c.token = l.claim_token
-		where l.issue = $1 and l.ended_at is null and l.process_generation = c.generation
+// TaskWorker is the claim of a worker that holds an open task of Issue.
+type TaskWorker struct {
+	Issue string
+	Claim claim.Token
+}
+
+// LiveTaskWorkers reads the workers that hold an open task of issues in a session that runs now. A worker that starts,
+// ended or failed is none of them, because a message to its role finds no holder. Nor is one whose report was accepted:
+// its process can stay, but the claim no longer holds the delivery of that launch.
+func LiveTaskWorkers(ctx context.Context, tx pgx.Tx, issues []string) ([]TaskWorker, error) {
+	rows, err := tx.Query(ctx, `select distinct l.issue, c.token from task_agent_launches l join claims c on c.token = l.claim_token
+			join pending_task_deliveries d on d.claim_token = c.token
+		where l.issue = any($1) and l.ended_at is null and l.process_generation = c.generation
+			and d.task_launch->>'issue' = l.issue and d.task_launch->>'attempt' = l.attempt::text and d.task_launch->>'launch' = l.launch::text
 			and c.role <> $2 and c.session <> '' and c.state = any($3)
 			and c.process_ended_generation is distinct from c.generation
-		order by c.token`, issue, string(claim.RoleArchitect),
+		order by l.issue, c.token`, issues, string(claim.RoleArchitect),
 		[]string{string(supervise.StateReady), string(supervise.StateIdle), string(supervise.StateWorking)})
 	if err != nil {
-		return nil, fmt.Errorf("read the live workers of %s's open tasks: %w", issue, err)
+		return nil, fmt.Errorf("read the live workers of the open tasks of %v: %w", issues, err)
 	}
-	workers, err := pgx.CollectRows(rows, pgx.RowTo[claim.Token])
+	workers, err := pgx.CollectRows(rows, pgx.RowToStructByPos[TaskWorker])
 	if err != nil {
-		return nil, fmt.Errorf("read the live workers of %s's open tasks: %w", issue, err)
+		return nil, fmt.Errorf("read the live workers of the open tasks of %v: %w", issues, err)
 	}
 	return workers, nil
 }

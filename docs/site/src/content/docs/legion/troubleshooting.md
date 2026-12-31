@@ -1105,10 +1105,11 @@ controller relaunches the architect with `retry`, which keeps its session.
 When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
 A child's own architect
 that failed holds nothing and wakes no controller. The architect above it takes the child's
-notices, and the child's next phase start starts it again. While workers of the child's open tasks
-run, each of them is told the role that answers for the failed architect, and the architect above
-is not told. Without such a worker, and at the child's acceptance, the architect above is told with
-a `worker-died`.
+notices, and the child's next phase start starts it again. The workers for which the failed
+architect answered hold an open task of the child, or of an issue beneath it that has no running
+architect of its own. Each of them that runs is told the role that answers now, and the architect
+above is not told. Without such a worker, and at the child's acceptance, the architect above is
+told with a `worker-died`.
 What brings a root's architect back depends on where its tree stands:
 
 - **Its tree runs and does not linger:** retry it (`legion claims retry --claim <token>`, with

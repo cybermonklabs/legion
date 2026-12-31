@@ -138,13 +138,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
 }
 
-// tellTaskWorkersTheOwner tells each live worker of an open task of the child whose own architect failed who answers
-// for that architect until it runs again. It reports false where no such worker runs: the architect above is told then.
+// tellTaskWorkersTheOwner tells each live worker of an open task for which the failed architect of child answered, on
+// child and beneath it, who answers now. A worker that an earlier failure sent to this architect is so told again.
+// It reports false where no such worker runs: the architect above is told then.
 func (e *Engine) tellTaskWorkersTheOwner(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.ClaimFailed) (bool, error) {
-	workers, err := record.LiveTaskWorkers(ctx, tx, child.Key)
-	if err != nil || len(workers) == 0 {
-		return false, err
-	}
 	project, err := claim.ProjectToken(child.Project)
 	if err != nil {
 		return false, err
@@ -153,17 +150,27 @@ func (e *Engine) tellTaskWorkersTheOwner(ctx context.Context, tx pgx.Tx, child r
 	if err != nil {
 		return false, err
 	}
+	asking, err := walk.AsksArchitectOf(child)
+	if err != nil {
+		return false, err
+	}
+	workers, err := record.LiveTaskWorkers(ctx, tx, asking)
+	if err != nil || len(workers) == 0 {
+		return false, err
+	}
 	owner, err := walk.Architect(child, true)
 	if err != nil {
 		return false, fmt.Errorf("the architect above %s: %w", child.Key, err)
 	}
+	told := make([]claim.Token, 0, len(workers))
 	for _, worker := range workers {
-		if err := e.enqueue(ctx, tx, child.Key, record.RoleMessage{Role: string(worker), Body: ownerFailedMessage(child.Key, owner)}); err != nil {
+		if err := e.enqueue(ctx, tx, worker.Issue, record.RoleMessage{Role: string(worker.Claim), Body: ownerFailedMessage(child.Key, owner)}); err != nil {
 			return false, err
 		}
+		told = append(told, worker.Claim)
 	}
-	e.logOnCommit(ctx, "workflow: a child's own architect failed; the workers of its open tasks are told who answers for it",
-		append(failedClaimFields(child, fact), "workers", workers, "owner", owner)...)
+	e.logOnCommit(ctx, "workflow: a child's own architect failed; the workers of the open tasks it answered for are told who answers now",
+		append(failedClaimFields(child, fact), "workers", told, "owner", owner)...)
 	return true, nil
 }
 

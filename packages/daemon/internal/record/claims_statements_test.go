@@ -241,7 +241,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			return err
 		}),
 		recordOne("internal/record LiveTaskWorkers 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := LiveTaskWorkers(ctx, tx, "LEGION-7")
+			_, err := LiveTaskWorkers(ctx, tx, []string{"LEGION-7"})
 			return err
 		}),
 		recordOne("internal/record agentNow 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {

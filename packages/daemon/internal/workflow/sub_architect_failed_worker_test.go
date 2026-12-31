@@ -29,6 +29,8 @@ type failedOwnerWorker struct {
 	ended      bool  // the launch ended
 	processEnd bool  // the process of the claim's generation ended
 	noSession  bool
+	reported   bool // its report was accepted: the claim holds no delivery, and the process stays
+	otherTask  bool // the claim holds the delivery of another task
 }
 
 func liveWorker(role claim.Role, state supervise.ClaimState) failedOwnerWorker {
@@ -57,6 +59,11 @@ func TestAFailedSubArchitectTellsTheWorkersOfItsOpenTasksWhoAnswers(t *testing.T
 		{name: "a worker of an older process", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateWorking, launchOf: 1}}},
 		{name: "a worker whose process ended", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateWorking, launchOf: 2, processEnd: true}}},
 		{name: "a worker with no session", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateWorking, launchOf: 2, noSession: true}}},
+		{name: "a worker whose report was accepted, in a process that stays", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateIdle, launchOf: 2, reported: true}}},
+		{name: "a worker that went on to another task", workers: []failedOwnerWorker{{role: claim.RoleTester, state: supervise.StateWorking, launchOf: 2, otherTask: true}}},
+		{name: "a worker that waits for an answer beside one whose report was accepted", workers: []failedOwnerWorker{
+			{role: claim.RoleImplementer, state: supervise.StateIdle, launchOf: 2, reported: true}, liveWorker(claim.RoleTester, supervise.StateIdle)},
+			told: []claim.Role{claim.RoleTester}},
 		{name: "a live worker at the acceptance, which only the architect is told", at: phase.Accepting,
 			workers: []failedOwnerWorker{liveWorker(claim.RoleTester, supervise.StateWorking)}},
 	} {
@@ -137,11 +144,122 @@ func seedFailedOwnerWorker(t *testing.T, pool *pgxpool.Pool, tree, issue string,
 		if _, err := tx.Exec(t.Context(), `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, issue); err != nil {
 			return err
 		}
-		_, err := tx.Exec(t.Context(), `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run, session, process_generation, ended_at)
-			select issue, $2, gen_random_uuid(), 1, $3, team_run, $4, $5, $6 from task_issue_custody where issue = $1`,
-			issue, "task-of-the-"+string(worker.role), token, session, worker.launchOf, ended)
+		task, attempt := "task-of-the-"+string(worker.role), ""
+		if err := tx.QueryRow(t.Context(), `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run, session, process_generation, ended_at)
+			select issue, $2, gen_random_uuid(), 1, $3, team_run, $4, $5, $6 from task_issue_custody where issue = $1 returning attempt::text`,
+			issue, task, token, session, worker.launchOf, ended).Scan(&attempt); err != nil {
+			return err
+		}
+		if worker.reported {
+			return nil
+		}
+		launch := claim.TaskLaunch{Issue: issue, Task: task, Attempt: attempt, Launch: 1}
+		if worker.otherTask {
+			launch.Task, launch.Attempt = "the-next-task", "00000000-0000-4000-8000-000000000001"
+		}
+		stored, err := json.Marshal(launch)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, confirmed_at, task_launch)
+			values ($1, $2, 'Do the task.', now(), now(), $3::jsonb)`, token, "delivery-of-"+token, stored)
 		return err
 	})
+}
+
+// TestAFailedArchitectTellsTheWorkersItAnsweredForBelowItsOwnIssue runs three levels: the root, a child and a grandchild.
+// The architect of the child answers for the grandchild's workers while the grandchild's own does not run.
+func TestAFailedArchitectTellsTheWorkersItAnsweredForBelowItsOwnIssue(t *testing.T) {
+	t.Parallel()
+	const root, child, grandchild = "LEGION-208", "LEGION-209", "LEGION-210"
+	architect := func(issue string) string { return string(taskWorkerToken(t, issue, claim.RoleArchitect)) }
+	tester := func(issue string) string { return string(taskWorkerToken(t, issue, claim.RoleTester)) }
+	message := func(failed, owner string) string {
+		return failed + "'s own architect failed. Until it runs again, send what you would ask it to notifications.role." + architect(owner) + "."
+	}
+	for _, tc := range []struct {
+		name string
+		// the state of the grandchild's own architect; empty where it never had one
+		own     supervise.ClaimState
+		workers []string
+		fails   []string
+		told    map[string][]string
+		above   map[string]int // the notices to the architect above, by the issue whose architect failed
+	}{
+		{name: "the grandchild's architect fails, then the child's, before the first message goes out", own: supervise.StateFailed, workers: []string{grandchild},
+			fails: []string{grandchild, child}, told: map[string][]string{tester(grandchild): {message(grandchild, child), message(child, root)}}},
+		{name: "the grandchild never had an architect of its own", workers: []string{grandchild},
+			fails: []string{child}, told: map[string][]string{tester(grandchild): {message(child, root)}}},
+		{name: "a worker on each of the two issues", workers: []string{child, grandchild},
+			fails: []string{child}, told: map[string][]string{tester(child): {message(child, root)}, tester(grandchild): {message(child, root)}}},
+		{name: "the grandchild's own architect runs", own: supervise.StateIdle, workers: []string{grandchild},
+			fails: []string{child}, above: map[string]int{child: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			parents := map[string]*string{child: new(root), grandchild: new(child)}
+			ranks := map[string]string{root: "U", child: "V", grandchild: "W"}
+			for _, key := range []string{root, child, grandchild} {
+				seedAt(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: parents[key],
+					Project: "LEGION", Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: ranks[key]}, phase.Testing)
+			}
+			own := map[string]supervise.ClaimState{root: supervise.StateIdle, child: supervise.StateIdle, grandchild: tc.own}
+			for _, key := range []string{root, child, grandchild} {
+				if own[key] != "" {
+					seedTreeArchitect(t, pool, root, key, own[key])
+				}
+			}
+			for _, key := range tc.workers {
+				seedFailedOwnerWorker(t, pool, root, key, liveWorker(claim.RoleTester, supervise.StateIdle))
+			}
+			for _, key := range tc.fails {
+				if _, err := pool.Exec(t.Context(), `update claims set state = 'failed' where token = $1`, architect(key)); err != nil {
+					t.Fatalf("fail the architect of %s: %v", key, err)
+				}
+				failed := intake.ClaimFailed{Issue: key, Role: claim.RoleArchitect, Reason: "its relaunches ran out", Cause: supervise.CauseDied}
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "architect-failed-"+key, failed,
+					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+					t.Fatalf("ApplyFact the failed architect of %s: %v", key, err)
+				}
+			}
+			got := map[string][]string{}
+			for _, key := range []string{child, grandchild} {
+				for _, payload := range outboxStrings(t, pool, `select payload::text from outbox where kind = 'role_message' and issue = $1 order by id`, key) {
+					var sent record.RoleMessage
+					if err := json.Unmarshal([]byte(payload), &sent); err != nil {
+						t.Fatalf("decode the role message %s: %v", payload, err)
+					}
+					if sent.Role != tester(key) {
+						t.Errorf("a message to %s is queued on %s: the outbox keeps the order of a role's messages by the issue", sent.Role, key)
+					}
+					got[sent.Role] = append(got[sent.Role], sent.Body)
+				}
+			}
+			want := tc.told
+			if want == nil {
+				want = map[string][]string{}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the messages to roles, oldest first = %q, want %q", got, want)
+			}
+			for _, key := range tc.fails {
+				if notices := noticesOfKind(t, pool, key, "worker-died"); len(notices) != tc.above[key] {
+					t.Errorf("the architect above %s was told %+v, want %d", key, notices, tc.above[key])
+				}
+			}
+		})
+	}
+}
+
+func seedTreeArchitect(t *testing.T, pool *pgxpool.Pool, tree, issue string, state supervise.ClaimState) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, process_ended_generation)
+		values ($1, 'legion', $2, $3, 'architect', 1, $4, '', $5, 0, 0, 0, 0, 0)`,
+		string(taskWorkerToken(t, issue, claim.RoleArchitect)), tree, issue, "session-of-the-architect-of-"+issue, string(state)); err != nil {
+		t.Fatalf("seed the architect of %s: %v", issue, err)
+	}
 }
 
 func roleMessagesOn(t *testing.T, pool *pgxpool.Pool, issue string) map[string]string {
