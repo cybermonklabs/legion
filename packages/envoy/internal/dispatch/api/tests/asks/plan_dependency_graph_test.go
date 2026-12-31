@@ -1567,15 +1567,14 @@ func (w protectedMergeWaiters) passWithoutCommit(t *testing.T, task string) {
 		report.Facts{Summary: "Wrote the notes"}), http.StatusOK)
 }
 
-// R40: a planned merge whose task passes with no commit and names no pull request merges nothing.
-// Task readiness takes that pass as the task's delivery (workflowstore's issueDelivery), so
-// qualified's task starts on the other planned merge alone, once both have settled, in either
-// order: until the writer reports, its merge is unfinished, not unchanged, and holds the wait.
-// The unchanged task leaves no pull request on the producer. Whole-issue admission keeps the
-// planned merge owed (store.IssueBlockerDeliveryJoin) until the producer's verified close, so
-// whole stays held with the producer among its blockers. The first task is a writer that merges:
-// a task that produces work must report a commit.
-func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndHoldsAdmission(t *testing.T) {
+// R40: a planned merge whose task passes with no commit and names no pull request merges nothing,
+// and needs no protected write. Task readiness (workflowstore's issueDelivery) and whole-issue
+// admission (store.IssueBlockerDeliveryJoin) both take that pass as the task's delivery, so both
+// waiters start on the other planned merge alone, once both have settled, in either order: until
+// the writer reports, its merge is unfinished, not unchanged, and holds both. The unchanged task
+// leaves no pull request on the producer. The first task is a writer that merges: a task that
+// produces work must report a commit.
+func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndAdmission(t *testing.T) {
 	for _, unchangedFirst := range []bool{true, false} {
 		name := "unchanged work settles last"
 		if unchangedFirst {
@@ -1597,27 +1596,48 @@ func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndHoldsAdmissio
 			}
 			if unchangedFirst {
 				w.passWithoutCommit(t, "first")
-				w.Check(t, w.qualified)
+				w.requireWaiting(t)
 				deliver()
 			} else {
 				deliver()
-				w.Check(t, w.qualified)
+				w.requireWaiting(t)
 				w.passWithoutCommit(t, "first")
 			}
-			w.Check(t, w.qualified, secondMerge)
-			if inputs := testserver.ReadDependencyWorkflow(t, w.qualified.TaskWorkflowRig).Tasks[0].DependencyInputs; inputs[0].Evidence != evidence {
-				t.Fatalf("%s used evidence %+v, want the finalization event %s", w.qualified.Issue.Key, inputs, evidence)
-			}
+			w.requireReleased(t, []string{secondMerge}, []string{evidence})
 			if pulls := testserver.ReadDependencyWorkflow(t, w.producer.TaskWorkflowRig).PullRequests; len(pulls) != 1 || pulls[0].Number != 71 {
 				t.Fatalf("%s holds pull requests %+v, want only the second task's #71", w.producer.Issue.Key, pulls)
 			}
-			held := testserver.ReadDependencyWorkflow(t, w.whole.TaskWorkflowRig).Admission
-			if held.Eligible || !slices.Contains(held.BlockedBy, w.producer.Issue.Key) {
-				t.Fatalf("%s admission = %+v with the writer's planned merge merging nothing, want held by %s",
-					w.whole.Issue.Key, held, w.producer.Issue.Key)
-			}
 		})
 	}
+}
+
+// R40 takes an unchanged pass as delivery only while the inputs it ran on stand. Each blocker of
+// an issue is an input of every one of its tasks, so a blocker the producer gains after the
+// writer's pass takes the pass back, even a verified-closed one: task readiness holds the writer's
+// merge again, and whole-issue admission (store.IssueBlockerDeliveryJoin) holds with it.
+func TestPlanDependencyAnUnchangedPassHoldsAgainWhenItsIssueGainsABlocker(t *testing.T) {
+	tour := testserver.NewRouteTour(t)
+	w := newProtectedMergeWaiters(t, tour)
+	writer, second := apitest.GraphTask("first"), apitest.GraphTask("second")
+	writer["role"], writer["merges"], second["merges"] = "writer", true, true
+	apitest.WantStatus(t, "select a merging writer before the second merge", tour.Serve(w.producer.Selection(t, uuid.NewString(), 3, writer, second)),
+		http.StatusOK)
+	w.passWithoutCommit(t, "first")
+	secondHead, secondMerge := apitest.DeliveryHeadSHA(71), strings.Repeat("e", 40)
+	w.report(t, "second", 71, secondHead)
+	w.land(t, 71, secondHead, "main", secondMerge, true)
+	w.requireReleased(t, []string{secondMerge}, []string{w.requireOutcome(t, 71, true)})
+	blocker := testserver.NewDependencyPlanIssue(t, tour, "work")
+	apitest.WantStatus(t, "close the producer's new blocker", blocker.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]string{"status": "done"}), http.StatusOK)
+	apitest.SeedExec(t, tour.Database, "record the blocker's close as verified", `
+		update events set payload = payload || jsonb_build_object(
+			'close', jsonb_build_object('disposition', 'verified', 'request_id', $2::text, 'actor', actor))
+		where id = (select id from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1)`,
+		blocker.Issue.Key, uuid.NewString())
+	apitest.WantStatus(t, "hold the producer on it", w.producer.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string][]string{"blocked_by": {blocker.Issue.Key}}), http.StatusOK)
+	w.requireWaiting(t)
 }
 
 // R40: with only unchanged work no task delivers a change, so the whole-issue wait needs the
@@ -1894,6 +1914,110 @@ func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {
 	body["dependency_inputs"] = slot.DependencyInputs
 	apitest.WantStatus(t, "the verified close lets the parent take the waiting task",
 		parent.Call(t, http.MethodPost, "/tasks/wait/take", parent.Daemon, body), http.StatusOK)
+}
+
+// v-merge: the parent's independent work delivers through its own protected merge while its
+// child is open, and the open child does not hold that merge. The parent task that needs the
+// child waits for the child's verified close, and that merge alone does not close the parent.
+// The parent closes verified once, after the child's verified close and the waiting task's work.
+func TestIndependentParentWorkDeliversWhileItsChildIsOpen(t *testing.T) {
+	childClose := testserver.NewCloseRig(t, "VNKID")
+	tour := childClose.RouteTour
+	const parentProject = "VNPAR"
+	parentIssue := testserver.IssueInRepository(t, tour.Handler, parentProject, apitest.CloseRepo, "The parent of an open child")
+	parentDaemon := testserver.NewBrokerCaller(t)
+	tour.BrokerSays("a-close-daemon-token-"+parentProject, testserver.LiveDaemonTokenOf(parentDaemon.Jkt, parentProject))
+	closed := testserver.CloseRig{RouteTour: tour, Project: parentProject, Issue: parentIssue.Key,
+		Daemon: testserver.TourCaller{Token: "a-close-daemon-token-" + parentProject, Broker: parentDaemon}}
+	parent := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: parentIssue.Key}, Daemon: closed.Daemon}
+	child := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: childClose.Issue}, Daemon: childClose.Daemon}
+	childIssue := child.Issue
+	apitest.WantStatus(t, "attach the child", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]string{"parent": parentIssue.Key}), http.StatusOK)
+	delegate := apitest.GraphTask("delegate")
+	delegate["child_issue"] = childIssue.Key
+	parent.SetPlan(t, delegate, apitest.GraphTask("wait", "delegate"),
+		map[string]any{"id": "ship", "role": "implementer", "merges": true})
+	child.SetPlan(t, apitest.GraphTask("work"))
+	for _, project := range []string{childClose.Project, parentProject} {
+		apitest.PublishGatedSteps(t, tour.Handler, project, []string{})
+	}
+	childClose.Verification(t, apitest.CloseDocumentCheck)
+
+	waiter := func() workflowstore.TaskSlot {
+		t.Helper()
+		for _, slot := range testserver.ReadDependencyWorkflow(t, parent).Tasks {
+			if slot.ID == "wait" {
+				return slot
+			}
+		}
+		t.Fatal("the waiting parent task is absent")
+		return workflowstore.TaskSlot{}
+	}
+	requireParentOpen := func(label string) {
+		t.Helper()
+		if slot := waiter(); slot.Ready || slot.Attempt != "" {
+			t.Fatalf("%s: the parent task that needs the child did not wait: %+v", label, slot)
+		}
+		testserver.WantCloseRefused(t, closed.Close(t, closed.Daemon, uuid.NewString(), closed.Revision(t)), apicode.CloseChildOpen, childIssue.Key)
+		if closed.Status(t) == "done" || closed.Events(t, "issue.closed") != 0 {
+			t.Fatalf("%s: the parent closed while its child is open", label)
+		}
+	}
+
+	ship := uuid.NewString()
+	closed.SeedAttempt(t, "ship", ship, uuid.NewString(), `{"repository":"`+apitest.CloseRepo+`","number":70}`)
+	closed.ProtectedMerge(t, 70)
+	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), tour.Database.Pool, closed.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempt := workflow.Attempt(ship); attempt == nil || !attempt.Delivered {
+		t.Fatalf("the parent's independent work did not deliver while its child is open: %+v", attempt)
+	}
+	requireParentOpen("after the parent's protected merge")
+	state := closed.CloseState(t, closed.Daemon)
+	for _, blocker := range state.Blockers {
+		if slices.Contains(blocker.Keys, "ship") {
+			t.Fatalf("the open child held the parent's delivered merge: %+v", state.Blockers)
+		}
+	}
+
+	team := uuid.NewString()
+	work := child.Take(t, "work", team)
+	worker := child.Worker(t, "session-open-child-work")
+	apitest.WantStatus(t, "accept the child's report", child.Submit(t, work, child.Confirm(t, work, team, worker), worker,
+		report.Facts{Summary: "Finished document work", Commit: apitest.MergeCommit, Body: "{}"}), http.StatusOK)
+	childClose.Record(t, "d1", "pass", apitest.MergeCommit)
+	childClose.PassStands(t, "d1", model.PassStandsYes)
+	requireParentOpen("after the child's work merged and passed")
+	testserver.WantClosed(t, childClose.Close(t, childClose.Daemon, uuid.NewString(), childClose.Revision(t)), core.CloseOutcomeClosedForTest)
+
+	slot := waiter()
+	if !slot.Ready || len(slot.DependencyInputs) != 1 || slot.DependencyInputs[0].Issue != childIssue.Key {
+		t.Fatalf("the child's verified close did not release the waiting parent task: %+v", slot)
+	}
+	if closed.Status(t) == "done" || closed.Events(t, "issue.closed") != 0 {
+		t.Fatal("the child's close closed the parent before its waiting task finished")
+	}
+	body := apitest.TakeTaskBody(team, uuid.NewString(), slot.ReadinessRevision)
+	body["dependency_inputs"] = slot.DependencyInputs
+	wait := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the released parent task",
+		parent.Call(t, http.MethodPost, "/tasks/wait/take", parent.Daemon, body), http.StatusOK)).Attempt
+	waitWorker := parent.Worker(t, "session-released-parent-task")
+	apitest.WantStatus(t, "accept the released parent task's report", parent.Submit(t, wait, parent.Confirm(t, wait, team, waitWorker), waitWorker,
+		report.Facts{Summary: "Used the child's verified result", Commit: apitest.MergeCommit, Body: "{}"}), http.StatusOK)
+
+	request := uuid.NewString()
+	revision := closed.Revision(t)
+	testserver.WantClosed(t, closed.Close(t, closed.Daemon, request, revision), core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, closed.Close(t, closed.Daemon, request, revision), core.CloseOutcomeClosedForTest)
+	mark := closed.ClosedMark(t)
+	if mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request ||
+		closed.Events(t, "issue.closed") != 1 || closed.CloseRecords(t) == 0 {
+		t.Fatalf("the parent close mark is %+v with %d close events, want one verified close for request %s",
+			mark, closed.Events(t, "issue.closed"), request)
+	}
 }
 
 // TestRemovingAChildViewKeepsItsAgreedCheckRequired: the parent's plan binds an existing child

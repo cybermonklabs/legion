@@ -166,7 +166,7 @@
     },
     {
       "name": "a session's program says which mail paths it can run",
-      "about": "A host that names the mail paths its program can run sends them as envoy_paths, joined by one space, and the answer's envoy_path is the path of the session, which the token carries. A trade of a client that was given no paths sends no envoy_paths parameter at all, which is every entry here but these three.",
+      "about": "A host that names the mail paths its program can run sends them as envoy_paths, joined by one space, and the answer's envoy_path is the path of the session, which the token carries. Beside them the client always sends envoy_member with the value true: it knows the word member in the rights of its token, and only such a request is answered it. The word is full where the person behind the session sees every public project and limited where they see only the projects that name them. A trade of a client that was given no paths sends neither parameter, which is every entry here but these four.",
       "subject": {
         "kind": "kubernetes-projected-file",
         "token": "projected.service.account.token",
@@ -179,7 +179,8 @@
         "subject_token": "${subject_token}",
         "subject_token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account",
         "session": "${session}",
-        "envoy_paths": "legacy native"
+        "envoy_paths": "legacy native",
+        "envoy_member": "true"
       },
       "proof": {
         "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
@@ -193,7 +194,16 @@
           "token_type": "DPoP",
           "expires_in": 900,
           "envoy_path": "native",
-          "envoy_path_place": 0
+          "envoy_path_place": 0,
+          "authority": {
+            "scope": "named",
+            "read_only": false,
+            "approve_only": false,
+            "projects": ["EXAMPLE"],
+            "binding_generation": 0,
+            "on_behalf_of": "person:ada@example.com",
+            "member": "limited"
+          }
         }
       },
       "expect": {
@@ -204,7 +214,16 @@
           "expires_in": 900,
           "credential_id": "",
           "envoy_path": "native",
-          "envoy_path_place": 0
+          "envoy_path_place": 0,
+          "authority": {
+            "scope": "named",
+            "read_only": false,
+            "approve_only": false,
+            "projects": ["EXAMPLE"],
+            "binding_generation": 0,
+            "on_behalf_of": "person:ada@example.com",
+            "member": "limited"
+          }
         }
       }
     },
@@ -224,6 +243,7 @@
         "subject_token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account",
         "session": "${session}",
         "envoy_paths": "legacy native",
+        "envoy_member": "true",
         "envoy_replaces": "example-session-2 example-session-1"
       },
       "proof": {
@@ -268,7 +288,8 @@
         "subject_token": "${subject_token}",
         "subject_token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account",
         "session": "${session}",
-        "envoy_paths": "legacy native"
+        "envoy_paths": "legacy native",
+        "envoy_member": "true"
       },
       "proof": {
         "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
@@ -314,7 +335,8 @@
         "subject_token": "${subject_token}",
         "subject_token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account",
         "session": "${session}",
-        "envoy_paths": "legacy native"
+        "envoy_paths": "legacy native",
+        "envoy_member": "true"
       },
       "proof": {
         "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
