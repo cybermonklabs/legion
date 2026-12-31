@@ -58,6 +58,7 @@ import {
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
+import { everyComment } from "./comment-pages";
 import { noteDispatchTime } from "./dispatch-clock";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -1827,20 +1828,15 @@ export class DispatchApiClient {
     await this.send(askFollowerRequest(id, sessionId), bounds);
   }
 
-  async listComments(
-    key: string,
-    artifact?: string,
-    press?: NamedPress
-  ): Promise<CommentWithTrees[]> {
-    const answer = await this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueComments,
-      { key },
-      { artifact },
-      press
+  listComments(key: string, artifact?: string, press?: NamedPress): Promise<CommentWithTrees[]> {
+    return everyComment((page) =>
+      this.#inboxRead(
+        DISPATCH_TIMING_GET_ROUTES.issueComments,
+        { key },
+        { artifact, ...page },
+        page.offset === 0 ? press : undefined
+      )
     );
-    return Array.isArray(answer)
-      ? answer
-      : (answer.threads ?? []).flatMap(({ comment, replies }) => [comment, ...(replies ?? [])]);
   }
 
   async listCommentThreads(
@@ -2257,8 +2253,9 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/collaborators", { key });
   }
 
-  getReferenceTargets(refs: readonly string[]) {
-    return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
+  async getReferenceTargets(refs: readonly string[]) {
+    const { items } = await this.read("/api/v2/reference-targets", {}, { ref: [...refs] });
+    return { targets: items };
   }
 
   #referenceReadsRouteAbsent = false;

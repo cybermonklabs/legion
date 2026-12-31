@@ -35,7 +35,10 @@ async function copy(
     [`/api/v1/issues/${KEY}`]: { created_by: SESSION, key: KEY, status: "triage", title: "Demo" },
     [`/api/v1/issues/${KEY}/artifacts`]: [],
     [`/api/v1/issues/${KEY}/asks?thread=1`]: source.asks ?? [],
-    [`/api/v1/issues/${KEY}/comments`]: source.comments ?? [],
+    [`/api/v2/issues/${KEY}/comments?limit=200&offset=0`]: {
+      items: source.comments ?? [],
+      total: source.comments?.length ?? 0,
+    },
     [`/api/v1/issues/${KEY}/messages`]: [],
   };
   writeFileSync(join(dir, "reads.json"), JSON.stringify(reads));

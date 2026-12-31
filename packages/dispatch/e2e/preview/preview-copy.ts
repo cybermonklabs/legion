@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
+import { everyComment } from "../../web/src/api/comment-pages";
 import type { Result } from "../../web/src/api/paths";
 import type { Actor } from "../../web/src/api/types";
 
@@ -8,7 +9,7 @@ type Writer = { login: string } | { as: "agent"; actor: Actor };
 
 type Row<T> = Extract<T, readonly unknown[]>[number];
 type Issue = Result<"/api/v1/issues/{key}", "get">;
-type Comment = Row<Result<"/api/v1/issues/{key}/comments", "get">>;
+type Comment = Row<Result<"/api/v2/issues/{key}/comments", "get">["items"]>;
 type Ask = Row<Result<"/api/v1/issues/{key}/asks", "get">>;
 type Artifact = Result<"/api/v1/issues/{key}/artifacts", "get">[number];
 type Thread = Row<Result<"/api/v1/issues/{key}/messages", "get">>;
@@ -65,11 +66,11 @@ function checkScope(): void {
   }
 }
 
-async function prod<T>(path: string): Promise<T> {
+async function prod<T>(path: string, version: "v1" | "v2" = "v1"): Promise<T> {
   const named = /^issues\/([A-Z][A-Z0-9]*)-[0-9]+/.exec(path);
   if (named && !scope.public_projects.includes(named[1]))
     throw new ScopeRefused(`a read of ${path} names project ${named[1]}`);
-  const child = Bun.spawn(["dispatch", "api", "--path", `/api/v1/${path}`], {
+  const child = Bun.spawn(["dispatch", "api", "--path", `/api/${version}/${path}`], {
     stderr: "pipe",
     stdin: "ignore",
     stdout: "pipe",
@@ -238,7 +239,12 @@ async function copyIssue(key: string): Promise<void> {
   const t = tally(key);
   const issue = await prod<Issue>(`issues/${key}`);
   const [comments, asks, artifacts, threads] = await Promise.all([
-    prod<Comment[]>(`issues/${key}/comments`),
+    everyComment(({ limit, offset }) =>
+      prod<Result<"/api/v2/issues/{key}/comments", "get">>(
+        `issues/${key}/comments?limit=${limit}&offset=${offset}`,
+        "v2"
+      )
+    ),
     prod<Ask[]>(`issues/${key}/asks?thread=1`),
     prod<Artifact[]>(`issues/${key}/artifacts`),
     prod<Thread[]>(`issues/${key}/messages`),

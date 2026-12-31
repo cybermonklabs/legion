@@ -4,7 +4,8 @@
 import { DisplayTreeSchema } from "@legion/contracts";
 import type { APIResponse, Locator, Page, Route } from "@playwright/test";
 
-import type { Actor, IssueCoverage, IssueDecisions, ReferenceTargets } from "../web/src/api/types";
+import type { Result } from "../web/src/api/paths";
+import type { Actor, IssueCoverage, IssueDecisions } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import {
@@ -955,7 +956,7 @@ test("a row drawn from its fallback parse keeps its body container when referenc
       await route.continue({ headers });
     });
     const coverageResponse = answerTo(page, "GET", coveragePath);
-    const targetsPath = "/api/v1/reference-targets";
+    const targetsPath = "/api/v2/reference-targets";
     const release = Promise.withResolvers<void>();
     const targets = Promise.withResolvers<{ response: APIResponse; route: Route }>();
     const issueReference = buildDispatchReference({ key: seeded.key, kind: "issue" });
@@ -985,8 +986,8 @@ test("a row drawn from its fallback parse keeps its body container when referenc
       const { response, route } = await targets.promise;
       expect(route.request().headers()["dispatch-trees"]).toBe("1");
       expect(response.status()).toBe(200);
-      const answered = (await response.json()) as ReferenceTargets;
-      const supplied = (answered.targets ?? []).filter((target) => target.ref === reference);
+      const answered = (await response.json()) as Result<"/api/v2/reference-targets", "get">;
+      const supplied = (answered.items ?? []).filter((target) => target.ref === reference);
       expect(supplied, "the held response did not contain the seeded target").toHaveLength(1);
       expect(supplied[0]?.gone).toBe(false);
       const serverTree = DisplayTreeSchema.parse(supplied[0]?.text_tree);

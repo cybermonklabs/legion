@@ -451,11 +451,14 @@ async function scriptedModel(): Promise<never> {
   return Promise.withResolvers<never>().promise;
 }
 
-function commentAuthor(comments: unknown, wanted: string): Record<string, string | boolean | null> {
+function commentAuthor(
+  comments: readonly unknown[],
+  wanted: string
+): Record<string, string | boolean | null> {
   const read = (value: unknown, name: string): unknown =>
     typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
   const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
-  const found = (Array.isArray(comments) ? comments : []).find((each) =>
+  const found = comments.find((each) =>
     String(read(each, "body") ?? "").includes(wanted)
   );
   const author = read(found, "author");
@@ -744,11 +747,23 @@ async function main(): Promise<void> {
       const wanted = words.join(" ");
       if (issue === "" || wanted === "")
         throw new Unreadable("comment-find needs an issue and a text");
-      const answer = await call(
-        "GET",
-        dispatch(`/api/v1/issues/${encodeURIComponent(issue)}/comments`)
-      );
-      print({ ...flat(answer), ...commentAuthor(answer.body, wanted) });
+      const comments: unknown[] = [];
+      let answer: Answer;
+      let page: readonly unknown[];
+      do {
+        answer = await call(
+          "GET",
+          dispatch(
+            `/api/v2/issues/${encodeURIComponent(issue)}/comments?limit=200&offset=${comments.length}`
+          )
+        );
+        const { body } = answer;
+        const items: unknown =
+          typeof body === "object" && body !== null ? Reflect.get(body, "items") : undefined;
+        page = Array.isArray(items) ? items : [];
+        comments.push(...page);
+      } while (page.length === 200);
+      print({ ...flat(answer), ...commentAuthor(comments, wanted) });
       return;
     }
     case "receive": {

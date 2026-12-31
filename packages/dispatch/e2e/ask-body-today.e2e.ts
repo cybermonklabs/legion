@@ -1166,7 +1166,7 @@ function getPaths(traffic: ApiRequests): string[] {
 function referenceTargetReads(traffic: ApiRequests): string[][] {
   return traffic.requests.flatMap(({ method, path }) => {
     const sent = new URL(path, "http://ask-body.test");
-    return method === "GET" && sent.pathname === "/api/v1/reference-targets"
+    return method === "GET" && sent.pathname === "/api/v2/reference-targets"
       ? [sent.searchParams.getAll("ref").sort()]
       : [];
   });
@@ -1416,7 +1416,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (specSurface && path === askRead(data.decisions.person)) return true;
     if (decisionsRead !== undefined) {
       if (path === decisionsRead) return true;
-      if (sent.pathname === `${api}/reference-targets`) return true;
+      if (sent.pathname === "/api/v2/reference-targets") return true;
       const target = sent.searchParams.get("to");
       if (
         sent.pathname === `${api}/references` &&

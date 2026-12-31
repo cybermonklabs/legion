@@ -9,6 +9,7 @@ import {
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
+import { everyComment } from "../web/src/api/comment-pages";
 import {
   type Answer,
   type Body,
@@ -906,22 +907,18 @@ export function getCommentHistory(id: string, options: ApiOptions = {}) {
   return get("/api/v1/comments/{id}/history", { params: { id } }, options);
 }
 
-export async function listComments(
+export function listComments(
   issue: string,
   artifact: string | undefined = undefined,
   options: ApiOptions = {}
 ) {
-  const answered = await get(
-    "/api/v1/issues/{key}/comments",
-    { params: { key: issue }, query: { artifact } },
-    options
+  return everyComment((page) =>
+    get(
+      "/api/v2/issues/{key}/comments",
+      { params: { key: issue }, query: { artifact, ...page } },
+      options
+    )
   );
-  if (!Array.isArray(answered)) {
-    throw new Error(
-      "GET /api/v1/issues/{key}/comments answered a page where the whole list was asked for"
-    );
-  }
-  return answered;
 }
 
 export function getComment(id: string, options: ApiOptions = {}) {

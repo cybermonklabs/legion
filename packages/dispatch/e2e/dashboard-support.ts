@@ -145,9 +145,9 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
       return query === "state=open";
     case "/api/v1/me/replies":
       return query === `issue=${seed.key}&state=unread`;
-    case `${issue}/comments`:
-      return query === `artifact=${seed.decisionsDocumentId}`;
-    case "/api/v1/reference-targets":
+    case `/api/v2/issues/${seed.key}/comments`:
+      return query === `artifact=${seed.decisionsDocumentId}&limit=200&offset=0`;
+    case "/api/v2/reference-targets":
       return true;
     case `${issue}/tree`:
       return seed.holds.treeRead;
@@ -207,10 +207,11 @@ export function olderOf(rounds: RoundIds, step: Step): readonly string[] {
 
 function expectIssueReadsOnce(reads: ApiRequests, key: string): void {
   const issue = `/api/v1/issues/${key}`;
+  const comments = `/api/v2/issues/${key}/comments`;
   const sent = new Map<string, number>();
   for (const read of reads.requests) {
     const { pathname } = new URL(read.path, "http://dashboard");
-    if (pathname !== issue && !pathname.startsWith(`${issue}/`)) continue;
+    if (![issue, comments].includes(pathname) && !pathname.startsWith(`${issue}/`)) continue;
     const group = `${read.method} ${read.path}`;
     sent.set(group, (sent.get(group) ?? 0) + 1);
   }

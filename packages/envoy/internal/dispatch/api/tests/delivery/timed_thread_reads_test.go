@@ -30,6 +30,7 @@ func TestTheInboxThreadReadsAnswerATimingIDThroughTheServersRoutes(t *testing.T)
 	for _, read := range []struct{ name, target string }{
 		{"comment thread", "/api/v1/comments/" + comment.ID},
 		{"issue message thread", "/api/v1/issues/" + issue.Key + "/messages/" + message.ID},
+		{"issue comments", "/api/v2/issues/" + issue.Key + "/comments?limit=200&offset=0"},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			before := len(apitest.AccessLines(t, logged))

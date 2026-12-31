@@ -1766,7 +1766,9 @@ test.each([
           verification_artifact_id: verification.id,
         } satisfies IssueCheckResults);
       }),
-      http.get("/api/v1/reference-targets", () => Response.json({ targets: [] }))
+      http.get("/api/v2/reference-targets", () =>
+        Response.json({ items: [], limit: 256, offset: 0, total: 0 })
+      )
     );
     const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
     client.setQueryData(legionIssueQuery(issue.key).queryKey, {

@@ -227,7 +227,7 @@ test("Details opens on the properties and holds no conversation @phone", async (
       const blocksRead = (url: string) =>
         url.includes("/api/v1/references?") && url.includes("kind=blocked_by");
       const titlesRead = (url: string) =>
-        url.includes("/api/v1/reference-targets?") && url.includes(threeRef);
+        url.includes("/api/v2/reference-targets?") && url.includes(threeRef);
       const githubRead = (url: string) => new URL(url).pathname.startsWith("/api/github/rest/");
       expect(urls.filter(blocksRead), "closed Details read what ONE blocks").toEqual([]);
       expect(urls.filter(titlesRead), "closed Details read its blockers' titles").toEqual([]);
@@ -2330,7 +2330,7 @@ test("a marked card that reaches Details after the reader's first act leaves Det
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const traffic = watchApiRequests(page);
-    const commentsRead = `/api/v1/issues/${key}/comments`;
+    const commentsRead = `/api/v2/issues/${key}/comments`;
     let held = 0;
     await page.route(
       (url) => url.pathname === commentsRead,
@@ -2366,20 +2366,11 @@ test("a marked card that reaches Details after the reader's first act leaves Det
     released.resolve();
     const response = await answered;
     expect(response.ok(), `the comments read answered ${response.status()}`).toBe(true);
-    const comments: unknown = await response.json();
-    if (Array.isArray(comments)) {
-      expect(comments).toEqual(
-        expect.arrayContaining([expect.objectContaining({ id: comment.id })])
-      );
-    } else {
-      expect(comments).toEqual(
-        expect.objectContaining({
-          threads: expect.arrayContaining([
-            expect.objectContaining({ comment: expect.objectContaining({ id: comment.id }) }),
-          ]),
-        })
-      );
-    }
+    expect(await response.json()).toEqual(
+      expect.objectContaining({
+        items: expect.arrayContaining([expect.objectContaining({ id: comment.id })]),
+      })
+    );
     await expectQueriesSettled(page, traffic, () => expect(placed).toBeFocused());
     await nextFrames(page);
     await expect(placed, "the late card took the reader's focus").toBeFocused();
@@ -2399,7 +2390,7 @@ test("History says the comments could not be read, in the drawer at a narrow wid
 }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { two } = seeded.keys;
-    await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
+    await page.route(`**/api/v2/issues/${two}/comments?**`, async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       return route.fulfill({
         json: { code: "FORBIDDEN", error: "this reader may not read the comments" },
@@ -2434,7 +2425,7 @@ test("History keeps the comments it read and says that their refresh failed, unt
     const { two } = seeded.keys;
     await createComment(two, { body: "Read before the failure." }, asPlanner);
     let refused = false;
-    await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
+    await page.route(`**/api/v2/issues/${two}/comments?**`, async (route) => {
       if (route.request().method() !== "GET" || !refused) return route.fallback();
       return route.fulfill({
         json: { code: "UNAVAILABLE", error: "the comments are down" },

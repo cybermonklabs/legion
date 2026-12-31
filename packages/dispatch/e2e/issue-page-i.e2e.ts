@@ -222,7 +222,7 @@ async function focusedRow(page: Page): Promise<string | null> {
 }
 
 const holdNamesUntil = (names: Promise<void>) => (page: Page) =>
-  page.route("**/api/v1/reference-targets?**", async (route) => {
+  page.route("**/api/v2/reference-targets?**", async (route) => {
     await names;
     await route.continue();
   });
@@ -4453,7 +4453,7 @@ test("a read that drops the focused row with no act of the reader's leaves the f
     await expectIssuePageDrawn(page);
     await focusRow(page, gone);
 
-    await page.route(`**/api/v1/issues/${seeded.key}/comments*`, async (route) => {
+    await page.route(`**/api/v2/issues/${seeded.key}/comments?**`, async (route) => {
       const answer = await route.fetch();
       const body = (await answer.json()) as unknown;
       const without = (list: readonly { readonly id?: string }[]) =>
