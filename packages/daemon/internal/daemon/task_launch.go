@@ -397,6 +397,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				launch.ProcessGeneration = 0
 			}
 		}
+		if launch.ProcessGeneration == c.Generation && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+			// The claim runs the start, so an earlier look that had no answer says nothing more.
+			w.unprovedEnds.Delete(launch.TaskLaunch)
+		}
 		if found && launch.EndedAt == nil && launch.ProcessGeneration == c.Generation && !c.ProcessEndedAt().IsZero() {
 			outside := isOutsideTaskLaunch(launch)
 			if outside {

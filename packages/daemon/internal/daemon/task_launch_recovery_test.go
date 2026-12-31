@@ -248,26 +248,35 @@ func TestAnOutsideStartThatStillGoesOnIsNotStopped(t *testing.T) {
 	}
 }
 
+func (r *outsideStart) workflow(now *time.Time) (*workflowRuntime, dispatch.WorkflowSnapshot) {
+	return &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, records: record.NewStore(), dispatchProject: "LEGION", projectID: r.project,
+			outbox: &outbox{supervisor: r.sup}, log: quietLogger(), now: func() time.Time { return *now }},
+		outsideBeforeReservationSnapshot(store.SavedTaskTake{Issue: r.launch.Issue, Task: r.launch.Task, TeamRun: r.launch.TeamRun, ReadinessRevision: 1}, true)
+}
+
+// notices returns how many notices the architect has, and the last one.
+func (r *outsideStart) notices() (count int, last string) {
+	r.t.Helper()
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*), coalesce(max(payload->>'reason'), '') from outbox where kind = 'notice' and issue = $1`,
+		custodyTestIssue).Scan(&count, &last); err != nil {
+		r.t.Fatal(err)
+	}
+	return count, last
+}
+
 // passesOver has the daemon look at the start again and again for twenty minutes. It returns the notices
 // that the architect has after ten minutes less a second, after ten and after twenty, and the last one.
 func (r *outsideStart) passesOver(start time.Time, look func(*workflowRuntime, dispatch.WorkflowSnapshot) error) (told []int, last string) {
 	r.t.Helper()
-	ctx := r.t.Context()
 	now := start
-	w := &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, records: record.NewStore(), dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}, log: quietLogger(), now: func() time.Time { return now }}
-	source := outsideBeforeReservationSnapshot(store.SavedTaskTake{Issue: r.launch.Issue, Task: r.launch.Task, TeamRun: r.launch.TeamRun, ReadinessRevision: 1}, true)
+	w, source := r.workflow(&now)
 	for _, after := range []time.Duration{0, 10*time.Minute - time.Second, 10 * time.Minute, 20 * time.Minute} {
 		now = start.Add(after)
 		if err := look(w, source); err == nil {
 			r.t.Fatalf("after %s a look settled the start", after)
 		}
-		var count int
-		if err := r.st.Pool().QueryRow(ctx, `select count(*), coalesce(max(payload->>'reason'), '') from outbox where kind = 'notice' and issue = $1`,
-			custodyTestIssue).Scan(&count, &last); err != nil {
-			r.t.Fatal(err)
-		}
-		if after > 0 {
+		count, reason := r.notices()
+		if last = reason; after > 0 {
 			told = append(told, count)
 		}
 	}
@@ -339,6 +348,47 @@ func TestTheArchitectHearsOnceOfAnEndThatStaysUnproved(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTheTimeOfAnUnprovedEndStartsAgainAfterTheAgentRan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newOutsideStart(t, supervise.StateWorking, 1)
+	if err := r.bind(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.launcher.answer = errors.New("the launcher is not connected")
+	start := time.Now().UTC().Truncate(time.Second)
+	now := start
+	w, source := r.workflow(&now)
+	if err := taskPass(ctx)(w, source); err == nil {
+		t.Fatal("control: the first look settled the start")
+	}
+	m, found := r.sup.Machine(r.launch.Claim)
+	if !found {
+		t.Fatal("the supervisor holds no machine of the claim")
+	}
+	if err := m.AdoptTaskProcess(ctx, 1, r.loc); err != nil {
+		t.Fatal(err)
+	}
+	now = start.Add(30 * time.Minute)
+	if err := taskPass(ctx)(w, source); err != nil {
+		t.Fatalf("a pass over the agent that runs: %v", err)
+	}
+	launch, _ := r.saved()
+	for _, after := range []time.Duration{0, 10*time.Minute - time.Second, 10 * time.Minute} {
+		now = start.Add(time.Hour + after)
+		if err := w.endReleasedTaskLaunch(ctx, launch); err == nil {
+			t.Fatal("control: the launcher proved the end of the agent")
+		}
+		want := 0
+		if after == 10*time.Minute {
+			want = 1
+		}
+		if told, last := r.notices(); told != want {
+			t.Errorf("%s after the first ask for the end of the agent the architect has %d notices, want %d: %s", after, told, want, last)
+		}
 	}
 }
 

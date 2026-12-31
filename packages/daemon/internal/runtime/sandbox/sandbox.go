@@ -913,6 +913,9 @@ func (r *Runtime) recordedPod(ctx context.Context, loc runtime.Locator) (*corev1
 	if err != nil {
 		return nil, err
 	}
+	if pod != nil && pod.UID == "" {
+		return nil, fmt.Errorf("the answer for the pod %s has no UID, so it is not the cluster's", loc.Sandbox.Name)
+	}
 	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
 		return nil, runtime.ErrPodGone
 	}

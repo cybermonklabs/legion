@@ -71,8 +71,11 @@ func TestAPodThatTheClusterNoLongerKnowsHasEndedItsTask(t *testing.T) {
 	loc := g.spawn(spec)
 	// A stop waits this long for a launcher that is not connected.
 	restarted := secondRuntime(t, g, func(o *Options) { o.BootTimeout = 100 * time.Millisecond })()
-	var unread, astray atomic.Bool
+	var unread, astray, signIn atomic.Bool
 	g.kube.PrependReactor("get", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if signIn.Load() {
+			return true, &corev1.Pod{}, nil
+		}
 		if astray.Load() {
 			return true, nil, apierrors.NewGenericServerResponse(http.StatusNotFound, "get", schema.GroupResource{Resource: "pods"}, loc.Sandbox.Name, "404 page not found", 0, true)
 		}
@@ -81,7 +84,7 @@ func TestAPodThatTheClusterNoLongerKnowsHasEndedItsTask(t *testing.T) {
 	want := func(state string, loc runtime.Locator, ended bool) {
 		t.Helper()
 		proven, err := restarted.TaskScopeEnd(g.ctx, loc, spec.Generation)
-		if proven != ended || (err != nil) != (unread.Load() || astray.Load()) {
+		if proven != ended || (err != nil) != (unread.Load() || astray.Load() || signIn.Load()) {
 			t.Errorf("%s: the end is proven %t with error %v, want %t", state, proven, err, ended)
 		}
 		if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); (err == nil) != ended {
@@ -92,6 +95,9 @@ func TestAPodThatTheClusterNoLongerKnowsHasEndedItsTask(t *testing.T) {
 	astray.Store(true)
 	want("a proxy answers 404 in the place of the cluster", loc, false)
 	astray.Store(false)
+	signIn.Store(true)
+	want("a proxy answers 200 with JSON that is no pod", loc, false)
+	signIn.Store(false)
 	earlier, sandbox := loc, *loc.Sandbox
 	sandbox.PodUID = "an-earlier-pod-of-the-name"
 	earlier.Sandbox, earlier.Incarnation = &sandbox, runtime.SandboxIncarnation(sandbox.PodUID, spec.Generation)
