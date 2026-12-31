@@ -24,6 +24,7 @@ if [ -n "$stamp" ]; then
   fi
   ((stamp / 1000 - (lead - 1) >= end)) || end=$((stamp / 1000 - (lead - 1)))
 fi
+if ((seconds == 1860)); then now=$(date +%s); fi
 left=$((end - now))
 export TEST_TIMEOUT=$((left > 1 ? left : 1))
 export LEGION_DEADLINE_END=$end
