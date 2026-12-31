@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -134,6 +135,73 @@ func TestARebuildAcrossAnInstallStoresTheServedSchemasWholeRender(t *testing.T) 
 	}
 	if stored := latestVersionMarkdown(t, service, id); strings.Count(stored, calloutKindDefault) != 2 {
 		t.Errorf("the rebuild stored %q, want both callouts in the installed schema's spelling", stored)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARebuildAcrossAnInstallStillResolvesAClosedIssuesAsk(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	before := pmdoc.ServedSchema()
+	requireRebuildResolvesAClosedIssuesAsk(t, func(service *Service) { installAtFirstWriteCheck(t, service) })
+	if pmdoc.ServedSchema() == before {
+		t.Fatal("no install overtook the rebuild")
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARebuildAcrossAnInstallTakesTheHeldBackEditThatTheInstalledSchemaAdmits(t *testing.T) {
+	const saved = ":::callout{#c1}\nInside.\n:::\n\nOutside paragraph.\n"
+	const edited = ":::callout{#c1}\nInside.\n:::\n\nOutside paragraph, edited.\n"
+	const listed = ":::callout{#c1}\nInside.\n\n- A held-back item.\n:::\n\nOutside paragraph, edited.\n"
+	for _, test := range []struct {
+		name             string
+		before, after    pmdoc.BlockContentRule
+		heldBackEditTook int
+	}{
+		{"an install that admits a list in a callout", pmdoc.BlockContentParagraphs, pmdoc.BlockContentBlocks, 1},
+		{"an install that refuses a list in a callout", pmdoc.BlockContentBlocks, pmdoc.BlockContentParagraphs, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, saved)
+			base := newProofHistory(t, 1).write(saved)
+			edit := newProofHistory(t, 2, base).write(edited)
+			heldBack := newProofHistory(t, 3, base, edit).write(listed)
+			persist := NewPgVersioned(database)
+			appendUpdates(t, persist, artifactID, base, edit)
+			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, heldBack); err != nil {
+				t.Fatalf("append the edit that the server holds back: %v", err)
+			}
+			service, held, _ := newUnloadableService(t, database)
+			held.broken.Store(true)
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutContentSchema(t, test.before))
+			installed := false
+			service.OnWriteSchemaCheckForTest(func() {
+				if !installed {
+					installed = true
+					if err := pmdoc.Install(pmdoctest.CalloutContentSchema(t, test.after)); err != nil {
+						t.Errorf("install the schema that overtakes the rebuild: %v", err)
+					}
+				}
+			})
+			testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+
+			report, _, err := rebuildDocument(t, service, artifactID, nil)
+			if err != nil || !installed {
+				t.Fatalf("the rebuild answered %v, installed %t; want it taken under the installed schema", err, installed)
+			}
+			requireSource(t, report, FromStoredUpdates, 1)
+			text, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the rebuilt document: %v", err)
+			}
+			if strings.Count(text, "Outside paragraph, edited.") != 1 {
+				t.Errorf("the rebuilt document reads %q, want the edit of the paragraph once", text)
+			}
+			if took := strings.Count(text, "A held-back item."); took != test.heldBackEditTook {
+				t.Errorf("the rebuilt document reads %q, which holds the held-back edit %d times, want %d", text, took, test.heldBackEditTook)
+			}
+		})
 	}
 }
 
