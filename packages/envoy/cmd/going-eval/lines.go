@@ -167,7 +167,7 @@ func (r lineRun) read(ctx context.Context, c eval.LineCase) eval.LineTry {
 		}
 		return result.Answers, nil
 	}
-	request := changeplan.Request{Words: c.Words, Person: "robin@example.com", Now: time.Now(), Issue: c.Page.Issue, Project: c.Page.Project}
+	request := changeplan.Request{Words: c.Words, Person: "robin@example.com", Now: time.Now(), Issue: c.Page.Issue, Project: c.Page.Project, Path: c.Page.Path}
 	reading, _ := changeplan.ReadLine(ctx, decide, request, func(doing, _ string, then func()) {
 		if recovered := recover(); recovered != nil {
 			mu.Lock()
