@@ -1217,7 +1217,8 @@ def check_test_image_tags(workflows, work):
     (work / "bin").mkdir()
     listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
     steps = listener["jobs"]["publish_test_images"]["steps"]
-    [source] = [s["run"] for s in steps if s.get("id") == "source"]
+    [source_step] = [s for s in steps if s.get("id") == "source"]
+    source = source_step["run"]
     [recipe_step] = [s for s in steps if s.get("id") == "recipes"]
     [publish_step] = [s for s in steps if s.get("name") == "Publish only commit-tagged test images"]
     publish = publish_step["run"]
@@ -1228,7 +1229,6 @@ def check_test_image_tags(workflows, work):
     digest = "sha256:" + "8" * 64
     postgres_digest = "sha256:" + "6" * 64
     dist_digest = "sha256:" + "7" * 64
-    index_digest = "sha256:" + hashlib.sha256(b"fixture index").hexdigest()
     root = work / "test-images"
     inputs = work / "test-image-inputs"
     downloaded = root / "oci"
@@ -1247,6 +1247,9 @@ def check_test_image_tags(workflows, work):
             )
         },
     }
+    def index_digest(image):
+        return "sha256:" + hashlib.sha256(f"fixture index {image}".encode()).hexdigest()
+
     def index_json(entry_digest):
         return json.dumps({"manifests": [{"digest": entry_digest}]}).encode()
 
@@ -1371,13 +1374,14 @@ if [ "${0##*/}" = skopeo ]; then
   [[ -d ${layout%/*} ]] || exit 98
 fi
 if [ "${0##*/}" = docker ]; then
+  last=${*: -1}
   case "$*" in
-    'buildx imagetools create --dry-run '*) printf '%s\\n' 'fixture index' ;;
+    'buildx imagetools create --dry-run '*) printf 'fixture index %s\\n' "${last%@*}" ;;
     *'inspect '*'ghcr.io/example/project-worker:test-'*) printf '%s\\n' "$WORKER_DIGEST" ;;
     *'inspect '*'ghcr.io/example/project/ci:test-'*) printf '%s\\n' "$DIGEST" ;;
     *'inspect '*'ghcr.io/example/project-dist:test-'*) printf '%s\\n' "$DIST_DIGEST" ;;
     *'inspect '*'ghcr.io/example/project/postgres-fixture:test-'*) printf '%s\\n' "$POSTGRES_DIGEST" ;;
-    'buildx imagetools inspect '*) printf '%s\\n' "$INDEX_DIGEST" ;;
+    'buildx imagetools inspect '*) printf 'sha256:%s\\n' "$(printf 'fixture index %s' "${last%:*}" | sha256sum | cut -d' ' -f1)" ;;
   esac
 fi
 """)
@@ -1385,7 +1389,7 @@ fi
     calls, layouts, summary, output = (root / name for name in ("calls", "layouts", "summary", "output"))
     env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
                LAYOUTS=str(layouts),
-               DIGEST=digest, INDEX_DIGEST=index_digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
+               DIGEST=digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
                POSTGRES_DIGEST=postgres_digest,
                DIST_DIGEST=dist_digest, DIST_FIXTURE_SHA=sha,
                GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY=repo,
@@ -1403,6 +1407,7 @@ fi
         ("all", "request", "", ""), ("all", "", "legion-v1.2.3", "legion-v1.2.3"),
         ("all", "request", "legion-v1.2.3", "legion-v1.2.3"), ("all", "", "legion-v1.2.3`", ""),
         ("all", f"Dispatch images · {old}", "", ""), ("dispatch", "", "", ""), ("dispatch", f"Test images · {old}", "", ""),
+        ("dispatch", "", "legion-v1.2.3", ""),
     ):
         output.unlink(missing_ok=True)
         summary.unlink(missing_ok=True)
@@ -1488,7 +1493,7 @@ fi
             image = f"ghcr.io/{repo}{'-' if name in ('worker', 'dist') else '/'}{name}"
             tag = f"{image}:test-{commit}"
             archived = {"dist": dist_digest, "postgres-fixture": postgres_digest}.get(name, digest)
-            stored = index_digest if len(entries) > 1 else archived
+            stored = index_digest(image) if len(entries) > 1 else archived
             if len(entries) > 1:
                 tags.add(tag)
             for archive, _ in entries:
@@ -1498,10 +1503,28 @@ fi
             assert f"`{tag}` → `{image}@{stored}`" in summary.read_text()
         writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
         assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
-        assert output.read_text() == f"envoy={index_digest}\nmerge_window={index_digest}\n", output.read_text()
+
+    def assert_signed(commit=selected):
+        published = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        build = f"https://github.example.invalid/{repo}/actions/runs/123"
+        context = {"github": {"repository": repo, "sha": current, "event": {"workflow_run": {"html_url": build, "run_attempt": 2}}},
+                   "steps": {source_step["id"]: {"outputs": {"commit": commit}}, publish_step["id"]: {"outputs": published}}}
+        outputs = {name: rendered(value, context) for name, value in listener["jobs"]["publish_test_images"]["outputs"].items()}
+        signer = listener["jobs"]["sign_test_images"]
+        context["needs"] = {"publish_test_images": {"result": "success", "outputs": outputs}}
+        context["env"] = {name: rendered(value, context) for name, value in signer["env"].items()}
+        signed = {}
+        for step in signer["steps"]:
+            given = {name: rendered(value, context) for name, value in step["with"].items()}
+            assert given["predicate-type"] == f"https://github.com/{repo}/test-image/v1", given
+            assert json.loads(given["predicate"]) == {"source": {"repository": repo, "commit": commit}, "build": build}, given
+            signed[given["subject-name"]] = given["subject-digest"]
+        assert signed == {image: index_digest(image) for image in (f"ghcr.io/{repo}/envoy", f"ghcr.io/{repo}/envoy-merge-window")}, signed
 
     assert_published(archives)
+    assert_signed()
     assert_published(("envoy", "envoy-merge-window"), requirements=dispatch_required)
+    assert_signed()
     assert_published(archives.keys() - {"dist"}, current, current_required)
     assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
     amd64, arm64 = [(inputs / archive).parent for archive, _ in archives["loadtest"]]

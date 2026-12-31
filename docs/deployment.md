@@ -529,8 +529,7 @@ The publisher uploads from those staged copies, including each required architec
 The PostgreSQL fixture uses `ghcr.io/cybermonklabs/legion/postgres-fixture`, separate from the NATS hub's `ci` package.
 Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
 
-To repair Dispatch while `main` cannot be released, put the repair on a branch on top of the release that production runs, and add `-f images=dispatch`.
-Every other update of Dispatch takes a release.
+To test a change of Dispatch alone, add `-f images=dispatch`.
 The run then builds and publishes Dispatch's two images alone: `envoy`, the server's, and `envoy-merge-window`, the merge window worker's.
 It skips every other image and the daemon's rollback check, so it needs no `rollback_target`.
 It does not check that Dispatch's own database can take the build or go back from it.
@@ -538,7 +537,8 @@ It does not check that Dispatch's own database can take the build or go back fro
 After each manual build, the publisher signs `envoy` and `envoy-merge-window` with a statement of the commit that they were built from.
 The certificate itself names the commit of `main` that the publisher ran from.
 The statement has its own type, so a check for a build of `main` still refuses a test image.
-Before such an image goes to production, read the commit and compare it with the head that was reviewed for the repair:
+They stay test images: production takes builds of `main` only.
+To read which commit a test image was built from:
 
 ```bash
 gh attestation verify "oci://ghcr.io/cybermonklabs/legion/envoy@<digest>" --repo cybermonklabs/legion \

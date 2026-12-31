@@ -696,6 +696,14 @@ jobs:
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
+      - &image_revision
+        name: Require the commit itself, not a tag's id
+        run: |
+          revision=$(git rev-parse HEAD)
+          if [[ $revision != "$RELEASE_SHA" ]]; then
+            echo "::error::The selected source $RELEASE_SHA is not a commit. The checkout is at $revision."
+            exit 1
+          fi
       - &image_buildx
         uses: &buildx_action docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with: &buildx_inputs
@@ -843,6 +851,7 @@ jobs:
       OCI_ARTIFACT: merge-window-image-oci
     steps:
       - *image_checkout
+      - *image_revision
       - *image_buildx
       - name: Build the merge window worker
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

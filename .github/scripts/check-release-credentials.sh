@@ -901,6 +901,12 @@ def triggers_of(doc: Mapping) -> list[str]:
     return []
 
 
+def holds_only(job: Mapping, scopes: dict[str, str]) -> bool:
+    return job.get("permissions") == scopes and "environment" not in job and not any(
+        OTHER_SECRET.search(text) for _, _, text in texts_of(job)
+    )
+
+
 def check_test_publisher(doc: Mapping, jobs: Mapping) -> None:
     on = doc.get("on", doc.get(True))
     trigger = on.get("workflow_run") if isinstance(on, Mapping) else None
@@ -918,9 +924,7 @@ def check_test_publisher(doc: Mapping, jobs: Mapping) -> None:
     if target is None:
         return
     job, line = target
-    if job.get("permissions") != {"actions": "read", "packages": "write"} or "environment" in job or any(
-        OTHER_SECRET.search(text) for _, _, text in texts_of(job)
-    ):
+    if not holds_only(job, {"actions": "read", "packages": "write"}):
         problem(LISTENER, line, f"job '{TEST_IMAGES}' must hold registry write and artifact read only, with no release environment or secret")
     for step in job.get("steps") or []:
         if isinstance(step, Mapping) and is_checkout(step):
@@ -929,14 +933,12 @@ def check_test_publisher(doc: Mapping, jobs: Mapping) -> None:
     signer = required_job(LISTENER, SIGN_TEST_IMAGES, "signs the Dispatch images of manual release builds")
     if signer is not None:
         job, line = signer
-        if job.get("permissions") != {"attestations": "write", "id-token": "write"} or "environment" in job or any(
-            OTHER_SECRET.search(text) for _, _, text in texts_of(job)
-        ):
+        if not holds_only(job, {"attestations": "write", "id-token": "write"}):
             problem(LISTENER, line, f"job '{SIGN_TEST_IMAGES}' must hold the signing scopes only, with no release environment or secret")
         steps = [step for step in job.get("steps") or [] if isinstance(step, Mapping)]
-        if (job.get("env") or {}).get("STATEMENT_TYPE") != TEST_IMAGE_STATEMENT or not steps or any(
+        if not steps or any(
             str(step.get("uses")).split("@")[0] != "actions/attest"
-            or (step.get("with") or {}).get("predicate-type") != "${{ env.STATEMENT_TYPE }}"
+            or (step.get("with") or {}).get("predicate-type") != TEST_IMAGE_STATEMENT
             for step in steps
         ):
             problem(LISTENER, line, f"job '{SIGN_TEST_IMAGES}' may only sign a statement of the type {TEST_IMAGE_STATEMENT}")

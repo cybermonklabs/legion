@@ -181,25 +181,22 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         for row in run.ledger("image-input"):
             self.assertEqual(row[2:4], (world.base_sha, world.base_sha))
 
-    def test_signed_test_images_name_the_commit_they_were_built_from(self):
-        jobs = load_workflow("release-envoy-listener.yaml")["jobs"]
-        job = jobs["sign_test_images"]
-        built = {"commit": "a" * 40, "envoy": "sha256:" + "1" * 64, "merge_window": "sha256:" + "2" * 64}
-        self.assertEqual(set(jobs["publish_test_images"]["outputs"]), set(built))
-        context = {"github": {"repository": "example/project", "sha": "b" * 40, "event": {"workflow_run": {
-                       "html_url": "https://github.example.invalid/example/project/actions/runs/123", "run_attempt": 2}}},
-                   "needs": {"publish_test_images": {"result": "success", "outputs": built}}}
-        context["env"] = {key: rendered(value, context) for key, value in job["env"].items()}
-        signed = {}
-        for step in job["steps"]:
-            inputs = {key: rendered(value, context) for key, value in step["with"].items()}
-            self.assertEqual(inputs["predicate-type"], "https://github.com/example/project/test-image/v1")
-            self.assertEqual(json.loads(inputs["predicate"]), {
-                "source": {"repository": "example/project", "commit": "a" * 40},
-                "build": "https://github.example.invalid/example/project/actions/runs/123/attempts/2"})
-            signed[inputs["subject-name"]] = inputs["subject-digest"]
-        self.assertEqual(signed, {"ghcr.io/example/project/envoy": built["envoy"],
-                                  "ghcr.io/example/project/envoy-merge-window": built["merge_window"]})
+    def test_a_dispatch_run_refuses_the_id_of_a_tag(self):
+        repo = self.work / "tagged"
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), "-c", "user.name=x", "-c", "user.email=x@example.invalid", *args], text=True).strip()
+        repo.mkdir()
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "source")
+        git("tag", "-a", "-m", "tag", "annotated")
+        commit, tag = git("rev-parse", "HEAD"), git("rev-parse", "annotated")
+        jobs = load_workflow("release.yaml")["jobs"]
+        for name in ("envoy_image_test", "merge_window_docker"):
+            step, = [step for step in jobs[name]["steps"] if step.get("name") == "Require the commit itself, not a tag's id"]
+            for selected, refused in ((commit, False), (tag, True)):
+                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=dict(os.environ, RELEASE_SHA=selected),
+                                        capture_output=True, text=True)
+                self.assertEqual((result.returncode != 0, f"{tag} is not a commit" in result.stdout), (refused, refused), result)
 
     def test_manual_publisher_requires_the_build_attempt_rollback_pass(self):
         job = load_workflow("release-envoy-listener.yaml")["jobs"]["publish_test_images"]

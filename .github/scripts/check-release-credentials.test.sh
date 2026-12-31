@@ -899,12 +899,10 @@ YAML
       attestations: write
       id-token: write
     cache-mode: none
-    env:
-      STATEMENT_TYPE: https://github.com/${{ github.repository }}/test-image/v1
     steps:
       - uses: actions/attest@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          predicate-type: ${{ env.STATEMENT_TYPE }}
+          predicate-type: https://github.com/${{ github.repository }}/test-image/v1
 YAML
   cat > "$dir/aws-provider.yaml" <<'YAML'
 name: AWS provider
@@ -2412,17 +2410,23 @@ check "rejects Git release permission in the test image publisher" "$(is "$statu
 check "names the excess scope" "$(contains "$out" "job 'publish_test_images' must hold registry write and artifact read only")"
 
 echo "case: the signer of the test images states their source and nothing else"
-signer=$'    permissions:\n      attestations: write\n      id-token: write\n    cache-mode: none\n    env:\n      STATEMENT_TYPE:'
+signer=$'    permissions:\n      attestations: write\n      id-token: write\n    cache-mode: none\n'
 root=$(fixture test-image-signer-scope)
 mutate "$root/$LISTENER" "$signer" "${signer/id-token: write/id-token: write$'\n'      packages: write}"
 run_check "$root"
 check "rejects registry write in the signer" "$(is "$status" 1)"
 check "names the signer's excess scope" "$(contains "$out" "job 'sign_test_images' must hold the signing scopes only")"
-root=$(fixture test-image-signer-provenance)
-mutate "$root/$LISTENER" $'        with:\n          predicate-type: ${{ env.STATEMENT_TYPE }}\n' ''
-run_check "$root"
-check "rejects a build provenance for a test image" "$(is "$status" 1)"
-check "names the statement the signer may make" "$(contains "$out" "job 'sign_test_images' may only sign a statement of the type")"
+statement=$'        with:\n          predicate-type: https://github.com/${{ github.repository }}/test-image/v1\n'
+planted=0
+for provenance in '' $'        with:\n          predicate-type: https://slsa.dev/provenance/v1\n' \
+  $'        env:\n          STATEMENT_TYPE: https://slsa.dev/provenance/v1\n        with:\n          predicate-type: ${{ env.STATEMENT_TYPE }}\n'; do
+  planted=$((planted + 1))
+  root=$(fixture "test-image-signer-provenance-$planted")
+  mutate "$root/$LISTENER" "$statement" "$provenance"
+  run_check "$root"
+  check "rejects a build provenance for a test image" "$(is "$status" 1)"
+  check "names the statement the signer may make" "$(contains "$out" "job 'sign_test_images' may only sign a statement of the type")"
+done
 root=$(fixture test-image-signer-event)
 mutate "$root/$LISTENER" "github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event" "github.event.workflow_run.event"
 run_check "$root"

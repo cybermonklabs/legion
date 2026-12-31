@@ -344,7 +344,7 @@ jobs:
           printf 'commit=%s\nimages=%s\n' "${BASH_REMATCH[2]}" "$images" >> "$GITHUB_OUTPUT"
           printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[2]}" >> "$GITHUB_STEP_SUMMARY"
           target_pattern=' · checked against (legion-v[0-9]+\.[0-9]+\.[0-9]+)$'
-          if [[ $BUILD_TITLE =~ $target_pattern ]]; then
+          if [[ $images == all && $BUILD_TITLE =~ $target_pattern ]]; then
             printf "The daemon rollback check ran against \`%s\`, the release that the build's \`rollback_target\` names.\n\n" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Require the build run's daemon rollback check
@@ -520,13 +520,12 @@ jobs:
             [envoy-merge-window]=merge-window-image-oci
             [envoy-intake-receiver]=intake-receiver-image-oci
           )
-          native_images=(envoy)
+          native_images=(envoy envoy-merge-window)
           case "$LOADTEST_REQUIRED" in
             true) native_images+=(loadtest) ;;
             false) ;;
             *) echo "::error::Loadtest recipe applicability was not determined."; exit 1 ;;
           esac
-          native_images+=(envoy-merge-window)
           case "$IMAGES" in
             all)
               native_images+=(envoy-intake-receiver)
@@ -612,20 +611,19 @@ jobs:
       attestations: write
       id-token: write
     env:
-      STATEMENT_TYPE: https://github.com/${{ github.repository }}/test-image/v1
       STATEMENT: >-
         {"source": {"repository": "${{ github.repository }}", "commit": "${{ needs.publish_test_images.outputs.commit }}"},
-        "build": "${{ github.event.workflow_run.html_url }}/attempts/${{ github.event.workflow_run.run_attempt }}"}
+        "build": "${{ github.event.workflow_run.html_url }}"}
     steps:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ghcr.io/${{ github.repository }}/envoy
           subject-digest: ${{ needs.publish_test_images.outputs.envoy }}
-          predicate-type: ${{ env.STATEMENT_TYPE }}
+          predicate-type: https://github.com/${{ github.repository }}/test-image/v1
           predicate: ${{ env.STATEMENT }}
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ghcr.io/${{ github.repository }}/envoy-merge-window
           subject-digest: ${{ needs.publish_test_images.outputs.merge_window }}
-          predicate-type: ${{ env.STATEMENT_TYPE }}
+          predicate-type: https://github.com/${{ github.repository }}/test-image/v1
           predicate: ${{ env.STATEMENT }}
