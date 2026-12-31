@@ -31,7 +31,8 @@ Use a post's own write time for `updated_since`: its issue's `updated_at` advanc
 The BM25 indexes share statistics across readable and unreadable projects, so filtering access does not isolate ranking from unreadable text.
 Each kind's own index scores on that kind's statistics alone, so scores that must compare across kinds come from the indexes over every kind once those are built.
 A row that the reader may not read never counts toward the cut of a keyword list, neither of the one list (`SearchKeywordListRows`) nor of one kind (`SearchKindDepth`).
-It does count toward `searchBM25ConditionCandidateLimit`, which bounds the cost of the read.
+Nor, with the one list, does it count toward `searchBM25ConditionCandidateLimit`, which bounds how many matches a read looks up: for a reader who may not read every project the read looks them up project by project.
+With a list for each kind it does count toward that limit.
 On production, with that limit nine searches of 5,217 to 77,737 candidates read 0.15 to 7.26 s faster than by the ordered scans, and two whose words about 200,000 rows held 0.23 and 0.24 s slower.
 In a search of the present that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project usually costs one comparison.
 The capped count does so too, except for status comments where the reader may not read every project: eight counts at 4 MB took 5.18 to 7.50 s without that and 1.56 to 2.36 s with it.
@@ -154,13 +155,19 @@ Its total holds the rows whose `search` column matches, as a capped count does, 
 The `search` column of a comment, an ask or a message comes from the very text that the index holds, so a scan does not unpack it to test the words again.
 It does where the text has 131,072 bytes or more (`searchKeywordListUncutText`), because PostgreSQL's limit can cut the column of such a text.
 The column of an issue or a document is always tested: a document's text begins with its name, which its column does not hold.
-A search that names kinds, and one without a condition that reads the own index of each kind, sends a capped count of its own.
+A search that names kinds and is read by the shared index sends a capped count of its own.
+So does a search without a condition that reads the own index of each kind, where its reader may read every project.
 A search with a condition first looks its matches up by its words.
+So does any search that reads the own index of each kind for a reader who may not read every project.
 A kind with at most 120 of them (`SearchKeywordListMatches`) takes its best 100 from those and is not scanned.
-For a reader of every project it goes on through the matches of all kinds until it has 1,001, so the read gives the total too, and the search sends no count.
-It sends one where more than 100,000 rows hold the words, or where looking them up takes longer than its share of the time, because the read then does not know every match.
-The rows of every project count towards those 100,000, so the search of a reader who may not read every project always sends a count: whether it does must not tell them of other rows.
-Their read gives no total, so it looks up at most 121 matches of a kind.
+It goes on through the matches of all kinds until it has 1,001, so the read gives the total too, and the search sends no count.
+It sends one where more than 100,000 rows hold the words, or where fetching them takes longer than its share of the time (`searchConditionWordsBudget`), because the read then does not know every match.
+For a reader who may not read every project, `search_project_words` looks the words up in one of the reader's projects after the other, by the project and the words together.
+So it fetches no row of another project, and only the reader's own rows count towards the 100,000 and the time: whether the search sends a count must not tell of other rows.
+The time to read the index itself is left out of that share, because the words' lists there hold the rows of every project.
+Rows without a project, such as the comments on a session's own file, are looked up beside them where the search names no project, and each is tested by the whole access rule.
+They count towards neither limit, because many of them may be other people's.
+A search by an author has its total before the read, from the count that chooses its way, so for a reader who may not read every project the read gives none and looks up at most 121 matches of a kind.
 A kind with a few more matches than 120 is scanned until 100 rows pass, which can take most of the words' lists in the index.
 A row that was saved a moment ago is noted in the table `search_items_unwritten` until the job `search index compaction` has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 Until then a search looks it up by its key and scores it itself, from its stored words where its text has more than 4,096 bytes, and from its text where it is shorter.
@@ -172,7 +179,9 @@ Per-kind indexes avoid walking other kinds' postings; an index over every kind i
 On production the wide index lost at a share of 4.4% and won at shares of 9.2% to 22.4%.
 A search with a condition took 4.8 s at the median over the wide index there, against 1.9 s over the kinds' own, so the first ranked text read of a search with a condition never takes the wide one.
 Nor does one with a status, author or time filter: those were not measured apart, but hold back rows that the scan hands back.
-Neither does a restricted member's search of every project, whose label names every project while the owner tests keep few rows, nor a search of projects of which the caller can read none, which would walk its words' postings to the end.
+Neither does a search of projects of which the caller can read none, which would walk its words' postings to the end.
+A restricted member's search that names no project goes by the number of rows in the projects that they may read, as a search of those projects does.
+With `kinds` it never takes the wide index, whose label test passes every project there while the owner tests keep few rows.
 A search by an author runs its capped count before the read, because an ordered scan tests the author only on the rows it hands back, so it walks the whole list of a common word for an author with few of its rows.
 Where one kind is asked and the count is at most 100 (`contracts.SearchKindDepth`), or several are and the count did not end at its cap, the read looks at the author's rows first (`searchBM25AuthorFirst`), which the count has then visited already; otherwise it scans as before and does not build the author's bitmaps again.
 That choice is one for the whole search: where an author's search over several kinds reaches the count's cap, every kind is scanned as before, also a kind in which the author has few matches.
@@ -201,6 +210,7 @@ PostgreSQL 18 estimates 64 bytes per heap page for an exact bitmap, so 16 MB cov
 The materialized candidate CTE can spill under `work_mem`, and each kind reads those candidates again.
 Keep the kind's ctid lookup written as `(s.kind = 'X') is true` so a btree on kind does not turn it into another kind-wide scan.
 `search_condition_words` needs its own settings because the surrounding BM25 read disables bitmap scans, the access path PostgreSQL uses for GIN.
+`search_project_words` needs them for the same reason, and it is a function also because a plain statement cannot stop after a time spent on fetched rows.
 PostgreSQL does not inline a function with a `SET` clause, and restores the settings when the function returns.
 The BM25 expression indexes on `text || ''` and `name || ''` keep ordered scans of bare `text` and `name` from choosing the all-kind indexes.
 The Boolean name scan avoids walking many partial name matches to find the few names that contain every ranking word.

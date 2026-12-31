@@ -18,6 +18,7 @@ type SearchTestOptions struct {
 	SearchAddedIssues         bool
 	SearchOneKeywordList      bool
 	KeywordListWideRows       int
+	KeywordListLookedRows     int
 	SlotWait                  time.Duration
 	MeaningSlots              int
 	EmbedBudget               time.Duration

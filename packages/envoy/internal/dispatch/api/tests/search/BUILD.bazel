@@ -114,6 +114,7 @@ go_test(
         "search_keyword_list_bound_test.go",
         "search_keyword_list_edge_test.go",
         "search_keyword_list_path_test.go",
+        "search_keyword_list_reader_test.go",
         "search_keyword_list_setting_test.go",
         "search_keyword_list_test.go",
         "search_keyword_list_ties_test.go",
