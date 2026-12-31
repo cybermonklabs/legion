@@ -49,6 +49,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and is not listed with nothing under it. " +
 			"Each comment on a document's text carries on: the document's address, its slug and the words it quotes. " +
 			"An answered ask carries its answer, a requirement or check its revision, and a check what it serves. " +
+			"A comment that is not deleted, and an open ask but an approval request, carries words_revision, the revision of its words: " +
+			"send it in the PATCH that edits them, and the edit is refused where they changed since. " +
 			"may_write and may_settle say whether the caller may write and settle the issue's nodes. " +
 			"Once a requirement or check of the issue is made or moved, the cursor of an earlier page is refused: read the first page again. " +
 			"It cannot go with branch, kind or comments_before. " +
