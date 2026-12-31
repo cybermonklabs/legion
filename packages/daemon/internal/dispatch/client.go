@@ -507,8 +507,16 @@ func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]StepEnd, 
 		return nil, fmt.Errorf("read step ends of %s: Dispatch returned no task list", key)
 	}
 	var ends []StepEnd
-	for _, task := range response.Tasks {
-		ends = append(ends, task.Steps...)
+	for i, task := range response.Tasks {
+		if task.Steps == nil {
+			return nil, fmt.Errorf("read step ends of %s: Dispatch returned no step list for task %d", key, i+1)
+		}
+		for j, step := range task.Steps {
+			if step.ID == "" {
+				return nil, fmt.Errorf("read step ends of %s: Dispatch returned step %d of task %d without an ID", key, j+1, i+1)
+			}
+			ends = append(ends, step)
+		}
 	}
 	return ends, nil
 }

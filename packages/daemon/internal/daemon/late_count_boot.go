@@ -33,10 +33,12 @@ type stepEndReader interface {
 }
 
 type legacyEndIssue struct {
-	key    string
-	counts []record.LateCount
-	due    time.Time
-	delay  time.Duration
+	key     string
+	counts  []record.LateCount
+	due     time.Time
+	delay   time.Duration
+	expiry  time.Time
+	lastErr error
 }
 
 type legacyEndResult struct {
@@ -118,9 +120,7 @@ func (w *workflowRuntime) runLegacyEndReads(reading, writing context.Context, re
 	for active := 0; active != 0 || len(queue) != 0; {
 		if err := reading.Err(); err != nil {
 			for _, issue := range queue {
-				if issue.due.IsZero() {
-					failures = errors.Join(failures, fmt.Errorf("read %s's delivered step ends: %w", issue.key, err))
-				}
+				failures = errors.Join(failures, fmt.Errorf("recover %s's delivered step ends: %w", issue.key, errors.Join(issue.lastErr, err)))
 			}
 			queue, done = nil, nil
 			if active == 0 {
@@ -132,10 +132,14 @@ func (w *workflowRuntime) runLegacyEndReads(reading, writing context.Context, re
 		var wake <-chan time.Time
 		if len(queue) != 0 {
 			next = queue[0]
-			if delay := time.Until(next.due); delay > 0 {
+			now := time.Now()
+			if delay := next.due.Sub(now); delay > 0 {
 				timer.Reset(delay)
 				wake = timer.C
 			} else {
+				if !next.expiry.After(now) {
+					next.expiry = time.Time{}
+				}
 				dispatchJob = jobs
 			}
 		}
@@ -151,12 +155,16 @@ func (w *workflowRuntime) runLegacyEndReads(reading, writing context.Context, re
 			if retry && len(issue.counts) != 0 && reading.Err() == nil {
 				now := time.Now()
 				issue.due = now.Add(issue.delay)
-				if !result.expiry.IsZero() && result.expiry.Before(issue.due) {
-					issue.due = result.expiry
+				if !result.expiry.IsZero() {
+					issue.expiry = result.expiry
+				}
+				if !issue.expiry.IsZero() && issue.expiry.Before(issue.due) {
+					issue.due = issue.expiry
 				}
 				w.log.Error("legion daemon could not recover delivered legacy step ends; retrying",
 					"issue", issue.key, "retryIn", issue.due.Sub(now), "error", result.err)
 				issue.delay = min(2*issue.delay, bootRetryMax)
+				issue.lastErr = result.err
 				i, _ := slices.BinarySearchFunc(queue, issue, func(a, b legacyEndIssue) int { return a.due.Compare(b.due) })
 				queue = slices.Insert(queue, i, issue)
 			} else {

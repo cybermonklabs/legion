@@ -129,6 +129,16 @@ func TestDeliveredEndRecoveryCommitsWhileAnotherReadConsumesTheWindow(t *testing
 
 func TestDeliveredEndRecoveryWakesAtExpiryOnAQuietStartup(t *testing.T) {
 	t.Parallel()
+	testDeliveredEndRecoveryWakesAtExpiry(t, false)
+}
+
+func TestDeliveredEndRecoveryKeepsQuietExpiryThroughReadFailure(t *testing.T) {
+	t.Parallel()
+	testDeliveredEndRecoveryWakesAtExpiry(t, true)
+}
+
+func testDeliveredEndRecoveryWakesAtExpiry(t *testing.T, failRetry bool) {
+	t.Helper()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 1, config.Project{}, func(r *ownerStepsRig) {
 		r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
@@ -136,9 +146,16 @@ func TestDeliveredEndRecoveryWakesAtExpiryOnAQuietStartup(t *testing.T) {
 	count := seedDeliveredRecoveryCount(t, r, r.issues[0].key, "305d47c9-89ee-55be-8799-b8af898d4e20", "fixture/quiet-expiry", 5)
 	r.heldOutbox.hold(count.Issue, record.OutboxKindStepRecord)
 	responses := make(chan time.Time, 8)
+	refused := make(chan time.Time, 1)
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+count.Issue+"/steps" {
 			http.NotFound(w, req)
+			return
+		}
+		if failRetry && requests.Add(1) == 2 {
+			refused <- time.Now()
+			http.Error(w, "Dispatch is temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -167,6 +184,12 @@ func TestDeliveredEndRecoveryWakesAtExpiryOnAQuietStartup(t *testing.T) {
 	}()
 	if first := testwait.Receive(t, "the first successful empty step response", responses); !first.Before(expires) || count.pending(t, r) != 1 {
 		t.Fatalf("empty response at %s, expiry %s, pending rows %d, want a successful response while the row is fresh", first, expires, count.pending(t, r))
+	}
+	if failRetry {
+		failure := testwait.Receive(t, "the transient refusal of the next read", refused)
+		if !failure.Before(expires) || count.pending(t, r) != 1 {
+			t.Fatalf("refusal at %s, expiry %s, pending rows %d, want the refusal while the exact row is fresh", failure, expires, count.pending(t, r))
+		}
 	}
 	testwait.ReceiveWithin(t, 5*time.Second, "quiet startup recovery to finish", "no new count event is delivered", finished)
 	if pending := count.pending(t, r); pending != 0 || len(count.amendments(t, r)) != 0 {
@@ -440,6 +463,11 @@ func TestDeliveredEndRecoveryRequiresACompleteStepList(t *testing.T) {
 	for _, tt := range []struct{ name, tasks string }{
 		{name: "missing task list"},
 		{name: "null task list", tasks: `,"tasks":null`},
+		{name: "missing step list", tasks: `,"tasks":[{"task":"default"}]`},
+		{name: "null step list", tasks: `,"tasks":[{"task":"default","steps":null}]`},
+		{name: "null task", tasks: `,"tasks":[null]`},
+		{name: "step without an ID", tasks: `,"tasks":[{"task":"default","steps":[{}]}]`},
+		{name: "null step", tasks: `,"tasks":[{"task":"default","steps":[null]}]`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
