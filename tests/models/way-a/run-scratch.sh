@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Scratch runner for the joined core: the typecheck, the orders of the gap rule, and the scripts and planted faults of
 # the shared part. Never merged. Each row names the colour that it has to have, and each step counts the wrong rows.
-# Steps: types orders shared own. Without a step it runs "types".
+# Steps: types orders shared own rowtime. Without a step it runs "types".
 set -uo pipefail
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/quint.XXXXXX")
 get() { curl -fsSL --retry 3 --max-time 180 -o "$2" "$1" && echo "$3  $2" | sha256sum -c - || exit 70; }
@@ -23,17 +23,32 @@ export LIMIT=${LIMIT:-1500}
 one() { timeout -k 10 "$LIMIT" "$q" test "$1" --main "$2" --match "$3" --seed 0x91 --max-samples "${N:-1}" 2>&1 || { local e=$?; [ $e -lt 124 ] || echo "STOPPED after $LIMIT seconds"; return $e; }; }
 export -f one
 
+# colour RUN EXIT: what the output of a call, on standard input, says of one of its runs. Red is the model's own
+# judgement alone: an "expect" that does not hold (QNT508), a run that is false (QNT511), a step that cannot be taken
+# (QNT513). A run that failed with anything else is "tool", and so is a run without a result where the call was stopped,
+# broke down or read no model. "none": the call ended well and does not name the run.
+colour() { awk -v run="$1" -v e="$2" '
+  $1 == "ok" && $2 == run && $3 == "passed" {ok = 1}
+  $1 ~ /^[0-9]+\)$/ && $2 == run && $3 == "failed" {bad = 1}
+  $1 ~ /^[0-9]+\)$/ && NF == 2 && $2 ~ /:$/ {block = 1; on = $2 == run ":"}
+  {own = /Error \[QNT5(08|11|13)\]:/; broke = !own && /\[QNT|recursion limit|panicked|^STOPPED after|breakpoint trap/}
+  on && own {judged = 1}
+  broke && on {tool = 1}
+  broke && !block {down = 1}
+  /to repeat\.$/ {block = on = 0}
+  END {if (bad) c = judged && !tool ? "red" : "tool"
+    else if (ok) c = "green"
+    else c = (down || e + 0 >= 124) ? "tool" : "none"
+    print c}'; }
+export -f colour
+
 # Work items are lines "FILE<tab>MODULE<tab>TAG<tab>name|name|...". Many runs in one call exhaust the checker's
 # memory, and each call reads and checks the whole file again, so a call takes a few names.
 item() {
   IFS=$'\t' read -r file mod tag names <<< "$1"
   local out t=$SECONDS; out=$(one "$file" "$mod" "^($names)\$"); local e=$?
   printf '%s\n' "$out" > "$(mktemp "$work/out/$tag.$mod.XXXXXX")"
-  tr '|' '\n' <<< "$names" | while read -r run; do
-    if grep -qE "^ *[0-9]+\) $run failed" <<< "$out"; then echo "$tag $mod $run red"
-    elif grep -qE "ok $run passed" <<< "$out"; then echo "$tag $mod $run green"
-    else echo "$tag $mod $run none"; fi
-  done
+  tr '|' '\n' <<< "$names" | while read -r run; do echo "$tag $mod $run $(colour "$run" "$e" <<< "$out")"; done
   echo "# $tag $mod exit=$e seconds=$((SECONDS-t))"
 }
 export -f item
@@ -56,20 +71,22 @@ copy() { local dir="$work/v/$6" s='Set("s1", "s2")' x; [ "$5" = one ] && s='Set(
 runs() { awk -v m="$2" -v re="$3" '/^module /{on = ($2 == m)} on && /^ +run /{sub(/=.*/, "", $2); sub(/\(.*/, "", $2); if ($2 ~ re) print $2}' "$1"; }
 # want TAG MODULE GREEN RUN...: one row for each run: green if the comma list GREEN names it, and red else. "all" and
 # "no" stand for each run and for none. A name in GREEN that is no run here is an error, never a row that is left out.
+# "any" stands for a run whose colour nobody has said yet, and "=TAG" for the colour that the run has on the copy TAG.
 want() { local tag=$1 mod=$2 green=$3 r w; shift 3
   [ $# -gt 0 ] || { echo "BAD no run for $tag $mod" >&2; return 1; }
-  case $green in all|no) ;; *) for r in ${green//,/ }; do [[ " $* " == *" $r "* ]] || { echo "BAD $r is no run of $tag $mod" >&2; return 1; }; done ;; esac
-  for r in "$@"; do w=red; [ "$green" = all ] && w=green; [[ ",$green," == *",$r,"* ]] && w=green; printf '%s\t%s\t%s\t%s\n' "$tag" "$mod" "$r" "$w"; done; }
-# judge NAME: runs each row of $work/NAME.want on the copy of its tag, and counts the wrong ones. A run that gave no
-# result is wrong too. A row can stand only once.
+  case $green in all|no|any|=*) ;; *) for r in ${green//,/ }; do [[ " $* " == *" $r "* ]] || { echo "BAD $r is no run of $tag $mod" >&2; return 1; }; done ;; esac
+  for r in "$@"; do w=red; [ "$green" = all ] && w=green; [[ $green == any || $green == =* ]] && w=$green; [[ ",$green," == *",$r,"* ]] && w=green; printf '%s\t%s\t%s\t%s\n' "$tag" "$mod" "$r" "$w"; done; }
+# judge NAME: runs each row of $work/NAME.want on the copy of its tag, and counts the wrong ones. Only green and red
+# can be right, whatever is wanted. A row can stand only once.
 judge() { local w="$work/$1.want" g="$work/$1.got" bad tag; [ -s "$w" ] || { echo "no rows"; return 1; }
   [ -z "$(cut -f1-3 "$w" | sort | uniq -d)" ] || { echo "BAD a row stands twice"; cut -f1-3 "$w" | sort | uniq -d; return 1; }
   awk -F'\t' '{k = $1 FS $2; i = c[k]; c[k] = i + 1; n = int(i / 15); g = k FS n; a[g] = a[g] (a[g] == "" ? "" : "|") $3} END {for (g in a) print g FS a[g]}' "$w" | sort |
     while IFS=$'\t' read -r tag mod _ names; do f=way_a.qnt; [[ $mod == wayALossNear* ]] && f=way_a_loss_near.qnt
       printf '%s\t%s\t%s\t%s\n' "$work/v/$tag/$f" "$mod" "$tag" "$names"; done | work_off > "$g" 2>&1
   awk -F'\t' -v g="$g" 'BEGIN {while ((getline l < g) > 0) {split(l, x, " "); got[x[1], x[2], x[3]] = x[4]}}
-    {v = got[$1, $2, $3]; ok = v == $4; n++; bad += !ok; print (ok ? "OK" : "WRONG"), $1, $2, $3, "want=" $4, "got=" (v == "" ? "none" : v)}
-    END {print "rows=" n + 0, "wrong=" bad + 0; exit bad > 0 || n == 0}' "$w" > "$work/$1.rows"; bad=$?
+    {v = got[$1, $2, $3]; w = $4 ~ /^=/ ? got[substr($4, 2), $2, $3] : $4 == "any" ? v : $4
+     ok = v == w && (v == "green" || v == "red"); n++; bad += !ok; tool += v == "tool"; print (ok ? "OK" : "WRONG"), $1, $2, $3, "want=" $4, "got=" (v == "" ? "none" : v)}
+    END {print "rows=" n + 0, "wrong=" bad + 0, "tool=" tool + 0; exit bad > 0 || n == 0}' "$w" > "$work/$1.rows"; bad=$?
   [ "$(grep -cE '^(OK|WRONG) ' "$work/$1.rows")" = "$(wc -l < "$w")" ] || { echo "BAD not each row was judged"; bad=1; }
   grep '^WRONG' "$work/$1.rows"; grep '^OK' "$work/$1.rows"; tail -1 "$work/$1.rows"; [ $bad = 0 ] && return 0
   for tag in $(awk '/^WRONG/{print $2}' "$work/$1.rows" | sort -u); do echo "## $tag"; WHY=${WHY:-80} why "$tag"; done; return 1; }
@@ -84,23 +101,45 @@ BOUND=rsPastMBoundSignedGapOrder,rsRecordBoundSignedGapOrder
 # "gap-silent" writes no gap: what a sign shows stays, and what only a gap shows is lost without a word.
 SILENT=rsNoLostCopyOnTheWayUnseenGapOrder,rsTakeoverToldGapOrder,rsTakeoverOnTheWayToldGapOrder,rsTakeoverThenLossToldGapOrder,rsHalfRoundNoGapOrder,rsHalfRoundThenLossSignedGapOrder,$BOUND,rsBatchHalfThereOnceGapOrder
 NEARFORM=rsRestoredLostListToldOrder,rsRestoredHeldNoGapOrder,rsReusedNumberSignedOrder,rsGapBelowRowToldOrder,rsTwoAbsentToldOrder
-order_rows() { local f s g n few="rsTakeoverNoLostCopyUnseenSwitch ${SIGNED//,/ }"
+# A message that the log lost before the owner read it: silent where the name says "Limit", and a sign elsewhere.
+QUIET=rsLostWithoutGapLimitOrder,rsLostAloneLimitOrder
+LOOKED=rsLostAtPlaceSignedOrder,rsLostEarlyLookSignedOrder,rsLostLateLookSignedOrder
+LIMIT_FORM=rsLostBesideGapLimitOrder,rsLostBesideRowLimitOrder,$QUIET
+NEARFORM=$NEARFORM,$LIMIT_FORM,$LOOKED,rsLostUnderRowSignedOrder,rsCopyWithoutRowSignedOrder,rsUnreadCopySignedOrder,rsPlacePastCopySignedOrder,rsMailboxPlaceKeptOrder
+FORM=$SW,$SIGNED,$TOLD,$BOUND,rsHalfRoundNoGapOrder,rsHalfRoundThenLossSignedGapOrder,rsBatchHalfThereOnceGapOrder
+order_rows() { local f s g n l few="rsTakeoverNoLostCopyUnseenSwitch ${SIGNED//,/ }"
   s=$(runs "$m" wayAReadService '^rs[A-Za-z]+Switch$'); g=$(runs "$m" wayAReadService '^rs[A-Za-z]+GapOrder$'); n=$(runs "$near" wayALossNearOrders '^rs[A-Za-z]+Order$')
-  want none wayAReadService "$SW,$SIGNED,$TOLD,$BOUND,rsHalfRoundNoGapOrder,rsHalfRoundThenLossSignedGapOrder,rsBatchHalfThereOnceGapOrder" $s $g || return 1
+  want none wayAReadService "$FORM" $s $g || return 1
   want gap-silent wayAReadService "$SILENT,$SIGNED,rsTakeoverNoLostCopyUnseenSwitch" $g $few || return 1
   # The two faults of the mailbox place. An order in which that place never runs ahead keeps its colour.
   want mailbox-ahead wayAReadService "$TOLD,$SIGNED,rsHalfRoundNeedlessGapOrder,rsHalfRoundThenLossToldGapOrder,rsBatchHalfThereOnceGapOrder" $g $few || return 1
   want mailbox-ahead-row-trusted wayAReadService "$TOLD,$SIGNED,rsHalfRoundNoGapOrder,rsHalfRoundThenLossUnseenGapOrder,rsPastMBoundUnseenGapOrder,rsRecordBoundUnseenGapOrder,rsBatchHalfThereOnceGapOrder" $g $few || return 1
+  for f in mailbox-ahead mailbox-ahead-row-trusted; do want $f wayALossNearOrders no rsMailboxPlaceKeptOrder || return 1; done
+  # Where the mailbox place has passed the copy, its record names the lost message, and this fault leaves it as it was.
+  want end-mark-stale wayALossNearOrders no rsPlacePastCopySignedOrder || return 1
   want none wayALossNearOrders "$NEARFORM" $n || return 1
-  want gap-silent wayALossNearOrders rsRestoredLostListUnseenOrder,rsRestoredHeldNoGapOrder,rsReusedNumberUnseenOrder,rsGapBelowRowUnseenOrder,rsTwoAbsentUnseenOrder $n || return 1
+  want gap-silent wayALossNearOrders rsRestoredLostListUnseenOrder,rsRestoredHeldNoGapOrder,rsReusedNumberUnseenOrder,rsGapBelowRowUnseenOrder,rsTwoAbsentUnseenOrder,rsLostBesideGapUnseenOrder,$QUIET,$LOOKED,rsMailboxPlaceKeptOrder $n || return 1
   # Each planted fault changes the colour of its own order, and of no other one here.
   want gap-by-number wayALossNearOrders "${NEARFORM/rsReusedNumberSignedOrder/rsReusedNumberUnseenOrder}" $n || return 1
   want gap-time-beside-higher-number wayALossNearOrders "${NEARFORM/rsGapBelowRowToldOrder/rsGapBelowRowStopOrder}" $n || return 1
   want restore-keeps-reading wayALossNearOrders "${NEARFORM/rsRestoredHeldNoGapOrder/rsRestoredHeldNeedlessOrder}" $n || return 1
   # An id without the number and the time takes the gap for another message as well: so also for the reused number.
-  f=${NEARFORM/rsReusedNumberSignedOrder/rsReusedNumberUnseenOrder}; want gap-id-without-message wayALossNearOrders "${f/rsTwoAbsentToldOrder/rsTwoAbsentOneIdOrder}" $n; }
-orders() { local f; order_rows > "$work/orders.want" || return 1
-  for f in $(cut -f1 "$work/orders.want" | sort -u); do copy "$f" gap-copy true single-own two "$f" || return 1; done; judge orders; }
+  f=${NEARFORM/rsReusedNumberSignedOrder/rsReusedNumberUnseenOrder}; want gap-id-without-message wayALossNearOrders "${f/rsTwoAbsentToldOrder/rsTwoAbsentOneIdOrder}" $n || return 1
+  # The row without its time, over every order. A copy above the mailbox place, or that place's record, still names the
+  # lost message. Only where that copy cannot be read, the row alone names it.
+  want gap-clears-row-time wayAReadService "$FORM" $s $g || return 1
+  want gap-clears-row-time wayALossNearOrders "${NEARFORM/rsUnreadCopySignedOrder/rsUnreadCopyUnseenOrder}" $n || return 1
+  # The look without the copies above the mailbox place: a copy whose row is not stored names nothing.
+  want look-without-later-copies wayALossNearOrders "${NEARFORM/rsCopyWithoutRowSignedOrder/rsCopyWithoutRowUnseenOrder}" $n || return 1
+  want look-without-later-copies wayAReadService "$SIGNED,$TOLD,$BOUND,rsHalfRoundNoGapOrder,rsHalfRoundThenLossSignedGapOrder,rsBatchHalfThereOnceGapOrder" $g $few || return 1
+  # ".same-lead": the log loses its end with no change of lead, which the repair rules out.
+  l=$(runs "$near" wayALossNearOrders '^rsLost(BesideGap|BesideRow|WithoutGap|Alone|AtPlace|EarlyLook|LateLook)[A-Za-z]*Order$')
+  want none.same-lead wayALossNearOrders "$LIMIT_FORM,rsLostAtPlaceSignedOrder,rsLostEarlyLookSignedOrder,rsLostLateLookUnseenOrder" $l || return 1
+  want place-without-look wayALossNearOrders "$LIMIT_FORM,rsLostAtPlaceUnseenOrder,rsLostLateLookUnseenOrder" $l; }
+orders() { local f lead; order_rows > "$work/orders.want" || return 1
+  for f in $(cut -f1 "$work/orders.want" | sort -u); do
+    lead=true; [[ $f == *.same-lead ]] && lead=false
+    copy "${f%%.*}" gap-copy $lead single-own two "$f" || return 1; done; judge orders; }
 
 # ---- The scripts and the planted faults of the shared part, on its own form: the look "off", single writes. A fault is
 # caught where its run is red on the form and green on the copy with the fault. FAULT MODE SESSIONS MODULE RUN,RUN.
@@ -191,12 +230,20 @@ shared() { local tag f mo s; shared_rows > "$work/shared.want" || return 1
   for tag in $(cut -f1 "$work/shared.want" | sort -u); do IFS=. read -r f mo s <<< "$tag"; copy "$f" off false "$mo" "$s" "$tag" || return 1; done; judge shared; }
 
 # ---- The literal cases of the read service, in the mode for which they were written.
-own() { want own wayAReadService all $(runs "$m" wayAReadService '^rs.*CaseTest$') > "$work/own.want" || return 1
-  copy none off false batch two own && judge own; }
+own() { local f=place-takes-entry-number x=rsEntryTakesLogNumberFaultControl
+  { want own wayAReadService all $(runs "$m" wayAReadService '^rs.*CaseTest$') && want own wayAReadService no $x &&
+    want $f wayAReadService $x $x rsEntryKeepsLogNumberCaseTest rsBeginsBehindEntryCaseTest rsNumberBackWithNextCopyCaseTest; } > "$work/own.want" || return 1
+  copy none off false batch two own && copy $f off false batch two $f && judge own; }
+
+# ---- The same cases under the look "gap-copy", with the row's time and without it. What a case gives there is not said
+# before, so the first copy only shows it. A case that differs on the second copy rests on the row's time.
+rowtime() { local c; c=$(runs "$m" wayAReadService '^rs.*CaseTest$')
+  { want none.gap-copy wayAReadService any $c && want gap-clears-row-time.gap-copy wayAReadService =none.gap-copy $c; } > "$work/rowtime.want" || return 1
+  copy none gap-copy true batch two none.gap-copy && copy gap-clears-row-time gap-copy true batch two gap-clears-row-time.gap-copy && judge rowtime; }
 
 [ $# -gt 0 ] || set -- types
 for x in "$@"; do
-  case $x in types|orders|shared|own) ;; *) echo "no step $x"; exit 2 ;; esac
+  case $x in types|orders|shared|own|rowtime) ;; *) echo "no step $x"; exit 2 ;; esac
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $x exit=not-started seconds=0"; rc=1; continue; }
   step "$x" "$x" || { rc=1; [ "$x" = types ] && break; }
 done

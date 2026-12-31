@@ -173,11 +173,12 @@ module wayALossNearOrders {
       and SESSIONS.exclude(Set(s)).forall(x => bkt.keys.get(x).mseq < n)
       and log.first.to(log.last).forall(q => ent(q).kind != "list" or q < n)
 
-  action rsGapThenRow: bool =
-    rsListsPassed("cutCases").then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2")).then(logCut(2))
-      .then(publish("B")).then(publish("B")).then(rsCopy("s1")).then(r2Takes)
-      .then(rsHandled("r2", "s1")).then(writeRow("r2", "s1"))
-      .then(all { rsRowAlone("s1"), unchangedAll }).then(secondTakeover)
+  action rsGapStored(profile: str): bool =
+    rsListsPassed(profile).then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2")).then(logCut(2))
+      .then(publish("B")).then(publish("B")).then(rsCopy("s1")).then(r2Takes).then(rsHandled("r2", "s1"))
+  action rsGapInRow(profile: str): bool =
+    rsGapStored(profile).then(writeRow("r2", "s1")).then(all { rsRowAlone("s1"), unchangedAll })
+  action rsGapThenRow: bool = rsGapInRow("cutCases").then(secondTakeover)
   action rsGapBelowRow: bool = rsGapThenRow.then(rsRoundOf("r1"))
   run rsGapBelowRowToldOrder =
     rsGapBelowRow.expect(rsGapsGood and rsOneGapAt("s1", 3) and rsGapsOf("s2") == Set() and bkt.pseq == 4)
@@ -199,4 +200,101 @@ module wayALossNearOrders {
       rsGapsOf(s).map(c => (c.forLog, c.gapTo, c.forUid)) == Set((1, 3, ent(3).uid), (1, 4, ent(4).uid))))
   run rsTwoAbsentOneIdOrder = rsTwoAbsent.expect(rsUnseenAt(5) and SESSIONS.forall(s => rsOneGapAt(s, 3)))
   run rsTwoAbsentUnseenOrder = rsTwoAbsent.expect(rsUnseenAt(5) and rsNoGaps)
+
+
+
+
+
+  def rsNeverHeld(s: str): Set[int] =
+    ghost.cut.filter(u => ghost.due.keys().contains(u) and toGet(s, u) and not(held(s, u)))
+
+
+
+
+  action rsLossAfterGap: bool = logCut(3).then(rewrite("s2")).then(secondTakeover)
+  action rsLostUnderRow: bool = rsGapInRow("cutTwice").then(rsLossAfterGap)
+
+  action rsCopyWithoutRow: bool = rsGapStored("cutTwice").then(rsLossAfterGap)
+
+
+  action rsUnreadCopy: bool = rsGapInRow("cutTwice").then(loseIndex("s1")).then(rsLossAfterGap)
+  val rsHalfLost: bool = rsNeverHeld("s1") == Set() and rsNeverHeld("s2").size() == 1
+    and rsGapsOf("s1").size() == 1 and rsGapsOf("s2") == Set()
+  val rsHalfLostUnseen: bool = rsGapsGood and rsHalfLost and bkt.pseq == 4
+  run rsLostUnderRowSignedOrder = rsLostUnderRow.expect(rsLossSigned and rsHalfLost)
+  run rsLostUnderRowUnseenOrder = rsLostUnderRow.then(rsRoundOf("r1")).expect(rsHalfLostUnseen)
+  run rsCopyWithoutRowSignedOrder = rsCopyWithoutRow.expect(rsLossSigned and rsHalfLost)
+  run rsCopyWithoutRowUnseenOrder = rsCopyWithoutRow.then(rsRoundOf("r1")).expect(rsHalfLostUnseen)
+  run rsUnreadCopySignedOrder = rsUnreadCopy.expect(rsLossSigned and rsHalfLost)
+  run rsUnreadCopyUnseenOrder = rsUnreadCopy.then(repair).then(rsRoundOf("r1")).expect(rsHalfLostUnseen)
+
+
+
+
+
+  action rsPlacePastCopy: bool =
+    rsGapInRow("cutTwice").then(rsHandled("r2", "s1")).then(rsHandled("r2", "s2")).then(rsHandled("r2", "s2"))
+      .then(followTail("r2")).then(wk("r2")).then(wk("r2"))
+      .then(all { rsPlacesAt(4, mbox.last), unchangedAll })
+      .then(logCut(3)).then(publish("B")).then(secondTakeover)
+  run rsPlacePastCopySignedOrder =
+    rsPlacePastCopy.expect(AtLeastOnce and SignOnlyAfterLoss and bkt.sign and bkt.pseq == 4 and not(heldOrTold(4)))
+
+
+
+  def rsPlacesAt(place: int, mailbox: int): bool = rsMailboxPlaceKept and bkt.pseq == place and bkt.m == mailbox
+  run rsMailboxPlaceKeptOrder =
+    rsListsPassed("cutCases").then(publish("B")).then(publish("B")).then(rsCopy("s1")).then(rsCopy("s1")).then(wk("r1"))
+      .then(all { rsPlacesAt(2, 0), unchangedAll }).then(rsCopy("s2")).then(wk("r1")).then(wk("r1"))
+      .then(all { rsPlacesAt(3, 1), unchangedAll }).then(rsCopy("s2")).then(wk("r1")).then(wk("r1"))
+      .expect(rsPlacesAt(4, 4) and rsGapsGood and rsNoGaps)
+
+
+
+
+
+
+  def rsGapTells(s: str, u: int): bool = rsGapsOf(s).exists(c => utime(c.forUid) <= utime(u))
+  val rsLostInSilence: bool = not(bkt.sign) and SESSIONS.forall(s =>
+    rsNeverHeld(s).size() == 1 and rsNeverHeld(s).forall(u => not(rsGapTells(s, u))))
+
+
+  action rsLostListRead: bool = rsListsPassed("cutCases").then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2"))
+
+  action rsUnreadLost: bool = publish("B").then(logCut(2)).then(publish("B"))
+
+  action rsNextCopied: bool = rsUnreadLost.then(rsNextForBoth("B"))
+
+
+
+  action rsLostBesideGap: bool = rsLostListRead.then(rsNextCopied).then(r2Takes).then(rsNewOwnerRound)
+  run rsLostBesideGapLimitOrder = rsLostBesideGap.expect(rsGapTold and bkt.pseq == 4 and rsLostInSilence)
+  run rsLostBesideGapUnseenOrder = rsLostBesideGap.expect(rsUnseenAt(4) and rsNoGaps and rsLostInSilence)
+
+  run rsLostBesideRowLimitOrder =
+    rsLostListRead.then(writeRow("r1", "s1")).then(all { bkt.keys.get("s1").e == ent(3).uid, unchangedAll })
+      .then(rsNextCopied).then(r2Takes).then(rsNewOwnerRound)
+      .expect(rsGapTold and bkt.pseq == 4 and rsLostInSilence)
+
+  run rsLostWithoutGapLimitOrder =
+    rsLostListRead.then(rsUnreadLost).then(publish("B")).then(r2Takes).then(rsNewOwnerRound)
+      .expect(rsGapsGood and rsNoGaps and bkt.pseq == 4 and rsLostInSilence)
+
+  run rsLostAloneLimitOrder =
+    rsListsPassed("cutCases").then(publish("B")).then(logCut(2)).then(rsNextForBoth("B")).then(wk("r1"))
+      .expect(rsGapsGood and rsNoGaps and bkt.pseq == 3 and rsLostInSilence)
+
+
+  action rsLostAtPlace: bool =
+    rsLostListRead.then(wk("r1")).then(rsNextCopied).then(r2Takes)
+      .then(rsHandledIfAny("r2", "s1")).then(rsHandledIfAny("r2", "s2")).then(wk("r2"))
+  run rsLostAtPlaceSignedOrder =
+    rsLostAtPlace.expect(AtLeastOnce and SignOnlyAfterLoss and bkt.sign and bkt.pseq == 3 and rsNoGaps)
+  run rsLostAtPlaceUnseenOrder = rsLostAtPlace.expect(rsUnseenAt(4) and rsNoGaps)
+
+  run rsLostEarlyLookSignedOrder = rsLostListRead.then(rsUnreadLost).then(wk("r1")).expect(rsLossSigned)
+
+  action rsLostLateLook: bool = rsLostListRead.then(rsNextCopied).then(wk("r1"))
+  run rsLostLateLookSignedOrder = rsLostLateLook.expect(rsLossSigned)
+  run rsLostLateLookUnseenOrder = rsLostLateLook.expect(rsUnseenAt(4) and rsNoGaps)
 }

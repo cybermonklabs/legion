@@ -112,7 +112,7 @@ module wayA {
 
 
   pure val RSSURE: str = "subagent_mail_before_list"
-  pure val RSNOCOPY: str = "no_copy"
+  pure val RSNOCOPY: str = "copy_missing"
   pure val RSREASONS: Set[str] = Set(RSSURE, "row_lost", "list_chain_broken", "chain_not_readable", "stood_still",
     "list_missing", "before_first_copy", RSNOCOPY)
   pure val PROFILES = Set(
@@ -630,8 +630,12 @@ module wayA {
     else { ...k, num: num, mlog: mlog, mseq: mseq, muid: muid }
 
 
+
   pure def rsKeepsTime(k: Key, forUid: int): Key =
-    if (FAULT == "gap-time-beside-higher-number" and forUid > 0) { ...k, muid: forUid } else k
+    if (forUid == 0) k
+    else if (FAULT == "gap-time-beside-higher-number") { ...k, muid: forUid }
+    else if (FAULT == "gap-clears-row-time") { ...k, muid: 0 }
+    else k
   pure def pick(cs: Set[Copy]): Copy = cs.fold(NOCOPY, (a, c) => c)
 
   pure def visibleTo(topic: str, sv: Set[str], privP: bool): bool = topic != "A" or not(privP) or sv.contains("P")
@@ -641,159 +645,169 @@ module wayA {
     else range(l.first, p).foldl(NOLIST, (acc, q) =>
       if (q <= l.last and l.ents.get(q).kind == "list" and l.ents.get(q).sess == s) l.ents.get(q) else acc)
 
+
+
+  pure def budgetsSmall(p: str): str -> int =
+
+
+
+
+
+
+
+    if (p == "tiny")
+      Map("publish" -> 2, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1)
+    else if (p == "tinyRow")
+      Map("publish" -> 2, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "rowBack" -> 2)
+    else if (p == "tinyNoNum")
+      Map("publish" -> 2, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "landNoNum" -> 2)
+    else if (p == "tinyLoss")
+      Map("publish" -> 2, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "startLoss" -> 1, "heartbeat" -> 1)
+    else if (p == "tinyLost")
+      Map("publish" -> 2, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "bucketLoss" -> 1, "heartbeat" -> 1)
+    else if (p == "tinyQuiet")
+      Map("publish" -> 2, "follow" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "startLoss" -> 1)
+
+
+
+    else if (p == "rowLoss" or p == "rowLossZero")
+      Map("publish" -> 1, "takeover" -> 1, "ageLog" -> 4, "tick" -> 1, "rowBack" -> 1, "age" -> 3, "sread" -> 3)
+
+
+    else if (p == "rowRenew")
+      Map("publish" -> 1, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 4, "tick" -> 1, "rowBack" -> 1, "age" -> 3,
+        "sread" -> 3)
+
+
+    else if (p == "rowAged" or p == "rowAgedZero")
+      Map("takeover" -> 1, "ageLog" -> 1, "age" -> 1, "tick" -> 1, "sread" -> 2)
+
+    else if (p == "rowAgedPub")
+      Map("takeover" -> 1, "publish" -> 1, "ageLog" -> 1, "tick" -> 1, "sread" -> 2)
+
+    else if (p == "rowBegan" or p == "rowRestored") Map("takeover" -> 1, "publish" -> 1, "sread" -> 2)
+    else if (p == "rowBeganLost") Map("takeover" -> 1, "sread" -> 3)
+    else if (p == "rowRestoredNew") Map("takeover" -> 1, "publish" -> 1, "sread" -> 3)
+
+
+    else if (p == "rowFirstLost")
+      Map("publish" -> 3, "takeover" -> 1, "bucketLoss" -> 1, "ageLog" -> 1, "tick" -> 1, "age" -> 2, "sread" -> 1)
+    else Map()
+  pure def budgetsLists(p: str): str -> int =
+
+
+
+    if (p == "listChange") Map("publish" -> 1, "follow" -> 3, "renewal" -> 1, "crash" -> 1, "heartbeat" -> 1)
+    else if (p == "listLoss")
+      Map("publish" -> 4, "follow" -> 4, "renewal" -> 1, "crash" -> 1, "cut" -> 1, "recordCut" -> 1)
+
+    else if (p == "listSign") Map("publish" -> 3, "renewal" -> 1, "cut" -> 1, "signDraw" -> 1)
+    else if (p == "listRestore")
+      Map("publish" -> 2, "follow" -> 4, "crash" -> 1, "cut" -> 1, "recordCut" -> 1, "logRestore" -> 1,
+        "recordRestore" -> 1)
+
+    else if (p == "listRows")
+      Map("publish" -> 2, "follow" -> 1, "renewal" -> 2, "rowLoss" -> 1, "placeLoss" -> 1, "takeover" -> 1)
+    else if (p == "listStay") Map("publish" -> 1, "follow" -> 3, "move" -> 1)
+    else if (p == "listLate") Map("publish" -> 1, "follow" -> 7, "adopt" -> 1)
+    else if (p == "listHandover")
+      Map("publish" -> 2, "renewal" -> 1, "adopt" -> 1, "crash" -> 1, "logRestore" -> 1)
+    else if (p == "listHandoverCut") Map("publish" -> 2, "renewal" -> 1, "adopt" -> 1, "cut" -> 1)
+    else budgetsSmall(p)
+  pure def budgetsRead(p: str): str -> int =
+
+
+    if (p == "readMail")
+      Map("publish" -> 3, "backup" -> 1, "mboxRestore" -> 1, "adopt" -> 1, "crash" -> 1, "giveAgain" -> 1, "pause" -> 1)
+    else if (p == "readLog") Map("publish" -> 3, "logRestore" -> 1, "adopt" -> 1, "crash" -> 1)
+    else if (p == "readAge") Map("publish" -> 2, "rewrite" -> 2, "expire" -> 4, "age" -> 2, "adopt" -> 1)
+    else if (p == "readRights")
+      Map("publish" -> 3, "rights" -> 1, "close" -> 1, "pause" -> 1, "renewLogin" -> 1, "follow" -> 1)
+    else if (p == "readAnswers")
+      Map("publish" -> 2, "heartbeat" -> 1, "crash" -> 1, "renewLogin" -> 1, "refuse" -> 1, "noend" -> 1,
+        "bucketLoss" -> 1, "startLoss" -> 1, "takeover" -> 1, "follow" -> 2)
+
+    else if (p == "readTwice") Map("publish" -> 2, "backup" -> 1, "mboxRestore" -> 2, "logRestore" -> 2)
+
+    else if (p == "readLogList") Map("publish" -> 2, "logRestore" -> 1, "heartbeat" -> 1, "crash" -> 1)
+
+    else if (p == "readGap") Map("publish" -> 2, "rewrite" -> 2, "ageLog" -> 4, "age" -> 2)
+
+    else if (p == "readRanges") Map("publish" -> 8, "copyLoss" -> 1, "ageLog" -> 8, "age" -> 6, "rewrite" -> 2)
+
+    else if (p == "readClip") Map("publish" -> 3, "backup" -> 1, "mboxRestore" -> 1, "adopt" -> 1)
+
+    else if (p == "readFull")
+      Map("publish" -> 3, "logRestore" -> 3, "backup" -> 1, "mboxRestore" -> 2, "adopt" -> 1, "copyLoss" -> 1,
+        "giveAgain" -> 2)
+
+    else if (p == "readRoom") Map("publish" -> 1, "logRestore" -> 3, "backup" -> 1, "mboxRestore" -> 2)
+
+    else if (p == "readJoins") Map("heartbeat" -> 1, "bucketLoss" -> 1, "startLoss" -> 2)
+
+    else if (p == "readDraw")
+      Map("publish" -> 1, "rewrite" -> 2, "ageLog" -> 3, "age" -> 1, "backup" -> 1, "mboxRestore" -> 1,
+        "logRestore" -> 1, "bucketLoss" -> 1)
+
+    else if (p == "readBucket")
+      Map("publish" -> 1, "follow" -> 1, "ageLog" -> 1, "bucketLoss" -> 1, "heartbeat" -> 1)
+
+    else if (p == "readSide") Map("publish" -> 6, "copyLoss" -> 3, "damage" -> 1, "heartbeat" -> 1)
+
+    else if (p == "readChain") Map("publish" -> 3, "adopt" -> 2, "giveAgain" -> 1, "copyLoss" -> 1, "silent" -> 1)
+
+    else if (p == "readTail")
+      Map("publish" -> 2, "cut" -> 1, "rewrite" -> 2, "ageLog" -> 2, "tailDraw" -> 1, "heartbeat" -> 1)
+    else if (p == "repairLists") Map("follow" -> 2, "logRestore" -> 1, "backup" -> 1, "mboxRestore" -> 1, "adopt" -> 1)
+    else budgetsLists(p)
+  pure def budgetsShared(p: str): str -> int =
+    if (p == "twoOwners") Map("publish" -> 3, "pause" -> 1, "takeover" -> 1, "lost" -> 1)
+    else if (p == "rights") Map("publish" -> 3, "rights" -> 1, "pause" -> 1, "takeover" -> 1, "close" -> 1)
+    else if (p == "lateCopy") Map("publish" -> 2, "close" -> 1, "pause" -> 1)
+    else if (p == "noQuorum") Map("publish" -> 2, "close" -> 1, "pause" -> 1, "noquorum" -> 1)
+    else if (p == "readPause") Map("publish" -> 2, "close" -> 1, "pause" -> 1, "noend" -> 1)
+    else if (p == "replicaStarts") Map("publish" -> 2, "close" -> 1, "qstart" -> 1)
+    else if (p == "staleLeader") Map("publish" -> 2, "close" -> 1, "lose" -> 1)
+    else if (p == "logRestore") Map("publish" -> 3, "logRestore" -> 1, "pause" -> 1, "takeover" -> 1, "lost" -> 1)
+    else if (p == "mboxRestore") Map("publish" -> 3, "backup" -> 1, "mboxRestore" -> 1, "pause" -> 1)
+    else if (p == "unloadable") Map("publish" -> 3, "damage" -> 1, "noindex" -> 1, "pause" -> 1, "takeover" -> 1, "lost" -> 1)
+    else if (p == "agedOut") Map("publish" -> 2, "rewrite" -> 2, "expire" -> 4, "age" -> 2)
+    else if (p == "behindList") Map("publish" -> 2, "rewrite" -> 1, "expire" -> 2, "pause" -> 1, "takeover" -> 1)
+    else if (p == "takeoverClose") Map("publish" -> 3, "close" -> 1, "pause" -> 1, "takeover" -> 1)
+
+    else if (p == "allMeet")
+      Map("publish" -> 3, "pause" -> 1, "takeover" -> 1, "lost" -> 1, "full" -> 1, "backup" -> 1, "mboxRestore" -> 1)
+
+    else if (p == "leaderLag") Map("publish" -> 3, "pause" -> 1, "takeover" -> 1, "lost" -> 1, "lag" -> 2)
+
+
+    else if (p == "listEnds") Map("publish" -> 3, "rewrite" -> 1, "expire" -> 3, "pause" -> 1, "takeover" -> 1)
+
+    else if (p == "badEntry") Map("publish" -> 3, "unreadable" -> 1, "pause" -> 1, "takeover" -> 1)
+
+
+    else if (p == "logCut")
+      Map("publish" -> 3, "pause" -> 1, "takeover" -> 1, "lost" -> 1, "cut" -> 1, "ageLog" -> 3, "startLoss" -> 1,
+        "rewrite" -> 2)
+
+
+
+    else if (p == "singleCases")
+      Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "lost" -> 1, "logRestore" -> 1)
+    else if (p == "cutCases")
+      Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "lost" -> 1, "cut" -> 1, "ageLog" -> 3, "logRestore" -> 1,
+        "rewrite" -> 2)
+
+
+    else if (p == "cutTwice")
+      Map("publish" -> 4, "rewrite" -> 2, "pause" -> 2, "takeover" -> 2, "cut" -> 2, "ageLog" -> 1, "noindex" -> 1)
+
+    else if (p == "closeCases") Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "close" -> 1)
+    else if (p == "gapCases")
+      Map("publish" -> 4, "rewrite" -> 2, "pause" -> 2, "takeover" -> 2, "lost" -> 1, "ageLog" -> 4, "startLoss" -> 1)
+    else budgetsRead(p)
   pure def budgetsOf(p: str): str -> int =
-    val m =
-      if (p == "twoOwners") Map("publish" -> 3, "pause" -> 1, "takeover" -> 1, "lost" -> 1)
-      else if (p == "rights") Map("publish" -> 3, "rights" -> 1, "pause" -> 1, "takeover" -> 1, "close" -> 1)
-      else if (p == "lateCopy") Map("publish" -> 2, "close" -> 1, "pause" -> 1)
-      else if (p == "noQuorum") Map("publish" -> 2, "close" -> 1, "pause" -> 1, "noquorum" -> 1)
-      else if (p == "readPause") Map("publish" -> 2, "close" -> 1, "pause" -> 1, "noend" -> 1)
-      else if (p == "replicaStarts") Map("publish" -> 2, "close" -> 1, "qstart" -> 1)
-      else if (p == "staleLeader") Map("publish" -> 2, "close" -> 1, "lose" -> 1)
-      else if (p == "logRestore") Map("publish" -> 3, "logRestore" -> 1, "pause" -> 1, "takeover" -> 1, "lost" -> 1)
-      else if (p == "mboxRestore") Map("publish" -> 3, "backup" -> 1, "mboxRestore" -> 1, "pause" -> 1)
-      else if (p == "unloadable") Map("publish" -> 3, "damage" -> 1, "noindex" -> 1, "pause" -> 1, "takeover" -> 1, "lost" -> 1)
-      else if (p == "agedOut") Map("publish" -> 2, "rewrite" -> 2, "expire" -> 4, "age" -> 2)
-      else if (p == "behindList") Map("publish" -> 2, "rewrite" -> 1, "expire" -> 2, "pause" -> 1, "takeover" -> 1)
-      else if (p == "takeoverClose") Map("publish" -> 3, "close" -> 1, "pause" -> 1, "takeover" -> 1)
-
-      else if (p == "allMeet")
-        Map("publish" -> 3, "pause" -> 1, "takeover" -> 1, "lost" -> 1, "full" -> 1, "backup" -> 1, "mboxRestore" -> 1)
-
-      else if (p == "leaderLag") Map("publish" -> 3, "pause" -> 1, "takeover" -> 1, "lost" -> 1, "lag" -> 2)
-
-
-      else if (p == "listEnds") Map("publish" -> 3, "rewrite" -> 1, "expire" -> 3, "pause" -> 1, "takeover" -> 1)
-
-      else if (p == "badEntry") Map("publish" -> 3, "unreadable" -> 1, "pause" -> 1, "takeover" -> 1)
-
-
-      else if (p == "logCut")
-        Map("publish" -> 3, "pause" -> 1, "takeover" -> 1, "lost" -> 1, "cut" -> 1, "ageLog" -> 3, "startLoss" -> 1,
-          "rewrite" -> 2)
-
-
-
-      else if (p == "singleCases")
-        Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "lost" -> 1, "logRestore" -> 1)
-      else if (p == "cutCases")
-        Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "lost" -> 1, "cut" -> 1, "ageLog" -> 3, "logRestore" -> 1,
-          "rewrite" -> 2)
-
-      else if (p == "cutTwice")
-        Map("publish" -> 4, "rewrite" -> 2, "pause" -> 2, "takeover" -> 2, "cut" -> 2, "ageLog" -> 1)
-
-      else if (p == "closeCases") Map("publish" -> 4, "pause" -> 2, "takeover" -> 2, "close" -> 1)
-      else if (p == "gapCases")
-        Map("publish" -> 4, "rewrite" -> 2, "pause" -> 2, "takeover" -> 2, "lost" -> 1, "ageLog" -> 4, "startLoss" -> 1)
-
-
-      else if (p == "readMail")
-        Map("publish" -> 3, "backup" -> 1, "mboxRestore" -> 1, "adopt" -> 1, "crash" -> 1, "giveAgain" -> 1, "pause" -> 1)
-      else if (p == "readLog") Map("publish" -> 3, "logRestore" -> 1, "adopt" -> 1, "crash" -> 1)
-      else if (p == "readAge") Map("publish" -> 2, "rewrite" -> 2, "expire" -> 4, "age" -> 2, "adopt" -> 1)
-      else if (p == "readRights")
-        Map("publish" -> 3, "rights" -> 1, "close" -> 1, "pause" -> 1, "renewLogin" -> 1, "follow" -> 1)
-      else if (p == "readAnswers")
-        Map("publish" -> 2, "heartbeat" -> 1, "crash" -> 1, "renewLogin" -> 1, "refuse" -> 1, "noend" -> 1,
-          "bucketLoss" -> 1, "startLoss" -> 1, "takeover" -> 1, "follow" -> 2)
-
-      else if (p == "readTwice") Map("publish" -> 2, "backup" -> 1, "mboxRestore" -> 2, "logRestore" -> 2)
-
-      else if (p == "readLogList") Map("publish" -> 2, "logRestore" -> 1, "heartbeat" -> 1, "crash" -> 1)
-
-      else if (p == "readGap") Map("publish" -> 2, "rewrite" -> 2, "ageLog" -> 4, "age" -> 2)
-
-      else if (p == "readRanges") Map("publish" -> 8, "copyLoss" -> 1, "ageLog" -> 8, "age" -> 6, "rewrite" -> 2)
-
-      else if (p == "readClip") Map("publish" -> 3, "backup" -> 1, "mboxRestore" -> 1, "adopt" -> 1)
-
-      else if (p == "readFull")
-        Map("publish" -> 3, "logRestore" -> 3, "backup" -> 1, "mboxRestore" -> 2, "adopt" -> 1, "copyLoss" -> 1,
-          "giveAgain" -> 2)
-
-      else if (p == "readRoom") Map("publish" -> 1, "logRestore" -> 3, "backup" -> 1, "mboxRestore" -> 2)
-
-      else if (p == "readJoins") Map("heartbeat" -> 1, "bucketLoss" -> 1, "startLoss" -> 2)
-
-      else if (p == "readDraw")
-        Map("publish" -> 1, "rewrite" -> 2, "ageLog" -> 3, "age" -> 1, "backup" -> 1, "mboxRestore" -> 1,
-          "logRestore" -> 1, "bucketLoss" -> 1)
-
-      else if (p == "readBucket")
-        Map("publish" -> 1, "follow" -> 1, "ageLog" -> 1, "bucketLoss" -> 1, "heartbeat" -> 1)
-
-      else if (p == "readSide") Map("publish" -> 6, "copyLoss" -> 3, "damage" -> 1, "heartbeat" -> 1)
-
-      else if (p == "readChain") Map("publish" -> 3, "adopt" -> 2, "giveAgain" -> 1, "copyLoss" -> 1, "silent" -> 1)
-
-      else if (p == "readTail")
-        Map("publish" -> 2, "cut" -> 1, "rewrite" -> 2, "ageLog" -> 2, "tailDraw" -> 1, "heartbeat" -> 1)
-      else if (p == "repairLists") Map("follow" -> 2, "logRestore" -> 1, "backup" -> 1, "mboxRestore" -> 1, "adopt" -> 1)
-
-
-
-      else if (p == "listChange") Map("publish" -> 1, "follow" -> 3, "renewal" -> 1, "crash" -> 1, "heartbeat" -> 1)
-      else if (p == "listLoss")
-        Map("publish" -> 4, "follow" -> 4, "renewal" -> 1, "crash" -> 1, "cut" -> 1, "recordCut" -> 1)
-
-      else if (p == "listSign") Map("publish" -> 3, "renewal" -> 1, "cut" -> 1, "signDraw" -> 1)
-      else if (p == "listRestore")
-        Map("publish" -> 2, "follow" -> 4, "crash" -> 1, "cut" -> 1, "recordCut" -> 1, "logRestore" -> 1,
-          "recordRestore" -> 1)
-
-      else if (p == "listRows")
-        Map("publish" -> 2, "follow" -> 1, "renewal" -> 2, "rowLoss" -> 1, "placeLoss" -> 1, "takeover" -> 1)
-      else if (p == "listStay") Map("publish" -> 1, "follow" -> 3, "move" -> 1)
-      else if (p == "listLate") Map("publish" -> 1, "follow" -> 7, "adopt" -> 1)
-      else if (p == "listHandover")
-        Map("publish" -> 2, "renewal" -> 1, "adopt" -> 1, "crash" -> 1, "logRestore" -> 1)
-      else if (p == "listHandoverCut") Map("publish" -> 2, "renewal" -> 1, "adopt" -> 1, "cut" -> 1)
-
-
-
-
-
-
-
-      else if (p == "tiny")
-        Map("publish" -> 2, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1)
-      else if (p == "tinyRow")
-        Map("publish" -> 2, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "rowBack" -> 2)
-      else if (p == "tinyNoNum")
-        Map("publish" -> 2, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "landNoNum" -> 2)
-      else if (p == "tinyLoss")
-        Map("publish" -> 2, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "startLoss" -> 1, "heartbeat" -> 1)
-      else if (p == "tinyLost")
-        Map("publish" -> 2, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "bucketLoss" -> 1, "heartbeat" -> 1)
-      else if (p == "tinyQuiet")
-        Map("publish" -> 2, "follow" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "startLoss" -> 1)
-
-
-
-      else if (p == "rowLoss" or p == "rowLossZero")
-        Map("publish" -> 1, "takeover" -> 1, "ageLog" -> 4, "tick" -> 1, "rowBack" -> 1, "age" -> 3, "sread" -> 3)
-
-
-      else if (p == "rowRenew")
-        Map("publish" -> 1, "rewrite" -> 1, "takeover" -> 1, "ageLog" -> 4, "tick" -> 1, "rowBack" -> 1, "age" -> 3,
-          "sread" -> 3)
-
-
-      else if (p == "rowAged" or p == "rowAgedZero")
-        Map("takeover" -> 1, "ageLog" -> 1, "age" -> 1, "tick" -> 1, "sread" -> 2)
-
-      else if (p == "rowAgedPub")
-        Map("takeover" -> 1, "publish" -> 1, "ageLog" -> 1, "tick" -> 1, "sread" -> 2)
-
-      else if (p == "rowBegan" or p == "rowRestored") Map("takeover" -> 1, "publish" -> 1, "sread" -> 2)
-      else if (p == "rowBeganLost") Map("takeover" -> 1, "sread" -> 3)
-      else if (p == "rowRestoredNew") Map("takeover" -> 1, "publish" -> 1, "sread" -> 3)
-
-
-      else if (p == "rowFirstLost")
-        Map("publish" -> 3, "takeover" -> 1, "bucketLoss" -> 1, "ageLog" -> 1, "tick" -> 1, "age" -> 2, "sread" -> 1)
-      else Map()
+    val m = budgetsShared(p)
     BUDGET_KEYS.mapBy(k => if (m.keys().contains(k)) m.get(k) else 0)
 
 
@@ -1925,6 +1939,7 @@ module wayA {
 
 
 
+
   def present(l: int): bool = l == log.id or FAULT == "old-identity-counts"
   def endLost(cs: Set[Copy], rec: MRec): bool =
     val named = cs.filter(c => c.seq > 0 and present(c.logId)).map(c => (c.seq, stime(c)))
@@ -1971,7 +1986,8 @@ module wayA {
       and not((start + 1).to(log.last).exists(q => q >= log.first and ent(q).kind == "list" and ent(q).sess == s))
       and 1.to(start).exists(q => q <= log.last and ent(q).kind == "list" and ent(q).sess == s))
     val tailRead = if (FAULT == "no-tail-read") Set() else mbox.copies.filter(c => c.at > bkt.m and not(hidden(c)))
-    val sign = endLost(tailRead, bkt.hi) or rsCopyOther(tailRead, bkt.hi) or rsRowOther(start)
+    val sign = endLost(if (FAULT == "look-without-later-copies") Set() else tailRead, bkt.hi)
+      or rsCopyOther(tailRead, bkt.hi) or rsRowOther(start)
     all {
       allowed("takeover") or bkt.owner == "", me.role != "owner", active(me),
       bkt' = {
@@ -2583,6 +2599,11 @@ module wayA {
     if (LEAD_LOOK != "gap-copy" or Set("mailbox-ahead", "mailbox-ahead-row-trusted").contains(FAULT)) n
     else mbox.copies.fold(n, (a, c) =>
       if (c.at > bkt.m and c.at <= n and rsForLog(c) == log.id and cSeq(c) > pos) min2(a, c.at - 1) else a)
+
+
+  val rsMailboxPlaceKept: bool =
+    val place = if (bkt.plog == log.id) bkt.pseq else 0
+    mbox.copies.forall(c => c.at <= bkt.m implies (rsForLog(c) != log.id or cSeq(c) <= place))
 
 
 
@@ -3222,7 +3243,18 @@ module wayA {
     recut: -1, baseLost: Set(), openAt: false, dealt: 0, lookUntold: false,
   }
 
-  pure def rsPlaceOf(c: Copy): RSPlace = { seq: c.at, logId: cLog(c), logSeq: cSeq(c) }
+
+  pure def rsNoNumber(c: Copy): bool = c.gapTo > 0 and c.gapLog == 0
+
+
+  pure def rsPlaceOf(c: Copy): RSPlace =
+    if (rsNoNumber(c)) { seq: c.at, logId: 0, logSeq: 0 } else { seq: c.at, logId: cLog(c), logSeq: cSeq(c) }
+
+
+  pure def rsPlaceAfter(p: RSPlace, c: Copy): RSPlace =
+    if (not(rsNoNumber(c))) rsPlaceOf(c)
+    else if (FAULT == "place-takes-entry-number") { seq: c.at, logId: 0, logSeq: c.gapTo }
+    else { ...p, seq: c.at }
   pure def rsHigher(a: RSPlace, b: RSPlace): RSPlace = if (b.seq > a.seq) b else a
   pure def rsLater(a: RSHandled, b: RSHandled, current: int): RSHandled =
     if (b.messageId == 0) a
@@ -4455,6 +4487,9 @@ module wayA {
       else if (c.sess == q.session and c.at <= rs.records.get(c.sess).othersPlace.seq) "yes" else "no",
   }
 
+  pure def rsPassed(page: RSAnswer, s: str, c: Copy): str -> RSPlace =
+    page.through.put(s, rsPlaceAfter(page.through.get(s), c))
+
   def rsAdvances(q: RSRequest, page: RSAnswer): bool =
     page.through.keys().exists(s => page.through.get(s).seq > rsStart(q, s).seq)
 
@@ -4480,11 +4515,11 @@ module wayA {
       else if (x.page.contains(n)) {
         if (a.copies.length() >= RSPAGE) { ...a, more: true }
         else if (not(rsCanJudge(r, q, c))) { ...a, retryAfterMs: RSRETRY }
-        else if (c.gapTo > 0 or not(rsVisible(r, q, c))) { ...a, through: a.through.put(s, rsPlaceOf(c)) }
-        else { ...a, copies: a.copies.append(rsCopyView(q, c, 0)), through: a.through.put(s, rsPlaceOf(c)) }
+        else if (c.gapTo > 0 or not(rsVisible(r, q, c))) { ...a, through: rsPassed(a, s, c) }
+        else { ...a, copies: a.copies.append(rsCopyView(q, c, 0)), through: rsPassed(a, s, c) }
       }
       else if (x.losses.exists(l => l._1 == n)) { ...a, through: a.through.put(s,
-        if (x.put.contains(n)) rsPlaceOf(c) else { ...a.through.get(s), seq: n }) }
+        if (x.put.contains(n)) rsPlaceAfter(a.through.get(s), c) else { ...a.through.get(s), seq: n }) }
       else a)
 
 
@@ -4510,13 +4545,20 @@ module wayA {
       else if (a.retryAfterMs > 0 or a.more or c == NOCOPY or c.sess != s or n <= start or mbox.lost.contains(n)) a
       else if (a.copies.length() >= RSPAGE) { ...a, more: true }
       else if (readAt(n) == NOCOPY or not(rsCanJudge(r, q, c))) { ...a, retryAfterMs: RSRETRY }
-      else if (c.gapTo > 0 or not(rsVisible(r, q, c))) { ...a, through: a.through.put(s, rsPlaceOf(c)) }
-      else { ...a, copies: a.copies.append(rsCopyView(q, c, 0)), through: a.through.put(s, rsPlaceOf(c)) })
+      else if (c.gapTo > 0 or not(rsVisible(r, q, c))) { ...a, through: rsPassed(a, s, c) }
+      else { ...a, copies: a.copies.append(rsCopyView(q, c, 0)), through: rsPassed(a, s, c) })
     val row = bkt.keys.get(s)
     if ((row.num < mbox.first or mbox.lost.contains(row.num)) and row.num > page.through.get(s).seq
       and page.retryAfterMs == 0 and not(page.more) and cutAt == 0 and not(rsReadingFor(r, q, s)))
       { ...page, through: page.through.put(s, { seq: row.num, logId: row.mlog, logSeq: row.mseq }) }
     else page
+
+
+  def rsThroughRight(q: RSRequest, s: str, c: Copy): RSPlace =
+    val start = rsStart(q, s)
+    val named = rsCopies(s).filter(d => start.seq < d.at and d.at < c.at and not(rsNoNumber(d))).map(d => d.at)
+    if (not(rsNoNumber(c)) or start.seq == c.at) rsPlaceOf(c)
+    else { ...(if (named == Set()) start else rsPlaceOf(copyAt(maxOf(named)))), seq: c.at }
 
   def rsGapsLeft(page: RSAnswer, s: str): Set[RSGap] = rs.records.get(s).gaps.exclude(page.gaps)
 
@@ -4682,7 +4724,7 @@ module wayA {
             val through = answer.through.get(s)
             val place = rsPlace(s, q.session)
             through != place and (if (copyAt(through.seq).sess == s and readAt(through.seq) != NOCOPY)
-              through != rsPlaceOf(copyAt(through.seq))
+              through != rsThroughRight(q, s, copyAt(through.seq))
               else not(copiesOf(s).map(c => rsPlaceOf(c)).union(Set(place, RSZERO)).exists(x =>
                 x.seq <= through.seq and through == { ...x, seq: through.seq }))))),
           wrongPair: rsg.wrongPair or (answer.gapsFull and not(call.snapshots.keys().exists(s =>
@@ -7600,13 +7642,15 @@ module wayARuns {
 
 
 
-  run cutAgedListRestoreCaseTest =
+  action cutAgedListBack: bool =
     initProfile("cutCases").then(publish("B")).then(handle("r1", "s1", false)).then(readList("r2", false))
       .then(tick(MAXAGE)).then(reconnectAt("r2", 0)).then(pause("r1")).then(publish("B")).then(pause("r2")).then(resume("r2"))
       .then(resume("r1")).then(rewrite("s1")).then(tick(4)).then(rewrite("s1")).then(ageLog).then(tick(MAXAGE))
       .then(publish("B")).then(reconnectAt("r1", CLOCK)).then(readList("r1", false)).then(logRestore(7)).then(tick(LIFE))
       .then(tick(MAXAGE)).then(reconnectAt("r1", CLOCK)).then(publish("B")).then(logCut(7)).then(reconnectAt("r2", CLOCK))
-      .then(readIds("r1")).then(readIds("r2")).then(tick(1)).then(tick(LIFE)).then(tick(MIN)).then(tick(MAXAGE))
+  run cutAgedListRestoreCaseTest =
+    cutAgedListBack.then(readIds("r1")).then(readIds("r2"))
+      .then(tick(1)).then(tick(LIFE)).then(tick(MIN)).then(tick(MAXAGE))
       .then(tick(MIN)).then(tick(MAXAGE)).then(tick(STALL)).then(tick(LIFE)).then(tick(STALL)).then(reconnectAt("r1", CLOCK))
       .then(reconnectAt("r2", CLOCK)).then(readIds("r2")).then(tick(STALL)).then(tick(MIN)).then(readIds("r1"))
       .then(handle("r1", "s1", false)).then(pushAny).then(storeAny)
@@ -15932,6 +15976,27 @@ module wayAReadService {
   run rsUnknownReasonOpenCaseTest = rsEntryRead("a_later_word").expect(RSGapStart and rsStarts == Set((0, true)))
   run rsUnknownReasonNotWrittenCaseTest =
     initProfile("readMail").then(rsFanoutEntry("r1", "s1", "a_later_word", 1).fail())
+
+  action rsNoNumberBehindCopy: bool =
+    initProfile("readMail").then(publish("B")).then(rsPass("s1")).then(rsPass("s1")).then(rsCopy("s1"))
+      .then(rsLaterEntry("row_lost")).then(wk("r1")).then(rsMail("r1", "s1a", 1))
+  run rsEntryKeepsLogNumberCaseTest =
+    rsNoNumberBehindCopy.expect(RSThroughOwnNumber
+      and rs.last.answer.through.get("s1") == { seq: 2, logId: 1, logSeq: 3 })
+  run rsEntryTakesLogNumberFaultControl = rsNoNumberBehindCopy.expect(not(RSThroughOwnNumber))
+
+
+  action rsBeginsBehindEntry: bool =
+    rsNoNumberBehindCopy
+      .then(rsMailPublish("s1a", 2, mbox.id, Map("s1" -> 2), 2)).then(rsTake("r1", "s1a", "mail"))
+      .then(rsAnswer("r1", "s1a", "mail")).then(rsReceipt("r1", "s1a", 3, rs.programs.get("s1a").places))
+  run rsBeginsBehindEntryCaseTest =
+    rsBeginsBehindEntry.expect(RSThroughOwnNumber and RSPlaceNeverBack
+      and rs.records.get("s1").place == { seq: 2, logId: 0, logSeq: 0 })
+  run rsNumberBackWithNextCopyCaseTest =
+    rsBeginsBehindEntry.then(publish("B")).then(rsCopy("s1")).then(wk("r1")).then(rsMail("r1", "s1a", 4))
+      .expect(RSThroughOwnNumber and rs.last.answer.copies.length() == 1 and rs.last.answer.copies[0].seq == 3
+        and rs.last.answer.through.get("s1") == { seq: 3, logId: 1, logSeq: 4 })
   action rsTwoReasons: bool =
     initProfile("readMail").then(rsLaterEntry("stood_still")).then(rsLaterEntry(RSSURE)).then(rsMail("r1", "s1a", 1))
   run rsJoinKeepsOpenStartCaseTest = rsTwoReasons.expect(RSGapStart and rsStarts == Set((0, true)))
