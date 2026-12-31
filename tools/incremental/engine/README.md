@@ -790,7 +790,7 @@ One case is not seen: a link on the way that now leads to the same file by anoth
 Other engines can use the store meanwhile, and it can be killed at any moment: on the way no result holds that did not hold before.
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.
-Several can share a store.
+Several can share a store, also engines of different commits: each record names in `by`, under `engine`, the commit of the engine that made it, for a reader alone.
 The engine compares file times, so the store and the project have to be on file systems with the same clock.
 
 ### When the time of a file is enough

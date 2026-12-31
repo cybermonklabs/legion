@@ -22,7 +22,7 @@ use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
 use crate::reason::{Excluded, Gap, Missing, News, NotUsed};
 use crate::say;
-use crate::store::{LOOKED_AT, Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
+use crate::store::{ENGINE, LOOKED_AT, Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Grounds, Key, Made, Settled, Sources, Today, found,
     highest,
@@ -704,6 +704,7 @@ impl<'a> Engine<'a> {
         let abilities = plugin.as_ref().map_or_else(Vec::new, |plugin| plugin.abilities());
         let abilities = Abilities::new(abilities, crate::start::RECORDER_HEARS)?;
         abilities.note(&mut maker);
+        maker.by.insert(ENGINE.to_owned(), crate::COMMIT.to_owned());
         let Ready { today, stamps, .. } = ready;
         world.remember(stamps);
         store.clean(world.root())?;

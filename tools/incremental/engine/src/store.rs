@@ -49,6 +49,10 @@ pub const LOOKED_AT: usize = 16;
 /// before its first ([`Store::confirm`]).
 const ANSWERS: &str = "answers";
 
+/// The name in [`Maker::by`] under which a record has the commit of the engine that made it ([`crate::COMMIT`]). It decides nothing. Where
+/// an engine recorded something wrongly, it says which records that can be.
+pub const ENGINE: &str = "engine";
+
 /// A time in milliseconds since 1970.
 pub(crate) fn millis(time: SystemTime) -> u64 {
     let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
@@ -56,7 +60,7 @@ pub(crate) fn millis(time: SystemTime) -> u64 {
 }
 
 /// Who made the records of a file. The engine compares `plugin` and `version`, and what [`crate::ability`] notes in `by`; the rest is
-/// for a reader.
+/// for a reader, as is the engine itself ([`ENGINE`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Maker {

@@ -8,17 +8,19 @@ use common::*;
 use incremental::ability::{ABILITIES, Ability, Sign};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
+use incremental::file::write_records;
 use incremental::message::{Answer, Asked, Complete, Full, Given, Observer, Question, Unit, Why};
 use incremental::plugin::Program;
 use incremental::reason::NotUsed;
-use incremental::store::{Maker, Store};
+use incremental::store::{ENGINE, Maker, Store};
 use incremental::world::World;
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// What the engine said since the last call. The tests of this program take turns.
 fn told() -> Vec<String> {
@@ -360,11 +362,80 @@ fn the_project_that_a_record_names_does_not_decide_whether_it_holds() {
     };
     let by = |unit: &str| scratch.store().records(unit)[0].maker.by.clone();
     assert_eq!(ran(drive_of("/a", &[])).len(), UNITS.len());
-    assert_eq!(by("opened"), [("root".to_owned(), "/a".to_owned())].into());
+    let engine = (ENGINE.to_owned(), incremental::COMMIT.to_owned());
+    assert_eq!(by("opened"), [("root".to_owned(), "/a".to_owned()), engine.clone()].into());
     assert_eq!(ran(drive_of("/b", &[])), [""; 0], "the records of the other project hold");
     assert_eq!(ran(drive_of("/b", &one)), ["opened"]);
-    let both = [("root".to_owned(), "/b".to_owned()), (ABILITIES.to_owned(), "one".to_owned())];
+    let both = [("root".to_owned(), "/b".to_owned()), (ABILITIES.to_owned(), "one".to_owned()), engine];
     assert_eq!(by("opened"), both.into(), "neither name takes the place of the other");
     assert_eq!(ran(drive_of("/a", &one)), [""; 0], "it was made with it, whichever project it is of");
+    told();
+}
+
+/// Each file below a directory, with its bytes and when it was written.
+fn files(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    let (mut found, mut dirs) = (BTreeMap::new(), vec![dir.to_owned()]);
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(entry.path());
+            } else {
+                let written = entry.metadata().unwrap().modified().unwrap();
+                found.insert(entry.path(), (fs::read(entry.path()).unwrap(), written));
+            }
+        }
+    }
+    found
+}
+
+/// The files of a store that are new or were written anew while this ran.
+fn written(dir: &Path, does: impl FnOnce()) -> Vec<PathBuf> {
+    let before = files(dir);
+    does();
+    files(dir).into_iter().filter(|(path, now)| before.get(path) != Some(now)).map(|(path, _)| path).collect()
+}
+
+/// A record says which engine made it, whatever the caller says under that name, and only a reader looks at that: what an engine of
+/// another commit made holds here, and this engine writes no more in the store than where it made that itself, and no record. The
+/// control: with an ability more, which is in the same place of a record, a unit starts.
+#[test]
+fn a_record_names_the_commit_of_its_engine_and_holds_for_an_engine_of_another_one() {
+    let _turn = TURN.lock();
+    let scratch = Scratch::new();
+    let drive_with = |abilities: &[Ability]| {
+        let maker = Maker { by: [(ENGINE.to_owned(), "what a caller says".to_owned())].into(), ..Maker::default() };
+        let mut plugin = plugin(abilities);
+        let mut engine = Engine::new(World::new(scratch.path("")), scratch.store(), Some(&mut plugin), maker).unwrap();
+        drive(&mut engine, &[], 1).unwrap()
+    };
+    let named = |unit: &str| scratch.store().records(unit).iter().map(|one| one.maker.by[ENGINE].clone()).collect();
+    let is_kept = |ends: BTreeMap<String, End>| ends.values().all(|end| *end == KEPT);
+    assert!(!is_kept(drive_with(&[])));
+    let of_this: Vec<String> = named("opened");
+    assert_eq!(of_this, [incremental::COMMIT]);
+    assert!((0..3).any(|_| is_kept(drive_with(&[]))));
+    let of_own = written(&scratch.store_dir(), || assert!(is_kept(drive_with(&[]))));
+    let store = scratch.store();
+    let records = scratch.store_dir().join("records");
+    let old: Vec<PathBuf> = fs::read_dir(&records).unwrap().map(|entry| entry.unwrap().path()).collect();
+    for (at_ms, unit) in (1..).zip(UNITS) {
+        let record = store.records(unit)[0].clone();
+        let mut maker = Maker::clone(&record.maker);
+        maker.by.insert(ENGINE.to_owned(), "another commit".to_owned());
+        let (name, bytes) = write_records(&store.facts, &maker, at_ms, &[(*record).clone()]);
+        fs::write(records.join(name), bytes).unwrap();
+    }
+    drop(store);
+    old.iter().for_each(|path| fs::remove_file(path).unwrap());
+    let of_other: Vec<String> = named("opened");
+    assert_eq!(of_other, ["another commit"]);
+    let of_other = written(&scratch.store_dir(), || assert!(is_kept(drive_with(&[]))));
+    assert_eq!(of_other, of_own);
+    assert!(!of_other.iter().any(|path| path.starts_with(&records)), "{of_other:?}");
+    let one = [ability("one", &[sign(r#"{"own":["opens","#, "", "to read: yes")])];
+    assert!(!is_kept(drive_with(&one)));
+    let both: Vec<String> = named("opened");
+    assert_eq!(both, [incremental::COMMIT, "another commit"]);
     told();
 }

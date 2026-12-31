@@ -10,7 +10,7 @@ use incremental::engine::Engine;
 use incremental::facts::Facts;
 use incremental::file::write_records;
 use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Ran, Verdict, Why};
-use incremental::store::{Maker, Store};
+use incremental::store::{ENGINE, Maker, Store};
 use incremental::world::World;
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -609,10 +609,13 @@ fn a_file_of_another_form_older_than_the_last_record_starts_nothing() {
     }
 }
 
+/// The name of a file with the record of `u`, without the commit of the engine that made it: with it, each commit has another name.
 fn written_anew(scratch: &Scratch) -> String {
     let store = scratch.store();
     let record = store.records("u")[0].clone();
-    write_records(&store.facts, &record.maker, 1, &[(*record).clone()]).0
+    let mut maker = Maker::clone(&record.maker);
+    assert_eq!(maker.by.remove(ENGINE).as_deref(), Some(incremental::COMMIT));
+    write_records(&store.facts, &maker, 1, &[(*record).clone()]).0
 }
 
 #[test]

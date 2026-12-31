@@ -823,7 +823,7 @@ fn the_answer_in_the_store_is_made_with_a_key() {
     assert!(answers.iter().all(|answer| answer.starts_with("accepted hmac:")), "{answers:?}");
 }
 
-/// A run without `--answers`, as the runs of Lean and Pivot are, writes what it wrote before: no run in `by` and no `answers`
+/// A run without `--answers`, as the runs of Lean and Pivot are, writes nothing of them: no run in `by` and no `answers`
 /// in the store. The control: the same unit with `--answers` has both.
 #[test]
 fn a_run_without_answers_writes_nothing_new() {
@@ -831,7 +831,7 @@ fn a_run_without_answers_writes_nothing_new() {
     assert_eq!(plain.ran(), ["name"]);
     assert_eq!(plain.ran(), NONE);
     let record = &plain.records("name")[0];
-    assert_eq!(record["by"], json!({}), "{record}");
+    assert_eq!(record["by"], json!({"engine": incremental::COMMIT}), "{record}");
     assert!(!plain.scratch.store_dir().join("answers").exists());
     let project = answered(SERVER);
     assert_eq!(project.ran(), ["name"]);
