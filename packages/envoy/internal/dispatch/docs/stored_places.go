@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"slices"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -50,11 +51,11 @@ func (s *Service) roomOwesPlaces(ctx context.Context, room string, live *crdt.Do
 	if err != nil {
 		return false, err
 	}
-	decision, err := s.placesOwed(ctx, s.store.Pool, room, tree)
+	decision, err := s.placesOwed(ctx, s.store.Pool, room, tree, "")
 	return decision.outside, err
 }
 
-func (s *Service) placesOwed(ctx context.Context, tx batchSender, artifactID string, tree *pmdoc.Node) (placeDecision, error) {
+func (s *Service) placesOwed(ctx context.Context, tx batchSender, artifactID string, tree *pmdoc.Node, decided string) (placeDecision, error) {
 	if several, _ := marksOnSeveralTexts(tree); len(several) == 0 {
 		return placeDecision{}, nil
 	}
@@ -62,14 +63,14 @@ func (s *Service) placesOwed(ctx context.Context, tx batchSender, artifactID str
 	if err != nil {
 		return placeDecision{}, err
 	}
-	return decidePlaces(tree, marks)
+	return decidePlaces(tree, slices.DeleteFunc(marks, func(mark anchoredMark) bool { return mark.isComment(decided) }))
 }
 
 func (s *Service) placeOnFork(ctx context.Context, op *liveOperation, start *liveStart) (*settledPlaces, error) {
 	if needsDecodeCapCheck(op.fork) {
 		return nil, nil
 	}
-	decision, err := s.placesOwed(ctx, op.tx, op.write.artifactID, start.before.Node())
+	decision, err := s.placesOwed(ctx, op.tx, op.write.artifactID, start.before.Node(), op.decidedComment)
 	if err != nil || !decision.outside {
 		return nil, err
 	}

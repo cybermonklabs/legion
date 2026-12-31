@@ -315,7 +315,7 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 		}},
 		{"live edit that takes a comment's mark off a copy", func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last", nil)
-			editAsPeer(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
+			editLiveTree(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
 				copyWords(3, "Last", 1, "Outside paragraph.")(t, tree)
 				return tree
 			})

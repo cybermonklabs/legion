@@ -35,6 +35,10 @@ func (m anchoredMark) rowKey() anchorRowKey {
 	return anchorRowKey{table: anchorTable(m.markType), id: m.id}
 }
 
+func (m anchoredMark) isComment(id string) bool {
+	return m.id == id && anchorTable(m.markType) == "comments"
+}
+
 func openAnchoredMarksQuery(target anchorTarget) string {
 	return fmt.Sprintf(`
 			select id::text, anchor, %s
@@ -431,7 +435,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		return err
 	}
 	anchors := slices.DeleteFunc(append(open, closed...), func(mark anchoredMark) bool {
-		return mark.id == refreshing.decidedComment && anchorTable(mark.markType) == "comments"
+		return mark.isComment(refreshing.decidedComment)
 	})
 	found, ids, err := placesOfAnchors(tree, anchors, refreshing.settled)
 	if err != nil {

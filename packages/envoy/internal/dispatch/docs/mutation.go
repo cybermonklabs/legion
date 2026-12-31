@@ -311,7 +311,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	var places *settledPlaces
 	if start.err == nil && len(write.updates) == 0 {
 		readTree = start.before.Node()
-		if opts.rendered == nil {
+		if opts.capRebuild != capRebuildUpload {
 			var err error
 			if places, err = s.placeOnFork(ctx, op, start); err != nil {
 				return writtenOperation{}, err
