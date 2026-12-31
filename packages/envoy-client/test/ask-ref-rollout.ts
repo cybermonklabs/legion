@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { dispatchCliEnvironment } from "./dispatch-child-environment";
 import { startDispatchStack } from "./dispatch-stack";
 
-const previous = process.env.ASK_ROLLOUT_PREVIOUS;
+const previous = process.env.ASK_ROLLOUT_PREVIOUS ?? "";
 const previousSHA = process.env.ASK_ROLLOUT_PREVIOUS_SHA;
 const candidateSHA = process.env.ASK_ROLLOUT_CANDIDATE_SHA;
 assert.ok(
@@ -332,6 +332,9 @@ try {
           assert.equal(ask.urgency, "high");
         }
       );
+      // On the previous server the CLI also refuses this edit because it has no new wording, so
+      // the case cannot tell the picture refusal apart: the two edits with new wording and the new
+      // ask below are that refusal's controls.
       await check(
         `the candidate CLI's --image with no new wording ${previousServer ? "is refused before any upload, in the call and in --dry-run" : "is the ask's new picture"}`,
         async () => {
@@ -508,7 +511,7 @@ try {
           }
         );
         await check(
-          "the candidate server's preflight refuses before any upload, in the call and in --dry-run, what an ask's write refuses after its first upload: repeated option labels, also once Go reads a lone surrogate as U+FFFD, a NUL character, a picture whose file name is only a space, and a picture named as the issue's decisions document",
+          "the candidate CLI and server refuse before any upload, in the call and in --dry-run, what an ask's write refuses after its first upload: repeated option labels, also once Go reads a lone surrogate as U+FFFD, a NUL character, a picture whose file name is only a space, and a picture named as the issue's decisions document",
           async () => {
             const { key, id } = await openPictured("Refuse repeated labels before any upload");
             const changed = join(work, `${key}-labels.md`);

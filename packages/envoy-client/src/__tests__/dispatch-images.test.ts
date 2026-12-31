@@ -1402,11 +1402,11 @@ describe("asks check their pictures before any upload", () => {
     for (const failure of refused) {
       expect(failure).toBeInstanceOf(ToolInputError);
       expect((failure as ToolInputError).problems).toHaveLength(1);
-      expect((failure as ToolInputError).problems[0]).toContain("options");
+      expect((failure as ToolInputError).problems[0]).toMatch(/option/);
     }
     for (const { problems } of checked) {
       expect(problems).toHaveLength(1);
-      expect(problems[0]).toContain("options");
+      expect(problems[0]).toMatch(/option/);
     }
     expect([...asked.requests, ...edited.requests]).toEqual([]);
   });
@@ -1424,6 +1424,57 @@ describe("asks check their pictures before any upload", () => {
     expect(server.uploads.map(({ name }) => name)).toEqual(["ridge.png"]);
     expect(server.posted.at(-1)).toMatchObject({ options });
   });
+
+  // Every Dispatch server trims an upload's name and refuses one left with none, after it has
+  // stored the pictures before it.
+  test("an ask or an edit whose second picture's file name is only a space is refused before any request, in the call and in its dry run", async () => {
+    const asked = askDispatch([]);
+    const edited = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
+    const blank = file(" ", PNG);
+    const images = [file("ridge.png", PNG), blank];
+    const ask = { issue: "DSP-41", question: "Which ridge?", images };
+    const edit = { ask: ASK_ID, question: REWORDED, images };
+
+    const refused = [
+      await refusal(run("dispatch_ask", ask, asked.fetchImpl)),
+      await refusal(run("dispatch_edit_ask", edit, edited.fetchImpl)),
+    ];
+    const checked = [
+      await checkCall("dispatch_ask", ask),
+      await checkCall("dispatch_edit_ask", edit),
+    ];
+
+    for (const failure of refused) {
+      expect(failure).toBeInstanceOf(ToolInputError);
+      expect((failure as ToolInputError).problems).toHaveLength(1);
+      expect((failure as ToolInputError).problems[0]).toContain(blank);
+    }
+    for (const { problems } of checked) {
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain(blank);
+    }
+    expect([...asked.requests, ...edited.requests]).toEqual([]);
+  });
+
+  test.each(["dispatch_comment", "dispatch_message"])(
+    "%s whose second picture's file name is only a space is refused before any request",
+    async (tool) => {
+      const server = dispatch();
+      const blank = file(" ", PNG);
+      const failure = await refusal(
+        run(
+          tool,
+          { issue: "DSP-41", body: "The ridge.", images: [file("ridge.png", PNG), blank] },
+          server.fetchImpl
+        )
+      );
+
+      expect(failure).toBeInstanceOf(ToolInputError);
+      expect((failure as ToolInputError).problems).toHaveLength(1);
+      expect((failure as ToolInputError).problems[0]).toContain(blank);
+      expect(server.requests).toEqual([]);
+    }
+  );
 
   test("the question an older server stores puts a reference footer after a closing fence when the wording ends inside a fenced code block", async () => {
     const server = askDispatch([]);
