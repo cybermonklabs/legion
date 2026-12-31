@@ -895,3 +895,50 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_stopping_takes_an_unsubscribe",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts", "tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/stopping-takes-an-unsubscribe/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = ["-t", "'(both subscription tools answer a session that stops refuses both|the subscription tools answer in the shared form)'"],
+    data = _TEST_MAIN_DATA + glob(["c/stopping-takes-an-unsubscribe/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_failed_removal_not_told",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts"],
+    before = "cp -f packages/claude-envoy/c/failed-removal-not-told/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = ["-t", "'(both subscription tools answer a warning, and a registration that fails)'"],
+    data = _TEST_MAIN_DATA + glob(["c/failed-removal-not-told/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_messages_off_take_a_subscribe",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts"],
+    before = "cp -f packages/claude-envoy/c/messages-off-take-a-subscribe/0.laid packages/claude-envoy/src/envoy-off.ts",
+    bun_args = ["-t", "'(both subscription tools answer messages off refuse a subscribe alone)'"],
+    data = _TEST_MAIN_DATA + glob(["c/messages-off-take-a-subscribe/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged",
+    size = "small",
+    srcs = ["tests/envoy-channel-follow-answers.test.ts", "tests/codex-follow-answers.test.ts", "tests/fallback-server.test.ts"],
+    bun_args = ["-t", "'(both subscription tools answer a session that stops refuses both|both subscription tools answer a warning, and a registration that fails|both subscription tools answer messages off refuse a subscribe alone|the subscription tools answer in the shared form)'"],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)

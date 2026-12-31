@@ -505,3 +505,38 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_stopping_takes_an_unsubscribe",
+    size = "small",
+    srcs = ["src/follow-answers.test.ts"],
+    before = "cp -f packages/pi-envoy/c/stopping-takes-an-unsubscribe/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = _TIMEOUT + ["-t", "'(both subscription tools answer a session that stops refuses both)'"],
+    data = _TEST_DATA + glob(["c/stopping-takes-an-unsubscribe/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_failed_removal_not_told",
+    size = "small",
+    srcs = ["src/follow-answers.test.ts"],
+    before = "cp -f packages/pi-envoy/c/failed-removal-not-told/0.laid packages/envoy-client/src/host/follow-answers.ts",
+    bun_args = _TIMEOUT + ["-t", "'(both subscription tools answer a warning, and a registration that fails)'"],
+    data = _TEST_DATA + glob(["c/failed-removal-not-told/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged",
+    size = "small",
+    srcs = ["src/follow-answers.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'(both subscription tools answer a session that stops refuses both|both subscription tools answer a warning, and a registration that fails)'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
