@@ -232,6 +232,12 @@ func (f *answersFixture) writeItems() answersItems {
 	return items
 }
 
+func (f *answersFixture) placeOtherSessions() {
+	for _, table := range []string{"session_projects", "session_reached_projects"} {
+		f.exec(`insert into ` + table + ` (session_id, project_key) select 'session-elsewhere-' || n, 'AN' from generate_series(1, 5000) n`)
+	}
+}
+
 func (f *answersFixture) writeNoise() {
 	followed := f.ask(issueOwner("AN-1"), asker, "Should the queue retry?", f.now.Add(-61*time.Hour))
 	f.follow(followed, answersReader)
@@ -264,12 +270,6 @@ func (f *answersFixture) writeNoise() {
 		f.commentCreated(f.comment(fixtureComment{issue: "AN-4", author: alice, body: fmt.Sprintf("Old shard %d is full.", i), at: at}), topics...)
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Look at old shard %d.", i), at: at}), topics...)
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Thanks (%d).", i), inReplyTo: moved, at: at}), topics...)
-	}
-}
-
-func (f *answersFixture) placeOtherSessions() {
-	for _, table := range []string{"session_projects", "session_reached_projects"} {
-		f.exec(`insert into ` + table + ` (session_id, project_key) select 'session-elsewhere-' || n, 'AN' from generate_series(1, 5000) n`)
 	}
 }
 
