@@ -1852,6 +1852,50 @@ A restore that leaves the grants out loses the grants of every migration the dat
 Where `dispatch_reader` is absent when migrations next run on a database that records `20261224052013_dispatch_reader_columns`, the migration runner makes it before it applies a migration.
 A login that may not make roles, such as the one the AWS bootstrap makes, stops there with `permission denied to create role` before it applies a migration, and Dispatch's error says that the deployment must make the role first: make it as a login that may, then start Dispatch again.
 
+**After you restore a backup and before Dispatch starts, take off each project's list again whom somebody took off since the backup.**
+The backup holds each list, and each project's owner, as they were when it was taken, so a person who lost a private project since then would see it again.
+Keep every Dispatch process and [the secrets broker](/legion/broker/operate/#restoring-a-database) stopped until these steps are done:
+
+1. Where you can still read the database that the backup replaces, ask it what changed since the backup:
+
+   ```sql
+   select e.created_at, e.project_key, e.payload->>'change' as change, c.principal, c.owner
+   from project_access_changes c join events e on e.id = c.event_id
+   where e.created_at > '<time of the backup>'
+     and e.payload->>'change' in ('person_added', 'person_removed', 'owner')
+   order by e.id;
+   ```
+
+   `person_removed` means that `principal` was taken off the list, and `owner` that the project went from `principal` to `owner`.
+   For each person and project the last line counts.
+   Read the lines of public projects too, since a project can have become private after the backup.
+   Where you cannot read that database, ask each private project's owner.
+   The event store's `project.access_changed` rows name the project, the change and the time, but not the person.
+
+2. For each person to take off, run this on the restored database as Dispatch's login, with the email in lower case:
+
+   ```sql
+   begin;
+   delete from project_access
+   where project_key = '<KEY>' and principal_kind = 'person' and principal = '<email>';
+   insert into session_reached_projects (session_id, project_key)
+   select owned.session_id, '<KEY>' from session_owners owned
+   where owned.login = '<email>' and not exists (
+     select from session_reached_projects known
+     where known.session_id = owned.session_id and known.project_key = '<KEY>');
+   commit;
+   ```
+
+   The second statement keeps the person's earlier agent sessions from everybody who does not see the project: without it, they are judged by what the person sees now.
+   These statements record no event, so write down whom you took off.
+
+3. For each project that changed its owner, run `envoy-dispatch project-owner <KEY> <email>` with the new owner.
+   It needs no running Dispatch, and it records the change and the former owner's sessions itself.
+
+4. Start Dispatch, then the broker.
+
+A list can also name a group, but no release build writes groups, and none puts a person on hold or makes one a limited member, so a restore brings nothing of these back.
+
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 
 ```sh
