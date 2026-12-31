@@ -2,10 +2,12 @@ package graphstoretest
 
 // StoreWriteCallSites is the register of the store's writers, a fresh map for each caller: every
 // function outside the tests that calls one of graphstore's writers, named as the file, from
-// internal/dispatch where it lives under it, and the function, without its receiver. Beside each
-// site is the test that drives its lock steps (internal/dispatch/store/storetest/lockstep) against
-// the order written on api/inbox_read.go's markInboxReadThreads, as "<package dir>#<Test>": the
-// package's directory, named as a site's file is, and the test's name. Such a test runs the
+// internal/dispatch where it lives under it, and the function, without its receiver. A name is an
+// identifier that graphcensus's drives repeat: a site keeps the name it was listed under when its
+// function moves or changes case, and so does its test. Beside each site is the test that drives
+// its lock steps (internal/dispatch/store/storetest/lockstep) against the order written on
+// markInboxReadThreads, as "<package dir>#<Test>": the package's directory, named as a site's file
+// is, and the test's name. Such a test runs the
 // site's real code, holds each step it takes in another transaction, and reads where the write
 // waits and which table locks it holds by then. graphstore's TestEveryStoreWriteTakesOneLockOrder
 // proves the order on that package's own writers. A site no such test drives yet, whose store
