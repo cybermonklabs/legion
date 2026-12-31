@@ -1,0 +1,19 @@
+# nats-private-projects-key-writes-dropped: CLIENTS imports no key write of the private-projects bucket, at either step, so Dispatch's put of a private project's key crosses into no store account.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# package: ./infra/core/
+# must fail: TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS
+# must fail: TestEachStepRendersItsGolden/first-hold
+# must fail: TestEachStepRendersItsGolden/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -539,7 +539,7 @@
+ }
+ 
+ func clientsKeyWrites() []string {
+-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, bus.WaitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
++	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivacyAnswerBucket, bus.WaitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+ }
+ 
+ func flowControlPair(services []ContextService) []DisjointPair {

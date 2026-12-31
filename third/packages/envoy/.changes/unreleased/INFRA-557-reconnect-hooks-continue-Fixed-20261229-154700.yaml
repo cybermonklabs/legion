@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A failed reconnect hook no longer skips the hooks after it on the same connection.
+  Each hook can restore its own dependency while another still fails. The run reports
+  its errors together. A retry for the same connection event runs only the hooks that
+  have not succeeded, so it does not restart a completed hook's work; losing the
+  connection still ends that run.
+time: 2026-12-29T15:47:00Z
+custom:
+  Issue: INFRA-557

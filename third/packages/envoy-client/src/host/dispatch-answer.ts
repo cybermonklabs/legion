@@ -1,0 +1,115 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
+import {
+  DISPATCH_WRITE_RETRY,
+  type DispatchClientOptions,
+  DispatchNoRouteError,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
+  isNoRoute,
+  refusedForGood,
+  signInNotAccepted,
+  writeOutcomeUnknown,
+} from "../dispatch-http";
+import { messageFor } from "../errors";
+import { type AnswerWaitCause, unstoredAnswerNotice, waitingAnswerNotice } from "../lost-answer";
+
+const FIRST_WAIT_MS = 1_000;
+const LONGEST_WAIT_MS = 60_000;
+const WAIT_NOTICE_MS = 10 * 60_000;
+const ONE_REQUEST: DispatchClientOptions = {
+  retryNoRoute: false,
+  writeRetry: {
+    ...DISPATCH_WRITE_RETRY,
+    pausesMs: [],
+    inFlightWithinMs: DISPATCH_WRITE_RETRY.silenceMs,
+    runWithinMs: 0,
+  },
+};
+
+export interface AnswerNotice {
+  readonly id: string;
+  readonly text: string;
+  readonly beforeRecord: boolean;
+}
+
+interface DispatchAnswerSend {
+  readonly delivery: DispatchDelivery;
+  readonly result: DeliveryReplyArgs;
+  readonly post: (client: DispatchClientOptions) => Promise<void>;
+  readonly signal: AbortSignal;
+  readonly tell: (notice: AnswerNotice) => Promise<void> | void;
+  readonly log?: ((line: string) => void) | undefined;
+  readonly mayBeStored?: boolean | undefined;
+}
+
+export type DispatchAnswerEnd =
+  | { readonly kind: "stored" }
+  | { readonly kind: "refused"; readonly error: DispatchServiceError };
+
+function waitCause(error: unknown): AnswerWaitCause | undefined {
+  if (isNoRoute(error) || error instanceof DispatchNoRouteError) return { kind: "older-build" };
+  return signInNotAccepted(error) ? { kind: "sign-in", error: messageFor(error) } : undefined;
+}
+
+export async function sendDispatchAnswer({
+  delivery,
+  result,
+  post,
+  signal,
+  tell,
+  log,
+  mayBeStored,
+}: DispatchAnswerSend): Promise<DispatchAnswerEnd> {
+  let wait = FIRST_WAIT_MS;
+  let waitingSince: number | undefined;
+  let waitTold = false;
+  let unsettled: unknown =
+    mayBeStored === true
+      ? new DispatchWriteUnsettledError(new Error("an earlier process sent it"), 1, result.key)
+      : undefined;
+  const { target } = delivery.replyFields;
+  const answer = `${delivery.resource} ${delivery.id}`;
+  const attempt = `${target === undefined ? answer : `${answer}:${target}`}:${delivery.attempt}`;
+  const tellWaiting = async (cause: AnswerWaitCause): Promise<void> => {
+    const text = waitingAnswerNotice(delivery, result, cause);
+    if (text === undefined) return;
+    try {
+      await tell({ id: `answer-waits:${attempt}`, text, beforeRecord: false });
+    } catch (error) {
+      waitTold = false;
+      log?.(`the session was not told that the answer to ${answer} waits: ${messageFor(error)}`);
+    }
+  };
+  for (;;) {
+    try {
+      await post(ONE_REQUEST);
+      return { kind: "stored" };
+    } catch (error) {
+      const refused = error instanceof DispatchServiceError && refusedForGood(error);
+      if (refused || error instanceof DispatchWriteLandedError) {
+        const text = unstoredAnswerNotice(delivery, result, refused ? (unsettled ?? error) : error);
+        if (text !== undefined) {
+          await tell({ id: `answer-lost:${attempt}`, text, beforeRecord: true });
+        }
+        return refused ? { kind: "refused", error } : { kind: "stored" };
+      }
+      signal.throwIfAborted();
+      if (writeOutcomeUnknown(error)) unsettled ??= error;
+      log?.(
+        `Dispatch has not confirmed the answer to ${answer}; it is sent again: ${messageFor(error)}`
+      );
+      const cause = waitCause(error);
+      if (cause !== undefined) {
+        waitingSince ??= Date.now();
+        if (!waitTold && Date.now() - waitingSince >= WAIT_NOTICE_MS) {
+          waitTold = true;
+          void tellWaiting(cause);
+        }
+      }
+    }
+    await delay(wait, undefined, { signal });
+    wait = Math.min(wait * 2, LONGEST_WAIT_MS);
+  }
+}

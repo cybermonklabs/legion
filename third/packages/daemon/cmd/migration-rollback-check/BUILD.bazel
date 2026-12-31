@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:resolve go github.com/pganalyze/pg_query_go/v6 @com_github_pganalyze_pg_query_go_v6//:pg_query_native
+
+go_library(
+    name = "migration-rollback-check_lib",
+    srcs = [
+        "accepted.go",
+        "main.go",
+        "main_nocgo.go",
+        "reads.go",
+        "replay.go",
+        "sql.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/cmd/migration-rollback-check",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/store/migrations",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_native",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+go_binary(
+    name = "migration-rollback-check",
+    embed = [":migration-rollback-check_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "migration-rollback-check_test",
+    size = "small",
+    srcs = ["rollback_test.go"],
+    embed = [":migration-rollback-check_lib"],
+    deps = ["//packages/daemon/internal/store/migrations"],
+)

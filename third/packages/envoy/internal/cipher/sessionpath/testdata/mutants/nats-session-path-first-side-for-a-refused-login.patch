@@ -1,0 +1,14 @@
+# nats-session-path-first-side-for-a-refused-login: a listener's word stores a first path also for a login that the hub turns away before the path.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAListenersWordStoresNothingWhereTheHubWouldNotStoreTheOldPath/turned-away-before-the-path/new-sessions-on-legacy
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -235,7 +235,7 @@
+ 		}
+ 		kept := true
+ 		switch {
+-		case path == "" && (l.Refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
++		case path == "" && (l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
+ 			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
+ 		case path == "":
+ 			path = Legacy

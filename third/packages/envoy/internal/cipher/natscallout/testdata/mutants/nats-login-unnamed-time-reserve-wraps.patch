@@ -1,0 +1,15 @@
+# nats-login-unnamed-time-reserve-wraps: a request that names no time has the reserve taken from a span that cannot hold it, so the wrap admits it for centuries.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_request_that_names_no_time_whose_end_is_past_what_a_span_can_hold
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -495,9 +495,6 @@
+ func loginEnd(issued, received, expires time.Time, draw func() float64) (time.Time, bool) {
+ 	left := min(userLife, expires.Sub(received))
+ 	if issued.IsZero() {
+-		if left <= unnamedTimeReserve {
+-			return time.Time{}, false
+-		}
+ 		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
+ 	}
+ 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {

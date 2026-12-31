@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "agentedits",
+    srcs = ["scan.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog/agentedits",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/dispatchlog"],
+)
+
+go_test(
+    name = "agentedits_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["scan_test.go"],
+    deps = [
+        ":agentedits",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/logging",
+    ],
+)

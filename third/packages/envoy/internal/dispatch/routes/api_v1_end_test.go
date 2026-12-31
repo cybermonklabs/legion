@@ -1,0 +1,185 @@
+package routes
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const v2IndexLink = `</api/v2>; rel="successor-version"`
+
+type apiV1Request struct {
+	what, method, path string
+	status             int
+	link               string
+}
+
+var apiV1Requests = []apiV1Request{
+	{"a route", http.MethodGet, "/api/v1/schema/blocks", http.StatusOK, `</api/v2/block-schema>; rel="successor-version"`},
+	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", http.StatusGone, v2IndexLink},
+}
+
+func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(method, "http://dispatch.test"+path, nil))
+	return response
+}
+
+func TestAV1AnswerCarriesItsDeprecationAndSuccessor(t *testing.T) {
+	t.Parallel()
+	if !apiV1DeprecatedAt.Equal(apiV1DeprecatedAt.UTC().Truncate(24 * time.Hour)) {
+		t.Fatalf("apiV1DeprecatedAt = %v, want 00:00Z of a day", apiV1DeprecatedAt)
+	}
+	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
+	database := storetest.Open(t)
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.Store = database
+		options.TestHooks = everyRouteHooks()
+	})
+	for _, request := range apiV1Requests {
+		response := serveAt(handler, request.method, request.path)
+		if response.Code != request.status || response.Header().Get("Deprecation") != deprecation ||
+			!slices.Equal(response.Header().Values("Link"), []string{request.link}) {
+			t.Errorf("%s: %s %s answered %d with Deprecation %q and Link %q; want %d with %q and %q",
+				request.what, request.method, request.path, response.Code, response.Header().Get("Deprecation"),
+				response.Header().Values("Link"), request.status, deprecation, request.link)
+		}
+	}
+	for _, path := range []string{"/api/v2/block-schema", "/api/v2/no-such-route"} {
+		requireNoAPIV1Headers(t, path, serveAt(handler, http.MethodGet, path).Header())
+	}
+}
+
+func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	for _, request := range []struct{ what, method, path string }{
+		{"a path no route ever had", http.MethodGet, "/api/v1/no-such-route"},
+		{"a write to such a path", http.MethodPost, "/api/v1/no-such-route"},
+		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/schema/blocks"},
+		{"a path below a route", http.MethodGet, "/api/v1/schema/blocks/x"},
+		{"a method no build awaits on an awaited path", http.MethodPatch, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
+	} {
+		response := serveAt(handler, request.method, request.path)
+		body := requireCodedRefusal(t, request.what, response, http.StatusGone, "API_V1_ENDED")
+		if named := "Dispatch does not serve " + request.method + " " + request.path + ". "; !strings.HasPrefix(body.Error, named) || body.Hint != "GET /api/v2" {
+			t.Errorf("%s: %s %s answered %s, want an error that starts with %q and hint GET /api/v2", request.what, request.method, request.path, response.Body.String(), named)
+		}
+	}
+	for _, awaited := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/agents/s-alpha/comments"},
+		{http.MethodPost, "/api/v1/agents/s-alpha/comments"},
+		{http.MethodPut, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/deliveries/1/state"},
+		{http.MethodPost, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
+	} {
+		call := awaited.method + " " + awaited.path
+		response := serveAt(handler, awaited.method, awaited.path)
+		if body := requireCodedRefusal(t, call, response, http.StatusNotFound, "NOT_FOUND"); body.Error != "no route for "+call {
+			t.Errorf("%s answered %s, want the 404 its clients send again", call, response.Body.String())
+		}
+	}
+	const v2Path = "/api/v2/no-such-route"
+	v2 := serveAt(handler, http.MethodGet, v2Path)
+	if body := requireCodedRefusal(t, "an unknown /api/v2 path", v2, http.StatusNotFound, "NO_ROUTE"); body.Error != "no route for GET "+v2Path || body.Hint != "GET /api/v2 lists every route" {
+		t.Errorf("GET %s answered %s, want its no-route answer", v2Path, v2.Body.String())
+	}
+}
+
+func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
+	t.Parallel()
+	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
+	handler, _ := newTestRouter(t)
+	for _, request := range []struct {
+		method string
+		status int
+		code   string
+	}{
+		{http.MethodGet, http.StatusBadRequest, "INVALID_QUERY"},
+		{http.MethodPost, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED"},
+	} {
+		const path = "/api/v1/projects/CORE/results"
+		sent := httptest.NewRequest(request.method, "http://dispatch.test"+path, nil)
+		sent.Header.Set("X-Dispatch-User", "alice")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, sent)
+		requireCodedRefusal(t, request.method+" "+path, response, request.status, request.code)
+		if response.Header().Get("Deprecation") != deprecation || !slices.Equal(response.Header().Values("Link"), []string{v2IndexLink}) {
+			t.Errorf("%s %s answered %d with Deprecation %q and Link %q; want %q and the Link to /api/v2",
+				request.method, path, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"), deprecation)
+		}
+	}
+}
+
+func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationAndSuccessor(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	request := httptest.NewRequest(http.MethodPost, "http://dispatch.test/api/v1/issues/CORE-1/comments?q=%00", bytes.NewReader(make([]byte, 2<<20)))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	requireCodedRefusal(t, "a /api/v1 write past its body limit", response, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
+	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
+	link := []string{`</api/v2/issues/CORE-1/comments>; rel="successor-version"`}
+	if response.Header().Get("Deprecation") != deprecation || !slices.Equal(response.Header().Values("Link"), link) {
+		t.Errorf("the 413 carries Deprecation %q and Link %q; want %q and %q",
+			response.Header().Get("Deprecation"), response.Header().Values("Link"), deprecation, link)
+	}
+}
+
+func requireNoAPIV1Headers(t *testing.T, path string, headers http.Header) {
+	t.Helper()
+	if got := headers.Values("Deprecation"); len(got) != 0 {
+		t.Errorf("GET %s has Deprecation %q, want none", path, got)
+	}
+	for _, link := range headers.Values("Link") {
+		if strings.Contains(link, `; rel="successor-version"`) {
+			t.Errorf("GET %s has a successor-version Link %q, want none", path, link)
+		}
+	}
+}
+
+//nolint:paralleltest // captureAccessLog replaces the default logger and accesslog output.
+func TestAnAPIV1AddressNoRouteServesWritesAnAccessLogLine(t *testing.T) {
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.TestHooks = everyRouteHooks() })
+	for _, request := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/no-such-route"},
+		{http.MethodDelete, "/api/v1/schema/blocks"},
+	} {
+		call := fmt.Sprintf("%s %s", request.method, request.path)
+		logged := captureAccessLog(t)
+		sent := httptest.NewRequest(request.method, "http://dispatch.test"+request.path, nil)
+		sent.Header.Set("User-Agent", "legacy-client/1.0")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, sent)
+		if response.Code != http.StatusGone {
+			t.Fatalf("%s answered %d %s, want 410", call, response.Code, response.Body.String())
+		}
+		lines := routeLines(logged, unmatchedRoute)
+		if len(lines) != 1 {
+			t.Fatalf("%s wrote %d access-log lines under route %s, want one; the log holds %q", call, len(lines), unmatchedRoute, logged.String())
+		}
+		var line struct {
+			Method    string `json:"method"`
+			Path      string `json:"path"`
+			Status    int    `json:"status"`
+			Address   string `json:"address"`
+			UserAgent string `json:"user_agent"`
+		}
+		if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+			t.Fatalf("%s: access-log line %q does not read as its members, the status a number: %v", call, lines[0], err)
+		}
+		if line.Method != request.method || line.Path != request.path || line.Status != http.StatusGone || line.Address != "192.0.2.1" || line.UserAgent != "legacy-client/1.0" {
+			t.Errorf("%s: access-log line %q, want the method, the path, 410, address 192.0.2.1 and user_agent legacy-client/1.0", call, lines[0])
+		}
+	}
+}

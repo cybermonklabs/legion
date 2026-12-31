@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The host watchdog (`infra/host`'s `watchdog` and `deploy/envoy-watchdog.sh`) recreates a missing
+  listener container with `--stop-timeout 30`, the stop timeout Pulumi gives it. Docker gave a
+  container made without it 10 seconds to stop, under the listener's 28-second stop budget. The
+  rendered script changes, so the next `pulumi up` reruns each watchdog's create command once.
+time: 2026-12-23T09:00:00Z
+custom:
+    Issue: INFRA-8286

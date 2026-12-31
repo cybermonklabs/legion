@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `events.git_merge_proofs` records the comparison of each collected commit to its first parent.
+  The row identifies a pull request when a merged close matches the exact repository ID and
+  commit. A later close can fill missing attribution. Conflicting closes leave the pull request
+  and merge time unknown.
+time: 2026-12-27T17:30:00Z
+custom:
+  Issue: INFRA-979

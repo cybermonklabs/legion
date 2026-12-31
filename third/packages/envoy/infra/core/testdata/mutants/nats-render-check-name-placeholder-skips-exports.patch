@@ -1,0 +1,17 @@
+# nats-render-check-name-placeholder-skips-exports: the render's check of the text's names reads the imports alone.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/service-export-placeholder
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-export-account-hash
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/service-export-placeholder
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/stream-export-account-hash
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -403,7 +403,7 @@
+ 		}
+ 		walk("name", account)
+ 		fields, _ := plain(accounts[account]).(map[string]any)
+-		for _, key := range []string{"exports", "imports"} {
++		for _, key := range []string{"imports"} {
+ 			walk(key, fields[key])
+ 		}
+ 	}

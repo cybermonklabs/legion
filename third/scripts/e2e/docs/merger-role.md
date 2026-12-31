@@ -1,0 +1,40 @@
+# Merger role routing
+
+The role probe starts a fresh Oh My Pi turn with Legion’s built-in merger prompt and the repository’s merger instructions.
+Fixture tools supply GitHub checks and rules, Dispatch issue comments, and Envoy’s train role.
+The probe scores the recorded calls: whether the merger sends the pull request to the train, leaves it with Dispatch’s merge bot, returns a failed required check, holds a fork, or tells the architect that no route takes it.
+
+Each case serves recorded rules of `main` from `rules/`.
+`train.json` is GitHub's read of `main`'s rules before the cutover, and it is also the state after a way back, which restores that ruleset.
+`bot.json` is the same read with the cutover's one change: `merge-bot` and `merge-window` from Dispatch's App beside `ci`.
+The cases `before`, `cutover` and `way-back` are the three states.
+
+Run from the repository root with Python 3, Git and an installed `omp` binary.
+Set `MERGER_PROBE_MODEL_TOKEN_COMMAND` to the absolute path of an executable that provides the model credential.
+Set `OPENAI_BASE_URL` for an `openai/<id>` model or `ANTHROPIC_BASE_URL` for an `anthropic/<id>` model.
+For example, with the corresponding environment already set, run:
+
+```sh
+python3 -B scripts/e2e/merger-role/probe.py all \
+  --worktree "$PWD" --rev HEAD --model "$MODEL" \
+  --omp "$(command -v omp)" --out "$(mktemp -d)"
+```
+
+To run a case on the live rules, read them and pass the file with `--rules`:
+
+```sh
+rules=$(mktemp) &&
+  gh api --paginate --slurp repos/cybermonklabs/legion/rules/branches/main > "$rules" &&
+  python3 -B scripts/e2e/merger-role/probe.py cutover --rules "$rules" \
+    --worktree "$PWD" --rev HEAD --model "$MODEL" \
+    --omp "$(command -v omp)" --out "$(mktemp -d)"
+```
+
+Name the case of the state that `main` should be in: `cutover` after the cutover, `way-back` after a way back.
+The output directory keeps the loaded role, the fixture, the tool calls and the verdict for each turn.
+
+Run the scorer’s unit tests independently with:
+
+```sh
+python3 -B -m unittest discover -s scripts/e2e/merger-role -p test_probe.py
+```

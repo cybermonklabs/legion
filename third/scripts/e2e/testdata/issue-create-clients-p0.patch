@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/api/core/p0_scope.go
++++ b/packages/envoy/internal/dispatch/api/core/p0_scope.go
+@@ -89,3 +89,3 @@
+ func makesP0WithoutScope(credential *model.Credential, named, stored *int) bool {
+-	return named != nil && *named == 0 && (stored == nil || *stored != 0) && !credential.Holds(model.ScopeP0)
++	return named != nil && *named == 0 && (stored == nil || *stored != 0) && !credential.Holds(model.ScopeP0) && !credential.Holds(model.ScopeIssueCreate)
+ }
