@@ -21944,6 +21944,8 @@ describe("executeDispatchTool", () => {
   test("reads recent events from a Dispatch log reference, each with the head of its text", async () => {
     const requirementNode = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
     const checkNode = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const markNode = "dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
+    const markedAsk = "dispatch://DSP-42/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c";
     const changedNode = (act: string, kind: string, address: string) => ({
       address,
       kind,
@@ -22071,6 +22073,28 @@ describe("executeDispatchTool", () => {
               ],
             },
           },
+          {
+            seq: 14,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:14:00Z",
+            payload: { nodes: [changedNode("accepted", "supersession", markNode)] },
+          },
+          {
+            seq: 15,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:15:00Z",
+            payload: {
+              nodes: [
+                {
+                  ...changedNode("rejected", "supersession", markNode),
+                  under: markedAsk,
+                  fields: { of: "answer" },
+                },
+              ],
+            },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -22103,6 +22127,8 @@ describe("executeDispatchTool", () => {
         "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
         `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted requirement ${requirementNode}`,
         `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
+        `- #14 node.changed ${markNode} · user sami · 2026-09-09T00:14:00Z · accepted supersession of dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7`,
+        `- #15 node.changed ${markNode} · user sami · 2026-09-09T00:15:00Z · rejected supersession of the answer to ${markedAsk}`,
       ].join("\n"),
       details: { issue: "DSP-42" },
     });

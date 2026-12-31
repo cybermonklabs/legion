@@ -5,6 +5,7 @@ package graph_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -762,6 +763,51 @@ func TestAMarkNotifiesLikeARequirementsStateAndGoesIntoNoThread(t *testing.T) {
 	}
 	if got := events() - before; got != 2 {
 		t.Errorf("a mark and its agreement appended %d events, want 2: each its node.changed and no more", got)
+	}
+}
+
+func TestAnEventOfAMarkNamesTheAnswerItSupersedesAndAnAgentAnswersUnderItsHead(t *testing.T) {
+	t.Parallel()
+	rig := newSupersessionRig(t)
+	question, answered := rig.ask("Shall it wait?", rig.top, ""), rig.ask("Shall it order?", rig.top, "")
+	rig.answer(answered, "Yes.", nil)
+	comment, message := rig.post("alice", "Keep the order.", rig.top, ""), rig.source()
+	for _, head := range []struct {
+		name, address string
+		extra         []any
+		fields        map[string]string
+	}{
+		{"an ask", question, nil, nil},
+		{"an answer", answered, []any{"of", "answer"}, map[string]string{"of": "answer"}},
+		{"a comment", comment, nil, nil},
+		{"a message", message, nil, nil},
+	} {
+		told := func(act string) {
+			t.Helper()
+			logged := nodeChangedEvents(t, rig.database, rig.issue)
+			nodes := logged[len(logged)-1].payload.Nodes
+			if len(nodes) != 1 || nodes[0].Act != act || nodes[0].Under != head.address || !maps.Equal(nodes[0].Fields, head.fields) {
+				t.Errorf("a mark on %s: event %+v, want one node: %s under %s with the fields %v", head.name, nodes, act, head.address, head.fields)
+			}
+			body := map[string]any{"body": "What of " + act + "?"}
+			if head.address == message {
+				body["in_reply_to"] = idOf(message)
+				rig.message(nodeOperationsAgent, body)
+				return
+			}
+			body["under"] = head.address
+			rig.comment(nodeOperationsAgent, body)
+		}
+		mark := rig.mark("the agent marks "+head.name, nodeOperationsAgent, head.address, head.extra...)
+		told(model.NodeActProposed)
+		mark = rig.write("alice agrees", "alice", nodeOp("settle", mark))[0]
+		told(model.NodeActAccepted)
+		mark = rig.write("alice takes it back", "alice", nodeOp("unsettle", mark))[0]
+		told(model.NodeActProposed)
+		mark = rig.write("alice rejects it", "alice", nodeOp("delete", mark))[0]
+		told(model.NodeActRejected)
+		rig.write("alice restores it", "alice", nodeOp("restore", mark))
+		told(model.NodeActRestored)
 	}
 }
 
