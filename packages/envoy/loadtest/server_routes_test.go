@@ -216,7 +216,9 @@ func TestEveryReadOfTheServerSendsTheQueryItDeclares(t *testing.T) {
 		t.Fatalf("UNKNOWN: the server mounts %d workload reads", len(reads))
 	}
 
-	s := planServerMix(t, serverRoutesMix(reads, mixRefuseAbove))
+	mix := serverRoutesMix(reads, mixRefuseAbove)
+	mix.Sessions.Day.AnswersPollsPerSecond = mixRefuseAbove / mixDay.Seconds()
+	s := planServerMix(t, mix)
 	sent := map[string]int{}
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	r := rand.New(rand.NewPCG(11, 13))
