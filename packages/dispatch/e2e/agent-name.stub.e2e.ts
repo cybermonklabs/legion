@@ -21,19 +21,8 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F682e9478-9f5c-48a4-a3ea-fdc252cf5bd4&read=%2Fapi%2Fv1%2Fasks%2F2c5b36aa-ab3b-4ebf-9f0f-150d0304752c",
+      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F{uuid}&read=%2Fapi%2Fv1%2Fasks%2F{uuid}",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub",
-    request:
-      "PUT //stub/api/v1/me/documents/2769e4ff-2ef9-4e0f-bfaf-5ca513c541bd/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
-    row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
   },
   {
     project: "stub-phone",

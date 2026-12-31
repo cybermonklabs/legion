@@ -158,7 +158,7 @@ func endRefusedSends(ctx context.Context, deps Deps, holder uuid.UUID, event *ba
 }
 
 func endRefusedSend(ctx context.Context, deps Deps, holder uuid.UUID, event model.Event, dest destination, ended roleSendEnded) error {
-	return inHolderTransaction(ctx, deps, holder, func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
+	return inHolderTransaction(ctx, deps, holder, roleCopySubject(event.ID, dest.role), func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
 		commit, err := deps.Undelivered.Queue(ctx, tx, rolesend.End{
 			Role: dest.role, Known: rolesend.TellAnswer("", ended.answer), EventID: event.ID,
 		})

@@ -39,55 +39,8 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/95ec5d35-29d6-4f80-aaac-4c9bb8dc4318/blocks",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/95ec5d35-29d6-4f80-aaac-4c9bb8dc4318/text",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=95ec5d35-29d6-4f80-aaac-4c9bb8dc4318&include_issue_open=1&state=all",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=95ec5d35-29d6-4f80-aaac-4c9bb8dc4318&limit=100&order=activity",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/coverage",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/decisions?view=spec-marks",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v2/issues/CORE-1/subscribers?limit=200&sort=session_id",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
     request: "GET //stub/api/v1/issues?open=true&project=CORE",
     row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/me/documents/95ec5d35-29d6-4f80-aaac-4c9bb8dc4318/read",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/asks/{uuid}",
-    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
   {
     project: "stub",

@@ -65,6 +65,14 @@ type stepRecordsRig struct {
 	clock            supervise.Clock
 	environ          []string
 	tune             func(*overrides)
+	waitBound        time.Duration
+}
+
+func (r *stepRecordsRig) stepWait() time.Duration {
+	if r.waitBound == 0 {
+		return stepRecordsWait
+	}
+	return testwait.Bounded(r.t, r.waitBound, testwait.Margin())
 }
 
 type taskConfirmations struct {
@@ -977,6 +985,8 @@ type stepClaimant struct {
 	overflowed     bool
 	read           uint64
 	holdReads      atomic.Bool
+	holdNextRead   atomic.Pointer[chan shimwire.ModelTotalsResult]
+	totalsRequests atomic.Uint64
 	harnessExits   atomic.Bool
 	finalSent      bool
 	hold           atomic.Bool
@@ -1121,6 +1131,11 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 				return
 			}
 		case shimwire.ModelTotals:
+			c.totalsRequests.Add(1)
+			if held := c.holdNextRead.Swap(nil); held != nil {
+				*held <- c.readTotals(f.ID)
+				continue
+			}
 			if c.harnessExits.Load() {
 				reply(shimwire.ModelTotalsResult{ID: f.ID, Error: shimwire.ModelTotalsExited})
 				c.mu.Lock()
@@ -1357,12 +1372,13 @@ func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
 	c.waitState(supervise.StateWorking)
 	var applied int
 	var err error
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+	bound := c.r.stepWait()
+	if !testwait.Holds(bound, 20*time.Millisecond, func() bool {
 		applied, err = c.r.confirmations.read(c.token, prompt.DeliveryID)
 		return applied > before || c.tookTaskLaunch(prompt.DeliveryID)
 	}) {
 		c.r.t.Fatalf("the daemon applied no fact and stored no task launch confirmation that %s took delivery %s within %s of the turn's start",
-			c.token, prompt.DeliveryID, stepRecordsWait)
+			c.token, prompt.DeliveryID, bound)
 	}
 	if err != nil {
 		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
@@ -1456,11 +1472,12 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	c.r.t.Helper()
 	var served api.OperatorClaim
 	var stored supervise.ClaimState
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+	bound := c.r.stepWait()
+	if !testwait.Holds(bound, 20*time.Millisecond, func() bool {
 		served, stored = c.r.d.claim(c.token), storedClaimState(c.r.t, c.r.st.Pool(), c.token)
 		return claimHeldIn(served, state, func() supervise.ClaimState { return stored })
 	}) {
-		c.r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want %s in both", c.token, served.State, served.InTurn, stored, state)
+		c.r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want %s in both within %s", c.token, served.State, served.InTurn, stored, state, bound)
 	}
 }
 

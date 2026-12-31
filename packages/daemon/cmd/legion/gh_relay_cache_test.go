@@ -392,7 +392,7 @@ func TestUnsafeCacheEntriesDoNotStopStoresOrTrimming(t *testing.T) {
 				}
 				if kind == "foreign" {
 					if os.Geteuid() != 0 {
-						t.Skip("changing a file's owner needs root")
+						t.Skip("the machine lacks root: changing a file's owner needs it")
 					}
 					if err := os.Chown(path, cache.uid+1, -1); err != nil {
 						t.Fatal(err)
