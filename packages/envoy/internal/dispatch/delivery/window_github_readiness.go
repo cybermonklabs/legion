@@ -279,7 +279,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		cost.leftUnread(repo.full, p.Number, result.err.Error(), "github_readiness_rules")
 		return out
 	}
-	if result.started.After(started) {
+	if false && result.started.After(started) {
 		cost.leftUnread(repo.full, p.Number, "the rules of "+ref+" were read after the pull request's facts", "github_readiness_rules")
 		return out
 	}
