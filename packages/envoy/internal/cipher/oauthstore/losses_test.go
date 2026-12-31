@@ -22,12 +22,18 @@ import (
 
 func namedRequest(t testing.TB, s *oauthstore.Store, id, scope, person string, projects ...string) *oauth2.Request {
 	t.Helper()
+	return claimsRequest(t, s, id, scope, oauthwire.Claims{Person: person, Projects: projects})
+}
+
+func claimsRequest(t testing.TB, s *oauthstore.Store, id, scope string, claims oauthwire.Claims) *oauth2.Request {
+	t.Helper()
+	claims.Session, claims.ProjectScope = "session-"+id, oauthwire.ProjectScopeNamed
 	request := exchangeRequest(t, s, id)
 	request.SetRequestedScopes([]string{scope})
 	request.GrantedScope = oauth2.Arguments{scope}
 	session := request.Session.(*oauthstore.ExchangeSession)
 	session.JWKThumbprint = "thumbprint-" + id
-	session.SetClaims(oauthwire.Claims{Session: "session-" + id, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: projects})
+	session.SetClaims(claims)
 	return request
 }
 
@@ -43,6 +49,21 @@ func waitsForALock(t *testing.T, pool *pgxpool.Pool, what string, done <-chan er
 }
 
 func TestATokenInTheMakingEndsWithTheLoss(t *testing.T) {
+	const ada = "ada@example.com"
+	for _, c := range []struct {
+		name   string
+		loss   wire.AccessLoss
+		claims oauthwire.Claims
+	}{
+		{"a person's, as a project turns private", wire.AccessLoss{Project: "ACME"}, oauthwire.Claims{Person: ada, Projects: []string{"ACME"}}},
+		{"a machine's, as the person it is held for is limited", wire.AccessLoss{Person: ada, Limited: true}, oauthwire.Claims{HeldFor: ada, Projects: []string{"ACME"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) { endsInTheMaking(t, c.loss, c.claims) })
+	}
+}
+
+func endsInTheMaking(t *testing.T, loss wire.AccessLoss, claims oauthwire.Claims) {
+	t.Helper()
 	s, pool := newStore(t)
 	ctx := pinIssuer(t, s, testwait.Context(t))
 	trade, err := s.BeginTX(ctx)
@@ -50,13 +71,14 @@ func TestATokenInTheMakingEndsWithTheLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Rollback(trade) }()
-	if err := s.HoldAccess(trade, "ada@example.com", []string{"ACME"}); err != nil {
+	if err := s.HoldAccess(trade, claims); err != nil {
 		t.Fatal(err)
 	}
 	ended := make(chan error, 1)
-	go func() { ended <- s.EndLost(ctx, []wire.AccessLoss{{ID: uuid.NewString(), Project: "ACME"}}) }()
+	loss.ID = uuid.NewString()
+	go func() { ended <- s.EndLost(ctx, []wire.AccessLoss{loss}) }()
 	waitsForALock(t, pool, "the loss", ended)
-	if err := s.CreateAccessTokenSession(trade, "in-the-making", namedRequest(t, s, "in-the-making", oauthwire.Scope, "ada@example.com", "ACME")); err != nil {
+	if err := s.CreateAccessTokenSession(trade, "in-the-making", claimsRequest(t, s, "in-the-making", oauthwire.Scope, claims)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Commit(trade); err != nil {

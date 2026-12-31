@@ -3,7 +3,7 @@
 # must fail: TestANoteEndsWhatItNamesOnce
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -169,11 +169,10 @@
+@@ -171,11 +171,10 @@
  	if err != nil {
  		return nil, fmt.Errorf("store the losses: %w", err)
  	}

@@ -610,7 +610,7 @@ func (p *Provider) limitedSignIn(ctx context.Context, subjectTokenType string, d
 
 // holdAccess is the first statement of a trade's transaction (oauthstore.Store.HoldAccess).
 func (p *Provider) holdAccess(tx context.Context, claims oauthwire.Claims) error {
-	err := p.store.HoldAccess(tx, claims.Person, claims.Projects)
+	err := p.store.HoldAccess(tx, claims)
 	if errors.Is(err, accesscount.ErrMoved) {
 		return oauth2.ErrTemporarilyUnavailable.WithHint("Access to a project was lost while this request was decided; try again.").WithWrap(err).WithDebugError(err)
 	}

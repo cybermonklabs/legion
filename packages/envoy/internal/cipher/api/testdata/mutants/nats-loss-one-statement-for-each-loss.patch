@@ -3,7 +3,7 @@
 # must fail: TestTwoHundredLossesEndInTime
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -126,8 +126,10 @@
+@@ -128,8 +128,10 @@
  	if len(limited) > 0 {
  		batch.Queue(limitMembers, limited, limitedAt)
  	}

@@ -8,7 +8,7 @@
  	}
  	defer func() { _ = p.store.Rollback(tx) }()
 -	if err := p.store.HoldGrant(tx, grant); err != nil {
-+	if err := p.store.HoldAccess(tx, grant.Claims.Person, grant.Claims.Projects); err != nil {
++	if err := p.store.HoldAccess(tx, grant.Claims); err != nil {
  		return "", err
  	}
  	if err := p.store.CreateAccessTokenSession(tx, signature, request); err != nil {

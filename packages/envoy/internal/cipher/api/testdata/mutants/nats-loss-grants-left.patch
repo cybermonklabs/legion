@@ -3,7 +3,7 @@
 # must fail: TestANoteEndsWhatItNamesOnce
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -195,7 +195,6 @@
+@@ -197,7 +197,6 @@
  		on loss.person = who.person collate "C" and loss.project = what.project`
  
  var endLost = []string{

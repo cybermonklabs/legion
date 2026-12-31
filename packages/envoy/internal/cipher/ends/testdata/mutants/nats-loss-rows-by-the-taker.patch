@@ -11,7 +11,7 @@
  	"time"
  
  	"authelia.com/provider/oauth2"
-@@ -132,8 +133,13 @@
+@@ -134,9 +135,14 @@
  	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
  		return fmt.Errorf("end what a loss names: %w", err)
  	}
@@ -20,12 +20,13 @@
 +	}
  	return tx.Commit(ctx)
  }
-+
-+var takenHere sync.Map
  
++var takenHere sync.Map
++
  // namedLosses answers those of losses that Dispatch's own table takes, with each person as
  // record.CanonicalLogin spells it.
-@@ -233,7 +239,10 @@
+ func namedLosses(losses []wire.AccessLoss) []wire.AccessLoss {
+@@ -249,7 +255,10 @@
  	if err != nil {
  		return nil, fmt.Errorf("read the tokens that losses named: %w", err)
  	}

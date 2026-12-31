@@ -1,8 +1,8 @@
 // Package accesscount keeps one count for each person and each project, which goes up with each loss
-// of access. A token or a grant is stored only by a transaction that shares the locks of its person
-// and projects (Share), and only where their counts still are the ones at which Dispatch was asked
-// about them (Seen.Moved). So a loss, which takes the locks alone (Raise), finds the token, or the
-// token is not stored.
+// of access. A token or a grant is stored only by a transaction that shares the locks of its person,
+// of the person it is held for and of its projects (Share), and only where their counts still are the
+// ones at which Dispatch was asked about them (Seen.Moved). So a loss, which takes the locks alone
+// (Raise), finds the token, or the token is not stored.
 package accesscount
 
 import (

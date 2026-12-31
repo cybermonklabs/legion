@@ -28,7 +28,7 @@ type MintedGrant struct {
 // HoldGrant locks the counts that grant names (HoldAccess) and then reads whether a table still holds
 // the grant live, since a loss deletes the grant after it has raised the counts.
 func (s *Store) HoldGrant(ctx context.Context, grant MintedGrant) error {
-	if err := s.HoldAccess(ctx, grant.Claims.Person, grant.Claims.Projects); err != nil {
+	if err := s.HoldAccess(ctx, grant.Claims); err != nil {
 		return err
 	}
 	var live bool
