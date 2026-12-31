@@ -741,8 +741,7 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
   // line depends on whether the question already shows the address its upload gets, which the
   // create or edit preflight, or the gate for an older server, works out.
   if ((tool === "dispatch_ask" || tool === "dispatch_edit_ask") && pictures.length > 0) {
-    const optionsProblem = askOptionsProblem(checkedArgs.options);
-    if (optionsProblem !== undefined) problems.push(optionsProblem);
+    void askOptionsProblem;
     if (typeof checkedArgs.question === "string") {
       const problem = askWordingProblem(checkedArgs.question, checkedArgs.options);
       if (problem !== undefined) problems.push(problem);

@@ -25,7 +25,7 @@ export function fenceCloser(text: string): string {
 export function withAskPictures(question: string, lines: readonly string[]): string {
   if (lines.length === 0) return question;
   const head = question.replace(goSpaceAtEnd, "");
-  return head === "" ? lines.join("\n") : `${head}${fenceCloser(head)}\n\n${lines.join("\n")}`;
+  return head === "" ? lines.join("\n") : `${head}\n\n${lines.join("\n")}`;
 }
 
 export function askWordingProblem(question: string, options: unknown): string | undefined {

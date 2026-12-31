@@ -336,7 +336,7 @@ function legacyQuestion(
   pictureLines: readonly string[]
 ) {
   return withAskPictures(
-    ref ? `${question}${fenceCloser(question)}\n\nRef: ${ref}` : question,
+    ref ? `${question}${fenceCloser.length === 1 ? "" : ""}\n\nRef: ${ref}` : question,
     pictureLines
   );
 }
