@@ -55,9 +55,15 @@ def kinds_of(rows):
     if left or not all(kinds.values()): sys.exit(f"PROVES NOTHING: rows of no kind {left}, kinds of no row {[k for k, v in kinds.items() if not v]}")
     return kinds
 DEADLINE = int(os.environ.get('DEADLINE', 10))  # what a timed search may take; one that is asked for its answer alone has longer
+SPENT = {}
+def spent(body, headers):
+    """Keeps what the probe says of the time of the request's own statements, by the id of the search."""
+    found = headers.get('Z-Statements') and re.search(r'"search_id":"([^"]*)"', body)
+    if found: SPENT[found.group(1)] = headers['Z-Statements']
+    return body
 def get(port, path, timeout=900, headers={}):
     try:
-        with r.urlopen(r.Request(f'http://127.0.0.1:{port}{path}', headers=headers), timeout=timeout) as a: return a.status, a.read().decode(), a.headers.get('Z-Elapsed'), a.headers.get('Z-Embedded')
+        with r.urlopen(r.Request(f'http://127.0.0.1:{port}{path}', headers=headers), timeout=timeout) as a: return a.status, spent(a.read().decode(), a.headers), a.headers.get('Z-Elapsed'), a.headers.get('Z-Embedded')
     except r.HTTPError as e: return e.code, e.read().decode(), e.headers.get('Z-Elapsed'), e.headers.get('Z-Embedded')
     except TimeoutError: return 'closed', '', None, None
     except OSError as e: return ('closed' if isinstance(getattr(e, 'reason', None), TimeoutError) else 'gone'), '', None, None  # cut off by the client's own limit, or a server that is not there
@@ -144,7 +150,7 @@ for turn in range(turns + 1):
             if status != 200 or '"degraded"' in body: bad[(name, status, re.sub(r'\d', '#', body[:80]) if status != 200 else 'degraded')] += 1
             sha = hashlib.sha256(re.sub(r'"took_ms":[0-9]+,?|"search_id":"[^"]*",?', '', body).encode()).hexdigest()[:16]; shas[row['n']][name] = sha; pages[row['n']][name] = hits(body)
             found = re.search(r'"search_id":"([^"]*)"', body)
-            out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body, why=why(status, body), embedded=embedded_for)) + '\n')
+            out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body, why=why(status, body), embedded=embedded_for, statements=SPENT.get(found and found.group(1)))) + '\n')
     out.flush(); print(f'TURN {turn} done'); report(turn == turns)
 differ = [n for n, held in shas.items() if len(set(held.values())) > 1]
 print(f"SAME {len(shas) - len(differ)} of {len(shas)} rows answer the same on {', '.join(n for n, _ in servers)}; others: {differ[:30]}")

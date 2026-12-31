@@ -1,0 +1,16 @@
+column text_trees_v10 created_at timestamp with time zone now() null f identity  generated  storage p compression  statistics -1 collation - options -
+column text_trees_v10 mode smallint - null f identity  generated  storage p compression  statistics -1 collation - options -
+column text_trees_v10 sum bytea - null f identity  generated  storage x compression  statistics -1 collation - options -
+column text_trees_v10 tree bytea - null f identity  generated  storage x compression  statistics -1 collation - options -
+column text_trees_v10 version integer - null f identity  generated  storage p compression  statistics -1 collation - options -
+constraint text_trees_v10 text_trees_partitioned_created_at_not_null NOT NULL created_at
+constraint text_trees_v10 text_trees_partitioned_mode_not_null NOT NULL mode
+constraint text_trees_v10 text_trees_partitioned_sum_not_null NOT NULL sum
+constraint text_trees_v10 text_trees_partitioned_tree_not_null NOT NULL tree
+constraint text_trees_v10 text_trees_partitioned_version_not_null NOT NULL version
+constraint text_trees_v10 text_trees_v10_pkey PRIMARY KEY (sum, mode, version)
+index CREATE INDEX text_trees_v10_version_idx ON public.text_trees_v10 USING btree (version) valid t
+index CREATE UNIQUE INDEX text_trees_v10_pkey ON public.text_trees_v10 USING btree (sum, mode, version) valid t
+relation text_trees_v10 r - p f d
+relation text_trees_v10_pkey i - p f n
+relation text_trees_v10_version_idx i - p f n

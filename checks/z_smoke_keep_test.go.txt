@@ -1,0 +1,29 @@
+//go:build testhooks
+
+package search_test
+
+import (
+	"fmt"
+	"os"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func TestZSmokeKeep(t *testing.T) {
+	made := newCutReadsCorpus(t, cutReadsCounts, false)
+	config := made.database.Pool.Config().ConnConfig.Copy()
+	built := config.Database
+	made.database.Pool.Close()
+	config.Database = "postgres"
+	conn, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	name := pgx.Identifier{os.Getenv("Z_DB")}.Sanitize()
+	if _, err := conn.Exec(t.Context(), "create database "+name+" template "+pgx.Identifier{built}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("ZZKEPT", name, made.project, made.issues, made.cut.Literal())
+}
