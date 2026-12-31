@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
@@ -22,5 +23,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"0", "-1", "012", "+12", " 12", "1e3", "cybermonklabs/legion", "9223372036854775808"} {
 			refusedWith(t, map[string]string{name: value}, fmt.Sprintf("%s (%q) is no GitHub repository id", name, value))
 		}
+	},
+	"DISPATCH_DEPLOY_RECORDER_ROWS": func(t *testing.T) {
+		const name = "DISPATCH_DEPLOY_RECORDER_ROWS"
+		boot := resolveWith(t, map[string]string{name: "workflow=session=acme/widgets=worker"})
+		if owner, found := boot.DeployRecorderRows[core.DeployRecorderRow{Repo: "acme/widgets", Program: "worker"}]; !found || len(boot.DeployRecorderRows) != 1 || owner != (core.DeployRecorderOwner{Service: "workflow", Session: "session"}) {
+			t.Errorf("%s names one row of the program worker: DeployRecorderRows = %v, want that row alone", name, boot.DeployRecorderRows)
+		}
+		refusedWith(t, map[string]string{name: "workflow=session=acme/widgets=delivery"}, "program delivery")
 	},
 })
