@@ -221,7 +221,8 @@ func createProofScenario(t *testing.T, tour *testserver.RouteTour, route core.Ap
 	}
 	baseline := apitest.DatabaseFingerprint(t, tour.Database)
 	again := tour.Send(t, route, request, key)
-	keepsSecret := route.AnswerHoldsSecret && route.Replay == nil
+	replays := core.KeyedRouteReplayForTest(core.RecoveryRouteKeyedForTest(&route.Recovery)) != nil
+	keepsSecret := route.AnswerHoldsSecret && !replays
 	if keepsSecret {
 		if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
 			t.Fatalf("secret replay: %d %s, want 409 KEY_COMMITTED", again.Code, again.Body.String())
@@ -246,7 +247,7 @@ func createProofScenario(t *testing.T, tour *testserver.RouteTour, route core.Ap
 		}
 	} else {
 		same := first.Body.String() == again.Body.String()
-		if route.Replay != nil || route.Reread != nil {
+		if replays || route.Reread != nil {
 			same = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), fixture.ReplayMoves), string(apitest.WithoutMembers(t, first.Body.Bytes(), fixture.ReplayMoves)))
 		}
 		if again.Code != first.Code || !apitest.Replayed(again) || !same {
