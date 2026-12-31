@@ -271,8 +271,12 @@ func TestReceiverTiesUnconfirmedPublishToCountStart(t *testing.T) {
 	}, time.Second, 5*time.Millisecond, "the physical attempt's uncertain outcome must be logged")
 	require.Equal(t, startID, unknown["start_id"])
 	require.Equal(t, "other", unknown["lane"])
-	require.Equal(t, "DeadlineExceeded", unknown["grpc_status"])
-	require.NotEmpty(t, unknown["error"])
+	if rpcStatus, received := unknown["grpc_status"]; received {
+		require.Equal(t, "DeadlineExceeded", rpcStatus)
+		require.Contains(t, unknown["error"], "code = DeadlineExceeded")
+	} else {
+		require.Equal(t, context.DeadlineExceeded.Error(), unknown["error"])
+	}
 }
 
 func receiverBacklogRecords(t *testing.T, output string) []map[string]string {

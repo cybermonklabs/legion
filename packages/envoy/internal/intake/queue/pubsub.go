@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 	"unicode/utf8"
 
@@ -61,19 +60,27 @@ func (q *pubSubQueue) Close() error {
 	return errors.Join(q.publisher.Close(), q.subscriber.Close(), q.puller.Close())
 }
 
+// WorkPublishFailure describes an unconfirmed publish or a failed count correction.
+type WorkPublishFailure struct {
+	StartedAt  time.Time
+	PublishErr error
+	CountErr   error
+	GRPCStatus string
+}
+
 // PutWork publishes a work delivery and counts the attempt when it uses Pub/Sub.
-func PutWork(ctx context.Context, q Queue, m delivery.Message, lane delivery.Lane, counts backlog.Report) error {
+func PutWork(ctx context.Context, q Queue, m delivery.Message, lane delivery.Lane, counts backlog.Report, observe func(WorkPublishFailure)) error {
 	if publisher, ok := q.(*pubSubQueue); ok {
-		return publisher.put(ctx, m, lane, counts)
+		return publisher.put(ctx, m, lane, counts, observe)
 	}
 	return q.Put(ctx, m)
 }
 
 func (q *pubSubQueue) Put(ctx context.Context, m delivery.Message) error {
-	return q.put(ctx, m, "", nil)
+	return q.put(ctx, m, "", nil, nil)
 }
 
-func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery.Lane, counts backlog.Report) (err error) {
+func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery.Lane, counts backlog.Report, observe func(WorkPublishFailure)) (err error) {
 	if len(m.Data) > maxPubSubData || len(m.Attributes) > maxPubSubAttributes {
 		return ErrTooLarge
 	}
@@ -98,6 +105,7 @@ func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: %w", errNotStored, err)
 	}
+	var publishErr error
 	if counts != nil {
 		started := time.Now()
 		if err := counts.Record(backlog.StoreStarted, lane, started); err != nil {
@@ -107,20 +115,29 @@ func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery
 			switch {
 			case DefinitelyNotStored(err):
 				if countErr := counts.Record(backlog.NotStored, lane, started); countErr != nil {
+					if observe != nil {
+						observe(WorkPublishFailure{StartedAt: started, CountErr: countErr})
+					}
 					err = errors.Join(err, fmt.Errorf("record Pub/Sub work publish correction: %w", countErr))
 				}
-			case err != nil:
-				outcome, ok := status.FromError(err)
-				if !ok {
-					outcome = status.FromContextError(err)
+			case err != nil && observe != nil:
+				failure := WorkPublishFailure{StartedAt: started, PublishErr: publishErr}
+				if publishErr == nil {
+					failure.PublishErr = err
 				}
-				slog.WarnContext(ctx, "intake Pub/Sub publish unconfirmed", "start_id", backlog.StartID(lane, started),
-					"lane", lane, "grpc_status", outcome.Code().String(), "error", err)
+				if outcome, ok := status.FromError(publishErr); ok && publishErr != nil {
+					failure.GRPCStatus = outcome.Code().String()
+				}
+				observe(failure)
 			}
 		}()
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%w: %w", errNotStored, err)
+		}
 	}
 	// Keep retries in the caller so each attempt gets its own start and result.
 	resp, err := q.publisher.Publish(ctx, req, gax.WithRetry(nil))
+	publishErr = err
 	if err != nil {
 		switch status.Code(err) {
 		case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.NotFound, codes.FailedPrecondition:

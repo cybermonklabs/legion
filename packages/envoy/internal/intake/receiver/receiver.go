@@ -257,10 +257,20 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		return
 	}
 	stored := make(chan error, 1)
+	answered := make(chan struct{})
+	defer close(answered)
 	owned = false
 	go func() {
-		defer release()
-		stored <- r.put(ctx, out, lane, d.Message(), &lastStart)
+		var failures []queue.WorkPublishFailure
+		err := r.put(ctx, out, lane, d.Message(), &lastStart, func(failure queue.WorkPublishFailure) {
+			failures = append(failures, failure)
+		})
+		release()
+		stored <- err
+		if len(failures) > 0 {
+			<-answered
+			r.logPublishFailures(lane, failures)
+		}
 	}()
 	select {
 	case err = <-stored:
@@ -322,7 +332,7 @@ func slackKind(payload map[string]json.RawMessage) string {
 	return eventline.SlackKind(stringField(event, "type"))
 }
 
-func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane, msg delivery.Message, lastStart *atomic.Int64) error {
+func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane, msg delivery.Message, lastStart *atomic.Int64, observe func(queue.WorkPublishFailure)) error {
 	counts := r.config.Backlog
 	if counts != nil {
 		counts = func(op backlog.Operation, lane delivery.Lane, at time.Time) error {
@@ -342,7 +352,7 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 		if err != nil && !mayBeStored && bounded && deadline.Sub(attemptedAt) < replyRoom {
 			return err
 		}
-		err = queue.PutWork(ctx, out, msg, lane, counts)
+		err = queue.PutWork(ctx, out, msg, lane, counts, observe)
 		if err == nil || errors.Is(err, queue.ErrTooLarge) {
 			return err
 		}
@@ -361,6 +371,21 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 		backoff = min(2*backoff, 500*time.Millisecond)
 	}
 	return ctx.Err()
+}
+
+func (r *Receiver) logPublishFailures(lane delivery.Lane, failures []queue.WorkPublishFailure) {
+	for _, failure := range failures {
+		startID := backlog.StartID(lane, failure.StartedAt)
+		if failure.CountErr != nil {
+			r.config.Logger.Warn("intake Pub/Sub count correction failed", "start_id", startID, "lane", lane, "error", failure.CountErr)
+			continue
+		}
+		logger := r.config.Logger
+		if failure.GRPCStatus != "" {
+			logger = logger.With("grpc_status", failure.GRPCStatus)
+		}
+		logger.Warn("intake Pub/Sub publish unconfirmed", "start_id", startID, "lane", lane, "error", failure.PublishErr)
+	}
 }
 
 func (r *Receiver) count(route delivery.Route, hook, outcome string) {

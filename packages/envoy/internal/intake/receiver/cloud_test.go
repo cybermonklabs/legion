@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -89,6 +90,57 @@ func TestReceiverDoesNotPublishWithoutARecordedStart(t *testing.T) {
 	answer := rig.serve(intaketest.GitHubRequest(t, "/webhook/github", "status", "missing-start", []byte(`{}`), nil))
 	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
 	require.Zero(t, writes.Load(), "an operation without its start must never reach Pub/Sub")
+}
+
+func TestReceiverCorrectsAStartRecordedAfterTheDeadline(t *testing.T) {
+	t.Parallel()
+	var writes atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation == "Publish" {
+			writes.Add(1)
+		}
+		return nil
+	})
+	ci, _ := fixture.Queue(t, "ci")
+	other, _ := fixture.Queue(t, "other")
+	held, unblock := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
+	defer release()
+	type count struct {
+		op backlog.Operation
+		at time.Time
+	}
+	recorded := make(chan count, 2)
+	rig := newRouteRig(t, func(config *receiver.Config) {
+		config.CI, config.Other = ci, other
+		config.GitHubBound = 300 * time.Millisecond
+		config.Backlog = func(op backlog.Operation, _ delivery.Lane, at time.Time) error {
+			if op == backlog.StoreStarted {
+				close(held)
+				<-unblock
+			}
+			recorded <- count{op, at}
+			return nil
+		}
+	})
+	request := intaketest.GitHubRequest(t, "/webhook/github", "status", "blocked-start", []byte(`{}`), nil)
+	answered := make(chan int, 1)
+	go func() { answered <- rig.serve(request).Code }()
+	testwait.Receive(t, "start writer to be blocked", held)
+	require.Equal(t, http.StatusServiceUnavailable, testwait.Receive(t, "deadline response", answered))
+	release()
+	start := testwait.Receive(t, "start write", recorded)
+	require.Equal(t, backlog.StoreStarted, start.op)
+	require.Eventually(t, func() bool {
+		select {
+		case correction := <-recorded:
+			require.Equal(t, count{backlog.NotStored, start.at}, correction)
+			return true
+		default:
+			return false
+		}
+	}, time.Second, 5*time.Millisecond, "a publish skipped before the RPC must correct its start")
+	require.Zero(t, writes.Load(), "no work publish can start after the receiver's deadline")
 }
 
 func TestIntakeStoredOnBothCloudQueues(t *testing.T) {
