@@ -1,0 +1,19 @@
+# nats-loss-kept-kind-left: a loss that limits a member leaves the kept kind, so a broker that starts while Dispatch is away takes the member for a full one.
+# package: ./internal/cipher/oauth/
+# must fail: TestALimitedMemberStaysOutAfterARestart
+# package: ./internal/cipher/api/
+# must fail: TestANoteEndsWhatItNamesOnce
+# package: ./internal/cipher/requests/
+# must fail: TestWhileDispatchCannotBeAskedAPersonToldLimitedIsRefused
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -123,9 +123,6 @@
+ 	// every trade that the locks waited for.
+ 	var batch pgx.Batch
+ 	batch.Queue(lossPlans)
+-	if len(limited) > 0 {
+-		batch.Queue(limitMembers, limited, limitedAt)
+-	}
+ 	for _, statement := range endLost {
+ 		batch.Queue(statement, ids, persons, projects)
+ 	}
