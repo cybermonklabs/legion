@@ -1,5 +1,6 @@
 import { captureCommand } from "../../lib/commands.ts";
 import { field, stringField } from "../../lib/json.ts";
+import { isolatedReportOrigin } from "../../lib/report-destination.ts";
 import { login } from "./github-source.ts";
 
 const api = ["gh", "api"];
@@ -18,11 +19,16 @@ export interface AuditRefusal {
 type AuditLog = { pages: unknown; receipt: string } | { refusal: AuditRefusal };
 
 export class AgentGitHub {
+  private readonly hostname: string;
+
   constructor(
     readonly repository: string,
     readonly owner: string,
     private command = captureCommand
-  ) {}
+  ) {
+    const isolated = isolatedReportOrigin();
+    this.hostname = isolated ? new URL(isolated).host : "github.com";
+  }
 
   private call(cmd: string[]) {
     return this.command([...api, ...cmd], {
@@ -36,7 +42,7 @@ export class AgentGitHub {
     const result = await this.call([
       "graphql",
       "--hostname",
-      "github.com",
+      this.hostname,
       "-f",
       `query=${query}`,
       "-f",
@@ -75,12 +81,16 @@ export class AgentGitHub {
     const input = body ? ["--raw-field", `body=${body.body}`] : [];
     const result = await this.call([
       "--hostname",
-      "github.com",
+      this.hostname,
       "--method",
       "POST",
       `repos/${this.repository}${endpoint}`,
       ...input,
     ]);
+    if (result.dispatchRefusal || result.dispatchPostOmitted) {
+      const reason = result.dispatchRefusal?.reason ?? result.stderr;
+      throw new Error(`GitHub refused POST ${endpoint}: ${reason}`);
+    }
     if (result.code !== 0 || result.timedOut) {
       const status = result.timedOut ? undefined : httpStatus(result.stderr);
       if (status && status < 500 && status !== 408)
@@ -96,7 +106,7 @@ export class AgentGitHub {
     try {
       const result = await this.call([
         "--hostname",
-        "github.com",
+        this.hostname,
         "--method",
         "GET",
         "--paginate",
