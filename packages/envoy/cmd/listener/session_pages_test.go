@@ -325,6 +325,7 @@ func TestASessionListRefusesAQueryItCannotReadWhole(t *testing.T) {
 	}{
 		{"/v1/sessions?limit=1001", []string{"limit"}},
 		{"/v1/sessions?limit=1" + strings.Repeat("&", 10000), nil},
+		{"/v1/sessions?machine=", []string{"machine"}},
 	} {
 		refusedSessionsQuery(t, getSessions(t, server, refused.target), fmt.Sprintf("%.80s", refused.target), http.StatusBadRequest, "", refused.expected...)
 	}
