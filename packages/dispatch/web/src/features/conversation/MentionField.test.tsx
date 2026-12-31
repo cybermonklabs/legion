@@ -396,7 +396,11 @@ test("with no reader act, a pick places the caret right after the mention", asyn
   }
 });
 
-test("with the list open, a field that a new width makes taller brings the highlighted row back into view", async () => {
+function partsOfTheList(placed: { mock: { calls: [HTMLElement, ...unknown[]][] } }): string[] {
+  return placed.mock.calls.map(([element]) => element.getAttribute("role") ?? element.tagName);
+}
+
+test("with the list open, a field that a new width makes taller brings the list and then its highlighted row back into view", async () => {
   const sizes = installResizeObserver();
   const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => {});
   const { restore } = renderField();
@@ -410,10 +414,11 @@ test("with the list open, a field that a new width makes taller brings the highl
 
     Object.defineProperty(field, "offsetHeight", { configurable: true, value: 140 });
     sizes.resize(field);
-    expect(placed.mock.calls.map(([element]) => element)).toEqual([row]);
+    expect(partsOfTheList(placed)).toEqual(["listbox", "option"]);
+    expect(placed.mock.lastCall?.[0] === row).toBe(true);
 
     sizes.resize(field);
-    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenCalledTimes(2);
   } finally {
     restore();
     placed.mockRestore();
@@ -439,7 +444,8 @@ async function placeOnResize(
 
     Object.defineProperty(field, size, { configurable: true, value: to });
     sizes.resize(field);
-    return placed.mock.calls.map(([element]) => element === row);
+    expect(placed.mock.lastCall?.[0] === row).toBe(true);
+    return partsOfTheList(placed);
   } finally {
     restore();
     placed.mockRestore();
@@ -447,12 +453,15 @@ async function placeOnResize(
   }
 }
 
-test("with the list open, a field that a new width makes narrower brings the highlighted row back into view", async () => {
-  expect(await placeOnResize(undefined, "offsetWidth", 240)).toEqual([true]);
+test("with the list open, a field that a new width makes narrower brings the list and then its highlighted row back into view", async () => {
+  expect(await placeOnResize(undefined, "offsetWidth", 240)).toEqual(["listbox", "option"]);
 });
 
-test("with the list open under a field of its own look, a new width brings the highlighted row back into view", async () => {
-  expect(await placeOnResize("flex min-w-0 flex-wrap", "offsetWidth", 240)).toEqual([true]);
+test("with the list open under a field of its own look, a new width brings the list and then its highlighted row back into view", async () => {
+  expect(await placeOnResize("flex min-w-0 flex-wrap", "offsetWidth", 240)).toEqual([
+    "listbox",
+    "option",
+  ]);
 });
 
 test("a field is named by its visible label, and by the same words where the label is hidden", () => {
