@@ -1706,7 +1706,6 @@ func inSlogsForm(line string) bool {
 	if _, err := dispatchlog.TextLine(line); err == nil {
 		return true
 	}
-	// A busy server writes megabytes, so only a line that can be slog's is parsed.
 	if !strings.Contains(line, `"msg":`) {
 		return false
 	}
