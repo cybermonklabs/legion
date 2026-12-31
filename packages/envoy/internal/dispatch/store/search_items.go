@@ -79,6 +79,25 @@ func documentNameExtension(name string) (stem, extension string) {
 	return name[:dot], strings.ToLower(candidate)
 }
 
+func searchDocumentText(body string) string {
+	return "search_text(a.name) || ' ' || search_text(a.slug) || E'\\n' || " + body
+}
+
+// SearchDocumentHeadIn is the SQL expression that cuts the head, a document's name and slug, out of
+// the text that searchDocumentText wrote. text and nodeID are the expressions of the row's columns.
+// The `search` column holds the words of the body alone, so the words of the head are counted apart.
+// A name can hold line breaks, so the head ends at a line break behind the slug and not at the first
+// one. The answer is null where the text has none or more than one of those, since it then does not
+// tell where the head ends.
+//
+// Without the two `offset 0`, PostgreSQL writes the slug and the parts out at each place that names
+// them, and works them out again there.
+func SearchDocumentHeadIn(text, nodeID string) string {
+	return `(select case when cardinality(cut.parts) = 2 then cut.parts[1] || ' ' || cut.slug end
+	          from (select string_to_array(` + text + `, ' ' || named.slug || E'\n') as parts, named.slug
+	                  from (select search_text(split_part(` + nodeID + `, '/', -1)) as slug offset 0) named offset 0) cut)`
+}
+
 type searchItemSource struct {
 	// selected is the select list and the from clause, with no where.
 	// filter is the predicate every row of the source meets, "" where the joins alone decide.
@@ -115,7 +134,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
+		       ` + searchDocumentText("search_document_text(coalesce("+form.TextOf("v")+", ''))") + `,
 		       search_vector('', search_document_text(coalesce(` + form.TextOf("v") + `, '')))::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
@@ -130,7 +149,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, v.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || t.text,
+		       ` + searchDocumentText("t.text") + `,
 		       search_vector('', t.text)::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
@@ -370,6 +389,16 @@ func (s *Store) BM25CountsFillDone(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("read BM25 count fill progress: %w", ProgressRowGone(ErrBM25CountsFillGone, err))
 	}
 	return done, nil
+}
+
+// KeywordListReady reads whether the one keyword list has what it reads: the finished fill of the
+// BM25 counts, and search_items_unwritten, which no boot makes again once its down file has run.
+func (s *Store) KeywordListReady(ctx context.Context) (bool, error) {
+	var ready bool
+	if err := s.Pool.QueryRow(ctx, `select done and to_regclass('public.search_items_unwritten') is not null from search_items_bm25_terms_fill`).Scan(&ready); err != nil {
+		return false, fmt.Errorf("read whether the one keyword list has its tables: %w", err)
+	}
+	return ready, nil
 }
 
 const reopenStaleBM25CountsFillQuery = `

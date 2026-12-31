@@ -112,6 +112,7 @@ const tables = [
   "priority_members",
   "search_items",
   "search_items_queue",
+  "search_items_unwritten",
   "file_text_search_owed",
   "search_term_queue",
   "search_coverage_issues",
