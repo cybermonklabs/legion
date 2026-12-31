@@ -33,8 +33,6 @@ func (m CIMessage) Nak() error { return m.msg.Nak() }
 
 func (m CIMessage) NakWithDelay(delay time.Duration) error { return m.msg.NakWithDelay(delay) }
 
-func (m CIMessage) InProgress() error { return m.msg.InProgress() }
-
 // CIConsumerState is what the server answered about a CI durable. Where Counting is set, the server was
 // still counting the messages that wait: a NumPending above 0 is then an upper bound.
 type CIConsumerState struct {

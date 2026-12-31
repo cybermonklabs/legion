@@ -28,6 +28,10 @@ export interface FrozenEdit extends FrozenWrite {
   readonly readAt?: number;
 }
 
+export interface Guess extends LineWords {
+  readonly typedOver?: Partial<Record<keyof LineWords, true>>;
+}
+
 export interface Line {
   readonly key: string;
   readonly parent: string | null;
@@ -41,11 +45,13 @@ export interface Line {
   readonly putBack?: string;
   readonly savedText?: string;
   readonly savedNegative?: string;
+  readonly guess?: Guess;
   readonly refused?: readonly LineWords[];
   readonly clashed?: Partial<LineWords>;
   readonly clashedAt?: number;
   readonly failed?: string;
   readonly tried?: boolean;
+  readonly typedAt?: number;
   readonly respondsTo?: string;
 }
 
@@ -163,7 +169,7 @@ export function sameWords(line: LineWords, written: LineWords): boolean {
 }
 
 export function asSaved(line: Line): LineWords {
-  return { negative: line.savedNegative, text: line.savedText ?? "" };
+  return line.guess ?? { negative: line.savedNegative, text: line.savedText ?? "" };
 }
 
 function clashes(line: Line, field: keyof LineWords): boolean {
@@ -190,6 +196,7 @@ export function stillClashed(line: Line): Partial<LineWords> | undefined {
 
 function isChange(line: Line, field: keyof LineWords): boolean {
   const refused = line.clashed?.[field];
+  if (refused === undefined && line.guess?.typedOver?.[field] === true) return true;
   return asSent(line[field]) !== asSent(refused ?? asSaved(line)[field]);
 }
 
@@ -215,9 +222,9 @@ export function wordsOf(line: LineWords): LineWords {
 export function wordsPastBoth(line: Line, sent: LineWords): boolean {
   const past = (now?: string, was?: string, saved?: string) =>
     asSent(now) !== asSent(was) && asSent(now) !== asSent(saved);
+  const saved = asSaved(line);
   return (
-    past(line.text, sent.text, line.savedText) ||
-    past(line.negative, sent.negative, line.savedNegative)
+    past(line.text, sent.text, saved.text) || past(line.negative, sent.negative, saved.negative)
   );
 }
 
@@ -328,6 +335,37 @@ export function placedFirst(
 export function withOpened(lines: readonly Line[], line: Line): readonly Line[] {
   const at = line.after === null ? -1 : lines.findIndex((each) => each.after === line.after);
   return at === -1 ? [...lines, line] : [...lines.slice(0, at), line, ...lines.slice(at)];
+}
+
+export function asStoredRow(line: Line, { id, kind }: StoredNode, guess: LineWords): Line {
+  const { after, key, negative, parent, savedNegative, savedText = "", text, typedAt } = line;
+  return {
+    after,
+    guess: wordsOf(guess),
+    key,
+    kind: line.kind,
+    negative,
+    parent,
+    savedNegative,
+    savedText,
+    stored: { id, kind },
+    text,
+    typedAt,
+  };
+}
+
+export function inPlace(
+  kept: readonly Line[],
+  own: readonly Line[],
+  before: readonly Line[]
+): readonly Line[] {
+  const lines = [...kept];
+  for (const line of [...own].reverse()) {
+    const below = before.slice(before.findIndex(({ key }) => key === line.key) + 1);
+    const at = lines.findIndex(({ key }) => below.some((each) => each.key === key));
+    lines.splice(at === -1 ? lines.length : at, 0, line);
+  }
+  return lines;
 }
 
 export function withoutLine(lines: readonly Line[], key: string): readonly Line[] {

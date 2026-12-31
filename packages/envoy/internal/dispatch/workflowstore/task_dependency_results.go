@@ -557,7 +557,7 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 		}
 	}
 	// The newest pull_request.finalized outcome of the merge decides it, as for whole-issue
-	// admission (store.IssueBlockerDeliveryJoin): the issue's latest outcome of the pull request's
+	// admission (store.IssueBlockerDecisionJoin): the issue's latest outcome of the pull request's
 	// repository, number and merged state, the key delivery's finalized writer compares each new
 	// judgment with. A later correction that judges the merge unprotected takes the delivery back.
 	// The evidence is the outcome that gave the credit standing now: the oldest protected outcome

@@ -1,0 +1,14 @@
+# nats-account-gate-proves-what-a-restart-undoes: a hub is compared while a server would come back with the older template.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWritesNoProofThatARestartUndoes
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -81,7 +81,7 @@
+ 		}
+ 		away, gets := err != nil, getsTemplate(hub, i)
+ 		has := !away && pod.Labels[appsv1.ControllerRevisionHashLabelKey] == hub.Status.UpdateRevision
+-		if !has || !gets {
++		if !has {
+ 			lacking = append(lacking, server{name: name, held: i < g.request.RollPartition, gets: gets, onlyIfDue: has || away && gets})
+ 		}
+ 	}

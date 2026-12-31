@@ -412,8 +412,13 @@ func TestACallWithABoundEndsWhileNatsLockIsHeld(t *testing.T) {
 			return err
 		}},
 		{what: "SessionPull.Detach", want: context.Canceled, call: func() error { return pull.Detach(ctx) }},
-		{what: "flushWithinRequestWait", want: context.DeadlineExceeded, call: func() error {
-			return (&Client{requestWait: heldBound}).flushWithinRequestWait(conn, "the row")
+		{what: "SubscribeAccepted", want: context.DeadlineExceeded, call: func() error {
+			const subject = "lock.held.accepted"
+			current := func() *nats.Conn { return conn }
+			_, err := (&Client{requestWait: heldBound}).SubscribeAccepted(context.Background(), current, subject, func() (*nats.Subscription, error) {
+				return conn.SubscribeSync(subject)
+			})
+			return err
 		}},
 	}
 	release := hold.HoldWriteLockUnfrozen(t, conn)
