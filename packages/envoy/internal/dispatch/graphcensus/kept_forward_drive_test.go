@@ -106,6 +106,15 @@ func (lanes forwardedLanes) NextKeptMessage(ctx context.Context, subject string,
 	return stored, searched, err
 }
 
+func (lanes forwardedLanes) StoredMessageAt(_ context.Context, _ string, seq uint64) (bus.StoredMessage, error) {
+	for _, stored := range lanes {
+		if stored.Sequence == seq {
+			return stored, nil
+		}
+	}
+	return bus.StoredMessage{}, natsgo.ErrMsgNotFound
+}
+
 func (forwardedLanes) ReadKeptRoleCursor(context.Context, string) (bus.StoredKeptRoleCursor, error) {
 	return bus.StoredKeptRoleCursor{}, nil
 }
