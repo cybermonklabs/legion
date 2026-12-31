@@ -23,6 +23,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	written := string(r.b.Bytes()[from:])
+	firstEscapes := r.carryEscapesFrom(from)
 	var segments *runSegments
 	if firstReads == 0 {
 		segments = newRunSegments(nodes, prefix)
@@ -81,6 +82,8 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	r.b.WriteString(written)
+	r.cutCarryEscapes(from)
+	r.moveCarryEscapes(firstEscapes, from, from+len(written), 0)
 }
 
 type runNeeds struct {
