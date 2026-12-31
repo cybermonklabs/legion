@@ -249,12 +249,18 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (ended) return;
     const raw = readKept(written);
     if (raw === written) return;
-    if (raw === null) {
+    const kept = linesOfKept(raw);
+    const own = lines().filter(
+      ({ key }) =>
+        (isLive(key) || flying.has(key) || retries.has(key)) &&
+        kept.every((each) => each.key !== key)
+    );
+    if (raw === null && own.length === 0) {
       emptied();
       return;
     }
     written = raw;
-    show({ ...shown, lines: linesOfKept(raw) });
+    show({ ...shown, lines: [...kept, ...own] });
   };
 
   const keep = (next: readonly Line[]) => {
