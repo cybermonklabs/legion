@@ -396,7 +396,7 @@ func (b *Batch) QueueKeys(batch *pgx.Batch, s KeyStatement) *KeyAnswer {
 		mode = Tried
 	}
 	a.attempt = attempt{
-		take:    Take{row: s.row, statement: Statement{Mode: mode, Scope: Transaction}, keys: s.members, modes: s.modes},
+		take:    Take{row: s.row, statement: Statement{Mode: mode, Scope: Transaction}, keys: s.members, modes: s.modes, owners: s.row == &OwnerIssue},
 		metrics: activeMetrics.Load(),
 		site:    s.site,
 		keys:    a,
