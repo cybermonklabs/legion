@@ -375,7 +375,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     for (const waiting of awaitedRows) {
       if (!text.includes(waiting.text)) continue
       const longer = waiting.text.length - (found?.text.length ?? 0)
-      const isOwnInTurn = turn !== undefined && found?.isForeign === true && !waiting.isForeign
+      const isOwnInTurn = !(process.env["LEGION_CONTROL"] === "own-first") && turn !== undefined && found?.isForeign === true && !waiting.isForeign
       if (found === undefined || longer > 0 || (longer === 0 && isOwnInTurn)) found = waiting
     }
     if (found === undefined || found.isForeign !== isForeign) return undefined
@@ -429,7 +429,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   const hold = (row: WatchedRow): void => {
     row.isHeld = true
-    row.isLeft = false
+    if (!(process.env["LEGION_CONTROL"] === "still-left")) row.isLeft = false
     delete row.isPointed
   }
 
@@ -442,8 +442,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const [uuid, row] = entry
       if (!leaves(uuid, row)) continue
       delete row.turnId
-      const isQuotable = !row.isHeld || (quotesHeldCards && row.message.kind === "card")
-      if (isQuotable && row.isPointed !== true && !isInDoubt(row)) unread.push(entry)
+      const isQuotable = !row.isHeld || (!(process.env["LEGION_CONTROL"] === "held-card") && quotesHeldCards && row.message.kind === "card")
+      if (isQuotable && (process.env["LEGION_CONTROL"] === "held-again" || row.isPointed !== true) && (process.env["LEGION_CONTROL"] === "pass-over" || !isInDoubt(row))) unread.push(entry)
     }
     if (unread.length > 0) pointAt(unread)
   }
@@ -681,7 +681,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     for (const [uuid, row] of [...watched]) {
       if (row.isLeft !== true) continue
       const stands = await engine?.rowStands(uuid)
-      if (stands === false) hold(row)
+      if (!(process.env["LEGION_CONTROL"] === "hold-gone") && stands === false) hold(row)
       else if (stands === true || !claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)) standing.push(row)
     }
     return standing
@@ -1109,7 +1109,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     for (const [uuid, prompt] of storedPrompts) {
       if (prompt.turnId !== turnId) continue
       delete prompt.turnId
-      if (reason !== "aborted" && prompt.isCarried === true) continue
+      if (reason !== "aborted" && (process.env["LEGION_CONTROL"] === "leave-prompt" || prompt.isCarried === true || (process.env["LEGION_CONTROL"] === "unsent-answer" && reason === "answer" && prompt.isRequested !== true))) continue
       storedPrompts.delete(uuid)
       watch(uuid, {
         ...rowOf(prompt.message, prompt.content, prompt.name, prompt.arrival),
