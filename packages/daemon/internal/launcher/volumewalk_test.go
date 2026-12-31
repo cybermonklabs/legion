@@ -251,6 +251,90 @@ func TestAPathASweepCanFreeThatAppearsDuringTheWalkHasItsSize(t *testing.T) {
 	}
 }
 
+func TestAPathThatRestsGoesOnBesideALastPathThatNeverEnds(t *testing.T) {
+	t.Parallel()
+	for _, rested := range []string{"scratch/tmp", "archive"} {
+		t.Run(rested, func(t *testing.T) {
+			t.Parallel()
+			clock := newFakeClock()
+			root := walkTree(t, clock.at.Add(-2*time.Hour))
+			ticks := &fakeTicks{}
+			seen := 0
+			result := walkOf(root, clock, ticks, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+				hasShare := ticks.count() > seen
+				seen = ticks.count()
+				out := measureTree(ctx, dir, name, at)
+				switch name {
+				case filepath.Base(rested):
+					endShare(t, clock, ticks, ctx)
+				case "cybermonklabs":
+					if hasShare {
+						endShare(t, clock, ticks, ctx)
+					}
+					if !ticks.offer(t, 0, waitBound(t)) {
+						t.Error("the walk is not waiting on its budget: nothing took the tick")
+					}
+					<-ctx.Done()
+					out.cut = true
+				}
+				return out
+			}).run(context.Background())
+
+			want := wholeSizes(root)
+			want[len(want)-1].Refused, want[len(want)-1].Refusals = restUncounted, 1
+			if !slices.Equal(result.Sizes, want) {
+				t.Errorf("the walk measured\n%+v\nwant each path whole but the last one, which never ends:\n%+v", result.Sizes, want)
+			}
+		})
+	}
+}
+
+func TestNoMorePathsRestAtOnceThanAReportHasSizes(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := walkTree(t, clock.at)
+	for at := range shimwire.VolumeReportSizes + 5 {
+		mkdirFixture(t, filepath.Join(root, "uv", strconv.Itoa(at)))
+	}
+	going, most := 0, 0
+	walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, _ *dirHandle, _ string, _ time.Time) measured {
+		going++
+		most = max(most, going)
+		ctx.yield(struct{}{})
+		going--
+		return measured{}
+	}).run(context.Background())
+
+	if want := shimwire.VolumeReportSizes + 1; most != want {
+		t.Errorf("at most %d paths were begun and not ended, want %d: the ones that rest and the one that is measured", most, want)
+	}
+}
+
+func TestAPathASweepCanFreeThatAppearsDuringTheWalkStaysInTheReportBesideLargerOnes(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := walkTree(t, clock.at)
+	build, moved := filepath.Join(root, "go", "build"), filepath.Join(root, "moved")
+	if err := os.Rename(build, moved); err != nil {
+		t.Fatal(err)
+	}
+	for at := range shimwire.VolumeReportSizes + 5 {
+		sizedFile(t, filepath.Join(root, "uv", strconv.Itoa(at), "large"), 100, clock.at)
+	}
+	result := walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+		if name == "tmp" {
+			if err := os.Rename(moved, build); err != nil {
+				t.Error(err)
+			}
+		}
+		return measureTree(ctx, dir, name, at)
+	}).run(context.Background())
+
+	if paths := pathsOf(result.Sizes); !slices.Contains(paths, build) || len(paths) != shimwire.VolumeReportSizes {
+		t.Errorf("the walk reports %d sizes, %v, want %d with %s among them", len(paths), paths, shimwire.VolumeReportSizes, build)
+	}
+}
+
 func TestEachPathHasAnEqualShareOfTheTimeThatIsLeft(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

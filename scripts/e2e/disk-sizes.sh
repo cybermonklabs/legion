@@ -42,6 +42,20 @@ judge() {
     end'
 }
 
+finish() {
+  local status=$?
+  trap '' INT TERM HUP
+  if [ -n "$full" ]; then
+    echo 'rm -rf /legion/aaa-disk-sizes /legion/zzz-disk-sizes; rm -f /legion/{scratch/tmp,go/build,scratch/cache,scratch/bun/install/cache}/disk-sizes.probe' |
+      pod run || printf 'the files of this run are still in the pod of %s\n' "$issue" >&2
+  fi
+  if [ -e "$dir/manifest.json" ]; then
+    runner capture --label end >/dev/null || true
+    runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
+  fi
+  exit "$status"
+}
+
 self_test() {
   local faults=0
   work=$(mktemp -d)
@@ -80,6 +94,23 @@ self_test() {
   expect "UNKNOWN the report has no list" 'null'
   expect "UNKNOWN the disk does not have the 13 paths" . 'del(.others[0])'
   expect "UNKNOWN the name of the large path" . '.large.path = "/legion/zzz"'
+  # ends WANTED-STATUS STATUS-OF-THE-RUN STATUS-OF-THE-POD STATUS-OF-THE-RUNNER
+  ends() {
+    local wanted=$1 run=$2 pod_status=$3 runner_status=$4 said=0
+    (
+      dir=$work issue=X full=yes
+      pod() { cat >/dev/null; return "$pod_status"; }
+      runner() { return "$runner_status"; }
+      trap finish EXIT
+      exit "$run"
+    ) 2>/dev/null || said=$?
+    [ "$said" = "$wanted" ] || { printf 'FAIL self-test finish %s, want exit %s, got %s\n' "$*" "$wanted" "$said" >&2; faults=1; }
+  }
+  : >"$work/manifest.json"
+  ends 0 0 0 0
+  ends 2 0 1 0
+  ends 2 0 0 1
+  ends 1 1 1 1
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -154,19 +185,6 @@ told() {
 
 [ ! -e "$dir" ] || unknown "$dir is there already"
 issue='' full=''
-finish() {
-  local status=$?
-  trap '' INT TERM HUP
-  if [ -n "$full" ]; then
-    echo 'rm -rf /legion/aaa-disk-sizes /legion/zzz-disk-sizes; rm -f /legion/{scratch/tmp,go/build,scratch/cache,scratch/bun/install/cache}/disk-sizes.probe' |
-      pod run || printf 'the files of this run are still in the pod of %s\n' "$issue" >&2
-  fi
-  if [ -e "$dir/manifest.json" ]; then
-    runner capture --label end >/dev/null || true
-    runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
-  fi
-  exit "$status"
-}
 trap finish EXIT
 
 runner create --case disk-sizes --spec-file "$spec" || unknown "the issue was not made"
