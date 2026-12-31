@@ -125,9 +125,7 @@ func (kind *MintedKind) liveMinted(grant oauthstore.MintedGrant, err error) (oau
 // mintedConnection authenticates by the hash of the presented password, without
 // looking in the stored-secret table. A compact password carries the same
 // random tail as the application placeholder, so the proxy restores the
-// application prefix only after finding the live grant. Its Operator is the person the grant's
-// claims name, so the proxy asks the hold about that person (proxy's holdRefusal) before any
-// token is minted for the grant.
+// application prefix only after finding the live grant.
 func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presented, tail string) (AirlockConnection, error) {
 	if kind == nil || kind.Grants == nil {
 		return AirlockConnection{}, ErrGrantNotLive
@@ -143,8 +141,7 @@ func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presen
 	expires := grant.ExpiresAt
 	return AirlockConnection{
 		GrantID: kind.Word + ":" + grant.ID, SessionID: grant.Session, CheckRunID: checkRunOf(grant), Minted: true, Expires: &expires,
-		Names:    map[string]AirlockGrantName{kind.Name: {Slots: map[string]string{SlotValue: held}}},
-		Operator: grant.Claims.Person,
+		Names: map[string]AirlockGrantName{kind.Name: {Slots: map[string]string{SlotValue: held}}},
 	}, nil
 }
 
