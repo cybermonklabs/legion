@@ -425,7 +425,7 @@ func TestAFormerLeadersCountOfOneSkipsNoCopy(t *testing.T) {
 	former := testnats.Connect(t, url)
 	t.Cleanup(former.Close)
 	answered := "test.kept-count." + id.New()
-	answer := fmt.Sprintf(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":1,"state":{"messages":1,"last_seq":%d,"subjects":{%q:1}},"cluster":{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true}]}}`, copies[0], lane)
+	answer := fmt.Sprintf(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":%q},"total":1,"state":{"messages":1,"last_seq":%d,"subjects":{%q:1}},"cluster":{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true}]}}`, bus.Stream, copies[0], lane)
 	if _, err := former.Subscribe(answered, func(request *natsgo.Msg) {
 		if err := request.Respond([]byte(answer)); err != nil {
 			t.Errorf("answer the stream info as a former leader that lacks the newest copy: %v", err)
@@ -828,7 +828,7 @@ func TestALimitThatOneLeaderLiftedHoldsUnderTheNext(t *testing.T) {
 	next := testnats.Connect(t, url)
 	t.Cleanup(next.Close)
 	answered := "test.next-leader." + id.New()
-	testnats.RespondOn(t, next, answered, fmt.Sprintf(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":1,"state":{"messages":%d,"last_seq":%d,"subjects":{%q:3}},"cluster":{"name":"cluster","leader":"the next one"}}`, end.Sequence, end.Sequence, lane))
+	testnats.RespondOn(t, next, answered, fmt.Sprintf(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":%q},"total":1,"state":{"messages":%d,"last_seq":%d,"subjects":{%q:3}},"cluster":{"name":"cluster","leader":"the next one"}}`, bus.Stream, end.Sequence, end.Sequence, lane))
 	infos.Misdirect(ofTheSearchItself, underTheNext, answered)
 
 	stored, kept, err := client.NextKeptMessageWithin(ctx, lane, ended, bus.KeptSearch{After: ended, Through: end.Sequence, Witness: end, Leader: leader}, 1, math.MaxUint64)

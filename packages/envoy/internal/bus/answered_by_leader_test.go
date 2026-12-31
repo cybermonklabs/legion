@@ -58,12 +58,11 @@ func TestTwoReadsNameOneLeaderOnlyWhereTheySayItIsOneTerm(t *testing.T) {
 	elsewhere := elected.In(time.FixedZone("elsewhere", 3600))
 	peers := []*jetstream.PeerInfo{{Name: "n2"}, {Name: "n3"}}
 	led := func(name string, since *time.Time, peers []*jetstream.PeerInfo) StreamLeader {
-		return leaderStreamInfo{Cluster: &jetstream.ClusterInfo{Leader: name, LeaderSince: since, Replicas: peers}}.leader()
+		return leaderStreamInfo{Config: &leaderStreamConfig{}, Cluster: &jetstream.ClusterInfo{Leader: name, LeaderSince: since, Replicas: peers}}.leader()
 	}
 	of := func(identity string) StreamLeader {
-		info := leaderStreamInfo{Cluster: &jetstream.ClusterInfo{Leader: "n1"}}
-		info.Config.Metadata = map[string]string{StreamIDMetadataKey: identity}
-		return info.leader()
+		config := &leaderStreamConfig{Metadata: map[string]string{StreamIDMetadataKey: identity}}
+		return leaderStreamInfo{Config: config, Cluster: &jetstream.ClusterInfo{Leader: "n1"}}.leader()
 	}
 	for _, tc := range []struct {
 		name        string
@@ -155,7 +154,7 @@ func TestAStreamEpochLeaderRequestRefusedByTheGrantEndsBeforeItsDeadline(t *test
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		epoch, err := StreamEpochFromLeader(ctx, client.Connection(), stream)
+		epoch, _, err := StreamEpochFromLeader(ctx, client.Connection(), stream)
 		answered <- answer{epoch, err}
 	}()
 	got, returned := testwait.Within(answered, 5*time.Second)
@@ -180,11 +179,11 @@ func TestAQuestionThatEndsWithItsSecondIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	var later atomic.Int64
 	now := func() time.Time { return time.Now().Add(time.Duration(later.Load())) }
-	kv := KeyValue{owner: &Client{clock: clocktest.WithNow(clock.Real(), now)}}
+	owner := &Client{clock: clocktest.WithNow(clock.Real(), now)}
 	unavailable := &jetstream.APIError{Code: 503, ErrorCode: clusterNotAvailable, Description: "JetStream system temporarily unavailable"}
 	asks := new(LeaderAsks)
 	asked := 0
-	got, err := askLeader(asks.Share(testwait.Context(t)), kv, func(_ string, err error) bool { return !notTheLeaders(err) },
+	got, err := askLeader(asks.Share(testwait.Context(t)), owner, func(_ string, err error) bool { return !notTheLeaders(err) },
 		func(ctx context.Context) (string, error) {
 			if asked++; asked == 1 {
 				return "first", unavailable
