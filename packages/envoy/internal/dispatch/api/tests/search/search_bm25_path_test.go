@@ -248,7 +248,7 @@ func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 	if err := tx.QueryRow(ctx, "select current_schema()").Scan(&current); err != nil || current != "path_shadow" {
 		t.Fatalf("current_schema() is %q (%v), want path_shadow, which holds no search_items", current, err)
 	}
-	path, err := core.SearchBM25PathForForTest(ctx, tx, pathSearch("BIG"), *core.NewSearchEngineForTest(core.SearchEngineFieldsForTest{Ranked: "sextant"}), nil)
+	path, err := core.SearchBM25PathForForTest(ctx, tx, pathSearch("BIG"), *core.NewSearchEngineForTest(core.SearchEngineFieldsForTest{Ranked: "sextant"}), nil, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
