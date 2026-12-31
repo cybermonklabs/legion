@@ -923,8 +923,9 @@ Readiness holds a process of this build until then, whatever its roles (`readine
 A run after the copy is done reads that record alone and sends no statement to a message table, so a process of this build still boots after the message tables are dropped.
 
 The two builds can lock one moved post's two rows in either order, since the base locks the message row first on its message routes and the comment row first on its comment routes; Postgres aborts one transaction of such a cycle with no change, and its writer's retry applies it once.
-This build's Go code reads and writes no message table and no column that names a message, but the copy, which ends before any process of this build serves.
+This build's Go code reads and writes no message table and no column that names a message, but the copy, which ends before any process of this build serves, and the key fill, which goes on while they serve.
 Each build records that in its fleet announcement (`server_build_announcements.reads_no_message_table`), which the release that drops the message tables reads.
+That release also waits until each step of the key fill that reads a message table is done.
 
 **The graph census's comment pass states the nodes the bridge leaves.**
 A trigger writes no graph node, since every graph write goes on a write phase's batch (`graphstore/write.go`), so the bridge makes each comment with no node and no facts.
@@ -1159,6 +1160,7 @@ A full member who sees every project reads and writes a row without keys as befo
 It says that the walks have ended, not that every row has its keys: a row that names a source which nothing knows yet stays without keys, and `key_fills.unsourced` counts it. The checks of the stored keys that a later release adds are the proof, once they are validated.
 Where two tables take keys from each other, a row of the one that is filled first can wait for the other, so its number is counted once the other one's step has ended (`countAfterTheLastSource`).
 That count is a statement of its own, because the check of a batch lets the batch write one row of `key_fills`.
+Each start takes the count again, also where every step has ended, and passes over it where a later release has dropped a table that it reads.
 An answer of the command bar about an issue that an agent held waits for good where no source names that agent, and the expected keys of its row do not know that rule.
 So the fill, which walks a table until no row differs from its expected keys, gives the row its project, then passes over it and counts it (`unnamedHolderWaits`).
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -184,6 +185,9 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 		t.Fatalf("%s: the copy's release pass ended and the copy is not done", side.name)
 	}
 	stop(t, side.process)
+	if err := side.database.FillKeys(testwait.Context(t), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("%s: finish the key fill: %v", side.name, err)
+	}
 }
 
 type droppedSchemaRequest struct {

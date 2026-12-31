@@ -823,7 +823,8 @@ The three share one module, which pins their dependency versions, and one image;
   Only a delete and an attempt at the message's own target go from the comment to the message.
   An attempt has one number, whichever build opened it.
   The copy of the moved posts (`store.CopyMovedPosts`) is the first release pass after the migrations: it makes the comment of every message in batches that each commit, and this build serves only once it is done.
-  No Go code of this build reads or writes a message table, but that copy, until the message tables are deleted; the store's README, "Every stored message is a comment with the same id", has the bridge's rules and the copy's.
+  No Go code of this build reads or writes a message table, but that copy and the key fill; the store's README, "Every stored message is a comment with the same id", has the bridge's rules and the copy's.
+  The message tables go once each step of the key fill that reads a message table is done.
   An attempt can hold a message-kind intent and a comment-kind intent while the two builds serve; only the first-committed intent sends, under its own key, and the other settles with its outcome.
   Both the event batch and the intent pass use the outbox's one relay guard, including a relay that reaches the first intent through its twin, rather than relying on the listener's duplicate response, which carries no stored envelope.
   When the pass reads both intents of a pair, it relays only the first-committed intent and settles the other on the following pass, since a refused relay takes no back-off and can otherwise stop the lane without arming a retry.
