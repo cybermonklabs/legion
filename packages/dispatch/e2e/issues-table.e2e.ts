@@ -44,6 +44,7 @@ import {
   refuseChanges,
   routeFloats,
   seedRefusedMove,
+  serveNextBuild,
   updateBanner,
 } from "./foot-floats";
 import {
@@ -811,11 +812,7 @@ test("with the update banner shown, every control of the selection bar takes a p
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await serveNextBuild(page);
     await page.goto("/projects/CORE/issues");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(updateBanner(page)).toBeVisible();
@@ -899,11 +896,7 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
         await route.fulfill({ status: 403, json: { error: "Move refused" } });
       else await route.continue();
     });
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await serveNextBuild(page);
     await page.goto("/projects/CORE/issues");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
@@ -2303,7 +2296,7 @@ test("a group heading shows every word of its name and its count, on more lines 
     for (const width of [1440, 390, 360]) {
       await page.setViewportSize({ height: 844, width });
       for (const [name, count] of [
-        [QUEUED_AUTHOR, "3 of 28 issues · next in queue #1"],
+        [QUEUED_AUTHOR, "4 of 28 issues · next in queue #1"],
         [PLAIN_AUTHOR, "3 issues"],
       ] as const) {
         const read = await headingOf(name).evaluate(headingWords);

@@ -141,7 +141,9 @@ async function expectClear(controls: Locator, count: number, where: string, cove
       .soft(Math.min(press.height, press.width), `the press of ${size}`)
       .toBeGreaterThanOrEqual(44);
     expect.soft(faults, `what the press of ${size} lies over`).toEqual([]);
-    expect.soft(under > 0, `${size} is partly under ${cover}`).toBe(cover !== undefined);
+    expect
+      .soft(under > 0 && under < 9, `${size} is partly under ${cover}, at ${under} points of nine`)
+      .toBe(cover !== undefined);
   }
 }
 
@@ -313,12 +315,14 @@ test("by touch, the fold toggle of each group heading takes a 44 px press that c
           expect(lines, "the epic's heading takes more than one line").toBeGreaterThan(1);
         }
         await expectClear(headings, count, `${where}, open`);
-        const open = headings.and(page.locator("[aria-expanded=true]"));
-        for (let left = count; left > 0; left -= 1) {
-          await open.first().tap();
-          await expect(open).toHaveCount(left - 1);
+        for (const state of ["true", "false"]) {
+          const unturned = headings.and(page.locator(`[aria-expanded=${state}]`));
+          for (let left = count; left > 0; left -= 1) {
+            await unturned.first().tap();
+            await expect(unturned).toHaveCount(left - 1);
+          }
+          if (state === "true") await expectClear(headings, count, `${where}, folded`);
         }
-        await expectClear(headings, count, `${where}, folded`);
       }
     }
   } finally {

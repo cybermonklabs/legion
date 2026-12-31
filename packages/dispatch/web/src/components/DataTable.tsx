@@ -534,7 +534,7 @@ export function DataTable<Row>({
             overflowAnchor: "none",
             height: fitRows ? undefined : layout.boxHeight,
             maxHeight: fitRows ? layout.boxHeight : undefined,
-            // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser scrolls into view stops below a sticky head of one line, which at the usual text size is 49 px high, or 61 px in a window under 768 px
+            // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser or the row keys scroll into view stops below a sticky head of one line, which at the usual text size is 49 px high, or 61 px in a window under 768 px
             scrollPaddingTop: 64,
           },
           tabIndex: -1,
@@ -581,7 +581,7 @@ export function DataTable<Row>({
                   ))}
                   {trailingWidth === 0 ? null : (
                     <th
-                      // biome-ignore lint/plugin/literal-style: this layer is the table's own, below every design layer: the head lies over the rows
+                      // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: the head lies over the rows
                       className={`sticky top-0 z-20 border-b ${borderDefault} ${surfaceBg}`}
                       style={{ width: trailingWidth }}
                     />
@@ -641,7 +641,7 @@ export function DataTableCells<Row>({
         const pinned = cell.column.getIsPinned() === "left";
         return (
           <td
-            // biome-ignore lint/plugin/literal-style: this layer is the table's own, below every design layer: a pinned cell lies over the cells that scroll under it
+            // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: a pinned cell lies over the cells that scroll under it
             className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, trailing !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""}`}
             key={cell.id}
             style={{
