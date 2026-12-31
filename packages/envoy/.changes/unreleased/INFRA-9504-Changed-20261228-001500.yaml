@@ -15,7 +15,7 @@ body: |-
   A project is also in the bucket while it turns private.
   A process of every role (`DISPATCH_ROLES`) now makes this comparison, and no longer `worker` alone.
   A start waits at most 5 seconds for this comparison before it serves a request.
-  Operators can alert on three WARN lines: `dispatch: restored a private project in the database`,
+  Operators can alert on three WARNING lines: `dispatch: restored a private project in the database`,
   `dispatch: a private project is missing from the database, and no administrator who has signed in
   can own it`, and `dispatch: serving without having compared the list of private projects with the
   database`.

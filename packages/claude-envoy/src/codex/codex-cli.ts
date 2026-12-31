@@ -5,6 +5,7 @@ import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { z } from "zod"
 import { readKeptTextSync } from "../kept-file"
 import {
@@ -47,7 +48,7 @@ export function codexProcessEnv(
   return Object.keys(env).length === 0 ? fallback : env
 }
 
-function childEnv(command: CodexCommand): Record<string, string> {
+export function childEnv(command: Pick<CodexCommand, "codexHome" | "env">): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [name, value] of Object.entries(command.env)) {
     if (value !== undefined) env[name] = value
@@ -84,27 +85,37 @@ export function queueMessage(
     return Promise.reject(new Error("LEGION_CODEX_QUEUE_REMOTE must name an absolute Unix socket"))
   }
   const endpoint = remote ? ["--remote", remote] : []
+  return runQueue(
+    `${command.executable} queue`,
+    command.executable,
+    ["queue", ...endpoint, "--thread", threadId, `--message=${message}`],
+    childEnv(command),
+  )
+}
+
+export function runQueue(
+  name: string,
+  executable: string,
+  args: readonly string[],
+  env: Record<string, string>,
+  onStderr?: (text: string) => void,
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(
-      command.executable,
-      ["queue", ...endpoint, "--thread", threadId, `--message=${message}`],
-      {
-        env: childEnv(command),
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    )
+    const child = spawn(executable, args, { env, stdio: ["ignore", "pipe", "pipe"] })
     let stdout = ""
     let stderr = ""
     child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString()
     })
     child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString()
+      const text = chunk.toString()
+      stderr += text
+      onStderr?.(text)
     })
     const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
     child.on("error", (error) => {
       clearTimeout(timer)
-      reject(new Error(`could not run ${command.executable} queue: ${error.message}`))
+      reject(new Error(`could not run ${name}: ${error.message}`))
     })
     child.on("close", (code, signal) => {
       clearTimeout(timer)
@@ -114,7 +125,7 @@ export function queueMessage(
           code === 1 && signal === null && stdout === "" && stderr === QUEUE_FULL_STDERR
         const Failure = refused ? CodexQueueRefusedError : Error
         const said = `${stdout}${stderr}`.trim().slice(-500)
-        reject(new Failure(`${command.executable} queue exited ${signal ?? code}: ${said}`))
+        reject(new Failure(`${name} exited ${signal ?? code}: ${said}`))
       }
     })
   })
@@ -344,6 +355,117 @@ export async function codexRelayDeliveryWasHandled(
   }
 }
 
+export interface CodexQueueAdd {
+  readonly remote: string
+  readonly threadId: string
+  readonly text: string
+  readonly clientId: string
+  readonly bound?: AbortSignal
+  readonly beforeAdd?: (requireOpen: () => undefined) => void | Promise<void>
+  readonly refused?: () => Promise<void>
+  readonly accepted?: () => Promise<void>
+}
+
+export async function addToCodexQueue({
+  remote,
+  threadId,
+  text,
+  clientId,
+  bound = AbortSignal.timeout(QUEUE_RUN_MAX_MS),
+  beforeAdd,
+  refused: onRefused,
+  accepted: onAccepted,
+}: CodexQueueAdd): Promise<void> {
+  let submitted = false
+  let refused = false
+  bound.throwIfAborted()
+  const socket = new NativeWebSocket("ws://localhost/", {
+    createConnection: () => createConnection(remote.slice(UNIX_REMOTE_PREFIX.length)),
+  })
+  const reply = Promise.withResolvers<void>()
+  function requireOpenQueue(): undefined {
+    bound.throwIfAborted()
+    if (socket.readyState !== NativeWebSocket.OPEN) {
+      throw new Error("The private Codex queue closed before submission")
+    }
+  }
+  const stop = (): void => reply.reject(bound.reason)
+  const send = (message: object): void =>
+    socket.send(JSON.stringify({ jsonrpc: "2.0", ...message }))
+  bound.addEventListener("abort", stop, { once: true })
+  socket.on("open", () => {
+    try {
+      bound.throwIfAborted()
+      send({
+        id: 1,
+        method: "initialize",
+        params: {
+          clientInfo: { name: "legion-codex-envoy", version: "1" },
+          capabilities: { experimentalApi: true },
+        },
+      })
+    } catch (error) {
+      reply.reject(error)
+    }
+  })
+  let initialized = false
+  socket.on("message", async (data) => {
+    try {
+      const msg = QueueResponse.safeParse(JSON.parse(data.toString()))
+      if (!msg.success) return
+      const { id, result, error } = msg.data
+      if (id === 1 && !initialized) {
+        initialized = true
+        if (error !== undefined || result === undefined) {
+          throw new Error("Codex refused to initialize the relay queue")
+        }
+        requireOpenQueue()
+        send({ method: "initialized" })
+        if (beforeAdd !== undefined) await beforeAdd(requireOpenQueue)
+        submitted = true
+        send({
+          id: 2,
+          method: "thread/queue/add",
+          params: {
+            threadId,
+            clientUserMessageId: clientId,
+            input: [{ type: "text", text, text_elements: [] }],
+          },
+        })
+      } else if (id === 2 && submitted) {
+        if (error !== undefined) {
+          // Codex validates input before insertion, and its capacity check inserts zero rows.
+          refused = result === undefined && QueueAddRefusedBeforeAdmission.safeParse(error).success
+          if (refused) await onRefused?.()
+          const Refusal = refused ? CodexQueueRefusedError : Error
+          throw new Refusal("Codex refused the relay delivery")
+        }
+        const accepted = QueueAccepted.parse(result)
+        if (accepted.queuedSubmission.clientUserMessageId !== clientId) {
+          throw new Error("Codex answered for a different relay delivery")
+        }
+        await onAccepted?.()
+        reply.resolve()
+      }
+    } catch (error) {
+      reply.reject(error)
+    }
+  })
+  socket.on("error", () => reply.reject(new Error("The private Codex queue could not be reached")))
+  socket.on("close", () =>
+    reply.reject(new Error("The private Codex queue closed before replying")),
+  )
+  try {
+    await reply.promise
+  } catch (error) {
+    if (!submitted || refused) throw error
+    throw new CodexQueueUnansweredError(messageFor(error), { cause: error })
+  } finally {
+    bound.removeEventListener("abort", stop)
+    socket.terminate()
+  }
+}
+
 /** Submit a real relay delivery under a client message ID returned on the native user item. */
 export async function queueCodexRelayDelivery(
   remote: string,
@@ -357,8 +479,7 @@ export async function queueCodexRelayDelivery(
   clientId: string = admission?.clientId ?? Bun.randomUUIDv7(),
 ): Promise<void> {
   if (!isCodexQueueRemote(remote)) throw new Error("The Codex relay requires a private Unix queue")
-  const socketPath = remote.slice(UNIX_REMOTE_PREFIX.length)
-  const parent = await stat(dirname(socketPath))
+  const parent = await stat(dirname(remote.slice(UNIX_REMOTE_PREFIX.length)))
   if (
     !parent.isDirectory() ||
     (parent.mode & 0o777) !== 0o700 ||
@@ -379,106 +500,26 @@ export async function queueCodexRelayDelivery(
     throw new Error("The retained Codex relay directory must be private and owned by the worker")
   }
   const file = join(directory, `${clientId}.json`)
-  let submitted = false
-  let refused = false
   const receipt = JSON.stringify({ threadId, deliveryKey, prepared })
-  if (admission === undefined) await writeAtomicStateFile(file, receipt)
+  const add = { remote, threadId, text, clientId, bound }
+  if (admission !== undefined) {
+    await addToCodexQueue({
+      ...add,
+      beforeAdd: (requireOpen) =>
+        withStagedStateFile(file, receipt, (placeReceipt) =>
+          admission.attempt(requireOpen, placeReceipt),
+        ),
+      refused: () => admission.retry(),
+      accepted: () => admission.accept(),
+    })
+    return
+  }
+  await writeAtomicStateFile(file, receipt)
   try {
-    bound.throwIfAborted()
-    const socket = new NativeWebSocket("ws://localhost/", {
-      createConnection: () => createConnection(socketPath),
-    })
-    const reply = Promise.withResolvers<void>()
-    function requireOpenQueue(): undefined {
-      bound.throwIfAborted()
-      if (socket.readyState !== NativeWebSocket.OPEN) {
-        throw new Error("The private Codex queue closed before submission")
-      }
-    }
-    const stop = (): void => reply.reject(bound.reason)
-    const send = (message: object): void =>
-      socket.send(JSON.stringify({ jsonrpc: "2.0", ...message }))
-    bound.addEventListener("abort", stop, { once: true })
-    socket.on("open", () => {
-      try {
-        bound.throwIfAborted()
-        send({
-          id: 1,
-          method: "initialize",
-          params: {
-            clientInfo: { name: "legion-codex-envoy", version: "1" },
-            capabilities: { experimentalApi: true },
-          },
-        })
-      } catch (error) {
-        reply.reject(error)
-      }
-    })
-    let initialized = false
-    socket.on("message", async (data) => {
-      try {
-        const msg = QueueResponse.safeParse(JSON.parse(data.toString()))
-        if (!msg.success) return
-        const { id, result, error } = msg.data
-        if (id === 1 && !initialized) {
-          initialized = true
-          if (error !== undefined || result === undefined) {
-            throw new Error("Codex refused to initialize the relay queue")
-          }
-          requireOpenQueue()
-          send({ method: "initialized" })
-          if (admission !== undefined) {
-            await withStagedStateFile(file, receipt, (placeReceipt) =>
-              admission.attempt(requireOpenQueue, placeReceipt),
-            )
-          }
-          submitted = true
-          send({
-            id: 2,
-            method: "thread/queue/add",
-            params: {
-              threadId,
-              clientUserMessageId: clientId,
-              input: [{ type: "text", text, text_elements: [] }],
-            },
-          })
-        } else if (id === 2 && submitted) {
-          if (error !== undefined) {
-            // Codex validates input before insertion, and its capacity check inserts zero rows.
-            refused =
-              result === undefined && QueueAddRefusedBeforeAdmission.safeParse(error).success
-            if (refused) await admission?.retry()
-            const Refusal = refused ? CodexQueueRefusedError : Error
-            throw new Refusal("Codex refused the relay delivery")
-          }
-          const accepted = QueueAccepted.parse(result)
-          if (accepted.queuedSubmission.clientUserMessageId !== clientId) {
-            throw new Error("Codex answered for a different relay delivery")
-          }
-          await admission?.accept()
-          reply.resolve()
-        }
-      } catch (error) {
-        reply.reject(error)
-      }
-    })
-    socket.on("error", () =>
-      reply.reject(new Error("The private Codex queue could not be reached")),
-    )
-    socket.on("close", () =>
-      reply.reject(new Error("The private Codex queue closed before replying")),
-    )
-    try {
-      await reply.promise
-    } catch (error) {
-      if (!submitted || refused) throw error
-      throw new CodexQueueUnansweredError(messageFor(error), { cause: error })
-    } finally {
-      bound.removeEventListener("abort", stop)
-      socket.terminate()
-    }
-  } finally {
-    if (admission === undefined && (!submitted || refused)) await rm(file, { force: true })
+    await addToCodexQueue(add)
+  } catch (error) {
+    if (!(error instanceof CodexQueueUnansweredError)) await rm(file, { force: true })
+    throw error
   }
 }
 
@@ -496,6 +537,8 @@ export interface SpilledEndingAt {
   readonly file: string
 }
 
+const REPEAT_LINE = `\n${MAY_BE_A_REPEAT}`
+
 export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
   const lineBreak = text.lastIndexOf("\n")
   if (lineBreak < 1 || text[lineBreak - 1] !== "\n") return undefined
@@ -507,11 +550,19 @@ export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
   const file = digitsEnd + SPILL_LINE[1].length
   const fileEnd = text.length - SPILL_LINE[2].length
   if (fileEnd <= file || !text.endsWith(SPILL_LINE[2])) return undefined
+  const end = lineBreak - 1
   return {
     bytes: Number(text.slice(digits, digitsEnd)),
     file: text.slice(file, fileEnd),
-    start: lineBreak - 1,
+    start: text.endsWith(REPEAT_LINE, end) ? end - REPEAT_LINE.length : end,
   }
+}
+
+export function saysRepeat(text: string): boolean {
+  const spilled = readSpilledEnding(text)
+  return spilled === undefined
+    ? text.endsWith(REPEAT_LINE)
+    : text.startsWith(REPEAT_LINE, spilled.start)
 }
 
 export function readSpilledText(
@@ -541,7 +592,9 @@ export function fitArgument(text: string, spillDirectory: string | undefined): s
   } finally {
     closeSync(fd)
   }
-  return `${text.slice(0, QUEUE_HEAD_CHARS)}${spilledEnding(Buffer.byteLength(text), file)}`
+  const repeat = text.endsWith(REPEAT_LINE) ? REPEAT_LINE : ""
+  const ending = spilledEnding(Buffer.byteLength(text), file)
+  return `${text.slice(0, QUEUE_HEAD_CHARS)}${repeat}${ending}`
 }
 
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000

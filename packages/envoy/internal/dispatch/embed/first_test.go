@@ -3,6 +3,7 @@ package embed
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,34 +58,38 @@ func TestFirstOfAnswersTheFirstCallToAnswerAndEndsTheOthers(t *testing.T) {
 // the embedding: not the search's meaning slot, which bounds the calls in flight, nor its record's
 // list of calls. Here the call that does not answer keeps running after its context ends until the
 // test lets it go, and FirstOf, which has the other call's answer, must not have answered by then.
-// A FirstOf that answered at once would answer within the test's 100 ms look.
 func TestFirstOfReturnsOnceEveryCallHasReturned(t *testing.T) {
 	t.Parallel()
-	ended, letGo := make(chan struct{}), make(chan struct{})
-	inner := &scriptedEmbedder{answer: func(ctx context.Context, call int32) ([][]float32, error) {
-		if call == 1 {
-			<-ctx.Done()
-			close(ended)
-			<-letGo
-			return nil, ctx.Err()
+	testwait.Bubble(t, func(t testing.TB) {
+		ended, held := make(chan struct{}), make(chan struct{})
+		letGo := sync.OnceFunc(func() { close(held) })
+		defer letGo()
+		inner := &scriptedEmbedder{answer: func(ctx context.Context, call int32) ([][]float32, error) {
+			if call == 1 {
+				<-ctx.Done()
+				close(ended)
+				<-held
+				return nil, ctx.Err()
+			}
+			return firstVector, nil
+		}}
+		answered := make(chan error, 1)
+		go func() {
+			_, err := FirstOf(inner, inner).Embed(t.Context(), []string{"sextant"}, InputQuery)
+			answered <- err
+		}()
+		testwait.Receive(t, "FirstOf to end the call that had not answered", ended)
+		testwait.Idle(t, 10*time.Second, "a FirstOf that gave up on the call it ended after some time would have answered by then")
+		select {
+		case err := <-answered:
+			t.Fatalf("FirstOf answered %v while the call it ended was still running", err)
+		default:
 		}
-		return firstVector, nil
-	}}
-	answered := make(chan error, 1)
-	go func() {
-		_, err := FirstOf(inner, inner).Embed(t.Context(), []string{"sextant"}, InputQuery)
-		answered <- err
-	}()
-	testwait.Receive(t, "FirstOf to end the call that had not answered", ended)
-	select {
-	case err := <-answered:
-		t.Fatalf("FirstOf answered %v while the call it ended was still running", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(letGo)
-	if err := testwait.Receive(t, "FirstOf to answer once the ended call returned", answered); err != nil {
-		t.Fatalf("FirstOf answered %v, want the vector of the call that answered", err)
-	}
+		letGo()
+		if err := testwait.Receive(t, "FirstOf to answer once the ended call returned", answered); err != nil {
+			t.Fatalf("FirstOf answered %v, want the vector of the call that answered", err)
+		}
+	})
 }
 
 // A call that fails does not win: FirstOf waits for another call to answer.

@@ -273,7 +273,7 @@ const server = Bun.serve({
         }
         return Response.json(issueBody(held));
       }
-      const artifact = /^\/api\/v1\/artifacts\/([^/]+)\/(spec-form|blocks|approval-requests)$/.exec(
+      const artifact = /^\/api\/v1\/artifacts\/([^/]+)\/(spec-form|approval-requests)$/.exec(
         pathname
       );
       if (artifact !== null && artifact[2] === "spec-form" && request.method === "GET") {
@@ -286,8 +286,8 @@ const server = Bun.serve({
         }
         return Response.json(read);
       }
-      if (artifact !== null && artifact[2] === "blocks" && request.method === "GET") {
-        return Response.json([]);
+      if (/^\/api\/v2\/artifacts\/[^/]+$/.test(pathname) && request.method === "GET") {
+        return Response.json({ blocks: [] });
       }
       if (artifact !== null && artifact[2] === "approval-requests" && request.method === "POST") {
         if (approval.kind === "refused") return Response.json(approval.body, { status: 409 });
