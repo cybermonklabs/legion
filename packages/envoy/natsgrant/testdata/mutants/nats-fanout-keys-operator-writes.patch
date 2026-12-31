@@ -1,0 +1,15 @@
+# nats-fanout-keys-operator-writes: the operator outside a hold may write every key of fan-out's store, not the note of a turn of the lead alone.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestLoginLevelRecordNewest
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -144,7 +144,7 @@
+ 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
+ 		family(kvSubjects+topology.PrivacyAnswerBucket+".>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
+ 	}
+-	for _, keys := range fanoutServiceKeys() {
++	for _, keys := range []string{} {
+ 		rows = append(rows, family(kvSubjects+native.FanoutBucket+"."+keys, writerFanout, writerHeldOperator, writerStoreOperator))
+ 	}
+ 	stores := holdMarkedBuckets()

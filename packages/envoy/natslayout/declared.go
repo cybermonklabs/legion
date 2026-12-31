@@ -405,7 +405,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(stream), RoleAccount, entry, Response{})
 		}
 	}
-	for _, subject := range []string{bus.RoleNoticeSubjects, bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), natsgrant.PrivateRoleWakes} {
+	for _, subject := range []string{bus.RoleNoticeSubjects, bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()} {
 		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
 	}
 	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
@@ -611,7 +611,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
 	)
 	for _, kind := range []string{
-		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
+		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
 		natsgrant.KindConsumerDrill,
