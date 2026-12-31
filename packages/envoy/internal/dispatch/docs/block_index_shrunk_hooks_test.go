@@ -54,7 +54,7 @@ func (d *batchedDocument) requireLeft(t *testing.T, what string, stood heldVersi
 
 func (d *batchedDocument) editByAgent(t *testing.T, op model.EditOp) {
 	t.Helper()
-	if _, err := editAsAgent(d.writer, d.id, op, storedByAgent); err != nil {
+	if _, err := commitAgentEdit(d.writer, d.id, op, storedByAgent); err != nil {
 		t.Fatal(err)
 	}
 	if !d.look(t) {

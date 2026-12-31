@@ -64,7 +64,7 @@ func TestADeferredVersionDoesNoReadForEachBlockTheIndexHolds(t *testing.T) {
 	}
 
 	for edit, removed := range []string{"d2", "d1"} {
-		if _, err := editAsAgent(service, document, model.EditOp{Op: "delete", Block: removed}, storedByAgent); err != nil {
+		if _, err := commitAgentEdit(service, document, model.EditOp{Op: "delete", Block: removed}, storedByAgent); err != nil {
 			t.Fatalf("remove the decision %s: %v", removed, err)
 		}
 		var state string

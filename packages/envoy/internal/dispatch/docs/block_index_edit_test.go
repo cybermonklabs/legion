@@ -81,7 +81,7 @@ func TestAnEditLeavesTheOwedIndexOfALargeDocumentToThePass(t *testing.T) {
 					}
 				}
 
-				if _, err := editAsAgent(service, document, model.EditOp{Op: "replace", Find: "Two.", With: "Another text."}, edit.stores); err != nil {
+				if _, err := commitAgentEdit(service, document, model.EditOp{Op: "replace", Find: "Two.", With: "Another text."}, edit.stores); err != nil {
 					t.Fatal(err)
 				}
 				if !test.leaves {

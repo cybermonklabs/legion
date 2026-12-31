@@ -33,6 +33,7 @@ type blockIndexLoop struct {
 	cursors   BlockIndexCursors
 	logged    BlockIndexTick
 	liveAhead liveAheadDocuments
+	repair    WindowMembershipRepair
 }
 
 func (s *Service) newBlockIndexLoop() *blockIndexLoop {
@@ -41,7 +42,7 @@ func (s *Service) newBlockIndexLoop() *blockIndexLoop {
 
 func (l *blockIndexLoop) tick(ctx context.Context) time.Duration {
 	var wait time.Duration
-	wait, l.cursors = l.service.blockIndexTick(ctx, l.cursors, l.liveAhead, &l.logged)
+	wait, l.cursors = l.service.blockIndexTick(ctx, l.cursors, l.liveAhead, &l.repair, &l.logged)
 	return wait
 }
 

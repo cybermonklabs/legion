@@ -171,7 +171,7 @@ func (h *lockHolds) editOfAnOwedDocument(t *testing.T, made lockMeasurement, doc
 func (h *lockHolds) measureEdit(t *testing.T, made lockMeasurement, document string, op model.EditOp) *lockMeasurement {
 	t.Helper()
 	return h.measure(t, made, lockHoldStop, nil, func(context.Context) (time.Time, error) {
-		if _, err := editAsAgent(h.service, document, op, storedByAgent); err != nil {
+		if _, err := commitAgentEdit(h.service, document, op, storedByAgent); err != nil {
 			return time.Time{}, err
 		}
 		return time.Now(), nil

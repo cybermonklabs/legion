@@ -943,7 +943,7 @@ func (h *lockHolds) writer(service *Service, document string, pause time.Duratio
 			}
 			edit := madeEdit{from: time.Now()}
 			find, with := next(step)
-			edit.backend, edit.err = editAsAgent(service, document, model.EditOp{Op: "replace", Find: find, With: with}, stores)
+			edit.backend, edit.err = commitAgentEdit(service, document, model.EditOp{Op: "replace", Find: find, With: with}, stores)
 			edit.to = time.Now()
 			made = append(made, edit)
 			if edit.err != nil {
@@ -962,7 +962,7 @@ func (h *lockHolds) writer(service *Service, document string, pause time.Duratio
 
 var lockHoldsAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 
-func editAsAgent(service *Service, document string, op model.EditOp, stores storeVersion) (backend uint32, err error) {
+func commitAgentEdit(service *Service, document string, op model.EditOp, stores storeVersion) (backend uint32, err error) {
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {

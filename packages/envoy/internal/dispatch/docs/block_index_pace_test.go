@@ -72,7 +72,7 @@ func TestAWriteThatLeavesItsIndexWakesThePassThatCompletesIt(t *testing.T) {
 		write         func(t *testing.T, service *Service, document string)
 	}{
 		{"an agent's edit", `{write="edit",reason="many_changes",actor="session"} 1`, func(t *testing.T, service *Service, document string) {
-			if _, err := editAsAgent(service, document, model.EditOp{Op: "insert", Markdown: "Four.\n\nFive.\n", After: "end"}, storedByAgent); err != nil {
+			if _, err := commitAgentEdit(service, document, model.EditOp{Op: "insert", Markdown: "Four.\n\nFive.\n", After: "end"}, storedByAgent); err != nil {
 				t.Fatal(err)
 			}
 		}},

@@ -1283,9 +1283,8 @@ const blockEmbeddingStatesStatement = `
 				select id, covers, content_hash, embedded_hash from embeddings
 				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
 			) e full join (
-				select id, covers, content_hash from embedding_queue
-				where kind = $1 and split_part(id, '#', 1) = $2
-				  and not public.search_upkeep_kept_triggers_stand()
+				select id, covers, content_hash from public.embedding_queue_windows($1, $2)
+				where not public.search_upkeep_kept_triggers_stand()
 			) q using (id)
 		) w cross join unnest(w.covers) as covered(block_id)
 		group by covered.block_id
@@ -1392,7 +1391,7 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 // nothing else: no window row, no stamp of embedding_window_states, and nothing of the row but
 // the marker, which it clears only where the marker stands. The window arm calls it under the
 // document owner's lock, which every pass that indexes the document, and so writes its version
-// and its block rows, takes, and for a retired document alone (docs.windowDocument): a retired
+// and its block rows, takes, and for a retired document alone (docs.lockWindowOwner): a retired
 // document takes no new text, so one with neither owes no windows, and no pass indexes it (docs'
 // owedDocuments and indexOwedDocument).
 func SettleUnindexedDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
@@ -1487,7 +1486,7 @@ type blockState struct {
 // enqueue writes only ids it does.
 //
 // The stored windows meet the wanted ones in a full join (droppedWindows), which Postgres can run as
-// a hash or a merge join alone, so no estimate makes a delete grow with the square of the windows. It
+// a hash or a merge join alone, so no estimate makes the delete grow with the square of the windows. It
 // stands in a materialized expression: the delete's own condition would else turn it into a join that
 // a nested loop can run.
 //
@@ -1532,18 +1531,24 @@ func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []i
 	}
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
 	restore()
-	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey), `
-		with gone as materialized (`+droppedWindows("embedding_queue", "$3")+`)
-		delete from embedding_queue q using gone where q.kind = $1 and q.id = gone.id
-	`, kind, ownerKey, ids)
+	queueDroppedQueuedWindows(b, kind, ownerKey, ids)
 	return nil
 }
 
-func droppedWindows(table, wanted string) string {
+// queueDroppedQueuedWindows deletes the owner's queued windows that ids does not name. The delete runs inside a function,
+// whose generic plan would compare each queued window with every id, so it is planned for its values.
+func queueDroppedQueuedWindows(b *store.WriteBatch, kind, ownerKey string, ids []string) {
+	b.Queue("plan the delete of the dropped queued windows for its values", planForItsValues)
+	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey),
+		`select embedding_windows_dequeue($1, $2, $3::text[])`, kind, ownerKey, ids)
+	b.Queue("plan the statements after it as the session does", planAsTheSession)
+}
+
+func droppedWindows(wanted string) string {
 	return `
 			select stored.id
 			from (
-				select id from ` + table + `
+				select id from embeddings
 				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
 			) stored
 			full join unnest(` + wanted + `::text[]) as wanted (id) on wanted.id = stored.id
@@ -1585,7 +1590,7 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			on conflict (kind, owner_key) do update
 			  set block_state = excluded.block_state, written_at = excluded.written_at
 		),
-		gone as materialized (` + droppedWindows("embeddings", "$4") + `),
+		gone as materialized (` + droppedWindows("$4") + `),
 		dropped as (
 			delete from embeddings e using gone where e.kind = $1 and e.id = gone.id
 		)
@@ -1662,7 +1667,7 @@ func DocumentsOwedWindows(ctx context.Context, q store.Queryer, after string, li
 //   - a retired document (artifact_retirements) that holds neither an indexed version nor a
 //     block. A retired document takes no new text, so it owes no windows: the arm settles its
 //     marker under the owner's lock and writes nothing else for it
-//     (SettleUnindexedDocumentWindows, docs.windowDocument). The owed-document arm lists no
+//     (SettleUnindexedDocumentWindows, docs.lockWindowOwner). The owed-document arm lists no
 //     retired document and writes nothing for it (docs' owedDocuments and indexOwedDocument),
 //     so no other pass settles that marker, and a listing that rejected such a row before its
 //     limit would read it again on every pass, since a listing that is not full starts the
