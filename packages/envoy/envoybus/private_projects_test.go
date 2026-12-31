@@ -3,6 +3,7 @@
 package envoybus_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -956,18 +957,21 @@ func TestAnUnreadPrivateProjectsListingChangesNoMetadata(t *testing.T) {
 	}
 }
 
-// TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread: the leader cannot read one entry, and
-// another copy of the stream can. The listing is whole, so a pass writes what changed. A project that was
-// deleted there stays public until it is made private again, over the deletion that the leader cannot read.
 func TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, key string
 		deleted   bool
+		byHand    string
+		revision  int64
+		state     string
+		rewritten bool
 	}{
-		{"a private value", "PRIV", false},
-		{"an old deletion", "PRIV", true},
-		{"the completion marker", bus.PrivateProjectsSyncedKey, false},
+		{name: "a private value", key: "PRIV", rewritten: true},
+		{name: "an old deletion", key: "PRIV", deleted: true, rewritten: true},
+		{name: "a switch that the database does not explain", key: "PRIV", byHand: "5 preparing", revision: 5, state: preparing, rewritten: true},
+		{name: "a value of the old form that the database does not explain", key: "PRIV", byHand: "private"},
+		{name: "the completion marker", key: bus.PrivateProjectsSyncedKey},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -975,27 +979,84 @@ func TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread(t *testing.
 			stands := database{"PRIV": at(1, committed)}
 			setup := hub.writer(t, "setup")
 			requireSync(t, setup, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
-			want := "1 committed"
+			value, want := "1 committed", envoybus.PrivateProjectsSync{Put: []string{"NEXT"}}
 			if row.deleted {
-				stands["PRIV"], want = at(2, cancelled), ""
+				stands["PRIV"], value = at(2, cancelled), ""
 				requireSync(t, setup, envoybus.PrivateProjectsSync{Deleted: []string{"PRIV"}}, stands)
 			}
+			if row.byHand != "" {
+				_, err := hub.bucket(t).Put("PRIV", []byte(row.byHand))
+				require.NoError(t, err)
+				entry, err := hub.bucket(t).Get("PRIV")
+				require.NoError(t, err)
+				stands["PRIV"], value = envoybus.ProjectPrivacy{}, row.byHand
+				want.Unexplained = []envoybus.UnexplainedProject{{Project: "PRIV", Revision: cmp.Or(row.revision, entry.Created().UnixMicro()), State: row.state}}
+			}
+			if row.rewritten {
+				want.Rewritten = []string{"PRIV"}
+			}
+			stored := func() *nats.RawStreamMsg {
+				message, err := hub.admin.GetLastMsg("KV_"+bus.PrivateProjectsBucket, testnats.KVSubject(bus.PrivateProjectsBucket, "PRIV"))
+				require.NoError(t, err)
+				return message
+			}
+			damaged := stored()
 			unread := bustest.StartUnreadableKeys(t, hub.server.URL(), bus.PrivateProjectsBucket)
 			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, row.key), -1)
 			logs := &logtest.Buffer{}
 			writer := hub.writerOn(t, "reader", unread.URL(), clocktest.WithNow(clock.Real(), hub.clock.Now), bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 			stands["NEXT"] = at(1, committed)
-			requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"NEXT"}}, stands)
+			requireSync(t, writer, want, stands)
 			require.Equal(t, "1 committed", hub.value(t, "NEXT"))
-			require.Equal(t, want, hub.value(t, "PRIV"), "the entry that the leader cannot read keeps its state")
-			stands["PRIV"] = at(3, committed)
+			require.Equal(t, value, hub.value(t, "PRIV"), "the entry that the leader cannot read keeps its state")
+			after := stored()
+			require.Equal(t, damaged.Data, after.Data)
+			require.Equal(t, damaged.Header.Get("KV-Operation"), after.Header.Get("KV-Operation"))
+			if row.rewritten {
+				require.Equal(t, strconv.FormatUint(damaged.Sequence, 10), after.Header.Get(nats.ExpectedLastSubjSeqHdr), "the message that the new one replaces")
+				require.Less(t, after.Sequence, hub.marked(t), "the marker was not written after the key")
+			} else {
+				require.Equal(t, damaged.Sequence, after.Sequence)
+			}
+			stands["PRIV"] = at(6, committed)
 			requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
-			require.Equal(t, "3 committed", hub.value(t, "PRIV"))
+			require.Equal(t, "6 committed", hub.value(t, "PRIV"))
 			said := logs.String()
 			require.Equal(t, 1, strings.Count(said, "another copy of the stream gave them"), "the WARN of two listings:\n%s", said)
 			require.Contains(t, said, fmt.Sprintf(`"keys":[%q]`, row.key))
 		})
 	}
+}
+
+func TestAKeyWrittenDuringTheComparisonIsNotWrittenAgain(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	stands := database{"PRIV": at(1, committed)}
+	requireSync(t, hub.writer(t, "setup"), envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
+	unread := bustest.StartUnreadableKeys(t, hub.server.URL(), bus.PrivateProjectsBucket)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, "PRIV"), -1)
+	proxy := testnats.StartProxy(t, unread.URL())
+	writer := hub.writerAt(t, "slow", proxy.URL())
+	held := proxy.Withhold(testnats.KVSubject(bus.PrivateProjectsBucket, "PRIV"), "")
+	type answer struct {
+		synced envoybus.PrivateProjectsSync
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		synced, err := writer.Sync(testnats.Context(t), stands.read)
+		answered <- answer{synced, err}
+	}()
+	testwait.Receive(t, "the write of the key as it stood", held.Held())
+	marked := hub.marked(t)
+	_, err := hub.bucket(t).Put("PRIV", []byte("7 committed"))
+	require.NoError(t, err)
+	held.Release()
+	got := testwait.Receive(t, "the slow comparison", answered)
+	require.NoError(t, got.err)
+	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true}, got.synced)
+	require.Equal(t, "7 committed", hub.value(t, "PRIV"), "an older state stands over a newer switch")
+	require.Equal(t, marked, hub.marked(t), "a comparison that a newer key overtook marked the list complete")
 }
 
 // TestAProjectIsMadePrivateAgainBesideAServerThatKnowsNoLeader: the project was private and is public, so its

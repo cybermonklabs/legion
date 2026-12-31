@@ -1,0 +1,14 @@
+# nats-raw-request-missing-stream-asked-again: a stream that is missing is asked for again for a second, so whoever only wants to know whether it is there waits that long.
+# package: ./internal/bus/
+# must fail: TestTheFirstAnswerCanSayThatAStreamIsMissing
+--- a/packages/envoy/internal/bus/leader_request.go
++++ b/packages/envoy/internal/bus/leader_request.go
+@@ -22,7 +22,7 @@
+ // Request writes the line of each answer that it does not give back (eventline.APIError).
+ func (a *LeaderAsks) Request(ctx context.Context, family string, ask func(ctx context.Context) (*nats.Msg, error)) (*nats.Msg, error) {
+ 	reply, err := askLeader(a.Share(ctx), KeyValue{}, func(_ *nats.Msg, err error) bool {
+-		return !notTheLeaders(err) || family == streamInfoFamily && BucketMissing(err)
++		return !notTheLeaders(err)
+ 	}, func(ctx context.Context) (*nats.Msg, error) {
+ 		reply, err := ask(ctx)
+ 		if err != nil {
