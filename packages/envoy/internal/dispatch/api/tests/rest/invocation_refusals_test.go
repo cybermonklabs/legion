@@ -687,7 +687,7 @@ func TestALateRefusalNamesStepsOnlyWhileItsCredentialLives(t *testing.T) {
 				named := apitest.DecodeBody[struct {
 					Steps *[]struct {
 						Key string `json:"key"`
-					} `json:"steps"`
+					} `json:"invocation_steps"`
 				}](t, late).Steps
 				if !row.ended {
 					if named == nil || len(*named) != 1 || (*named)[0].Key != "first" {
