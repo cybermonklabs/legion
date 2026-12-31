@@ -1154,7 +1154,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The stream stores a batch in its order and never past a missing or refused message, and each of these lines of sends has one batch in flight: the rest of a stopped batch goes again one at a time in the same pass, before the line's next batch, so a failed send keeps the owner's order.
   A run of fewer than three sends goes one at a time, since a batch costs two round trips.
   A batch waits for the answer to its first message, and for its commit's, as a single send does: 5 s at most, and the pass's stop or a lost connection ends either wait.
-  The hold's deadline ends the first wait alone: once the commit is out, its answer can still say what the stream stored, and a send that answers the deadline leaves the rest of the pass unrecorded, though an owner settled before it stays recorded.
+  The hold's deadline ends the first wait alone: once the commit is out, its answer can still say what the stream stored.
+  A send that meets the deadline leaves only the pass's last record unwritten: an owner whose sends NATS has all answered can still be recorded by itself, before that send or after it, and what the other owners' sends came to stays unrecorded.
   Each end still waits for nats.go's connection lock, which a reconnect can hold through a dial and a handshake of up to 5 s each.
   orbit.go takes no context for the first wait and allows no second caller beside it, so a batch that gave that wait up is closed only once orbit.go's own wait has ended, 6 s after the message at most.
 
@@ -1184,7 +1185,7 @@ The four share one module, which pins their dependency versions, and one image; 
   On a stream with more than one copy, a late batch's answer can name a session whose copy the stream then lost.
 
 - `internal/bus/orbit_v0_4_0.go` holds what the bus relies on inside orbit.go v0.4.0, which its API does not promise, so a new version of orbit.go is read against these points first.
-  An error says whether its message went by how it is wrapped: only the subscription before a commit gives nats.go's closed and draining errors bare.
+  An error says whether its message went by how it is wrapped: only a subscription, the one before the first message or the one before a commit, gives nats.go's closed and draining errors bare.
   `AddMsg` holds the publisher's lock from before its subscription until its message is written or refused, so a stop can wait for that write and not for the answer.
   Its close, and the ping that it sends a third of `AckTimeout` into each wait but the first message's, are empty messages on the batch's first subject, which a server before 2.14 would store.
   So a batch that gave up its first wait writes nothing while orbit.go's own wait goes on, whatever server its connection has returned to.
@@ -1434,6 +1435,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The metadata collector reads no body and exposes counts, bytes and oldest age for deployment-owned alerts.
 
 - The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as it reads it right before each write, and keeps atomic batches off.
+  An update that is sent again, after one that got no answer or that overlapped another start's, uses a read from before a pause of 25 ms.
   The writer makes that read itself and takes no setting from its caller, because a start can wait for the stream's leader, and a switch of retention reads its durables, between the caller's own read and the write.
   A stream update has no compare-and-swap, so a change that somebody makes between the writer's read and its write can still be undone.
   nats.go's legacy stream configuration drops the setting, so the writer takes only a JetStream context that also has the two calls that keep it (`servedJetStream`), and a wrapper that lacks one of them does not compile there.
