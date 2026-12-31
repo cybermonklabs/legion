@@ -68,6 +68,7 @@ go_test(
         "export_test.go",
         "hash_gate_test.go",
         "issue_event_test.go",
+        "issue_list_test.go",
         "keyed_test.go",
         "links_test.go",
         "lists_test.go",
