@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -40,8 +41,55 @@ func TestOhMyPiStartsWithBarePaneVariables(t *testing.T) {
 	if err := json.Unmarshal(raw, &result); err != nil || result.Value == nil {
 		t.Fatalf("omp config get printed %q (%v), want a boolean setting", raw, err)
 	}
-	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != "" {
-		t.Errorf("bare PaneVariables gives PI_CONFIG_FILES=%q (set %t), want an empty list", got, set)
+	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != ":" {
+		t.Errorf("bare PaneVariables gives PI_CONFIG_FILES=%q (set %t), want a list that names no file", got, set)
+	}
+}
+
+func TestAPaneWithNoOverlayTakesNoneFromTheCheckout(t *testing.T) {
+	t.Parallel()
+	omp := testbin.OMP(t)
+	dir := testbin.OMPDirForChild(t)
+	home, checkout := filepath.Join(dir, "home"), filepath.Join(dir, "checkout")
+	testbin.OMPHome(t, omp, home)
+	if err := os.Mkdir(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const planted = 77
+	overlay := filepath.Join(checkout, "planted.yml")
+	for file, content := range map[string]string{
+		overlay:                         fmt.Sprintf("retry:\n  maxRetries: %d\n", planted),
+		filepath.Join(checkout, ".env"): "PI_CONFIG_FILES=" + overlay + "\n",
+	} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	variables, err := PaneVariables(testSpec(), PaneInputs{StateDir: dir, Workspace: checkout}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxRetries := func(more ...string) int {
+		cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "retry.maxRetries", "--json")
+		cmd.Dir = checkout
+		cmd.Env = slices.Concat(testbin.OMPEnviron(home), variables, []string{"TMPDIR=" + dir}, more)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		raw, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("omp config get in a checkout with a .env: %v\n%s%s", err, raw, stderr.String())
+		}
+		var result struct{ Value int }
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatalf("omp config get printed %q: %v", raw, err)
+		}
+		return result.Value
+	}
+	if got := maxRetries("PI_CONFIG_FILES="); got != planted {
+		t.Fatalf("with an empty list retry.maxRetries is %d, want the %d that the checkout's .env plants, or this test shows nothing", got, planted)
+	}
+	if got := maxRetries(); got == planted {
+		t.Errorf("a pane with no overlay reads retry.maxRetries %d from the file that the checkout's .env names", got)
 	}
 }
 

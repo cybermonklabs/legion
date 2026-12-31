@@ -90,6 +90,23 @@ func TestARolesOwnOverlaysStandAloneWithoutTheOperators(t *testing.T) {
 	}
 }
 
+func TestALaunchWithNoOverlayTellsOhMyPiThatThereIsNone(t *testing.T) {
+	t.Parallel()
+	opts := testOptions()
+	opts.Pod = operatorPod()
+	opts.Pod.Env = nil
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, set := startEnv(launcherCommand(launchOf(t, r, workerSpec(t)), r))["PI_CONFIG_FILES"]; !set || got != ":" {
+		t.Errorf("the tester starts with PI_CONFIG_FILES = %q (set %t), want a list that names no file: the checkout's .env fills an empty one", got, set)
+	}
+	if got, set := envOf(workerOf(t, r, workerSpec(t)))["PI_CONFIG_FILES"]; set {
+		t.Errorf("the pod's manifest names PI_CONFIG_FILES = %q, want it in the launch alone", got)
+	}
+}
+
 const implementerOverlay = "/etc/legion-operator/creds/implementer.yml"
 
 func withImplementerOverlay(o *Options) {

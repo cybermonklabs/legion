@@ -297,8 +297,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add(ompsessions.DSNFileVariable, in.SessionDSNFile)
 	}
 	add("PI_SHELL_PREFIX", shellprefix.For(workerbin.LauncherDir(in.StateDir)))
-	overlays := slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants))
-	add("PI_CONFIG_FILES", strings.Join(overlays, ":"))
+	add("PI_CONFIG_FILES", runtime.SettingsOverlaysValue(slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants))))
 	add("GIT_TERMINAL_PROMPT", "0")
 	add(runtime.PersonTradeVariable, runtime.PersonTradeOff)
 	if in.LeakCheck != "" {

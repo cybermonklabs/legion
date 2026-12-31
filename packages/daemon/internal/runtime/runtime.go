@@ -738,6 +738,14 @@ func VariantOverlays(variants []Variant) []string {
 	return files
 }
 
+func SettingsOverlaysValue(files []string) string {
+	const namesNoFile = ":"
+	if len(files) == 0 {
+		return namesNoFile
+	}
+	return strings.Join(files, ":")
+}
+
 type RoleOverlayValue struct {
 	Variant *Variant
 	Files   []string

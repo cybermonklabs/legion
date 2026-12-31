@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A role whose configuration names no Oh My Pi settings overlay no longer takes one from the repository: Oh My Pi reads an empty or absent `PI_CONFIG_FILES` from the `.env` of the checkout, so a repository could name settings that count as the operator's. Both runtimes now start such a role, the controller included, with a list that names no file.
+time: 2026-12-31T15:10:00Z
+custom:
+  Issue: INFRA-7923
