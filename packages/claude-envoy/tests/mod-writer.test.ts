@@ -30,6 +30,7 @@ const NO_RECORDS = () => Promise.reject(new Error("a message without a record as
 interface Submitted {
   readonly args: PromptSubmitArgs
   readonly answer: (result: PromptSubmitResult) => void
+  readonly fail: (error: Error) => void
 }
 
 type Attribute = (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
@@ -65,8 +66,8 @@ function rig(claudeVersion: string, attribute?: Attribute) {
       } as SessionAppendResult
     },
     submit: (args) => {
-      const { promise, resolve } = Promise.withResolvers<PromptSubmitResult>()
-      submits.push({ args, answer: resolve })
+      const { promise, resolve, reject } = Promise.withResolvers<PromptSubmitResult>()
+      submits.push({ args, answer: resolve, fail: reject })
       if (stopStands) resolve({ drop: HOST_STOPPED })
       return promise
     },
@@ -105,6 +106,17 @@ function rig(claudeVersion: string, attribute?: Attribute) {
     const claim = written.claimRow([{ type: "text", text }])
     if (claim !== undefined) written.rowRefused(claim, refusal)
   }
+  const enter = (at: number): "entered" | "refused" => {
+    const text = submits[at]?.args.text ?? ""
+    const claim = written.claimRow([{ type: "text", text }])
+    if (claim === undefined) throw new Error(`the plugin awaits no row of prompt ${at}`)
+    if (!written.isNeeded(claim)) {
+      written.rowRefused(claim, "refused")
+      return "refused"
+    }
+    written.rowStored(claim, `prompt-${at}`)
+    return "entered"
+  }
   const write = (
     message: ModCallArguments["session.message"]["message"],
     sessionId?: string,
@@ -117,6 +129,7 @@ function rig(claudeVersion: string, attribute?: Attribute) {
     })
   return {
     appends,
+    enter,
     events,
     refuseRow,
     store,
@@ -1382,7 +1395,7 @@ test("a card is quoted once though another turn fails while its quote waits", as
   expect(submits).toHaveLength(1)
 })
 
-test("a card that comes behind a quote is quoted where that quote is refused, and each is quoted again only after a turn", async () => {
+test("a card that comes behind a quote is quoted at once where that quote is refused, and one quote holds both after the next turn", async () => {
   const { card, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   const quotes = () =>
     submits.map(({ args: { text } }) =>
@@ -1402,6 +1415,107 @@ test("a card that comes behind a quote is quoted where that quote is refused, an
   await writer.turnEnded("two", "error")
   writer.pointAtTurnEnd("two")
   expect(quotes().slice(2)).toEqual([["first card", "second card"]])
+})
+
+async function quotedCard(running: ReturnType<typeof rig>): Promise<void> {
+  const { card, writer } = running
+  writer.turnStarted("turn")
+  await card(LEFT)
+  await writer.turnEnded("turn", "error")
+  writer.pointAtTurnEnd("turn")
+  await settled()
+}
+
+const REFUSED = "a hook of another plugin refused it"
+
+const LOSSES: readonly (readonly [string, (sent: Submitted) => void])[] = [
+  ["drops", ({ answer }) => answer({ drop: REFUSED })],
+  ["refuses with an error", ({ fail }) => fail(new Error(REFUSED))],
+  ["takes and starts no turn for", ({ answer }) => answer({ text: "" })],
+]
+
+test.each(LOSSES)(
+  "a quote that Claude Code %s is sent again after a pause while its card waits",
+  async (_, lose) => {
+    const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { pass, submits } = running
+    await quotedCard(running)
+    for (const sent of [...submits]) lose(sent)
+    await settled()
+    expect(submits).toHaveLength(1)
+    await pass()
+    await pass()
+    expect(submits.map(({ args }) => args.text)).toEqual([
+      expect.stringContaining(LEFT),
+      expect.stringContaining(LEFT),
+    ])
+  },
+)
+
+test("a quote that Claude Code always drops is sent four times", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { pass, submits } = running
+  await quotedCard(running)
+  for (let lost = 1; lost <= 8; lost += 1) {
+    submits.at(-1)?.answer({ drop: REFUSED })
+    await pass()
+  }
+  expect(submits).toHaveLength(4)
+})
+
+test("a quote that an Escape drops is not sent again", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { keepRows, pass, submits, writer } = running
+  await quotedCard(running)
+  writer.turnStarted("typed")
+  submits[0]?.answer({ drop: DROPPED })
+  await settled()
+  keepRows("row-1")
+  await writer.turnEnded("typed", "aborted")
+  writer.pointAtTurnEnd("typed")
+  await pass()
+  expect(submits).toHaveLength(1)
+})
+
+test.each([
+  ["has read the card", "answer", ["row-1"]],
+  ["has failed before its request", "error", []],
+] as const)(
+  "a quote that was sent again is refused once the turn of the first, late one %s",
+  async (_, reason, read) => {
+    const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { enter, events, pass, submits, writer } = running
+    await quotedCard(running)
+    submits[0]?.answer({ text: "" })
+    await pass()
+    await pass()
+    expect(submits).toHaveLength(2)
+
+    expect(enter(0)).toBe("entered")
+    writer.turnStarted("of the first quote")
+    if (reason === "answer") writer.stepRequested()
+    await writer.turnEnded("of the first quote", reason)
+    writer.pointAtTurnEnd("of the first quote")
+    await pass()
+    expect(readRows(events)).toEqual([...read])
+    expect(enter(1)).toBe("refused")
+    expect(submits).toHaveLength(2)
+  },
+)
+
+test("a card whose row stands where the plugin aborts the turn of a prompt for an ended session is quoted", async () => {
+  const { card, keepRows, person, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  void person("m1", "Ship it.")
+  await settled()
+  writer.sessionEnded()
+  await card(LEFT)
+  keepRows("row-1")
+  expect(writer.claimForeignRow([{ type: "text", text: "Ship it." }])).toBe(true)
+  writer.turnStarted("foreign")
+  writer.abortsTurn()
+  await writer.turnEnded("foreign", "aborted")
+  writer.pointAtTurnEnd("foreign")
+  expect(submits.slice(1).map(({ args }) => args.text)).toEqual([expect.stringContaining(LEFT)])
 })
 
 test.each(["person", "card"] as const)(

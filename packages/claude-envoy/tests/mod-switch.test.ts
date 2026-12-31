@@ -244,6 +244,48 @@ test("a card that comes after a refused request is not read by the next one, how
   expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
 })
 
+test("a quote that Claude Code enters only after the model has read its card is refused", async () => {
+  const { directory, engine, hooks, request, run, server, submits } = await startMod({
+    append: async ({ message }) => ({
+      uuid: "row-1",
+      message: { ...message, isMeta: true, role: "user" },
+    }),
+    submit: async ({ text }) => ({ text }),
+  })
+  const enters = async (at: number) => {
+    const row: SessionAppendInput = {
+      door: "prompt",
+      uuid: `quote-${at}`,
+      origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
+      message: {
+        type: "user",
+        role: "user",
+        content: [{ type: "text", text: submits[at]?.text ?? "" }],
+      },
+    }
+    return await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (e) => e)
+  }
+  const ends = (turnId: string, reason: "answer" | "error") =>
+    run("turn.complete", { answer: "", durationMs: 1, isAborted: false, reason, turnId })
+
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await server.request("session.message", {
+    content: [{ type: "text", text: WORDS }],
+    message: { kind: "card", text: WORDS },
+  })
+  await ends("turn", "error")
+  await until("the second quote", () => submits.length > 1)
+
+  expect(await enters(0)).toMatchObject({ uuid: "quote-0" })
+  await run("turn.start", { text: "", turnId: "of the quote" })
+  await request("of the quote", async function* () {
+    yield { kind: "engine", ref: 1 }
+  })
+  await ends("of the quote", "answer")
+  expect(await enters(1)).toEqual({ deny: expect.any(String) })
+})
+
 test("a message is handed back only while its session is the one that Claude Code left, however long a resume takes", async () => {
   let session = STARTED_SESSION
   let reads = 0

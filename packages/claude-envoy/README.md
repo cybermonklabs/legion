@@ -1227,7 +1227,10 @@ that ends before that without a piece, for example by an Escape, sent no request
 waiting, also where the turn ends with it. A turn can also end by itself before its next request, as
 where the conversation is full and the model refuses to compact it. One prompt of this plugin then
 quotes the messages that wait and starts a turn. If that turn fails too, no further one starts: the
-rows stand in the conversation, and the next request reads them.
+rows stand in the conversation, and the next request reads them. Where the prompt itself starts no
+turn, the mod sends it again a second later, three times at most (`WAKES_MAX`), unless a person
+stopped the session. A prompt that Claude Code enters only after the model has read each message
+that it quotes is refused.
 A message that came after the turn began, and before the model's first text, thought or tool call in
 that turn, counts only at a step that begins after this answer. The same holds for a message whose
 row the mod wrote again in that time, and for one that came after the person pressed Enter and

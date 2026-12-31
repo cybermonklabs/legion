@@ -21,6 +21,8 @@ export type HostEvent =
   | "a write is refused"
   | "a person presses Enter"
   | "a turn begins"
+  | "a quote is dropped"
+  | "a quote starts no turn"
   | "a step begins"
   | "its request leaves"
   | "0.25 seconds pass"
@@ -60,7 +62,6 @@ interface Message {
   readonly uuids: Set<string>
   state: "to write" | "open" | "done" | "told"
   comesAgain: boolean
-  waitsForTurn: boolean
   lastRow?: Row
 }
 
@@ -119,6 +120,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   let refusals = 0
   let isLosing = false
   let losses = 0
+  let lostQuotes = 0
   let switches = 0
 
   const fault = (text: string): void => void faults.push(text)
@@ -149,7 +151,6 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     conversations.set(session, [...rows(), row])
     if (message === undefined) return row
     message.lastRow = row
-    message.waitsForTurn = false
     if (session !== OWN_SESSION) fault(`${message.id} shows in another session`)
     if (message.state === "told") fault(`${message.id} shows after its sender heard of its end`)
     if (rows().filter((other) => other.message === message).length > 1) {
@@ -305,7 +306,6 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     if (next !== OWN_SESSION) return
     for (const message of messages) {
       if (message.state !== "to write" && message.state !== "open") continue
-      message.waitsForTurn = false
       if (rows().some((row) => holds(row, message))) message.state = "done"
       else offer(message, true)
     }
@@ -328,6 +328,11 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   const enterPrompt = async (prompt: QueuedPrompt): Promise<Row | undefined> => {
     const { text } = prompt
     const claim = writer.claimRow([{ type: "text", text }])
+    if (claim !== undefined && !writer.isNeeded(claim)) {
+      writer.rowRefused(claim, "refused")
+      prompt.answer({ drop: "the messages that it quotes are read" })
+      return undefined
+    }
     const uuid = `row-${++made}`
     const token = claim?.name?.token
     const isRefused =
@@ -338,9 +343,6 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     if (isRefused) {
       if (claim !== undefined) {
         writer.rowRefused(claim, token === undefined ? "refused" : "unsaved")
-      }
-      for (const message of messages) {
-        if (text !== message.words && text.includes(message.words)) message.waitsForTurn = true
       }
       prompt.answer({ drop: "its row was refused" })
       return undefined
@@ -377,7 +379,6 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
 
   const abort = async (): Promise<void> => {
     const typed = turn?.isAnswered === false ? turn.typed : undefined
-    for (const { message, waits } of rows()) if (waits && message) message.waitsForTurn = true
     keepRows(({ waits }) => !waits)
     if (typed !== undefined) {
       for (const row of rows().slice(rows().indexOf(typed) + 1)) row.isCutNext = true
@@ -397,6 +398,15 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     for (const message of messages) {
       if (hasRecords && message.state === "open" && isLeft(message)) tell(message, "not known")
     }
+  }
+
+  const isQuote = ({ text }: QueuedPrompt): boolean => writtenIn(text) === undefined
+
+  const loseQuote = (answered: (text: string) => PromptSubmitResult): void => {
+    const [lost] = queue.splice(queue.findIndex(isQuote), 1)
+    if (lost === undefined) throw new Error("no quote waits")
+    lostQuotes += 1
+    lost.answer(answered(lost.text))
   }
 
   const isQueued = (message: Message): boolean =>
@@ -424,7 +434,6 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
         uuids: new Set(),
         state: "to write",
         comesAgain: false,
-        waitsForTurn: false,
       }
       messages.push(message)
       offer(message)
@@ -456,6 +465,8 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       }
       if ((await enterPrompt(prompt)) !== undefined) startTurn()
     },
+    "a quote is dropped": () => loseQuote(() => ({ drop: "another plugin drops it" })),
+    "a quote starts no turn": () => loseQuote((text) => ({ text })),
     "a step begins": async () => {
       if (turn === undefined) throw new Error("no turn runs")
       const entering = queue.filter(({ entersTurn }) => entersTurn)
@@ -538,6 +549,9 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     if (turn === undefined) {
       if (entered !== undefined || queue.length > 0) events.push("a turn begins")
       if (entered !== undefined) return events
+      if (lostQuotes < 2 && queue.some(isQuote)) {
+        events.push("a quote is dropped", "a quote starts no turn")
+      }
       events.push("a person presses Enter")
       if (!isOwn) events.push("a /resume back")
       else if (switches < 2) events.push("a /clear", "a /resume")
@@ -588,8 +602,16 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     await happens("the turn fails")
   }
 
+  const rest = async (): Promise<void> => {
+    while (sleepers.length > 0) {
+      for (const wake of sleepers.splice(0)) wake()
+      await settled()
+    }
+  }
+
   const runQueue = async (run = runTurn): Promise<void> => {
     await run()
+    await rest()
     for (let turns = 0; entered !== undefined || queue.length > 0; turns += 1) {
       if (turns === 10) {
         fault("prompts start turns without an end")
@@ -597,6 +619,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       }
       await happens("a turn begins")
       await run()
+      await rest()
     }
   }
 
@@ -640,7 +663,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     }
     if (!isStopped) {
       for (const message of messages) {
-        const isDue = !message.waitsForTurn && ["open", "to write"].includes(message.state)
+        const isDue = ["open", "to write"].includes(message.state)
         const isRead = (row: Row): boolean => row.isCarried || row.message === undefined
         if (isDue && !rows().some((row) => holds(row, message) && isRead(row))) {
           fault(`${message.id} waits for a person's prompt in an idle session`)

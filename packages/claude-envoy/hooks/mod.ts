@@ -891,6 +891,10 @@ function createLink(): SessionLink {
     }
     const arrived: AppendedRow = { uuid: e.uuid, door, origin: e.origin, message: e.message }
     const claim = claimAppended(arrived)
+    if (claim !== undefined && !writer.isNeeded(claim)) {
+      writer.rowRefused(claim, "refused")
+      return { deny: "the session has already read the messages that this prompt quotes" }
+    }
     const token = claim?.name?.token ?? claim?.token
     if (token === undefined && door !== "prompt") {
       row(arrived, claim)

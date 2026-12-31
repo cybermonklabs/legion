@@ -145,6 +145,11 @@ const FOUND: readonly (readonly [string, Start, Start["before"]])[] = [
     BY_PERSON,
     ["the turn fails", "a message comes", "a write is refused"],
   ],
+  [
+    "a card whose quote is dropped, and then starts no turn, is quoted again",
+    TYPED,
+    ["the turn fails", "a quote is dropped", "a quote starts no turn"],
+  ],
 ]
 
 test.each(FOUND)("%s", async (_, start, events) => {
