@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -157,5 +160,62 @@ func TestDisplayProjectionPublishesOnlyItsWinningSchema(t *testing.T) {
 	reader.Resolve()
 	if reader.Err() != nil || runs != 2 || !bytes.Contains(field, []byte(`"kind":"note"`)) {
 		t.Fatalf("projection attempts=%d error=%v tree=%s, want only the installed schema's second projection", runs, reader.Err(), field)
+	}
+}
+
+type refusalCodeSeen struct {
+	http.ResponseWriter
+	code apicode.Code
+}
+
+func (w *refusalCodeSeen) RecordRefusalCode(code apicode.Code, _ int) { w.code = code }
+
+func (w *refusalCodeSeen) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// A refusal is named on its request's line, and its code is handed to the request's writer, only
+// when that refusal goes out: not when an install overtook the attempt that made it.
+//
+//nolint:paralleltest // it installs the process-wide block schema and replaces the process's default logger.
+func TestARefusalThatAnInstallOvertakesIsNamedNowhere(t *testing.T) {
+	for name, refusesAgain := range map[string]bool{"the next attempt answers": false, "the next attempt refuses too": true} {
+		t.Run(name, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			attempts := 0
+			guarded := (&core.Server{}).GuardDisplayAnswer(func(w http.ResponseWriter, r *http.Request) {
+				attempts++
+				if _, _, err := texttrees.UnderDisplaySchema(r.Context(), func(context.Context, pmdoc.Schema) (int, error) { return 0, nil }); err != nil {
+					t.Fatal(err)
+				}
+				if attempts == 1 {
+					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+						t.Fatal(err)
+					}
+					core.WriteError(w, r, apicode.TargetNotFound, "the overtaken attempt's refusal")
+					return
+				}
+				if refusesAgain {
+					core.WriteError(w, r, apicode.NotFound, "the refusal that goes out")
+					return
+				}
+				core.WriteJSON(w, http.StatusOK, attempts)
+			})
+			logged := apitest.CaptureLog(t)
+			seen := &refusalCodeSeen{}
+			accesslog.HandlerFunc("/api/v1/test", func(w http.ResponseWriter, r *http.Request) {
+				seen.ResponseWriter = w
+				guarded(seen, r)
+			}, nil)(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/test", nil))
+			lines := apitest.RouteLines(t, logged, http.MethodGet, "/api/v1/test")
+			if attempts != 2 || len(lines) != 1 {
+				t.Fatalf("the read made %d attempts and wrote %d request lines, want two and one", attempts, len(lines))
+			}
+			want, code := "", apicode.Code{}
+			if refusesAgain {
+				want, code = "code="+apicode.NotFound.Name(), apicode.NotFound
+			}
+			if got := regexp.MustCompile(`\bcode=\S+`).FindString(lines[0]); got != want || seen.code != code {
+				t.Errorf("the request's line names %q and its writer kept the code %q, want %q and %q", got, seen.code, want, code)
+			}
+		})
 	}
 }

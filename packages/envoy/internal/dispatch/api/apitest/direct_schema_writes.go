@@ -23,6 +23,11 @@ func InstallAtDocumentCheck(t *testing.T, service *docs.Service, schemas ...pmdo
 	return installAtChecks(t, service.OnWriteSchemaCheckForTest, "the check of a document step", schemas)
 }
 
+func InstallAtSchemaRun(t *testing.T, schemas ...pmdoc.BlockSchema) *atomic.Int32 {
+	t.Helper()
+	return installAtChecks(t, pmdoc.OnSchemaRunForTest, "a run under one schema", schemas)
+}
+
 func installAtChecks(t *testing.T, onCheck func(func()), at string, schemas []pmdoc.BlockSchema) *atomic.Int32 {
 	t.Helper()
 	checks := new(atomic.Int32)
@@ -44,13 +49,6 @@ func UseServedBlockSchema(t *testing.T) {
 		t.Fatalf("decode the served block schema: %v", err)
 	}
 	pmdoctest.UseBlockSchema(t, schema)
-}
-
-func CalloutKindDefault(t *testing.T, kind string) pmdoc.BlockSchema {
-	t.Helper()
-	return SchemaWithAttribute(t, "callout", "kind", func(attribute *pmdoc.BlockAttribute) {
-		attribute.Default, attribute.CreatableSince = kind, 1
-	})
 }
 
 func SchemaWithAttribute(t *testing.T, typ, name string, change func(*pmdoc.BlockAttribute)) pmdoc.BlockSchema {
