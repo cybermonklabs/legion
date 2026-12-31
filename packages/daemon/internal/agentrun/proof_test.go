@@ -136,27 +136,33 @@ func TestOneRowProvesOneMessage(t *testing.T) {
 			})
 		})
 	}
-	t.Run("whose words another one ends with", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			r := steered(t)
-			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-				turn.Show()
-				if turn.Text() == "Do it." {
-					<-turn.Steers()
+	for name, finish := range map[string]func(*agentruntest.Turn) agentruntest.Outcome{
+		"whose words another one ends with": (*agentruntest.Turn).Hold, "whose words another one ends with, in a turn that is over at once": completes,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						<-turn.Steers()
+						return turn.Hold()
+					}
+					return finish(turn)
 				}
-				return turn.Hold()
-			}
-			v := r.viewAs(ana, "write")
-			turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
-			v.steer("m-81", "Yes.", legionacp.OutcomeInjected)
-			v.stop(turn)
-			pass(10 * time.Millisecond)
-			v.promptOf("m-82", "Do you still want this?", "Yes.")
-			pass(time.Minute)
-			v.wantStates("m-81", "dropped")
-			v.wantStates("m-82", "saved")
+				v := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				v.steer("m-81", "Yes.", legionacp.OutcomeInjected)
+				v.stop(turn)
+				pass(10 * time.Millisecond)
+				v.promptOf("m-82", "Do you still want this?", "Yes.")
+				pass(time.Minute)
+				wantPrompts(t, r, "Do it.", "Do you still want this?\nYes.")
+				v.wantStates("m-81", "dropped")
+				v.wantStates("m-82", "saved")
+			})
 		})
-	})
+	}
 }
 
 func TestWordsFromBeforeAMessageProveNothing(t *testing.T) {

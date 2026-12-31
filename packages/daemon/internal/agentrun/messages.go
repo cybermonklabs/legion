@@ -276,10 +276,10 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		return true
 	case looks < missedLooks:
 		return false
-	case r.journal.Message(id).Dropped:
+	case t.stopped, r.journal.Message(id).Dropped:
 		r.forgetMessage(t, id, read)
 		return true
-	case !read || !r.free() || r.owes():
+	case !read || !r.free() || r.owes() || r.triesAgain():
 		return false
 	}
 	if err := r.begin(journal.KindWork, id, m.blocks); err != nil {
@@ -294,7 +294,7 @@ func (r *runner) forgetMessage(t *turn, id string, certain bool) {
 		return
 	}
 	delete(r.messages, id)
-	if certain && r.journal.Message(id).Dropped {
+	if certain && (t.stopped || r.journal.Message(id).Dropped) {
 		delete(r.unshown, id)
 		r.hub.MessageState(id, legionacp.MessageDropped)
 	}

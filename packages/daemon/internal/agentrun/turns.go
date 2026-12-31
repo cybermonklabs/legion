@@ -146,6 +146,11 @@ func (r *runner) pending() (journal.Retry, journal.End) {
 	return retry, debt.End
 }
 
+func (r *runner) triesAgain() bool {
+	retry, _ := r.pending()
+	return !retry.Due.IsZero()
+}
+
 func (r *runner) another(last journal.End, failed *turn) (message string, blocks []acp.ContentBlock) {
 	here := failed != nil && failed.id == last.Turn
 	if here && failed.message != "" && r.unsent(failed) {
