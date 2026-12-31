@@ -98,11 +98,7 @@ func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, relaunchOwed
 }
 
 func (r *outbox) bootRelaunchOwed(held supervise.ClaimView) bool {
-	if held.State != supervise.StateQueued || r.supervisor == nil {
-		return false
-	}
-	machine, found := r.supervisor.supervisedMachine(held.Token)
-	return found && machine.BootRelaunchOwed()
+	return false
 }
 
 func (s *releaseStoppedClaims) settled(token claim.Token) {
