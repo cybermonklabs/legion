@@ -60,7 +60,7 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			return s.PostedSuccess(ctx, id)
 		}},
 		{write: "MarkStackCall", call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, _ []mergebot.MergeLayer) error {
-			return s.MarkStackCall(ctx, id, true)
+			return s.MarkStackCall(ctx, id)
 		}},
 		{write: "SetDirectMergePending", posted: true, call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, _ []mergebot.MergeLayer) error {
 			return s.SetDirectMergePending(ctx, id, true)
@@ -182,10 +182,10 @@ func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 		record func(context.Context, *mergebotstore.Store, int64) error
 		holds  func(mergebot.MergeAction) bool
 	}{
-		{"the call was never sent", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
-			return s.MarkStackCall(ctx, id, false)
+		{"the call's end", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+			return s.RecordMergeCallEnd(ctx, id)
 		},
-			func(a mergebot.MergeAction) bool { return !a.StackCall }},
+			func(a mergebot.MergeAction) bool { return !a.StackCall && a.FailurePlan.CallEndedAt != nil }},
 		{"the stack merge's request", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
 			return s.RecordStackMerge(ctx, id, "request-1")
 		},
@@ -209,7 +209,7 @@ func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.MarkStackCall(t.Context(), id, true); err != nil {
+			if err := s.MarkStackCall(t.Context(), id); err != nil {
 				t.Fatal(err)
 			}
 			former := leaseHolder(t, p)
@@ -234,7 +234,7 @@ func TestRecordMergeCallEndClearsTheStackCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkStackCall(t.Context(), id, true); err != nil {
+	if err := s.MarkStackCall(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RecordMergeCallEnd(t.Context(), id); err != nil {

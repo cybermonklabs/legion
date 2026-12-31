@@ -80,8 +80,8 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 // MergeStack asks GitHub to merge the stack with the land profile. A call that never reached
 // GitHub answers a *mergebot.MergeNotSent: its grant was not taken, its connection was not made,
 // or the proxy says that it did not forward the call. A call GitHub answered without acting on
-// it, as for bad credentials, a missing permission or a rate limit, answers a
-// *mergebot.MergeNotApplied.
+// it, as for bad credentials, a missing permission, a rate limit or a 409 while another
+// asynchronous merge request of the pull request is pending, answers a *mergebot.MergeNotApplied.
 func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
@@ -90,6 +90,10 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, 
 	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head, message)
 	if neverForwarded(err) {
 		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
+	}
+	var status *githubapp.StatusError
+	if errors.As(err, &status) && status.Status == http.StatusConflict {
+		return "", &mergebot.MergeNotApplied{Reason: githubapp.StatusText(status.Status, call.grant.Redact(status.Body))}
 	}
 	return request, call.mergeFailure(err)
 }
