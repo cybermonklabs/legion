@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 74d8f53..9dc3d25 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -445,7 +445,7 @@ func (r *outbox) settleBeforeMove(ctx context.Context, machine *supervise.Machin
+ 		return "", release
+ 	}
+ 	s := supervision{supervisor: r.supervisor, runtime: r.supervisor.deps.Runtime}
+-	task, searched := s.recoverUnfinishedTaskProcess(ctx, machine)
++	task, searched := s.recoverUnfinishedTaskProcess(ctx, machine, true)
+ 	if c = machine.View().Claim; searched == nil && (!task || !c.UnfinishedLaunch()) {
+ 		return "", release
+ 	}

@@ -1,0 +1,108 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/gap_on_main_test.go b/packages/daemon/internal/runtime/sandbox/gap_on_main_test.go
+new file mode 100644
+index 00000000000..958922c182e
+--- /dev/null
++++ b/packages/daemon/internal/runtime/sandbox/gap_on_main_test.go
+@@ -0,0 +1,73 @@
++package sandbox
++
++// CTL ONLY, not for merge: the scenario of part two's
++// TestAWriteThatCommitsAfterTheHomeReadMeetsNoDeleteDecidedOnThatRead on main's own rig and code. Main's cleanup
++// reads the home only for a Sandbox with a scoped volume, so the child here has one.
++
++import (
++	"strings"
++	"sync"
++	"testing"
++
++	k8sruntime "k8s.io/apimachinery/pkg/runtime"
++	k8stesting "k8s.io/client-go/testing"
++)
++
++func TestAWriteThatCommitsAfterTheHomeReadMeetsNoDeleteDecidedOnThatReadOnMain(t *testing.T) {
++	t.Parallel()
++	for _, end := range []string{"cleanup", "sweep"} {
++		t.Run(end+", the child moves into a tree of its own", func(t *testing.T) {
++			t.Parallel()
++			c := newTreeCleanupRig(t, true)
++			c.store.close(testTree)
++			c.store.mu.Lock()
++			c.store.homes[childIssue] = ""
++			c.store.mu.Unlock()
++			var mu sync.Mutex
++			var deletedWhileKept []string
++			c.dyn.PrependReactor("delete", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
++				if a.(k8stesting.DeleteAction).GetName() == c.child {
++					c.store.mu.Lock()
++					home := c.store.homes[childIssue]
++					live := home != "" && !c.store.closed[home]
++					c.store.mu.Unlock()
++					if live {
++						mu.Lock()
++						deletedWhileKept = append(deletedWhileKept, "the child's home is live tree "+home)
++						mu.Unlock()
++					}
++				}
++				return false, nil, nil
++			})
++			written := false
++			c.store.mu.Lock()
++			c.store.homeReadOf = map[string]func(){childIssue: func() {
++				c.store.mu.Lock()
++				c.store.homes[childIssue] = childIssue
++				c.store.mu.Unlock()
++				mu.Lock()
++				written = true
++				mu.Unlock()
++			}}
++			c.store.mu.Unlock()
++			var err error
++			if end == "cleanup" {
++				err = c.r.CleanupTree(c.ctx, testTree)
++			} else {
++				err = c.r.ReconcileOrphans(c.ctx, nil, 0)
++			}
++			if err != nil {
++				t.Fatal(err)
++			}
++			mu.Lock()
++			defer mu.Unlock()
++			if !written {
++				t.Fatalf("the %s of tree %s read no home of the child, so the write never committed", end, testTree)
++			}
++			if len(deletedWhileKept) != 0 {
++				t.Fatalf("the %s's delete of the child's Sandbox reached the API server after the write committed, while %s: the delete was decided on a read that no longer held, and takes the child's unpushed work",
++					end, strings.Join(deletedWhileKept, "; "))
++			}
++		})
++	}
++}
+diff --git a/packages/daemon/internal/runtime/sandbox/rig_test.go b/packages/daemon/internal/runtime/sandbox/rig_test.go
+index 929cd7d70a5..b5834bb7209 100644
+--- a/packages/daemon/internal/runtime/sandbox/rig_test.go
++++ b/packages/daemon/internal/runtime/sandbox/rig_test.go
+@@ -291,6 +291,7 @@ type fakeStore struct {
+ 	closed          map[string]bool
+ 	running         map[string]runningClaim
+ 	homes           map[string]string
++	homeReadOf      map[string]func()
+ 	live            map[claim.Token]bool
+ 	claims          []supervise.Claim
+ 	over            map[claim.Token]bool
+@@ -518,8 +519,14 @@ func (s *fakeStore) forget(token claim.Token) {
+ 
+ func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string, error) {
+ 	s.mu.Lock()
+-	defer s.mu.Unlock()
+-	return s.homes[issue], nil
++	home := s.homes[issue]
++	read := s.homeReadOf[issue]
++	delete(s.homeReadOf, issue)
++	s.mu.Unlock()
++	if read != nil {
++		read()
++	}
++	return home, nil
+ }
+ 
+ func (s *fakeStore) TreeLive(_ context.Context, _, tree string) (bool, error) {
