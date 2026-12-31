@@ -10,8 +10,10 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
+// ActLimit is how long after a read of the groups' records an act that goes by it can still write.
+const ActLimit = 30 * time.Second
+
 const (
-	actLimit   = 30 * time.Second
 	groupsAge  = 10 * time.Second
 	clockLimit = 10 * time.Second
 )
@@ -79,7 +81,7 @@ func (e *Engine) begin(ctx context.Context, role rolelease.Role, usesTime bool) 
 }
 
 func (e *Engine) beginOn(ctx context.Context, role rolelease.Role, usesTime bool, sides ...Side) (context.Context, context.CancelFunc, Group, error) {
-	ctx, cancel := context.WithTimeout(ctx, actLimit)
+	ctx, cancel := context.WithTimeout(ctx, ActLimit)
 	answer, asked, clockOK, err := e.groups.read(ctx)
 	group := answer.Of(role)
 	switch {
@@ -97,6 +99,6 @@ func (e *Engine) beginOn(ctx context.Context, role rolelease.Role, usesTime bool
 		cancel()
 		return nil, nil, Group{}, err
 	}
-	act, end := context.WithTimeout(ctx, actLimit-e.now().Sub(asked))
+	act, end := context.WithTimeout(ctx, ActLimit-e.now().Sub(asked))
 	return act, func() { end(); cancel() }, group, nil
 }

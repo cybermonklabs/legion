@@ -163,7 +163,7 @@ While one of them has no leader, a send, a page and a receipt hear `unavailable`
 A claim and the question who holds the role need no mail, and every other role is served.
 A minute pass does its work for the others and is not whole.
 Until all waiting mail can be listed again, the ages of the unread messages rise and never fall, so an alert can go on for a message that has ended.
-After a loss or a restore of one stream, set `restored_at` in the record of both groups: every holder then hears of a gap, also one whose mail lies in another stream.
+When one stream is lost or has to be restored, follow "When one store is lost": every holder then hears of a gap, also one whose mail lies in another stream.
 
 ## Which side serves a role
 
@@ -189,6 +189,26 @@ Two calls are about no single role.
 Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service writes such a record only to put back a spoiled value and to bring one of its two buckets up to the other.
 So the step that makes the stores, and whoever moves a group or deletes a key, needs a login that has these rights.
 
+An operator changes a group's record with `envoy-role-service change-group`, which keeps every field that no flag names and sets the `number`:
+
+```sh
+envoy-role-service change-group --leases-lost
+envoy-role-service change-group --store-lost
+envoy-role-service change-group --group small --side listener --roles ACME.reviewer,ACME.tester
+```
+
+- It takes the settings of the service and signs in as the service does, so run it where the service runs.
+
+- `--group` is `small`, `rest` or `both`, and `both` where it is left out.
+  A change of the side or of the list needs it.
+
+- `--leases-lost` and `--store-lost` note the present time as `leases_lost_at` and `restored_at` ("When one store is lost").
+
+- A new `--side` ends nothing at the former one, so stop the service and the listeners before.
+  While `started_at` is set, the command changes the two times alone.
+
+- It ends with exit code 0 once everything is written and any wait is over, and with 1 where a record may not be written or the wait was cut short.
+
 A program that writes a group's record uses one of three functions, which set the `number` and write both buckets:
 
 - `rolestore.CreateGroup` writes the first record, and refuses if either bucket has anything under the key.
@@ -198,7 +218,8 @@ A program that writes a group's record uses one of three functions, which set th
 - `rolestore.ReplaceGroup` writes a whole record over whatever is there.
   Use it only while no role service and no listener runs, since it holds back no late write of the other side.
 
-By hand, write the record into the bucket `envoy_role_groups` alone, and never into `envoy_role_groups_copy`: the next minute pass carries it there.
+Where a record is missing, or nobody can know which one counts, the command refuses, and a person without such a program writes the record by hand.
+Write it into the bucket `envoy_role_groups` alone, and never into `envoy_role_groups_copy`: the next minute pass carries it there.
 Give it its next `number`: the present time in seconds since 1970 (`date +%s`), or one more than the higher `number` that the key has in the two buckets, if that is more.
 A process does not follow a record with a lower number than one that it has read, and after a loss of the records nobody can look up what that was, but the time is above it.
 Write it with `nats kv create` or `nats kv update`, which name the revision that they replace.
@@ -207,23 +228,27 @@ If the key had no good record before, the service deletes that one, and every se
 
 Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
 `nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.
-Note the time of a deleted lease as `leases_lost_at` in the record of the role's group, with `nats kv update`.
+Note the loss of a deleted lease in the record of the role's group, with `envoy-role-service change-group --group <small or rest> --leases-lost`.
 Without that time the role stays `unavailable` at each process that has seen the lease ("An older lease").
 For 30 seconds after that time no role of the group that has no lease goes to anybody.
 
-When the bucket of the leases is lost as a whole:
+### When one store is lost
 
-1. Delete the bucket if it still stands, so that nobody claims a role in between.
+These steps are for each store of the service, while the service runs, but not for the two buckets of the groups' records.
+Those have steps of their own ("The two buckets of the groups' records").
 
-2. Set `leases_lost_at` to the present time, not to the time of the loss, in both records of `envoy_role_groups`, each with its next `number`.
+1. Delete the store if a damaged one still stands, so that nobody writes into it in between.
 
-3. Wait 30 seconds.
-   A process can go by the old record for that long.
-   In a new bucket it could then give a role an epoch below the last one, and what the new holder does would count as an old holder's.
+2. Note the loss: `envoy-role-service change-group --leases-lost` for the bucket of the leases, and `envoy-role-service change-group --store-lost` for every other store.
+   The command writes both groups' records and then waits 30 seconds, since a process can go by the old record for that long.
+   With a new bucket of the leases such a process could give a role an epoch below the last one, and what the new holder does would count as an old holder's.
+   With a new stream of role mail it would show no gap, and a holder could get a new message before an older one, since the numbers begin again.
 
-4. Make the bucket again.
+3. Make the store again once the command says `The store can be made now.`
+   If the command ends with an error, do what it says first.
+   The mail and the links can also be restored from a copy.
 
-5. If a role stays `unavailable`, set `leases_lost_at` to the present time once more, with its next `number`.
+4. If a role stays `unavailable` after a loss of the leases, run the command once more.
 
 ### The two buckets of the groups' records
 
@@ -465,11 +490,11 @@ Where the leader names an older one, every act on that role hears `unavailable`,
    The errors end once a server leads that holds the newest lease.
 
 2. If they go on under each server, none holds the newest lease any more.
-   Delete the leases that the log names, and at once set `leases_lost_at` to the present time in both records of `envoy_role_groups`, each with its next `number`.
+   Delete the leases that the log names, and at once run `envoy-role-service change-group --leases-lost`.
    Do this only while the leader names no older lease but those that you delete, since each process then forgets what it has seen.
    The agents then claim their roles again, and get them from 30 seconds after that time on.
 
-After a loss of the whole bucket ("Which side serves a role"), each role that a process has seen in the old one is `unavailable` until the loss is noted.
+After a loss of the whole bucket ("When one store is lost"), each role that a process has seen in the old one is `unavailable` until the loss is noted.
 A process that has just started has seen nothing, and believes what the leader names.
 So does one that could not follow the leases for 50 minutes, since a role can have been released and its lease deleted by then.
 
