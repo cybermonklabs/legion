@@ -2055,20 +2055,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		}
 		return nil
 	})
-	if err != nil {
-		if errors.Is(err, websocket.ErrNoChanges) {
-			return write.outcome, nil
-		}
-		err = invalidBlockPointerOp(err)
-		if isEditRefusal(err) {
-			return EditOutcome{}, err
-		}
-		return EditOutcome{}, fmt.Errorf("apply live document operations: %w", err)
-	}
-	if write.outcome.Changed {
-		accesslog.EditOf(ctx).WroteDocument(len(write.written.markdown))
-	}
-	return write.outcome, nil
+	return write.answer(ctx, err)
 }
 
 type batchWrite struct {
@@ -2183,6 +2170,23 @@ func splicedRendering(previous func() (*pmdoc.RenderedDocument, error), after *p
 	return renderedTree{tree: after, markdown: markdown, offsets: offsets, layout: layout, runs: runs}, spliced && before.Schema == pmdoc.ServedSchema()
 }
 
+func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error) {
+	if errors.Is(err, websocket.ErrNoChanges) {
+		return w.outcome, nil
+	}
+	if err != nil {
+		err = invalidBlockPointerOp(err)
+		if isEditRefusal(err) {
+			return EditOutcome{}, err
+		}
+		return EditOutcome{}, fmt.Errorf("apply live document operations: %w", err)
+	}
+	if w.outcome.Changed {
+		accesslog.EditOf(ctx).WroteDocument(len(w.written.markdown))
+	}
+	return w.outcome, nil
+}
+
 func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, working stillWorking) (EditOutcome, error) {
 	if len(ops) == 0 {
 		token, err := s.currentToken(ctx, artifactID)
@@ -2221,17 +2225,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return updateErr
 		})
 	})
-	if err != nil {
-		if errors.Is(err, websocket.ErrNoChanges) {
-			return write.outcome, nil
-		}
-		err = invalidBlockPointerOp(err)
-		if isEditRefusal(err) {
-			return EditOutcome{}, err
-		}
-		return EditOutcome{}, fmt.Errorf("apply live document operations: %w", err)
-	}
-	return write.outcome, nil
+	return write.answer(ctx, err)
 }
 
 func startTree(current pmdoc.ValidDocument, doc *crdt.Doc) (pmdoc.ValidDocument, error) {

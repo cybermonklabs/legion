@@ -188,9 +188,7 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 		guard   func(*testing.T, *Service, string) model.EditPrecondition
 		covers  int
 		arrives func(*pmdoc.Node) *pmdoc.Node
-		insert  string
 		refused string
-		offers  string
 		want    string
 	}{
 		{
@@ -216,20 +214,6 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 			arrives: func(tree *pmdoc.Node) *pmdoc.Node { return markTableCell(tree, uuid.NewString()) },
 			refused: "apply live document operations: document edit precondition failed: document changed",
 		},
-		{
-			name: "an insert that no longer fits is offered the place beside its target", guard: guardOfItsBlocks, covers: 2,
-			arrives: func(tree *pmdoc.Node) *pmdoc.Node {
-				rule, err := parseInput(":::requirement{#r1}\nBravo.\n:::\n")
-				if err != nil {
-					panic(err)
-				}
-				tree.Children[2] = rule.Children[0]
-				return tree
-			},
-			insert: "## H",
-			offers: `(after: "block:r1")`,
-			want:   "Alpha.\n\n" + tableBatchTable + "\n:::requirement{#r1}\nBravo.\n:::\n",
-		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -245,11 +229,7 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 					peer.editTree(row.arrives)
 				}
 			}
-			ops := []model.EditOp{{Op: "replace", Find: "Alpha.", With: "Delta."}, deleteFirstRow(tree)}
-			if row.insert != "" {
-				ops = append(ops, model.EditOp{Op: "insert", After: "Bravo.", Markdown: row.insert})
-			}
-			_, err := joinedApplyOps(service, artifactID, ops, editingSession, &guard)
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha.", With: "Delta."}, deleteFirstRow(tree)}, editingSession, &guard)
 			if !arrived.Load() {
 				t.Fatal("the edit was checked before the browser changed the document")
 			}
@@ -263,18 +243,45 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 				}
 				return
 			}
-			if row.offers != "" {
-				var placement *ErrInsertDoesNotFit
-				if !errors.As(err, &placement) || !strings.HasPrefix(err.Error(), "operation 2: ") || namedAnchor.FindString(err.Error()) != row.offers {
-					t.Fatalf("the edit = %v, want the write itself to refuse operation 2 and to offer %s", err, row.offers)
-				}
-			} else if err != nil {
+			if err != nil {
 				t.Fatalf("the edit beside a browser's text: %v", err)
 			}
 			if stored := roomMarkdown(t, service, artifactID); stored != row.want {
 				t.Fatalf("the document holds %q, want %q", stored, row.want)
 			}
 		})
+	}
+}
+
+func TestAnInsertThatNoLongerFitsBesideARowDeletionIsOfferedThePlaceBesideItsTarget(t *testing.T) {
+	t.Parallel()
+	const rule = "\n:::requirement{#r1}\nBravo.\n:::\n"
+	service, artifactID := newResidentReadService(t, "Alpha.\n\n"+tableBatchTable+"\nBravo.\n"+rule)
+	tree := liveTree(t, service, artifactID)
+	guard := guardOfItsBlocks(t, service, artifactID)
+	guard.Blocks = guardOnly(guard.Blocks, tree.Children[0], tree.Children[1], tree.Children[3])
+	peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
+	var arrived atomic.Bool
+	service.whileComputing = func() {
+		if arrived.CompareAndSwap(false, true) {
+			peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children[2].Children[0].Text = "Charlie."
+				return tree
+			})
+		}
+	}
+	first := 0
+	ops := []model.EditOp{deleteFirstRow(tree), {Op: "insert", After: "Bravo.", Occurrence: &first, Markdown: "## H"}}
+	_, err := joinedApplyOps(service, artifactID, ops, editingSession, &guard)
+	if !arrived.Load() {
+		t.Fatal("the edit was checked before the browser changed the document")
+	}
+	var placement *ErrInsertDoesNotFit
+	if !errors.As(err, &placement) || !strings.HasPrefix(err.Error(), "operation 1: ") || namedAnchor.FindString(err.Error()) != `(after: "block:r1")` {
+		t.Fatalf("the edit = %v, want the write itself to refuse operation 1 and to offer the place after the requirement", err)
+	}
+	if stored, want := roomMarkdown(t, service, artifactID), "Alpha.\n\n"+tableBatchTable+"\nCharlie.\n"+rule; stored != want {
+		t.Fatalf("the refused edit left %q, want %q", stored, want)
 	}
 }
 
