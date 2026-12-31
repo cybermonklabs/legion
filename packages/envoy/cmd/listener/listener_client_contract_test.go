@@ -31,7 +31,7 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 	d, now := stalledSessionsRig(t)
 	wire, dispatch := listenerClients(t, v1Routes(t, d))
 
-	if rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true}); err != nil || len(rows) != 0 {
+	if rows, err := wire.Sessions(t.Context(), listenerwire.SessionsQuery{IncludeUnresponsive: true}); err != nil || len(rows) != 0 {
 		t.Fatalf("listenerwire's sessions of a listener that holds none = %+v, %v, want an empty list", rows, err)
 	}
 	if rows, err := dispatch.Sessions(t.Context()); err != nil || rows == nil || len(rows) != 0 {
@@ -101,15 +101,15 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 			want []string
 		}{
 			{"listenerwire, asked for the live ones", func() ([]string, error) {
-				rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{})
+				rows, err := wire.Sessions(t.Context(), listenerwire.SessionsQuery{})
 				return sessionStates(rows), err
 			}, both[:1]},
 			{"listenerwire, asked for both", func() ([]string, error) {
-				rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true})
+				rows, err := wire.Sessions(t.Context(), listenerwire.SessionsQuery{IncludeUnresponsive: true})
 				return sessionStates(rows), err
 			}, both},
 			{"listenerwire, asked by id", func() ([]string, error) {
-				rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{IDs: ids[2:], Unresponsive: true})
+				rows, err := wire.Sessions(t.Context(), listenerwire.SessionsQuery{IDs: ids[2:], IncludeUnresponsive: true})
 				return sessionStates(rows), err
 			}, both[1:]},
 			{"Dispatch", func() ([]string, error) {
@@ -157,7 +157,7 @@ func TestTheListenersClientsReadItsRefillingLists(t *testing.T) {
 	})
 	wire, dispatch := listenerClients(t, rig.handler)
 
-	_, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true})
+	_, err := wire.Sessions(t.Context(), listenerwire.SessionsQuery{IncludeUnresponsive: true})
 	var refusal *listenerclient.Refusal
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable || refusal.Header.Get("Retry-After") != "5" {
 		t.Errorf("listenerwire's Sessions = %v, want a *Refusal of status 503 with Retry-After 5", err)

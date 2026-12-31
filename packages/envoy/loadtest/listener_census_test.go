@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -113,7 +112,7 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 			_, _ = w.Write(body.Bytes())
 		})
 		client := newListenerClient(server.URL, "", server.Client())
-		sessions, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true})
+		sessions, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{IncludeUnresponsive: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +128,7 @@ func TestTheListenerCensusCountsEachShape(t *testing.T) {
 			_, _ = w.Write([]byte("[]" + strings.Repeat(" ", (16<<20)-1)))
 		})
 		client := newListenerClient(server.URL, "", server.Client())
-		if _, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true}); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{IncludeUnresponsive: true}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Sessions error = %v; want one naming %q", err, want)
 		}
 		if _, err := client.Interests(t.Context(), ""); err == nil || !strings.Contains(err.Error(), want) {
