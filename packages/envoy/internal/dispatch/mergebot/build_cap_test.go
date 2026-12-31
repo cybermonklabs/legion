@@ -76,6 +76,8 @@ func TestBuildEndedStagingDeletesItsUnendedJobs(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("read part 2's Job: %t, %v", found, err)
 	}
+	// Another sender's Job takes part 2's name: the manager deletes Dispatch's Job, then creates it.
+	r.mgr.changed(foreign, true)
 	foreign.UID = "uid-other-sender"
 	r.mgr.put(foreign)
 	if held := r.startParts(second); len(held) != 0 {
