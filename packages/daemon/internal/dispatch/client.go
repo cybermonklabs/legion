@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
@@ -395,7 +396,9 @@ func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []R
 
 // IssueStepEnds reads every step record of an issue, which can prove an already delivered step end.
 func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]report.StepRecord, error) {
-	steps, err := wholeList(ctx, c, workflowIssuePath(key)+"/steps", func(step report.StepRecord) string { return step.ID })
+	var page dispatchwire.Page[report.StepRecord]
+	err := c.request(ctx, http.MethodGet, workflowIssuePath(key)+"/steps?limit=200&offset=0", nil, &page)
+	steps := page.Items
 	if err != nil {
 		return nil, fmt.Errorf("read step ends of %s: %w", key, err)
 	}
