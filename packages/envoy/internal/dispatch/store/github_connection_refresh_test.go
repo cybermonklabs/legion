@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+const GitHubReconnectRequired = "reconnect_required"
+
 type heldProvider struct {
 	mu        sync.Mutex
 	refreshes []string

@@ -44,7 +44,7 @@ func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 		{"a decode error on a 2xx response: not Dispatch answering, not a transport failure — a schema mismatch",
 			errors.New("decode Dispatch GET /api/v1/issues response: unexpected end of JSON input"), false},
 		{"a TLS alert on one read joined with a TransientError of another: the refusal wins over the outage",
-			errors.Join(&TransientError{Err: context.DeadlineExceeded}, fmt.Errorf("read Dispatch GET /api/v1/issues/ACME-1/events: %w",
+			errors.Join(&TransientError{Err: context.DeadlineExceeded}, fmt.Errorf("read Dispatch GET /api/v2/issues/ACME-1/events: %w",
 				&net.OpError{Op: "remote error", Err: errors.New("tls: certificate required")})), false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
