@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "migrations",
-    srcs = ["embed.go"],
+    srcs = [
+        "embed.go",
+        "fence_triggers.go",
+    ],
     embedsrcs = glob(["*.up.sql"]),  # keep
     importpath = "github.com/sjawhar/legion/daemon/internal/store/migrations",
     visibility = ["//packages/daemon:__subpackages__"],

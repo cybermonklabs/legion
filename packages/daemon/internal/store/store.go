@@ -58,11 +58,21 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return s.runMigrations(ctx, all)
+}
+
+// runMigrations applies each migration of all that schema_version does not record. When the tree
+// fence runs again after a rollback below it, it also makes again each fence trigger of a migration
+// above it that carries no way back (fenceTriggersWithNoWayBackAgain).
+func (s *Store) runMigrations(ctx context.Context, all []migrations.Migration) (int, error) {
+	kept := migrations.FenceTriggersWithNoWayBack(all)
 	for i := range all {
-		if all[i].Version == admissionTimerNoticesDroppedVersion {
+		switch all[i].Version {
+		case admissionTimerNoticesDroppedVersion:
 			all[i].SQL = preserveQuietTreeNoticesBeforeRetirement + all[i].SQL + restoreQuietTreeNoticesAfterRetirement
 			all[i].SatisfiesVersion = quietTreeNoticeRecoveryVersion
-			break
+		case migrations.TreeFence:
+			all[i].SQL += fenceTriggersWithNoWayBackAgain(kept)
 		}
 	}
 	return s.pool.pg.Migrate(ctx, all)
