@@ -104,6 +104,11 @@
             "schema": {
               "$ref": "#/components/schemas/TaskRelease"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
