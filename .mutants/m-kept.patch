@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/internal/workspace/virtual.go b/packages/daemon/internal/workspace/virtual.go
+index a4fc9aea0eb9..8279545c0def 100644
+--- a/packages/daemon/internal/workspace/virtual.go
++++ b/packages/daemon/internal/workspace/virtual.go
+@@ -321,6 +321,14 @@ func checkOutInstead(ctx context.Context, run Runner, request Request, virtual,
+ 	if err != nil {
+ 		return Workspace{}, err
+ 	}
++	// MUTANT: the fallback checkout drops every file of the agent's working copy.
++	if entries, err := os.ReadDir(working.Dir); err == nil {
++		for _, e := range entries {
++			if !strings.HasPrefix(e.Name(), ".") {
++				_ = os.RemoveAll(filepath.Join(working.Dir, e.Name()))
++			}
++		}
++	}
+ 	if err := os.MkdirAll(filepath.Dir(virtual), 0o755); err != nil {
+ 		return Workspace{}, fmt.Errorf("create the virtual workspace's parent: %w", err)
+ 	}
