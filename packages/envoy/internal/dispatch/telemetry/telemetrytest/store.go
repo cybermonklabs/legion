@@ -484,6 +484,9 @@ func (s *Store) StopServerAfterDraining(t testing.TB, name string) {
 		}
 	}
 	s.DropConnections(t, name)
+	native := s.QueryOn(t, name, Admin, "SELECT value FROM system.metrics WHERE metric = 'TCPConnection'")
+	interval := s.QueryOn(t, name, Connect, "SELECT value FROM system.settings WHERE name = 'poll_interval'")
+	t.Logf("native reader poll trial: %s has %s native connections and reader poll_interval %ss before SIGTERM", name, native, interval)
 	s.StopServer(t, name)
 }
 
