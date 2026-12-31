@@ -168,6 +168,7 @@ Their judge sees the calls, the answers, the host's words, the clock and that se
 They end the program with the same `endTimes` and `hasEnded` as `RoleMail`.
 `LEGION_TEST_ROLE_DEPTH=3` plays the orders of three events, which take minutes.
 `native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
+It leaves out each script with a step that the model lacks (`STEPS_THE_MODEL_LACKS` in its `data.ts`): there, another holder has a role until he lets it go, and is never gone.
 It judges a run by what the host is called with, what goes out and what is left in the mailbox.
 Clients that break one rule each at the edge of the library (`broken-clients.ts`) show that the judge finds what it is for.
 It also plays the host's words for one role in every order, as the block `words` of that file says.
