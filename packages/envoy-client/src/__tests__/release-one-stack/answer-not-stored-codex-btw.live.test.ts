@@ -1,6 +1,6 @@
-import { codexIsTold } from "./answer-not-stored-codex";
+import { codexKeepsItsAnswer } from "./answer-not-stored-codex";
 
-codexIsTold(
+codexKeepsItsAnswer(
   "btw",
-  "c-answer-not-stored: Codex is told of its answer to a btw that the older build did not store, and the notice's command stores it once release 1 serves again"
+  "c-answer-not-stored: Codex keeps its answer to a btw while release 1 is away, and its plugin stores it once when release 1 serves again; an answer refused for good is told once, and the notice's command stores it"
 );

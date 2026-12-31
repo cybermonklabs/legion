@@ -3,14 +3,14 @@ import * as path from "node:path";
 import { startCodexSession } from "../../../test/release-one-stack";
 import {
   ANSWER_NOT_STORED_ROW_BUDGET_MS,
-  tellsWhatWasNotStored,
-  type UnstoredPost,
+  type AnsweredPost,
+  storesWhatWaited,
 } from "./answer-not-stored";
 import { createStackHarness, LEGION_TEST_CODEX, running, stackEnabled } from "./stack-harness";
 
 const { TEST_SRCDIR, BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN: CODEX_PLUGIN } = process.env;
 
-export function codexIsTold(post: UnstoredPost, title: string): void {
+export function codexKeepsItsAnswer(post: AnsweredPost, title: string): void {
   const harness = createStackHarness(`answer-not-stored-codex-${post}`);
   describe.skipIf(!stackEnabled)(
     "an answer the older build did not store, on a local stack",
@@ -23,7 +23,7 @@ export function codexIsTold(post: UnstoredPost, title: string): void {
       row(
         title,
         () =>
-          tellsWhatWasNotStored(
+          storesWhatWaited(
             harness,
             "N3",
             "/model anthropic/opus",

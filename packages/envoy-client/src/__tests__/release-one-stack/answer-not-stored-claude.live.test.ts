@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { shellStep, startClaudeSession } from "../../../test/release-one-stack";
 import { shellQuote } from "../../shell-quote";
-import { ANSWER_NOT_STORED_ROW_BUDGET_MS, tellsWhatWasNotStored } from "./answer-not-stored";
+import { ANSWER_NOT_STORED_ROW_BUDGET_MS, storesWhatWaited } from "./answer-not-stored";
 import { createStackHarness, LEGION_TEST_CLAUDE, running, stackEnabled } from "./stack-harness";
 
 const harness = createStackHarness("answer-not-stored-claude");
@@ -13,9 +13,9 @@ describe.skipIf(!stackEnabled)("an answer the older build did not store, on a lo
   afterAll(() => harness.stop(), 5_000);
 
   row(
-    "c-answer-not-stored: Claude Code is told of its answers to a btw and to a typed command that the older build did not store, and the notice's command stores each once release 1 serves again",
+    "c-answer-not-stored: Claude Code keeps its answers to a btw and to a typed command while release 1 is away, and its plugin stores each once when release 1 serves again; an answer refused for good is told once, and the notice's command stores it",
     () =>
-      tellsWhatWasNotStored(harness, "N2", "/model anthropic/opus", async (stack, cleanup) => {
+      storesWhatWaited(harness, "N2", "/model anthropic/opus", async (stack, cleanup) => {
         const session = await startClaudeSession(
           running(LEGION_TEST_CLAUDE, "LEGION_TEST_CLAUDE"),
           harness.plugin,

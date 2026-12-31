@@ -4,7 +4,7 @@ import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { type Block, type Cleanup, toolResultsIn } from "../../../../pi-shared/test/omp-harness";
-import { commandOf, ROUTE_TRIES } from "../../../test/direct-reply-stand-in";
+import { commandOf } from "../../../test/direct-reply-stand-in";
 import {
   type ModelTurn,
   newInputText,
@@ -17,7 +17,7 @@ import { running, type StackHarness } from "./stack-harness";
 
 export const ANSWER_NOT_STORED_ROW_BUDGET_MS = 30_000;
 
-export type UnstoredPost = "btw" | "typed";
+export type AnsweredPost = "btw" | "typed";
 
 interface AnsweringSession {
   readonly sid: string;
@@ -193,88 +193,21 @@ async function expectOwnAnswerRefused(
   ).toContain(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
 }
 
-export async function tellsWhatWasNotStored(
-  harness: StackHarness,
-  label: string,
-  command: string,
-  start: StartSession,
-  posts: readonly UnstoredPost[] = ["btw", "typed"]
-): Promise<void> {
-  const { repliesTo, stand } = harness;
-  const scene = await sessionWhoseAnswersAreHeld(harness, label, command, start);
-  const { session, triesOf, noticesIn, noticeOf, nextResult } = scene;
-  const lost: Answered[] = [];
-  for (const kind of posts) {
-    lost.push(await (kind === "btw" ? scene.askedAside() : scene.typedCommand()));
-  }
-  const first = lost[0];
-  if (first === undefined) throw new Error("the row names no post");
-
-  const holdsEachNotice = (turn: ModelTurn): boolean =>
-    turn.label === label && lost.every(({ post }) => noticesIn(turn, post).length > 0);
-  const servesAgain = Promise.withResolvers<{
-    commands: readonly (readonly string[])[];
-    after: number;
-  }>();
-  stand().answer(async (turn) => {
-    if (!holdsEachNotice(turn)) return undefined;
-    const { commands, after } = await servesAgain.promise;
-    const args = commands[toolResultsIn(turn.request).length - after];
-    return args === undefined ? undefined : [session.dispatch(args)];
-  });
-  let triesLeft = true;
-  const triesOver = Promise.withResolvers<void>();
-  stand().answer(async (turn) => {
-    if (!triesLeft || turn.label !== label || toolResultsIn(turn.request).length === 0) {
-      return undefined;
-    }
-    await triesOver.promise;
-    return holdsEachNotice(turn) ? undefined : [{ type: "text", text: "Done." }];
-  });
-
-  await scene.olderServesAlone();
-  await expectOwnAnswerRefused(scene, label, first.post);
-
-  for (const { post, text } of lost) {
-    await until(
-      `the last try of ${label}'s answer to ${post}`,
-      () => triesOf(post, text).length >= ROUTE_TRIES
-    );
-  }
-  triesLeft = false;
-  triesOver.resolve();
-
-  const again: (Answered & { readonly args: string[] })[] = [];
-  for (const { post, text } of lost) {
-    const notice = await noticeOf(post);
-    expect(notice).toContain(text);
-    expect(triesOf(post, text)).toEqual(Array(ROUTE_TRIES).fill(404));
-    expect(await repliesTo(post), `the stored answers to ${post}`).toEqual([]);
-    again.push({ post, text, args: commandOf(notice, text) });
-  }
-
-  await scene.releaseOneServesAgain();
-  servesAgain.resolve({ commands: again.map(({ args }) => args), after: scene.resultsRead() });
-  for (const { args, ...answered } of again) {
-    const result = await nextResult(args);
-    await scene.expectOneStoredAnswer(
-      answered,
-      `that ${label} sent again, whose command said: ${result}`
-    );
-  }
-}
-
 export async function storesWhatWaited(
   harness: StackHarness,
   label: string,
   command: string,
-  start: StartSession
+  start: StartSession,
+  posts: readonly [AnsweredPost, ...AnsweredPost[]] = ["btw", "typed"]
 ): Promise<void> {
   const { repliesTo, turnsOf } = harness;
   const scene = await sessionWhoseAnswersAreHeld(harness, label, command, start);
   const { triesOf } = scene;
-  const aside = await scene.askedAside();
-  const waiting = [aside, await scene.typedCommand()];
+  const answers = { btw: scene.askedAside, typed: scene.typedCommand };
+  const [kind, ...others] = posts;
+  const first = await answers[kind]();
+  const waiting = [first];
+  for (const other of others) waiting.push(await answers[other]());
   const triedWith = (status: number): Promise<unknown> =>
     until(`a try of each answer of ${label} that gets ${status}`, () =>
       waiting.every(({ post, text }) => triesOf(post, text).includes(status))
@@ -284,7 +217,7 @@ export async function storesWhatWaited(
   await scene.olderServesAlone();
   await triedWith(503);
   scene.answersGet(() => "forward");
-  await expectOwnAnswerRefused(scene, label, aside.post);
+  await expectOwnAnswerRefused(scene, label, first.post);
   await triedWith(404);
   for (const { post } of waiting) {
     expect(await repliesTo(post), `the stored answers to ${post}`).toEqual([]);
@@ -300,7 +233,7 @@ export async function storesWhatWaited(
   scene.answersGet(() =>
     Response.json({ code: "REPLY_FORBIDDEN", error: "the thread is closed" }, { status: 403 })
   );
-  const refused = await scene.askedAside();
+  const refused = await answers[kind]();
   const notice = await scene.noticeOf(refused.post);
   scene.answersGet(() => "forward");
   expect(notice).toContain(refused.text);
