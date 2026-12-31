@@ -132,6 +132,22 @@ impl Order {
         self.all.lock().unwrap_or_else(|held| held.into_inner())
     }
 
+    /// Whether the call of some thread that has one of these numbers and names this path first is read, where there is one.
+    #[cfg(test)]
+    pub fn reads_one(&self, numbers: &[c_long], path: &str) -> Option<bool> {
+        let is_it = |one: &&Arc<Heard>| {
+            let [first, second, ..] = one.call.args;
+            let (dir, at) = match one.call.nr.into() {
+                SYS_open | SYS_stat | SYS_unlink | SYS_rename | SYS_mkdir => (AT_FDCWD, first),
+                _ => (first as i32, second),
+            };
+            numbers.contains(&one.call.nr.into())
+                && mem::path(one.call.tid, dir, at)
+                    .is_ok_and(|(named, ..)| named.ends_with(format!("/{path}").as_bytes()))
+        };
+        self.all().of.values().find(is_it).map(|one| one.places.get().is_some())
+    }
+
     /// This thread of the recorder begins to read a call.
     pub fn comes(&self, call: &Call) {
         let changes = changes_names(call);
