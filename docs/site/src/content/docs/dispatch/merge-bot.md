@@ -671,6 +671,11 @@ no result and is recorded for the work `start`. A selected run that disappears f
 read listing on its ref after that grace takes the same path, retaining its selected run id.
 An unreadable listing is not evidence that the run disappeared. Production staging claims
 are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.
+Each staging step of a repository also holds the lease `merge-bot-staging:<repo>` on a connection
+of the lease pool for its whole length. A step can outlast the claim, and a process whose claim
+comes due while another process's step for that repository still runs skips its step; its next
+due claim tries again. So the steps of two processes never run beside each other for one
+repository.
 
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)

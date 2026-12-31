@@ -622,15 +622,28 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 	return out, nil
 }
 
+// RecordBuildCause keeps the store's rule: the push's cause is the first one recorded after its
+// first replayable result by that result's writer, and only that writer records it.
 func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	for _, recorded := range j.events {
-		if recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.Cause != nil {
+	first := slices.IndexFunc(j.events, func(recorded BuildEvent) bool {
+		return recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.ReplayableResult()
+	})
+	if first < 0 || j.events[first].Result != "failed" || e.Cause == nil {
+		return Cause{}, errors.New("a cause needs an accepted failed build result")
+	}
+	writer := j.events[first].Writer
+	for _, recorded := range j.events[first+1:] {
+		if recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.Kind == BuildEvidence &&
+			recorded.Job == "" && recorded.Cause != nil && recorded.Writer == writer {
 			return *recorded.Cause, nil
 		}
 	}
-	e.Kind = BuildEvidence
+	if e.Writer != writer {
+		return Cause{}, errors.New("the cause of a build result waits for the writer of the run's first result")
+	}
+	e.Kind, e.Job = BuildEvidence, ""
 	kept, err := journaled(e)
 	if err != nil {
 		return Cause{}, err

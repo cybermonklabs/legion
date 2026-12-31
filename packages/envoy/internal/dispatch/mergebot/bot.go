@@ -389,10 +389,28 @@ func (b *Bot) Step(ctx context.Context) {
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
 			} else if claimed {
-				b.stageStep(ctx, repo)
+				b.leasedStageStep(ctx, repo)
 			}
 		}
 	}
+}
+
+// StagingLeasePrefix begins the name of each repository's staging lease, merge-bot-staging:<repo>.
+const StagingLeasePrefix = "merge-bot-staging:"
+
+// leasedStageStep runs repo's staging step under repo's staging lease (StagingLeases), held on a
+// lease-pool connection for the whole step and freed when the step ends or its process dies. The
+// staging claim only paces the steps, and a step can outlast it: a process whose claim comes due
+// while another process's step for repo still runs skips its step, and the next due claim tries
+// again. Fenced writes of the step commit only while the step's process still holds the lease.
+func (b *Bot) leasedStageStep(ctx context.Context, repo string) {
+	if b.StagingLeases == nil {
+		b.stageStep(ctx, repo)
+		return
+	}
+	duty.ExclusiveFenced(ctx, b.log(), b.StagingLeases, StagingLeasePrefix+repo, time.Time{}, 0, func(ctx context.Context) {
+		b.stageStep(ctx, repo)
+	})
 }
 
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unreadResults bool, err error) {

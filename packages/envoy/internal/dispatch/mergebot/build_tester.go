@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/clock"
 )
 
@@ -66,6 +67,9 @@ type BuildRead struct {
 	Replayed          bool
 	ReadAgainAt       time.Time
 	reportsRecorded   bool
+	// Writer is the token of the step that records the read's result, or the token of the first
+	// result row that a replayed read gives (BuildEvent.Writer).
+	Writer string
 }
 
 func replayResult(events []BuildEvent) (BuildRead, bool) {
@@ -74,7 +78,7 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 			continue
 		}
 		read := BuildRead{Reason: e.Reason, Cause: e.Cause, MissingTestOutput: e.MissingTestOutput, Replayed: true,
-			reportsRecorded: e.TargetReportsDigest != ""}
+			reportsRecorded: e.TargetReportsDigest != "", Writer: e.Writer}
 		switch e.Result {
 		case "passed":
 			read.State = BuildPassed
@@ -88,7 +92,7 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 				read.Failures.Jobs = append(read.Failures.Jobs, FailedJob{Name: part.Job, Evidence: evidence})
 			}
 			for _, recorded := range events[i+1:] {
-				if recorded.Kind == BuildEvidence && recorded.Job == "" && recorded.Cause != nil {
+				if recorded.Kind == BuildEvidence && recorded.Job == "" && recorded.Cause != nil && recorded.Writer == e.Writer {
 					read.Cause = recorded.Cause
 					break
 				}
@@ -657,6 +661,7 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		}
 		e.FailedParts = append(e.FailedParts, part)
 	}
+	e.Writer = read.Writer
 	if err := t.append(ctx, s, push, e); err != nil {
 		return err
 	}
@@ -708,6 +713,9 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		return false, err
 	}
 	read = read.forDecision()
+	if !read.Replayed {
+		read.Writer = uuid.NewString()
+	}
 	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, false); err != nil {
 		return false, err
 	}
@@ -748,7 +756,7 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 	}
 	cause := read.Failures.StagingCause(changes, base)
 	cause.Complete = cause.Complete && read.MissingTestOutput == ""
-	return t.Journal.RecordBuildCause(ctx, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Cause: &cause, At: dbNow})
+	return t.Journal.RecordBuildCause(ctx, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Cause: &cause, At: dbNow, Writer: read.Writer})
 }
 
 func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, cause Cause, dbNow time.Time) (bool, error) {

@@ -177,8 +177,10 @@ func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergeb
  where c.repo=$1 and c.kind='job_created' and c.payload->>'Name'=$2 order by c.id limit 1), $2)) order by id`, repo, name)
 }
 
-// RecordBuildCause returns the first cause recorded for an accepted failed run, as the journal
-// keeps it, the first time too.
+// RecordBuildCause returns the first cause recorded for an accepted failed run by the writer of its
+// first result row, as the journal keeps it, the first time too. Only that writer records it: the
+// cause of another writer's result is refused until it does, so the other writer's step replays
+// the first result next time, and once it is recorded every writer gets it.
 func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (mergebot.Cause, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -188,11 +190,11 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	if _, err := advisorystore.LockMergeBotStagingStart(e.Repo).Exec(ctx, tx); err != nil {
 		return mergebot.Cause{}, err
 	}
-	var result string
+	var result, writer string
 	var resultID int64
-	if err := tx.QueryRow(ctx, `select id,payload->>'Result' from merge_bot_build_journal
+	if err := tx.QueryRow(ctx, `select id,payload->>'Result',coalesce(payload->>'Writer','') from merge_bot_build_journal
 		where repo=$1 and staging=$2 and push=$3 and kind='result' and `+replayableBuildResultSQL+` order by id limit 1`,
-		e.Repo, e.Staging, e.Push).Scan(&resultID, &result); err != nil {
+		e.Repo, e.Staging, e.Push).Scan(&resultID, &result, &writer); err != nil {
 		return mergebot.Cause{}, err
 	}
 	if result != "failed" || e.Cause == nil {
@@ -200,8 +202,9 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	}
 	var data []byte
 	err = tx.QueryRow(ctx, `select payload->'Cause' from merge_bot_build_journal
- where repo=$1 and staging=$2 and push=$3 and id>$4 and kind='evidence' and job='' and payload ? 'Cause' order by id limit 1`,
-		e.Repo, e.Staging, e.Push, resultID).Scan(&data)
+ where repo=$1 and staging=$2 and push=$3 and id>$4 and kind='evidence' and job='' and payload ? 'Cause'
+ and coalesce(payload->>'Writer','')=$5 order by id limit 1`,
+		e.Repo, e.Staging, e.Push, resultID, writer).Scan(&data)
 	if err == nil {
 		var cause mergebot.Cause
 		err = json.Unmarshal(data, &cause)
@@ -209,6 +212,9 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return mergebot.Cause{}, err
+	}
+	if e.Writer != writer {
+		return mergebot.Cause{}, errors.New("the cause of a build result waits for the writer of the run's first result")
 	}
 	e.Kind, e.Job = mergebot.BuildEvidence, ""
 	payload, err := json.Marshal(e)
