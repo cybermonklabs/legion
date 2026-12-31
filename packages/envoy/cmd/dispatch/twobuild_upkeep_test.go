@@ -60,8 +60,17 @@ func TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem(t *testing.T) {
 	testSeededColdStart(t, true)
 }
 
-func testSeededColdStart(t *testing.T, dropped bool) {
+func openColdStartFixture(t *testing.T, dropped bool) *store.Store {
 	t.Helper()
+	if os.Getenv("DISPATCH_TEST_COLD_START_TEMPLATES") == "1" && !storetest.WithoutOwableIndexes() {
+		template := "dispatch_cold_start_kept"
+		if dropped {
+			template = "dispatch_cold_start_dropped"
+		}
+		db := storetest.WithCoverageClock(t, storetest.OpenSnapshot(t, template))
+		holdHeadUpkeepRecount(t, db)
+		return db
+	}
 	db := storetest.WithCoverageClock(t, storetest.Open(t))
 	if dropped {
 		upkeepExec(t, db, kepttriggers.DropSQL)
@@ -72,6 +81,12 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("seed the cold start: %v\n%s", err, output)
 	}
+	return db
+}
+
+func testSeededColdStart(t *testing.T, dropped bool) {
+	t.Helper()
+	db := openColdStartFixture(t, dropped)
 	var kind, window, first, second string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select kind,id from embedding_queue where kind='document_block' order by id limit 1`).Scan(&kind, &window))
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select min(id),max(id) from embeddings where kind='issue' and embedding is not null`).Scan(&first, &second))

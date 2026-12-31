@@ -5,7 +5,6 @@ package access_test
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -263,19 +261,5 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 
 func newIdentityRig(t *testing.T) *testserver.IdentityRig {
 	t.Helper()
-	const sessions = `[{"session_id":"` + apitest.BrokerTestSession + `","title":"alice's agent","capabilities":["btw","steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+apitest.BrokerTestSession:
-			apitest.WriteSessionRecord(t, w, sessions, apitest.BrokerTestSession)
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"identity-envelope","recipient":"` + apitest.BrokerTestSession + `"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
-	return testserver.NewIdentityRigOn(t, listener.URL)
+	return testserver.NewIdentityRigOn(t, testserver.NewIdentityListener(t))
 }

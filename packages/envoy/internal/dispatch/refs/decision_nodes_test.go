@@ -117,28 +117,13 @@ func mentionRows(t *testing.T, q store.Queryer, artifactID string) int {
 
 func answeredAsk(t *testing.T, d parentDocument, blockID string, at time.Time) string {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := d.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the ask fixture: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	const id = "7c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5"
-	person := model.Actor{Kind: "user", ID: "bob"}
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.AskNode(id, parentProject("REC"), nil, person, at)}, []graphstore.Tuple{{
-		FromKind: graphstore.KindAsk, FromID: id, Kind: graphstore.TupleAnswerState,
-		ToKind: graphstore.KindValue, ToID: "answered", At: at, Who: person, Asserted: true,
-	}}); err != nil {
-		t.Fatalf("write the ask's node: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into asks (id, issue_key, author, question, block_artifact_id, block_id, node_kind, node_address)
-		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Which transport?', $3, $4, $5, $6)
-	`, id, d.issue, d.artifact, blockID, graphstore.KindAsk, id); err != nil {
-		t.Fatalf("insert the ask's row: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the ask fixture: %v", err)
+	if _, err := d.database.Pool.Exec(context.Background(), `
+		insert into asks (id, issue_key, author, question, block_artifact_id, block_id, created_at, state, answer)
+		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Which transport?', $3, $4, $5, 'answered',
+		        jsonb_build_object('user', 'bob', 'selected', '[]'::jsonb, 'at', $5::timestamptz))
+	`, id, d.issue, d.artifact, blockID, at); err != nil {
+		t.Fatalf("insert the answered ask: %v", err)
 	}
 	return id
 }

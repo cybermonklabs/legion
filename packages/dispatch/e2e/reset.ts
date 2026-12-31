@@ -186,6 +186,7 @@ const tables = [
   "github_snippet_refs",
   "github_read_claims",
   "pull_request_attribution_moves",
+  "pull_request_commit_read_heads",
   "pull_request_link_reads",
   "pull_request_moves_owed",
   "pull_request_reads_owed",

@@ -133,10 +133,14 @@ func TestACommitOfManyEventsTakesAFewRoundTrips(t *testing.T) {
 
 func requireFewTripsToTheCopies(t *testing.T, lane laneBurst) {
 	t.Helper()
-	const count, most = 200, 50
+	const count, mostTopics, mostCopies = 200, 4, 50
 	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
-	if trips := scene.burstOf(t, count, lane); trips.copies > most {
-		t.Errorf("%d events took %d round trips to %s, want at most %d", count, trips.copies, lane.copies, most)
+	trips := scene.burstOf(t, count, lane)
+	if trips.topics > mostTopics {
+		t.Errorf("%d events took %d round trips to their topics beside their copies, want at most %d", count, trips.topics, mostTopics)
+	}
+	if trips.copies > mostCopies {
+		t.Errorf("%d events took %d round trips to %s, want at most %d", count, trips.copies, lane.copies, mostCopies)
 	}
 }
 
