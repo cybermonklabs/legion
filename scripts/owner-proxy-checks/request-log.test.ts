@@ -1003,21 +1003,31 @@ test("Bun sender preload records the configured API and leaves signed downloads 
     },
   });
   let run: RunningRecorder | undefined;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const senderExits: Promise<number>[] = [];
+  onTestFinished(() => controller.abort());
   try {
     run = await launch(
       { github: { origin: github.url.origin } },
-      { credentials: [{ service: "github", id: "owner-read", env: "FIXTURE_BEARER" }] }
+      { credentials: [{ service: "github", id: "owner-read", env: "FIXTURE_BEARER" }] },
+      {},
+      signal
     );
+    const { url, log: logPath } = run;
     const sender = `
-      const api = await fetch(process.env.FIXTURE_API + "/user", {
-        headers: { authorization: process.env.FIXTURE_AUTHORIZATION }, redirect: "manual",
-      });
-      const download = await fetch(process.env.FIXTURE_DOWNLOAD);
+      if (process.env.FIXTURE_WAIT_TO_SEND === "1") await Bun.stdin.arrayBuffer();
+      const [api, download] = await Promise.all([
+        fetch(process.env.FIXTURE_API + "/user", {
+          headers: { authorization: process.env.FIXTURE_AUTHORIZATION }, redirect: "manual",
+        }),
+        fetch(process.env.FIXTURE_DOWNLOAD),
+      ]);
       if (api.status !== 200 || (await api.json()).login !== "fixture-owner"
           || download.status !== 200 || (await download.text()) !== "fixture-download")
         process.exit(1);
     `;
-    for (const preload of [false, true]) {
+    const senders = [false, true].map((preload) => {
       const child = Bun.spawn(
         [
           process.execPath,
@@ -1030,19 +1040,31 @@ test("Bun sender preload records the configured API and leaves signed downloads 
             FIXTURE_API: github.url.origin,
             FIXTURE_AUTHORIZATION: authorization,
             FIXTURE_DOWNLOAD: artifact.url.origin,
-            OWNER_PROXY_REQUEST_LOG_URL: run.url,
+            FIXTURE_WAIT_TO_SEND: preload ? "1" : "0",
+            OWNER_PROXY_REQUEST_LOG_URL: url,
             OWNER_PROXY_REQUEST_LOG_KEY: keyA,
             OWNER_PROXY_REQUEST_LOG_ORIGINS: JSON.stringify({ github: github.url.origin }),
           },
+          signal,
+          stdin: "pipe",
           stdout: "pipe",
           stderr: "pipe",
         }
       );
-      const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+      senderExits.push(child.exited);
+      return {
+        preload,
+        child,
+        result: Promise.all([child.exited, new Response(child.stderr).text()]),
+      };
+    });
+    for (const { preload, child, result } of senders) {
+      if (preload) await child.stdin.end();
+      const [status, stderr] = await result.finally(() => signal.throwIfAborted());
       expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
       expect(sourceReads).toBe(preload ? 2 : 1);
       expect(downloads).toBe(preload ? 2 : 1);
-      const log = await readFile(run.log, "utf8");
+      const log = await readFile(logPath, "utf8").finally(() => signal.throwIfAborted());
       if (preload) {
         const rows = log
           .trim()
@@ -1057,16 +1079,17 @@ test("Bun sender preload records the configured API and leaves signed downloads 
     }
     const otherOrigin = "https://other-github.example.test";
     const misrouted = requestLogFetch({
-      url: run.url,
+      url,
       key: keyA,
       origins: { github: otherOrigin },
     });
     const refused = await misrouted(`${otherOrigin}/user`, {
+      signal,
       headers: { authorization, "x-request-log-origin": github.url.origin },
-    });
+    }).finally(() => signal.throwIfAborted());
     expect(sourceReads).toBe(2);
     expect(refused.status).toBe(502);
-    const log = await readFile(run.log, "utf8");
+    const log = await readFile(logPath, "utf8").finally(() => signal.throwIfAborted());
     const rows = log
       .trim()
       .split("\n")
@@ -1076,7 +1099,11 @@ test("Bun sender preload records the configured API and leaves signed downloads 
       { phase: "failed", reason: "upstream-origin-mismatch" },
     ]);
     expect(log).not.toContain(otherOrigin);
+  } catch (error) {
+    if (!signal.aborted || error !== signal.reason) throw error;
   } finally {
+    controller.abort();
+    await Promise.all(senderExits);
     run?.cli.kill();
     await run?.cli.exited;
     artifact.stop(true);

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { runReplacementCommand } from "./dispatch-answer-replacements.ts";
 import { DispatchRecorder } from "./record-dispatch.ts";
 
 const directory = temporaryDirectory("dispatch-answer-replacements", { root: memoryRoot() });
@@ -187,6 +188,7 @@ test("captures an exact native replacement without changing the waiting-item lif
     requests?: object[];
     sourceEvents?: typeof events;
     allowUnrecorded?: boolean;
+    inProcess?: boolean;
   }
 
   async function capture(
@@ -196,6 +198,7 @@ test("captures an exact native replacement without changing the waiting-item lif
       requests = [firstRequest, repairRequest],
       sourceEvents = events,
       allowUnrecorded = false,
+      inProcess = false,
     }: CaptureOptions = {}
   ) {
     controller.signal.throwIfAborted();
@@ -208,15 +211,58 @@ test("captures an exact native replacement without changing the waiting-item lif
     const captureToken = `${token}-${name}`;
     const authorization = `Bearer ${captureToken}`;
     captureEvents.set(authorization, sourceEvents);
+    const captureConfig = inProcess ? join(dir, `${name}.config.json`) : configPath;
+    const captureTokenEnv = inProcess ? `${tokenEnv}_${name.replaceAll("-", "_")}` : tokenEnv;
+    const args = [
+      captureConfig,
+      expectedPath,
+      path,
+      ...(allowUnrecorded ? ["--allow-unrecorded"] : [requestsPath]),
+    ];
     try {
+      const { code, stdout, stderr } = await (inProcess
+        ? executeInProcess()
+        : executeInChild()
+      ).finally(() => controller.signal.throwIfAborted());
+      for (const secret of [originalBody.trim(), replacementBody.trim(), token]) {
+        expect(stdout + stderr).not.toContain(secret);
+      }
+      return { code, stderr, path };
+    } finally {
+      captureEvents.delete(authorization);
+    }
+
+    async function executeInProcess() {
+      writeFileSync(
+        captureConfig,
+        JSON.stringify({ dispatch: { ...config, token_env: captureTokenEnv } })
+      );
+      const saved = process.env[captureTokenEnv];
+      process.env[captureTokenEnv] = captureToken;
+      let stdout = "";
+      let stderr = "";
+      try {
+        const code = await runReplacementCommand(args, {
+          log: (message) => {
+            stdout += `${message}\n`;
+          },
+          error: (message) => {
+            stderr += `${message}\n`;
+          },
+        });
+        return { code, stdout, stderr };
+      } finally {
+        if (saved === undefined) delete process.env[captureTokenEnv];
+        else process.env[captureTokenEnv] = saved;
+      }
+    }
+
+    async function executeInChild() {
       const proc = Bun.spawn(
         [
           process.execPath,
           new URL("./dispatch-answer-replacements.ts", import.meta.url).pathname,
-          configPath,
-          expectedPath,
-          path,
-          ...(allowUnrecorded ? ["--allow-unrecorded"] : [requestsPath]),
+          ...args,
         ],
         {
           env: { ...process.env, [tokenEnv]: captureToken },
@@ -229,18 +275,16 @@ test("captures an exact native replacement without changing the waiting-item lif
         proc.exited,
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text(),
-      ]).finally(() => controller.signal.throwIfAborted());
-      for (const secret of [originalBody.trim(), replacementBody.trim(), token]) {
-        expect(stdout + stderr).not.toContain(secret);
-      }
-      return { code, stderr, path };
-    } finally {
-      captureEvents.delete(authorization);
+      ]);
+      return { code, stdout, stderr };
     }
   }
 
   async function rejects(name: string, error: RegExp, options?: CaptureOptions) {
-    const result = await capture(name, options);
+    const result = await capture(name, {
+      ...options,
+      inProcess: name !== "missing-repair-request",
+    });
     expect(result.code, name).toBe(2);
     expect(result.stderr, name).toMatch(error);
     expect(existsSync(result.path), name).toBe(false);

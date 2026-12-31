@@ -222,9 +222,9 @@ const usage =
   "Comparison requires two distinct request IDs in EXPECTED.json and their recorded sender sessions.\n" +
   "Use --allow-unrecorded to inspect source answers when one has no recorded request.";
 
-async function main(args: string[]) {
+async function main(args: string[], log: (message: string) => void) {
   if (args.length === 1 && args[0] === "--help") {
-    console.log(usage);
+    log(usage);
     return;
   }
   const { values, positionals } = parseArgs({
@@ -258,13 +258,22 @@ async function main(args: string[]) {
   writeFileSync(outputPath, `${JSON.stringify(result)}\n`, { flag: "wx", mode: 0o600 });
 }
 
-if (import.meta.main) {
+export async function runReplacementCommand(
+  args: string[],
+  output: Pick<typeof console, "log" | "error"> = console
+): Promise<number> {
   try {
-    await main(process.argv.slice(2));
+    await main(args, (message) => output.log(message));
+    return 0;
   } catch (error) {
-    console.error(
+    output.error(
       error instanceof SourceError ? error.message : "Dispatch replacement capture failed"
     );
-    process.exitCode = 2;
+    return 2;
   }
+}
+
+if (import.meta.main) {
+  const code = await runReplacementCommand(process.argv.slice(2));
+  if (code !== 0) process.exitCode = code;
 }

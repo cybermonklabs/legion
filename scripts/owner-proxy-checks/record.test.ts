@@ -1,13 +1,25 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { afterAll, beforeAll, expect, onTestFinished, test } from "bun:test";
 import { appendFileSync, copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { runRecordCommand } from "./record.ts";
 
 const repo = "example/widget";
 const owner = "owner@example.invalid";
 const old = "2020-01-01T00:00:00.000Z";
 const fixtureRoot = temporaryDirectory("owner-recorder", { root: memoryRoot() });
+const tokenEnv = "RECORDER_FIXTURE_TOKEN";
+let priorToken: string | undefined;
+
+beforeAll(() => {
+  priorToken = process.env[tokenEnv];
+  process.env[tokenEnv] = "fixture";
+});
+afterAll(() => {
+  if (priorToken === undefined) delete process.env[tokenEnv];
+  else process.env[tokenEnv] = priorToken;
+});
 
 function fixture(signal?: AbortSignal) {
   const dir = mkdtempSync(join(fixtureRoot, "record-"));
@@ -65,6 +77,9 @@ function fixture(signal?: AbortSignal) {
           return new Response(null, { status: 404 });
       }
     },
+  });
+  onTestFinished(() => {
+    server.stop(true);
   });
   const url = `http://127.0.0.1:${server.port}`;
   const config = {
@@ -124,21 +139,33 @@ function fixture(signal?: AbortSignal) {
       .split("\n")
       .map((line) => JSON.parse(line));
   }
+  const command = ["--config", configPath, "--out", output];
   async function run(flag: string, ...args: string[]) {
+    signal?.throwIfAborted();
+    let stdout = "";
+    let stderr = "";
+    const code = await runRecordCommand([...command, flag, ...args], {
+      log: (message) => {
+        stdout += `${message}\n`;
+      },
+      error: (message) => {
+        stderr += `${message}\n`;
+      },
+    }).finally(() => signal?.throwIfAborted());
+    return { code, stdout, stderr };
+  }
+  async function runCLI(flag: string, ...args: string[]) {
     signal?.throwIfAborted();
     const child = Bun.spawn(
       [
         process.execPath,
         new URL("./record.ts", import.meta.url).pathname,
-        "--config",
-        configPath,
-        "--out",
-        output,
+        ...command,
         flag,
         ...args,
       ],
       {
-        env: { RECORDER_FIXTURE_TOKEN: "fixture" },
+        env: { [tokenEnv]: "fixture" },
         signal,
         stdout: "pipe",
         stderr: "pipe",
@@ -154,6 +181,7 @@ function fixture(signal?: AbortSignal) {
   return {
     output,
     run,
+    runCLI,
     stream,
     read,
     dispatch,
@@ -448,7 +476,7 @@ test.each([
     expect(staleFinish).toMatchObject({ code: 2 });
     f.dispatch(29, "issue.created", {});
     f.stream({ type: "horizon", seq: 6, through: new Date().toISOString() });
-    expect(await f.run("--finish")).toMatchObject({ code: unseenWaitingPull ? 2 : 0 });
+    expect(await f.runCLI("--finish")).toMatchObject({ code: unseenWaitingPull ? 2 : 0 });
     expect(f.read().filter((row) => row.type === "snapshot" && row.phase === "end")).toHaveLength(
       4
     );
@@ -475,7 +503,7 @@ test("a full recording requires a source for the deployment population", async (
   const f = fixture();
   try {
     f.setDeploymentRepositories([]);
-    expect(await f.run("--poll")).toMatchObject({
+    expect(await f.runCLI("--poll")).toMatchObject({
       code: 1,
       stderr: expect.stringContaining("GitHub deployment repositories must not be empty"),
     });

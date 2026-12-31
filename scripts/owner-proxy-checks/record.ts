@@ -37,11 +37,16 @@ const pollMs = 5_000;
 const header = '{"type":"recorder","version":1}\n';
 const commit = '{"type":"commit"}\n';
 
+type RecordOutput = Pick<typeof console, "log" | "error">;
+
 class Journal {
   rows: Row[] = [];
   private fd: number;
 
-  constructor(path: string) {
+  constructor(
+    path: string,
+    readonly output: RecordOutput
+  ) {
     this.fd = openSync(path, "a+", 0o600);
     try {
       const raw = readFileSync(this.fd, "utf8");
@@ -75,7 +80,7 @@ class Journal {
     for (const row of records as Row[]) {
       if (row.type === "read" || row.type === "coverage" || row.type === "snapshot") {
         const { items: _items, ...summary } = row;
-        console.log(JSON.stringify(summary));
+        this.output.log(JSON.stringify(summary));
       }
     }
   }
@@ -133,7 +138,7 @@ async function capture<T>(
   } catch (error) {
     const reason = diagnosticError(error);
     journal.append(diagnostic(source, scope, transport, "unreadable", 0, { reason }));
-    console.error(`${source} ${transport}: ${reason}`);
+    journal.output.error(`${source} ${transport}: ${reason}`);
     return undefined;
   }
 }
@@ -496,8 +501,9 @@ class Recorder {
   }
 }
 
-async function main(): Promise<number> {
+async function main(args: string[], output: RecordOutput): Promise<number> {
   const { values } = parseArgs({
+    args,
     options: {
       config: { type: "string" },
       out: { type: "string" },
@@ -509,7 +515,7 @@ async function main(): Promise<number> {
     },
   });
   if (values.help) {
-    console.log(
+    output.log(
       "Usage: bun record.ts --config FILE --out FILE [--poll | --finish | --snapshot --label LABEL]"
     );
     return 0;
@@ -552,7 +558,7 @@ async function main(): Promise<number> {
   };
   if (resolve(out) === resolve(configPath) || resolve(out) === config.events_file)
     throw new SourceError("output must differ from the inputs");
-  const journal = new Journal(out);
+  const journal = new Journal(out, output);
   try {
     const recorder = new Recorder(journal, dispatch.owner, config, dispatch);
     const authorized = await recorder.checkIdentities();
@@ -568,7 +574,7 @@ async function main(): Promise<number> {
       if (snapshots.length !== recorder.snapshotCount) return 1;
       const empty = snapshots.filter((snapshot) => snapshot.count === 0);
       for (const snapshot of empty) {
-        console.error(
+        output.error(
           `${snapshot.transport} ${snapshot.scope} ${snapshot.kind}: zero waiting items`
         );
       }
@@ -593,11 +599,18 @@ async function main(): Promise<number> {
   }
 }
 
-if (import.meta.main) {
+export async function runRecordCommand(
+  args: string[],
+  output: RecordOutput = console
+): Promise<number> {
   try {
-    process.exitCode = await main();
+    return await main(args, output);
   } catch (error) {
-    console.error(diagnosticError(error));
-    process.exitCode = 1;
+    output.error(diagnosticError(error));
+    return 1;
   }
+}
+
+if (import.meta.main) {
+  process.exitCode = await runRecordCommand(process.argv.slice(2));
 }
