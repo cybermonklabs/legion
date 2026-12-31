@@ -15,12 +15,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import {
-  askSnoozeRequest,
-  askUnsnoozeRequest,
-  type WriteMethod,
-  type WriteRequest,
-} from "../../api/client";
+import { askSnoozeRequest, type WriteRequest } from "../../api/client";
 import { inboxAsksKeys, inboxKey, inboxQuery, myAsksKey, myInboxKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
@@ -139,10 +134,17 @@ function snoozeSubject(askId: string): string {
   return `snooze:${askId}`;
 }
 
-function keptSnoozeUntil(request: WriteRequest): string | null | undefined {
-  if (request.method === "DELETE") return null;
-  const until = (request.body as { readonly snoozed_until?: unknown } | undefined)?.snoozed_until;
-  return typeof until === "string" ? until : undefined;
+function keptSnoozeUntil({
+  body,
+  method,
+}: Pick<WriteRequest, "body" | "method">): string | null | undefined {
+  if (method === "DELETE") return null;
+  const until = (body as { readonly snoozed_until?: unknown } | undefined)?.snoozed_until;
+  return typeof until === "string" || until === null ? until : undefined;
+}
+
+function snoozeWords(until: string | null | undefined): string {
+  return until === null ? SNOOZE_STOPPED_WORDS.unsnooze : SNOOZE_STOPPED_WORDS.snooze;
 }
 
 interface AskSnoozePress {
@@ -150,12 +152,12 @@ interface AskSnoozePress {
   readonly until: string | null;
 }
 
-function snoozeMethod({ until }: AskSnoozePress): WriteMethod {
-  return until === null ? "DELETE" : "PUT";
-}
-
 function snoozeAsk({ askId }: AskSnoozePress): string {
   return askId;
+}
+
+function requestOf({ askId, until }: AskSnoozePress) {
+  return askSnoozeRequest(askId, until);
 }
 
 function putSnoozesBack(
@@ -207,13 +209,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
         : {
             alert: kept.alert,
             discard: kept.discard,
-            note: keptNote(
-              kept,
-              kept.method === "DELETE"
-                ? SNOOZE_STOPPED_WORDS.unsnooze
-                : SNOOZE_STOPPED_WORDS.snooze,
-              SNOOZE_STOPPED_WORDS.made
-            ),
+            note: keptNote(kept, snoozeWords(keptSnoozeUntil(kept)), SNOOZE_STOPPED_WORDS.made),
             retry: kept.retry,
           },
     pending: write.pending || keptPending,
@@ -250,10 +246,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
       void queryClient.invalidateQueries({ queryKey: myInboxKey });
     },
-    request: (press): WriteRequest =>
-      press.until === null
-        ? askUnsnoozeRequest(press.askId)
-        : askSnoozeRequest(press.askId, press.until),
+    request: requestOf,
     subject: (press) => snoozeSubject(press.askId),
     target: () => undefined,
   });
@@ -268,10 +261,8 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
             entry?.state !== "failed"
               ? undefined
               : (stoppedNote(
-                  { error: entry.failure, method: snoozeMethod(entry.press) },
-                  entry.press.until === null
-                    ? SNOOZE_STOPPED_WORDS.unsnooze
-                    : SNOOZE_STOPPED_WORDS.snooze,
+                  { error: entry.failure, method: requestOf(entry.press).method },
+                  snoozeWords(entry.press.until),
                   SNOOZE_STOPPED_WORDS.made
                 ) ?? entry.failure.message),
           failed: entry?.state === "failed",

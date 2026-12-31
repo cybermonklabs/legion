@@ -11,6 +11,7 @@ import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import { watchScrolls } from "../../__tests__/scroll-box";
 import {
+  type AskSnoozeMark,
   answerAskAnswers,
   answerAskDeclines,
   answerAskHandOns,
@@ -22,7 +23,7 @@ import {
 import { ApiError, answerAskRequest, api } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Ask, AskSnooze, Comment, InboxRow, Issue } from "../../api/types";
+import type { Ask, Comment, InboxRow, Issue } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
@@ -301,7 +302,7 @@ const MAY_TAKES: Record<MayTakeKind, () => MayTake> = {
     const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
     const y = inboxIssue("ask-b", "CORE-2", "Which format?");
     const later = inboxIssue("ask-later", "CORE-3", "Already snoozed", { snoozed_until: soon() });
-    const saved = Promise.withResolvers<AskSnooze>();
+    const saved = Promise.withResolvers<AskSnoozeMark>();
     let until = "";
     const snoozeAsk = answerAskSnoozes().mockImplementation((_id, { snoozed_until }) => {
       until = snoozed_until;
@@ -1380,7 +1381,7 @@ test("below the column's width, the bar's Snooze of the open row that may have b
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
   const getAsk = mockAskReads([x, y, later]);
   const getIssue = mockIssueReads();
-  const saved = Promise.withResolvers<AskSnooze>();
+  const saved = Promise.withResolvers<AskSnoozeMark>();
   let until = "";
   const snoozeAsk = answerAskSnoozes().mockImplementation((_id, { snoozed_until }) => {
     until = snoozed_until;

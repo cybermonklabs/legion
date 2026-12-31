@@ -141,8 +141,8 @@ test("Un-snooze hands the focus on once its write lands", async ({ page }) => {
   const unsnooze = head.getByRole("button", { name: new RegExp(`^Un-snooze ${issue.key}:`) });
   const pressed = await pressAndRelease(
     unsnooze,
-    "DELETE",
-    new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
+    "PATCH",
+    new RegExp(`/api/v2/me/marks/ask/${ask.id}$`)
   );
 
   const snooze = head.getByRole("button", {
@@ -445,8 +445,8 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
     return {
       control: search,
       key: "Enter",
-      method: "PUT",
-      path: new RegExp(`/api/v1/me/asks/${askId}/snooze$`),
+      method: "PATCH",
+      path: new RegExp(`/api/v2/me/marks/ask/${askId}$`),
       whileHeld: trigger,
     };
   }

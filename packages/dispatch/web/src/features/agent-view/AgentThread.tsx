@@ -98,9 +98,9 @@ import {
   type PictureReadReports,
   type PictureSession,
 } from "./agent-images-part";
-import { AGENT_EVENT_PART, AGENT_IMAGES_PART } from "./conversation";
+import { AGENT_EVENT_PART, AGENT_FAILURE_PART, AGENT_IMAGES_PART } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
-import { EventMessage } from "./event-rows";
+import { EventMessage, ReplyFailurePart } from "./event-rows";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
@@ -179,6 +179,10 @@ const PICTURE_PARTS = { by_name: { [AGENT_IMAGES_PART]: AgentImagesPart } };
 
 const PERSON_PARTS = {
   by_name: { ...PICTURE_PARTS.by_name, [SHELL_OUTPUT_PART]: ShellOutputPart },
+};
+
+const REPLY_PARTS = {
+  by_name: { ...PICTURE_PARTS.by_name, [AGENT_FAILURE_PART]: ReplyFailurePart },
 };
 
 function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
@@ -356,7 +360,7 @@ function AssistantMessage(): ReactNode {
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
         <ToolRunParts
-          components={{ data: PICTURE_PARTS, Reasoning, Text: MarkdownText, Tool: ToolPart }}
+          components={{ data: REPLY_PARTS, Reasoning, Text: MarkdownText, Tool: ToolPart }}
         />
       </ReasoningTurn.Provider>
     </div>

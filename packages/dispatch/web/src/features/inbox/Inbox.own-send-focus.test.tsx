@@ -20,6 +20,7 @@ import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
+  type AskSnoozeMark,
   answerAskAnswers,
   answerAskHandOns,
   answerAskSnoozes,
@@ -30,7 +31,7 @@ import {
 import { ApiError, api } from "../../api/client";
 import { askThreadQuery, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { AskSnooze, Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
+import type { Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
 import { focusLost, pressMadeIn } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1171,7 +1172,7 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
   },
   "a refused Snooze": (ys) => {
     const x = askX();
-    const snoozed = Promise.withResolvers<AskSnooze>();
+    const snoozed = Promise.withResolvers<AskSnoozeMark>();
     const snoozeAsk = answerAskSnoozes().mockReturnValue(snoozed.promise);
     const getAsk = mockAskReads([x, ...ys]);
     return {
