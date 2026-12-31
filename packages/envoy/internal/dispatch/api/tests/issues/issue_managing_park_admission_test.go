@@ -18,11 +18,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -169,7 +169,7 @@ func TestTheManagingParentCancelsAChildWaitingInTodoAndKeepsItsAdmission(t *test
 	requireChildStatusUnchanged(t, rig, before, keys...)
 	openChildren := func() []string {
 		t.Helper()
-		read := apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close of "+parent,
+		read := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close of "+parent,
 			rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+parent+"/close", nil), http.StatusOK))
 		for _, blocker := range read.Blockers {
 			if blocker.Rule == apicode.CloseChildOpen.Name() {
