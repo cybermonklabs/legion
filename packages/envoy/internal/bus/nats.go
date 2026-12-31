@@ -969,20 +969,22 @@ func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, time
 }
 
 func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, timeout time.Duration, started uint64) bool {
-	heard := c.heard.watch(conn)
-	defer heard.stop()
 	js, err := JetStreamOn(conn, nats.MaxWait(timeout))
+	place := c.heard.place(conn)
+	defer place.stop()
 	if err == nil {
 		var subjects []string
+		denied := func(time.Time) error { return c.deniedSend(streamInfoSubject, place) }
 		reads := c.readsOwnRefusals(conn, requestsUnder(ctx, js))
-		reads.heard = heard
-		if subjects, err = readStreamSubjects(reads); err == nil {
+		reads.owner = nil
+		read := func() ([]string, error) { return readStreamSubjects(reads) }
+		if subjects, err = refusedByRecord(c, denied, read, nil, streamInfoSubject); err == nil {
 			c.keepSubjects(started, subjects)
 			return true
 		}
 	}
 	after := conn.LastError()
-	if errors.Is(err, ErrPublishDenied) || !SameError(after, heard.before) && publishDenial(after, streamInfoSubject) != nil {
+	if errors.Is(err, ErrPublishDenied) || !SameError(after, place.before) && publishDenial(after, streamInfoSubject) != nil {
 		c.log().Info("envoy nats may not read the stream's subjects; the client decides each topic's transport by the subjects it compiles",
 			slog.String("name", c.name), slog.String("subject", streamInfoSubject))
 		c.subjectsRefused.Store(true)
@@ -1930,9 +1932,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		}
 		if c.Conn != conn {
 			c.mu.Unlock()
-			nc.SetClosedHandler(nil)
-			nc.SetDisconnectErrHandler(nil)
-			nc.Close()
+			c.discard(nc)
 			c.log().Info("envoy nats discarded a second replacement connection", slog.String("name", c.name))
 			continue
 		}
@@ -1947,6 +1947,12 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		c.afterInstallForTest(nc)
 		return nil
 	}
+}
+
+func (c *Client) discard(nc *nats.Conn) {
+	nc.SetClosedHandler(c.heard.forget)
+	nc.SetDisconnectErrHandler(nil)
+	nc.Close()
 }
 
 func (c *Client) UsesCoreTransport(topic string) bool {
@@ -2374,9 +2380,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 				if c.Connection() != handleConn {
 					return nil, c.lostOrClosed(errHandleReplaced, true)
 				}
-				watch := c.heard.watch(handleConn)
-				defer watch.stop()
-				heard.Store(watch)
+				place := c.heard.place(handleConn)
+				defer place.stop()
+				heard.Store(place)
 				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
 			})
 			answered <- answer{ack: ack, err: err}

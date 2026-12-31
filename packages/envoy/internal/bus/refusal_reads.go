@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -51,7 +50,6 @@ type refusalReads struct {
 	conn           *nats.Conn
 	unwatched      bool
 	createsMissing bool
-	heard          *errorWatch
 }
 
 func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalReads) (T, error)) (T, error) {
@@ -63,10 +61,7 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 }
 
 func refusedVia[T any](r refusalReads, subjects []string, send func() (T, error)) (T, error) {
-	if r.owner == nil || r.heard == nil {
-		return refusedBy(r.owner, subjects, send)
-	}
-	return refusedByRecord(r.owner, func(time.Time) error { return r.owner.deniedSend(subjects[0], r.heard) }, send, nil, subjects...)
+	return refusedBy(r.owner, subjects, send)
 }
 
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

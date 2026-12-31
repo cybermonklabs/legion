@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -121,7 +121,7 @@
+@@ -131,7 +131,7 @@
  	watch.from = h.nextLocked()
  	switch {
  	case watch.before == nil:

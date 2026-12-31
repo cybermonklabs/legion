@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -145,7 +145,7 @@
+@@ -155,7 +155,7 @@
  func (w *errorWatch) refusalsFrom() (from time.Time, known bool) {
  	w.errors.mu.Lock()
  	defer w.errors.mu.Unlock()
