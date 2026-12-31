@@ -28,11 +28,12 @@ func TestLargeSessionTupleSeedIsEquivalentAcrossTheFill(t *testing.T) {
 		}
 		return values
 	}
-	const tuples = `select to_jsonb(t)::text from public.graph_tuples t order by 1`
+	const tuples = `select to_jsonb(t)::text from public.graph_tuples t where to_kind = 'session' and to_id = 'crowded' order by 1`
 	want := read(old, tuples)
+	got := read(copied, tuples)
 	omitted := read(copied, tuples+` limit 13999`)
-	if len(want) != 14000 || len(omitted) != 13999 || slices.Equal(want, omitted) {
-		t.Fatalf("the omitted-tuple control must distinguish 14000 rows from 13999, got %d and %d", len(want), len(omitted))
+	if len(want) != 14000 || len(got) != 14000 || len(omitted) != 13999 || slices.Equal(want, omitted) {
+		t.Fatalf("the omitted-tuple control needs 14000 seeded rows per fixture and 13999 after omission, got %d, %d and %d", len(want), len(got), len(omitted))
 	}
 	const inventory = `select format('%I.%I', schemaname, tablename) from pg_tables where schemaname = 'public' order by 1`
 	tables := read(old, inventory)

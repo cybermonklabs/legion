@@ -114,10 +114,20 @@ func requireSessionTupleProject(t *testing.T, database *Store, session, project 
 
 func largeSessionTupleTemplate(t *testing.T) string {
 	t.Helper()
-	database, _ := openSessionTuplesStore(t)
+	started := time.Now()
+	database := openTestStore(t)
+	t.Logf("large session seed phase opened database at %s", time.Since(started))
+	classes := graphPropagationClasses()
+	statements := renderTestPropagation(t, classes, graphRowSecurityTables)
+	t.Logf("large session seed phase rendered propagation at %s", time.Since(started))
+	installRenderedPropagation(t, database, statements, graphRowSecurityTables)
+	prepareSessionTuplesStore(t, database, classes)
+	t.Logf("large session seed phase installed propagation and prepared fixture at %s", time.Since(started))
 	sessionTupleSeed(t, database, "crowded", 14000, 0, 0)
+	t.Logf("large session seed phase seeded tuples at %s", time.Since(started))
 	template := database.Pool.Config().ConnConfig.Database
 	testwait.Returns(t, "the pool on the seeded session tuple database to close", database.Pool.Close)
+	t.Logf("large session seed phase closed the template at %s", time.Since(started))
 	return template
 }
 
@@ -126,11 +136,13 @@ func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T)
 	admin := adminDatabaseURL(t)
 	for _, filled := range []bool{false, true} {
 		t.Run(fmt.Sprint(filled), func(t *testing.T) {
+			started := time.Now()
 			database := openTemplateCopy(t, admin, template)
 			requireNoOwableIndexStands(t, database, template)
 			if filled {
 				changeRow(t, database, `insert into key_fills(table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
 			}
+			t.Logf("large session child phase copied fixture and set fill state at %s", time.Since(started))
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			if _, err := RecordSessionUse(ctx, database.Pool, SessionUse{Session: "crowded", Person: "carol"}); err != nil {
@@ -145,10 +157,12 @@ func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T)
 			if !sessionTupleMarked(t, database, "crowded") {
 				t.Fatal("large first placement committed without its mark")
 			}
+			t.Logf("large session child phase recorded both uses at %s", time.Since(started))
 			if got := drainSessionTupleTest(t, database, "crowded", 100); got != 14000 {
 				t.Fatalf("walk updated %d tuples, want 14000", got)
 			}
 			requireSessionTupleProject(t, database, "crowded", "ALPHA")
+			t.Logf("large session child phase drained and checked the 14000 tuples at %s", time.Since(started))
 		})
 	}
 }
