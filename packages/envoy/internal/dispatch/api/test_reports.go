@@ -84,7 +84,7 @@ func (s *server) postTestReport(w http.ResponseWriter, r *http.Request) {
 	}
 	tests, err := input.Tests()
 	if err != nil {
-		core.WriteError(w, r, apicode.DeclarationsIncomplete, fmt.Sprintf(
+		core.WriteError(w, r, apicode.ReportDeclarationsIncomplete, fmt.Sprintf(
 			"the report's declaration list is incomplete or unreadable, so Dispatch stored nothing from it: %v", err))
 		return
 	}

@@ -72,7 +72,7 @@ The `inventory` holds every declaration in the tested tree, including targets th
 
 `outcomes` gives the outcome (`pass`, `fail` or `not_run`) of declared tests. A declared test without an outcome did not run.
 Send empty lists when there are no declarations.
-A missing list, a count that does not match its list, or an outcome of an undeclared test is `400 DECLARATIONS_INCOMPLETE`: an unreadable list is not an empty one.
+A missing list, a count that does not match its list, or an outcome of an undeclared test is `400 REPORT_DECLARATIONS_INCOMPLETE`: an unreadable list is not an empty one.
 
 ## The receipt
 

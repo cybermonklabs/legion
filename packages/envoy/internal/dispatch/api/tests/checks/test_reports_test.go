@@ -210,7 +210,7 @@ func TestATestReportOfAnotherAttemptIsRefused(t *testing.T) {
 }
 
 // A report with no declaration list, or one whose counts, tree or files do not hold, is 400
-// DECLARATIONS_INCOMPLETE and stores nothing: Dispatch never reads it as an empty list.
+// REPORT_DECLARATIONS_INCOMPLETE and stores nothing: Dispatch never reads it as an empty list.
 func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
@@ -230,8 +230,8 @@ func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
 		body := pushReport(apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
 		change(body)
 		answer := rig.send(t, token, body)
-		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusBadRequest || refusal.Code != "DECLARATIONS_INCOMPLETE" {
-			t.Errorf("%s: answered %d %s, want 400 DECLARATIONS_INCOMPLETE", name, answer.Code, answer.Body.String())
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusBadRequest || refusal.Code != "REPORT_DECLARATIONS_INCOMPLETE" {
+			t.Errorf("%s: answered %d %s, want 400 REPORT_DECLARATIONS_INCOMPLETE", name, answer.Code, answer.Body.String())
 		}
 	}
 	rig.requireNothingStored(t, "an incomplete report")
