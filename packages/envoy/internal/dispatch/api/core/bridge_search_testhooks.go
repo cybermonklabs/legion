@@ -214,6 +214,8 @@ var SearchAsOfShownForTest = searchAsOfShown
 
 var SearchAsOfTextsForTest = searchAsOfTexts
 
+const SearchAsOfTextsOfProjectForTest = searchAsOfTextsOfProject
+
 var SearchAsOfVersionAtForTest = searchAsOfVersionAt
 
 var SearchAsOfVersionThenForTest = searchAsOfVersionThen
@@ -394,6 +396,8 @@ const SearchMessageKindForTest = searchMessageKind
 
 const SearchIssueKindForTest = searchIssueKind
 
+const SearchAskKindForTest = searchAskKind
+
 const SearchNoKindForTest = SearchNoKind
 
 const SearchOneProjectForTest = searchOneProject
@@ -565,6 +569,8 @@ var SearchStatusFilterForTest = searchStatusFilter
 
 const SearchStepBM25ReadForTest = searchStepBM25Read
 
+const SearchStepWordsReadForTest = searchStepWordsRead
+
 var SearchStepClockEndEmbeddingForTest = searchStepClock.endEmbedding
 
 var SearchStepClockEndForTest = searchStepClock.end
@@ -574,7 +580,7 @@ type SearchStepClockFieldsForTest struct {
 	Started time.Time
 }
 
-var SearchStepClockFinishBM25ForTest = searchStepClock.finishBM25
+var SearchStepClockFinishReadForTest = searchStepClock.finishRead
 
 func SearchStepClockStartedForTest(v *searchStepClock) *time.Time { return &v.started }
 
@@ -626,7 +632,7 @@ var SearchTraceRecordIDForTest = (*SearchTrace).RecordID
 
 var SearchTraceSettleForTest = (*SearchTrace).settle
 
-var SearchTraceStartBM25ForTest = (*SearchTrace).startBM25
+var SearchTraceStartReadForTest = (*SearchTrace).startRead
 
 var SearchTraceStartForTest = (*SearchTrace).start
 

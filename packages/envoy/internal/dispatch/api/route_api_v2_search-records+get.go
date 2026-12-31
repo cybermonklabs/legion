@@ -34,7 +34,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with none, as its answer's query.broadened says), the shape of its statement, fallback_reason (no_embedder, " +
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
-			"whether that read found hits or none; null where its meaning half did not fall back). A search canceled " +
+			"whether that read found hits or none, and at a past time also where the ranking of its words ended at that " +
+			"bound, whatever its embedding did; null where its meaning half did not fall back). A search canceled " +
 			"while embedding has fallback_reason embed_cancelled, status canceled and no answer. degraded is the " +
 			"mark of the page it found: embedder_unavailable, meaning_timeout or indexes_building, kept where a " +
 			"later read of the search failed; null where it found no page or its page carried none. degraded_cause is the mark's cause: " +
@@ -55,9 +56,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
 			"record an older build stored); total_us, embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
-			"search embeds beside its bm25_read step, or at a past time beside the ranking of its words, which is " +
-			"no step of its own, so the two overlap, and its embed_wait step is how long it then waited for the " +
-			"embedding), " +
+			"search embeds beside its bm25_read step, or at a past time beside its words_read step, so the two " +
+			"overlap, and its embed_wait step is how long it then waited for the embedding; words_read ranks the " +
+			"texts by the query's words, and a search at a past time has it where it runs by meaning, names no " +
+			"status, author or start time, and holds a word to rank by), " +
 			"less_embed_us (total_us less the time it waited for its embedding: its embed_wait step where it has " +
 			"one, embed_us otherwise), status (ok, failed, timed_out or " +
 			"canceled), http_status (the status the route answered, 499 where the request's access-log line names " +

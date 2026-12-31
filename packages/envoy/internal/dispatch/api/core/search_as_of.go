@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"slices"
@@ -24,7 +25,7 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	if ranksFirst {
 		posts = searchAsOfRankedTexts(searchAsOfLiteral(versions), seen, "$7", kinds.candidateKinds()) + ",\n" + searchAsOfKeptTexts
 	}
-	return searchAsOfMatchedTexts(versions, ranksFirst, kinds) + posts + searchAsOfIssues(ranksFirst, kinds.candidateKinds())
+	return searchAsOfMatchedTexts(versions, ranksFirst, kinds) + posts + searchAsOfIssues(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds())
 }
 
 func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
@@ -32,9 +33,9 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 	if ranksFirst {
 		columns = "v.kind, v.id, v.issue_key, v.project_key, "
 	}
-	onlyKinds := ""
-	if exclude := kinds.exclusionOn("v.kind"); exclude != "" {
-		onlyKinds = " and not (" + exclude + ")"
+	wanted := " and " + kinds.versionsOn("v.kind")
+	if ranksFirst {
+		wanted += searchAsOfTextsOfProject
 	}
 	projection, ordinary, projected := "", "", ""
 	if kinds&(1<<searchCommentKind) == 0 {
@@ -48,17 +49,22 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + onlyKinds + ordinary + "\n" +
+		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + wanted + ordinary + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq\n" +
 		"  union all\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " = 'T'" + onlyKinds + ordinary + "\n" +
+		"           where " + searchAsOfQueryTree + " = 'T'" + wanted + ordinary + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq" + projected + "\n" +
 		"),\n"
 }
+
+const searchAsOfTextsOfProject = `
+             and (case when $2 = '' then true
+                       when v.kind = 'issue' then exists (select from public.issues named_issue where named_issue.key = v.id and named_issue.project_key = $2)
+                       else v.issue_key is null or v.project_key = $2 end)`
 
 func searchAsOfProjectedStatusComments(cut string) string {
 	return `status_comment_versions as materialized (
@@ -200,6 +206,23 @@ select json_build_object(
 `
 }
 
+const (
+	searchWordsMemory      = `set local work_mem = '64MB'`
+	searchWordsMemoryReset = `set local work_mem to default`
+)
+
+func rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters) (json.RawMessage, error) {
+	if _, err := tx.Exec(ctx, searchWordsMemory); err != nil {
+		return nil, err
+	}
+	var words json.RawMessage
+	if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
+		return nil, err
+	}
+	_, err := tx.Exec(ctx, searchWordsMemoryReset)
+	return words, err
+}
+
 func searchAsOfWordsArguments(parameters SearchParameters) []any {
 	arguments := append([]any{parameters.Text, parameters.projectArgument(), contracts.SearchKindDepth, parameters.queryReading().FirstTerm()},
 		searchQOpenerArguments(parameters)...)
@@ -227,7 +250,7 @@ var searchAsOfStandingIssues = `  select v.kind, v.id, v.r
                         where state_event.issue_key = v.id and state_event.type in ` + asof.IssueStateList() + `)
           else false end)`
 
-func searchAsOfIssues(ranksFirst bool, kinds SearchKinds) string {
+func searchAsOfIssues(cut string, ranksFirst bool, kinds SearchKinds) string {
 	keys := `select p.issue_key from text_posts p`
 	if ranksFirst {
 		keys += `
@@ -241,8 +264,8 @@ func searchAsOfIssues(ranksFirst bool, kinds SearchKinds) string {
 	}
 	return `text_issues as materialized (
   select i.key, i.project_key, i.title, i.status, i.updated_at
-    from issues i
-   where i.key in (` + keys + `)
+    from public.issues present_issue` + asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "updated_at") + `
+   where present_issue.key in (` + keys + `)
 ),
 `
 }
@@ -258,9 +281,10 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds SearchKinds) strin
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince), `v.r`
 	if ranksFirst {
 		posts, documents = searchAsOfBoundedPostArms, searchAsOfBoundedDocumentArm
-		from, rankOf = `text_standing w join text_bounds b on b.kind = w.kind and w.r >= b.r
-    join text_issues i on i.key = w.id
-   where w.kind = 'issue'`, `w.r`
+		from, rankOf = `(select jsonb_object_agg(w.id, w.r) as of_key
+            from text_standing w join text_bounds b on b.kind = w.kind and w.r >= b.r
+           where w.kind = 'issue') ranks
+    join text_issues i on ranks.of_key ? i.key`, `(ranks.of_key ->> i.key)::real`
 	}
 	rank := searchKeywordRank("v.search")
 	issue := `

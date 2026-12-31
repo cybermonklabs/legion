@@ -237,7 +237,7 @@ func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, 
 	if !ranksFirst {
 		texts = searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
 	} else {
-		texts = "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(true, kinds.candidateKinds())
+		texts = "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
 	}
 	return searchQOpener(12, true) + texts +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
