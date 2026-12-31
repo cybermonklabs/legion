@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -432,8 +433,8 @@ func (p *nativeAttestationRelay) intercept(w http.ResponseWriter, r *http.Reques
 	}
 	_ = r.Body.Close()
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	var write dispatch.AttestationWrite
-	if json.Unmarshal(body, &write) != nil || write.Verdict != "pass" || !strings.Contains(r.URL.Path, "/a/review/") {
+	var write report.AttestationWrite
+	if json.Unmarshal(body, &write) != nil || write.Verdict == nil || *write.Verdict != "pass" || !strings.Contains(r.URL.Path, "/a/review/") {
 		return false
 	}
 	restarted := p.restarted.Load()
@@ -470,7 +471,7 @@ func (p *nativeAttestationRelay) restart(f *composedOutside, receipt report.Rece
 		t.Fatalf("the first write did not receive a committed keyed reply: %+v", first)
 	}
 	before, firstRow, stored, wantPath, writeAttempt := f.readNativePullAttestation(receipt)
-	var write dispatch.AttestationWrite
+	var write report.AttestationWrite
 	var committed livePullAttestation
 	if err := json.Unmarshal(first.Body, &write); err != nil {
 		t.Fatal(err)
@@ -478,10 +479,12 @@ func (p *nativeAttestationRelay) restart(f *composedOutside, receipt report.Rece
 	if err := json.Unmarshal(first.Reply, &committed); err != nil {
 		t.Fatal(err)
 	}
-	if first.Path != wantPath || write.Step != stored.Step || write.Verdict != stored.Verdict || write.Report != stored.Report ||
-		write.SourceHead != stored.SourceHead || write.ReadHead != stored.ReadHead || write.Attempt != writeAttempt ||
-		write.Entry != stored.Entry || write.TaskBlockID != stored.TaskBlockID || write.AttesterBlockID != stored.AttesterBlockID ||
-		!committed.matches(stored) {
+	wantWrite := report.AttestationWrite{
+		TaskBlockID: stored.TaskBlockID, AttesterBlockID: stored.AttesterBlockID,
+		Step: &stored.Step, Entry: &stored.Entry, Attempt: new(int64(writeAttempt)),
+		SourceHead: &stored.SourceHead, ReadHead: &stored.ReadHead, Verdict: &stored.Verdict, Report: &stored.Report,
+	}
+	if first.Path != wantPath || !reflect.DeepEqual(write, wantWrite) || !committed.matches(stored) {
 		t.Fatalf("the committed request and reply did not describe the stored attestation %s: %+v, %+v", wantPath, write, committed)
 	}
 	composedCapture(t, f.name+"-attestation-before-restart.json", json.RawMessage(before))
