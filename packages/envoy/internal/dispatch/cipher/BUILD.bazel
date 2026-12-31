@@ -10,6 +10,7 @@ go_library(
         "//packages/envoy/ciphertoken",
         "//packages/envoy/cipherwire",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/redirects",
         "@org_golang_x_sync//singleflight",
     ],
 )
