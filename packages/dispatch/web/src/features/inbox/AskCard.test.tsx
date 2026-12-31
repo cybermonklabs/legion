@@ -2600,6 +2600,45 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
   }
 });
 
+test("a mark that leaves the head with the focus in it takes no focus when it is drawn again later", async () => {
+  const user = userEvent.setup();
+  const open = openAsk({ id: "ask-mark-back" });
+  const card = (marks: boolean) => (
+    <>
+      <button type="button">Elsewhere</button>
+      <AskCard
+        ask={open}
+        getAskThread={async () => thread(open)}
+        head={{
+          actions: {},
+          issue: { status: "in_progress", title: "Ledger cluster move" },
+          mark: marks ? { marked: false, onMark: () => {} } : undefined,
+          priority: { priority: null, priority_from: null, resolved_priority: null },
+        }}
+        initialThread={thread(open)}
+      />
+    </>
+  );
+  const drawn = renderCard(card(true));
+  try {
+    const mark = drawn.view.getByRole("checkbox", { name: /^Select / });
+    mark.focus();
+    expect(mark).toHaveFocus();
+    drawn.rerender(card(false));
+    await afterFrameAndTasks();
+    expect(drawn.view.queryByRole("checkbox", { name: /^Select / })).toBeNull();
+    const elsewhere = drawn.view.getByRole("button", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    expect(elsewhere).toHaveFocus();
+    drawn.rerender(card(true));
+    await afterFrameAndTasks();
+    expect(drawn.view.getByRole("checkbox", { name: /^Select / })).toBeTruthy();
+    expect(elsewhere, "the focus the reader moved since").toHaveFocus();
+  } finally {
+    drawn.view.unmount();
+  }
+});
+
 test("Skip to the answer in the head's More closes the menu and hands the focus on to the answer's first option", async () => {
   const user = userEvent.setup();
   const open = openAsk({ id: "ask-skip-answer" });

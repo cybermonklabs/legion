@@ -170,7 +170,11 @@ function useFocusThatMoves(
     return () => {
       const focused = document.activeElement;
       if (own == null || focused === null || !own.contains(focused)) return;
-      moved.current = focused.closest("[data-inbox-mark]") === null ? "issue" : "mark";
+      const left: MovedPart = focused.closest("[data-inbox-mark]") === null ? "issue" : "mark";
+      moved.current = left;
+      queueMicrotask(() => {
+        if (moved.current === left) moved.current = null;
+      });
     };
   }, [box, moved]);
 }
