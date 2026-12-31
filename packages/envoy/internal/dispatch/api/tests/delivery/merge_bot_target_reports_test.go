@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -205,6 +206,72 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t 
 	for _, word := range []string{`"result":"PASSED"`, `"number":17`, s.Members[0].Head, s.ID.String() + "/1", s.SHA} {
 		if !strings.Contains(outside, word) {
 			t.Errorf("the target reports no longer show bob %q: %s", word, outside)
+		}
+	}
+	makeVault("public")
+	if got := outsiderAnswer(t, handler, bob(target)); got != before {
+		t.Fatalf("bob reads, once VAULT is public again,\n%s\nwant\n%s", got, before)
+	}
+}
+
+// TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging: a build staging tests a pull
+// request that ranks by VAULT-1. Its push's build run stores a test log, loses its Job over that log
+// and ends with no result for a missing test output. Once VAULT is private, bob reads on the staging
+// page the run's outcome, its Job and the states, but not the result's reason, the Job's lost reason
+// or the stored object's name, which name the batch's test. Alice reads the bytes of before, and so
+// does bob while VAULT is public.
+func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice", "bob")
+	apitest.CreateTestProject(t, handler, "VAULT")
+	s := stageRankedForTargetReports(t, db, outsiderRank("VAULT-1"))
+	const testLog = "testlogs/pkg/example_test/test.xml"
+	const job = "mbb-x-1-a-plan"
+	records := mergebotstore.New(db.Pool)
+	for _, event := range []mergebot.BuildEvent{
+		{Kind: mergebot.BuildJobIntent, Job: job, Token: "t1", Role: mergebot.BuildRolePlan, Arch: "amd64"},
+		{Kind: mergebot.BuildEvidence, Job: job, Digest: strings.Repeat("a", 64), Objects: []mergebot.BuildObjectRef{{Name: testLog, Generation: 5, SHA256: "s"}}},
+		{Kind: mergebot.BuildJobLost, Job: job, Reason: "stored object " + testLog + " is truncated"},
+		{Kind: mergebot.BuildResult, Result: "none", Reason: "missing test output for " + targetReportFixtureLabel},
+	} {
+		event.Repo, event.Staging, event.Push = s.Repo, s.ID, 1
+		if err := records.AppendBuildEvent(t.Context(), event); err != nil {
+			t.Fatalf("record build event %s: %v", event.Kind, err)
+		}
+	}
+	var started time.Time
+	if err := db.Pool.QueryRow(t.Context(), `select started_at from merge_bot_stagings where id=$1`, s.ID).Scan(&started); err != nil {
+		t.Fatalf("read the staging's start: %v", err)
+	}
+	target := "/api/v2/merge-bot/staging?repo=acme/widgets&day=" + started.UTC().Format(time.DateOnly)
+	alice, bob := outsiderPerson(t, "alice"), outsiderPerson(t, "bob")
+	before := outsiderAnswer(t, handler, alice(target))
+	for _, word := range []string{testLog, targetReportFixtureLabel, `"outcome":"none"`, `"end":"lost"`, job, s.ID.String()} {
+		if !strings.Contains(before, word) {
+			t.Fatalf("the staging page lacks %q before VAULT is private: %s", word, before)
+		}
+	}
+	if got := outsiderAnswer(t, handler, bob(target)); got != before {
+		t.Fatalf("bob reads, before VAULT is private,\n%s\nwant\n%s", got, before)
+	}
+	makeVault := func(visibility string) {
+		t.Helper()
+		apitest.SeedExec(t, db, "VAULT made "+visibility, `update projects set owner = 'alice', visibility = $1 where key = 'VAULT'`, visibility)
+	}
+	makeVault("private")
+	if got := outsiderAnswer(t, handler, alice(target)); got != before {
+		t.Fatalf("alice reads, once VAULT is private,\n%s\nwant\n%s", got, before)
+	}
+	outside := outsiderAnswer(t, handler, bob(target))
+	for _, word := range []string{testLog, targetReportFixtureLabel, "example_test", "VAULT"} {
+		if strings.Contains(outside, word) {
+			t.Errorf("the staging page shows bob %q of a pull request of VAULT's: %s", word, outside)
+		}
+	}
+	for _, word := range []string{`"outcome":"none"`, `"end":"lost"`, job, `"generation":5`, s.ID.String(), s.SHA} {
+		if !strings.Contains(outside, word) {
+			t.Errorf("the staging page no longer shows bob %q: %s", word, outside)
 		}
 	}
 	makeVault("public")
