@@ -382,6 +382,9 @@ func TestServedRequestsQueuedBehindAFailedLiveWriteKeepStoredBlockIDs(t *testing
 				}
 				releaseWrite := sync.OnceFunc(func() { _, _ = rig.documents.ReleaseLiveWritePause(artifact, docs.PauseAfterFirstAppend) })
 				testcleanup.Add(t, releaseWrite)
+				ended := writerPID
+				apitest.SeedExec(t, rig.Database, "end the writer's backend", `select pg_terminate_backend($1)`, int32(ended))
+				t.Logf("PROBE ended backend %d", ended)
 				failed := sentThrough(writer, rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", 2, map[string]any{
 					"ops":   []model.EditOp{{Op: "insert", Markdown: "Only the failed live write.", After: "Stored before the commit."}},
 					"actor": apitest.DaemonSessionOf(fenceTestProject),
@@ -582,6 +585,9 @@ func TestServedRequestsQueuedBehindAFailedBrowserFlushKeepStoredBlockIDs(t *test
 					failGapCommit(t, rig.Database, artifact, writerPID, outcome.commitState)
 				}
 				release := holdGapInsert(t, rig.Database, artifact, writerPID)
+				ended := writerPID
+				apitest.SeedExec(t, rig.Database, "end the writer's backend", `select pg_terminate_backend($1)`, int32(ended))
+				t.Logf("PROBE ended backend %d", ended)
 				failed := sentThrough(writer, rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/versions", 2, map[string]any{
 					"summary": "The version whose commit fails", "actor": apitest.DaemonSessionOf(fenceTestProject),
 				}))
