@@ -384,8 +384,8 @@ func TestAClientSeesACompactionAndStopsTheNextOne(t *testing.T) {
 		v.stop(second)
 		r.wantCompaction(done, false, "cancelled")
 		v.wants(
-			`begins `+first+` for ""`, "in: /compact "+keep, "compaction in_progress", "compaction completed", "ends "+first+" with end_turn",
-			`begins `+second+` for ""`, "in: /compact "+keep, "compaction in_progress", "compaction cancelled", "ends "+second+" with cancelled",
+			fmt.Sprintf("begins %s for %q", first, first), "in from legion: /compact "+keep, "compaction in_progress", "compaction completed", "ends "+first+" with end_turn",
+			fmt.Sprintf("begins %s for %q", second, second), "in from legion: /compact "+keep, "compaction in_progress", "compaction cancelled", "ends "+second+" with cancelled",
 		)
 	})
 }
