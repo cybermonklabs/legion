@@ -57,7 +57,7 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 				waitingForAssets = true
 			}
 			retryingConnection = false
-		case gate != nil && (isConnectionError(err) || errors.Is(err, context.DeadlineExceeded)):
+		case false:
 			gate.noteFailedRead()
 			if !retryingConnection {
 				slog.Warn("dispatch: database connection failed during registration; retrying", "error", err)
