@@ -169,6 +169,29 @@ describe("a claim that the service has told to wait half an hour", () => {
     expect(bench.hears()).toEqual([]);
   });
 
+  test("rule 15: a slow look that went out just after a claim names the session before, and the host has the role that this claim wins", async () => {
+    const bench = await held();
+    const epoch = epochOf(bench);
+    bench.service.give("reviewer", OTHER_SESSION);
+    bench.service.plan(
+      "claim",
+      { request: { lateBy: 5_500 }, ...told(HALF_AN_HOUR) },
+      { request: { lateBy: 2_000 }, answer: "lost" }
+    );
+    bench.service.plan("read", { answer: { lateBy: 4_600 } });
+    bench.program.mail.want(REVIEWER);
+    await bench.run(5.7);
+    expect(bench.asked("claim")).toEqual([SOFT, SOFT]);
+    bench.program.mail.push("reviewer", epoch);
+    await bench.run(0.5);
+    expect(bench.asked("read")).toEqual(["read reviewer"]);
+    free(bench);
+    await bench.run(90);
+    expect(bench.asked("release")).toEqual([]);
+    expect(holdOf(bench)?.session).toBe(SESSION);
+    expect(bench.hears()).toEqual([LOST_TO_B, HELD]);
+  });
+
   test("K22, 6: a look names another process of this session, and the claim goes on after its wait", async () => {
     const bench = newBench();
     bench.service.plan("claim", told(HALF_AN_HOUR));
