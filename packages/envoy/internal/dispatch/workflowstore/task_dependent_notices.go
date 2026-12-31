@@ -144,7 +144,7 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 		if !previous.current || previous.failed || w.byAttempt[a.ID].decision != report.TaskFail || a.Report == nil {
 			continue
 		}
-		targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
+		targets, valid := w.reportFailureTargets(a)
 		if !valid {
 			continue
 		}
@@ -244,7 +244,7 @@ func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttemp
 	if a == nil || a.Report == nil || a.Report.ID != receipt || w.byAttempt[a.ID].decision != report.TaskFail {
 		return nil
 	}
-	targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
+	targets, valid := w.reportFailureTargets(a)
 	if !valid {
 		return nil
 	}

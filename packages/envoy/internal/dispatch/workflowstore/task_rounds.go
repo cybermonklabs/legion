@@ -56,7 +56,8 @@ func taskIDOverlap(a, b []string) bool {
 // TestingResult is what a testing task's decision read: the commit whose checks decide it and, at a
 // failure, each applicable check, other than CI, that did not pass there. Other tasks give none.
 // Failed holds the attested inputs whose own pull requests hold a failed check. Traced is false when
-// a pull request the test reads is not the own pull request of exactly one attested input.
+// a pull request that holds a failed check, or one whose checks could still fail, is the own pull
+// request of no attested input.
 type TestingResult struct {
 	Head      string
 	NotPassed []string
@@ -65,12 +66,27 @@ type TestingResult struct {
 }
 
 // TestingFailureTargets names the attested inputs a failed test fails: those its report names, or
-// else those whose own pull requests hold the failed checks.
+// else those whose own pull requests hold the failed checks. A failure the checks cannot trace,
+// in a report that names no task, fails every attested input, so that the report is still decided.
 func TestingFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string, tested TestingResult) ([]string, bool) {
-	if len(named) == 0 && tested.Traced && len(tested.Failed) != 0 {
+	if len(named) != 0 {
+		return TaskFailureTargets(w, a, named)
+	}
+	if tested.Traced && len(tested.Failed) != 0 {
 		return tested.Failed, true
 	}
-	return TaskFailureTargets(w, a, named)
+	targets, _ := TaskFailureTargets(w, a, nil)
+	return targets, true
+}
+
+// reportFailureTargets names the attested inputs that a's failed report fails, as its decision chose them.
+func (w *TaskWorkflow) reportFailureTargets(a *TaskAttempt) ([]string, bool) {
+	launch := a.LatestLaunch()
+	if !PlanTask(a.Definition).Testing() || launch == nil || launch.Placement == nil || uint64(launch.Number) != a.Report.Launch {
+		return TaskFailureTargets(w, a, a.Report.FailedTasks)
+	}
+	_, _, tested := w.TestingDecision(a, launch.Placement, testedHead(a, launch.Placement))
+	return TestingFailureTargets(w, a, a.Report.FailedTasks, tested)
 }
 
 // RecordTaskDecision records a report's decision and the failure round it opens.

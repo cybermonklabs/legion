@@ -1320,19 +1320,19 @@ func (w *TaskWorkflow) ReviewLaunchPullIdentity(ctx context.Context, q store.Que
 // attested inputs whose own pull requests hold a failed check.
 func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placement, head string) (report.TaskDecision, int64, TestingResult) {
 	var serial int64
-	result := TestingResult{Head: head, Traced: true}
+	result := TestingResult{Head: head}
 	var notPassed, failedInputs []string
 	waiting, failed, scopeKnown := false, false, true
+	unownedFailure, unownedOpen := false, false
 	bound := w.visitTestingCheckTargets(a, placement, head, func(repo string, pull *TaskPull, number int) {
-		owner := w.attestedPullOwner(a, pull)
-		result.Traced = result.Traced && owner != ""
+		owners := w.attestedPullOwners(a, pull)
 		set := w.checkSet(repo, head)
 		if set != nil {
 			serial = max(serial, set.Serial)
 		}
 		facts := w.checkFacts(set)
 		if !scopeCurrent(set, facts) || set.Serial == 0 {
-			scopeKnown = false
+			scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
 			return
 		}
 		var ids []string
@@ -1340,49 +1340,49 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 			var known bool
 			ids, known = w.taskPullChecks(set, facts, pull, number)
 			if !known {
-				scopeKnown = false
+				scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
 				return
 			}
 		}
 		pending, failure, names := testingCheckVerdicts(set, ids)
 		waiting, failed = waiting || pending, failed || failure
 		notPassed = unionTaskIDs(notPassed, names)
-		if failure && owner != "" {
-			failedInputs = unionTaskIDs(failedInputs, []string{owner})
+		if failure {
+			failedInputs = unionTaskIDs(failedInputs, owners)
 		}
+		unownedFailure = unownedFailure || failure && len(owners) == 0
+		unownedOpen = unownedOpen || pending && len(owners) == 0
 	})
+	result.Traced = !unownedFailure && !unownedOpen
 	if !bound || !scopeKnown || waiting {
 		return report.TaskWaiting, serial, result
 	}
 	if failed {
 		slices.Sort(notPassed)
-		result.NotPassed, result.Failed = notPassed, failedInputs
+		result.NotPassed, result.Failed, result.Traced = notPassed, failedInputs, !unownedFailure
 		return report.TaskFail, serial, result
 	}
 	return report.TaskPass, serial, result
 }
 
-// attestedPullOwner names the one attested input whose reported pull request is pull, if one is.
-func (w *TaskWorkflow) attestedPullOwner(a *TaskAttempt, pull *TaskPull) string {
+// attestedPullOwners names the attested inputs whose reported pull request is pull. Inputs that
+// share a branch share its pull request, and a failed check there fails each of them.
+func (w *TaskWorkflow) attestedPullOwners(a *TaskAttempt, pull *TaskPull) []string {
 	if pull == nil {
-		return ""
+		return nil
 	}
-	owner := ""
+	var owners []string
 	for _, edge := range a.Inputs {
 		input := w.Attempt(edge.Attempt)
 		if !edge.Attests || input == nil {
 			continue
 		}
 		reported := w.ReportedPull(input)
-		if reported == nil || reported.Number != pull.Number || !strings.EqualFold(reported.Repository, pull.Repository) {
-			continue
+		if reported != nil && reported.Number == pull.Number && strings.EqualFold(reported.Repository, pull.Repository) {
+			owners = unionTaskIDs(owners, []string{input.ID})
 		}
-		if owner != "" {
-			return ""
-		}
-		owner = input.ID
 	}
-	return owner
+	return owners
 }
 
 func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool, notPassed []string) {
@@ -1901,7 +1901,7 @@ func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
 }
 
 func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *TaskPull, bound bool) bool {
-	if a == nil || !a.PassStands || a.Report.Verdict == "fail" || a.Report.Commit != pull.Head ||
+	if a == nil || !a.PassStands || a.Report.Verdict == "fail" && !task.Testing() || checkedCommit(a) != pull.Head ||
 		!w.localDeliveryBasisMatches(a, task) {
 		return false
 	}
