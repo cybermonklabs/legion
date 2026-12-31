@@ -19,9 +19,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"left out, and so are the writes of an issue whose project the caller does not see. Such a write appends no " +
 			"event, so this read is where its time is read. day is the UTC date, YYYY-MM-DD; a missing day or one that " +
 			"is no date is 400 INVALID_QUERY.",
-		Handler:  (&server{Server: s}).getWorkflowChanges,
-		Query:    workflowChangesQuery{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: workflowChangesV2{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, {Condition: apicode.WorkflowChangesDayInvalid, Code: apicode.InvalidQuery}},
+		Handler:     (&server{Server: s}).getWorkflowChanges,
+		Query:       workflowChangesQuery{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: workflowChangesV2{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, {Condition: apicode.WorkflowChangesDayInvalid, Code: apicode.InvalidQuery}},
+		RefusalForm: core.RefusalProblem,
 	}
 })

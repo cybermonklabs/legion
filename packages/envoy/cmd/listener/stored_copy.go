@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -34,14 +34,20 @@ type requestSender struct {
 	proven                   bool
 	tokenSession             string
 	readsKeyTaken            bool
+	repeats                  func(held contracts.Envelope) bool
 	authorization            *mailAuthorization
 }
 
 func senderOf(r *http.Request, item contracts.Envelope) requestSender {
-	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r)}
+	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r), repeats: passedRepeat(r.Context(), item)}
 	sender.authorization = mailAuthorizationOf(r.Context())
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
+		if daemonCaller(r) && contracts.IsLegionDaemonKey(item.DedupeKey) {
+			sender.repeats = func(held contracts.Envelope) bool {
+				return (held.SourceSession == "" || held.SourceSession == caller.Session) && sameSend(item, held)
+			}
+		}
 	}
 	return sender
 }
@@ -58,7 +64,7 @@ func readsKeyTaken(r *http.Request) bool {
 }
 
 func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope {
-	own := s.sent(held)
+	own := s.sent(held) || s.repeats != nil && s.repeats(held)
 	switch {
 	case held.EventID == s.eventID, own && s.authorization.names(held.SourceSession) && s.authorization.reads(held.Topic):
 		return s.authorization.envelope(held)
@@ -127,9 +133,13 @@ func storedCopy(ctx context.Context, reader copyReader, subject string, item con
 	if err != nil {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 	}
-	var held contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, contracts.DecodeFault(err))
+	frame, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
+	if refusal != "" {
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s: %s", errStoredCopyUnread, seq, subject, refusal)
+	}
+	held, err := roleframe.DecodeEnvelope(frame.Data())
+	if err != nil {
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",

@@ -13,8 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -325,8 +327,16 @@ func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req Ta
 		if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
 			return true
 		}
+		group, ok := s.stopGroup(w, r, req.Issue)
+		if !ok {
+			return true
+		}
 		if _, ok := s.claimHolds(grant); !ok {
 			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
+			return true
+		}
+		if config.PlanGroup(group.Plan) == config.PlanGroupDefault {
+			s.writeRefusal(w, r, intake.TaskNotStopped(req.Issue, group))
 			return true
 		}
 		closed, err := client.CloseTaskRelease(ctx, req.Issue, slot.Key, dispatch.TaskReleaseClose{
@@ -348,6 +358,19 @@ func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req Ta
 	}
 	s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, tasks))
 	return true
+}
+
+func (s *server) stopGroup(w http.ResponseWriter, r *http.Request, issue string) (record.Assignment, bool) {
+	group, err := store.ReadOnly(r.Context(), s.pool, "read the experiment group of an issue whose task is stopped", func(ctx context.Context, tx pgx.Tx) (record.Assignment, error) {
+		rows, err := s.records.AssignmentsFor(ctx, tx, []string{issue})
+		return experiment.GroupOf(rows[issue]), err
+	})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the experiment group of the issue whose task is stopped", "issue", issue)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the experiment group of "+issue)
+		return record.Assignment{}, false
+	}
+	return group, true
 }
 
 func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, []dispatch.DocumentBlock, bool) {

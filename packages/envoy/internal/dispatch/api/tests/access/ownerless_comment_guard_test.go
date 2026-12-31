@@ -98,7 +98,7 @@ func newOwnerlessThread(t *testing.T) ownerlessThread {
 		})
 	}
 
-	apitest.SeedExec(t, tour.Database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	apitest.SeedExec(t, tour.Database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	apitest.SeedExec(t, tour.Database, "the post and its reply with no owner",
 		`update comments set issue_key = null, artifact_id = null where id = any($1::uuid[])`, []string{thread.post, thread.reply})
 	testserver.AwaitBackgroundWrites(t, tour.Served)
@@ -509,7 +509,7 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 	rig := testserver.NewDelegationAPIRig(t)
 	own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Ownerless delegation")
 	ownerless := testserver.SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+own.Issue+"/comments", map[string]any{"body": "A post to one session."})
-	apitest.SeedExec(t, rig.Database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	apitest.SeedExec(t, rig.Database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	apitest.SeedExec(t, rig.Database, "the comment with no owner", `update comments set issue_key = null, artifact_id = null where id = $1`, ownerless)
 	send := func(route core.ApiRouteForTest, id string) *httptest.ResponseRecorder {
 		request := rig.Caller.Presenting(t, route.Method, strings.Replace(route.Pattern, "{id}", id, 1), rig.Token, nil)

@@ -51,7 +51,7 @@ func projectRows(ctx context.Context, in Inputs) (stateRows, error) {
 	if err != nil {
 		return stateRows{}, err
 	}
-	rows.tasks = byIssue(tasks, func(task record.PlanTask) string { return task.Issue })
+	rows.tasks = tasksByIssue(tasks)
 	if len(tasks) != 0 {
 		if rows.acts, err = in.Store.TaskActsOf(ctx, in.Tx, in.Project); err != nil {
 			return stateRows{}, err
@@ -96,7 +96,7 @@ func issueRows(ctx context.Context, in Inputs, key string, claimsOf IssueClaims)
 	if rows.assignments, err = in.Store.AssignmentsOfIssues(ctx, in.Tx, in.Project, []string{key, issue.Tree}); err != nil {
 		return stateRows{}, err
 	}
-	if !in.Paused && claim.IsTreeRoot(key, issue.Tree) {
+	if !in.Paused {
 		if rows.goals, err = in.Store.GoalChecksOfIssue(ctx, in.Tx, in.Project, key); err != nil {
 			return stateRows{}, err
 		}

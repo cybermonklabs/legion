@@ -20,9 +20,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&server{Server: s}).listIssuePullRequestsV2,
 		Resource: "pull-requests", Kind: core.KindCollectionForAPI,
-		Query:    core.PageQuery{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: pageOfIssuePullRequestV2{}},
-		Refusals: core.ListRefusals(core.IssueMissingRefusal),
+		Query:       core.PageQuery{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: pageOfIssuePullRequestV2{}},
+		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })
 

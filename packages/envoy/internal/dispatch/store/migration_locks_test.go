@@ -152,6 +152,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261210232943_check_results_id_text": {
 			"check_results": {"ShareUpdateExclusiveLock"},
 		},
+		"20261227145205_asks_anchor_cleared": {
+			"asks": {"ShareUpdateExclusiveLock"},
+		},
+		"20261227145824_comments_anchor_cleared": {
+			"comments": {"ShareUpdateExclusiveLock"},
+		},
 		"20261211023000_refs_result_forms_owed": {},
 		"20261211023100_refs_forms_result_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
@@ -257,9 +263,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261229070231_artifact_reviews_parent_owner": {
 			"artifact_reviews": {"ShareUpdateExclusiveLock"},
 		},
-		"20261230110130_merge_bot_staging_departure_issues": {},
-		"20261230231800_merge_window_repairs_read_owed":     {},
 		"20261229230807_workflow_step_aggregate_views":      {},
+		"20261230110130_merge_bot_staging_departure_issues": {},
+		"20261230170000_comments_direct_posts": {
+			"comments": {"AccessExclusiveLock"},
+		},
+		"20261230231800_merge_window_repairs_read_owed": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

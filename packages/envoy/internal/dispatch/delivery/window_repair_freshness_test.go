@@ -96,7 +96,7 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 	}
 
 	fake.mu.Lock()
-	for n := 100; n < 100+windowRepairReads+5; n++ {
+	for n := 100; n < 145; n++ {
 		fake.direct[n] = windowTestPull(n, "main")
 	}
 	direct := fake.directReads
@@ -117,13 +117,308 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 	fake.mu.Lock()
 	queries := fake.directReads - direct
 	fake.mu.Unlock()
-	if owed != 5 || queries != (windowRepairReads+19)/20 {
-		t.Errorf("after a pass with %d owed: %d still owed and %d direct queries, want 5 left and the bound's %d queries",
-			windowRepairReads+5, owed, queries, (windowRepairReads+19)/20)
+	if owed != 5 || queries != 2 {
+		t.Errorf("after a pass with 45 markers: %d still owed and %d direct queries, want 5 left and 2 queries", owed, queries)
+	}
+	var stateDebt int
+	if err := r.pool.QueryRow(ctx, `
+		select count(*) from pull_request_window_facts
+		where repo = 'acme/widgets' and number between 100 and 144 and $1 = any(unread)`,
+		mergewindow.UnreadState).Scan(&stateDebt); err != nil {
+		t.Fatal(err)
+	}
+	if stateDebt != 40 {
+		t.Errorf("after the marker reads, %d pull requests still owe a separate state read, want 40", stateDebt)
 	}
 	if bounded, _ := windowReadAt(t, ctx, r.pool); !bounded.After(current) {
 		t.Errorf("read_at after a caught-up pass that left reads owed = %s, want it past %s", bounded, current)
 	}
+}
+
+func TestRepositoryReadDeadlinePromotesARepairToACompleteRead(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	if _, err := r.pool.Exec(ctx, `
+		update merge_window_repositories set read_at = clock_timestamp() - interval '5 minutes 45 seconds'
+		where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	before := windowGitHubReadsOf(fake)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("repair at 5m45s: %v", err)
+	}
+	if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: before.lists, queues: before.queues + 1, direct: before.direct}); got != want {
+		t.Errorf("repair at 5m45s reached GitHub %+v in all, want %+v", got, want)
+	}
+	_, recent := windowReadAt(t, ctx, r.pool)
+	if _, err := r.pool.Exec(ctx, `
+		update merge_window_repositories set read_at = clock_timestamp() - interval '6 minutes 15 seconds'
+		where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 7, windowRepairMarker); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := windowRepairNumbers(t, r), []int{7}; !slices.Equal(got, want) {
+		t.Fatalf("before the complete read, repairs = %v, want the marker for #7", got)
+	}
+	fake.mu.Lock()
+	fake.pulls[0]["mergeable"] = "MERGEABLE"
+	fake.direct[7] = fake.pulls[0]
+	fake.mu.Unlock()
+
+	before = windowGitHubReadsOf(fake)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("repair at 6m15s: %v", err)
+	}
+	if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: before.lists + 1, queues: before.queues + 1, direct: before.direct}); got != want {
+		t.Errorf("repair at 6m15s reached GitHub %+v in all, want %+v", got, want)
+	}
+	if after, complete := windowReadAt(t, ctx, r.pool); !complete.After(recent) || !after.Equal(complete) {
+		t.Errorf("repair at 6m15s recorded read_at=%v complete_read_at=%v, want a complete observation newer than %v", after, complete, recent)
+	}
+	if head := windowMergeableOf(t, r, 7); head != "head-7" {
+		t.Errorf("complete read stored mergeability for %q, want head-7", head)
+	}
+	if got := windowRepairNumbers(t, r); len(got) != 0 {
+		t.Errorf("complete read left repairs %v after saving #7's facts, want none", got)
+	}
+}
+
+func TestBoundedReadKeepsMarkerAfterSameHeadRetarget(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	pull := seedWindowRepairFreshnessPull(t, r, 100, false)
+	pull["mergeable"] = "MERGEABLE"
+	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 100, windowRepairMarker); err != nil {
+		t.Fatal(err)
+	}
+	before, complete := windowReadAt(t, ctx, r.pool)
+	fake.mu.Lock()
+	fake.direct[100] = pull
+	fake.rest[100] = windowRESTPullAt(100, "the work", "release", "head-100")
+	fake.beforeDirect = sync.OnceFunc(func() {
+		head := PullRequestHead{Repo: "acme/widgets", Number: 100, HeadSHA: "head-100", HeadRef: "branch-100", BaseRef: "release", State: "open"}
+		if err := UpsertPullRequestHead(ctx, r.pool, nil, head); err != nil {
+			t.Errorf("retarget #100 during the direct read: %v", err)
+		}
+	})
+	fake.mu.Unlock()
+
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("bounded repair after retarget: %v", err)
+	}
+	if head := readHead(t, ctx, r.pool, "acme/widgets", 100); head.HeadSHA != "head-100" || head.BaseRef != "release" {
+		t.Fatalf("the retarget left #100 at %s on %s, want head-100 on release", head.HeadSHA, head.BaseRef)
+	}
+	if got := windowRepairNumbers(t, r); !slices.Equal(got, []int{100}) {
+		t.Errorf("bounded repair left %v, want #100's marker still owed", got)
+	}
+	if after, stillComplete := windowReadAt(t, ctx, r.pool); !after.After(before) || !stillComplete.Equal(complete) {
+		t.Errorf("bounded repair recorded read_at=%v complete_read_at=%v, want read_at past %v, since the events are caught up, and complete_read_at %v", after, stillComplete, before, complete)
+	}
+}
+
+func TestReadsKeepARepairAfterBasePush(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"bounded", "complete"} {
+		t.Run(mode, func(t *testing.T) {
+			r, fake, in := windowRepairTestRig(t)
+			ctx := t.Context()
+			pull := seedWindowRepairFreshnessPull(t, r, 100, true)
+			pull["mergeable"], pull["baseRefOid"] = "MERGEABLE", "base"
+			pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
+			push := windowBodyEnvelope(t, "push-during-read", "push.branch.main", "push", windowPushBody("base", "base-2", "a.go"))
+			move := sync.OnceFunc(func() {
+				if _, err := in.route(ctx, nil, push); err != nil {
+					t.Errorf("apply the push during the pull request read: %v", err)
+				}
+			})
+			read := r.Repair
+			fake.mu.Lock()
+			fake.direct[100], fake.pulls = pull, []map[string]any{pull}
+			if mode == "complete" {
+				fake.beforeList, read = move, r.Pass
+			} else {
+				fake.beforeDirect = move
+			}
+			fake.mu.Unlock()
+
+			if err := read(ctx); err != nil {
+				t.Fatalf("read across the base push: %v", err)
+			}
+			var base string
+			if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base); err != nil || base != "base-2" {
+				t.Fatalf("stored base commit after the push = %q, err %v, want base-2", base, err)
+			}
+			if got := windowRepairNumbers(t, r); !slices.Equal(got, []int{100}) {
+				t.Errorf("read left repairs %v after main moved, want #100's repair still owed", got)
+			}
+		})
+	}
+}
+
+func TestReadsKeepARepairAfterStackBaseForcePush(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"bounded", "complete"} {
+		t.Run(mode, func(t *testing.T) {
+			r, fake, _ := windowRepairTestRig(t)
+			ctx := t.Context()
+			seedWindowHead(t, ctx, r.pool, "acme/widgets", 100, "stack-lower")
+			recordWindowPayload(t, ctx, r.pool, map[string]any{
+				"kind": "pr", "action": "opened", "number": "100", "head_sha": "head-100",
+				"draft": "false", "base_ref": "stack-lower", "state": "open",
+				"stack_read": "true", "stack_number": "17", "stack_base_ref": "main",
+			})
+			if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 100, windowRepairMarker); err != nil {
+				t.Fatal(err)
+			}
+			pull := windowTestPull(100, "stack-lower")
+			pull["mergeable"] = "MERGEABLE"
+			pull["stack"] = map[string]any{"number": 17, "baseRefName": "main"}
+			move := sync.OnceFunc(func() {
+				if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
+					`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/stack-lower","before":"old-lower","after":"new-lower","forced":"true"}`); err != nil {
+					t.Errorf("record force push during read: %v", err)
+				}
+			})
+			read := r.Repair
+			fake.mu.Lock()
+			fake.direct[100] = pull
+			fake.rest[100] = windowRESTPullAt(100, "the work", "stack-lower", "head-100")
+			if mode == "complete" {
+				fake.pulls, fake.beforeList, read = []map[string]any{pull}, move, r.Pass
+			} else {
+				fake.beforeDirect = move
+			}
+			fake.mu.Unlock()
+
+			if err := read(ctx); err != nil {
+				t.Fatalf("read across the stack base push: %v", err)
+			}
+			var observed, invalidated time.Time
+			if err := r.pool.QueryRow(ctx, `
+				select f.mergeable_read_at, b.invalidated_at
+				from pull_request_window_facts f join merge_window_base_force_pushes b
+					on b.repo = f.repo and b.base_ref = f.mergeable_base_ref
+				where f.repo = 'acme/widgets' and f.number = 100 and f.mergeable_head = 'head-100'
+					and b.base_ref = 'stack-lower'`).Scan(&observed, &invalidated); err != nil || !observed.Before(invalidated) {
+				t.Fatalf("expected an answer at head-100 read before its stack-base invalidation, got %s and %s, err %v", observed, invalidated, err)
+			}
+			if got := windowRepairNumbers(t, r); !slices.Equal(got, []int{100}) {
+				t.Fatalf("read across the stack-base force push left repairs %v, want #100 still owed", got)
+			}
+			if err := read(ctx); err != nil {
+				t.Fatalf("read the stack after its base push: %v", err)
+			}
+			if got := windowRepairNumbers(t, r); len(got) != 0 {
+				t.Errorf("read after the stack-base force push left repairs %v, want none", got)
+			}
+		})
+	}
+}
+
+func TestBoundedReadKeepsOlderRepairWhenStackIsRefused(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	pull := seedWindowRepairFreshnessPull(t, r, 100, false)
+	pull["mergeable"] = "MERGEABLE"
+	if _, err := r.pool.Exec(ctx, `
+		insert into merge_window_repairs (repo, number, reason, owed_at)
+		values ('acme/widgets', 100, 'marker', clock_timestamp())
+		on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond'`); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.reply = func(w http.ResponseWriter, _, query string) bool {
+		if !strings.Contains(query, "pullRequest(number:$n0)") {
+			return false
+		}
+		mustEncode(t, w, map[string]any{
+			"data": map[string]any{
+				"repository": map[string]any{"nameWithOwner": "acme/widgets", "p0": pull},
+				"rateLimit":  map[string]any{"cost": 1},
+			},
+			"errors": []any{fake.refusal("repository", "p0", "stack")},
+		})
+		return true
+	}
+	fake.mu.Unlock()
+
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("bounded repair with a refused stack: %v", err)
+	}
+	var stackUnread bool
+	if err := r.pool.QueryRow(ctx, `
+		select $1 = any(unread) from pull_request_window_facts where repo = 'acme/widgets' and number = 100`,
+		mergewindow.UnreadStack).Scan(&stackUnread); err != nil || !stackUnread {
+		t.Fatalf("after the partial direct answer stack unread = %t, err %v, want true", stackUnread, err)
+	}
+	if head := windowMergeableOf(t, r, 100); head != "head-100" {
+		t.Fatalf("the direct read stored mergeability for %q, want head-100", head)
+	}
+	if got := windowRepairNumbers(t, r); !slices.Equal(got, []int{100}) {
+		t.Errorf("bounded repair left %v, want #100's older repair still owed", got)
+	}
+}
+
+func TestPartialCompleteReadRetiresProvedRepairs(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	answered := seedWindowRepairFreshnessPull(t, r, 100, false)
+	answered["mergeable"] = "MERGEABLE"
+	refused := seedWindowRepairFreshnessPull(t, r, 101, false)
+	before, complete := windowReadAt(t, ctx, r.pool)
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{answered, refused}
+	fake.nodeRefused = map[int]string{101: "."}
+	fake.mu.Unlock()
+
+	if err := r.Pass(ctx); err == nil || !strings.Contains(err.Error(), "Resource not accessible by integration") {
+		t.Fatalf("complete read reported %v, want the pull request refusal", err)
+	}
+	if head := windowMergeableOf(t, r, 100); head != "head-100" {
+		t.Fatalf("the complete read stored mergeability for %q, want head-100", head)
+	}
+	if got := windowRepairNumbers(t, r); !slices.Equal(got, []int{101}) {
+		t.Errorf("partial complete read left repairs %v, want only the refused #101", got)
+	}
+	if after, stillComplete := windowReadAt(t, ctx, r.pool); !after.After(before) || !stillComplete.Equal(complete) {
+		t.Errorf("partial complete read recorded read_at=%v complete_read_at=%v, want read_at past %v, since the events are caught up, and complete_read_at %v", after, stillComplete, before, complete)
+	}
+}
+
+func seedWindowRepairFreshnessPull(t *testing.T, r *WindowReconcile, number int, approved bool) map[string]any {
+	t.Helper()
+	ctx := t.Context()
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", number, "main")
+	if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"}, fmt.Sprintf(
+		`{"kind":"pr","action":"opened","repo":"acme/widgets","number":"%d","head_sha":"head-%d","draft":"false","base_ref":"main","state":"open","stack_read":"true"}`,
+		number, number)); err != nil {
+		t.Fatal(err)
+	}
+	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", number, windowRepairMarker); err != nil {
+		t.Fatal(err)
+	}
+	pull := windowTestPull(number, "main")
+	if !approved {
+		pull["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{}
+	}
+	return pull
+}
+
+func windowRepairNumbers(t *testing.T, r *WindowReconcile) []int {
+	t.Helper()
+	var numbers []int
+	if err := r.pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(number order by number), '{}') from merge_window_repairs where repo = 'acme/widgets'`).Scan(&numbers); err != nil {
+		t.Fatal(err)
+	}
+	return numbers
 }
 
 // The caught-up rule over each state of the delivery durable, as a WindowEventFeed answers it (the
@@ -230,7 +525,7 @@ func oweWindowRepairsPastTheBound(t *testing.T, r *WindowReconcile, fake *window
 func oweWindowSlowReconcile(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `update merge_window_repositories set complete_read_at = clock_timestamp() - $1::interval where repo = 'acme/widgets'`,
-		windowColdReadAge+time.Minute); err != nil {
+		61*time.Minute); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -307,11 +602,23 @@ func TestACompleteReadLeavesOwedTheRepairsItCannotShowRead(t *testing.T) {
 	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 101, windowRepairMarker); err != nil {
 		t.Fatal(err)
 	}
+	if owed, want := windowOwed(t, ctx, r.pool), []int{101, 104}; !slices.Equal(owed, want) {
+		t.Fatalf("control: before the partial read, repairs = %v, want %v", owed, want)
+	}
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the pass that reads #101: %v", err)
 	}
 	if owed := windowOwed(t, ctx, r.pool); len(owed) != 0 {
 		t.Fatalf("control: after a partial read of #101 the repairs of %v are owed, want none", owed)
+	}
+	var conflictHead, conflictBase string
+	if err := r.pool.QueryRow(ctx, `
+		select conflicting_head, conflicting_base_ref from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 104`).Scan(&conflictHead, &conflictBase); err != nil {
+		t.Fatalf("control: read #104's saved conflict: %v", err)
+	}
+	if conflictHead != "head-104" || conflictBase != "release" {
+		t.Fatalf("control: #104's saved conflict is %s on %s, want head-104 on release", conflictHead, conflictBase)
 	}
 
 	oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100)
@@ -372,7 +679,7 @@ func TestAPartialReadThatLeavesWorkOwesTheNextPassACompleteRead(t *testing.T) {
 		}, []int{0, 1, 0}, []bool{true, true, true}, [][]string{{windowLeftBound, windowLeftFailed}, {}}},
 		{"the delivery durable behind at the repository's turn", func(_ *testing.T, _ *WindowReconcile, _ *windowTestGitHub, feed *windowTestFeed) {
 			feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq-1, 1
-		}, []int{0, 1, 0}, []bool{false, true, true}, [][]string{{windowLeftEvents}, {}}},
+		}, []int{0, 1, 0}, []bool{false, true, true}, [][]string{{"events_behind"}, {}}},
 		{"control: the durable catches up before the pass asks it", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, feed *windowTestFeed) {
 			oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100)
 			healthy := feed.consumer
@@ -635,8 +942,8 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 		}},
 		{"an envelope that does not decode", 1, func(t *testing.T, r *WindowReconcile, _ *windowTestFeed) {
 			in := &Intake{pool: r.pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-			if in.windowUndecodable(t.Context(), "notifications.github.acme.widgets.pr.7", errors.New("not JSON")) {
-				t.Fatal("the gap of an envelope that does not decode was not recorded")
+			if err := in.windowUndecodable(t.Context(), "notifications.github.acme.widgets.pr.7", errors.New("not JSON")); err != nil {
+				t.Fatalf("record the gap of an envelope that does not decode: %v", err)
 			}
 		}},
 		{"an hour since the last complete read", 0, func(t *testing.T, r *WindowReconcile, _ *windowTestFeed) {

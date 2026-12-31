@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -140,14 +141,15 @@ func (r *WindowReconcile) keepReadAtWhileCaughtUp(ctx context.Context, full stri
 // reconcile where one is owed (windowColdStartOwed), and its repair otherwise. With no event feed
 // it reads each repository whole.
 func (r *WindowReconcile) Repair(ctx context.Context) error {
-	return r.sweep(ctx, r.events == nil)
+	_, err := r.sweep(ctx, r.events == nil)
+	return err
 }
 
 const windowGapKeep = 7 * 24 * time.Hour
 
-func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
+func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error) {
 	if r == nil || len(r.repos) == 0 {
-		return nil
+		return true, nil
 	}
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
@@ -215,8 +217,10 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
-	return errors.Join(errs...)
+	return colds == len(repos), errors.Join(errs...)
 }
+
+const windowCompleteReadByAge = mergewindow.GitHubReadBound - WindowReconcileInterval - windowPassTimeout
 
 func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) (bool, error) {
 	var cold bool
@@ -226,8 +230,9 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 				or coalesce(w.base_moved_at >= w.complete_read_at, false)
 				or w.repair_passes + 1 >= $2
 				or coalesce(w.complete_read_at <= clock_timestamp() - $3::interval, false)
+				or w.read_at <= clock_timestamp() - $4::interval
 			from merge_window_repositories w where w.repo = $1), true)`,
-		full, windowColdReadPeriods, windowColdReadAge).Scan(&cold)
+		full, windowColdReadPeriods, windowColdReadAge, windowCompleteReadByAge).Scan(&cold)
 	return cold, err
 }
 
@@ -308,12 +313,12 @@ func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRep
 	if err != nil || len(due) == 0 {
 		return left, err
 	}
-	owed, err := r.owedWindowRepairs(ctx, repo.full, due)
+	repairs, err := r.loadWindowRepairs(ctx, repo.full, due)
 	if err != nil {
 		return left, err
 	}
-	readErr := r.readDirect(ctx, repo, due, cost)
-	if err := r.endWindowRepairs(ctx, repo.full, owed, cost); err != nil {
+	readErr := r.readDirectWithRepairs(ctx, repo, due, cost, repairs)
+	if err := r.endWindowRepairs(ctx, repo.full, repairs, cost); err != nil {
 		return left, errors.Join(readErr, err)
 	}
 	if readErr != nil {
@@ -334,7 +339,8 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo)
 			select number, 0 as rank, owed_at from merge_window_repairs where repo = $1
 			union all
 			select h.number, 1, null from pull_request_heads h join pull_request_window_facts f on f.repo = $1 and f.number = h.number
-				where lower(h.repo) = lower($1) and h.state = 'open' and f.head_sha <> h.head_sha
+				where lower(h.repo) = lower($1) and h.state = 'open'
+					and (f.head_sha <> h.head_sha or (f.stack_base <> '' and f.stack_base <> h.base_ref))
 			union all
 			select h.number, 1, null from pull_request_heads h
 				where $2 and lower(h.repo) = lower($1) and h.state = 'open'
@@ -362,37 +368,75 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo)
 	return due, false, nil
 }
 
-type windowRepairsOwed struct {
-	at      time.Time
-	numbers []int
-	owedAt  []time.Time
+type windowRepairAnswer struct {
+	Number int       `json:"number"`
+	OwedAt time.Time `json:"owed_at"`
+	ReadAt time.Time `json:"read_at"`
+	Head   string    `json:"head"`
+	Base   string    `json:"base"`
+	State  string    `json:"state"`
 }
 
-func (r *WindowReconcile) owedWindowRepairs(ctx context.Context, repo string, numbers []int) (windowRepairsOwed, error) {
-	var owed windowRepairsOwed
-	err := r.pool.QueryRow(ctx, `
-		select clock_timestamp(), array_agg(number), array_agg(owed_at)
-		from merge_window_repairs where repo = $1 and ($2::int[] is null or number = any($2))`,
-		repo, numbers).Scan(&owed.at, &owed.numbers, &owed.owedAt)
-	return owed, err
+type windowRepairBatch struct {
+	owed    map[int]time.Time
+	answers []windowRepairAnswer
 }
 
-func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, owed windowRepairsOwed, cost *windowPassCost) error {
-	var numbers []int
-	var owedAt []time.Time
-	for i, number := range owed.numbers {
-		if cost.readWholly(repo, number) {
-			numbers, owedAt = append(numbers, number), append(owedAt, owed.owedAt[i])
-		}
+func (r *WindowReconcile) loadWindowRepairs(ctx context.Context, repo string, direct []int) (*windowRepairBatch, error) {
+	batch := &windowRepairBatch{owed: make(map[int]time.Time)}
+	rows, err := r.pool.Query(ctx, `
+		select number, owed_at from merge_window_repairs
+		where repo = $1 and ($2::integer[] is null or number = any($2))`,
+		repo, direct)
+	if err != nil {
+		return nil, err
 	}
-	if len(numbers) == 0 {
+	var number int
+	var owedAt time.Time
+	_, err = pgx.ForEachRow(rows, []any{&number, &owedAt}, func() error {
+		batch.owed[number] = owedAt
+		return nil
+	})
+	return batch, err
+}
+
+func (b *windowRepairBatch) record(repo windowRepo, p windowGitHubPull, started time.Time) {
+	if b == nil || p.Head == "" || p.BaseRef == "" || !strings.EqualFold(repo.full, repo.gitHubName()) {
+		return
+	}
+	owedAt, owed := b.owed[p.Number]
+	if !owed || p.State != "OPEN" && p.State != "CLOSED" && p.State != "MERGED" {
+		return
+	}
+	b.answers = append(b.answers, windowRepairAnswer{p.Number, owedAt, started, p.Head, p.BaseRef, p.State})
+}
+
+func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, batch *windowRepairBatch, cost *windowPassCost) error {
+	answers := slices.DeleteFunc(slices.Clone(batch.answers), func(a windowRepairAnswer) bool { return !cost.readWholly(repo, a.Number) })
+	if len(answers) == 0 {
 		return nil
 	}
 	_, err := duty.ExecFenced(ctx, r.pool, `
-		delete from merge_window_repairs d using unnest($2::int[], $3::timestamptz[]) as read(number, owed_at)
+		delete from merge_window_repairs d using jsonb_to_recordset($2::jsonb) as read(
+			number integer, owed_at timestamptz, read_at timestamptz, head text, base text, state text)
 		where d.repo = $1 and d.number = read.number and d.owed_at = read.owed_at
-			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $4)`,
-		repo, numbers, owedAt, owed.at)
+			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number
+				and f.mergeable_read_at = read.read_at and f.head_sha = read.head
+				and case when read.state = 'OPEN' then
+					f.closed_head is distinct from read.head
+					and f.stack_base = read.base
+					and not exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number
+						and (h.state <> 'open' or h.head_sha <> read.head or h.base_ref <> read.base))
+					and not exists (select from merge_window_repositories w where w.repo = d.repo
+						and w.default_branch = read.base and w.base_moved_at >= read.read_at)
+					and not exists (select from merge_window_base_force_pushes b where b.repo = d.repo
+						and b.base_ref = read.base and b.invalidated_at >= read.read_at)
+					else f.closed_head = read.head
+						and not exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number
+							and h.state = 'open')
+					end
+				and not (f.unread && $3::text[]) and (read.state <> 'OPEN' or f.stack_head = read.head))`,
+		repo, answers, windowNames(mergewindow.UnreadReviews, mergewindow.UnreadStack))
 	return err
 }
 

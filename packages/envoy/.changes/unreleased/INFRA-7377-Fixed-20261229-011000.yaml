@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/issues?priority=` at a past time (`as_of`, or a token that carries one) no longer
+  builds every issue without a priority of its own, and that issue's parents, from their events.
+  It reads those that nobody touched since from their rows. No answer changes.
+time: 2026-12-29T01:10:00Z
+custom:
+  Issue: INFRA-7377
