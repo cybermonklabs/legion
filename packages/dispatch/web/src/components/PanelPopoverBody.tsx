@@ -69,7 +69,12 @@ export function PanelPopoverBody({
       details.allowPropagation();
       return;
     }
-    if (reason === "focus-out" || (reason === "outside-press" && onAnchor)) {
+    const repeated = event instanceof KeyboardEvent && event.repeat;
+    if (
+      (escaped && repeated) ||
+      reason === "focus-out" ||
+      (reason === "outside-press" && onAnchor)
+    ) {
       details.cancel();
       return;
     }

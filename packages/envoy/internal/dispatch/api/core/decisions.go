@@ -41,7 +41,7 @@ func (s *Server) WriteDecisionKeep(
 
 func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
 	own := IssueOwner(*document.IssueKey)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil)); err != nil {
+	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
 	document, err := LoadLiveArtifactRowByID(ctx, tx, document.ID)
@@ -101,7 +101,7 @@ func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 		`, document.ID, decision.BlockID, decision.TextSHA256, decision.ChangedVersion, login, at).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt)
 		})
-		if err := s.Deps.Events.QueueAppend(b, model.DecisionKept.New(own.Event("", actor, nil), actor, model.DecisionKeptEventPayload{
+		if err := s.Deps.Events.QueueAppend(b, model.DecisionKept.New(own.Event(actor), actor, model.DecisionKeptEventPayload{
 			ArtifactID:     document.ID,
 			BlockID:        decision.BlockID,
 			ChangedVersion: decision.ChangedVersion,
