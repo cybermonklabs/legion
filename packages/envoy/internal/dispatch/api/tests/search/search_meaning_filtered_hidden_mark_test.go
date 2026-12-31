@@ -128,6 +128,7 @@ func (mark filteredMark) withRecord(record search.SearchRecordReadForTest) strin
 func (w *filteredWorld) markRecords(t *testing.T, ids []string) map[string]search.SearchRecordReadForTest {
 	t.Helper()
 	records, body := searchRecordPage(t, w.handler)
+	records = records[1:]
 	byID := make(map[string]search.SearchRecordReadForTest, len(records))
 	for _, record := range records {
 		byID[record.ID] = record
