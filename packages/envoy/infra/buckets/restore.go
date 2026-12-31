@@ -529,13 +529,15 @@ func restoreRun(ctx context.Context, request time.Duration, nc *nats.Conn, strea
 	if err != nil {
 		return false, nil, err
 	}
-	var notified atomic.Bool
-	var taken atomic.Uint32
+	var notified, taken atomic.Bool
 	_, state, err = mgr.RestoreSnapshotFromDirectory(ctx, stream, bucketDir, jsm.RestoreNotify(func(p jsm.RestoreProgress) {
-		taken.Store(p.ChunksSent())
+		// jsm.go also notifies from a goroutine of its own, which can report an older count last.
+		if p.ChunksSent() > 0 {
+			taken.Store(true)
+		}
 		notified.Store(true)
 	}))
-	if notified.Load() && taken.Load() == 0 && errors.Is(err, nats.ErrNoResponders) {
+	if notified.Load() && !taken.Load() && errors.Is(err, nats.ErrNoResponders) {
 		return false, nil, fmt.Errorf("%w: %w", errFirstPieceUnheard, err)
 	}
 	return notified.Load(), state, err
