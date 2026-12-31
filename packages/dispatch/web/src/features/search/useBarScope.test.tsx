@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import { conversationTreeKey } from "../conversation-tree/conversation-wire";
+import { conversationTreeKey } from "../conversation-tree/conversation-tree-key";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
 import { useBarScope } from "./useBarScope";
 

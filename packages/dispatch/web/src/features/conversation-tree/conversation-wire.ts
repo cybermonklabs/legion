@@ -107,10 +107,6 @@ export function hasChecksOf(
   return Array.isArray(checks) && checks.every(isString) ? { checks } : {};
 }
 
-export function conversationTreeKey(issueKey: string): readonly unknown[] {
-  return ["conversation-tree", issueKey];
-}
-
 export function nodeAddress(node: Pick<ConversationNode, "kind" | "id">): string {
   return `dispatch://${node.kind}/${node.id}`;
 }

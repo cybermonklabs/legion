@@ -76,5 +76,54 @@
 
   {"name": "an ask block outside code", "text": ":::ask{#q1}\nWhich?\n:::\n", "line": 0, "reads": "prose"},
 
-  {"name": "an ask block after a closed fence", "text": "```\ncode\n```\n:::ask{#q1}\nWhich?\n:::\n", "line": 3, "reads": "prose"}
+  {"name": "an ask block after a closed fence", "text": "```\ncode\n```\n:::ask{#q1}\nWhich?\n:::\n", "line": 3, "reads": "prose"},
+
+  {"name": "a tab and two spaces after a list marker, five columns, which is indented code in the item", "text": "-\t  ~~~\n\n  :::ask{#q1}\n", "line": 0, "reads": "code", "fenced": false},
+  {"name": "a tab and two spaces after a list marker, five columns, which is indented code in the item", "text": "-\t  ~~~\n\n  :::ask{#q1}\n", "line": 2, "reads": "prose"},
+
+  {"name": "a tab that crosses a list item's content column, four columns past it, which is indented code", "text": "- An item.\n\n\t  ~~~\n\n  :::ask{#q1}\n", "line": 2, "reads": "code", "fenced": false},
+  {"name": "a tab that crosses a list item's content column, four columns past it, which is indented code", "text": "- An item.\n\n\t  ~~~\n\n  :::ask{#q1}\n", "line": 4, "reads": "prose"},
+
+  {"name": "an indented line after an empty list item and a blank line, which end the item", "text": "-\n\n    ~~~\n\n:::ask{#q1}\nWhich?\n:::\n", "line": 2, "reads": "code", "fenced": false},
+  {"name": "an indented line after an empty list item and a blank line, which end the item", "text": "-\n\n    ~~~\n\n:::ask{#q1}\nWhich?\n:::\n", "line": 4, "reads": "prose"},
+
+  {"name": "an indented line after an empty list marker that interrupts no paragraph", "text": "A line.\n> -\n    ~~~\n", "line": 2, "reads": "prose"},
+
+  {"name": "a fence after a list marker numbered 2 that interrupts no paragraph", "text": "A line.\n- 2. ~~~\n     :::ask{#q1}\n", "line": 1, "reads": "prose"},
+
+  {"name": "a fence after a quote marker under an open front matter, which opens no quote", "text": "---\n> ~~~\n", "line": 1, "reads": "prose"},
+
+  {"name": "a fence line inside a front matter, which opens nothing", "text": "---\n~~~\n---\n\nA line.\n", "line": 4, "reads": "prose"},
+
+  {"name": "a fence after a footnote marker and two tabs", "text": "A note[^a].\n\n[^a]:\t\t~~~\n    A code line in the footnote.\n    ~~~\n", "line": 2, "reads": "opens", "fenced": true},
+  {"name": "a fence after a footnote marker and two tabs", "text": "A note[^a].\n\n[^a]:\t\t~~~\n    A code line in the footnote.\n    ~~~\n", "line": 3, "reads": "code", "fenced": true},
+  {"name": "a fence after a footnote marker and two tabs", "text": "A note[^a].\n\n[^a]:\t\t~~~\n    A code line in the footnote.\n    ~~~\n", "line": 4, "reads": "closes", "fenced": true},
+
+  {"name": "a fence in a list item in a footnote", "text": "A note[^a].\n\n[^a]: - ~~~\n      A code line in the item.\n      ~~~\n", "line": 2, "reads": "opens", "fenced": true},
+  {"name": "a fence in a list item in a footnote", "text": "A note[^a].\n\n[^a]: - ~~~\n      A code line in the item.\n      ~~~\n", "line": 3, "reads": "code", "fenced": true},
+  {"name": "a fence in a list item in a footnote", "text": "A note[^a].\n\n[^a]: - ~~~\n      A code line in the item.\n      ~~~\n", "line": 4, "reads": "closes", "fenced": true},
+
+  {"name": "a line four columns in after a typed block's opener, which starts no paragraph", "text": ":::ask{#q1}\n    ~~~\n:::\n", "line": 0, "reads": "prose"},
+  {"name": "a line four columns in after a typed block's opener, which starts no paragraph", "text": ":::ask{#q1}\n    ~~~\n:::\n", "line": 1, "reads": "code", "fenced": false},
+
+  {"name": "a fence that the closing colons of its typed block end", "text": ":::ask{#q1}\nWhich?\n\n~~~\nA code line in the block.\n:::\n\nA line.\n", "line": 4, "reads": "code", "fenced": true},
+  {"name": "a fence that the closing colons of its typed block end", "text": ":::ask{#q1}\nWhich?\n\n~~~\nA code line in the block.\n:::\n\nA line.\n", "line": 7, "reads": "prose"},
+
+  {"name": "a line four columns in after a typed block's closing line", "text": ":::ask{#q1}\nWhich?\n:::\n    ~~~\n", "line": 3, "reads": "code", "fenced": false},
+
+  {"name": "a line four columns in after a typed block whose closing line ends a list", "text": ":::ask{#q1}\n- An item.\n:::\n\n    ~~~\n", "line": 4, "reads": "code", "fenced": false},
+
+  {"name": "a fence after a list marker numbered 2 under a table, which it interrupts", "text": "| a |\n| - |\n- 2. ~~~\n     A code line in the item.\n     ~~~\n", "line": 2, "reads": "opens", "fenced": true},
+  {"name": "a fence after a list marker numbered 2 under a table, which it interrupts", "text": "| a |\n| - |\n- 2. ~~~\n     A code line in the item.\n     ~~~\n", "line": 3, "reads": "code", "fenced": true},
+  {"name": "a fence after a list marker numbered 2 under a table, which it interrupts", "text": "| a |\n| - |\n- 2. ~~~\n     A code line in the item.\n     ~~~\n", "line": 4, "reads": "closes", "fenced": true},
+  {"name": "a fence after a list marker numbered 2 under two rows of unequal cells, which are no table", "text": "a | b\n| - |\n- 2. ~~~\n", "line": 2, "reads": "prose"},
+  {"name": "a fence line in a block of HTML, which holds text to the next blank line", "text": "<details>\n```\nA line in the block of HTML.\n\n:::ask{#q1}\nWhich?\n:::\n", "line": 2, "reads": "prose"},
+  {"name": "a fence line in a block of HTML, which holds text to the next blank line", "text": "<details>\n```\nA line in the block of HTML.\n\n:::ask{#q1}\nWhich?\n:::\n", "line": 4, "reads": "prose"},
+  {"name": "a fence line in a comment of HTML, which a blank line does not end", "text": "<!-- A comment.\n\n```\nA line in the comment.\n-->\n\n~~~\nA code line after the comment.\n~~~\n", "line": 3, "reads": "prose"},
+  {"name": "a fence line in a comment of HTML, which a blank line does not end", "text": "<!-- A comment.\n\n```\nA line in the comment.\n-->\n\n~~~\nA code line after the comment.\n~~~\n", "line": 6, "reads": "opens", "fenced": true},
+  {"name": "a fence line in a comment of HTML, which a blank line does not end", "text": "<!-- A comment.\n\n```\nA line in the comment.\n-->\n\n~~~\nA code line after the comment.\n~~~\n", "line": 7, "reads": "code", "fenced": true},
+  {"name": "a line four columns in after a tag alone on its line, which starts no paragraph", "text": "<b>\n\n    A code line after the tag.\n", "line": 2, "reads": "code", "fenced": false},
+  {"name": "a line four columns in after a tag that interrupts no paragraph", "text": "A line.\n<b>\n    A line of the paragraph.\n", "line": 2, "reads": "prose"},
+  {"name": "a line four columns in after a lone `-` under a table, which opens a list item", "text": "| a |\n| - |\n-\n    A line of the item.\n", "line": 3, "reads": "prose"},
+  {"name": "a line six columns in after a lone `-` under a table, which opens a list item", "text": "| a |\n| - |\n-\n      A code line in the item.\n", "line": 3, "reads": "code", "fenced": false}
 ]

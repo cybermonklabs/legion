@@ -5,10 +5,10 @@ import { ApiError, api, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
   type ConversationPage,
-  conversationTreeKey,
   hasChecksOf,
   type NodeOperation,
   type NodeOperationResult,

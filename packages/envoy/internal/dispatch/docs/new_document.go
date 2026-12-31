@@ -260,7 +260,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
-	version, err := ledger.QueueVersion(ctx, artifactID, stored.Markdown, []model.Actor{actor}, summary, ledger.SchemaVersionOf(artifactID, stored.Markdown))
+	version, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{actor}, summary)
 	if err != nil {
 		return WrittenText{}, err
 	}
