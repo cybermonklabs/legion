@@ -857,6 +857,21 @@ export function capAttemptTimeout(ms: number): void {
 
 export const UNRACED_PASS_DEADLINE_MS = 3_600_000;
 
+export function holdPassDeadline(): () => void {
+  stillOn(rowCheck(), "holding the deadline of passes and role moves");
+  process.env.ENVOY_PASS_DEADLINE_MS = String(UNRACED_PASS_DEADLINE_MS);
+  const arm = globalThis.setTimeout;
+  let newest: (() => void) | undefined;
+  globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: []) => {
+    if (ms === UNRACED_PASS_DEADLINE_MS) newest = run;
+    return arm(run, ms, ...rest);
+  }) as unknown as typeof setTimeout;
+  return () => {
+    if (newest === undefined) throw new Error("no pass or role move has begun");
+    newest();
+  };
+}
+
 export function sessionRoleLines(): { readonly lines: string[]; readonly stop: () => void } {
   const lines: string[] = [];
   const stop = rowLogSink((entry) => {
