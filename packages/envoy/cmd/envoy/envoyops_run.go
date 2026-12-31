@@ -25,6 +25,7 @@ func opsConfig(cmd *cobra.Command) envoyops.Config {
 		Ancestry:      processAncestry(),
 		UserAgent:     clikit.UserAgent(cmd, cmd.Root().Version),
 		SocketTimeout: socketTimeout(),
+		Detect:        detect(),
 	}
 }
 
@@ -126,7 +127,7 @@ func sessionLines(items []listenerwire.SessionInfo) string {
 func sessionCompletion() cobra.CompletionFunc {
 	return func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
 		request := func(ctx context.Context, _ string) (*http.Request, error) {
-			ops, err := envoyops.New(envoyops.Config{Lookup: settings.Lookup, Ancestry: processAncestry(), UserAgent: clikit.UserAgent(cmd, cmd.Root().Version)})
+			ops, err := envoyops.New(envoyops.Config{Lookup: settings.Lookup, Ancestry: processAncestry(), Detect: detect(), UserAgent: clikit.UserAgent(cmd, cmd.Root().Version)})
 			if err != nil {
 				return nil, err
 			}

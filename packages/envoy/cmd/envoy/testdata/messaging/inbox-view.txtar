@@ -1,5 +1,5 @@
 # inbox view: the socket's messages in text and JSON with --limit; the limit refusal; without a
-# socket, the reason.
+# socket, in a detected session or in a timer, the reason, and nothing is sent.
 env ENVOY_TEST_ANCESTRY=omp
 env ENVOY_TEST_SOCKET_TIMEOUT=2s
 fake-start socket ENVOY_AGENT_SOCKET unix
@@ -19,9 +19,18 @@ stderr 'limit must be between 1 and 50'
 fake-expect socket expect.json
 
 env ENVOY_AGENT_SOCKET=
+env OMP_SESSION_ID=5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+fake-start listener ENVOY_URL
 envoy-exit 1 inbox view --json
 ! stdout .
 stderr '"code":"NO_SOCKET"'
+
+env OMP_SESSION_ID=
+env ENVOY_TEST_ANCESTRY=timer
+envoy-exit 1 inbox view
+! stdout .
+stderr '^NO_SOCKET: '
+fake-idle listener
 
 -- session.route --
 [{"body_file":"session.json"}]

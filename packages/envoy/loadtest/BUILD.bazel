@@ -538,7 +538,6 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",

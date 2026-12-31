@@ -2,6 +2,8 @@ package agentsocket_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -10,14 +12,18 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentsession"
+	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
 	"github.com/sjawhar/envoy/agentsocket"
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 )
 
-var _ agentsession.SocketSessionReader = agentsocket.ReadSession
+var (
+	_ agentsession.SocketSessionReader = agentsocket.ReadSession
+	_ agentsession.SocketSessionReader = agentsocket.New(agentsocket.Options{}).ReadSession
+)
 
 func TestReadSessionGivesTheReplyForm(t *testing.T) {
-	const session, alias = "A", "subagent~QQ~task"
+	const session, alias = agentsessiontest.SessionA, "subagent~QQ~task"
 	want := map[string]agentsession.SocketSession{
 		"absent": {Session: session, Reply: agentsession.ReplyAbsent},
 		"alias":  {Session: session, Reply: agentsession.ReplyGiven, ReplyAddress: alias},
@@ -57,6 +63,92 @@ func TestReadSessionPassesTheSocketsErrorThrough(t *testing.T) {
 			t.Fatalf("error = %#v, want *agentsocket.Error not_connected", err)
 		}
 	})
+}
+
+// A caller that holds one Client resolves its session through it, so the Client binds the session
+// the caller uses: a later answer for another session is SESSION_CHANGED. ReadSession builds a new
+// Client, which binds nothing before its read.
+func TestAClientReadsTheSessionThroughItsBinding(t *testing.T) {
+	t.Parallel()
+	const alias = "subagent~QQ~task"
+	fixture := agentsockettest.New(t)
+	fixture.Script("GET", "/session", agentsockettest.Session(agentsessiontest.SessionA, `,"reply_address":"`+alias+`"`), agentsockettest.Session(agentsessiontest.SessionB, ""))
+	c := agentsocket.New(agentsocket.Options{Path: fixture.Path})
+	env := agentsessiontest.Case{Env: map[string]string{"ENVOY_AGENT_SOCKET": fixture.Path}}
+	d, err := agentsession.Resolve(t.Context(), env.Lookup(), nil, c.ReadSession)
+	if err != nil || d.Session != agentsessiontest.SessionA || d.ReplyAddress != alias {
+		t.Fatalf("Resolve through the client = session %q, reply address %q, %v; want %s and %s", d.Session, d.ReplyAddress, err, agentsessiontest.SessionA, alias)
+	}
+	if _, err := c.ReadSession(t.Context(), fixture.Path); !isCode(err, "SESSION_CHANGED") {
+		t.Fatalf("the client's next read, which the socket answers for B = %v; want SESSION_CHANGED", err)
+	}
+	if got, err := agentsocket.ReadSession(t.Context(), fixture.Path); err != nil || got.Session != agentsessiontest.SessionB {
+		t.Fatalf("ReadSession = %+v, %v; want B, read through a new client", got, err)
+	}
+	before := len(fixture.Requests())
+	other := filepath.Join(t.TempDir(), "other.sock")
+	if _, err := c.ReadSession(t.Context(), other); !isCode(err, "invalid") || len(fixture.Requests()) != before {
+		t.Fatalf("the client's read of %s = %v with %d new requests; want invalid and none", other, err, len(fixture.Requests())-before)
+	}
+}
+
+func isCode(err error, code string) bool {
+	var e *agentsocket.Error
+	return errors.As(err, &e) && e.Code == code && e.Applied == "no"
+}
+
+func TestResolveRefusesOnDraft11SessionRefusals(t *testing.T) {
+	t.Parallel()
+	for _, r := range agentsockettest.SessionRefusals() {
+		t.Run(r.Name, func(t *testing.T) {
+			t.Parallel()
+			fixture := agentsockettest.New(t)
+			fixture.Script("GET", "/session", r.Answer)
+			env := agentsessiontest.Case{Env: map[string]string{"ENVOY_AGENT_SOCKET": fixture.Path, "OMP_SESSION_ID": agentsessiontest.SessionA}}
+			d, err := agentsession.Resolve(t.Context(), env.Lookup(), nil, agentsocket.ReadSession)
+			var failed *agentsession.SocketSessionError
+			var e *agentsocket.Error
+			if !errors.As(err, &failed) || !errors.As(err, &e) || e.Code != r.Code || e.Status != r.Status || e.Detail != r.Detail || e.Retryable != r.Retryable {
+				t.Fatalf("Resolve error = %v; want a *SocketSessionError around the socket's %s %d, Envoy's text %q, retryable %t", err, r.Code, r.Status, r.Detail, r.Retryable)
+			}
+			if d.Session != "" || d.ReplyAddress != "" {
+				t.Fatalf("Resolve gave session %q and reply address %q; want none, and no variable in their place", d.Session, d.ReplyAddress)
+			}
+		})
+	}
+}
+
+func TestTheSocketCasesNameSessionIDs(t *testing.T) {
+	t.Parallel()
+	cases := map[string]*agentsockettest.Server{
+		"reconnect":            agentsockettest.NewReconnectCase(t),
+		"first binding":        agentsockettest.NewFirstBindingCase(t, agentsockettest.FirstBindingStarts()[0]),
+		"lost write":           agentsockettest.NewLostWriteCase(t, "/subscribe"),
+		"lost before write":    agentsockettest.NewLostBeforeWriteCase(t, "/subscribe", 1),
+		"grant":                agentsockettest.NewGrantCase(t).Server,
+		"invalid subscription": agentsockettest.NewInvalidSubscriptionCase(t, agentsockettest.InvalidSubscriptions()[0]),
+	}
+	for i, answer := range agentsockettest.UngrantedSessions() {
+		s := agentsockettest.New(t)
+		s.Script("GET", "/session", answer)
+		cases[fmt.Sprintf("ungranted session %d", i)] = s
+	}
+	for name, s := range cases {
+		sessions := 0
+		for range 4 {
+			answer, err := agentsocket.ReadSession(t.Context(), s.Path)
+			if err != nil {
+				continue
+			}
+			sessions++
+			if _, err := (agentsession.Detection{Socket: s.Path}).WithSocketSession(answer); err != nil {
+				t.Errorf("%s: GET /session names %q, which the command does not take as a session: %v", name, answer.Session, err)
+			}
+		}
+		if sessions == 0 {
+			t.Errorf("%s: no GET /session of four answered a session", name)
+		}
+	}
 }
 
 func TestReadSessionStopsASocketThatDoesNotAnswerAfter10s(t *testing.T) {

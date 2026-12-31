@@ -88,42 +88,73 @@ func (c *Client) Call(ctx context.Context, method, path string, body, answer any
 }
 
 func (c *Client) call(ctx context.Context, method, path string, body any, decode func([]byte) error) (int, error) {
-	bare, _, _ := strings.Cut(path, "?")
-	route := method + " " + bare
-	var sent io.Reader
+	route := routeOf(method, path)
+	var encoded []byte
 	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
+		var err error
+		if encoded, err = json.Marshal(body); err != nil {
 			return 0, fmt.Errorf("encode %s body: %w", route, err)
 		}
+	}
+	request, err := c.newRequest(ctx, method, path, encoded)
+	if err != nil {
+		return 0, err
+	}
+	got, err := c.exchange(request)
+	if err != nil {
+		return 0, err
+	}
+	if got.status/100 != 2 {
+		return got.status, &Refusal{Route: route, Status: got.status, Header: got.header, Body: got.body}
+	}
+	err = got.unread
+	if err == nil {
+		err = decode(got.body)
+	}
+	if err != nil {
+		return got.status, &UnreadError{Route: route, Err: err}
+	}
+	return got.status, nil
+}
+
+func routeOf(method, path string) string {
+	bare, _, _ := strings.Cut(path, "?")
+	return method + " " + bare
+}
+
+func (c *Client) newRequest(ctx context.Context, method, path string, encoded []byte) (*http.Request, error) {
+	var sent io.Reader
+	if encoded != nil {
 		sent = bytes.NewReader(encoded)
 	}
 	request, err := http.NewRequestWithContext(ctx, method, c.URL+path, sent)
 	if err != nil {
-		return 0, fmt.Errorf("build %s request: the listener's URL cannot be used", route)
+		return nil, fmt.Errorf("build %s request: the listener's URL cannot be used", routeOf(method, path))
 	}
-	if body != nil {
+	if encoded != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	if c.Token != "" {
 		request.Header.Set("Authorization", "Bearer "+c.Token)
 	}
+	return request, nil
+}
+
+type reply struct {
+	status int
+	header http.Header
+	body   []byte
+	unread error
+}
+
+func (c *Client) exchange(request *http.Request) (reply, error) {
 	response, err := c.HTTP.Do(request)
 	if err != nil {
-		return 0, err
+		return reply{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
-	read, err := c.read(response.Body)
-	if response.StatusCode/100 != 2 {
-		return response.StatusCode, &Refusal{Route: route, Status: response.StatusCode, Header: response.Header, Body: read}
-	}
-	if err == nil {
-		err = decode(read)
-	}
-	if err != nil {
-		return response.StatusCode, &UnreadError{Route: route, Err: err}
-	}
-	return response.StatusCode, nil
+	body, err := c.read(response.Body)
+	return reply{status: response.StatusCode, header: response.Header, body: body, unread: err}, nil
 }
 
 func (c *Client) read(body io.Reader) ([]byte, error) {
@@ -177,28 +208,19 @@ func (c *Client) Publish(ctx context.Context, r listenerwire.PublishRequest) err
 	return err
 }
 
-// SessionsQuery narrows a read of the sessions. No IDs asks for every session, and one read takes
-// at most listenerwire.MaxSessionQueryIDs of them. Unresponsive asks for the sessions that are past
-// the live window but not gone beside the live ones.
-type SessionsQuery struct {
-	IDs          []string
-	Unresponsive bool
+// Sessions reads the sessions the listener holds a registration for: GET /v1/sessions with
+// q.Values() as its query. Nil IDs asks for every session and an empty IDs for none; one read takes
+// at most listenerwire.MaxSessionQueryIDs of them. IncludeUnresponsive asks for the sessions that
+// are past the live window but not gone beside the live ones.
+func (c *Client) Sessions(ctx context.Context, q listenerwire.SessionsQuery) ([]listenerwire.SessionInfo, error) {
+	return list[listenerwire.SessionInfo](ctx, c, sessionsPath(q))
 }
 
-// Sessions reads the sessions the listener holds a registration for.
-func (c *Client) Sessions(ctx context.Context, q SessionsQuery) ([]listenerwire.SessionInfo, error) {
-	query := url.Values{}
-	if len(q.IDs) > 0 {
-		query.Set("ids", strings.Join(q.IDs, ","))
+func sessionsPath(q listenerwire.SessionsQuery) string {
+	if query := q.Values().Encode(); query != "" {
+		return "/v1/sessions?" + query
 	}
-	if q.Unresponsive {
-		query.Set("include", "unresponsive")
-	}
-	path := "/v1/sessions"
-	if len(query) > 0 {
-		path += "?" + query.Encode()
-	}
-	return list[listenerwire.SessionInfo](ctx, c, path)
+	return "/v1/sessions"
 }
 
 // Role reads who holds a role. A role with no live holder is a *Refusal with status 404, whose body,

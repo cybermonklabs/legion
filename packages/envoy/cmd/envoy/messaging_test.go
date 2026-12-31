@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rogpeppe/go-internal/testscript"
 	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
+	"github.com/sjawhar/envoy/agentsocket"
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
@@ -304,7 +306,7 @@ func TestCommandGoHarnessWrites(t *testing.T) {
 	}{
 		{"a publish under a topic grant", []agentsockettest.Answer{envoyopstest.SocketSession(sessionA, topicGrant)}, publish, false, "", topicKey, 1},
 		{"a publish with another key", []agentsockettest.Answer{envoyopstest.SocketSession(sessionA, topicGrant)}, append(publish, "--idempotency-key", "other-key"), false, "refused", "", 0},
-		{"a broadcast in a message turn", []agentsockettest.Answer{envoyopstest.SocketSession(sessionA, sendGrant)}, []string{"session", "broadcast", "--message-file", "-", "--json"}, false, "BROADCAST_INCOMPLETE", "", 0},
+		{"a broadcast in a message turn", []agentsockettest.Answer{envoyopstest.SocketSession(sessionA, sendGrant)}, []string{"session", "broadcast", "--message-file", "-", "--json"}, false, "BROADCAST_INCOMPLETE", commandGrantKey(t, "r-1", "d-1", "envoy.send", sessionB), 1},
 		{"a send whose turn ends after the first read", []agentsockettest.Answer{assigned, over}, []string{"session", "send", sessionB, "--message-file", "-", "--json"}, false, "turn_over", "", 0},
 		{"a publish whose turn ends after the first read", []agentsockettest.Answer{assigned, over}, publish, false, "turn_over", "", 0},
 		{"a publish that ended", []agentsockettest.Answer{over}, publish, false, "turn_over", "", 0},
@@ -330,7 +332,11 @@ func TestCommandGoHarnessWrites(t *testing.T) {
 			if posts != tc.posts {
 				t.Errorf("%d messages posted; want %d", posts, tc.posts)
 			}
-			if tc.key != "" {
+			if sends := r.Requests("/v1/messages/send"); tc.key != "" && len(sends) == 1 {
+				if body := requestBody(t, sends[0].Body); body["idempotency_key"] != tc.key || body["target_session"] != sessionB {
+					t.Errorf("send body %v; want the send grant's destination %s and key %s", body, sessionB, tc.key)
+				}
+			} else if tc.key != "" {
 				if body := requestBody(t, r.Requests("/v1/messages/publish")[0].Body); body["idempotency_key"] != tc.key || body["topic"] != topic {
 					t.Errorf("publish body %v; want the topic grant's key %s", body, tc.key)
 				}
@@ -539,6 +545,7 @@ func TestCommandAllSessions(t *testing.T) {
 		{"session list --all", []string{"session", "list", "--all", "--json"}, false},
 		{"session broadcast", []string{"session", "broadcast", "--message-file", "-", "--json"}, false},
 		{"session broadcast --dry-run", []string{"session", "broadcast", "--dry-run", "--json"}, false},
+		{"session broadcast --dry-run --all-machines", []string{"session", "broadcast", "--dry-run", "--all-machines", "--json"}, false},
 		{"session list keeps its page", []string{"session", "list", "--json"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -559,6 +566,9 @@ func TestCommandAllSessions(t *testing.T) {
 			}
 			if query := reads[0].Query; query.Has("limit") != tc.limited || query.Has("page_token") {
 				t.Errorf("list query %v; want a limit only on the bounded page, and no page token", query)
+			}
+			if query := reads[0].Query; slices.Contains(tc.args, "--all-machines") && query.Has("machine") {
+				t.Errorf("list query %v; want no machine key, since every machine is selected", query)
 			}
 			if tc.limited {
 				var page []json.RawMessage
@@ -631,31 +641,271 @@ func TestSessionCompletion(t *testing.T) {
 	for name, value := range r.Env {
 		t.Setenv(name, value)
 	}
-	program := newProgram(migration)
-	command, _, err := program.Root.Find([]string{"session", "send"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	command.ValidArgsFunction = sessionCompletion()
-	var out bytes.Buffer
-	program.Root.SetOut(&out)
-	program.Run(t.Context(), []string{"__complete", "session", "send", ""})
-	if got := out.String(); !strings.Contains(got, sessionA+"\n") || !strings.Contains(got, sessionB+"\n") {
-		t.Errorf("completion printed %q; want both sessions", got)
-	}
-	requests := r.Requests("/v1/sessions")
-	if len(requests) != 1 || requests[0].Query.Get("limit") != "20" {
-		t.Errorf("completion read %+v; want one read with limit 20", requests)
+	for i, leaf := range []string{"send", "view"} {
+		t.Run(leaf, func(t *testing.T) {
+			program := newProgram(migration)
+			var out bytes.Buffer
+			program.Root.SetOut(&out)
+			program.Run(t.Context(), []string{"__complete", "session", leaf, ""})
+			if got := out.String(); !strings.Contains(got, sessionA+"\n") || !strings.Contains(got, sessionB+"\n") {
+				t.Errorf("envoy __complete session %s printed %q; want both sessions", leaf, got)
+			}
+			requests := r.Requests("/v1/sessions")
+			if len(requests) != i+1 || requests[i].Query.Get("limit") != "20" {
+				t.Errorf("completion reads %+v; want one more read with limit 20", requests)
+			}
+		})
 	}
 	if got := r.Broker.Sessions(); len(got) != 0 {
 		t.Errorf("completion traded for %q", got)
 	}
 }
 
+func TestCommandLocalOperationsNeedASocket(t *testing.T) {
+	calls := map[string][]string{
+		"topic follow":         {"topic", "follow", topic, "--json"},
+		"topic unfollow":       {"topic", "unfollow", topic, "--json"},
+		"topic unfollow --all": {"topic", "unfollow", "--all", "--json"},
+		"topic list":           {"topic", "list", "--json"},
+		"role claim":           {"role", "claim", "example-lead", "--json"},
+		"inbox view":           {"inbox", "view", "--json"},
+	}
+	for _, place := range []struct {
+		name, ancestry string
+		env            map[string]string
+	}{
+		{"a timer", "timer", nil},
+		{"a person's terminal", "terminal", nil},
+		{"a detected session", "omp", map[string]string{"OMP_SESSION_ID": sessionA}},
+		{"an agent session of unknown identity", "omp", map[string]string{"ENVOY_TEST_DETECTION": "unknown-identity"}},
+	} {
+		for name, args := range calls {
+			t.Run(place.name+"/"+name, func(t *testing.T) {
+				r := envoyopstest.New(t)
+				maps.Copy(r.Env, place.env)
+				interest := `{"session_id":"` + sessionA + `","machine_id":"m","dir":"/w","topics":["` + topic + `"],"updated_at":1}`
+				r.Listener.Script(http.MethodPost, "/v1/interests/subscribe", listenerclienttest.Answer{Body: interest})
+				r.Listener.Script(http.MethodPost, "/v1/interests/unsubscribe", listenerclienttest.Answer{Body: `{"removed":["` + topic + `"]}`})
+				r.Listener.Script(http.MethodGet, "/v1/interests/"+sessionA, listenerclienttest.Answer{Body: interest})
+				r.Listener.Script(http.MethodPost, "/v1/roles/set", listenerclienttest.Answer{Body: `{"session_id":"` + sessionA + `","machine_id":"m","dir":"/w","topics":[],"updated_at":1,"holder_epoch":3}`})
+				problem := expectFailure(t, rigEnvoy(t, r, place.ancestry, "", args...), 1, "NO_SOCKET")
+				if detail, _ := problem["detail"].(string); !strings.Contains(detail, "ENVOY_AGENT_SOCKET") || problem["applied"] != "no" {
+					t.Errorf("problem %v; want applied no and a detail that names ENVOY_AGENT_SOCKET", problem)
+				}
+				expectNothingSent(t, r)
+			})
+		}
+	}
+}
+
+func TestCommandUnknownIdentity(t *testing.T) {
+	identityDependent := map[string][]string{
+		"session send":                {"session", "send", sessionB, "--message-file", "-", "--json"},
+		"topic publish":               {"topic", "publish", topic, "--message-file", "-", "--json"},
+		"session broadcast":           {"session", "broadcast", "--message-file", "-", "--json"},
+		"session broadcast --dry-run": {"session", "broadcast", "--dry-run", "--json"},
+		"session view --self":         {"session", "view", "--self", "--json"},
+	}
+	reads := map[string][]string{
+		"session list":       {"session", "list", "--json"},
+		"session list --all": {"session", "list", "--all", "--json"},
+		"session view":       {"session", "view", sessionB, "--json"},
+		"role view":          {"role", "view", "example-lead", "--json"},
+	}
+	rig := func(t *testing.T) *envoyopstest.Rig {
+		r := envoyopstest.New(t)
+		r.Env["ENVOY_TEST_DETECTION"], r.Env["AGENT_SECRETS_SESSION"] = "unknown-identity", sessionC
+		scriptMessages(r)
+		r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Header: http.Header{listenerwire.SessionsTotalHeader: {"1"}}, Body: `[{"session_id":"` + sessionB + `"}]`})
+		r.Listener.Script(http.MethodGet, "/v1/roles/example-lead", listenerclienttest.Answer{Body: `{"role":"example-lead","holder":"` + sessionB + `","holder_state":"connected","machine_id":"m","claim_revision":1}`})
+		return r
+	}
+	refused := func(t *testing.T, c call) {
+		t.Helper()
+		problem := expectFailure(t, c, 1, "UNKNOWN_IDENTITY")
+		if detail, _ := problem["detail"].(string); !strings.Contains(detail, "ENVOY_AGENT_SOCKET") || problem["applied"] != "no" {
+			t.Errorf("problem %v; want applied no and a detail that points to ENVOY_AGENT_SOCKET", problem)
+		}
+	}
+	t.Run("with a broker route", func(t *testing.T) {
+		for name, args := range mergedCalls(identityDependent, reads) {
+			t.Run(name, func(t *testing.T) {
+				r := rig(t)
+				refused(t, rigEnvoy(t, r, "omp", "hello", args...))
+				expectNothingSent(t, r)
+			})
+		}
+	})
+	t.Run("with a bearer", func(t *testing.T) {
+		for name, args := range identityDependent {
+			t.Run(name, func(t *testing.T) {
+				r := rig(t)
+				r.Env["ENVOY_TOKEN"] = "reader-token"
+				refused(t, rigEnvoy(t, r, "omp", "hello", args...))
+				expectNothingSent(t, r)
+			})
+		}
+		for name, args := range reads {
+			t.Run(name, func(t *testing.T) {
+				r := rig(t)
+				r.Env["ENVOY_TOKEN"] = "reader-token"
+				if c := rigEnvoy(t, r, "omp", "", args...); c.exit != 0 {
+					t.Fatalf("exit %d, %q; want the listener's answer", c.exit, c.stderr)
+				}
+				if got := len(r.Listener.Requests()); got != 1 || len(r.Broker.Sessions()) != 0 {
+					t.Errorf("%d listener requests and trades %q; want one read and no trade", got, r.Broker.Sessions())
+				}
+			})
+		}
+	})
+	t.Run("control: the same caller with its session", func(t *testing.T) {
+		r := rig(t)
+		delete(r.Env, "ENVOY_TEST_DETECTION")
+		r.Env["OMP_SESSION_ID"] = sessionA
+		if c := send(t, r, "omp", sessionB); c.exit != 0 {
+			t.Fatalf("exit %d, %q", c.exit, c.stderr)
+		}
+		if sent := requestBody(t, r.Requests("/v1/messages/send")[0].Body); sent["source_session"] != sessionA {
+			t.Errorf("send body %v; want source_session %s", sent, sessionA)
+		}
+	})
+}
+
+func mergedCalls(groups ...map[string][]string) map[string][]string {
+	all := map[string][]string{}
+	for _, group := range groups {
+		maps.Copy(all, group)
+	}
+	return all
+}
+
+func TestCommandBroadcastUnknownStepIsRecoveredBySessionSend(t *testing.T) {
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", wholeList(sessionB, sessionC))
+	r.Listener.Script(http.MethodPost, "/v1/messages/send",
+		listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`},
+		listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`})
+	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
+	keyC := uuid.NewSHA1(uuid.MustParse(invocation), []byte(sessionC)).String()
+	recovery := "envoy session send " + sessionC + " --idempotency-key " + keyC
+	broadcast := []string{"session", "broadcast", "--message-file", "-", "--invocation-id", invocation}
+	problem := expectFailure(t, rigEnvoy(t, r, "omp", "hello", append(broadcast, "--json")...), outcomeUnknown, "BROADCAST_INCOMPLETE")
+	steps, _ := json.Marshal(problem["steps"])
+	if want := `{"applied":"unknown","key":"` + keyC + `","step":"` + sessionC + `"}`; !strings.Contains(string(steps), want) {
+		t.Errorf("steps %s; want %s", steps, want)
+	}
+	if hint, _ := problem["hint"].(string); !strings.Contains(hint, recovery) {
+		t.Errorf("hint %q does not name %q", hint, recovery)
+	}
+	text := rigEnvoy(t, r, "omp", "hello", broadcast...)
+	if text.exit != outcomeUnknown || text.stdout != "" || !strings.Contains(text.stderr, "Step "+sessionC+": applied unknown (key "+keyC+")\n") || !strings.Contains(text.stderr, recovery) {
+		t.Errorf("text: exit %d, stdout %q, stderr %q; want exit %d, the step's key and %q", text.exit, text.stdout, text.stderr, outcomeUnknown, recovery)
+	}
+	sends := r.Requests("/v1/messages/send")
+	var lastToC []byte
+	for _, request := range sends {
+		if requestBody(t, request.Body)["target_session"] == sessionC {
+			lastToC = request.Body
+		}
+	}
+	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-2","recipient":"` + sessionC + `","state":"connected"}`})
+	if c := rigEnvoy(t, r, "omp", "hello", "session", "send", sessionC, "--message-file", "-", "--idempotency-key", keyC, "--json"); c.exit != 0 {
+		t.Fatalf("the recovering send: exit %d, %q", c.exit, c.stderr)
+	}
+	after := r.Requests("/v1/messages/send")
+	if len(after) != len(sends)+1 {
+		t.Fatalf("the recovering send made %d requests; want one", len(after)-len(sends))
+	}
+	recovered, _ := json.Marshal(requestBody(t, after[len(sends)].Body))
+	original, _ := json.Marshal(requestBody(t, lastToC))
+	if string(recovered) != string(original) {
+		t.Errorf("the recovering send's body %s differs from the broadcast's write %s; the listener keeps one key only for the same inputs", recovered, original)
+	}
+	before := len(r.Listener.Requests())
+	old := rigEnvoy(t, r, "omp", "hello", append(broadcast, "--idempotency-key", keyC)...)
+	if old.exit != 2 || old.stdout != "" || !strings.Contains(old.stderr, "idempotency-key") || len(r.Listener.Requests()) != before {
+		t.Errorf("broadcast --idempotency-key: exit %d, stdout %q, stderr %q, %d new requests; want exit 2 before any request", old.exit, old.stdout, old.stderr, len(r.Listener.Requests())-before)
+	}
+}
+
+func socketVerdict(t *testing.T, answer agentsockettest.Answer) *agentsocket.Error {
+	t.Helper()
+	s := agentsockettest.New(t)
+	s.Script(http.MethodGet, "/session", answer)
+	_, err := agentsocket.New(agentsocket.Options{Path: s.Path, Timeout: envoyopstest.SocketBound}).Session(t.Context())
+	var refusal *agentsocket.Error
+	if !errors.As(err, &refusal) {
+		t.Fatalf("agentsocket read %d %s as %v; want a refusal", answer.Status, answer.Body, err)
+	}
+	t.Logf("agentsocket reads %d %s as %s with retryable %t", answer.Status, answer.Body, refusal.Code, refusal.Retryable)
+	return refusal
+}
+
+func TestCommandSocketRefusesTheSession(t *testing.T) {
+	for _, tc := range []struct {
+		code, reason string
+		status       int
+	}{
+		{"refused", "Envoy refuses the address subagent~QQ~task", http.StatusForbidden},
+		{"not_connected", "Envoy does not answer", http.StatusServiceUnavailable},
+	} {
+		answer := agentsockettest.Answer{Status: tc.status, Body: `{"code":"` + tc.code + `","error":"` + tc.reason + `"}`}
+		verdict := socketVerdict(t, answer)
+		if tc.code == "refused" && verdict.Retryable {
+			t.Errorf("agentsocket marks a 403 refused retryable; a second try cannot help")
+		}
+		for name, args := range map[string][]string{
+			"session send":        {"session", "send", sessionB, "--message-file", "-", "--json"},
+			"topic publish":       {"topic", "publish", topic, "--message-file", "-", "--json"},
+			"topic follow":        {"topic", "follow", topic, "--json"},
+			"session view --self": {"session", "view", "--self", "--json"},
+		} {
+			t.Run(tc.code+"/"+name, func(t *testing.T) {
+				r := envoyopstest.New(t).WithSocket(t, "", answer)
+				scriptMessages(r)
+				r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: `{"added":["` + topic + `"],"already":[],"refused":[],"warnings":[]}`})
+				problem := expectFailure(t, rigEnvoy(t, r, "omp", "hello", args...), 1, tc.code)
+				if detail, _ := problem["detail"].(string); !strings.Contains(detail, tc.reason) || problem["status"] != float64(tc.status) || problem["applied"] != "no" {
+					t.Errorf("problem %v; want status %d, applied no and Envoy's reason %q", problem, tc.status, tc.reason)
+				}
+				if retryable, given := problem["retryable"].(bool); !given || retryable != verdict.Retryable {
+					t.Errorf("problem %v; want retryable %t, as agentsocket decides for this answer", problem, verdict.Retryable)
+				}
+				expectNothingSent(t, r)
+				if got := r.SocketRequests("/subscribe"); len(got) != 0 {
+					t.Errorf("%d subscribe writes; want none", len(got))
+				}
+			})
+		}
+	}
+}
+
+func TestCommandSubscribeRefusedAsInvalid(t *testing.T) {
+	for _, refused := range []string{"notifications.role.example-lead", "notifications.agent." + sessionB} {
+		t.Run(refused, func(t *testing.T) {
+			reason := refused + " is not a topic this session may follow: its mail goes to the role's holder or that agent only"
+			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""))
+			r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Status: http.StatusBadRequest, Body: `{"code":"invalid","error":"` + reason + `"}`})
+			problem := expectFailure(t, rigEnvoy(t, r, "omp", "", "topic", "follow", refused, "--json"), 1, "invalid")
+			if problem["detail"] != reason || problem["status"] != float64(http.StatusBadRequest) || problem["applied"] != "no" {
+				t.Errorf("problem %v; want the socket's refusal %q as it came, status 400 and applied no", problem, reason)
+			}
+			text := rigEnvoy(t, r, "omp", "", "topic", "follow", refused)
+			if text.exit != 1 || text.stdout != "" || !strings.HasPrefix(text.stderr, "invalid: "+reason+"\n") {
+				t.Errorf("text: exit %d, stdout %q, stderr %q; want exit 1 and the socket's refusal", text.exit, text.stdout, text.stderr)
+			}
+			if got := r.SocketRequests("/subscribe"); len(got) != 2 {
+				t.Errorf("%d subscribe writes; want one for each call", len(got))
+			}
+			expectNothingSent(t, r)
+		})
+	}
+}
+
 var scenarioVariables = []string{
 	"PATH", "HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
 	"ENVOY_URL", "ENVOY_TOKEN", "ENVOY_AGENT_SOCKET", "ENVOY_AGENT_SOCKET_KIND", "ENVOY_MACHINE_ID", "ENVOY_TEST_ANCESTRY",
-	"ENVOY_TEST_SOCKET_TIMEOUT", "OMP_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "DISPATCH_SESSION_ID", "AGENT_SECRETS_SESSION",
+	"ENVOY_TEST_SOCKET_TIMEOUT", "ENVOY_TEST_DETECTION", "OMP_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "DISPATCH_SESSION_ID", "AGENT_SECRETS_SESSION",
 }
 
 func envoyExit(ts *testscript.TestScript, neg bool, args []string) {

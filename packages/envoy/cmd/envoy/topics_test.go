@@ -28,7 +28,8 @@ import (
 // listenerclient's broker route look up (cipherclient.MachineIdentity from each identity kind,
 // TradeSession, MachineKey, TradeProjects and BrokerURLVar), each found by running the call with
 // an environment that grows until no new name is read; GCE_METADATA_HOST, which the metadata
-// identity reads from the process; and each name cmd/envoy itself passes to Settings.Lookup.
+// identity reads from the process; each name cmd/envoy itself passes to Settings.Lookup; and each
+// name envoyops passes to its Config.Lookup.
 func TestHelpEnvironmentNamesWhatTheCommandReads(t *testing.T) {
 	environment := callWith(migration, "help", "environment")
 	if environment.exit != 0 || environment.stderr != "" {
@@ -44,7 +45,8 @@ func TestHelpEnvironmentNamesWhatTheCommandReads(t *testing.T) {
 // TestEnvironmentTopicCheckControls shows that each part of the environment check can fail: the
 // search reaches a variable read only behind two others, the comparison names a read variable the
 // topic leaves out and a row of a variable nothing reads, and the source scan finds a literal and
-// a constant passed to Settings.Lookup but not a flag lookup.
+// a constant passed to Settings.Lookup and a literal passed to a Config.Lookup, but not a flag
+// lookup.
 func TestEnvironmentTopicCheckControls(t *testing.T) {
 	planted := func(lookup func(string) (string, bool)) {
 		if dir, _ := lookup("PLANTED_DIR"); filepath.IsAbs(dir) {
@@ -70,7 +72,7 @@ func TestEnvironmentTopicCheckControls(t *testing.T) {
 
 	dir := t.TempDir()
 	source := "package main\n\nconst plantedVariable = \"PLANTED_CONSTANT\"\n\n" +
-		"func f() {\n\tsettings.Lookup(\"PLANTED_LITERAL\")\n\tprogram.Settings.Lookup(plantedVariable)\n\tcmd.Flags().Lookup(\"json\")\n}\n"
+		"func f() {\n\tsettings.Lookup(\"PLANTED_LITERAL\")\n\tprogram.Settings.Lookup(plantedVariable)\n\to.config.Lookup(\"PLANTED_CONFIG\")\n\tcmd.Flags().Lookup(\"json\")\n}\n"
 	if err := os.WriteFile(filepath.Join(dir, "leaf.go"), []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +80,7 @@ func TestEnvironmentTopicCheckControls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"PLANTED_CONSTANT", "PLANTED_LITERAL"}; !slices.Equal(names, want) {
+	if want := []string{"PLANTED_CONFIG", "PLANTED_CONSTANT", "PLANTED_LITERAL"}; !slices.Equal(names, want) {
 		t.Errorf("the source scan found %q, want %q", names, want)
 	}
 	t.Logf("caught: %s; %s; %s", strings.Join(missing, ""), strings.Join(extra, ""), strings.Join(names, " "))
@@ -128,12 +130,14 @@ func variablesTheCommandReads(t *testing.T) map[string]bool {
 		_ = get(cipherclient.BrokerURLVar)
 	}, candidates, starts...))
 	read[googleidentity.MetadataHostVar] = true
-	names, err := settingsLookups(testcheckout.In(t, "."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range names {
-		read[name] = true
+	for _, dir := range []string{".", "../../envoyops"} {
+		names, err := settingsLookups(testcheckout.In(t, dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			read[name] = true
+		}
 	}
 	return read
 }
@@ -283,9 +287,9 @@ func settingsLookup(fun ast.Expr) bool {
 	}
 	switch receiver := selector.X.(type) {
 	case *ast.Ident:
-		return receiver.Name == "settings"
+		return receiver.Name == "settings" || receiver.Name == "config"
 	case *ast.SelectorExpr:
-		return receiver.Sel.Name == "Settings"
+		return receiver.Sel.Name == "Settings" || receiver.Sel.Name == "config"
 	}
 	return false
 }

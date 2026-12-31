@@ -70,6 +70,8 @@ go_library(
 go_binary(
     name = "envoy",
     embed = [":envoy_lib"],
+    pure = "on",
+    race = "off",
     visibility = ["//visibility:public"],
 )
 
@@ -79,6 +81,8 @@ go_binary(
     testonly = True,
     embed = [":envoy_lib"],
     gotags = ["testhooks"],
+    pure = "on",
+    race = "off",
 )
 
 # keep
@@ -86,6 +90,8 @@ go_binary(
     name = "envoy_test_natsprobe",
     testonly = True,
     srcs = ["testdata/natsprobe/main.go"],
+    pure = "on",
+    race = "off",
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
 )
 
@@ -157,6 +163,8 @@ _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
     ":envoy_test_serverprobe",
     ":go_files",
     "//packages/envoy/clikit:go_files",
+    "//packages/envoy/envoyops:go_files",
+    "//packages/envoy/envoyops/envoyopstest/seam:go_files",
 ]
 
 # keep
@@ -177,6 +185,7 @@ go_test(
         "migration_test.go",
         "slack_test.go",
         "source_test.go",
+        "startup_test.go",
         "topics_test.go",
     ],
     args = [

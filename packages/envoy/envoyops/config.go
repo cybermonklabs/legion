@@ -2,10 +2,7 @@ package envoyops
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
-	"strings"
 
 	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/envoysettings"
@@ -82,7 +79,7 @@ func ViewConfig(config Config) (ConfigView, error) {
 		Path:    s.Path,
 		Enabled: s.Enabled,
 		URL:     optional(s.URL),
-		Bearer:  BearerView{Source: optional(s.BearerSource), Kind: bearerKind(s)},
+		Bearer:  BearerView{Source: optional(s.BearerSource), Kind: s.BearerKind},
 		Seed:    s.SeedKind,
 		Session: sessionView(agentsession.Detect(config.Lookup, config.Ancestry)),
 		Reason: ConfigReason{
@@ -94,36 +91,6 @@ func ViewConfig(config Config) (ConfigView, error) {
 		},
 	}
 	return view, nil
-}
-
-func bearerKind(s envoysettings.Settings) string {
-	switch s.BearerSource {
-	case "ENVOY_TOKEN_FILE":
-		return "file"
-	case "ENVOY_TOKEN":
-		return "literal"
-	case "envoy.token":
-		data, err := os.ReadFile(s.Path)
-		if err != nil {
-			return "literal"
-		}
-		var file struct {
-			Envoy struct {
-				Token string `json:"token"`
-			} `json:"envoy"`
-		}
-		if json.Unmarshal(data, &file) != nil {
-			return "literal"
-		}
-		switch {
-		case file.Envoy.Token == "":
-			return "empty"
-		case strings.HasPrefix(file.Envoy.Token, "!"):
-			return "command"
-		}
-		return "literal"
-	}
-	return "none"
 }
 
 func sessionView(d agentsession.Detection) SessionView {
