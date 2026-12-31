@@ -7,6 +7,13 @@ title: Background loops
 Do not block in a handler or callback of a process's shared PostgreSQL listener.
 The goroutine that runs them also reads and pings the listener's connection, so a wait in a handler or in the callback of a new connection delays every notification on every channel of that listener, and a long wait holds off the ping that finds a half-open connection.
 
+Each process reads every 50 ms how far the event log has come, and wakes its own readers of the log.
+A notification can be lost, and every transaction that sends one takes the same lock at its commit, so a reader of the log must not depend on one.
+Register a new reader of the log on the process's shared listener for `events.EventsChannel`, which that wake signals, instead of giving it a listener of its own.
+That wake follows a safe horizon that only the wake reads, so a loop that stores a cursor also asks for another pass itself while `Horizon.HeldBack` says that its own horizon is held back.
+The wake also repeats with nothing new to read, for as long as an open write holds that horizon back or the search queue holds a row, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
+A read that says whether an open write still holds the log back costs PostgreSQL several times what the plain read does, so once a write has held it back for 250 ms, the process makes it every 250 ms only.
+
 A transaction takes an event's id before it commits, so events do not become visible in the order of their ids.
 A loop that follows the event log with a cursor must move it only up to the safe horizon (`events.Horizon`), or it can pass an event that commits later and never read it.
 The horizon is right only if each writer takes its transaction id before its insert draws the event's id, so the migration runner takes one before a transactional migration's first statement.
@@ -35,6 +42,9 @@ After its first pass, it picks no event or suggestion that is younger than its `
 The check states settler takes a lease for each issue instead of one for the loop, so that two processes can settle different issues at once.
 A `test` handoff does not wait for that settler, because Dispatch stores a `503 CHECK_STATES_UNSETTLED` under the request's `Idempotency-Key`: every retry with the key would get the refusal until the key expires.
 The handoff stores no serial of the check states either, because results that the tester just recorded can still change those states.
+The tester wait notices take no lease either: a pass writes an issue's notices under the issue's owner lock, after it reads there which reports have no notice yet, and a notice's delivery intent carries the report's own dedupe id, so two processes, a restart or a pass tried again send each notice once.
+Passes run about a minute apart, so a notice comes at most about a minute after the report's ten minutes have passed; a report's age comes from its own `received_at`, which each write of a report sets, an import's and an earlier build's included, and which a report that waited across the release takes back from its acceptance event or from the handoff an import converted it from.
+Each issue waits at most five seconds for its turn at the owner lock, and the issues go in a new order each pass, so an issue whose lock another writer holds delays the others by no more and gets its notice on a later pass; the notices themselves are written under the pass's deadline of a minute.
 The deploy fan-out also scans on a timer, because a pass that failed, or a deploy whose notification reached no process, would otherwise wait for the next deploy, restart or listener reconnect.
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
@@ -85,11 +95,15 @@ A command that parses or writes documents must install the store's block schema,
 The write of a page locks the cursors of the Legion facts and reads them again, because a reset that deletes them with the event log can come between the page's reads and its write.
 The positions of the old log would otherwise stand above the ids that the new log gives out, and the consumer would pass over those events.
 So a reset of `events` must delete the rows of `issue_facts_cursor`, `issue_facts`, `issue_facts_computed` and `issue_filings` too, in the same transaction or after it.
-The lock is SHARE ROW EXCLUSIVE, because it must conflict with a reset's delete and with another page's write, and not with the read of `CursorAge`.
+The lock is SHARE ROW EXCLUSIVE, because it must conflict with a reset's delete and with another page's write, and not with a plain read of the cursors.
 The moment at which a page last found two stamped builds serving is a row too, so that a process that starts later judges its own build's records against the same moment.
 Any event of an issue can move its Legion facts, whatever the type, because the session title that an event's actor carries can decide whether the issue has Legion phase work.
+A pass has PostgreSQL plan the probe for an event that no pass has read each time anew: the plan that a prepared statement settles on expects events above any position, so at the end of the log it would scan the whole log.
 
 The Legion facts and filings write their changes to `delivery_changes_pending` and not to the change log, because an insert into the log holds the log's lock to its commit, and a long write of facts would make the delivery intake wait.
+A move of those changes into the log only tries the log's lock, so that a reader or a start never stands behind the open write of another owner.
+One mover for each process (`delivery.ChangeMover`) then waits for the lock on behalf of all its readers, so that a long write costs one connection and not one for each reader.
+Neither the live pages nor the Legion facts wait for that move.
 
 A missing row of the delivery change log is no proof of a lost change, because retention deletes old rows.
 `delivery.CursorLost` therefore counts a missing row as a loss only when the row was younger than `ChangeRetention`, or when no read has reached the end of the log for longer than that.

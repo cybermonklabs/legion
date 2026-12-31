@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -60,6 +61,10 @@ func (s *InvalidLoadOnceStore) LoadDocument(ctx context.Context, room string) (d
 		return docs.LoadedDocument{}, fmt.Errorf("%w: decode live document: the history this test stored does not decode", docs.ErrDocumentUnloadable)
 	}
 	return s.VersionedStore.LoadDocument(ctx, room)
+}
+
+func (s *InvalidLoadOnceStore) RebuildSource(context.Context, string) (docs.RebuildSource, error) {
+	return docs.RebuildSource{Refused: errors.New("the history this test stored does not decode")}, nil
 }
 
 func (s *InvalidLoadOnceStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (docs.LoadedDocument, error) {

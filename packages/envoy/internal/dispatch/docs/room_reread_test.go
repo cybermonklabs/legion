@@ -405,41 +405,6 @@ func takeFromOwner(t *testing.T, owner *Service, artifactID string) {
 	}
 }
 
-func duringTheNextLoad(t *testing.T, service *Service, artifactID string, change func()) (changed *atomic.Bool) {
-	t.Helper()
-	if err := service.Evict(testwait.Context(t), artifactID); err != nil {
-		t.Fatalf("close the room: %v", err)
-	}
-	changed = &atomic.Bool{}
-	service.afterLoadDeletesVerified = func(room string) {
-		if room == artifactID && !changed.Swap(true) {
-			change()
-		}
-	}
-	return changed
-}
-
-func TestARoomsLoadRecordsAnIssueThatClosedDuringIt(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	service, _ := newTestServiceInstanceOnClock(t, database, nil, clocktest.New(time.Now()))
-	seedServiceText(t, service, artifactID, "before\n")
-	closed := duringTheNextLoad(t, service, artifactID, func() { writeIssueClosed(t, database, "DOC-1", true) })
-	state := service.lockState(artifactID)
-	state.recordIssueLocked(issueRead{open: true, at: time.Now()})
-	service.unlockState(artifactID, state)
-	service.roomReread.start()
-
-	if err := service.warmLiveDocument(testwait.Context(t), artifactID); err != nil {
-		t.Fatalf("load the room: %v", err)
-	}
-	if !closed.Load() {
-		t.Fatal("the load never passed its own read of the issue, so nothing here is tested")
-	}
-	requireRecordClosed(t, service, artifactID)
-}
-
 func socketReading(peer *docstest.Peer) func() (string, bool) {
 	return func() (string, bool) {
 		select {

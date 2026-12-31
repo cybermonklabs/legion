@@ -44,15 +44,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			ImportPushes(appCtx.Architecture()).CountOutcomes(outcomes).ReadWithoutApp(intakeGitHub)
 		reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 		slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
-		if boot.ReconcileAtStart {
-			reconcile.FirstPassAtStart()
-		}
-		if boot.DeliveryReconcileInterval > 0 {
-			reconcile.TickEvery(boot.DeliveryReconcileInterval)
-		}
-		if boot.ParentPullRequestReadEvery > 0 {
-			reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
-		}
+		reconcile.TickEvery(boot.DeliveryReconcileInterval)
+		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional, cievidence.CopiesStream)
 		if err != nil {
 			slog.Error("dispatch: open the CI repair step", "error", err)
@@ -62,7 +55,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			reconcile.WithCIRepair(repair)
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
-		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
+		runner.startJob(jobDeliveryReconcile, func() {
+			boot.beforeDeliveryReconcile(ctx, reconcile, leases.jobs[jobDeliveryReconcile])
+			reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile])
+		})
 	}
 	runner.startJob(jobDeployFanOut, func() {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)

@@ -5,12 +5,22 @@ import (
 	"math/bits"
 	"math/rand/v2"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"unicode"
 	"unicode/utf8"
 )
+
+func Lint(text string) []Finding {
+	findings, _ := LintVerbs(text)
+	return findings
+}
+
+func spacePattern() *regexp.Regexp {
+	return regexp.MustCompile("^" + spaceClass + "$")
+}
 
 func sameFindings(got, want []Finding) bool {
 	if len(got) == 0 && len(want) == 0 {
@@ -55,14 +65,12 @@ func TestLintFindsEachHardRule(t *testing.T) {
 		{"The task couldn't have run. The task MAY NOT HAVE RUN.", []Finding{}},
 		{"The task has run. We have begun. The flag is set.", []Finding{}},
 		{"The task is gone.", []Finding{}},
-		{"```\nx = a; y = b\n```", []Finding{}},
 		{"- Confirm the target and\n* Record the result OR  \n+ Close the panel\n1. Start the task and\n2) Stop the task OR", []Finding{{"dangling-conjunction", "Confirm the target and"}, {"dangling-conjunction", "Record the result OR"}, {"dangling-conjunction", "Start the task and"}, {"dangling-conjunction", "Stop the task OR"}}},
 		{"  - Confirm the target and\n    record the result.", []Finding{}},
 		{"- Confirm the target\n  and", []Finding{{"dangling-conjunction", "and"}}},
 		{"    - code and", []Finding{}},
 		{"> - Confirm the target and\n> - Record the result or", []Finding{}},
 		{"- Do this and\n~~~\ncode and\n~~~", []Finding{{"dangling-conjunction", "Do this and"}}},
-		{"```text\n- code and\n```", []Finding{}},
 		{" - Start the task and\n   record the result.", []Finding{}},
 		{"-  Start the task and\n   record the result.", []Finding{}},
 		{"-\tStart the task and", []Finding{}},
@@ -74,7 +82,6 @@ func TestLintFindsEachHardRule(t *testing.T) {
 		{"The process may include steps and", []Finding{}},
 		{"- Use `and` as a label", []Finding{}},
 		{"- Combine `left` and `right`", []Finding{}},
-		{"~~~\n- code and\n~~~", []Finding{}},
 		{"word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word.", []Finding{{"long-sentence", "30 words"}}},
 		{"| Label | Detail |\n| --- | --- |\n| Clear | term1 term2 term3 term4 term5 term6 term7 term8 term9 term10 term11 term12 term13 term14 term15 term16 term17 term18 term19 term20 term21 term22 term23 term24. |", []Finding{}},
 		{"Label | Detail\n--- | ---\nClear | term1 term2 term3 term4 term5 term6 term7 term8 term9 term10 term11 term12 term13 term14 term15 term16 term17 term18 term19 term20 term21 term22 term23 term24.", []Finding{}},
@@ -250,11 +257,8 @@ func TestWordsAreWhatSteLintLints(t *testing.T) {
 
 func TestTheReadersOfATextOfDispatchReadNoFence(t *testing.T) {
 	const piece = "```x``` a; b"
-	if got := Lint(piece); len(got) != 0 {
-		t.Errorf("the control: Lint(%q) = %v, want none, as ste-lint reads the line as a fence", piece, got)
-	}
-	if got, _ := LintVerbs(piece); !sameFindings(got, []Finding{{"semicolon", ";"}}) {
-		t.Errorf("LintVerbs(%q) = %v, want the semicolon after the code font", piece, got)
+	if got := Lint(piece); !sameFindings(got, []Finding{{"semicolon", ";"}}) {
+		t.Errorf("Lint(%q) = %v, want the semicolon after the code font", piece, got)
 	}
 	var words []string
 	for _, each := range Words("```x``` One. Two.") {

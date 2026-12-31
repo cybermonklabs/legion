@@ -18,8 +18,6 @@ const (
 	ReadRefused  = "refused"
 )
 
-var ReadOutcomes = []string{ReadRecorded, ReadRefused}
-
 type RunKey struct {
 	Repository     string
 	RunID, Attempt int64

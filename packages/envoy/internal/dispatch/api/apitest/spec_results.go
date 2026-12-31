@@ -155,6 +155,8 @@ type SpecGitHub struct {
 	Mu             sync.Mutex
 	Files          map[string]map[string]string
 	Workflows      map[string]map[string]string
+	TokenAnswer    http.HandlerFunc
+	TokenExpires   string
 	FilesStatus    int
 	WorkflowStatus int
 	Truncated      bool
@@ -172,9 +174,13 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","checks":"read"}}`)
 	})
-	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		if g.TokenAnswer != nil {
+			g.TokenAnswer(w, r)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprint(w, `{"token":"ghs_fake_77","expires_at":"2099-01-01T00:00:00Z"}`)
+		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, cmp.Or(g.TokenExpires, "2099-01-01T00:00:00Z"))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
 		githubtest.Unexpected(t, w, r)
