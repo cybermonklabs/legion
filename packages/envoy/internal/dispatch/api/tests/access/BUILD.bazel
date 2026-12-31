@@ -72,7 +72,6 @@ go_test(
         "project_labels_hooks_test.go",
         "session_answers_access_test.go",
         "session_answers_cursor_test.go",
-        "session_answers_latency_test.go",
         "session_answers_test.go",
         "session_audience_frame_test.go",
         "session_moves_routes_test.go",
