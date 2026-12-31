@@ -313,6 +313,7 @@ func TestAHelperOnARequestPoolReadsUnderTheSearchsViewer(t *testing.T) {
 	deps := *api.ServerDepsForTest(w.served)
 	deps.Store = storetest.Request(t, w.database)
 	served := testserver.DirectServer(deps)
+	served.MeaningArmsAcquire = time.Minute
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"PHRQ"}})
 	exporting, err := deps.Store.Pool.Snapshot(ctx)
 	if err != nil {

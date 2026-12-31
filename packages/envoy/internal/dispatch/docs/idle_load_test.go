@@ -63,6 +63,60 @@ func TestAWriteOutwaitsASlowDocumentLoad(t *testing.T) {
 	}
 }
 
+type slowSourceStore struct {
+	VersionedStore
+	beforeSource func()
+}
+
+func (s *slowSourceStore) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
+	s.beforeSource()
+	return s.VersionedStore.RebuildSource(ctx, room)
+}
+
+func TestARebuildOutwaitsASlowReadOfItsStoredUpdates(t *testing.T) {
+	t.Parallel()
+	const bound = 400 * time.Millisecond
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Saved.\n")
+	appendUpdates(t, NewPgVersioned(database), artifactID, newProofHistory(t, 1).write("One.\n"))
+	impatient := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
+	})
+	service, held, _ := newUnloadableService(t, impatient)
+	versioned := held.pgVersioned()
+	reads := 0
+	held.VersionedStore = &slowSourceStore{VersionedStore: versioned, beforeSource: func() {
+		reads++
+		release := holdRoomsPool(t, versioned)
+		testcleanup.Add(t, release)
+		time.AfterFunc(3*bound, release)
+	}}
+	held.broken.Store(true)
+	var report RebuildReport
+	began := time.Now()
+	err := joinedWrite(service, func(ctx context.Context) error {
+		var err error
+		report, _, err = service.RebuildDocument(ctx, artifactID, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
+		if err != nil {
+			return err
+		}
+		return requireIdleBound(ctx, "400ms")
+	})
+	if reads != 1 {
+		t.Fatalf("the rebuild read its stored updates %d times, want 1", reads)
+	}
+	if err != nil {
+		t.Fatalf("a rebuild whose stored updates waited %s for a connection: %v, want it rebuilt", 3*bound, err)
+	}
+	if took := time.Since(began); took < 3*bound {
+		t.Fatalf("the rebuild took %s, want it to wait %s for its stored updates", took, 3*bound)
+	}
+	requireSource(t, report, FromStoredUpdates, 1)
+	if text, err := service.Text(context.Background(), artifactID); err != nil || text != "One.\n" {
+		t.Fatalf("the rebuilt document reads %q (%v), want %q", text, err, "One.\n")
+	}
+}
+
 func TestATableEditOutwaitsTheLoadThatFollowsItsEarlyCheck(t *testing.T) {
 	t.Parallel()
 	const held = 1200 * time.Millisecond
