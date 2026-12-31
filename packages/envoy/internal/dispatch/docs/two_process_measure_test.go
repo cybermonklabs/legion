@@ -12,6 +12,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -124,7 +125,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			pageTypes := func() {
 				t.Helper()
 				if c.pageRetypes == takenBack {
-					_, update = peerEdit(t, room, replaceRun(agentsText, "Second."))
+					update = transactedEdit(t, room, replaceRun(agentsText, "Second."))
 				}
 				if err := crdt.ApplyUpdateV1(room, update, pageOrigin); err != nil {
 					t.Fatalf("the page's edit: %v", err)
@@ -157,30 +158,30 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			}
 			switch c.pageRetypes {
 			case awaited:
-				_, update = peerEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob."))
+				update = transactedEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob."))
 			case awaitedBold:
-				_, update = peerEdit(t, agent.srv.GetDoc(document), boldBlock(t, agentsText))
+				update = transactedEdit(t, agent.srv.GetDoc(document), boldBlock(t, agentsText))
 			case awaitedRemoval:
-				_, update = peerEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, "Second."))
+				update = transactedEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, "Second."))
 			case commented:
-				_, update = peerEdit(t, room, commentOn("First."))
+				update = transactedEdit(t, room, commentOn("First."))
 			case awaitedID:
-				_, update = peerEdit(t, agent.srv.GetDoc(document), setLastHeadingID("agents-plan"))
+				update = transactedEdit(t, agent.srv.GetDoc(document), setLastHeadingID("agents-plan"))
 			case replacedID:
 				agentsRoom := agent.srv.GetDoc(document)
-				_, first := peerEdit(t, agentsRoom, setLastHeadingID("agents-plan"))
+				first := transactedEdit(t, agentsRoom, setLastHeadingID("agents-plan"))
 				if err := crdt.ApplyUpdateV1(agentsRoom, first, "peer"); err != nil {
 					t.Fatalf("the first id of the agent's heading: %v", err)
 				}
 				waitForLandedAppends(t, agent, document)
 				readStored()
-				_, update = peerEdit(t, agentsRoom, setLastHeadingID("agents-plan-2"))
+				update = transactedEdit(t, agentsRoom, setLastHeadingID("agents-plan-2"))
 			case derived:
-				_, update = peerEdit(t, room, func(tree *pmdoc.Node) *pmdoc.Node { return labelOrderedListItems(setHeadingID("plan")(tree)) })
+				update = transactedEdit(t, room, func(tree *pmdoc.Node) *pmdoc.Node { return labelOrderedListItems(setHeadingID("plan")(tree)) })
 			case retyped:
 				update = retypeRunAsPeer(t, room, retyped)
 			case retypedWithID:
-				_, id := peerEdit(t, room, setHeadingID("plan"))
+				id := transactedEdit(t, room, setHeadingID("plan"))
 				merged, err := crdt.MergeUpdatesV1(retypeRunAsPeer(t, room, retyped), id)
 				if err != nil {
 					t.Fatalf("join the page's two edits: %v", err)
@@ -295,6 +296,26 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 	}
 }
 
+func transactedEdit(t *testing.T, room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) []byte {
+	t.Helper()
+	page := crdt.New()
+	if err := crdt.ApplyUpdateV1(page, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
+		t.Fatalf("open the page's document: %v", err)
+	}
+	tree, err := treeOf(page)
+	if err != nil {
+		t.Fatalf("read the page's document: %v", err)
+	}
+	fragment := page.GetXmlFragment(fragmentName)
+	update := docspeer.Transact(page, func(txn *crdt.Transaction) {
+		err = pmdoc.Update(txn, fragment, edit(tree))
+	})
+	if err != nil {
+		t.Fatalf("edit the page's document: %v", err)
+	}
+	return update
+}
+
 func setLastHeadingID(id string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		setHeadingID(id)(&pmdoc.Node{Children: tree.Children[len(tree.Children)-1:]})
@@ -330,7 +351,7 @@ func TestAnUpdateIsAPersonsWhereItHoldsWhatNoPageWritesByItself(t *testing.T) {
 		"the labels of the list": {edit: labelOrderedListItems},
 	} {
 		room, _ := peerEdit(t, documentOf(t, "## Plan\n\nFirst.\n\n1. One\n2. Two\n"), setHeadingID("old"))
-		_, edited := peerEdit(t, room, c.edit)
+		edited := transactedEdit(t, room, c.edit)
 		if got := wroteTextOrBlock(edited); got != c.measured {
 			t.Errorf("%s: puts in text or a block = %v, want %v", name, got, c.measured)
 		}
