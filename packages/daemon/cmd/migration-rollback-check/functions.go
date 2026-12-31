@@ -257,7 +257,7 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		functions.read(tree, files[name])
 		tables.read(tree)
 	}
-	base := maps.Clone(tables.columns)
+	base := map[tableColumn]bool{}
 	type pair struct {
 		function *schemaFunction
 		column   column
