@@ -90,6 +90,7 @@ import {
   switchMessageInput,
   useSessionSwitch,
 } from "./use-session-switch";
+import { useTakeBack } from "./use-take-back";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
 type Presence = AgentStreamStatus | "not-listed" | "silent";
@@ -491,6 +492,7 @@ export function AgentConversationPage({
   const switchPending =
     sessionSwitch.pending ||
     (switchWrite.isPending && switchWrite.variables?.session === sessionId);
+  const { ask: takeBack, dialog: takeBackDialog } = useTakeBack(sessionId, conversation);
   const presence = shown === undefined ? undefined : STATUS[shown];
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   const footerRef = useRef<HTMLDivElement>(null);
@@ -656,6 +658,7 @@ export function AgentConversationPage({
           stored={stored.data}
           storedPending={stored.isPending}
           streamStatus={status}
+          takeBack={status === "live" ? takeBack : undefined}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>
@@ -790,6 +793,7 @@ export function AgentConversationPage({
           ) : null}
         </div>
       </SubagentOpener.Provider>
+      {front ? takeBackDialog : null}
       <LiveAnnouncer {...announcement} />
     </div>
   );

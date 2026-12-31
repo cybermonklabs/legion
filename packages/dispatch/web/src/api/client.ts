@@ -600,6 +600,18 @@ export function agentSettingRequest(
   );
 }
 
+export function agentRewindRequest(
+  sessionID: string,
+  input: Body<"/api/v2/agents/{session_id}/rewinds", "post">
+) {
+  return writeRequest(
+    "post",
+    "/api/v2/agents/{session_id}/rewinds",
+    { session_id: sessionID },
+    input
+  );
+}
+
 export function interruptRequest(
   sessionID: string,
   input: Body<"/api/v1/agents/{session_id}/interrupts", "post">

@@ -7291,6 +7291,145 @@ const MID_TURN = [
   assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Working", undefined, true),
 ];
 
+interface RewindAsk {
+  readonly cursor: string;
+  readonly seq: number;
+}
+
+function acpUserFrame(seq: number, text: string, takeBackCursor?: string, id = "sami") {
+  const frame = userFrame(seq, Date.parse("2026-12-31T09:00:00Z") + seq, text);
+  return {
+    ...frame,
+    message: {
+      ...frame.message,
+      author: { id, kind: "user" },
+      ...(takeBackCursor === undefined ? {} : { takeBackCursor }),
+    },
+  } as const satisfies AgentStreamFrame;
+}
+
+function takeBackButtons(): HTMLElement[] {
+  return within(screen.getByTestId("agent-thread")).queryAllByRole("button", { name: "Take back" });
+}
+
+function takeBackDialog(): HTMLElement {
+  return screen.getByRole("dialog", { name: "Take this message back?" });
+}
+
+function renderAConversationToTakeBack(
+  answer: () => Promise<{ outcome: "taken_back" | "refused"; reason?: string }>,
+  messages: AgentConversationRead[] = [],
+  replay: AgentStreamFrame[] = [
+    acpUserFrame(1, "The first message"),
+    acpUserFrame(4, "Delete the old branch", "before:4"),
+    assistantFrame(5, Date.parse("2026-12-31T09:00:00Z") + 5, "It is deleted."),
+    acpUserFrame(7, "And the tag", "before:7", "ana"),
+  ]
+) {
+  const asked: [string, RewindAsk][] = [];
+  spies.push(
+    answerRoute<
+      (session: string, input: RewindAsk) => Promise<{ outcome: string; reason?: string }>
+    >("POST", "/api/v2/agents/*/rewinds").mockImplementation((session, input) => {
+      asked.push([session, input]);
+      return answer();
+    })
+  );
+  const view = renderLiveView({
+    agentState: {},
+    messages,
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay,
+  });
+  return { asked, view };
+}
+
+test("a person takes a message back after the page has said what goes with it", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ outcome: "taken_back" }>();
+  const { asked } = renderAConversationToTakeBack(() => answer.promise);
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  const [first] = takeBackButtons();
+  if (first === undefined) throw new Error("no Take back button");
+  await user.click(first);
+  expect(takeBackDialog().textContent).toContain(
+    "This message and everything after it leave the conversation, also 1 later message from a person. The turn stops. What the agent has changed or sent stays."
+  );
+  expect(asked).toEqual([]);
+
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  expect(asked).toEqual([[SESSION, { cursor: "before:4", seq: 7 }]]);
+  expect(within(takeBackDialog()).getByRole("button", { name: "Taking back…" })).toBeDefined();
+  answer.resolve({ outcome: "taken_back" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+test("Cancel leaves a message where it is", async () => {
+  const user = userEvent.setup();
+  const { asked } = renderAConversationToTakeBack(async () => ({ outcome: "taken_back" }));
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  const last = takeBackButtons()[1];
+  if (last === undefined) throw new Error("no second Take back button");
+  await user.click(last);
+  expect(takeBackDialog().textContent).toContain(
+    "This message and everything after it leave the conversation. The turn stops."
+  );
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(asked).toEqual([]);
+});
+
+const NO_ANSWER_TO_TAKE_BACK = (cause: string) => async () => {
+  throw new ApiError(409, { cause, code: "AGENT_NO_ANSWER", error: "no answer" });
+};
+
+for (const [name, answer, words] of [
+  [
+    "the agent refuses",
+    async () => ({ outcome: "refused", reason: "Somebody else wrote to the agent after that." }),
+    "Somebody else wrote to the agent after that.",
+  ],
+  [
+    "the agent does not answer",
+    NO_ANSWER_TO_TAKE_BACK("timeout"),
+    "The session did not answer. The message may still be taken back.",
+  ],
+  [
+    "no session gets the request",
+    NO_ANSWER_TO_TAKE_BACK("no_responder"),
+    "The request reached no session. Nothing was taken back.",
+  ],
+] as const) {
+  test(`the dialog says why a message is not taken back when ${name}`, async () => {
+    const user = userEvent.setup();
+    const { asked } = renderAConversationToTakeBack(answer);
+    await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+    const [first] = takeBackButtons();
+    if (first === undefined) throw new Error("no Take back button");
+    await user.click(first);
+    await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+    expect((await within(takeBackDialog()).findByRole("alert")).textContent).toBe(words);
+    await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+    await user.click(first);
+    expect(within(takeBackDialog()).queryByRole("alert")).not.toBeInTheDocument();
+    expect(asked).toHaveLength(1);
+  });
+}
+
+test("a message that Dispatch stores can be taken back too, and only while the agent answers", async () => {
+  const frame = acpUserFrame(4, "Delete the old branch", "before:4");
+  const { view } = renderAConversationToTakeBack(
+    async () => ({ outcome: "taken_back" }),
+    [{ message: message("m1", "Delete the old branch"), replies: [] }],
+    [{ ...frame, message: { ...frame.message, dispatchMessageId: "m1" } }]
+  );
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(1));
+  await waitFor(() => expect(screen.getAllByTestId("agent-message-user")).toHaveLength(1));
+  expect(takeBackButtons()).toHaveLength(1);
+  view.respond(false);
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(0));
+});
+
 function composer(): HTMLElement {
   return screen.getByTestId("agent-composer");
 }

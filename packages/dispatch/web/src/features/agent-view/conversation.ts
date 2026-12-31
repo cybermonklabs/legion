@@ -738,13 +738,17 @@ function threadParts(
 }
 
 function userMetadata(
-  { author, state }: AgentStreamMessage,
+  { author, state, takeBackCursor }: AgentStreamMessage,
   viewer: string | undefined
 ): Pick<StreamMessage, "metadata"> {
   const other = author === undefined || isViewer(author, viewer) ? undefined : { actor: author };
-  if (other === undefined && state === undefined) return {};
+  if (other === undefined && state === undefined && takeBackCursor === undefined) return {};
   return {
-    metadata: dispatchMetadata({ author: other, sendStatus: state && sendStateText(state) }),
+    metadata: dispatchMetadata({
+      author: other,
+      sendStatus: state && sendStateText(state),
+      takeBack: takeBackCursor,
+    }),
   };
 }
 
@@ -894,6 +898,7 @@ export function sessionSettingsView(
 
 export interface DispatchTurn {
   readonly dispatchMessageId: string;
+  readonly takeBack?: string | undefined;
   readonly text: string;
   readonly via: "card" | "turn";
 }
@@ -955,10 +960,11 @@ export function dispatchTurns(
   for (const message of state.messages) {
     if (message.role !== "user" || typeof message.dispatchMessageId !== "string") continue;
     if (message.state !== undefined) continue;
-    const { dispatchMessageId } = message;
+    const { dispatchMessageId, takeBackCursor: takeBack } = message;
     if (message.sender === undefined) {
       turns.set(message.id, {
         dispatchMessageId,
+        takeBack,
         text: messageTexts(message).join("\n"),
         via: "turn",
       });

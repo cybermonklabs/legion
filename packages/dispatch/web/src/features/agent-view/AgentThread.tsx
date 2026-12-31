@@ -202,6 +202,8 @@ export interface SendAgainControl {
 
 const SendAgainContext = createContext<(SendAgainControl & { held: boolean }) | null>(null);
 
+const TakeBackContext = createContext<((cursor: string) => void) | undefined>(undefined);
+
 function SendMark({
   body,
   text,
@@ -263,6 +265,10 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   const sendAgainBody = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).sendAgainBody
   );
+  const takeBackCursor = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).takeBack
+  );
+  const takeBack = useContext(TakeBackContext);
   const withdrawn =
     withdrawnBody === undefined ? null : (
       <SendMark body={withdrawnBody} text="Not run" turn={turn} />
@@ -294,6 +300,11 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
           <SendMark body={sendAgainBody} text={sendStatus} turn={turn} />
         )}
       </div>
+      {takeBack === undefined || takeBackCursor === undefined ? null : (
+        <Button onClick={() => takeBack(takeBackCursor)} variant="secondary-compact">
+          Take back
+        </Button>
+      )}
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
     </div>
   );
@@ -950,6 +961,7 @@ export function AgentThread({
   stop,
   storedPending,
   submittedAt,
+  takeBack,
 }: {
   activity?: Activity | undefined;
   activityShown?: boolean;
@@ -982,6 +994,7 @@ export function AgentThread({
   stop?: StopPresentation;
   storedPending?: boolean;
   submittedAt?: RefObject<Event | undefined>;
+  takeBack?: ((cursor: string) => void) | undefined;
 }): ReactNode {
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const boxTextEmpty = useAuiState((state) => state.composer.text === "");
@@ -1030,28 +1043,30 @@ export function AgentThread({
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
       <SendControls.Provider value={sends}>
         <SendAgainContext.Provider value={sendAgain === undefined ? null : { ...sendAgain, held }}>
-          <AgentImagesSession.Provider value={pictureSession}>
-            <AgentTranscript
-              contentIds={contentIds}
-              earlierIds={earlierIds}
-              earlierTurns={earlierTurns}
-              empty={empty}
-              firstScreenReady={firstScreenReady}
-              front={front}
-              gapControls={gapControls}
-              historyPages={historyPages}
-              initialPlace={initialPlace}
-              lineHold={lineHold}
-              notice={notice}
-              onPlace={onPlace}
-              onViewportClick={phone && typing ? () => inputRef.current?.blur() : undefined}
-              ownSendCount={ownSendCount}
-              replayCount={replayCount}
-              resetKey={resetKey}
-              showRest={showRest}
-              storedPending={storedPending}
-            />
-          </AgentImagesSession.Provider>
+          <TakeBackContext.Provider value={takeBack}>
+            <AgentImagesSession.Provider value={pictureSession}>
+              <AgentTranscript
+                contentIds={contentIds}
+                earlierIds={earlierIds}
+                earlierTurns={earlierTurns}
+                empty={empty}
+                firstScreenReady={firstScreenReady}
+                front={front}
+                gapControls={gapControls}
+                historyPages={historyPages}
+                initialPlace={initialPlace}
+                lineHold={lineHold}
+                notice={notice}
+                onPlace={onPlace}
+                onViewportClick={phone && typing ? () => inputRef.current?.blur() : undefined}
+                ownSendCount={ownSendCount}
+                replayCount={replayCount}
+                resetKey={resetKey}
+                showRest={showRest}
+                storedPending={storedPending}
+              />
+            </AgentImagesSession.Provider>
+          </TakeBackContext.Provider>
         </SendAgainContext.Provider>
       </SendControls.Provider>
       {activity === undefined ? null : (
