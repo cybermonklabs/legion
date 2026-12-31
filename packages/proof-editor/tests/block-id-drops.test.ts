@@ -190,7 +190,7 @@ describe("a drag by a block's handle", () => {
       pasteEvent(view, cut);
       expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
-      expect(markedText(view.state.doc, mark)).toBe("");
+      expect(markedText(view.state.doc, mark)).toBe("Beta gamma.");
     });
   });
 
@@ -243,7 +243,7 @@ describe("a drop", () => {
     });
   }
 
-  test("a drop from outside the editor of a cut's HTML without its token takes new ids and spends the cut", async () => {
+  test("a drop from outside the editor of a cut's HTML without its token takes new ids and no mark and spends the cut, and the cut pasted next takes a new id and the comment", async () => {
     await withEditor(DOCUMENT, ({ view }) => {
       const beta = idOf(view.state.doc, "Beta gamma.");
       const mark = commentOn(view, "Beta gamma.");
@@ -265,11 +265,12 @@ describe("a drop", () => {
         ["paragraph", "Beta gamma."],
       ]);
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
-      expect(markedText(view.state.doc, mark)).toBe("");
+      expect(markedInBlock(view, "Beta gamma.", 0, mark)).toBe("");
+      expect(markedInBlock(view, "Beta gamma.", 1, mark)).toBe("Beta gamma.");
     });
   });
 
-  test("a drag that moves another block after a cut keeps that block's id and comment, and spends the cut", async () => {
+  test("a drag that moves another block after a cut keeps that block's id and comment, and spends the cut's id alone", async () => {
     await withEditor(DOCUMENT, ({ view }) => {
       const beta = idOf(view.state.doc, "Beta gamma.");
       const delta = idOf(view.state.doc, "Delta.");
@@ -292,11 +293,11 @@ describe("a drop", () => {
       pasteEvent(view, cut);
       expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
-      expect(markedText(view.state.doc, betaMark)).toBe("");
+      expect(markedText(view.state.doc, betaMark)).toBe("Beta gamma.");
     });
   });
 
-  test("a drag that copies another block after a cut gives the copy a new id and no mark, and spends the cut", async () => {
+  test("a drag that copies another block after a cut gives the copy a new id and no mark, and spends the cut's id alone", async () => {
     await withEditor(DOCUMENT, ({ view }) => {
       const beta = idOf(view.state.doc, "Beta gamma.");
       const delta = idOf(view.state.doc, "Delta.");
@@ -321,7 +322,7 @@ describe("a drop", () => {
       pasteEvent(view, cut);
       expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
-      expect(markedText(view.state.doc, betaMark)).toBe("");
+      expect(markedText(view.state.doc, betaMark)).toBe("Beta gamma.");
     });
   });
 
@@ -384,7 +385,7 @@ describe("a drop", () => {
       pasteEvent(view, cut);
       expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
-      expect(markedText(view.state.doc, mark)).toBe("");
+      expect(markedText(view.state.doc, mark)).toBe("Beta gamma.");
     });
   });
 });
