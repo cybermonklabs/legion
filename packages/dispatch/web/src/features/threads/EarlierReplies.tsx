@@ -1,6 +1,6 @@
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
 
-import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { earlierRepliesLabel } from "./thread-layout";
 
 export function EarlierReplies({
@@ -20,15 +20,11 @@ export function EarlierReplies({
   }
   return (
     <>
-      <button
-        aria-controls={foldId}
-        aria-expanded={open}
-        className={`min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
-        onClick={onToggle}
-        type="button"
-      >
-        {open ? "Show fewer replies" : earlierRepliesLabel(count)}
-      </button>
+      <div className="flex min-h-11">
+        <Button aria-controls={foldId} aria-expanded={open} onClick={onToggle} variant="link" wrap>
+          {open ? "Show fewer replies" : earlierRepliesLabel(count)}
+        </Button>
+      </div>
       {open ? replies(foldId) : null}
     </>
   );

@@ -5,7 +5,7 @@ import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { precedes } from "../../__tests__/document-order";
-import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import {
   answerStoppedRolePicker,
@@ -22,6 +22,7 @@ import {
   type CardChangeAct,
   type CardDecision,
   type CardKeepAct,
+  type CardPalette,
   type CardPaths,
   DecisionCard,
   type DecisionTextRenderer,
@@ -50,7 +51,13 @@ function drawCard(
     authorLine = false,
     change,
     keep,
-  }: { authorLine?: boolean; change?: CardChangeAct; keep?: CardKeepAct } = {}
+    palette,
+  }: {
+    authorLine?: boolean;
+    change?: CardChangeAct;
+    keep?: CardKeepAct;
+    palette?: CardPalette;
+  } = {}
 ) {
   const view = render(
     <MemoryRouter>
@@ -60,6 +67,7 @@ function drawCard(
         decision={decision}
         heading={{ node: decision.heading, words: decision.heading }}
         keep={keep}
+        palette={palette}
         paths={PATHS}
         renderText={renderText}
       />
@@ -379,6 +387,73 @@ async function decisionPressHeld(kind: "keep" | "change") {
 test("Keep keeps the focus while the keep runs", () => decisionPressHeld("keep"));
 
 test("Send change keeps the focus while the change is sent", () => decisionPressHeld("change"));
+
+test("Send change is refused with its reason while the box is blank: Tab passes it, and a press sends nothing", async () => {
+  const user = userEvent.setup();
+  const change = mock(() => {});
+  const { card, view } = drawCard(WHOLE, { change: { ...CHANGE, change } });
+  try {
+    await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
+    const send = within(card).getByRole<HTMLButtonElement>("button", {
+      name: DECISION_ACT_WORDS.send_change,
+    });
+    const box = within(card).getByRole("textbox", { name: DECISION_ACT_WORDS.your_change });
+    expect(heldNotDisabled(send, "Send change")).toBe(true);
+    expect(send).toHaveAccessibleDescription(DECISION_ACT_WORDS.change_blank);
+    expect(send).toHaveAttribute("title", DECISION_ACT_WORDS.change_blank);
+    await user.click(send);
+    await user.type(box, "   ");
+    await user.click(send);
+    expect(send).toHaveFocus();
+    expect(change).not.toHaveBeenCalled();
+    await user.click(box);
+    await user.tab();
+    expect(within(card).getByRole("button", { name: DECISION_ACT_WORDS.cancel })).toHaveFocus();
+
+    await user.type(box, "Use a queue.");
+    await user.tab();
+    expect(send).toHaveFocus();
+    expect(heldNotDisabled(send, "Send change")).toBe(false);
+    expect(send).not.toHaveAccessibleDescription();
+    await user.click(send);
+    expect(change).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each(["main", "page"] as const)(
+  "a kept Change's Discard is held, not disabled, while the change is sent again, in the %s palette",
+  async (palette) => {
+    const user = userEvent.setup();
+    const discard = mock(() => true);
+    const { card, view } = drawCard(WHOLE, {
+      change: {
+        ...CHANGE,
+        kept: {
+          alert: false,
+          body: "Use a queue.",
+          discard,
+          id: 1,
+          method: "POST",
+          refusal: new SendStoppedError(),
+          retry: () => {},
+        },
+        pending: true,
+      },
+      palette,
+    });
+    try {
+      const button = within(card).getByRole<HTMLButtonElement>("button", { name: DISCARD_LABEL });
+      expect(heldNotDisabled(button, DISCARD_LABEL)).toBe(true);
+      await user.click(button);
+      expect(discard).not.toHaveBeenCalled();
+      expect(button).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("a kept Change's Discard hands the focus on at its press", async () => {
   const user = userEvent.setup();

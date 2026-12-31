@@ -284,6 +284,12 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return target.tagName === "SELECT" || target.matches(LIST_TRIGGER);
 }
 
+const PAGE_KEY_TAKERS = "input, [role='checkbox'], [role='radio'], [role='switch']";
+
+export function takesPageKeys(element: Element | null): boolean {
+  return element?.matches(PAGE_KEY_TAKERS) === true;
+}
+
 export interface KeymapOptions {
   isMac?: boolean;
   clearTimeout?: (handle: number) => void;

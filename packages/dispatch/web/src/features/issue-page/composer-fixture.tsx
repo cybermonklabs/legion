@@ -419,7 +419,7 @@ export function goneDrafts(): { draft: string; lead: string; presses: string[] }
   return within(composerBox())
     .queryAllByRole("button", { name: "Discard my draft" })
     .map((discard) => {
-      const offer = discard.parentElement?.parentElement;
+      const offer = discard.parentElement?.parentElement?.parentElement;
       return {
         draft: offer?.querySelector("blockquote")?.textContent ?? "",
         lead: offer?.querySelector("p")?.textContent ?? "",
