@@ -17,8 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "The caller's own answers and replies on asks across issues and project documents, newest " +
 			"first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current " +
 			"one) or a reply, with the ask's question, state, owner and deep link. Needs the person scope. limit 1 to " +
-			"200 (default 50) and offset; {items, total, limit, offset}. A row of a project that the caller does not " +
-			"read is left out, of total too.",
+			"200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().ListMyAnswersV2(w, r, core.V2Query[askroutes.MyAnswersV2Query](r))
 		},

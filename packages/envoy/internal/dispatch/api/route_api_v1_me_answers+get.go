@@ -30,8 +30,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"value matches the token name recorded at the act. since and until are inclusive RFC 3339 bounds on the " +
 		"recorded write's time; a malformed bound, or since after until, returns 400 INVALID_QUERY. The filters " +
 		"combine before the total and the page are read. Issue rows also carry optional project and root keys, " +
-		"root being the root of the issue's whole tree even when the filter starts at an intermediate issue, and " +
-		"absent where the caller does not read that root's project. A row of a project that the caller does not read is left out, of total too. " +
+		"root being the root of the issue's whole tree even when the filter starts at an intermediate issue. " +
 		"GET /api/v2/me/answers keeps its unfiltered row shape and takes only limit and offset.",
 	Handler:   askRoute((*askroutes.Routes).ListMyAnswers),
 	Successor: core.SuccessorIs(http.MethodGet, "/me/answers"),
