@@ -231,18 +231,14 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // Fence is the outbox's hold on one relay's writes (RelayFunc). Hold locks the outbox's
 // publisher hold inside a transaction of the relay, as that transaction's last statement before
 // its commit, and refuses once the process lost the hold, so a process past its hold writes
-// nothing; nil holds nothing, a relay a test runs with no outbox. OnAnswered is the outbox's kill
-// point after a send (dispatch://INFRA-7343, plan v9 Decision 2's kill points): the relay calls
-// it once the listener has answered its send and before any write that records the answer, and
-// never for a relay that settles with no send - a deleted post, a mention an edit removed, an
-// attempt another sender finished. Nil does nothing, as in production. OnDelivered hears the kind of
-// each destination that a send of the relay reached. OnTakenByRoleService follows it where Envoy's role
+// nothing; nil holds nothing, a relay a test runs with no outbox. OnDelivered hears the kind of each
+// destination that a send of the relay reached. OnTakenByRoleService follows it where Envoy's role
 // service took that send: its answer does not say when the bus acknowledged the copy. Deadline is when
 // the hold ends, nil for a relay that a test runs with no outbox: a send that waited before it left
 // reads it, and the relay answers ErrFencePassed where it had passed.
 type Fence struct {
+	FenceHooks
 	Hold                 func(ctx context.Context, tx pgx.Tx) error
-	OnAnswered           func()
 	OnDelivered          func(destination string)
 	OnTakenByRoleService func()
 	Deadline             func() time.Time
@@ -258,13 +254,6 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	return f.Hold(ctx, tx)
-}
-
-// Answered calls f.OnAnswered, where it is set.
-func (f Fence) Answered() {
-	if f.OnAnswered != nil {
-		f.OnAnswered()
-	}
 }
 
 // Delivered calls f.OnDelivered, where it is set.

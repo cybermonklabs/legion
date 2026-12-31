@@ -153,7 +153,7 @@ func (w *window) checkSend(msg *nats.Msg, laterCopy bool, limit int64) error {
 	return refused
 }
 
-func batchMessage(item contracts.Envelope) (*nats.Msg, error) {
+func (c *Client) batchMessage(item contracts.Envelope) (*nats.Msg, error) {
 	if err := checkSubject(item.Topic); err != nil {
 		return nil, err
 	}
@@ -164,7 +164,11 @@ func batchMessage(item contracts.Envelope) (*nats.Msg, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &nats.Msg{Subject: item.Topic, Data: body, Header: windowHeader(StoredMsgID(item))}, nil
+	header, err := c.envelopeHeader(item.Topic, item, StoredMsgID(item), nil, windowHeader())
+	if err != nil {
+		return nil, err
+	}
+	return &nats.Msg{Subject: item.Topic, Data: body, Header: header}, nil
 }
 
 func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
@@ -186,8 +190,9 @@ func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 // window's stop (ErrWindowStopped), its fence (ErrReplyPathShut) or, once an item is refused, the
 // loss of the pinned connection (window.pinLost). While the window is open, it
 // answers for each item the refusal a window send of it would meet there before anything is sent
-// (its subject, the topic the stream captures, its protocol line with a send's reply, its size
-// with its headers under its StoredMsgID); else ErrBatchSubjectTooLong where a batch message's
+// (its subject, the topic the stream captures, the coordinates a keyed copy on a kept lane needs
+// and no batch item carries, its protocol line with a send's reply, its size with its headers, the
+// storage id derived from its StoredMsgID among them); else ErrBatchSubjectTooLong where a batch message's
 // longer reply would take its protocol line past the server's limit, which is no refusal of the
 // item but of its place in a batch: it goes alone; else nil. It sends nothing.
 func (w *window) BatchRefusals(items []contracts.Envelope) ([]error, error) {
@@ -212,7 +217,7 @@ func (w *window) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	refusals := make([]error, len(items))
 	limit := w.payloadLimit()
 	for i, item := range items {
-		msg, err := batchMessage(item)
+		msg, err := w.client.batchMessage(item)
 		if err == nil {
 			err = w.client.batchRefusal(msg, limit)
 		}
@@ -271,7 +276,7 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []contracts.Envelo
 	messages := make([]*nats.Msg, len(items))
 	limit := w.payloadLimit()
 	for i, item := range items {
-		msg, err := batchMessage(item)
+		msg, err := w.client.batchMessage(item)
 		if err == nil {
 			err = w.client.batchRefusal(msg, limit)
 		}

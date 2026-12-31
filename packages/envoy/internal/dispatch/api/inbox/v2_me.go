@@ -208,7 +208,7 @@ var (
 func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	statement, viewer := core.HeldStatement(r.Context(), threadHeldSQL, threadSeenSQL)
 	return s.RequireHeldV2(w, r, id, "thread", statement,
-		core.Errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id), viewer...)
+		core.Errorf(apicode.ThreadNotFound, "%s", core.NoThreadText(id)), viewer...)
 }
 
 func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id string) bool {

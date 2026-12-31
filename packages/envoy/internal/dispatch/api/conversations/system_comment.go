@@ -30,6 +30,7 @@ func (s *Server) queueSystemComment(ctx context.Context, tx pgx.Tx, actor model.
 		return nil, err
 	}
 	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) (time.Time, error) {
+		defer ledger.Discard()
 		if err := ledger.CommitReading(ctx, last); err != nil {
 			return time.Time{}, err
 		}

@@ -73,21 +73,14 @@ func (r *seedRun) writePriorities(ctx context.Context) error {
 	links := r.plan.advancesLinks(len(priorities))
 	return r.inBatches(ctx, "advances relations", len(links), batchRows,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
-			tuples := make([]prioritystore.Tuple, 0, to-from)
 			for _, link := range links[from:to] {
 				issue := r.plan.issues[link[0]]
 				priority := priorities[link[1]]
-				tuples = append(tuples, prioritystore.Tuple{
-					FromKind: prioritystore.KindIssue, FromID: issue.Key,
-					Kind:   prioritystore.RelationAdvances,
-					ToKind: prioritystore.KindPriority, ToID: priority.ID,
-					At:          later(issue.CreatedAt, priority.MadeAt),
-					Who:         seedAuthor,
-					SourceEvent: prioritystore.NoEvent,
-					Asserted:    true,
-				})
+				if err := prioritystore.Advance(ctx, tx, issue.Key, priority.ID, seedAuthor, later(issue.CreatedAt, priority.MadeAt)); err != nil {
+					return err
+				}
 			}
-			return prioritystore.Write(ctx, tx, nil, tuples)
+			return nil
 		})
 }
 
