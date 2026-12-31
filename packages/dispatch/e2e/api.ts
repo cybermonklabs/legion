@@ -8,6 +8,7 @@ import {
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
+import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
 import {
   type Answer,
@@ -24,7 +25,6 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
-import { everyRow } from "../web/src/api/whole-list";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -395,7 +395,7 @@ function postHook<P extends HookPathsOf<"post">>(
 }
 
 export function getDashboardBuilds(options: ApiOptions = {}) {
-  return get("/api/v1/dashboard/builds", {}, options);
+  return get("/api/v2/dashboard-builds", {}, options);
 }
 
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
@@ -564,7 +564,7 @@ export function getInbox(options: ApiOptions = {}) {
 }
 
 export function search(query: string, options: ApiOptions = {}) {
-  return get("/api/v1/search", { query: { q: query } }, options);
+  return get("/api/v2/search-results", { query: { q: query } }, options);
 }
 
 export function listMyAnswers(
@@ -598,16 +598,12 @@ export function dismissInbox(
   return post("/api/v1/me/inbox/dismiss", { body }, options);
 }
 
-export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v1/me/asks/{id}/snooze",
-    { body: { snoozed_until: snoozedUntil }, params: { id } },
+export function snoozeAsk(id: string, snoozedUntil: string | null, options: ApiOptions = {}) {
+  return patch(
+    "/api/v2/me/marks/{kind}/{id}",
+    { body: { snoozed_until: snoozedUntil }, params: { id, kind: "ask" } },
     options
   );
-}
-
-export function unsnoozeAsk(id: string, options: ApiOptions = {}) {
-  return del("/api/v1/me/asks/{id}/snooze", { params: { id } }, options);
 }
 
 export function listAgents(options: ApiOptions = {}) {
@@ -799,8 +795,8 @@ export async function handAskOn(
 }
 
 export function rewriteAsk(id: string, options: ApiOptions = {}) {
-  return postAnswering<AskRewriteAnswer, "/api/v1/asks/{id}/rewrites">(
-    "/api/v1/asks/{id}/rewrites",
+  return postAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/rewrites">(
+    "/api/v2/asks/{id}/rewrites",
     { params: { id } },
     options
   );
@@ -811,26 +807,26 @@ export function rewriteAskWithInstructions(
   instructions: string,
   options: ApiOptions = {}
 ) {
-  return postAnswering<AskRewriteAnswer, "/api/v1/asks/{id}/instructed-rewrites">(
-    "/api/v1/asks/{id}/instructed-rewrites",
+  return postAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/instructed-rewrites">(
+    "/api/v2/asks/{id}/instructed-rewrites",
     { params: { id }, body: { instructions } },
     options
   );
 }
 
-export function defineWords(input: Body<"/api/v1/definitions", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/definitions", { body: input }, options);
+export function defineWords(input: Body<"/api/v2/definitions", "post">, options: ApiOptions = {}) {
+  return post("/api/v2/definitions", { body: input }, options);
 }
 
 export function getDefinition(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/definitions/{id}", { params: { id } }, options);
+  return get("/api/v2/definitions/{id}", { params: { id } }, options);
 }
 
 export function openModelDraft(subject: "definition" | "rewrite", id: string, options: ApiOptions) {
   const pattern: PathsOf<"get"> =
     subject === "definition"
-      ? "/api/v1/definitions/{id}/stream"
-      : "/api/v1/asks/{id}/rewrites/stream";
+      ? "/api/v2/definitions/{id}/stream"
+      : "/api/v2/asks/{id}/rewrites/stream";
   return requestResponse(routeUrl(pattern, { id }), "GET", undefined, {
     ...options,
     expectedStatus: 200,
@@ -948,18 +944,18 @@ export function getAsk(id: string, options: ApiOptions = {}) {
 }
 
 export function listMyDefinitions(
-  query: Query<"/api/v1/me/definitions", "get"> = {},
+  query: Query<"/api/v2/me/definitions", "get"> = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/me/definitions", { query }, options);
+  return get("/api/v2/me/definitions", { query }, options);
 }
 
 export function getReaderWords(
   login: string,
-  query: Omit<Query<"/api/v1/words", "get">, "reader"> = {},
+  query: Omit<Query<"/api/v2/words", "get">, "reader"> = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/words", { query: { ...query, reader: login } }, { login, ...options });
+  return get("/api/v2/words", { query: { ...query, reader: login } }, { login, ...options });
 }
 
 export function getEventLog(
@@ -1154,18 +1150,18 @@ export function createAgentMessage(
 }
 
 export function createBroadcast(
-  input: Body<"/api/v1/broadcasts", "post">,
+  input: Body<"/api/v2/broadcasts", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/broadcasts", { body: input }, options);
+  return post("/api/v2/broadcasts", { body: input }, options);
 }
 
-export function listBroadcasts(options: ApiOptions = {}) {
-  return get("/api/v1/broadcasts", {}, options);
+export async function listBroadcasts(options: ApiOptions = {}) {
+  return (await get("/api/v2/broadcasts", {}, options)).items ?? [];
 }
 
 export function getBroadcast(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/broadcasts/{id}", { params: { id } }, options);
+  return get("/api/v2/broadcasts/{id}", { params: { id } }, options);
 }
 
 export async function listIssueMessages(issue: string, options: ApiOptions = {}) {
@@ -1396,7 +1392,8 @@ export async function listProjectDefaultAssignees(options: ApiOptions = {}) {
   const rows = await everyRow(
     (page) =>
       get("/api/v2/projects", { query: { include: ["default_assignee"], ...page } }, options),
-    (row) => row.key
+    (row) => row.key,
+    "This list kept changing while it was read. Try again."
   );
   return rows.map((row) => ({ assignee: row.default_assignee, project: row.key }));
 }
@@ -1417,7 +1414,7 @@ export async function syncArchitectureSource(
 }
 
 export function getArchitecture(project: string, options: ApiOptions = {}) {
-  return get("/api/v1/projects/{key}/architecture", { params: { key: project } }, options);
+  return get("/api/v2/projects/{key}/architecture", { params: { key: project } }, options);
 }
 
 export function retryCommentDelivery(

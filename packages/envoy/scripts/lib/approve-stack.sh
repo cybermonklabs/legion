@@ -15,7 +15,7 @@ approve_allow_list() {
       {"method": "DELETE", "pathPrefix": "/api/"}]'
     return
   fi
-  printf '%s' '[{"method": "POST", "pathPrefix": "/api/v1/artifacts/"},
+  printf '%s' '[{"method": "POST", "pathPrefix": "/api/v2/artifacts/"},
     {"method": "POST", "pathPrefix": "/api/v1/credential-requests/"},
     {"method": "PUT", "pathPrefix": "/api/v2/credential-requests/"},
     {"method": "POST", "pathPrefix": "/api/v2/machine-login-lookups"},
@@ -23,7 +23,8 @@ approve_allow_list() {
     {"method": "DELETE", "pathPrefix": "/api/v2/machine-logins/"},
     {"method": "DELETE", "pathPrefix": "/api/v2/me/signins/"},
     {"method": "DELETE", "pathPrefix": "/api/v2/me/agent-tokens/"},
-    {"method": "POST", "pathPrefix": "/api/v1/asks/"}]'
+    {"method": "POST", "pathPrefix": "/api/v1/asks/"},
+    {"method": "PUT", "pathPrefix": "/api/v2/asks/"}]'
 }
 
 # shellcheck disable=SC2034 # both are the caller's: dev-stack.sh starts Dispatch with them

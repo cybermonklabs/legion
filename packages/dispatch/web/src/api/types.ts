@@ -12,17 +12,7 @@ export type {
   ApprovalGateLine,
   ApproverGrantResp,
   ApproverGrantsResponse,
-  ArchitectureComponentRead,
   ArchitectureSource,
-  ArchitectureTree,
-  ArchitectureTreeComponent,
-  ArchitectureTreeDependency,
-  ArchitectureTreeIssue,
-  ArchitectureTreeIssueRef,
-  ArchitectureTreeNone,
-  ArchitectureTreeNoneRead,
-  ArchitectureTreeRetired,
-  ArchitectureTreeSource,
   Artifact,
   ArtifactApproval,
   ArtifactApprovalWithTrees,
@@ -53,7 +43,6 @@ export type {
   AskResolution,
   AskResolutionWithTrees,
   AskRewriteAnswer,
-  AskSnooze,
   AskThread,
   AskTurn,
   AskUrgency,
@@ -102,9 +91,6 @@ export type {
   DecisionKeep,
   DecisionLink,
   DecisionResponse,
-  DefineInput,
-  Definition,
-  DefinitionAgent,
   DeliveryCapability,
   DeliveryDailyPoint,
   DeliveryDeployFlagCounts,
@@ -132,8 +118,6 @@ export type {
   DeliveryRunJob,
   DeliveryRunProduction,
   DeliverySessionGroup,
-  DeliverySettings,
-  DeliverySettingsInput,
   DeliverySpread,
   DeliveryTargets,
   DeliveryTimelineWithMeasures,
@@ -144,7 +128,6 @@ export type {
   DispatchEvent,
   DispatchScope,
   DispatchTokenScope,
-  DispatchUser,
   DisplayTree,
   DocumentRead,
   DocumentReferenceSummary,
@@ -249,8 +232,6 @@ export type {
   OpenAskOwner,
   ParentStatusConflictIssue,
   PatchPriorityInput,
-  PersonNode,
-  PersonNodes,
   PersonSignInResp,
   PersonSignInsResponse,
   Priorities,
@@ -271,14 +252,8 @@ export type {
   ReplyBlockWithTrees,
   RequirementCoverage,
   ResultCommitStands,
-  SearchArtifactRef,
-  SearchAsk,
   SearchOperator,
-  SearchOwner,
-  SearchResponse,
-  SearchResult,
   SearchResultKind,
-  SearchResultsPage,
   SessionAskCount,
   StateResponse,
   StatusChangeAnswer,
@@ -288,7 +263,6 @@ export type {
   Subscriber,
   SubscriptionRemovedEventPayload,
   Suggestion,
-  Suggestions,
   TargetCandidate,
   TextAsk,
   TextRewrite,
@@ -306,19 +280,41 @@ export type {
   WriteRecipient,
   WriteRecipientAttempt,
   WriteRecipients,
-  WriteSuggestion,
   WriteValue,
 } from "@legion/contracts";
 export type {
   AgentToken,
+  ArchitectureComponentRead,
+  ArchitectureTree,
+  ArchitectureTreeComponent,
+  ArchitectureTreeDependency,
+  ArchitectureTreeIssue,
+  ArchitectureTreeIssueRef,
+  ArchitectureTreeNone,
+  ArchitectureTreeNoneRead,
+  ArchitectureTreeRetired,
+  ArchitectureTreeSource,
   ArtifactV2,
   CreatedAgentToken,
+  DeliverySettings,
+  DeliverySettingsInput,
   Member,
+  PageOfPersonNode,
+  PersonNode,
   ProjectAccess,
   ProjectV2,
+  SearchAsk,
+  SearchOwner,
+  SearchResult,
+  SearchResultsV2,
+  Suggestions,
+  WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+
+export type DispatchUser = Pick<SignedInUserV2, "login">;
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;
@@ -328,3 +324,5 @@ export interface ProjectDefaultAssignee {
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;
 };
+
+export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";

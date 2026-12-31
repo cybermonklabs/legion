@@ -4,8 +4,6 @@ import type { ReactNode } from "react";
 
 import { api, revokeMachineLoginRequest } from "../../api/client";
 import type { LauncherCredentialResp } from "../../api/types";
-import { Timestamp } from "../../components/list/age";
-import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { credentialGrantsQuery } from "./logic/grants";
 import { machineLoginsQuery, machineName } from "./logic/machineLogins";
@@ -41,37 +39,26 @@ const columns: readonly RevocableColumn<LauncherCredentialResp>[] = [
   {
     cell: (login) => {
       const approved = signInScopes(login);
-      return (
-        <>
-          {machineName(login)}
-          {approved === null ? null : (
-            <span className={`block text-xs font-normal ${textSecondaryOnSurface}`}>
-              Dispatch sign-in: {signInScopesText(approved)}
-            </span>
-          )}
-          {approved === null || login.reason === "" ? null : (
-            <span className={`block text-xs font-normal ${textSecondaryOnSurface}`}>
-              {}
-              {login.reason}
-            </span>
-          )}
-          {login.expired ? (
-            <span className={`block text-xs font-normal ${textSecondaryOnSurface}`}>
-              expired, sessions still running
-            </span>
-          ) : null}
-        </>
-      );
+      return {
+        text: machineName(login),
+        under: [
+          approved === null ? "" : `Dispatch sign-in: ${signInScopesText(approved)}`,
+          approved === null ? "" : login.reason,
+          login.expired ? "expired, sessions still running" : "",
+        ]
+          .filter((text) => text !== "")
+          .map((text) => ({ text })),
+      };
     },
     header: "Machine",
   },
   {
-    cell: (login) => <span className="font-mono text-xs">{login.credential_id}</span>,
+    cell: (login) => ({ id: login.credential_id }),
     header: "Credential",
   },
   { cell: approvedBy, header: "Approved by" },
-  { cell: (login) => <Timestamp at={login.issued_at} />, header: "Issued" },
-  { cell: (login) => <Timestamp at={login.expires_at} />, header: "Expires" },
+  { cell: (login) => ({ at: login.issued_at }), header: "Issued" },
+  { cell: (login) => ({ at: login.expires_at }), header: "Expires" },
 ];
 
 export function MachineLoginsSection(): ReactNode {
@@ -85,7 +72,6 @@ export function MachineLoginsSection(): ReactNode {
       confirm={(login) =>
         `Revoke the ${loginKind(login)} for ${machineName(login)}? ${revokeOutcome(login)}`
       }
-      description="Every machine and every pod logged in as you, every service's login and your Dispatch sign-ins. A pod logs in as you when the broker lets it act for you: the broker maps the pod's Kubernetes account to you, or the pod runs in the namespace of a role you hold and its owner label names you. A Dispatch sign-in writes in Dispatch and works on Envoy as its own session within your projects, with the scopes you approved; it starts no agent session and reads no secret. The list shows a login while it is unexpired or a session it started still runs: a session outlives its login's expiry. Only you may revoke the logins of your machines and your pods, and your Dispatch sign-ins. Anyone signed in may revoke a service's login. Revoking a login ends it now: it starts no more sessions, and every session it started loses its secrets. Revoking a Dispatch sign-in ends it and every token it was given."
       empty="No live machine logins."
       heading="Machine logins"
       headingId="machine-logins-heading"
@@ -99,6 +85,17 @@ export function MachineLoginsSection(): ReactNode {
       revoke={(login, bounds) => api.revokeMachineLogin(login.credential_id, bounds)}
       rowKey={(login) => login.credential_id}
       rowName={(login) => `the ${loginKind(login)} for ${machineName(login)}`}
-    />
+    >
+      Every machine and every pod logged in as you, every service's login and your Dispatch
+      sign-ins. A pod logs in as you when the broker lets it act for you: the broker maps the pod's
+      Kubernetes account to you, or the pod runs in the namespace of a role you hold and its owner
+      label names you. A Dispatch sign-in writes in Dispatch and works on Envoy as its own session
+      within your projects, with the scopes you approved; it starts no agent session and reads no
+      secret. The list shows a login while it is unexpired or a session it started still runs: a
+      session outlives its login's expiry. Only you may revoke the logins of your machines and your
+      pods, and your Dispatch sign-ins. Anyone signed in may revoke a service's login. Revoking a
+      login ends it now: it starts no more sessions, and every session it started loses its secrets.
+      Revoking a Dispatch sign-in ends it and every token it was given.
+    </RevocableList>
   );
 }
