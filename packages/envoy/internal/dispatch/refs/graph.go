@@ -1285,8 +1285,19 @@ func (scopes nodeScopes) named(scope *string) model.NamedDocument {
 // as a build whose registry is registry would: a test reads an older build's answer through it
 // without writing the package's registry under every other test of the process.
 func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
-	if _, err := readerAccess(who); err != nil {
+	read, nodes, err := queueNodes(ctx, who, byRefKey, scopes, rows, registry)
+	if err != nil {
 		return nil, err
+	}
+	if err := read.send(ctx, q); err != nil {
+		return nil, err
+	}
+	return nodes, nil
+}
+
+func queueNodes(ctx context.Context, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow, registry map[string]nodeKind) (*nodeRead, map[[2]string]resolvedNode, error) {
+	if _, err := readerAccess(who); err != nil {
+		return nil, nil, err
 	}
 	byKind := make(map[string][]string)
 	seen := make(map[[2]string]struct{})
@@ -1308,14 +1319,15 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 			// longer exists is. A kind the registry resolves no nodes of is omitted the same way.
 			continue
 		}
+		queued := len(read.loads)
 		if err := load(read, kind, byRefKey, byKind[kind], nodes); err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		for _, load := range read.loads[queued:] {
+			load.kind = kind
 		}
 	}
-	if err := read.send(ctx, q); err != nil {
-		return nil, err
-	}
-	return nodes, nil
+	return read, nodes, nil
 }
 
 type nodeRead struct {
@@ -1330,6 +1342,14 @@ type nodeLoad struct {
 	args      []any
 	ownPlan   bool
 	scan      func(pgx.CollectableRow) error
+	kind      string
+	identity  rowIdentity
+}
+
+type rowIdentity struct{ columns, node string }
+
+func rowIs(kind, columns string) rowIdentity {
+	return rowIdentity{columns: columns, node: `node_id, '` + kind + `', node_id, coalesce(node_project, '')`}
 }
 
 func (r *nodeRead) queue(what, sql string, args []any, scan func(pgx.CollectableRow) error) *nodeLoad {
@@ -1447,7 +1467,7 @@ func loadStoreNodes(read *nodeRead, kind string, _ bool, ids []string, nodes map
 	if err != nil {
 		return err
 	}
-	read.queue(kind, `
+	load := read.queue(kind, `
 		select id, made_by, made_at, state, visibility from graph_nodes
 		where kind = $1 and id = any($2) and state <> $3 and `+VisibleRow("graph_nodes", "$4")+readable, args, func(row pgx.CollectableRow) error {
 		node := model.GraphNode{Kind: kind}
@@ -1462,6 +1482,7 @@ func loadStoreNodes(read *nodeRead, kind string, _ bool, ids []string, nodes map
 		nodes[[2]string{kind, node.ID}] = resolvedNode{GraphNode: node}
 		return nil
 	})
+	load.identity = rowIdentity{columns: `node_id`, node: `node_id, '` + kind + `', node_id, ''`}
 	return nil
 }
 
@@ -1486,7 +1507,7 @@ func loadIssueNodes(read *nodeRead, _ string, _ bool, keys []string, nodes map[[
 		return err
 	}
 	statement := withQueries(storedWith) + issueNodesSQL(`select `+IssueNodesTag, storedJoin, storedColumns, `i.key = any(`+listedTexts+`) and `+seen, viewer)
-	read.queue("issue", statement, args, func(row pgx.CollectableRow) error {
+	load := read.queue("issue", statement, args, func(row pgx.CollectableRow) error {
 		var issue issueNodeRow
 		if err := row.Scan(issue.targets()...); err != nil {
 			return fmt.Errorf("scan issue node: %w", err)
@@ -1498,6 +1519,7 @@ func loadIssueNodes(read *nodeRead, _ string, _ bool, keys []string, nodes map[[
 		nodes[[2]string{"issue", node.ID}] = node
 		return nil
 	})
+	load.identity = rowIs("issue", `node_id, node_project`)
 	return nil
 }
 
@@ -1601,7 +1623,7 @@ func loadArtifactNodes(read *nodeRead, _ string, byRefKey bool, ids []string, no
 			limit 1
 		) retired_issue on true`
 	}
-	read.queue("artifact", withQueries(storedWith)+`
+	load := read.queue("artifact", withQueries(storedWith)+`
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null`+retiredColumns+`
 		from artifacts a
@@ -1666,8 +1688,20 @@ func loadArtifactNodes(read *nodeRead, _ string, byRefKey bool, ids []string, no
 		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
 		return nil
 	})
+	if byRefKey {
+		load.identity = artifactRowIdentity
+	}
 	return nil
 }
+
+var artifactRowIdentity = func() rowIdentity {
+	const retired = `case when retired and deleted_at is null and issue_key is not null then `
+	return rowIdentity{
+		columns: `artifact_id, ref_key, issue_key, node_project, _, _, _, _, _, _, _, _, _, deleted_at, _, _, _, retired, retired_issue, retired_project`,
+		node: `ref_key, ` + retired + `'issue' else 'artifact' end, ` + retired + `retired_issue else artifact_id end, ` +
+			retired + `coalesce(retired_project, '') else node_project end`,
+	}
+}()
 
 var _ = declareNodeKind("block", resolvedKind(loadBlockNodes).withAccess(blockSourceReadable).withCountTest(referencedByBlockTest))
 
@@ -1752,6 +1786,7 @@ func loadBlockNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2
 		return nil
 	})
 	load.ownPlan = ownPlan
+	load.identity = rowIs("block", `node_id, _, _, _, _, _, _, _, _, node_project`)
 	return nil
 }
 
@@ -1886,7 +1921,7 @@ func loadAskNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]s
 		return err
 	}
 	readable := itemAccess(ItemAsk, "k", viewer)
-	read.queue("ask", withQueries(storedWith)+`
+	load := read.queue("ask", withQueries(storedWith)+`
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
 		       case
@@ -1942,6 +1977,7 @@ func loadAskNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]s
 		nodes[[2]string{"ask", id}] = resolvedNode{GraphNode: node, text: question, documentName: projectDocumentName(issueKey, project, slug, name)}
 		return nil
 	})
+	load.identity = rowIs("ask", `node_id, _, node_project`)
 	return nil
 }
 
@@ -1988,7 +2024,7 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 	if viewer != nil {
 		body = StatusCommentBodySQL("c.body", "c.author", viewer())
 	}
-	read.queue("comment", withQueries(storedWith, scopesWith)+`
+	load := read.queue("comment", withQueries(storedWith, scopesWith)+`
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+itemExcerptWindowSQL(body)+`,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
@@ -2041,6 +2077,7 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)}
 		return nil
 	})
+	load.identity = rowIs("comment", `node_id, _, node_project`)
 	return nil
 }
 
@@ -2054,7 +2091,7 @@ func loadMessageNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		return err
 	}
 	readable := itemAccess(ItemMessage, "m", viewer)
-	read.queue("message", withQueries(storedWith)+`
+	load := read.queue("message", withQueries(storedWith)+`
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), `+itemExcerptWindowSQL("m.body")+`, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
 		       `+read.scopes.column(messageNodeScope)+`, `+read.scopes.column(messageParentScope)+`, `+storedColumns+`
@@ -2094,6 +2131,7 @@ func loadMessageNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		nodes[[2]string{"message", id}] = resolvedNode{GraphNode: node, text: body}
 		return nil
 	})
+	load.identity = rowIs("message", `node_id, _, node_project`)
 	return nil
 }
 
@@ -2112,7 +2150,7 @@ func loadComponentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes ma
 	if err != nil {
 		return err
 	}
-	read.queue("component", `
+	load := read.queue("component", `
 		select c.project_key, c.id, c.title, f.made_at, f.changed_at, p.id, `+storedColumns+`
 		from components c
 		left join component_facts f on f.project_key = c.project_key and f.id = c.id
@@ -2139,6 +2177,8 @@ func loadComponentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes ma
 		nodes[[2]string{"component", address}] = resolvedNode{GraphNode: node, text: title}
 		return nil
 	})
+	const address = `node_project || '/' || component_id`
+	load.identity = rowIdentity{columns: `node_project, component_id`, node: address + `, 'component', ` + address + `, node_project`}
 	return nil
 }
 
