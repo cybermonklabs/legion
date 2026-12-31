@@ -177,6 +177,9 @@ func TestTheWrittenVersionBackfillFillsOlderRows(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	if _, err := store.Pool.Exec(ctx, `update comments set written_version = 2 where id = $1`, comment); err != nil {
+		t.Fatalf("set the older comment to the newer artifact version: %v", err)
+	}
 	assertWrittenVersion(t, store, "a comment written between versions 1 and 2", "comments", comment, new(1))
 	assertWrittenVersion(t, store, "a comment written before version 1", "comments", early, nil)
 	assertWrittenVersion(t, store, "a question written between versions 1 and 2", "asks", ask, new(1))
@@ -209,6 +212,9 @@ func TestComponentFactsSeedEveryComponentUnrecorded(t *testing.T) {
 	nameADefaultAssigneeOnEveryProject(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `delete from component_facts where project_key = 'CORE' and id = 'web'`); err != nil {
+		t.Fatalf("remove the nested component's seeded facts: %v", err)
 	}
 	rows, err := store.Pool.Query(ctx, `
 		select project_key || '/' || id, made_at is null and changed_at is null and digest is null
