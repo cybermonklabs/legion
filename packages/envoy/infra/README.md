@@ -5,7 +5,7 @@
 | Component | What it deploys |
 | --- | --- |
 | <a name="hostlistener"></a>`host:Listener` | A listener on a Docker host. |
-| <a name="the-aws-components"></a>`aws:NatsService` | NATS with JetStream on Amazon ECS Fargate, reachable through Cloud Map and Tailscale. |
+| <a name="the-aws-components"></a>`aws:NatsService` | Three NATS JetStream servers on Amazon ECS Fargate, with Cloud Map, Tailscale, CloudWatch alarms, and an optional TLS WebSocket endpoint. |
 | `aws:WebhookListener` | The webhook listener on Fargate, with a load balancer target and alarms. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
@@ -16,7 +16,8 @@
 | <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
 
 Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
-Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a static listener, daemon or seeded hub listener.
+The AWS and Google hubs build static users from the same topology grants.
+Set `protectedConsumers {projects, listenerMachineIds}` for a generated static listener or daemon grant.
 
 ## Commands and runbooks
 
@@ -39,16 +40,34 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
 ### Start the message server, listener and Dispatch in one update
 
 On Amazon, define `aws:NatsService` with `authorization`.
-Give `configPath` a writable path such as `/tmp/nats-server.conf` and give `configHeader` a line such as `Managed by Pulumi`.
-Configure the server's Tailscale OAuth client in `tailnetClientSecretArn` with permission to register a node with the specified `tailnetTags`.
-Put the message server, listener, and Dispatch in the same Virtual Private Cloud (VPC).
-Allow the listener and Dispatch task security groups to connect to port 4222 on the message server.
-Give each caller its own NATS user and grant.
+Supply a comment in `configHeader` and a writable `configPath`, such as `/tmp/nats-server.conf`.
+Use digest-pinned NATS and Tailscale images and configure the Tailscale OAuth client's secret ARN and tags.
+Both images need `/bin/busybox` with `flock` for the startup lock and `wget` for health checks.
+The three members use one AWS Secrets Manager secret for route authentication.
+Set `routePasswordSecretArn` to its ARN and use a distinct random password of at least 32 URL-safe characters.
+If the stack writes the secret, pass the `SecretVersion` resource's `secretArn` output.
+Put the message servers, listener and Dispatch in the same Virtual Private Cloud (VPC) and allow their task groups to reach port 4222.
+Give each caller its own NATS identity.
+Prefer the generated `listenerMachineId`, `dispatchMachineId`, `daemon` and `clickHouse` grants over handwritten rules for seeded users.
+Give a seeded listener that receives GitHub webhooks `listenerMachineId` with `githubWebhook: true`.
+The [NATS grant guide](docs/nats-hub.md#the-hubs-users) describes the available grants and the protected subjects each custom grant must deny.
+For a broker-backed hub, configure the broker's callout in `authorization.callout` and pass `natsAudience` to the listener.
+The listener presents the short-lived AWS role token that `envoy-infra aws-role-token` writes.
+Register `webhook-listener/<machineId>/*` for a listener that receives GitHub webhooks, or `listener/<machineId>/*` for other listeners, with the exact AWS Identity and Access Management (IAM) task role ARN.
+A role supplied in `taskRoleArn` needs `sts:GetWebIdentityToken` for the configured audience with the broker's AWS role-token settings.
+For a seeded listener, set `seedSecretArn` and omit `natsAudience`.
 Register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).
-Pass the operator's secret ARN in `aws:WebhookListener.bucketsSeedSecretArn` and the listener's separate seed ARN in `seedSecretArn`.
+Pass the bucket operator's secret ARN in `aws:WebhookListener.bucketsSeedSecretArn`.
+This one-off job has its own identity, including when the listener uses a token.
+Use this static bucket operator on a hub with `privateProjects` off.
+On a private-project hub, make the copied buckets first with the [authorized operator procedure](docs/buckets.md#first-deployment-replacement-and-restore).
 When the same update creates the secrets, pass each `SecretVersion` resource's `secretArn` output so the task waits for the value.
 Give the listener the explicit `aws` and `command` providers.
-Set `natsServiceArn` and `natsTaskDefinitionArn` from the message server's `serviceArn` and `taskDefinitionArn` outputs, and take `natsUrls` from its `internalUrl`.
+Set `natsServiceArn` and `natsTaskDefinitionArn` from the message server's `serviceArn` and `taskDefinitionArn` outputs.
+Pass `internalUrls` as `natsUrls`.
+The hub defaults to three servers. Set `natsReplicas: 3` on the listener for a new cluster so its notification stream and copied buckets keep three copies.
+The listener defaults to one copy for existing standalone deployments. Its connection addresses can include aliases and failover addresses, so they do not determine the copy count.
+Pin the listener image by digest.
 Run Pulumi on a machine with Bash, the AWS CLI, and standard shell utilities.
 The AWS CLI uses its own credentials. It needs `ecs:DescribeServices`, `ecs:ListTasks`, `ecs:DescribeTasks`, `ecs:RunTask`, and `iam:PassRole` for the services and roles involved.
 Give the AWS CLI credentials enough lifetime for the bucket provisioning command, which can take up to 115 minutes.
@@ -56,6 +75,13 @@ The command waits up to 100 minutes for the current NATS task definition to have
 The provisioning task connects to the first address in `natsUrls`.
 The listener's one-off task creates missing copied buckets at the listener's replica count before its service starts.
 The update fails before starting the listener if an existing bucket has a different replica count or configuration.
+Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
+Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
+Set `topology.image` to a digest-pinned Envoy image that includes `envoy-infra`.
+Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.taskRoleArn`.
+The task role needs the matching AWS role-token policy and the broker's `topology` grant.
+The topology grant covers the stores listed by `envoy-infra topology list`.
+Use the dedicated bucket operator for the copied listener buckets.
 
 Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
 Use the `SecretVersion` resource's `secretArn` output if this update creates the Dispatch seed.
@@ -79,11 +105,69 @@ Set `natsReplicas: 3` and give each listener and Dispatch its own credential.
 Use an Envoy image that includes `envoy-infra` for the listener and the provisioning task.
 Apply the components and their credentials with one `pulumi up`.
 On upgrades, check the preview for replacement of a database, disk or store before applying.
-Before upgrading an existing Amazon deployment, check whether its message server already enforces authorization.
-Plan for the Amazon message server to be unavailable during its first restart after the upgrade while it loads the existing store.
-Configure a credential for every caller before applying the upgrade to a server that currently accepts anonymous traffic.
-If the server has an anonymous fallback, make each publish and subscribe allow start with a literal subject token.
+For an existing Amazon JetStream store, retain the original EFS resources and use `natsReplicas: 1` on the message server and listener until the store has a verified cluster migration.
+Use the existing stack and component names, Cloud Map identity and AWS provider registration.
+If the server had a configured NATS name, keep it with `primaryServerName`.
+A Fargate task running standalone stops while its replacement loads the same data directory.
+A populated standalone JetStream directory requires migration before the cluster can start.
+Before an AWS update, verify a backup of the original data filesystem in a vault that permits restores.
+If the automatic backup vault does not permit your restore role, take an on-demand backup of that filesystem into an authorized vault.
+Restore to a separate filesystem and verify the data before replacing or mounting any production store.
+Before an authorization upgrade, configure credentials for each caller.
+Each allow rule on the anonymous fallback must start with a literal subject token.
 Keep JetStream administration on authenticated users.
+
+#### Message server settings
+
+`maxFileStoreGb` caps the file store of each Amazon member and defaults to 9 GiB.
+Size it for a whole copy of the stores it hosts, their current retained bytes and growth.
+The AWS hub gives the in-memory JetStream store a one-byte budget so its streams use the file store.
+Set `streamMaxBytes` on the listener to bound the notification stream.
+Give the hub the same `streamMaxBytes` to validate that bound against its per-member file-store limit.
+Set `syncAlways` only on a single-server hub.
+The pinned NATS server does not support that setting safely in a cluster.
+The NATS data filesystem is protected against deletion and enrolled in AWS Backup.
+Before tearing down a disposable stack, verify the exact filesystem and backup resources it owns.
+
+Each Fargate task defaults to 2,048 MiB of memory. The component sets the server's `GOMEMLIMIT` from the task allocation.
+The hub sends CloudWatch alarms for unavailable members and server log errors to Amazon Simple Notification Service (SNS).
+Set `alarmTopicArn` to use an existing topic.
+If you omit it, the hub creates a topic with a protected AWS Key Management Service (KMS) key by default.
+The deployment role needs permission to create the alarms, topic and key when the component manages all three.
+
+To inspect the exact script for one AWS member, run `envoy-infra render nats-start-script` with the authorization, header, server arguments, config path and `--member-config`.
+The member JSON takes `name`, `primary` and `maxFileStoreGb`.
+For a cluster, also give `cluster` and the other members' full Cloud Map names in `routes`.
+Use `websocketHost` and `syncAlways` when the corresponding member settings are active.
+The startup renderer checks custom publish permissions even when you omit `--member-config`.
+The AWS component manages the JetStream store, client port and monitor port.
+With `serverArgs`, use the supported JetStream, store directory, server name, client port, monitor port, debug and trace flags.
+Keep the store directory under `/data`, retain client port `4222` and monitor port `8222`, and use the component's inputs for cluster settings.
+The component exposes no monitor port through its service.
+Use the monitor on `127.0.0.1:8222` from inside the NATS task with ECS Exec when `ecsExec` is enabled.
+Check the total rendered authorization size against the [ECS task-definition limit](docs/nats-hub.md#the-hubs-users).
+For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier` to `publish.deny`.
+Use the [NATS grant guide](docs/nats-hub.md#the-hubs-users) to check broader custom rules for the other required denies.
+
+For a TLS WebSocket endpoint in the VPC, configure `websocket` and an AWS Certificate Manager certificate for its hostname.
+Point that hostname at the returned `websocketDnsName` and use `websocketUrl` in clients.
+The load balancer accepts TLS on 443, and only its security group reaches the servers' WebSocket port.
+If the hub takes a caller-owned security group, allow the deployment to read its rules through `ec2:DescribeSecurityGroupRules`.
+Keep both the route port 6222 and the WebSocket backend port 8443 closed to clients.
+WebSocket clients authenticate through the callout.
+
+`agentSecretsUrl`, `agentSecretsAwsAudience` and `publicUrl` together enable the listener's broker access checks on Amazon.
+Use a broker audience distinct from `natsAudience`.
+List only the configured webhooks and give each the corresponding secret.
+Use the typed webhook inputs for App IDs, CI processing, body budgets and the repository cache.
+When `webhooks` lists a provider, supply `targetGroupArn` for your load balancer so the webhook sender can reach the listener.
+
+On Google Kubernetes Engine, enable listener log alarms with `listener.alarms` on `gcp:ClusteredNatsHub`, or `tailnet.listener.alarms` for the listener at the tailnet entry.
+On `gcp:Dispatch`, use `listenerAlarms` for its companion listener.
+Supply `project`, `clusterName`, `clusterLocation`, the explicit Google provider and the Cloud Monitoring `notificationChannels` to receive incidents.
+The metrics count matching log entries from that cluster, namespace and listener deployment.
+On the `gcp:NatsHub` virtual machine, use [`listener.alarms`](docs/nats-hub.md#the-vm-listeners-log-alarms) with optional `notificationChannels`.
+Cloud Monitoring evaluates a five-minute sum and uses its PromQL incident closure timing.
 
 ### The AWS provider for `aws:NatsService`
 

@@ -115,6 +115,8 @@ A hub whose `hostname` is `<h>` registers these resources, each a child of the h
 | `<h>-tailnet-auth-key` | `gcp:secretmanager/secretVersion:SecretVersion` | Its version, holding `tailnetAuthKey`. |
 | `<h>-tailnet-auth-key-accessor` | `gcp:secretmanager/secretIamMember:SecretIamMember` | The service account's grant of `roles/secretmanager.secretAccessor` on that secret. |
 | `<h>-listener-seed-accessor` | `gcp:secretmanager/secretIamMember:SecretIamMember` | Only with `listener`: the same grant on `listener.seedSecret`, a secret the consumer declares and writes. |
+| `<h>-listener-log-writer` | `gcp:projects/iAMMember:IAMMember` | With `listener.alarms`, the VM service account's `roles/logging.logWriter` grant in the hub's project. |
+| `<h>-listener-<condition>` | `gcp:logging/metric:Metric`, `gcp:monitoring/alertPolicy:AlertPolicy` | With `listener.alarms`, a log counter and alert policy for each of the nine listener conditions. The VM group waits for these and the log writer grant. |
 | `<h>-network` | `gcp:compute/network:Network` | Only without `network`: an auto-mode network, with a subnetwork in every region. |
 | `<h>-health-checks` | `gcp:compute/firewall:Firewall` | The hub's one firewall rule: tcp/8222 from Google's health-check ranges, `130.211.0.0/22` and `35.191.0.0/16`, to the VM's network tag `<h>-hub`. |
 | `<h>-healthz` | `gcp:compute/healthCheck:HealthCheck` | An HTTP check of NATS's `/healthz` on port 8222, every 10 seconds, unhealthy after 6 failures. |
@@ -147,14 +149,13 @@ and `instanceGroup`, the group's name.
 | `tailnetDnsName` | unset | The tailnet's DNS name, one label under `ts.net` (`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$`), such as `example-tailnet.ts.net`. Required for a hub with a `listener`, since the hub renders the address that listener answers on, `<h>.<tailnetDnsName>`, from it into the listener's `ENVOY_ALLOWED_HOSTS`; a hub without a listener may leave it unset. A plain value the program knows when it runs, never another resource's output. |
 | `network` | created | The name or self link of the VPC network the VM and the firewall rule are in. Unset, the hub creates one, which has no firewall rule but the hub's. The VM has an external address and takes the network's rules for all its instances, so on a network whose firewall admits SSH from anywhere, as the default network's `default-allow-ssh` does, its sshd is reachable from the internet: see [The VM's external address](#the-vms-external-address). May come from another resource or stack. |
 | `subnetwork` | unset | The VM's subnetwork, for a network with custom subnetworks: one in `zone`'s region. Only with `network`. May come from another resource or stack. |
-| `listener` | unset | The hub's own Envoy listener: `image`, the listener's image pinned as the images above are; `seedSecret`, the id of a Secret Manager secret in the hub's project holding its NATS user's seed; `nkey`, that seed's public key; `allowedHosts`, any further address a client dials this hub by, beyond the hub's own `<h>.<tailnetDnsName>`, which it always serves; and the listener's broker check, `agentSecretsUrl`, `agentSecretsAudience` and `publicUrl`, set together or not at all. Each `allowedHosts` entry is a plain host name or IP address, rendered as written into the listener's `ENVOY_ALLOWED_HOSTS`. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the listener's limit on the messages each agent session sends. See [The hub's listener](#the-hubs-listener), [The listener's broker check](#the-listeners-broker-check) and [The listener's sender limit](#the-listeners-sender-limit). |
+| `listener` | unset | The hub's own Envoy listener: `image`, the listener's image pinned as the images above are; `seedSecret`, the id of a Secret Manager secret in the hub's project holding its NATS user's seed; `nkey`, that seed's public key; `allowedHosts`, any further address a client dials this hub by, beyond the hub's own `<h>.<tailnetDnsName>`, which it always serves; and the listener's broker check, `agentSecretsUrl`, `agentSecretsAudience` and `publicUrl`, set together or not at all. Each `allowedHosts` entry is a plain host name or IP address, rendered as written into the listener's `ENVOY_ALLOWED_HOSTS`. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the listener's limit on the messages each agent session sends. Set `alarms` to enable [the VM listener's log alarms](#the-vm-listeners-log-alarms). See [The hub's listener](#the-hubs-listener), [The listener's broker check](#the-listeners-broker-check) and [The listener's sender limit](#the-listeners-sender-limit). |
 | `sessionUser` | unset | `name` and `nkey`, the NATS user a client presenting no credential becomes, granted `SessionPermissions`. See [The hub's users](#the-hubs-users). |
 | `authCallout` | unset | The auth service's callout, a `nats:AuthCallout`, each of whose fields is required: `issuer`, the account public key whose seed signs the service's answers; `xkey`, the curve public key the server seals each request to, without which nats-server sends each connecting client's token to the service unsealed; and `serviceUser`, the `name` of the entry of `users` the service connects as. See [The auth service](#the-auth-service). Unset, the hub renders exactly what it rendered before callouts existed. |
 | `privateProjects` | `false` | The deployment may make a Dispatch project private, as its own requirement for private projects asks. Refused without `authCallout`, beside a `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the hub's own `listener`, whose user connects by a stored seed, and when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant. `gcp:ClusteredNatsHub` takes one user more, the one that its `privateProjectsDaemon` names. See [The auth service](#the-auth-service) and [The daemons' shared login](#the-daemons-shared-login). |
 
-Only `tailnetAuthKey`, `network` and `subnetwork` may come from another resource's output. Every
-other input takes a value the program knows when it runs, and the plugin refuses an output there,
-naming the input. So the cloud-config is known at preview.
+`tailnetAuthKey`, `network`, `subnetwork` and `listener.alarms.notificationChannels` may come from another resource's output.
+Every other input takes a value the program knows when it runs. The plugin refuses an output there and names the input, so the cloud-config is known at preview.
 
 The hub refuses these before it registers anything. Each refusal of an input is a
 `core.InputError` naming it: an entry of a list of strings by the list's own name, with its index
@@ -295,9 +296,15 @@ It refuses:
   to every static user, this kind included ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 `daemon: false`, `clickHouse: false` and `githubWebhook: false` select no permission set.
-`nats:Rules` is the one rules type every NATS component takes, whatever its cloud, and `nkey` is
-named as `aws:NatsService`'s users name it, so the two components spell a user's key and rules
-alike.
+`nats:Rules` is the one rules type for a NATS component on either cloud.
+In `aws:NatsService`, put these users in `authorization.users`.
+Put `protectedConsumers`, `loginLevel`, `accountLayout`, `accountLayoutEdgeMachines`, `heldRender`, `streamsOperatorMade` and `staticPublishDeny` in `authorization`.
+AWS also accepts the explicit `publish` and `subscribe` rules directly on a user.
+
+Amazon Elastic Container Service (ECS) counts the rendered NATS configuration toward its
+64 KiB task-definition limit. Extra generated listener users and longer protected-consumer lists
+can make ECS refuse the task definition before updating the service. A listener that uses the
+broker's NATS callout needs no generated static listener grant.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the
 stores of the public `topology` table, is no kind of `users`. On a hub with `authCallout` it is a
@@ -1240,6 +1247,19 @@ message is. The clients show the sentence and do not send the message again by t
 the Legion stall notice, whose sender waits the seconds and sends it again at most 3 times
 (The listener's sender limit).
 
+### The VM listener's log alarms
+
+Set `listener.alarms: {}` to enable the nine listener log alarms.
+To receive incidents, set `listener.alarms.notificationChannels` to the Cloud Monitoring channel names.
+Enable the Cloud Logging and Cloud Monitoring APIs in the hub's project and use the explicit Google provider for that project.
+The deployer needs `resourcemanager.projects.getIamPolicy` and `resourcemanager.projects.setIamPolicy` to grant Logs Writer to the hub's service account.
+
+The listener's Docker container sends its output to the `gcplogs-docker-driver` log.
+The metric filter selects the hub's project, zone and exact `envoy-listener-hub` container label, including after the group replaces its VM.
+Each policy evaluates matches from the last five minutes.
+Enabling or disabling alarms replaces the group's VM once and keeps its existing data disk.
+With Container-Optimized OS log collection enabled for the project, that collector can emit warnings about the listener's Docker log driver. [Container-Optimized OS logging limitations](https://cloud.google.com/container-optimized-os/docs/how-to/logging#known_limitations)
+
 ## What the hub's VM runs
 
 The VM boots Container-Optimized OS (COS), which mounts `/` read-only and keeps `/etc` and
@@ -1799,8 +1819,6 @@ So before a hub's pin moves to it, give each hand-written `permissions` user who
 The upgrade:
 
 - replaces each `gcp:NatsHub` VM that renders a user built on the listener grant, once, with the outage above;
-
-- leaves each `aws:NatsService` task as it is, since that service renders only the rules the deployment writes into its `authorization`;
 
 - rolls each `gcp:ClusteredNatsHub` once, one pod at a time, whatever its users, through the pod template's new annotation `envoy-infra.sjawhar.dev/deny-render` ([A reload, not a replacement](#a-reload-not-a-replacement)): each client reconnects at least once, and at most once per server.
 

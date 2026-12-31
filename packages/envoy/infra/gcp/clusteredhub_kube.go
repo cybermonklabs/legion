@@ -227,7 +227,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		return nil
 	}
 	if s.bucketProvisioning == nil {
-		_, err := newClusteredHubListener(ctx, s, classRead, child...)
+		_, err := newClusteredHubListener(ctx, comp, s, classRead, child...)
 		return err
 	}
 	jobWaits := append([]pulumi.Resource{chart, policy}, classRead...)
@@ -235,7 +235,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if err != nil {
 		return err
 	}
-	listener, err := newClusteredHubListener(ctx, s, append(classRead, job), child...)
+	listener, err := newClusteredHubListener(ctx, comp, s, append(classRead, job), child...)
 	if err != nil {
 		return err
 	}

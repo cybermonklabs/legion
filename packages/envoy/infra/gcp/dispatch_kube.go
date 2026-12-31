@@ -691,10 +691,20 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
 		}
 		listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, listenerSecrets)
-		if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, append([]pulumi.ResourceOption{frontDoor, listenerGrants}, after...)...); err != nil {
+		alarmWaits, err := newListenerAlarms(ctx, comp, args.ListenerAlarms, listenerAlarmWorkload{
+			namespace: s.namespace, deployment: listenerName, container: "envoy-listener", labels: map[string]string{"app": listenerName},
+		})
+		if err != nil {
 			return err
 		}
-		_, err := service(listenerName, core.DefaultListenerPort)
+		listenerWaits := []pulumi.ResourceOption{frontDoor, listenerGrants}
+		if len(alarmWaits) != 0 {
+			listenerWaits = append(listenerWaits, pulumi.DependsOn(alarmWaits))
+		}
+		if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, append(listenerWaits, after...)...); err != nil {
+			return err
+		}
+		_, err = service(listenerName, core.DefaultListenerPort)
 		return err
 	}
 	companionsWaitForJob := len(s.roles) > 0 && s.migrateStep

@@ -43,6 +43,7 @@ func minimalNatsArgs() *envoyaws.NatsServiceArgs {
 	full := exampleArgs()
 	return &envoyaws.NatsServiceArgs{
 		Authorization:          full.Authorization,
+		NatsReplicas:           full.NatsReplicas,
 		ConfigHeader:           full.ConfigHeader,
 		ConfigPath:             full.ConfigPath,
 		NatsImage:              full.NatsImage,
@@ -408,8 +409,10 @@ func TestNatsServiceRegionFallsBackToTheProviders(t *testing.T) {
 func TestNatsServiceServerArgsDefaultToJetStreamOnItsStore(t *testing.T) {
 	args := exampleArgs()
 	args.ServerArgs = nil
-	_, children := runNats(t, args)
-	require.Equal(t, readGolden(t, "nats-authorized.golden"), inputsOf(t, children, "example-nats-task")["containerDefinitions"])
+	command := natsCommand(t, args)[0].(string)
+	require.Contains(t, command, "jetstream {\n  store_dir: \"/data\"\n")
+	require.Contains(t, command, "port: 4222")
+	require.Contains(t, command, "http: \"127.0.0.1:8222\"")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -438,7 +441,7 @@ func TestNatsServiceWithTheRequiredInputsAloneMakesEverything(t *testing.T) {
 	requireWaitsForNetwork(t, children, "example-nats-service", "example-nats")
 	task := inputsOf(t, children, "example-nats-task")
 	require.Equal(t, "512", task["cpu"])
-	require.Equal(t, "1024", task["memory"])
+	require.Equal(t, "2048", task["memory"])
 	require.Equal(t, map[string]any{"service": "example-nats"}, task["tags"])
 	require.Equal(t, map[string]any{"service": "example-nats-efs"}, inputsOf(t, children, "example-nats-efs-sg")["tags"])
 	require.Equal(t, "LATEST", inputsOf(t, children, "example-nats-service")["platformVersion"])
