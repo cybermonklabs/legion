@@ -6,6 +6,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -66,10 +68,13 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 		return nil, err
 	}
 	if input.Body != nil {
-		if _, err := core.MessageBody(*input.Body, apicode.MessageInput); err != nil {
+		text, err := core.MessageBody(*input.Body, apicode.MessageInput)
+		if err != nil {
 			return nil, err
 		}
+		input.Body = &text
 	}
+	input.Error = core.LineFeedsOf(input.Error)
 	if err := conversations.ReplyInputRefusal(input, body); err != nil {
 		return nil, err
 	}
@@ -77,11 +82,11 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 	if err != nil {
 		return nil, err
 	}
-	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil); err != nil {
+	if err := conversations.DeletedMessageReplyRefusal(ctx, q, message, input); err != nil {
 		return nil, err
 	}
 	var planned error
-	if input.Body != nil {
+	if input.Body != nil && message.DeletedAt == nil {
 		if input.InReplyToBlock != nil {
 			_, _, err := s.PlanReplyBlock(ctx, q, actor, core.AnsweredMessage(message.ID), *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence)
 			if planned, err = conversations.DeferredRefusal(err); err != nil {
@@ -129,7 +134,12 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 			return nil, err
 		}
 		if body && query.FollowUp {
-			return nil, core.WithdrawnMessageRefusal(answer.DeletedAt != nil)
+			if input.Body != nil {
+				if _, err := conversations.PostedUnderAnswer(ctx, q, answer, actor, *input.Body); !errors.Is(err, pgx.ErrNoRows) {
+					return nil, err
+				}
+			}
+			return nil, core.WithdrawnMessageRefusal(message.DeletedAt != nil || answer.DeletedAt != nil)
 		}
 	case input.Error != nil:
 	default:
