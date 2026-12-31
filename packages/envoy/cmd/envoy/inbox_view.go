@@ -17,7 +17,7 @@ func addInboxView(program *clikit.Program, parent *cobra.Command) {
 		Input:       "None. The command does not read stdin.",
 		Output:      "One object with messages, each with its sender, time, topic, text and state.",
 		Fields:      []string{"messages"},
-		Errors:      "The local program or listener refused the request or could not answer. Errors include no_session, not_connected, turn_over, and SESSION_CHANGED. A missing socket also fails.",
+		Errors:      "Without a socket, it exits 1 (NO_SOCKET) and reads nothing. The local program refused the request or could not answer: no_session, not_connected, turn_over or SESSION_CHANGED.",
 		Authority:   "Requires the calling session’s local Envoy socket.",
 		Examples:    []clikit.Example{{Command: "envoy inbox view --limit 10", Class: "fake"}},
 	})

@@ -13,15 +13,24 @@
 //
 // With a socket, GET /session, subscribe, unsubscribe, role and inbox go to the socket; send,
 // publish, the session list, the session record and the role lookup go to the listener with the
-// socket's session and that session's credential. Without a socket, the subscription and role
-// operations and ViewSelf use the listener's routes for the detected session, and fail with
-// NO_SESSION when none is detected; Inbox fails with NO_SOCKET.
+// socket's session and that session's credential. Without a socket, Follow, Unfollow, Topics,
+// ClaimRole and Inbox fail with NO_SOCKET and send nothing, to the socket or the listener; the
+// sends and reads the listener permits still go to it, and ViewSelf reads the detected session's
+// record from it.
 //
 // A direct message (Send and each write of Broadcast) names the reply address as source_session:
 // the socket's reply_address (absent: the session; a string: it; null: none), else the detected
 // session. Publish names the owner session, never an alias. With no session, a message names no
 // source_session. Every message has source agent. A socket session whose GET /session carries a
-// registration_error refuses every listener message (REGISTRATION_FAILED) before any request.
+// registration_error refuses every listener message (REGISTRATION_FAILED) before any request. In
+// a Go harness message turn, a write to the reply grant's destination carries the grant's key
+// (agentsocket.GrantIdempotencyKey), a broadcast's write too, and a write elsewhere is refused
+// before any request.
+//
+// Without a socket, an agent session whose identity cannot be read (Detection.UnknownIdentity)
+// sends nothing as a process with no session: every write, ViewSelf, PreviewBroadcast and every
+// call that would trade a broker credential or go with no credential fail with UNKNOWN_IDENTITY;
+// a read with a bearer still goes to the listener.
 //
 // The package reads no process environment and prints nothing: the caller passes the lookup,
 // the ancestry and the transport. Errors are *listenerclient.Error, *agentsocket.Error or *Error.
@@ -37,6 +46,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentsession"
@@ -65,6 +76,9 @@ type Config struct {
 	SocketTimeout time.Duration
 	// Transport carries the listener requests; nil is http.DefaultTransport.
 	Transport http.RoundTripper
+	// Detect replaces agentsession.Detect as the session predicate that New runs; nil is
+	// agentsession.Detect. With a socket the socket's GET /session still names the session.
+	Detect func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection
 }
 
 // Ops runs the operations for one caller. It is safe for concurrent use.
@@ -85,7 +99,11 @@ func New(config Config) (*Ops, error) {
 	if config.Lookup == nil {
 		config.Lookup = func(string) (string, bool) { return "", false }
 	}
-	detection := agentsession.Detect(config.Lookup, config.Ancestry)
+	detect := config.Detect
+	if detect == nil {
+		detect = agentsession.Detect
+	}
+	detection := detect(config.Lookup, config.Ancestry)
 	if detection.Socket == "" && detection.GoHarness {
 		return nil, &Error{Code: CodeGoHarnessWithoutSocket, Detail: agentsession.ErrGoHarnessWithoutSocket.Error(), Applied: listenerclient.AppliedNo}
 	}
@@ -179,6 +197,9 @@ func (o *Ops) listener(ctx context.Context, owner string) (*listenerclient.Calle
 	if err != nil {
 		return nil, err
 	}
+	if bearer == "" && o.unknownIdentity() {
+		return nil, o.identityRefusal()
+	}
 	lookup := o.config.Lookup
 	client, err := listenerclient.NewCaller(ctx, listenerclient.Options{
 		BaseURL:      settings.URL,
@@ -224,7 +245,20 @@ func invalid(detail string) *Error {
 	return &Error{Code: CodeInvalidRequest, Detail: detail, Applied: listenerclient.AppliedNo}
 }
 
+func (o *Ops) unknownIdentity() bool { return o.socket == nil && o.detection.UnknownIdentity }
+
+func (o *Ops) identityRefusal() error {
+	return &Error{Code: CodeUnknownIdentity, Detail: "this agent session's identity cannot be read (" + o.detection.Reason + "), and envoy sends nothing as a process with no session. Run it where " + agentsession.SocketVar + " names the session's agent socket, which names the session", Applied: listenerclient.AppliedNo}
+}
+
+func (o *Ops) noSocket(what string) error {
+	return &Error{Code: CodeNoSocket, Detail: what + " belongs to the session's local program, and " + agentsession.SocketVar + " names no agent socket, so nothing was sent: " + o.detection.Reason, Applied: listenerclient.AppliedNo}
+}
+
 func (o *Ops) prepareWrite(ctx context.Context, r resolved, route, destination, key string) (*listenerclient.Caller, string, error) {
+	if o.unknownIdentity() {
+		return nil, "", o.identityRefusal()
+	}
 	if err := registrationRefusal(r); err != nil {
 		return nil, "", err
 	}
@@ -430,7 +464,8 @@ type Self struct {
 	Record       *SessionRecord
 }
 
-// ViewSelf reads the calling session. With no session it fails with NO_SESSION.
+// ViewSelf reads the calling session. With no session it fails with NO_SESSION, and in an agent
+// session of unknown identity with UNKNOWN_IDENTITY.
 func (o *Ops) ViewSelf(ctx context.Context) (Self, error) {
 	if o.socket != nil {
 		r, err := o.resolve(ctx)
@@ -438,6 +473,9 @@ func (o *Ops) ViewSelf(ctx context.Context) (Self, error) {
 			return Self{}, err
 		}
 		return Self{Session: r.detection.Session, ReplyAddress: r.detection.ReplyAddress, Reason: r.detection.Reason, Socket: r.socket}, nil
+	}
+	if o.unknownIdentity() {
+		return Self{}, o.identityRefusal()
 	}
 	if o.detection.Session == "" {
 		return Self{}, o.noSession()
@@ -487,8 +525,12 @@ type BroadcastInput struct {
 	Message      Message
 }
 
-// PreviewBroadcast reads every page of the broadcast's recipients and writes nothing.
+// PreviewBroadcast reads the broadcast's recipients and writes nothing. In an agent session of
+// unknown identity it fails with UNKNOWN_IDENTITY, since it cannot leave out the caller.
 func (o *Ops) PreviewBroadcast(ctx context.Context, in BroadcastInput) (listenerclient.SessionsList, error) {
+	if o.unknownIdentity() {
+		return listenerclient.SessionsList{}, o.identityRefusal()
+	}
 	r, client, err := o.reader(ctx)
 	if err != nil {
 		return listenerclient.SessionsList{}, err
@@ -502,7 +544,8 @@ func (o *Ops) PreviewBroadcast(ctx context.Context, in BroadcastInput) (listener
 
 // BroadcastStep is the write to one recipient: Answer when it was sent, else Err. Its JSON is
 // {"session_id","key","answer"} for a sent step, answer being the listener's bytes as they came,
-// and {"session_id","key","applied","problem"} for a failed one, problem being Problem(Err).
+// and {"session_id","key","applied","problem"} for a failed one, problem being Problem(Err)
+// completed with problem.Complete.
 type BroadcastStep struct {
 	Session string
 	Key     string
@@ -528,7 +571,7 @@ func (s BroadcastStep) MarshalJSON() ([]byte, error) {
 		Key     string          `json:"key"`
 		Applied string          `json:"applied"`
 		Problem problem.Problem `json:"problem"`
-	}{s.Session, s.Key, s.Applied(), Problem(s.Err)})
+	}{s.Session, s.Key, s.Applied(), problem.Complete(Problem(s.Err))})
 }
 
 // Applied says whether the step's write took effect: yes for a sent step, else its error's
@@ -584,9 +627,11 @@ func (e *BroadcastError) Error() string {
 	return fmt.Sprintf("the broadcast sent to %d of %d sessions", len(e.Result.Sent), len(e.Result.Sent)+len(e.Result.Failed))
 }
 
-// Broadcast reads the recipients again and sends to each. A failure before the first write is
-// the error; a failed write is a step in Failed, the others still go, and the error is a
-// *BroadcastError holding the same result.
+// Broadcast reads the recipients again and sends to each, with each recipient's own key, or in a
+// Go harness message turn the reply grant's key to the grant's destination. A failure before the
+// first write is the error; a failed write is a step in Failed, the others still go, and the
+// error is a *BroadcastError holding the same result. In an agent session of unknown identity it
+// fails with UNKNOWN_IDENTITY before any request.
 func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult, error) {
 	invocation := in.InvocationID
 	if invocation == "" {
@@ -596,6 +641,9 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 		return BroadcastResult{InvocationID: invocation}, err
 	}
 	result := BroadcastResult{InvocationID: invocation}
+	if o.unknownIdentity() {
+		return result, o.identityRefusal()
+	}
 	r, err := o.resolve(ctx)
 	if err != nil {
 		return result, err
@@ -620,9 +668,14 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 		key, _ := listenerclient.BroadcastKey(invocation, recipient.SessionID)
 		step := BroadcastStep{Session: recipient.SessionID, Key: key}
 		if r.socket != nil {
-			if _, step.Err = o.socket.PrepareWrite(ctx, agentsocket.Write{Route: "envoy.send", Destination: recipient.SessionID, Key: key}); step.Err != nil {
+			prepared, err := o.socket.PrepareWrite(ctx, agentsocket.Write{Route: "envoy.send", Destination: recipient.SessionID})
+			if err != nil {
+				step.Err = err
 				result.Failed = append(result.Failed, step)
 				continue
+			}
+			if prepared.Key != "" {
+				key, step.Key = prepared.Key, prepared.Key
 			}
 		}
 		answer, err := client.Send(ctx, listenerwire.SendRequest{MessageBody: messageBody(in.Message, key, r.detection.ReplyAddress), TargetSession: recipient.SessionID})
@@ -640,60 +693,27 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 	return result, nil
 }
 
-// FollowResult is a subscription's answer in the socket's form. With a socket, Session is the
-// GET /session answer that this call read and checked the write against; on the listener path
-// Session is nil and Listener holds the listener's answer.
+// FollowResult is a subscription's answer: the socket's answer and the GET /session answer that
+// this call read and checked the write against.
 type FollowResult struct {
-	Answer   agentsocket.SubscribeAnswer
-	Session  *agentsocket.Session
-	Listener *listenerclient.Result[listenerwire.SubscribeResponse]
+	Answer  agentsocket.SubscribeAnswer
+	Session *agentsocket.Session
 }
 
-// Follow adds topics to the calling session's subscriptions and keeps the rest.
+// Follow adds topics to the calling session's subscriptions and keeps the rest. It needs a socket.
 func (o *Ops) Follow(ctx context.Context, topics []string) (FollowResult, error) {
 	if len(topics) == 0 {
 		return FollowResult{}, invalid("name a topic to follow")
 	}
-	if o.socket != nil {
-		r, err := o.resolve(ctx)
-		if err != nil {
-			return FollowResult{}, err
-		}
-		answer, err := o.socket.Subscribe(ctx, topics)
-		return FollowResult{Answer: answer, Session: r.socket}, err
+	if o.socket == nil {
+		return FollowResult{}, o.noSocket("a topic subscription")
 	}
-	if o.detection.Session == "" {
-		return FollowResult{}, o.noSession()
-	}
-	client, err := o.listener(ctx, o.detection.Session)
+	r, err := o.resolve(ctx)
 	if err != nil {
 		return FollowResult{}, err
 	}
-	result, err := client.Subscribe(ctx, listenerwire.SubscribeRequest{SessionID: o.detection.Session, Topics: topics})
-	if err != nil {
-		return FollowResult{}, err
-	}
-	answer := agentsocket.SubscribeAnswer{Added: []string{}, Already: []string{}, Refused: []agentsocket.TopicRefusal{}, Warnings: result.Value.Warnings}
-	if answer.Warnings == nil {
-		answer.Warnings = []string{}
-	}
-	for _, topic := range topics {
-		if contains(result.Value.Topics, topic) {
-			answer.Added = append(answer.Added, topic)
-		} else {
-			answer.Refused = append(answer.Refused, agentsocket.TopicRefusal{Topic: topic, Reason: "the listener's answer does not list it"})
-		}
-	}
-	return FollowResult{Answer: answer, Listener: &result}, nil
-}
-
-func contains(list []string, value string) bool {
-	for _, item := range list {
-		if item == value {
-			return true
-		}
-	}
-	return false
+	answer, err := o.socket.Subscribe(ctx, topics)
+	return FollowResult{Answer: answer, Session: r.socket}, err
 }
 
 // UnfollowInput names the topics to remove, or All for every topic the session may remove. It
@@ -703,14 +723,12 @@ type UnfollowInput struct {
 	All    bool
 }
 
-// UnfollowResult is an unsubscription's answer in the socket's form. On the listener path
-// Listener holds the listener's answer.
+// UnfollowResult is an unsubscription's answer in the socket's form.
 type UnfollowResult struct {
-	Answer   agentsocket.UnsubscribeAnswer
-	Listener *listenerclient.Result[listenerwire.UnsubscribeResponse]
+	Answer agentsocket.UnsubscribeAnswer
 }
 
-// Unfollow removes topics from the calling session's subscriptions.
+// Unfollow removes topics from the calling session's subscriptions. It needs a socket.
 func (o *Ops) Unfollow(ctx context.Context, in UnfollowInput) (UnfollowResult, error) {
 	if in.All == (len(in.Topics) > 0) {
 		return UnfollowResult{}, invalid("name the topics to remove or remove all of them, not both")
@@ -719,72 +737,40 @@ func (o *Ops) Unfollow(ctx context.Context, in UnfollowInput) (UnfollowResult, e
 	if in.All {
 		topics = nil
 	}
-	if o.socket != nil {
-		if _, err := o.resolve(ctx); err != nil {
-			return UnfollowResult{}, err
-		}
-		answer, err := o.socket.Unsubscribe(ctx, topics)
-		return UnfollowResult{Answer: answer}, err
+	if o.socket == nil {
+		return UnfollowResult{}, o.noSocket("a topic subscription")
 	}
-	if o.detection.Session == "" {
-		return UnfollowResult{}, o.noSession()
-	}
-	client, err := o.listener(ctx, o.detection.Session)
-	if err != nil {
+	if _, err := o.resolve(ctx); err != nil {
 		return UnfollowResult{}, err
 	}
-	result, err := client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: o.detection.Session, Topics: topics})
-	if err != nil {
-		return UnfollowResult{}, err
-	}
-	removed := result.Value.Removed
-	if removed == nil {
-		removed = []string{}
-	}
-	return UnfollowResult{Answer: agentsocket.UnsubscribeAnswer{Removed: removed, Kept: []string{}}, Listener: &result}, nil
+	answer, err := o.socket.Unsubscribe(ctx, topics)
+	return UnfollowResult{Answer: answer}, err
 }
 
-// TopicsResult is the calling session's subscriptions. On the listener path every topic's
-// source is registry and Listener holds the listener's interest record.
+// TopicsResult is the calling session's subscriptions as its GET /session answer lists them.
 type TopicsResult struct {
 	Topics            []agentsocket.Topic
 	Refused           []agentsocket.TopicRefusal
 	RegistrationError string
-	Listener          *listenerclient.Result[listenerwire.InterestRow]
 }
 
-// Topics reads the calling session's subscriptions.
+// Topics reads the calling session's subscriptions. It needs a socket.
 func (o *Ops) Topics(ctx context.Context) (TopicsResult, error) {
-	if o.socket != nil {
-		r, err := o.resolve(ctx)
-		if err != nil {
-			return TopicsResult{}, err
-		}
-		return TopicsResult{Topics: r.socket.Topics, Refused: r.socket.Refused, RegistrationError: r.socket.RegistrationError}, nil
+	if o.socket == nil {
+		return TopicsResult{}, o.noSocket("the list of topic subscriptions")
 	}
-	if o.detection.Session == "" {
-		return TopicsResult{}, o.noSession()
-	}
-	client, err := o.listener(ctx, o.detection.Session)
+	r, err := o.resolve(ctx)
 	if err != nil {
 		return TopicsResult{}, err
 	}
-	result, err := client.Interest(ctx, o.detection.Session)
-	if err != nil {
-		return TopicsResult{}, err
-	}
-	topics := make([]agentsocket.Topic, 0, len(result.Value.Topics))
-	for _, topic := range result.Value.Topics {
-		topics = append(topics, agentsocket.Topic{Topic: topic, Source: "registry"})
-	}
-	return TopicsResult{Topics: topics, Refused: []agentsocket.TopicRefusal{}, Listener: &result}, nil
+	return TopicsResult{Topics: r.socket.Topics, Refused: r.socket.Refused, RegistrationError: r.socket.RegistrationError}, nil
 }
 
 // Inbox reads at most limit messages (1 to 50) of the calling session's local program, newest
 // first. It needs a socket.
 func (o *Ops) Inbox(ctx context.Context, limit int) (agentsocket.InboxAnswer, error) {
 	if o.socket == nil {
-		return agentsocket.InboxAnswer{}, &Error{Code: CodeNoSocket, Detail: "the inbox is the local program's, and " + agentsession.SocketVar + " names no agent socket: " + o.detection.Reason, Applied: listenerclient.AppliedNo}
+		return agentsocket.InboxAnswer{}, o.noSocket("the inbox")
 	}
 	if limit < 1 || limit > 50 {
 		return agentsocket.InboxAnswer{}, invalid("the inbox limit must be from 1 to 50")
@@ -815,44 +801,27 @@ func (o *Ops) ViewRole(ctx context.Context, role string) (listenerclient.RoleLoo
 	return lookup, nil
 }
 
-// ClaimResult is a role change's answer in the socket's form. With a socket, Session is the
-// GET /session answer that this call read and checked the write against; on the listener path
-// Session is nil and Listener holds the listener's answer.
+// ClaimResult is a role change's answer: the socket's answer and the GET /session answer that
+// this call read and checked the write against.
 type ClaimResult struct {
-	Answer   agentsocket.RoleAnswer
-	Session  *agentsocket.Session
-	Listener *listenerclient.Result[listenerwire.RoleSetResponse]
+	Answer  agentsocket.RoleAnswer
+	Session *agentsocket.Session
 }
 
-// ClaimRole takes a role for the calling session.
+// ClaimRole takes a role for the calling session. It needs a socket.
 func (o *Ops) ClaimRole(ctx context.Context, role string) (ClaimResult, error) {
 	if strings.TrimSpace(role) == "" {
 		return ClaimResult{}, invalid("name a role")
 	}
-	if o.socket != nil {
-		r, err := o.resolve(ctx)
-		if err != nil {
-			return ClaimResult{}, err
-		}
-		answer, err := o.socket.Role(ctx, role)
-		return ClaimResult{Answer: answer, Session: r.socket}, err
+	if o.socket == nil {
+		return ClaimResult{}, o.noSocket("a role claim")
 	}
-	if o.detection.Session == "" {
-		return ClaimResult{}, o.noSession()
-	}
-	client, err := o.listener(ctx, o.detection.Session)
+	r, err := o.resolve(ctx)
 	if err != nil {
 		return ClaimResult{}, err
 	}
-	result, err := client.SetRole(ctx, listenerwire.RoleSetRequest{SessionID: o.detection.Session, Role: role})
-	if err != nil {
-		return ClaimResult{}, err
-	}
-	warnings := result.Value.Warnings
-	if warnings == nil {
-		warnings = []string{}
-	}
-	return ClaimResult{Answer: agentsocket.RoleAnswer{Role: role, Warnings: warnings}, Listener: &result}, nil
+	answer, err := o.socket.Role(ctx, role)
+	return ClaimResult{Answer: answer, Session: r.socket}, err
 }
 
 // CompletionRequest is the GET /v1/sessions request that completes a session id. It carries the
@@ -867,6 +836,9 @@ func (o *Ops) CompletionRequest(ctx context.Context) (*http.Request, error) {
 	bearer, err := bearerOf(ctx, settings)
 	if err != nil {
 		return nil, err
+	}
+	if bearer == "" && o.unknownIdentity() {
+		return nil, o.identityRefusal()
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(settings.URL, "/")+"/v1/sessions?limit=20", nil)
 	if err != nil {
@@ -905,12 +877,14 @@ const (
 	CodeInvalidSocketSession   = "INVALID_SOCKET_SESSION"
 	CodeGoHarnessWithoutSocket = "GO_HARNESS_WITHOUT_SOCKET"
 	CodeInvalidRequest         = "INVALID_REQUEST"
+	CodeUnknownIdentity        = "UNKNOWN_IDENTITY"
 )
 
 // Problem is the one problem for an error of an operation: *Error, *listenerclient.Error,
 // *agentsocket.Error, *slackpost.Error or *BroadcastError, with code, detail, status, applied,
 // retryable, the key or invocation id to send again, the request id, the expected fields or the
-// resend instruction as a hint, and a broadcast's steps. Another error is FAILED with its text.
+// resend instruction as a hint, and a broadcast's steps. A socket's own answer keeps its words as
+// the detail. Another error is FAILED with its text.
 func Problem(err error) problem.Problem {
 	var own *Error
 	var listener *listenerclient.Error
@@ -936,7 +910,12 @@ func Problem(err error) problem.Problem {
 			p.Hint = "The listener expects: " + strings.Join(listener.Expected, ", ") + "."
 		}
 	case errors.As(err, &socket):
-		p = problem.Problem{Code: socket.Code, Detail: sentence(socket.Detail), Status: socket.Status, Applied: problem.Applied(socket.Applied)}
+		detail := socket.Detail
+		if socket.Status == 0 {
+			detail = sentence(detail)
+		}
+		retryable := socket.Retryable
+		p = problem.Problem{Code: socket.Code, Detail: detail, Status: socket.Status, Applied: problem.Applied(socket.Applied), Retryable: &retryable}
 		if socket.Applied == listenerclient.AppliedUnknown {
 			p.Hint = "The agent socket may have applied the change, and it is not sent again. Read the session's state before you repeat it."
 		}
@@ -958,7 +937,7 @@ func Problem(err error) problem.Problem {
 
 func broadcastProblem(result BroadcastResult) problem.Problem {
 	p := problem.Problem{Code: "BROADCAST_INCOMPLETE", InvocationID: result.InvocationID}
-	var failures []string
+	var failures, reruns []string
 	for _, step := range result.Sent {
 		p.Steps = append(p.Steps, problem.Step{Step: step.Session, Applied: problem.AppliedYes, Key: step.Key})
 	}
@@ -968,21 +947,30 @@ func broadcastProblem(result BroadcastResult) problem.Problem {
 		failures = append(failures, step.Session+": "+Problem(step.Err).Code)
 		if applied == problem.AppliedUnknown {
 			p.Applied = problem.AppliedUnknown
+			reruns = append(reruns, "envoy session send "+step.Session+" --idempotency-key "+step.Key)
 		}
 	}
 	p.Detail = fmt.Sprintf("The broadcast sent to %d of %d sessions; these failed: %s.", len(result.Sent), len(result.Sent)+len(result.Failed), strings.Join(failures, "; "))
 	if p.Applied == problem.AppliedUnknown {
-		p.Hint = "A message may have landed. Send the broadcast again with the same invocation id and inputs: each recipient keeps its key, so none gets a message twice."
+		p.Hint = "A message may have landed. Send the same message again to each recipient whose step is unknown, with that step's key (" + strings.Join(reruns, "; ") + "): the listener does not deliver one key twice."
 	}
 	return p
 }
 
+// sentence ends text with a period and capitalises its first word only when that word is made of
+// letters, so a detail that starts with an identifier (a variable, a topic, a file) keeps it as
+// written.
 func sentence(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return text
 	}
-	text = strings.ToUpper(text[:1]) + text[1:]
+	word, _, _ := strings.Cut(text, " ")
+	word = strings.TrimRight(word, ",;:")
+	if word != "" && strings.IndexFunc(word, func(r rune) bool { return !unicode.IsLetter(r) }) < 0 {
+		first, size := utf8.DecodeRuneInString(text)
+		text = string(unicode.ToUpper(first)) + text[size:]
+	}
 	if !strings.HasSuffix(text, ".") {
 		text += "."
 	}

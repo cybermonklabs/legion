@@ -142,6 +142,8 @@ _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
     ":envoy_test_serverprobe",
     ":go_files",
     "//packages/envoy/clikit:go_files",
+    "//packages/envoy/envoyops:go_files",
+    "//packages/envoy/envoyops/envoyopstest/seam:go_files",
 ]
 
 # keep

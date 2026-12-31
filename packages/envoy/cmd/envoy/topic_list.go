@@ -16,8 +16,8 @@ func addTopicList(program *clikit.Program, parent *cobra.Command) {
 		Input:       "None. The command does not read stdin.",
 		Output:      "Topics and their sources, partial refusals, and any registration error.",
 		Fields:      []string{"topics", "refused", "registration_error"},
-		Errors:      "The local program or listener refused the request or could not answer. Errors include no_session, not_connected, turn_over, and SESSION_CHANGED.",
-		Authority:   "The local socket acts for its owning session. Without a socket, the listener requires a detected session and its credential under the usual listener rules.",
+		Errors:      "Without a socket, it exits 1 (NO_SOCKET) and reads nothing. The local program refused the request or could not answer: no_session, not_connected, turn_over or SESSION_CHANGED.",
+		Authority:   "Requires the calling session’s local Envoy socket, which acts for its owning session. Without a socket, nothing goes to the listener.",
 		Examples:    []clikit.Example{{Command: "envoy topic list", Class: "fake"}},
 	})
 }

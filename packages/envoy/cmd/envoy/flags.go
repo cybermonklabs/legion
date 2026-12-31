@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/spf13/cobra"
@@ -43,7 +44,10 @@ func configFlag(cmd *cobra.Command) {
 func filterProblems(cmd *cobra.Command) []string {
 	machine, _ := cmd.Flags().GetString("machine")
 	allMachines, _ := cmd.Flags().GetBool("all-machines")
-	if machine != "" && allMachines {
+	switch {
+	case cmd.Flags().Changed("machine") && strings.TrimSpace(machine) == "":
+		return []string{"--machine needs a machine ID."}
+	case machine != "" && allMachines:
 		return []string{"Choose --machine or --all-machines."}
 	}
 	return nil
