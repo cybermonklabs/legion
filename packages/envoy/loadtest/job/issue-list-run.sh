@@ -466,6 +466,9 @@
 #                           read them (`run-step.sh --help` says how it reads the box);
 #                           the step still records box_busy_before in meta.json
 #
+# Every build of a run uses one Go release: the image's, or the one that the head's go.mod names where
+# the image's is older, which Go then downloads.
+#
 # The submitter renders the Job with yq (render reads the environment below and the mode's row of
 # render_mode, fills each ${NAME} string of issue-list-job.yaml with yq's envsubst, and prints the
 # Job), dry-runs it on the MultiKueue manager and creates it there, one Job a run. The session is
@@ -3946,6 +3949,8 @@ v1_part_refusal "$mode" "$v1_part" "$side" || fail "$v1_part_refused"
 [[ $kind_writes =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_KIND_WRITES='$kind_writes' is not a whole number of writes above 0"
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
+goroot=$(GOTOOLCHAIN=auto go -C "$src/packages/envoy" env GOROOT) || fail "no Go release that the go.mod of $head_commit takes"
+export PATH=$goroot/bin:$PATH
 # shellcheck source=scripts/e2e/lib/nats-server.sh
 source "$src/scripts/e2e/lib/nats-server.sh"
 if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image has no PostgreSQL 18 in $pg_bin"; fi
