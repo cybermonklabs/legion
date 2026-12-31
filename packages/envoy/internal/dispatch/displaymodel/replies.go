@@ -10,9 +10,15 @@ type ReplyBlockRead struct {
 	model.NamedDocument
 }
 
+type SuggestionRead struct {
+	model.Suggestion
+	ReplaceWithTree DisplayTree `json:"replace_with_tree,omitempty"`
+}
+
 type ShapedComment struct {
 	model.Comment
 	BodyTree   DisplayTree     `json:"body_tree,omitempty"`
+	Suggestion *SuggestionRead `json:"suggestion"`
 	ReplyBlock *ReplyBlockRead `json:"reply_block"`
 	model.NamedDocument
 }

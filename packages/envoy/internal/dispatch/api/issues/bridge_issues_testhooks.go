@@ -21,6 +21,8 @@ const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
 
 const DefaultIssueStreamRunForTest = defaultIssueStreamRun
 
+type DecisionReadingForTest = decisionReading
+
 func EntryJSONErrForTest(v *entryJSON) error { return v.err }
 
 type EntryJSONFieldsForTest struct {
@@ -82,6 +84,8 @@ type IssueMapCardFieldsForTest struct {
 }
 
 type IssueMapCardForTest = issueMapCard
+
+type IssueMapHeadForTest = issueMapHead
 
 type IssueMapLaneForTest = issueMapLane
 

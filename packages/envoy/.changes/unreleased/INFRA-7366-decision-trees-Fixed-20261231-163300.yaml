@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  With the header `Dispatch-Trees: 1`, the decisions reads give the text of each block a decision
+  shaped its `text_tree`, and `GET /api/v1/issues/{key}/decisions` gives an entry `selected_trees`
+  and each of its readings `text_tree`.
+time: 2026-12-31T16:33:00Z
+custom:
+  Issue: INFRA-7366
