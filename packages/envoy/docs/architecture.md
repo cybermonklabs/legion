@@ -1357,6 +1357,7 @@ Every other first receipt counts as `received`, and a later receipt for the same
 In one case a later receipt in the same relay counts again: the server lost the session's consumer, and a registration made it again from a start below messages that the relay had completed and a floor had passed, because it had no resume point or because the session's resume record lowered its start.
 The relay has forgotten those messages by then, and its boundary stays where it was, because no create of the relay's own made that consumer.
 So each of them comes again and counts a receipt and `done` a second time: the receipt is `received` above the boundary, and a hand-over receipt at or below it.
+A message that the relay had refused, and forgotten in the same way, counts a second refusal where it is refused again.
 `PriorDelivered` is the consumer's delivered position as a start read it, or, where the start had messages put back or another process made the consumer again meanwhile, as an update answered.
 `LostDelivered` is the highest delivered position of the consumers on the same stream that came before that one in the same restart, where the session's consumer was made again meanwhile: those that the restart read, where another process made it again, or the one on the gain's list, where another process or another call of this listener did; only the classification of copies reads it.
 Only fixed names have it.
