@@ -226,6 +226,9 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 		return fail(err)
 	}
 	defer p.store.Rollback(tx)
+	if err := p.holdAccess(tx, claims); err != nil {
+		return nil, nil, err
+	}
 	b, err := p.lockActorBinding(tx, id)
 	if err != nil {
 		return nil, nil, err
