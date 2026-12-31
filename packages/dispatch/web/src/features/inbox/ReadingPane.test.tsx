@@ -3422,7 +3422,8 @@ test("a document the editor is refused admission to leaves the column on the car
   }
 });
 
-test("a question whose document Dispatch is too busy to open keeps its card, and the next one opens its document", async () => {
+test("a question whose document Dispatch is too busy to open says so in its card, and Retry or the next question opens the document", async () => {
+  const user = userEvent.setup();
   const { opened, rerender, runtime, view } = renderPane({
     ask: decisionAsk({ id: "ask-1" }),
     seed: (client) => seedDocument(client, document()),
@@ -3430,14 +3431,22 @@ test("a question whose document Dispatch is too busy to open keeps its card, and
 
   try {
     await waitFor(() => expect(runtime.callbacks).toHaveLength(1));
-    expect(screen.queryByRole("article", { name: "Urgency: Medium" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
     act(() => runtime.callbacks[0]?.onBusy(true));
-    expect(screen.getByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    const failure = screen.getByRole("alert");
+    expect(screen.getByTestId("ask-ask-1")).toContainElement(failure);
+    expect(failure).toHaveTextContent("Could not open spec.md.");
     expect(runtime.connections[0]?.destroyed).toBe(true);
 
-    rerender(decisionAsk({ id: "ask-2" }));
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(opened).toEqual(["artifact-1", "artifact-1"]));
-    expect(screen.queryByRole("article", { name: "Urgency: Medium" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    act(() => runtime.callbacks[1]?.onBusy(true));
+    expect(screen.getByRole("alert")).toBeDefined();
+    rerender(decisionAsk({ id: "ask-2" }));
+    await waitFor(() => expect(opened).toEqual(["artifact-1", "artifact-1", "artifact-1"]));
+    expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     view.unmount();
   }
