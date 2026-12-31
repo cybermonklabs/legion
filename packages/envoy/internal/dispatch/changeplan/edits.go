@@ -1,6 +1,7 @@
 package changeplan
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -25,8 +26,9 @@ const (
 	editBlockOf   = "block:"
 	editHow       = "edit:how"
 	editSeveral   = "edit:several"
-	editTo        = "edit:to"
+	editTo        = "edit:to:"
 	moveSure      = 0.1
+	movesAsked    = 3
 	doChange      = "change"
 	doRemove      = "remove"
 	doMove        = "move"
@@ -225,8 +227,6 @@ func (f *filler) placeChange(called string, blocks []block, markdown string) (do
 			"remove or move? A block is a heading, a paragraph, a list item or a piece of code. A section that `request` names is the "+
 			"block of its heading; a block that only mentions or describes the same thing is not it. When it names several, the first of them in "+
 			"the document.", askedOn, called),
-		editTo: choice(to, "%sThe person changes the text of %s. If `request` moves words of it, where should they go: right before "+
-			"which block, or at its end?", askedOn, called),
 		editHow: choice(hows, "%sThe person changes the text of %s. What does `request` ask to do with the words of it that it names?",
 			askedOn, called),
 		editSeveral: noul("%sThe person changes the text of %s. Does `request` ask to change or remove words in two or more separate "+
@@ -246,7 +246,9 @@ func (f *filler) placeChange(called string, blocks []block, markdown string) (do
 		if change.changed, change.removed, err = f.blocksChanged(called, blocks); err != nil {
 			return documentChange{}, err
 		}
-	} else if from, gap, moving := moveOf(found, named, hows, to, blocks); moving {
+	} else if from, gap, moving, err := moveOf(asks, called, found, hows, to, blocks); err != nil {
+		return documentChange{}, err
+	} else if moving {
 		change.removed, change.moved, change.gap = sectionOf(blocks, from), true, gap
 		return change, nil
 	} else if chosen := settledChoice(found, editBlock, named); chosen != "" {
@@ -272,31 +274,78 @@ func (f *filler) placeChange(called string, blocks []block, markdown string) (do
 	return change, nil
 }
 
-func moveOf(found answers, named, hows, to map[string]string, blocks []block) (from, gap int, moving bool) {
-	if settledChoice(found, editHow, hows) != doMove || found[editBlock].Choice == none {
-		return 0, 0, false
+func moveOf(asks chooser, called string, found answers, hows, to map[string]string, blocks []block) (from, gap int, moving bool, err error) {
+	if settledChoice(found, editHow, hows) != doMove {
+		return 0, 0, false, nil
+	}
+	chances := movedBlocks(found[editBlock], len(blocks))
+	offered := map[int][]string{}
+	questions := map[string]agentloop.Question{}
+	for n := range chances {
+		moved := sectionOf(blocks, n)
+		options := map[string]string{}
+		for place, label := range to {
+			if at := placeAt(place, len(blocks)); at < moved[0] || at > moved[len(moved)-1]+1 {
+				options[place] = label
+			}
+		}
+		offered[n] = slices.Sorted(maps.Keys(options))
+		questions[editTo+strconv.Itoa(n)] = choice(options, "%sThe person moves block %d of %s: %s%s. Where does `request` ask "+
+			"it to go: right before which block, or at the end of the document?", askedOn, n+1, called, shownBlock(blocks[n]),
+			sectionWords(blocks, n))
+	}
+	if len(questions) == 0 {
+		return 0, 0, false, nil
+	}
+	places, err := asks.decide(questions)
+	if err != nil {
+		return 0, 0, false, err
 	}
 	best := moveSure
-	for option := range named {
-		n, err := strconv.Atoi(strings.TrimPrefix(option, editBlockOf))
-		if option == none || err != nil || n >= len(blocks) {
-			continue
-		}
-		moved := sectionOf(blocks, n)
-		for place := range to {
-			at := len(blocks)
-			if place != whereEnd {
-				at, _ = strconv.Atoi(strings.TrimPrefix(place, whereBefore))
-			}
-			if at >= moved[0] && at <= moved[len(moved)-1]+1 {
-				continue
-			}
-			if odds := likelihoodOf(found[editBlock], option) * likelihoodOf(found[editTo], place); odds > best {
-				best, from, gap, moving = odds, n, at, true
+	for _, n := range slices.Sorted(maps.Keys(chances)) {
+		for _, place := range offered[n] {
+			if odds := chances[n] * likelihoodOf(places[editTo+strconv.Itoa(n)], place); odds > best {
+				best, from, gap, moving = odds, n, placeAt(place, len(blocks)), true
 			}
 		}
 	}
-	return from, gap, moving
+	return from, gap, moving, nil
+}
+
+func movedBlocks(answer agentloop.Decision, blocks int) map[int]float64 {
+	likely := map[int]float64{}
+	if len(answer.Probabilities) == 0 {
+		if n, err := strconv.Atoi(strings.TrimPrefix(answer.Choice, editBlockOf)); err == nil && answer.Choice != none && n < blocks {
+			likely[n] = answer.Confidence
+		}
+		return likely
+	}
+	named := 1 - answer.Probabilities[none]
+	if named <= 0 {
+		return likely
+	}
+	options := slices.SortedFunc(maps.Keys(answer.Probabilities), func(a, b string) int {
+		return cmp.Compare(answer.Probabilities[b], answer.Probabilities[a])
+	})
+	for _, option := range options {
+		n, err := strconv.Atoi(strings.TrimPrefix(option, editBlockOf))
+		if option == none || err != nil || n >= blocks || answer.Probabilities[option] <= 0 {
+			continue
+		}
+		likely[n] = answer.Probabilities[option] / named
+		if len(likely) == movesAsked {
+			break
+		}
+	}
+	return likely
+}
+
+func placeAt(place string, blocks int) int {
+	if place == whereEnd {
+		return blocks
+	}
+	at, _ := strconv.Atoi(strings.TrimPrefix(place, whereBefore))
+	return at
 }
 
 func likelihoodOf(answer agentloop.Decision, option string) float64 {
