@@ -2964,17 +2964,18 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 }
 
 func passesOverOwnerPlan(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
-	return ownerPlanOfDefaultIssue(snapshot, local.group) && len(snapshot.Attempts) == 0 &&
+	return ownerPlanOfDefaultIssue(snapshot, local) && len(snapshot.Attempts) == 0 &&
 		!slices.Contains(local.keptPlans, planChoiceKey(*snapshot.Plan))
 }
 
 func keepsOwnerPlan(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
-	return ownerPlanOfDefaultIssue(snapshot, local.group) && !passesOverOwnerPlan(snapshot, local)
+	return ownerPlanOfDefaultIssue(snapshot, local) && !passesOverOwnerPlan(snapshot, local)
 }
 
-func ownerPlanOfDefaultIssue(snapshot dispatch.WorkflowSnapshot, group string) bool {
+func ownerPlanOfDefaultIssue(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
 	held := snapshot.Plan
-	return group == string(config.PlanGroupDefault) && held != nil && held.Source == record.PlanSourceOwner &&
+	return local.group == string(config.PlanGroupDefault) && held != nil && held.Source == record.PlanSourceOwner &&
+		held.Generation == max(1, local.generation) &&
 		held.Group != string(config.PlanGroupDefault) && held.Group != string(config.PlanGroupOwnerAlone) &&
 		held.ArtifactID != nil && held.Version != nil && !snapshot.PositionalPlan()
 }

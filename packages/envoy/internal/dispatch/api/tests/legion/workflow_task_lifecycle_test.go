@@ -360,6 +360,7 @@ func TestTheDaemonsDefaultPlanPassesOverAnOwnerPlanThatStartedNoWork(t *testing.
 		name, group, source string
 		named               int
 		started, stepped    bool
+		laterOwner          bool
 	}{
 		{name: "default", group: "default", source: "default", named: 1},
 		{name: "owner", group: "owner", source: "owner", named: 1},
@@ -367,15 +368,20 @@ func TestTheDaemonsDefaultPlanPassesOverAnOwnerPlanThatStartedNoWork(t *testing.
 		{name: "stepped", group: "default", source: "owner", named: 1, stepped: true},
 		{name: "another version", group: "default", source: "owner", named: 2},
 		{name: "no version", group: "default", source: "owner"},
+		{name: "another generation", group: "default", source: "owner", named: 1, laterOwner: true},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
 			f := testserver.NewTaskWorkflowRig(t)
 			doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md", ":::plan_task{#build}\nBuild the change.\n:::\n")
 			path := "/plans/" + uuid.NewString()
+			ownerGeneration, defaultPath := 1, path
+			if arm.laterOwner {
+				ownerGeneration, defaultPath = 2, "/plans/"+uuid.NewString()
+			}
 			owner := apitest.DecodeBody[planFields](t, apitest.WantStatus(t, "select the owner's plan before the default steps",
 				f.Call(t, http.MethodPut, path, f.Daemon, map[string]any{
-					"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": 1,
+					"source": "owner", "generation": ownerGeneration, "artifact_id": doc.ID, "version": 1,
 					"plan_group": "owner", "tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false}},
 				}), http.StatusOK))
 			if arm.started {
@@ -393,7 +399,7 @@ func TestTheDaemonsDefaultPlanPassesOverAnOwnerPlanThatStartedNoWork(t *testing.
 				body["passes_over_version"] = arm.named
 			}
 			written := apitest.DecodeBody[planFields](t, apitest.WantStatus(t, "write the default steps of the group "+arm.group,
-				f.Call(t, http.MethodPut, path, f.Daemon, body), http.StatusOK))
+				f.Call(t, http.MethodPut, defaultPath, f.Daemon, body), http.StatusOK))
 			read := apitest.DecodeBody[struct {
 				Plan *planFields `json:"plan"`
 			}](t, apitest.WantStatus(t, "read the selected plan as a person",

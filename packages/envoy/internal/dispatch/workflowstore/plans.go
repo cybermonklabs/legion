@@ -64,7 +64,7 @@ const PlansChannel = "dispatch_workflow_plans"
 // replaces the fact, the plan group and the production check role. The plan route sets it only on
 // the issue daemon's write of the default steps of plan group default over an owner's plan of
 // tasks whose group is neither default nor owner-alone, when the write names that plan's current
-// version and the issue holds no task attempt and no recorded step.
+// version and its generation and the issue holds no task attempt and no recorded step.
 // A write of the same version, source and document can fill a recorded task's missing block ID
 // or attesters without changing its other fields (fillPlanTaskMetadata). This lets the daemon
 // record missing metadata without taking a new plan version.

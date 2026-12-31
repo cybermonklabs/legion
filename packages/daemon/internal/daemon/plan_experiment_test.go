@@ -375,6 +375,29 @@ func TestAnOwnerPlanEditedWhileLegionPassesItOverIsDecidedAgainFromItsNewVersion
 	}
 }
 
+func TestAnOwnerPlanOfAnotherGenerationIsNeitherPassedOverNorReportedKept(t *testing.T) {
+	t.Parallel()
+	work, client, snapshot := defaultIssueWithOwnerPlan(t, string(config.PlanGroupDefault), func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the reconcile of an owner plan of another generation called Dispatch: %s %s", r.Method, r.URL.Path)
+		http.Error(w, "the stand-in answers no call", http.StatusConflict)
+	})
+	snapshot.Plan.Generation = 2
+	defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}}
+	for range 2 {
+		if err := work.applyTaskSnapshot(t.Context(), snapshot, client, defaults); err != nil {
+			t.Fatalf("reconcile %s, whose owner plan is of generation 2 while Legion runs generation 1: %v", custodyTestIssue, err)
+		}
+	}
+	var markers int
+	if err := work.pool.QueryRow(t.Context(), `select count(*) from processed_events where source = $1`, planPassingOverSource).Scan(&markers); err != nil {
+		t.Fatal(err)
+	}
+	if told := writtenNotices(t, work.pool, custodyTestIssue, "plan-not-taken"); len(told) != 0 || markers != 0 || ownerPlanSelected(t, work) {
+		t.Fatalf("after two reconciles of %s, whose owner plan is of generation 2 while Legion runs generation 1, the plan-not-taken notices are %+v, %d pass-over markers remain and the owner plan's selection is recorded: %v; want no notice, no marker and no selection",
+			custodyTestIssue, told, markers, ownerPlanSelected(t, work))
+	}
+}
+
 const ownerPlanID, ownerPlanDocument, ownerPlanVersion = "0d2b6f3e-8c41-4a9e-b7d5-91e3c6a2f048", "7c1f9e52-3b0d-4c8e-9a51-2d6f0b8e4a17", 2
 
 func defaultIssueWithOwnerPlan(t *testing.T, group string, answer http.HandlerFunc) (*workflowRuntime, *dispatch.HTTPClient, dispatch.WorkflowSnapshot) {
