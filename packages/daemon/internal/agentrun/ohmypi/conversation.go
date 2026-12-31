@@ -43,8 +43,11 @@ type row struct {
 	} `json:"message"`
 }
 
-// contentBlocked is Oh My Pi's flag for a content filter of the provider, in the errorId of a row.
-const contentBlocked = 0x8000
+// Oh My Pi's flags for a content filter of the provider and for a full context, in the errorId of a row.
+const (
+	contentBlocked  = 0x8000
+	contextOverflow = 0x0080_0000
+)
 
 type work struct {
 	model      string
@@ -53,6 +56,7 @@ type work struct {
 	status     int
 	message    string
 	refused    bool
+	full       bool
 	replaced   bool // Oh My Pi's own new try took the place of the failed answer
 	unanswered bool // a message of a person came last, and no answer of the model
 	compacted  bool
@@ -85,6 +89,7 @@ func (o *OhMyPi) since(bound time.Duration) (work, error) {
 			if ours {
 				last, done.unanswered, done.replaced = line.ID, false, false
 				done.failed, done.status, done.message = line.Message.Reason == "error", line.Message.Status, line.Message.Error
+				done.full = line.Message.Kinds&contextOverflow != 0
 				done.refused = done.failed && (line.Message.Kinds&contentBlocked != 0 ||
 					line.Message.Details.Type == "refusal" || line.Message.Details.Type == "sensitive")
 			}
