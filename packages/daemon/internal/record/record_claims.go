@@ -141,7 +141,6 @@ func (c *RoleClaim) ProjectReleased() bool {
 	return c != nil && c.State == supervise.StateQueued && c.ProjectReleaseStopped
 }
 
-// ReleaseGeneration is the generation a release restart of the claim binds (supervise.Claim.ReleaseGeneration).
 func (c *RoleClaim) ReleaseGeneration() uint64 {
 	if c == nil {
 		return 0

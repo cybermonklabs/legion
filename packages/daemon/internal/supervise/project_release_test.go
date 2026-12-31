@@ -547,8 +547,8 @@ func TestAnUnfinishedReleaseRestartKeepsTheClaimQueuedForItsTaskImport(t *testin
 }
 
 // A pause's bare restart of the root architect a daemon end queued reaches the machine as a release restart that
-// binds no generation (ReleaseStart{Generation: 0}). It starts the architect exactly when the start main's outbox
-// sent for the same row (no ReleaseStart) does: at once when native task custody does not hold the claim, and never
+// binds no generation (ReleaseStart{Generation: 0}). It starts the architect exactly when a start of the same row that
+// carries no ReleaseStart does: at once when native task custody does not hold the claim, and never
 // when it does, where it hands the queued claim to the task roster and records no start row.
 func TestABareRootRestartAfterADaemonEndStartsTheArchitectUnlessNativeCustodyHoldsIt(t *testing.T) {
 	t.Parallel()

@@ -320,7 +320,7 @@ func (c Claim) ProjectReleased() bool {
 }
 
 // ReleaseStoppedRoot says the claim is its tree's root architect and a project release stopped its process: a
-// launch of it is a release restart, which native task custody and a staged task import order (launchGated, launchTries).
+// launch of it is a release restart, which native task custody and a staged task import order.
 func (c Claim) ReleaseStoppedRoot() bool {
 	return c.ProjectReleaseStopped && c.treeRoot()
 }
@@ -1679,10 +1679,6 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	return m.startedBy(ctx, row, task)
-}
-
-func (m *Machine) startedBy(ctx context.Context, row int64, task *RequestDeliver) error {
 	if row <= m.claim.LastStartRow {
 		return m.releaseHeld(ctx, row, task)
 	}
@@ -2404,7 +2400,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 			if err := m.releaseRestartCustody(ctx); err != nil {
 				return m.yieldReleaseRestart(ctx, err, func(ctx context.Context, err error) error {
 					return m.retryLaunchAtProbe(ctx, m.pluginRelaunch.waitsUnder(), again, err)
-				}, nil, release)
+				}, release)
 			}
 		}
 	} else if m.deps.TaskClaim != nil {
@@ -2581,7 +2577,6 @@ func (m *Machine) giveBackStartRow(r *releaseRow) {
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
 
-// ErrReleasedArchitectLeft means Dispatch no longer holds the issue in the workflow.
 var ErrReleasedArchitectLeft = errors.New("Dispatch no longer holds the released architect's issue in the workflow")
 
 var errReleaseCustodyTaken = errors.New("native task custody took the released architect")
@@ -2603,13 +2598,13 @@ func (m *Machine) checkPendingTaskImport(ctx context.Context) error {
 	}
 }
 
-func (m *Machine) nativeCustody(ctx context.Context, c Claim) error {
+func (m *Machine) nativeCustody(ctx context.Context) error {
 	if m.deps.TaskClaim == nil {
 		return nil
 	}
-	held, err := m.deps.TaskClaim(ctx, c.Token)
+	held, err := m.deps.TaskClaim(ctx, m.claim.Token)
 	if err != nil {
-		return fmt.Errorf("read native custody for the released architect %s: %w: %w", c.Token, ErrLaunchWaits, err)
+		return fmt.Errorf("read native custody for the released architect %s: %w: %w", m.claim.Token, ErrLaunchWaits, err)
 	}
 	if held {
 		return errReleaseCustodyTaken
@@ -2618,18 +2613,13 @@ func (m *Machine) nativeCustody(ctx context.Context, c Claim) error {
 }
 
 func (m *Machine) releaseRestartCustody(ctx context.Context) error {
-	if err := m.nativeCustody(ctx, m.claim); err != nil {
+	if err := m.nativeCustody(ctx); err != nil {
 		return err
 	}
 	return m.checkPendingTaskImport(ctx)
 }
 
-func (m *Machine) yieldReleaseRestart(ctx context.Context, err error, retry func(context.Context, error) error, granted *podGrant,
-	release *releaseRow,
-) error {
-	if granted != nil {
-		m.podStartFailed(granted.hold)
-	}
+func (m *Machine) yieldReleaseRestart(ctx context.Context, err error, retry func(context.Context, error) error, release *releaseRow) error {
 	switch {
 	case errors.Is(err, errReleaseCustodyTaken):
 		if err := m.requeueReleaseRestart(ctx, release); err != nil {
@@ -2726,7 +2716,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if l.releaseRestart {
 			if !l.custodyRead {
 				if err := m.releaseRestartCustody(starting); err != nil {
-					return m.yieldReleaseRestart(starting, err, retry, granted, l.release)
+					if granted != nil {
+						m.podStartFailed(granted.hold)
+					}
+					return m.yieldReleaseRestart(starting, err, retry, l.release)
 				}
 			}
 			l.custodyRead, l.release = false, nil
@@ -2808,7 +2801,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 		m.podStartFailed(hold)
 		if l.releaseRestart && errors.Is(err, ErrReleasedArchitectLeft) {
-			return m.yieldReleaseRestart(starting, err, retry, nil, l.release)
+			return m.yieldReleaseRestart(starting, err, retry, l.release)
 		}
 		if starting.Err() != nil {
 			if !stopAsked {

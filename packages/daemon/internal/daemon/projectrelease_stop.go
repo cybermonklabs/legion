@@ -606,7 +606,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 			return bootForecast{}, err
 		}
 		if waits != "" {
-			forecast.unknown[token], forecast.leaves[token] = waits, true
+			forecast.unknown[token] = waits
 			continue
 		}
 		starts, unknown, err := r.releasedArchitectStarts(ctx, root.issue, token, root.released, root.route)
@@ -724,7 +724,7 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		if chosen.claim != token {
 			continue
 		}
-		held, err := chosen.stopHeld(ctx, st, issue.Key, slot, attempt, marks)
+		held, err := taskStopHeld(ctx, st, issue.Key, slot, attempt, marks, chosen.found || chosen.queued.ID != "")
 		if err != nil {
 			return false, "", err
 		}
@@ -755,10 +755,8 @@ func takenTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatc
 		}
 	}
 	if slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
-		return (slices.Contains(attested, a.TaskKey) || slices.Contains(task.Attests, a.Definition.ID)) && a.Report != nil &&
-			slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return taskLaunchAgent(snapshot.Issue, l) == architect && a.Report.Launch == l.Number
-			})
+		return (slices.Contains(attested, a.TaskKey) || slices.Contains(task.Attests, a.Definition.ID)) &&
+			taskAttemptReportedBy(snapshot.Issue, a, architect)
 	}) {
 		return false, fmt.Sprintf("ready task %s attests a result the architect reported, and the results Dispatch picks when it opens the task decide its worker",
 			slot.Key)
