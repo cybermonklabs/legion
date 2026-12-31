@@ -1,6 +1,8 @@
 package main
 
 import (
+	"log/slog"
+
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -22,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
+
+const eventWakeFailuresMetric = "envoy_dispatch_event_wake_read_failures_total"
 
 func (state *startupState) configureWakes() {
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
@@ -102,6 +106,10 @@ func (state *startupState) configureWakes() {
 		// kept for one release: file-search-roll-repair
 		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
 	}
+	outboxEventsWake := wakeFor(jobOutboxPublisher, events.EventsChannel)
+	if runner.allows(jobEventWakes) {
+		state.configureLogWaker()
+	}
 	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)
 	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
 	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
@@ -135,6 +143,7 @@ func (state *startupState) configureWakes() {
 		pushReleased:           pushReleased,
 		searchItemsEvents:      searchItemsEventsWake,
 		fileText:               fileTextWakes,
+		outboxEvents:           outboxEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
 		announcerMembership:    announcerMembershipWake,
@@ -144,4 +153,19 @@ func (state *startupState) configureWakes() {
 		keptCounts:             keptCountsWake,
 		upkeep:                 upkeepWake,
 	}
+}
+
+func (state *startupState) configureLogWaker() {
+	pool, err := state.database.Pool.EventWakes()
+	if err != nil {
+		slog.Error("dispatch: open the event wakes' pool", "error", err)
+		state.exitBoot()
+	}
+	failures := state.met.NewCounter(eventWakeFailuresMetric,
+		"Reads of how far the event log has come that failed. The process's readers of the log are woken by the next read that succeeds")
+	failures.Declare()
+	waker := events.NewLogWaker(pool)
+	waker.Readers = func() { state.listenerHub.Signal(events.EventsChannel) }
+	waker.Failed = func() { failures.Inc() }
+	state.logWaker = waker
 }

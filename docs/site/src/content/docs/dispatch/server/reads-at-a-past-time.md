@@ -144,7 +144,7 @@ A block with no ask of its own can be a copy, and the read that looks for its so
 The state of a delivery attempt is `sent` once a reply answered it at the cut, and else comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
 So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
 A pick that is joined takes a `lateral` lookup with `offset 0`, which PostgreSQL runs once for each row by its key: a plain join or an `in` lets it read the whole table of documents or issues, and write what does not fit in memory to disk.
-`GET /api/v1/issues` filters and orders an issue that nobody touched since the cut by its row as it stands, and builds only the others from their events (`asof.IssueRowsAtCut`).
+`GET /api/v1/issues` filters and orders an issue that nobody touched since the cut by its row as it stands (`asof.IssueRowsAtCut`), and builds only the others from their events.
 It then builds each issue it lists by its key, so the issues it does not list and that nobody touched add no read of events, except that `closed_since` and `closed_before` read one event of each closed issue.
 An issue's row can speak for the cut because each write of a column that `asof.IssueRowsAtCut` names raises `updated_at` to at least its event's time: a write that changes one without raising it would show in the past.
 A post kept for a role with no holder has a receipt that names no agent.
