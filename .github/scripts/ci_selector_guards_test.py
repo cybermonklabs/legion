@@ -11,6 +11,9 @@ import unittest
 
 
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
+OPENAPI_ROWS = ''.join(f'{kind} //packages/envoy/cmd/dispatch:{name}\n' for kind, name in (
+    ('source file', 'BUILD.bazel'), ('sh_test rule', 'openapi_check'), ('sh_test rule', 'openapi_hooks_check'),
+    ('sh_test rule', 'dispatch_production_build_test')))
 
 
 def assigned(text, name, value):
@@ -78,6 +81,11 @@ case "$*" in
         case "$*" in
             *'//scripts:*'*)
                 if [ -f script_tests ]; then emit script_tests; fi
+                ;;
+        esac
+        case "$*" in
+            *'//packages/envoy/cmd/dispatch:*'*)
+                if [ -f openapi ]; then emit openapi; fi
                 ;;
         esac
         case "$*" in
@@ -296,6 +304,180 @@ class RequiredTest(RequiredFixture):
         for package in ('packages/contracts-old', 'packages/daemonx', 'packages/envoy/dispatchbody', 'packages', ''):
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set()))
+
+    def test_envoy_contracts_and_harness_changes_select_the_openapi_checks(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        server = 'packages/envoy/cmd/dispatch'
+        checks = {f'//{server}:openapi_check', f'//{server}:openapi_hooks_check'}
+        for package in ('packages/envoy', 'packages/envoy/internal/dispatch/api', server, 'packages/envoy/internal/bus',
+                        'packages/envoy/internal/dispatch/api/tests/routes', 'packages/contracts',
+                        'packages/contracts/schemas', 'bazel/sh', 'bazel/sh/sub'):
+            with self.subTest(package=package):
+                self.assertEqual(checks, related({package}, {server: '100644'}, set()))
+                self.assertEqual(set(), related({package}, {}, set()))
+        for package in ('packages/daemon', 'packages/daemon/internal/daemon', 'packages/envoy/infra',
+                        'packages/envoy/infra/gcp', 'packages/envoy-client', 'packages/contracts-other',
+                        'packages/dispatch', 'docs/site', '', 'bazel/go', 'bazel/control', 'bazel/shell'):
+            with self.subTest(package=package):
+                self.assertEqual(set(), related({package}, {server: '100644'}, set()))
+
+    def test_route_and_openapi_entry_changes_select_the_checks_but_daemon_and_infra_changes_do_not(self):
+        server, api = 'packages/envoy/cmd/dispatch', 'packages/envoy/internal/dispatch/api'
+        infra = 'packages/envoy/infra/sub'
+        contracts, daemon = 'packages/contracts', 'packages/daemon/internal/daemon'
+        checks = [f'//{server}:openapi_check', f'//{server}:openapi_hooks_check']
+        cases = (
+            (api + '/routes_release.go', api, True,
+             ['//:gazelle_test', '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
+            (contracts + '/schemas/dispatch-openapi-v2/paths/release%2Fhandback.json', contracts, True, []),
+            (daemon + '/daemon.go', daemon, False,
+             ['//:gazelle_test', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']),
+            (infra + '/infra.go', infra, False,
+             ['//:gazelle_test', '//packages/envoy/infra:go_vet_darwin', '//packages/envoy/infra:go_vet_live']),
+        )
+        for package in (server, api, contracts, daemon):
+            self.write(package + '/BUILD.bazel')
+        for path, *_ in cases:
+            self.write(path)
+        self.base = self.commit()
+        heads = []
+        for path, *_ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed\n')
+            heads.append(self.commit())
+        workspace = self.comparison('')
+        server_build = f'source file //{server}:BUILD.bazel\n'
+        self.results(OPENAPI_ROWS, path='openapi')
+        for (path, package, selected, others), head in zip(cases, heads):
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', head)
+                rows = f'source file //{package}:BUILD.bazel\ngo_test rule //{package}:unit\n'
+                self.results(rows, path=workspace / 'results')
+                self.results(server_build if package == api else OPENAPI_ROWS, path=workspace / 'openapi')
+                result = self.select(head, rows)
+                expected = [f'//{package}:unit', *others, *(checks if selected else [])]
+                self.assertEqual(sorted(expected), result.stdout.splitlines())
+                self.assertEqual(selected, f'//{server}:*' in (self.root / 'query').read_text())
+
+    def test_a_go_mod_or_go_work_change_selects_the_openapi_checks_but_a_sum_change_does_not(self):
+        server, daemon = 'packages/envoy/cmd/dispatch', 'packages/daemon'
+        checks = [f'//{server}:openapi_check', f'//{server}:openapi_hooks_check']
+        vets = ['//:gazelle_test', f'//{daemon}:go_vet_darwin', f'//{daemon}:go_vet_e2e']
+        module_rows = f'source file //{daemon}:BUILD.bazel\ngo_test rule //{daemon}:unit\n'
+        root_rows = f'source file //:BUILD.bazel\nsource file //{daemon}:BUILD.bazel\n'
+        cases = (
+            (daemon + '/go.mod', module_rows, True, [f'//{daemon}:unit', *vets]),
+            ('go.work', root_rows, True, ['//:gazelle_test']),
+            (daemon + '/go.sum', module_rows, False, [f'//{daemon}:unit', *vets]),
+            ('go.work.sum', root_rows, False, []),
+        )
+        for package in (server, daemon):
+            self.write(package + '/BUILD.bazel')
+        for path, *_ in cases:
+            self.write(path)
+        self.base = self.commit()
+        heads = []
+        for path, *_ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'replace example.com/renderer => example.com/fork v1.0.0\n')
+            heads.append(self.commit())
+        workspace = self.comparison('')
+        self.results(OPENAPI_ROWS, path='openapi')
+        self.results(OPENAPI_ROWS, path=workspace / 'openapi')
+        for (path, rows, selected, others), head in zip(cases, heads):
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', head)
+                self.results(rows, path=workspace / 'results')
+                result = self.select(head, rows)
+                self.assertEqual(sorted([*others, *(checks if selected else [])]), result.stdout.splitlines())
+                self.assertEqual(selected, f'//{server}:*' in (self.root / 'query').read_text())
+
+    def test_a_change_cannot_drop_an_openapi_check_that_the_selector_names(self):
+        server = 'packages/envoy/cmd/dispatch'
+        checks = [f'//{server}:openapi_check', f'//{server}:openapi_hooks_check']
+        self.write(server + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(server + '/BUILD.bazel', 'renamed')
+        renamed = self.commit()
+        build, proof_selection_package_row = f'source file //{server}:BUILD.bazel\n', 'source file //scripts:BUILD\n'
+        self.comparison(build + proof_selection_package_row + ''.join(f'sh_test rule {label}\n' for label in checks))
+        for removed in checks:
+            with self.subTest(removed=removed):
+                survivors = build + f'sh_test rule //{server}:openapi_renamed_check\n'
+                survivors += ''.join(f'sh_test rule {label}\n' for label in checks if label != removed)
+                self.results(survivors, path='present')
+                rejected = self.select(renamed, survivors + proof_selection_package_row, fails=True)
+                self.assertIn(f'Removed or renamed a required test that the selector names: {removed}\n', rejected.stderr)
+                self.assertNotIn(f'Removed or renamed required test: {removed}', rejected.stderr)
+                self.assertIn('RELATED_TESTS', rejected.stderr)
+
+    def test_removing_an_openapi_input_package_still_selects_both_checks(self):
+        server, api = 'packages/envoy/cmd/dispatch', 'packages/envoy/internal/dispatch/api'
+        contracts = 'packages/contracts'
+        checks = [f'//{server}:openapi_check', f'//{server}:openapi_hooks_check']
+        for package in (server, api, contracts):
+            self.write(package + '/BUILD.bazel')
+        self.write(contracts + '/schemas/dispatch-openapi-v2/paths/entry.json')
+        self.base = self.commit()
+        cases = ((api, 'moved-api'), (contracts, None))
+        heads = []
+        for removed, moved in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            directory = self.root / removed
+            if moved:
+                directory.rename(self.root / moved)
+            else:
+                (directory / 'BUILD.bazel').unlink()
+            heads.append(self.commit())
+        workspace = self.comparison('')
+        self.results(OPENAPI_ROWS, path=workspace / 'openapi')
+        self.results(OPENAPI_ROWS, path='openapi')
+        for (removed, moved), head in zip(cases, heads):
+            with self.subTest(removed=removed, moved=moved):
+                self.git('checkout', '-q', '--detach', head)
+                root = 'source file //:BUILD.bazel\n'
+                expected = ['//:gazelle_test', *checks]
+                if moved:
+                    head_rows = root + f'source file //{moved}:BUILD.bazel\n'
+                    expected.extend(['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'])
+                else:
+                    root += 'source file //scripts:BUILD\nsh_test rule //scripts:broker_role_inputs_test\n'
+                    head_rows = root
+                    expected.append('//scripts:broker_role_inputs_test')
+                self.results(root + f'source file //{removed}:BUILD.bazel\n', path=workspace / 'results')
+                self.assertEqual(sorted(expected), self.select(head, head_rows).stdout.splitlines())
+
+    def test_deleting_the_dispatch_build_honors_only_exact_exceptions_on_the_base(self):
+        server = 'packages/envoy/cmd/dispatch'
+        public, hooks = f'//{server}:openapi_check', f'//{server}:openapi_hooks_check'
+        script = '.github/scripts/ci-required.py'
+        selector = (self.root / script).read_text()
+        self.write(server + '/BUILD.bazel')
+        unapproved = self.commit()
+        self.write(script, selector.replace('DEMOTION_EXCEPTIONS = ', f'DEMOTION_EXCEPTIONS = {{{public!r}}} | ', 1))
+        approved = self.commit()
+        remaining = 'source file //:BUILD.bazel\nsource file //scripts:BUILD\n'
+        base_rows = remaining + f'source file //{server}:BUILD.bazel\nsh_test rule {public}\nsh_test rule {hooks}\n'
+        for base in (unapproved, approved):
+            with self.subTest(approved_on_base=(base == approved)):
+                self.git('checkout', '-q', '--detach', base)
+                self.base = base
+                (self.root / server / 'BUILD.bazel').unlink()
+                self.write(script, selector.replace('DEMOTION_EXCEPTIONS = ',
+                                                    f'DEMOTION_EXCEPTIONS = {{{public!r}, {hooks!r}}} | ', 1))
+                head = self.commit()
+                workspace = self.comparison(base_rows)
+                try:
+                    result = self.select(head, remaining, fails=True)
+                finally:
+                    self.git('worktree', 'remove', '--force', str(workspace))
+                refusal = 'Removed or renamed a required test that the selector names: '
+                self.assertIn(f'{refusal}{hooks}\n', result.stderr)
+                if base == approved:
+                    self.assertIn(f'Approved change to required test: {public}\n', result.stderr)
+                    self.assertNotIn(f'{refusal}{public}\n', result.stderr)
+                else:
+                    self.assertIn(f'{refusal}{public}\n', result.stderr)
 
 
 class SelectionGuardTest(RequiredFixture):

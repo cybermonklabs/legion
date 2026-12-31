@@ -87,6 +87,8 @@ GRANT = 'packages/envoy/natsgrant'
 ENVOY = 'packages/envoy'
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+OPENAPI_PACKAGE = ENVOY + '/cmd/dispatch'
+OPENAPI_INPUT_TREES = ('packages/contracts', 'bazel/sh')
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 RELATED_TESTS = {
@@ -101,6 +103,7 @@ RELATED_TESTS = {
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
     STUB_RECORDINGS: {'stub_recordings_test'},
+    OPENAPI_PACKAGE: {'openapi_check', 'openapi_hooks_check'},
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
@@ -319,7 +322,7 @@ def dead_code_targets(changed):
     return {DEAD_CODE: RELATED_TESTS[DEAD_CODE] if server else {'deadcode_test'}}
 
 
-def related_targets(changed, definitions, script_tests):
+def related_targets(changed, definitions, script_tests, *, go_manifests=False):
     targets = dead_code_targets(changed)
     if unnamed := script_tests - RELATED_TESTS['scripts']:
         sys.exit(f'RELATED_TESTS does not name the scripts checks {sorted(unnamed)}: name them, so that the selector '
@@ -343,6 +346,9 @@ def related_targets(changed, definitions, script_tests):
     if changed & STUB_RECORDINGS_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in STUB_RECORDINGS_INPUT_TREES):
         targets[STUB_RECORDINGS] = RELATED_TESTS[STUB_RECORDINGS]
+    if go_manifests or changes_envoy_module(changed) or any(
+            within(name, tree) for name in changed for tree in OPENAPI_INPUT_TREES):
+        targets[OPENAPI_PACKAGE] = RELATED_TESTS[OPENAPI_PACKAGE]
     return labels_in(targets, definitions)
 
 
@@ -524,10 +530,10 @@ def check_kept(omitted, packages):
 WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum')
 
 
-def workspace_changed(base, head):
-    return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
-                    'go.work', 'go.work.sum', ':(glob)**/go.mod', ':(glob)**/go.sum',
-                    'packages/daemon/docker/worker.Dockerfile'))
+def workspace_changes(base, head):
+    return git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
+               'go.work', 'go.work.sum', ':(glob)**/go.mod', ':(glob)**/go.sum',
+               'packages/daemon/docker/worker.Dockerfile').split('\0')[:-1]
 
 
 def macros_changed(base, head):
@@ -570,18 +576,20 @@ def select(base, head, mode='required'):
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     extra_tests = {GAZELLE_TEST} if gazelle else set()
+    workspace_inputs = workspace_changes(base, head)
     if mode == 'required':
         if notes_changed:
             extra_tests.add(NOTE_CHECK)
         changed = before | packages
-        related = related_targets(changed, new_tree, script_tests)
-        compared = related_targets(changed, old_tree, script_tests)
+        go_manifests = any(path == 'go.work' or PurePosixPath(path).name == 'go.mod' for path in workspace_inputs)
+        related = related_targets(changed, new_tree, script_tests, go_manifests=go_manifests)
+        compared = related_targets(changed, old_tree, script_tests, go_manifests=go_manifests)
         if macros_changed(base, head):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
                        if label[2:].partition(':')[0] not in packages}
         previous = base_tests(base, before | (order & old_tree.keys()), compared, extra_tests)
-    if workspace_changed(base, head):
+    if workspace_inputs:
         extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
     labels = query_labels(packages | (order & new_tree.keys()), mode, related=related | guarded,
                           extra_tests=extra_tests)
