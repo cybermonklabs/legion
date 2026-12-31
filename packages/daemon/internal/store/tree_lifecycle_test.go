@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -697,6 +698,79 @@ func TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue(t *testing.T
 				t.Errorf("OTHER's IssueSandboxHome of %s = %q, %v; want %s from its own record", other, got, err, other)
 			}
 		})
+	}
+}
+
+// A move of an issue that takes the exclusive barrier, as each fact does, waits until the act that ActOnIssueHome
+// runs on the issue's home has returned, also when it comes from another pool, and the read the act got shows nothing
+// of it. So a delete of the issue's Sandbox that the act makes is decided on the home that holds while it is made.
+func TestAMoveOfAnIssueWaitsForTheActOnItsHome(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dsn := migratedStoreTemplate.Clone(t, "legion_store_test")
+	open := func() *Store {
+		st, err := Open(ctx, dsn)
+		if err != nil {
+			t.Fatalf("open the cloned database: %v", err)
+		}
+		st.Pool().UseProject(testProject)
+		t.Cleanup(st.Close)
+		return st
+	}
+	holder, writer := open(), open()
+	putRunIssue(t, holder, record.Issue{Key: childIssue, Tree: rootIssue, Project: "LEGION", Title: "child", Phase: phase.Implementing,
+		Generation: 2, Status: "in_progress", Rank: "B", LastDispatchSeq: 1})
+	if _, err := holder.Pool().Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at)
+		values ('legion', $1, 1, 'workflow', true, now())`, rootIssue); err != nil {
+		t.Fatal(err)
+	}
+	acting, release, acted := make(chan runtime.IssueHome, 1), make(chan struct{}), make(chan error, 1)
+	go func() {
+		acted <- holder.ActOnIssueHome(ctx, "legion", childIssue, rootIssue, func(ctx context.Context, read runtime.IssueHome) error {
+			acting <- read
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	select {
+	case read := <-acting:
+		if read.Tree != "" {
+			t.Fatalf("the act's read of the child's home = %+v, want none: the cleanup of its tree %s is confirmed", read, rootIssue)
+		}
+	case err := <-acted:
+		t.Fatalf("ActOnIssueHome returned before its act ran: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	moved := make(chan error, 1)
+	go func() {
+		moved <- TransactScoped(ctx, writer.Pool(), "move the child into a tree of its own", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `update issues set tree = key, status = 'todo', handed_over = true where key = $1`, childIssue)
+			return err
+		})
+	}()
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the move to wait for the keys of the act on the child's home", func() bool {
+		select {
+		case err := <-moved:
+			t.Fatalf("the move of the child committed (error %v) while the act on its home still ran: a delete that act makes would meet a home that no longer holds", err)
+		default:
+		}
+		return serializerWaiters(t, holder) == 1
+	})
+	close(release)
+	if err := <-acted; err != nil {
+		t.Fatalf("ActOnIssueHome: %v", err)
+	}
+	if err := <-moved; err != nil {
+		t.Fatalf("the move of the child after the act: %v", err)
+	}
+	if read, err := holder.ReadIssueHome(ctx, "legion", childIssue); err != nil || read.Tree != childIssue {
+		t.Fatalf("the child's home after the move = %+v, %v; want its own tree %s, which the move gave it once the act returned", read, err, childIssue)
 	}
 }
 
