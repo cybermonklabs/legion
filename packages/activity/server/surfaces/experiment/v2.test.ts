@@ -35,11 +35,13 @@ import {
   unmeasured,
   workHour,
 } from "./read.fixture";
+import { readExperimentRecord } from "./record";
 import { withSettings } from "./settings.fixture";
 import { experimentSurface } from "./storage";
 import { comparisonReader } from "./v2";
 import { type Known, perProof, publishedHours, sentUsd } from "./v2-item";
 import {
+  itemRecord,
   proveItemTools,
   readCollectionFromExperimentReader,
   readItemFromExperimentReader,
@@ -428,23 +430,29 @@ test("the collection answers a window wholly outside the read model at 200, with
 test("an item answers a window wholly outside the read model at 200, every count null with the reader's words; an unknown ID stays NOT_FOUND", async () => {
   using model = experimentModel();
   withProject(model);
-  // The record is not of the read model, so a window outside it still reads the record.
-  const reading = {
-    at: Date.parse("2026-12-28T06:00:00Z"),
-    step: 9,
-    values: { "checked.points": 5 },
-  };
-  for (const experiment of ["forest-exp-a", "ACME/experiment:forest-exp-a"])
+  // The record is not of the read model, so a window outside it still reads the record. Each member
+  // keeps a record of its own, so each item shows its own member's.
+  const at = "2026-12-28T06:00:00.000Z";
+  const members = [
+    { path: liveItem, experiment: "ACME/experiment:forest-exp-a", step: 9, points: 5 },
+    {
+      path: "/api/v2/activity/experiments/forest-exp-a",
+      experiment: "forest-exp-a",
+      step: 8,
+      points: 4,
+    },
+  ];
+  for (const { experiment, step, points } of members)
     recordStored(model, {
       experiment,
       recordExperiment: "forest-exp-a",
-      readings: [reading],
+      readings: [{ at: Date.parse(at), step, values: { "checked.points": points } }],
       observedAt: Date.parse("2026-12-29T01:00:00Z"),
     });
   const coverage = readerRefusal(model, outside)?.message;
   expect(coverage).toEqual(expect.any(String));
   const schema = await itemSchema(model);
-  for (const path of [liveItem, "/api/v2/activity/experiments/forest-exp-a"]) {
+  for (const { path, step, points } of members) {
     const served = await get(model, path, { ...outside, include: "sessions" });
     expect([path, served.status]).toEqual([path, 200]);
     expect(schema.safeParse(served.body).success).toBe(true);
@@ -455,11 +463,11 @@ test("an item answers a window wholly outside the read model at 200, every count
       cost: { usd: null, usd_unknown: coverage, model_calls: null, calls_unknown: coverage },
       delivered: { merges: null, proofs: null, reason: coverage },
       record: {
-        readings: [{ at: "2026-12-28T06:00:00.000Z", step: 9, values: { "checked.points": 5 } }],
+        readings: [{ at, step, values: { "checked.points": points } }],
         reason: null,
         readings_unknown: null,
       },
-      sources: { record: { version: "2026-12-28T06:00:00.000Z", reason: null } },
+      sources: { record: { version: at, reason: null } },
     });
   }
   const missing = await get(model, "/api/v2/activity/experiments/exp-z", outside);
@@ -3506,4 +3514,205 @@ test("while the records of unmeasured work are not of this data set, each sessio
     roles: [{ ...prover, sessions: 3, sessions_unknown: null }, ...rest],
   };
   expect(experimentItemSchema.safeParse(counted).success).toBe(false);
+});
+
+const labelMember = "ACME/experiment:forest-exp-a";
+const topLevelItem = "/api/v2/activity/experiments/forest-exp-a";
+
+test("partial readings send the run's reason as readings_unknown, and none once the record is read after the window", async () => {
+  using model = provedExperimentModel();
+  withProject(model);
+  const lastRead = day.from + 20 * hour;
+  recordStored(model, {
+    experiment: labelMember,
+    recordExperiment: "forest-exp-a",
+    observedAt: lastRead,
+    readings: [{ at: day.from + 6 * hour, step: 3, values: { "checked.points": 1 } }],
+  });
+  const source = readExperimentRecord(model.db, [labelMember], day.from, day.to);
+  const runReason = source.record.runs[0]?.reason ?? null;
+  expect(runReason).toEqual(
+    expect.stringContaining("so the window after that read is not read yet")
+  );
+  const served = await get(model, liveItem, window);
+  expect(served.status).toBe(200);
+  expect(experimentItemSchema.safeParse(served.body).success).toBe(true);
+  expect(served.body.record.readings).toHaveLength(1);
+  expect(served.body.record.reason).toBeNull();
+  expect(served.body.record.readings_unknown).toBe(runReason);
+  expect(served.body.sources.record.reason).toBe(source.source.reason);
+  // The control: read after the window's end, the same reading is complete.
+  recordStored(model, {
+    experiment: labelMember,
+    recordExperiment: "forest-exp-a",
+    observedAt: day.to + hour,
+  });
+  const complete = await get(model, liveItem, window);
+  expect(complete.body.record.readings_unknown).toBeNull();
+  expect(complete.body.record.readings).toHaveLength(1);
+});
+
+test("an empty run name, run ID or repository reaches the answer as null, on the covered and the uncovered window", async () => {
+  for (const [runId, runName, repository] of [
+    ["", "", ""],
+    [null, null, null],
+  ] as const) {
+    using model = provedExperimentModel();
+    withProject(model);
+    for (const experiment of [labelMember, "forest-exp-a"])
+      recordStored(model, {
+        experiment,
+        recordExperiment: "forest-exp-a",
+        runId,
+        runName,
+        repository,
+        observedAt: Date.parse("2026-12-29T01:00:00Z"),
+        readings: [
+          { at: day.from + 6 * hour, step: 3, values: { "checked.points": 1 } },
+          { at: Date.parse("2026-12-28T06:00:00Z"), step: 4, values: { "checked.points": 2 } },
+        ],
+      });
+    // The control: the source gives the run as stored, so an empty text reaches the mapping.
+    const [run] = readExperimentRecord(model.db, [labelMember], day.from, day.to).record.runs;
+    expect([run?.runId, run?.runName, run?.repository]).toEqual([runId, runName, repository]);
+    for (const [path, at] of [
+      [liveItem, window],
+      [topLevelItem, outside],
+    ] as const) {
+      const served = await get(model, path, at);
+      expect([path, served.status]).toEqual([path, 200]);
+      expect(served.body.record).toMatchObject({ run_id: null, run_name: null, repository: null });
+      expect(served.body.record.readings).toHaveLength(1);
+    }
+  }
+});
+
+test("a failed read with no good read before it sends its reason as record.reason and sources.record.reason", async () => {
+  using model = provedExperimentModel();
+  withProject(model);
+  const missing = "MLflow is not configured: set ACTIVITY_MLFLOW_URL";
+  recordStored(model, {
+    experiment: labelMember,
+    recordExperiment: "forest-exp-a",
+    runId: null,
+    runName: null,
+    repository: null,
+    observedAt: null,
+    failedAt: day.to + hour,
+    reason: missing,
+    failure: "read",
+  });
+  const source = readExperimentRecord(model.db, [labelMember], day.from, day.to);
+  const served = await get(model, liveItem, window);
+  expect(served.status).toBe(200);
+  expect(served.body.record).toEqual({
+    metrics: source.record.metrics,
+    run_id: null,
+    run_name: null,
+    repository: null,
+    readings: [],
+    reason: source.record.runs[0]?.reason,
+    readings_unknown: null,
+  });
+  expect(served.body.record.reason).toContain(missing);
+  expect(served.body.sources.record).toEqual({
+    observed_at: null,
+    version: null,
+    published_at: null,
+    reason: source.source.reason,
+  });
+  expect(served.body.sources.record.reason).toContain(missing);
+});
+
+test("a window wholly outside the read model sends the record of the item's own member over that exact window, to the nanosecond", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const at = (text: string) => Date.parse(text);
+  const readings = [
+    { at: at("2026-12-27T23:00:00Z"), step: 1, values: { "checked.points": 1 } },
+    { at: at("2026-12-28T00:00:00Z"), step: 2, values: { "checked.points": 2 } },
+    { at: at("2026-12-28T06:00:00Z"), step: 3, values: { "checked.points": 3 } },
+    { at: at("2026-12-29T00:00:00Z"), step: 4, values: { "checked.points": 4 } },
+    { at: at("2026-12-29T00:30:00Z"), step: 5, values: { "checked.points": 5 } },
+  ];
+  for (const experiment of [labelMember, "forest-exp-a"])
+    recordStored(model, {
+      experiment,
+      recordExperiment: "forest-exp-a",
+      readings,
+      observedAt: at("2026-12-29T01:00:00Z"),
+    });
+  const steps = async (path: string, from: string, to: string) => {
+    const served = await get(model, path, { from, to });
+    expect([path, from, to, served.status]).toEqual([path, from, to, 200]);
+    expect(served.body.total.sessions).toBeNull();
+    return {
+      steps: served.body.record.readings.map((reading: { step: number }) => reading.step),
+      version: served.body.sources.record.version,
+      unknown: served.body.record.readings_unknown,
+    };
+  };
+  for (const path of [liveItem, topLevelItem]) {
+    expect(await steps(path, outside.from, outside.to)).toEqual({
+      steps: [2, 3],
+      version: "2026-12-28T06:00:00.000Z",
+      unknown: null,
+    });
+    // Half a microsecond past each edge: the reading at the start is out, the one at the end in.
+    expect(
+      await steps(path, "2026-12-28T00:00:00.0000005Z", "2026-12-29T00:00:00.0000005Z")
+    ).toEqual({ steps: [3, 4], version: "2026-12-29T00:00:00.000Z", unknown: null });
+  }
+  // Read inside the window: the readings say what they may miss.
+  recordStored(model, {
+    experiment: labelMember,
+    recordExperiment: "forest-exp-a",
+    observedAt: at("2026-12-28T12:00:00Z"),
+  });
+  const partial = await steps(liveItem, outside.from, outside.to);
+  expect(partial.steps).toEqual([2, 3]);
+  expect(partial.unknown).toEqual(expect.stringContaining("2026-12-28T12:00:00.000Z"));
+});
+
+test("an answer failure with no source reason gives the record's source the run's own reason", async () => {
+  using model = provedExperimentModel();
+  withProject(model);
+  const noRun = "No run of the experiment has the ID.";
+  recordStored(model, {
+    experiment: labelMember,
+    recordExperiment: "forest-exp-a",
+    runId: null,
+    runName: null,
+    repository: null,
+    observedAt: day.to + hour,
+    reason: noRun,
+    failure: "answer",
+  });
+  const source = readExperimentRecord(model.db, [labelMember], day.from, day.to);
+  // The control: the source itself gives no reason, so the run's reason must be the one sent.
+  expect([source.source.reason, source.source.version]).toEqual([null, null]);
+  const served = await get(model, liveItem, window);
+  expect(served.status).toBe(200);
+  expect(served.body.record.reason).toBe(source.record.runs[0]?.reason);
+  expect(served.body.sources.record.reason).toBe(source.record.runs[0]?.reason);
+  expect(served.body.sources.record.reason).toContain(noRun);
+});
+
+test("the item's record refuses a record of one experiment that gives no run or more than one", () => {
+  using model = experimentModel();
+  recordStored(model, {
+    experiment: labelMember,
+    recordExperiment: "forest-exp-a",
+    readings: [{ at: day.from + hour, step: 1, values: { "checked.points": 1 } }],
+    observedAt: day.to + hour,
+  });
+  const { record, source } = readExperimentRecord(model.db, [labelMember], day.from, day.to);
+  const [run] = record.runs;
+  if (run === undefined) throw new Error("the stored record gave no run");
+  // The control: one run answers, with its readings.
+  expect(itemRecord(record, source).record.readings).toHaveLength(1);
+  for (const runs of [[], [run, { ...run, runId: "a-second-run" }]])
+    expect(() => itemRecord({ ...record, runs }, source)).toThrow(
+      `The record of one experiment gave ${runs.length} runs.`
+    );
 });

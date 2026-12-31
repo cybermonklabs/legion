@@ -578,3 +578,233 @@ test("the experiment and label of a top-level route and a label route", async ()
     fake.stop();
   }
 });
+
+const recordPointers = [
+  ["/record/metrics/0", "record.metrics"],
+  ["/record/run_id", "record.run_id"],
+  ["/record/run_name", "record.run_name"],
+  ["/record/repository", "record.repository"],
+  ["/record/readings/0/at", "record.readings"],
+  ["/record/readings/0/step", "record.readings"],
+  ["/record/readings/0/values/checked.points", "values.checked.points"],
+  ["/record/readings/0/values/total.points", "values.total.points"],
+  ["/record/reason", "record.reason"],
+  ["/sources/record/observed_at", "sources.record.observed_at"],
+  ["/sources/record/version", "sources.record.version"],
+  ["/sources/record/published_at", "sources.record.published_at"],
+] as const;
+
+test("each record member changed on the answer side fails the run at that member", async () => {
+  for (const [pointer, member] of recordPointers) {
+    const { ok, report: text } = await report({}, pointer);
+    const control = text.split("\n").find((line) => line.includes("mutation control")) ?? "NONE";
+    expect([pointer, ok]).toEqual([pointer, false]);
+    expect([pointer, control]).toEqual([
+      pointer,
+      expect.stringContaining("the mutation control works"),
+    ]);
+    expect([pointer, control]).toEqual([pointer, expect.stringContaining(member)]);
+  }
+});
+
+test("each record reason changed in presence on the answer side fails the run at that member", async () => {
+  const cases: [string, (answer: Json) => Json, string][] = [
+    [
+      "readings_unknown null",
+      (answer) => withMember(answer, "record", { readings_unknown: null }),
+      "record.readings_unknown",
+    ],
+    [
+      "record reason beside readings",
+      (answer) => withMember(answer, "record", { reason: "a reason" }),
+      "record.reason",
+    ],
+    [
+      "source reason null",
+      (answer) => {
+        if (typeof answer !== "object" || answer === null || Array.isArray(answer)) return answer;
+        return {
+          ...answer,
+          sources: withMember(answer.sources as Json, "record", { reason: null }),
+        };
+      },
+      "sources.record.reason",
+    ],
+    ["record null", (answer) => ({ ...(answer as object), record: null }), "record"],
+  ];
+  for (const [name, item, member] of cases) {
+    // The control: the clean run passes.
+    const { ok, report: text } = await report({ item });
+    const different = text.split("\n").filter((line) => line.startsWith("  DIFFERENT"));
+    expect([name, ok]).toEqual([name, false]);
+    expect([name, different.some((line) => line.includes(` ${member}:`))]).toEqual([name, true]);
+  }
+  expect((await report()).ok).toBe(true);
+});
+
+test("a page run with no reading beside the answer's readings fails, and so does a page reading the answer lacks", async () => {
+  const pageFewer = await report({
+    page: (answer) => ({
+      ...answer,
+      record: {
+        ...answer.record,
+        runs: answer.record.runs.map((run) => ({ ...run, readings: [] })),
+      },
+    }),
+  });
+  expect(pageFewer.ok).toBe(false);
+  const pageMore = await report({
+    page: (answer) => {
+      const [run] = answer.record.runs;
+      if (run === undefined) throw new Error("no run");
+      const extra = { at: "2026-12-26T08:00:00Z", step: 9, values: { "checked.points": 1 } };
+      return {
+        ...answer,
+        record: { ...answer.record, runs: [{ ...run, readings: [...run.readings, extra] }] },
+      };
+    },
+  });
+  expect(pageMore.ok).toBe(false);
+  expect(pageMore.report).toContain("the page shows the reading and the answer's record does not");
+});
+
+test("the skip hides only the run's MLflow experiment name, which differs from the item's ID where a repository experiment keeps its record under its bare ID", async () => {
+  // A changed experiment name alone passes: that is what the skip hides.
+  const renamed = await report({
+    page: (answer) => ({
+      ...answer,
+      record: {
+        ...answer.record,
+        runs: answer.record.runs.map((run) => ({ ...run, experiment: "another-name" })),
+      },
+    }),
+  });
+  expect(renamed.ok).toBe(true);
+  // The control: an extra page member on the run, beside the experiment, is reported as unread.
+  const extra = await report({
+    page: (answer) =>
+      ({
+        ...answer,
+        record: {
+          ...answer.record,
+          runs: answer.record.runs.map((run) => ({
+            ...run,
+            experimentId: 7,
+            extra: { experiment: 3 },
+          })),
+        },
+      }) as typeof answer,
+  });
+  const unread = extra.report.split("\n").filter((line) => line.includes("UNREAD"));
+  expect(extra.ok).toBe(false);
+  expect(unread.join("\n")).toContain("/record/runs/*/experimentId");
+  expect(unread.join("\n")).toContain("/record/runs/*/extra/experiment");
+});
+
+test("a page run whose version is not the answer's record source's fails", async () => {
+  const version = await report({
+    page: (answer) => ({
+      ...answer,
+      record: {
+        ...answer.record,
+        runs: answer.record.runs.map((run) => ({ ...run, version: "2026-12-26T05:00:00Z" })),
+      },
+    }),
+  });
+  expect(version.ok).toBe(false);
+  expect(version.report).toContain("DIFFERENT    record.runs.version");
+});
+
+test("a value the page's reading shows and the answer's reading leaves out fails", async () => {
+  const dropped = await report({
+    item: (answer) => {
+      const record = (answer as { record: { readings: { values: Record<string, number> }[] } })
+        .record;
+      const [first, ...rest] = record.readings;
+      if (first === undefined) throw new Error("The fake answer has no reading.");
+      const { "total.points": _total, ...values } = first.values;
+      return withMember(answer, "record", { readings: [{ ...first, values }, ...rest] as Json });
+    },
+  });
+  expect(dropped.ok).toBe(false);
+  expect(dropped.report).toContain("the page shows the value and the answer's reading does not");
+  expect(dropped.report).toContain(".values.total.points");
+});
+
+test("two readings at one time compare each by its own step", async () => {
+  // A second reading at the first reading's time, of another step and other values, on both sides.
+  const twin = <T extends { step: number; values: Record<string, number> }>(reading: T): T => ({
+    ...reading,
+    step: reading.step + 100,
+    values: Object.fromEntries(
+      Object.entries(reading.values).map(([key, value]) => [key, value + 1])
+    ),
+  });
+  const both = await report({
+    page: (answer) => ({
+      ...answer,
+      record: {
+        ...answer.record,
+        runs: answer.record.runs.map((run) => ({
+          ...run,
+          readings: [...run.readings, ...run.readings.slice(0, 1).map(twin)],
+        })),
+      },
+    }),
+    item: (answer) => {
+      const record = (
+        answer as { record: { readings: { step: number; values: Record<string, number> }[] } }
+      ).record;
+      return withMember(answer, "record", {
+        readings: [...record.readings, ...record.readings.slice(0, 1).map(twin)] as Json,
+      });
+    },
+  });
+  expect(both.report).toContain("Result: PASSED");
+  expect(both.ok).toBe(true);
+});
+
+test("an unknown record on both sides is equal, and a null record publication needs the answer's source reason", async () => {
+  const why = "no run of the experiment has the ID";
+  const page = (answer: Experiment): Experiment => {
+    const [run] = answer.record.runs;
+    if (run === undefined) throw new Error("The fake page has no record run.");
+    return {
+      ...answer,
+      record: {
+        ...answer.record,
+        reason: why,
+        runs: [{ ...run, readings: [], reason: why, version: null }],
+      },
+      sources: {
+        ...answer.sources,
+        record: { ...answer.sources.record, version: null, reason: null },
+      },
+    };
+  };
+  const unknownItem = (sourceReason: string | null) => (answer: Json) => {
+    const unknown = withMember(answer, "record", {
+      readings: [],
+      reason: why,
+      readings_unknown: null,
+    });
+    if (typeof unknown !== "object" || unknown === null || Array.isArray(unknown)) return unknown;
+    return {
+      ...unknown,
+      sources: withMember(unknown.sources as Json, "record", {
+        version: null,
+        published_at: null,
+        reason: sourceReason,
+      }),
+    };
+  };
+  const equal = await report({ page, item: unknownItem(why) });
+  expect(equal.report).toContain("Result: PASSED");
+  expect(equal.ok).toBe(true);
+  expect(equal.report).toContain("equal        record.readings_unknown");
+  expect(equal.report).toContain("equal        sources.record.reason");
+  // The control: the same answer with no source reason fails at that member.
+  const silent = await report({ page, item: unknownItem(null) });
+  expect(silent.ok).toBe(false);
+  expect(silent.report).toContain("DIFFERENT    sources.record.reason");
+});

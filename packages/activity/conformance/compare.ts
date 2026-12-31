@@ -380,17 +380,41 @@ function pageRows(api: Json, page: Experiment): Compared[] {
         "the page shows the measure and the answer does not"
       );
   // The page's one run of the experiment's own record: each reading it shows is a reading of the
-  // answer's record, by its time and step.
-  const readings = rows(held(held(api, "record"), "readings")).map(
-    (reading) => `${canonicalInstant(text(held(reading, "at")))}/${text(held(reading, "step"))}`
+  // answer's record, by its time and step, and each value it shows is a value of that reading. The
+  // walk over the answer compares the values the answer holds; a value it leaves out has no leaf.
+  const readings = new Map(
+    rows(held(held(api, "record"), "readings")).map((reading) => [
+      `${canonicalInstant(text(held(reading, "at")))}/${text(held(reading, "step"))}`,
+      reading,
+    ])
   );
   for (const run of page.record.runs)
-    for (const reading of run.readings)
-      if (!readings.includes(`${canonicalInstant(reading.at)}/${reading.step}`))
+    for (const reading of run.readings) {
+      const found = readings.get(`${canonicalInstant(reading.at)}/${reading.step}`);
+      if (found === undefined) {
         missing(
           `record.readings[${reading.at}/${reading.step}]`,
           "the page shows the reading and the answer's record does not"
         );
+        continue;
+      }
+      for (const metric of Object.keys(reading.values))
+        if (held(held(found, "values"), metric) === null)
+          missing(
+            `record.readings[${reading.at}/${reading.step}].values.${metric}`,
+            "the page shows the value and the answer's reading does not"
+          );
+    }
+  // The page's run names the version of the record it shows: the answer's record source's version.
+  const version = text(held(held(held(api, "sources"), "record"), "version"));
+  for (const run of page.record.runs) {
+    const shown = run.version ?? "";
+    if ((canonicalInstant(shown) ?? shown) !== (canonicalInstant(version) ?? version))
+      missing(
+        "record.runs.version",
+        `the page's run is of version ${shown || "none"} and the answer's record source of ${version || "none"}`
+      );
+  }
   return out;
 }
 

@@ -1024,7 +1024,7 @@ type ItemRecord = {
  * `readings_unknown`, which says what they may miss, such as a window past the record's last read.
  * A run kept without a name has a null `run_name`, as one without an ID has a null `run_id`.
  */
-function itemRecord(
+export function itemRecord(
   record: Experiment["record"],
   source: Experiment["sources"]["record"]
 ): ItemRecord {
