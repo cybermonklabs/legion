@@ -1,6 +1,7 @@
 package question
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -41,5 +42,20 @@ func TestACutListOfDocumentsIsSaidToTheWriter(t *testing.T) {
 	ask(t, whole, "what do the documents of FERRY-7 hold")
 	if facts := factsOf(whole); strings.Contains(facts, "others are not below") {
 		t.Errorf("the writer is told that a whole list was cut:\n%s", facts)
+	}
+}
+
+func TestAnIssueIsSaidToHoldNoDocumentOnlyWhereTheServerCountsNone(t *testing.T) {
+	for _, c := range []struct {
+		total int
+		none  bool
+	}{{0, true}, {3, false}} {
+		run := ferryRun("[FERRY-7](1) holds no spec.")
+		run.yes = map[string]bool{aspectDocument: true}
+		run.reads["/api/v2/issues/FERRY-7/artifacts"] = fmt.Sprintf(`{"items":[],"total":%d}`, c.total)
+		ask(t, run, "what do the documents of FERRY-7 hold")
+		if said := strings.Contains(factsOf(run), "holds no spec and no file"); said != c.none {
+			t.Errorf("an empty page of documents whose total is %d says FERRY-7 holds none: %t, want %t", c.total, said, c.none)
+		}
 	}
 }

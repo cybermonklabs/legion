@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -41,13 +40,13 @@ func newUndoDeployRig(t *testing.T, filing func()) undoDeployRig {
 		}))
 	apitest.RequireCommandStatus(t, "close the issue before the run", closed, http.StatusOK)
 	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "done", true)
-	canonical, gate := *api.ServerGoingWritesForTest(rig.Served), http.NewServeMux()
+	canonical, gate := testserver.GoingWritesOf(rig.Served).Handler(), http.NewServeMux()
 	gate.Handle("/", canonical)
 	gate.HandleFunc(http.MethodPost+" /api/v2/issues", func(w http.ResponseWriter, r *http.Request) {
 		filing()
 		canonical.ServeHTTP(w, r)
 	})
-	*api.ServerGoingWritesForTest(rig.Served) = gate
+	testserver.GoingWritesOf(rig.Served).Put(gate)
 	witness := testserver.HeaderCommandWitness(rig.Handler, rig.Database, rig.Served, t.Context())
 	path, client := witness.Propose(t, "Open the closed issue again, then file the tide tables",
 		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+rig.Key, map[string]any{"status": "triage"}),
