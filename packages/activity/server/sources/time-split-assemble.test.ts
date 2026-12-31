@@ -12,6 +12,8 @@ import {
 } from "./time-split-assemble";
 import {
   type AdmissionRow,
+  admissionRow,
+  admissionWaiting,
   type CiRunRow,
   type IntervalRow,
   issuedAdmission,
@@ -31,6 +33,9 @@ const window = (from: number, to: number) => ({ fromNs: nsOfMs(from), toNs: nsOf
 const snapshotColumns =
   "project String, issue_key String, deployment String, state_id String, run String, kind String, " +
   "at DateTime64(3, 'UTC'), seq UInt64, event String";
+/** Runs admission statements on stand-in snapshots and decodes each row as the refresh does. */
+const readSnapshots = async (sql: string, snapshots: string): Promise<AdmissionRow[]> =>
+  (await runOn(sql, { "events.legion_state_events_public": snapshots })).map(admissionRow);
 const term = { from: 0, to: 2000 };
 const answer = <T>(
   rows: readonly T[],
@@ -417,9 +422,10 @@ storeTest(
       `('EXA','','d','s','r','admission',${ts(13 * hours)},3,'{"admission":{"waiting":[]}}')`,
     ]);
     const bounds = window(since, 15 * hours);
-    const rows = (await runOn(timeSplitSql.admission("EXA", since, bounds), {
-      "events.legion_state_events_public": snapshots,
-    })) as AdmissionRow[];
+    const rows = await readSnapshots(
+      timeSplitSql.admission("EXA", since, bounds, ["EXA-1"]),
+      snapshots
+    );
     expect(rows.sort((a, b) => a.at_ms - b.at_ms)).toEqual([
       { at_ms: 28_800_000, seq: 2, prior: 1, waiting: ["EXA-1"] },
       { at_ms: 46_800_000, seq: 3, prior: 0, waiting: [] },
@@ -465,9 +471,10 @@ storeTest(
       sources: noCause,
     });
     const later = window(11 * hours, 15 * hours);
-    const laterRows = (await runOn(timeSplitSql.admission("EXA", 11 * hours, later), {
-      "events.legion_state_events_public": snapshots,
-    })) as AdmissionRow[];
+    const laterRows = await readSnapshots(
+      timeSplitSql.admission("EXA", 11 * hours, later, ["EXA-1"]),
+      snapshots
+    );
     const laterAnswers = {
       ...answers,
       window: later,
@@ -518,9 +525,10 @@ storeTest(
     const snapshot = (issue: string, at: number, seq: number) =>
       `('EXA',${quote(issue)},'d','s','r','admission',${ts(at)},${seq},'{"admission":{"waiting":[]}}')`;
     const read = async (rows: string[]) => {
-      const answer = (await runOn(timeSplitSql.admission("EXA", since, bounds), {
-        "events.legion_state_events_public": inline(snapshotColumns, rows),
-      })) as AdmissionRow[];
+      const answer = await readSnapshots(
+        timeSplitSql.admission("EXA", since, bounds, ["EXA-1"]),
+        inline(snapshotColumns, rows)
+      );
       return {
         issued: answer.filter(({ prior }) => prior === 2).map(({ seq }) => seq),
         refused: issuedAdmission("EXA", answer) !== null,
@@ -586,20 +594,71 @@ storeTest(
       snapshot(since + 16 * days - 1, 6),
       snapshot(since + 16 * days, 7),
     ]);
+    const issues = [1, 2, 3, 4, 5, 6, 7].map((seq) => `EXA-${seq}`);
     const run = async (sql: string) =>
-      ((await runOn(sql, { "events.legion_state_events_public": rows })) as AdmissionRow[]).map(
-        ({ at_ms, seq, prior, waiting }) =>
-          [Number(at_ms), Number(seq), Number(prior), waiting] as const
+      (await readSnapshots(sql, rows)).map(
+        ({ at_ms, seq, prior, waiting }) => [at_ms, seq, Number(prior), waiting] as const
       );
-    const reads = timeSplitSql.admissionReads("EXA", since, bounds);
+    const reads = timeSplitSql.admissionReads("EXA", since, bounds, issues);
     expect(reads).toHaveLength(3);
     const pieces = (await Promise.all(reads.map(run))).flat().sort((a, b) => a[1] - b[1]);
-    const whole = (await run(timeSplitSql.admission("EXA", since, bounds))).sort(
+    const whole = (await run(timeSplitSql.admission("EXA", since, bounds, issues))).sort(
       (a, b) => a[1] - b[1]
     );
     expect(pieces).toEqual(whole);
     // The predecessor and every window row, each once; the row at the window's end is outside.
     expect(whole.map(([, seq]) => seq)).toEqual([1, 2, 3, 4, 5, 6]);
+  },
+  30_000
+);
+
+// Fails if the read sends whole waiting lists (the decode cost the cut removes), drops an issue
+// of the batch, or changes a list's order or repeats, from which the split's waiting spans come.
+storeTest(
+  "the admission read keeps of each waiting list only the batch's issues, in order and with repeats",
+  async () => {
+    const since = 10 * hours;
+    const snapshot = (at: number, seq: number, waiting: string[]) =>
+      `('EXA','','d','s','r','admission',${ts(at)},${seq},${quote(JSON.stringify({ admission: { waiting } }))})`;
+    const rows = inline(snapshotColumns, [
+      snapshot(8 * hours, 1, ["EXA-3", "EXA-1", "it's-9"]),
+      snapshot(11 * hours, 2, ["EXA-2", "EXA-1", "EXA-3", "EXA-1"]),
+      snapshot(12 * hours, 3, ["EXA-2"]),
+      snapshot(13 * hours, 4, ["EXA-1", "EXA-3"]),
+    ]);
+    const read = async (issues: string[]) =>
+      (
+        await readSnapshots(
+          timeSplitSql.admission("EXA", since, window(since, 15 * hours), issues),
+          rows
+        )
+      ).sort((a, b) => a.seq - b.seq);
+    const lists = (answer: AdmissionRow[]) => answer.map(({ seq, waiting }) => [seq, waiting]);
+    const cut = await read(["EXA-1", "EXA-3"]);
+    expect(lists(cut)).toEqual([
+      [1, ["EXA-3", "EXA-1"]],
+      [2, ["EXA-1", "EXA-3", "EXA-1"]],
+      [3, []],
+      [4, ["EXA-1", "EXA-3"]],
+    ]);
+    expect(lists(await read(["it's-9"]))).toEqual([
+      [1, ["it's-9"]],
+      [2, []],
+      [3, []],
+      [4, []],
+    ]);
+    // Its control: with every issue named, each list is whole. The batch's issues then wait in
+    // the same spans as with the whole lists.
+    const whole = await read(["EXA-1", "EXA-2", "EXA-3", "it's-9"]);
+    expect(lists(whole)).toEqual([
+      [1, ["EXA-3", "EXA-1", "it's-9"]],
+      [2, ["EXA-2", "EXA-1", "EXA-3", "EXA-1"]],
+      [3, ["EXA-2"]],
+      [4, ["EXA-1", "EXA-3"]],
+    ]);
+    for (const issue of ["EXA-1", "EXA-3"])
+      expect(admissionWaiting(cut).get(issue)).toEqual(admissionWaiting(whole).get(issue));
+    expect(admissionWaiting(cut).get("EXA-2")).toBeUndefined();
   },
   30_000
 );
@@ -638,11 +697,13 @@ storeTest(
       row("EXA-1", "d1", "r1", "admission", 7.5 * hours, 8, ["EXA-1"]),
       row("EXA-1", "d1", "r1", "change", 11 * hours, 9, []),
     ];
+    const issues = [1, 2, 3, 4, 5, 6, 7].map((n) => `EXA-${n}`);
     const read = async (from: number, values: string[]) =>
       (
-        (await runOn(timeSplitSql.admission("EXA", from, window(from, 15 * hours)), {
-          "events.legion_state_events_public": inline(snapshotColumns, values),
-        })) as AdmissionRow[]
+        await readSnapshots(
+          timeSplitSql.admission("EXA", from, window(from, 15 * hours), issues),
+          inline(snapshotColumns, values)
+        )
       ).sort(
         (a, b) =>
           Number(a.prior ?? 0) - Number(b.prior ?? 0) ||

@@ -30,6 +30,8 @@ import {
   type TimeSplitAnswers,
 } from "../../sources/time-split-assemble";
 import {
+  type AdmissionRow,
+  admissionRow,
   admissionThreads,
   issuedAdmission,
   type SessionKey,
@@ -174,7 +176,6 @@ const rows = {
     worker_role: z.string(),
   }),
   stateChanges: z.object({ issue_key: z.string(), at_ms: int, seq: int, event: z.string() }),
-  admission: z.object({ at_ms: int, seq: int, waiting: z.array(z.string()), prior: flag }),
   pullRequestSpans: z.object({
     pr: int,
     queue: z.array(z.tuple([int, int])),
@@ -224,6 +225,33 @@ async function readRows<S extends z.ZodType>(
   const out: z.output<S>[] = [];
   for await (const row of store(sql, params, decode, signal, executionSeconds, undefined, threads))
     out.push(row);
+  return out;
+}
+
+/**
+ * The admission read of one project (`timeSplitSql.admissionReads`): every statement's rows, one
+ * row at a time, since a spread of a statement's rows can pass the engine's argument limit.
+ */
+async function readAdmission(
+  store: StoreReader,
+  project: string,
+  since: number,
+  window: ExactWindow,
+  issues: readonly string[],
+  signal: AbortSignal
+): Promise<AdmissionRow[]> {
+  const out: AdmissionRow[] = [];
+  for (const sql of timeSplitSql.admissionReads(project, since, window, issues))
+    for await (const row of store(
+      sql,
+      {},
+      admissionRow,
+      signal,
+      executionSeconds,
+      undefined,
+      admissionThreads
+    ))
+      out.push(row);
   return out;
 }
 
@@ -558,14 +586,19 @@ async function readBatch(
   });
   const admissions: Answer<unknown>[] = [];
   for (const [project, group] of byProject) {
-    // Each statement reads at most one piece of the window; their rows together are the answer.
-    const snapshots = await answer(project === "" ? [] : [project], covered, async () => {
-      const out: z.output<typeof rows.admission>[] = [];
-      // One row at a time: a spread of a statement's rows passes the engine's argument limit.
-      for (const sql of timeSplitSql.admissionReads(project, since, window))
-        for (const row of await read("admission", rows.admission, sql, admissionThreads))
-          out.push(row);
-      return out;
+    // The split reads each snapshot's waiting list only for these issues: the newest launch's issue
+    // of each worker of the group, the issue the assembly reads it for.
+    const issues = [
+      ...new Set(
+        group.flatMap(({ sessionId }) => {
+          const launch = launches.get(sessionId);
+          return launch === undefined ? [] : [launch.issue];
+        })
+      ),
+    ].sort();
+    const snapshots = await answer(project === "" ? [] : [project], covered, () => {
+      refuseCut(before);
+      return readAdmission(store, project, since, window, issues, signal);
     });
     const issued = "rows" in snapshots ? issuedAdmission(project, snapshots.rows) : null;
     const admission = issued === null ? snapshots : { asked: snapshots.asked, refused: issued };

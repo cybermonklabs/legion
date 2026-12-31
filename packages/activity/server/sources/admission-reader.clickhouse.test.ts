@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createReader } from "./store";
-import { admissionThreads, timeSplitSql } from "./time-split-reads";
+import { admissionRow, admissionThreads, timeSplitSql } from "./time-split-reads";
 
 const clickhouse = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;
 if (!clickhouse)
@@ -87,16 +87,6 @@ PREWHERE project_key = '' OR project_key IN (SELECT project_key FROM ${database}
   await statement(`GRANT ${role} TO ${user}`);
 }
 
-type Row = { at_ms: number; seq: number; prior: number; waiting: string[] };
-const decode = (raw: unknown): Row => {
-  const row = raw as {
-    at_ms: string | number;
-    seq: string | number;
-    prior: number;
-    waiting: string[];
-  };
-  return { at_ms: Number(row.at_ms), seq: Number(row.seq), prior: row.prior, waiting: row.waiting };
-};
 const asReader = (extra = "") => {
   const url = new URL(clickhouse ?? "http://127.0.0.1:1/");
   url.searchParams.set("user", user);
@@ -106,16 +96,16 @@ const asReader = (extra = "") => {
     (
       await Array.fromAsync(
         read(
-          local(timeSplitSql.admission(project, since, window)),
+          local(timeSplitSql.admission(project, since, window, ["EXA-1", "EXA-2"])),
           {},
-          decode,
+          admissionRow,
           AbortSignal.timeout(30_000),
           60,
           queryId,
           admissionThreads
         )
       )
-    ).sort((a, b) => a.prior - b.prior || a.at_ms - b.at_ms);
+    ).sort((a, b) => Number(a.prior) - Number(b.prior) || a.at_ms - b.at_ms);
 };
 
 describe.skipIf(!clickhouse)("the admission read as a user of the store's reader role", () => {

@@ -10,6 +10,7 @@ import {
 import { reasons } from "./eval-envoy";
 import { inline, quote, runOn, storeTest } from "./store-fixture.test-helper";
 import {
+  admissionRow,
   admissionWaiting,
   askSpans,
   callFromRow,
@@ -76,7 +77,7 @@ test("no statement renames a column to its own name through toString", () => {
     timeSplitSql.toolCalls(keys, window),
     timeSplitSql.workerEvents(keys, window),
     timeSplitSql.stateChanges(["EXA-1002"], window),
-    timeSplitSql.admission("EXA", T, window),
+    timeSplitSql.admission("EXA", T, window, ["EXA-1002"]),
     timeSplitSql.pullRequestSpans("acme/exp-a", [62], window, to),
     timeSplitSql.ciRuns("acme/exp-a", [62], window),
     timeSplitSql.lostIntervals(["EXA-1002", "EXA-1004"]),
@@ -142,10 +143,12 @@ WHERE kind = 'pull_request' AND pull_request IN (7)`);
 });
 
 test("admission and PR statements bind their independent predecessor and lifecycle scopes", () => {
-  const admission = timeSplitSql.admission("EXA", 250, {
-    fromNs: 300_000_000n,
-    toNs: 1_000_000_000n,
-  });
+  const admission = timeSplitSql.admission(
+    "EXA",
+    250,
+    { fromNs: 300_000_000n, toNs: 1_000_000_000n },
+    ["EXA-1"]
+  );
   // The predecessor's key pass is bounded by the last older snapshot's time and breaks a tie on
   // (at, seq) by the rest of the key.
   expect(admission).toContain(
@@ -166,10 +169,12 @@ test("admission and PR statements bind their independent predecessor and lifecyc
 });
 
 test("the admission answer reads name the empty issue, and only the check reads past it", () => {
-  const admission = timeSplitSql.admission("EXA", 250, {
-    fromNs: 300_000_000n,
-    toNs: 1_000_000_000n,
-  });
+  const admission = timeSplitSql.admission(
+    "EXA",
+    250,
+    { fromNs: 300_000_000n, toNs: 1_000_000_000n },
+    ["EXA-1"]
+  );
   const scopes = [
     ...admission.matchAll(
       /WHERE project = 'EXA' AND (issue_key (?:=|!=) '') AND kind = 'admission' AND at /g
@@ -189,10 +194,12 @@ test("the admission answer reads name the empty issue, and only the check reads 
 });
 
 test("the admission read names a snapshot body only where its sort key bounds the granules", () => {
-  const admission = timeSplitSql.admission("EXA", 250, {
-    fromNs: 300_000_000n,
-    toNs: 1_000_000_000n,
-  });
+  const admission = timeSplitSql.admission(
+    "EXA",
+    250,
+    { fromNs: 300_000_000n, toNs: 1_000_000_000n },
+    ["EXA-1", "it's-2"]
+  );
   const key = "project, issue_key, deployment, state_id, run, seq";
   const branches = admission.split("\nUNION ALL\n");
   expect(branches).toHaveLength(3);
@@ -200,7 +207,9 @@ test("the admission read names a snapshot body only where its sort key bounds th
   for (const branch of [windowRows, predecessor]) {
     // The one body read is the selected field; the key pass that bounds it names no body.
     expect(branch.match(/\bevent\b/g)).toEqual(["event"]);
-    expect(branch).toContain("JSONExtract(event, 'admission', 'waiting', 'Array(String)')");
+    expect(branch).toContain(
+      "arrayFilter(issue -> has(CAST(['EXA-1', 'it\\'s-2'], 'Array(String)'), issue), JSONExtract(event, 'admission', 'waiting', 'Array(String)')) AS waiting"
+    );
     const bound = branch.indexOf(`(${key}) IN (`);
     expect(bound).toBeGreaterThan(branch.indexOf("JSONExtract(event"));
     expect(branch.slice(bound)).toMatch(
@@ -215,10 +224,12 @@ test("the admission read names a snapshot body only where its sort key bounds th
 });
 
 test("the predecessor's outer read and the check bound the bare time column by the last older time", () => {
-  const admission = timeSplitSql.admission("EXA", 250, {
-    fromNs: 300_000_000n,
-    toNs: 1_000_000_000n,
-  });
+  const admission = timeSplitSql.admission(
+    "EXA",
+    250,
+    { fromNs: 300_000_000n, toNs: 1_000_000_000n },
+    ["EXA-1"]
+  );
   const older =
     "project = 'EXA' AND issue_key = '' AND kind = 'admission' AND at < fromUnixTimestamp64Milli(toInt64(250), 'UTC')";
   // With no older snapshot the time is the smallest the column stores, so the check misses no older
@@ -239,7 +250,7 @@ test("the admission read cuts its window into pieces of at most seven days that 
   const day = 86_400_000;
   const since = 250;
   const window = { fromNs: 300_000_000n, toNs: BigInt(since + 16 * day) * 1_000_000n };
-  const reads = timeSplitSql.admissionReads("EXA", since, window);
+  const reads = timeSplitSql.admissionReads("EXA", since, window, ["EXA-1"]);
   const stretch =
     /AND at >= fromUnixTimestamp64Milli\(toInt64\((-?\d+)\), 'UTC'\) AND at < fromUnixTimestamp64Milli\(toInt64\((-?\d+)\), 'UTC'\)/g;
   const stretches = reads.map((sql) => [
@@ -261,17 +272,51 @@ test("the admission read cuts its window into pieces of at most seven days that 
     expect(sql).not.toContain("UNION ALL");
     expect(sql).not.toContain("issue_key != ''");
   }
+  // Every statement cuts the waiting lists to the batch's issues and answers in the compact form
+  // `admissionRow` decodes.
+  for (const sql of reads) {
+    expect(sql).toContain("has(CAST(['EXA-1'], 'Array(String)'), issue)");
+    expect(sql.endsWith("\nFORMAT JSONCompactEachRow")).toBe(true);
+  }
   // A window of at most one piece is one statement, the whole read, cut at the window's end.
   const short = { fromNs: 300_000_000n, toNs: BigInt(since + 7 * day) * 1_000_000n };
-  expect(timeSplitSql.admissionReads("EXA", since, short)).toEqual([
-    timeSplitSql.admission("EXA", since, short),
+  expect(timeSplitSql.admissionReads("EXA", since, short, ["EXA-1"])).toEqual([
+    timeSplitSql.admission("EXA", since, short, ["EXA-1"]),
   ]);
   const oneDay = { fromNs: 300_000_000n, toNs: BigInt(since + day) * 1_000_000n };
-  const [only, ...more] = timeSplitSql.admissionReads("EXA", since, oneDay);
+  const [only, ...more] = timeSplitSql.admissionReads("EXA", since, oneDay, ["EXA-1"]);
   expect(more).toEqual([]);
   expect([...new Set([...(only ?? "").matchAll(stretch)].map(([, f, t]) => `${f}-${t}`))]).toEqual([
     `${since}-${since + day}`,
   ]);
+});
+
+test("an admission row decodes the store's compact row and refuses any other", () => {
+  // The store sends a 64-bit integer as a string and an 8-bit one as a number.
+  expect(admissionRow(["-2208988800000", "2", ["EXA-1", "EXA-1"], 1])).toEqual({
+    at_ms: -2208988800000,
+    seq: 2,
+    waiting: ["EXA-1", "EXA-1"],
+    prior: 1,
+  });
+  expect(admissionRow([0, 1, [], true])).toEqual({ at_ms: 0, seq: 1, waiting: [], prior: true });
+  for (const bad of [
+    { at_ms: "1", seq: "1", waiting: [], prior: 0 },
+    ["1", "1", []],
+    ["1", "1", [], 0, 0],
+    ["1.5", "1", [], 0],
+    [1.5, 1, [], 0],
+    ["9007199254740993", "1", [], 0],
+    ["1", "", [], 0],
+    [1, 1, ["EXA-1", 2], 0],
+    [1, 1, "EXA-1", 0],
+    [1, 1, [], "yes"],
+    [1, 1, [], null],
+    null,
+  ])
+    expect(() => admissionRow(bad)).toThrow(
+      "The activity store returned an invalid Experiment time split admission row."
+    );
 });
 
 const setColumns =

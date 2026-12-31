@@ -67,20 +67,33 @@ export const admissionThreads = 4;
 /**
  * The longest stretch of its window that one admission statement reads. The window starts at the
  * earliest transcript start of the batch's sessions, however long ago that was, and the window
- * rows' bodies are most of the read, so a statement's time and memory grow with its stretch.
- * Pieces of seven days keep each statement a small part of Activity's 30 s statement limit
- * whatever the window's length.
+ * rows' bodies are most of what the store reads, so a statement's time and memory grow with its
+ * stretch: on a synthetic store with 360 parts, one statement of 120 days came within 1.2 s of the
+ * store's 30 s statement limit and one of 178 days passed it. Pieces of seven days keep each
+ * statement well under that limit whatever the window's length. They do not shorten the read as a
+ * whole, whose time still grows with the window: through Activity's own reader on that store, a
+ * 90-day read of 13 pieces took 23-29 s, almost all of it the store's.
  */
 export const admissionPieceMs = 7 * 24 * 3_600_000;
 
-function admissionText(project: string) {
+/**
+ * The admission statements answer in `JSONCompactEachRow`, one array per row with no member names:
+ * `[at_ms, seq, waiting, prior]` (`admissionRow`).
+ */
+const admissionFormat = "FORMAT JSONCompactEachRow";
+
+function admissionText(project: string, issues: readonly string[]) {
   const time64 = "toUnixTimestamp64Milli(at) AS at_ms, seq";
   return {
     view: "events.legion_state_events_public",
     key: "project, issue_key, deployment, state_id, run, seq",
     time64,
+    // Each snapshot lists every issue then waiting, and the split reads the list only for the
+    // issues of the batch's workers (`issues`). So the store keeps those issues alone, in the
+    // snapshot's order and with any repeat, and sends a few names a row instead of the whole list;
+    // decoding that list was most of Activity's time on a long window.
     fields: `${time64},
-  JSONExtract(event, 'admission', 'waiting', 'Array(String)') AS waiting`,
+  arrayFilter(issue -> has(CAST([${list(issues)}], 'Array(String)'), issue), JSONExtract(event, 'admission', 'waiting', 'Array(String)')) AS waiting`,
     // Legion writes an admission snapshot without an issue, and the table's key starts (project,
     // issue_key): naming the empty issue reads that key range alone, not every row of the project,
     // which grows with the project's other events. Legion's contract types the event with no
@@ -91,8 +104,8 @@ function admissionText(project: string) {
 }
 
 /** The admission snapshots of one stretch of the window, from `from` up to the time `to` names. */
-function admissionRows(project: string, from: number, to: string) {
-  const { view, key, fields, scope } = admissionText(project);
+function admissionRows(project: string, issues: readonly string[], from: number, to: string) {
+  const { view, key, fields, scope } = admissionText(project, issues);
   const inWindow = `${scope} AND at >= ${time(from)} AND at < ${to}`;
   return `SELECT ${fields}, toUInt8(0) AS prior
 FROM ${view}
@@ -307,9 +320,10 @@ WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(
   },
 
   /**
-   * The admission snapshots since the earliest transcript start and the preceding snapshot, and
-   * (`prior` 2) each snapshot that names an issue among the rows the read would take without its
-   * issue bound: `issuedAdmission` refuses an answer that holds one, so those rows carry no body.
+   * The admission snapshots since the earliest transcript start and the preceding snapshot, each
+   * with its waiting list cut to `issues`, and (`prior` 2) each snapshot that names an issue among
+   * the rows the read would take without its issue bound: `issuedAdmission` refuses an answer that
+   * holds one, so those rows carry no body.
    *
    * The public view applies its visibility rule in PREWHERE, so every condition a reader adds stays
    * in WHERE, and the table's key has no time: a branch that named `event` beside its `kind` and
@@ -327,8 +341,14 @@ WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(
    * narrow columns over the key range, a cost that grows with the project's history: they read no
    * bodies, but no fewer rows.
    */
-  admission(project: string, since: number, window: ExactWindow, pieceEnd?: number) {
-    const { view, key, time64, fields, scope } = admissionText(project);
+  admission(
+    project: string,
+    since: number,
+    window: ExactWindow,
+    issues: readonly string[],
+    pieceEnd?: number
+  ) {
+    const { view, key, time64, fields, scope } = admissionText(project, issues);
     const until = time(ceilMs(window.toNs));
     const older = `${scope} AND at < ${time(since)}`;
     // With no older snapshot, the bound is the smallest time the column stores: no snapshot is the
@@ -340,7 +360,7 @@ WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(
   AND at >= ${last}`;
     // The predecessor's key pass breaks a tie on (at, seq) by the rest of the key, so the read
     // names one snapshot every time; the outer LIMIT keeps one of that key's unmerged duplicates.
-    return `${admissionRows(project, since, pieceEnd === undefined ? until : time(pieceEnd))}
+    return `${admissionRows(project, issues, since, pieceEnd === undefined ? until : time(pieceEnd))}
 UNION ALL
 SELECT * FROM (
   SELECT ${fields}, toUInt8(1) AS prior
@@ -354,7 +374,8 @@ SELECT * FROM (
 UNION ALL
 SELECT ${time64}, CAST([], 'Array(String)') AS waiting, toUInt8(2) AS prior
 FROM ${view}
-WHERE ${issued}`;
+WHERE ${issued}
+${admissionFormat}`;
   },
 
   /**
@@ -363,12 +384,19 @@ WHERE ${issued}`;
    * reads the window rows of the next piece alone. The pieces meet end to end, so their rows
    * together are `admission`'s rows.
    */
-  admissionReads(project: string, since: number, window: ExactWindow): string[] {
+  admissionReads(
+    project: string,
+    since: number,
+    window: ExactWindow,
+    issues: readonly string[]
+  ): string[] {
     const until = ceilMs(window.toNs);
     const first = Math.min(until, since + admissionPieceMs);
-    const reads = [timeSplitSql.admission(project, since, window, first)];
-    for (let from = first; from < until; from += admissionPieceMs)
-      reads.push(admissionRows(project, from, time(Math.min(until, from + admissionPieceMs))));
+    const reads = [timeSplitSql.admission(project, since, window, issues, first)];
+    for (let from = first; from < until; from += admissionPieceMs) {
+      const to = time(Math.min(until, from + admissionPieceMs));
+      reads.push(`${admissionRows(project, issues, from, to)}\n${admissionFormat}`);
+    }
     return reads;
   },
 
@@ -854,6 +882,41 @@ export function pullRequestFacts(
     });
   }
   return facts;
+}
+
+/** A whole number as the store sends one: a JSON number, or a string of digits for a 64-bit one. */
+function wholeNumber(value: unknown) {
+  const n =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && /^-?\d+$/.test(value)
+        ? Number(value)
+        : Number.NaN;
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+/**
+ * One row of an admission statement, `[at_ms, seq, waiting, prior]` (`JSONCompactEachRow`), with
+ * the checks the refresh's other rows get from their schemas: whole numbers in the safe range, a
+ * list of strings, and a whole number or a boolean for `prior`. Checked by hand, because a schema
+ * check of each row was a large part of Activity's time on a long window.
+ */
+export function admissionRow(raw: unknown): AdmissionRow {
+  if (Array.isArray(raw) && raw.length === 4) {
+    const [at, seq, waiting, prior] = raw as unknown[];
+    const at_ms = wholeNumber(at);
+    const n = wholeNumber(seq);
+    const flag = typeof prior === "boolean" ? prior : wholeNumber(prior);
+    if (
+      at_ms !== undefined &&
+      n !== undefined &&
+      flag !== undefined &&
+      Array.isArray(waiting) &&
+      waiting.every((issue) => typeof issue === "string")
+    )
+      return { at_ms, seq: n, waiting, prior: flag };
+  }
+  throw new Error("The activity store returned an invalid Experiment time split admission row.");
 }
 
 export type AdmissionRow = {

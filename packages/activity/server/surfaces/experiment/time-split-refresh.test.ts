@@ -142,6 +142,7 @@ async function admissionRefresh(admission: AdmissionStatement, startedBefore = 0
   const { db } = model;
   db.run("DELETE FROM experiment_memberships WHERE session_id != 'no-coverage'");
   const sent: [boolean, number | undefined][] = [];
+  const admissionSql: string[] = [];
   let statements = 0;
   const store: StoreReader = async function* <T>(
     sql: string,
@@ -182,7 +183,10 @@ async function admissionRefresh(admission: AdmissionStatement, startedBefore = 0
         issue_key: "ACME-2",
         worker_role: "worker",
       });
-    if (isAdmission) for await (const row of admission(statements++, signal)) yield decode(row);
+    if (isAdmission) {
+      admissionSql.push(sql);
+      for await (const row of admission(statements++, signal)) yield decode(row);
+    }
   };
   const context: SurfaceStepContext = {
     db,
@@ -199,18 +203,23 @@ async function admissionRefresh(admission: AdmissionStatement, startedBefore = 0
       previous: null,
     };
     await experimentTimeSplitRefresh(store).prepare(cut, new AbortController().signal, context);
-    return { answers: assembled.mock.calls.map(([answers]) => answers.admission), sent };
+    return {
+      answers: assembled.mock.calls.map(([answers]) => answers.admission),
+      sent,
+      admissionSql,
+    };
   } finally {
     assembled.mockRestore();
   }
 }
 
-const snapshotRow = (at: number, seq: number, prior: number) => ({
-  at_ms: String(at),
-  seq: String(seq),
-  waiting: [],
+/** An admission row as the store sends it in `JSONCompactEachRow`: `[at_ms, seq, waiting, prior]`. */
+const snapshotRow = (at: number, seq: number, prior: number) => [
+  String(at),
+  String(seq),
+  [],
   prior,
-});
+];
 const rowCounts = (answers: readonly Answer<unknown>[]) =>
   answers.map((answer) => ("rows" in answer ? answer.rows.length : answer.refused));
 
@@ -226,9 +235,12 @@ test("an admission snapshot that names an issue refuses the project's admission 
         "A Legion admission snapshot of project ACME names an issue. T1 reads only admission snapshots with no issue, so this project's admission is unknown.",
     },
   ]);
-  const { answers, sent } = await admissionRefresh(async function* () {
+  const { answers, sent, admissionSql } = await admissionRefresh(async function* () {
     yield snapshotRow(day.from, 1, 0);
   });
+  // The read keeps of each waiting list only the issue of the batch's worker.
+  expect(admissionSql).toHaveLength(1);
+  expect(admissionSql[0]).toContain("has(CAST(['ACME-2'], 'Array(String)'), issue)");
   expect(rowCounts(answers)).toEqual([1]);
   // Four threads, the count measured to keep the read under the store's memory cap; at the store's
   // own count of 16 or 32 threads, a 30-day read reached the cap.
