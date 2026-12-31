@@ -2202,6 +2202,7 @@ go_test_part(
     deadline = 60,
     services = [],
     shared = True,
+    tags = ["cpu:4"],
 )
 
 # keep
@@ -2217,6 +2218,7 @@ go_test_part(
     deadline = 60,
     services = [],
     shared = True,
+    tags = ["cpu:4"],
 )
 
 # keep
@@ -2232,6 +2234,7 @@ go_test_part(
     deadline = 60,
     services = [],
     shared = True,
+    tags = ["cpu:4"],
 )
 
 # keep
@@ -2247,6 +2250,7 @@ go_test_part(
     deadline = 60,
     services = [],
     shared = True,
+    tags = ["cpu:4"],
 )
 
 # keep
