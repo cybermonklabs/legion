@@ -223,7 +223,7 @@ while [ $# -gt 0 ]; do
 done
 case $case in away | refused | replaced) ;; *) unknown "case '$case'" ;; esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
-[ -x "${AGENT_REPORT_FAULT:-}" ] || unknown "AGENT_REPORT_FAULT names no executable"
+[[ ${AGENT_REPORT_FAULT:-} == /* && -f $AGENT_REPORT_FAULT && -x $AGENT_REPORT_FAULT ]] || unknown "AGENT_REPORT_FAULT names no absolute path of an executable file"
 hold=${AGENT_REPORT_HOLD:-900}
 
 self_test >/dev/null || unknown "the judge does not see its own faults"

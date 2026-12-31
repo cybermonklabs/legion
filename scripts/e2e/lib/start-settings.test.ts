@@ -2925,8 +2925,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // pinned-toolchain.sh runs in a Job at the checked-out tree's root, which its relative
   // ci-tools.sh path belongs to. dispatch-spec-job.sh gives it to the Job as `bash -c` text, with no
   // script file there to name that path by.
-  // agent-report.sh's fault runs the program its caller names in AGENT_REPORT_FAULT, after checking that
-  // it is executable; that program answers reads of the staging Dispatch.
   // daemon-go-job.sh's retry runs the command its callers write: kubectl, daemon_go_gcloud or
   // daemon_go_io.
   // rig.sh's start_process runs "$bun_bin" for dispatch-broker.sh's dispatch_broker_start.
