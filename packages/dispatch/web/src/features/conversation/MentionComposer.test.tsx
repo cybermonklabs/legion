@@ -303,7 +303,8 @@ function composerHeld(): boolean {
 function focusedName(): string {
   const active = document.activeElement;
   if (active === null || active === document.body) return "the page's body";
-  return active.getAttribute("aria-label") ?? active.textContent ?? active.tagName;
+  const label = active instanceof HTMLTextAreaElement ? active.labels[0]?.textContent : undefined;
+  return active.getAttribute("aria-label") ?? label ?? active.textContent ?? active.tagName;
 }
 
 let collaboratorsRead: Mock<typeof api.getIssueCollaborators>;
