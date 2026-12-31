@@ -14,8 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -109,7 +107,7 @@ func knownSessionsFixture(t *testing.T, database *store.Store) {
 }
 
 func knownSessionsPath(ids ...string) string {
-	return "/api/v1/agents/known?" + url.Values{"id": ids}.Encode()
+	return "/api/v2/known-sessions?" + url.Values{"id": ids}.Encode()
 }
 
 func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []core.KnownSessionForTest {
@@ -118,7 +116,7 @@ func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []core.
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %v: status=%d body=%s", ids, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[access.KnownSessionsForTest](t, response).Sessions
+	return apitest.DecodeBody[core.PageForTest[core.KnownSessionForTest]](t, response).Items
 }
 
 // One request carries every id a page holds, and the answer lists exactly those Dispatch holds a
@@ -183,7 +181,8 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, knownSessionsPath(id), nil, "alice")
-			if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"sessions":[]}` {
+			page := apitest.DecodeBody[core.PageForTest[core.KnownSessionForTest]](t, response)
+			if response.Code != http.StatusOK || page.Items == nil || len(page.Items) != 0 || page.Total != 0 {
 				t.Fatalf("ask about %s: status=%d body=%s, want 200 and no session", id, response.Code, response.Body.String())
 			}
 		})
@@ -217,7 +216,7 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %d sessions: status=%d body=%s", len(ids), response.Code, response.Body.String())
 	}
-	if got := apitest.DecodeBody[access.KnownSessionsForTest](t, response).Sessions; len(got) != 4 {
+	if got := apitest.DecodeBody[core.PageForTest[core.KnownSessionForTest]](t, response).Items; len(got) != 4 {
 		t.Fatalf("known sessions = %s, want the four with a record", knownSessionsText(got))
 	}
 	if len(counted) != 1 {
@@ -245,8 +244,8 @@ func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 		"a value holding a slash":              knownSessionsPath("agent/s1"),
 		"an empty value":                       knownSessionsPath(""),
 		"a value one byte past the longest id": knownSessionsPath(knownTitled, longest+"s"),
-		"no id at all":                         "/api/v1/agents/known",
-		"only the acting session":              "/api/v1/agents/known?session=" + knownTitled,
+		"no id at all":                         "/api/v2/known-sessions",
+		"only the acting session":              "/api/v2/known-sessions?session=" + knownTitled,
 		"one id more than the bound":           knownSessionsPath(overBound...),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -267,7 +266,7 @@ func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 		t.Fatalf("known sessions = %.400s, want none for an unheld id at the longest", knownSessionsText(got))
 	}
 	acting := apitest.DispatchRequest(t, handler, http.MethodGet, knownSessionsPath(knownTitled)+"&session=s-acting", nil, "alice")
-	if acting.Code != http.StatusOK || len(apitest.DecodeBody[access.KnownSessionsForTest](t, acting).Sessions) != 1 {
+	if acting.Code != http.StatusOK || len(apitest.DecodeBody[core.PageForTest[core.KnownSessionForTest]](t, acting).Items) != 1 {
 		t.Fatalf("ask with the acting session named: status=%d body=%s, want 200 and the one session", acting.Code, acting.Body.String())
 	}
 }
@@ -319,8 +318,8 @@ func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 	}
 
 	for _, route := range []string{
+		"/api/v1/agents/known?" + url.Values{"id": {knownActivity}}.Encode(),
 		knownSessionsPath(knownActivity),
-		"/api/v2/known-sessions?" + url.Values{"id": {knownActivity}}.Encode(),
 	} {
 		read := func(path string, set func(*http.Request)) *httptest.ResponseRecorder {
 			request := httptest.NewRequest(http.MethodGet, path, nil)

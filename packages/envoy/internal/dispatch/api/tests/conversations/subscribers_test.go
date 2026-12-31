@@ -61,11 +61,11 @@ func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
 	})
 	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/subscribers", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	rows := apitest.DecodeBody[[]map[string]any](t, response)
+	rows := apitest.DecodeBody[core.PageForTest[map[string]any]](t, response).Items
 	if len(rows) != 2 {
 		t.Fatalf("subscribers = %#v, want 2 rows (elsewhere excluded)", rows)
 	}
@@ -213,7 +213,7 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(envoyURL)}})
 
 	response := httptest.NewRecorder()
-	rows, ok := api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issues.IssueSubjectsForTest("", "TEST-1")...)
+	rows, ok := api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v2/issues/TEST-1/subscribers", nil), issues.IssueSubjectsForTest("", "TEST-1")...)
 	if !ok {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -374,7 +374,7 @@ func TestListIssueSubscribersReportsEnvoyUnavailable(t *testing.T) {
 	handler := testserver.NewSubscribersHandler(t, database, "")
 	key := testserver.CreateTestIssue(t, handler, "TEST", "Issue")
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/subscribers", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -1516,8 +1516,8 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 	}, nil)
 	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
 
-	before := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key1+"/subscribers", nil, "alice")
-	rows := apitest.DecodeBody[[]map[string]any](t, before)
+	before := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key1+"/subscribers", nil, "alice")
+	rows := apitest.DecodeBody[core.PageForTest[map[string]any]](t, before).Items
 	if len(rows) != 1 || rows[0]["session_id"] != "wide" || rows[0]["removable"] != false ||
 		rows[0]["via"] != "notifications.dispatch.>" {
 		t.Fatalf("subscribers before = %#v, want the wide subscriber marked non-removable", rows)
@@ -1531,8 +1531,8 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 		t.Fatalf("listener unsubscribe calls = %#v, want none — the wildcard must never be removed", calls)
 	}
 
-	after := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key2+"/subscribers", nil, "alice")
-	if rows := apitest.DecodeBody[[]map[string]any](t, after); len(rows) != 1 || rows[0]["session_id"] != "wide" {
+	after := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key2+"/subscribers", nil, "alice")
+	if rows := apitest.DecodeBody[core.PageForTest[map[string]any]](t, after).Items; len(rows) != 1 || rows[0]["session_id"] != "wide" {
 		t.Fatalf("subscribers of the other issue after the refused unsubscribe = %#v, want \"wide\" still present", rows)
 	}
 }
