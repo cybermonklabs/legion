@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
+	"github.com/sjawhar/envoy/envoytools"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
@@ -289,5 +290,29 @@ func TestAGoHarnessTurnWithoutAGrantSendsNothing(t *testing.T) {
 		if n := len(r.Requests("/v1/messages/send")) + len(r.Requests("/v1/messages/publish")); n != 0 {
 			t.Errorf("ungranted answer %s: %d writes, want none", answer.Body, n)
 		}
+	}
+}
+
+func TestAToolClientOnATerminalsSocketAddsNoRegistration(t *testing.T) {
+	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"topics":[{"topic":"notifications.team.example","source":"both"}]`))
+	r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: added})
+	r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":[]}`})
+	r.Socket.Script(http.MethodPost, "/role", agentsockettest.Answer{Body: `{"role":"lead","released":"","warnings":[]}`})
+	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
+	scriptListenerWrites(r)
+	r.Listener.Pages(false, nil)
+	session := open(t, r)
+	for _, tool := range envoytools.Tools() {
+		if args, ok := standaloneArguments[tool.Name]; ok && tool.Name != "slack_post" && !strings.HasPrefix(tool.Name, "envoy_config") {
+			call(t, session, tool.Name, args)
+		}
+	}
+	for _, route := range []string{"/subscribe", "/unsubscribe", "/role"} {
+		if writes := r.SocketRequests(route); len(writes) != 1 {
+			t.Errorf("%d socket writes to %s, want the one the tool made through the terminal's registration", len(writes), route)
+		}
+	}
+	if got := registrations(r.Listener.Requests()); len(got) != 0 {
+		t.Errorf("the tool client registered at the listener beside the terminal: %v", got)
 	}
 }
