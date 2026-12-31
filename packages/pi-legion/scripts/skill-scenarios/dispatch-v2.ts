@@ -354,7 +354,7 @@ export function askV2(ask: Json, issue: Json | undefined, document?: Json): Json
     : document && `${document.project}/artifact/${document.slug}`;
   return {
     ...ask,
-    ref: ask.ref ?? (place === undefined ? undefined : `dispatch://${place}/ask/${ask.id}`),
+    ref: place === undefined ? undefined : `dispatch://${place}/ask/${ask.id}`,
     issue: ofIssue ? issue && picked(issue, ["key", "title", "status", "assignee"]) : null,
     document: ofIssue ? null : document && picked(document, ["name", "project", "slug"]),
     priority: ofIssue ? issue?.priority : null,

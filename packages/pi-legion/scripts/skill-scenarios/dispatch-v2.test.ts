@@ -616,7 +616,7 @@ const issueRow = { ...counted, open_asks: 1 };
 const listed = { issues: [issueRow], total: 1, limit: 50, offset: 0 };
 const openAsks = {
   as_of: at,
-  asks: [{ ...ask, last_reply: null }],
+  asks: [{ ...ask, last_reply: null, ref: "/issues/DEMO-1/asks/ask-1" }],
   count: 1,
   waiting_on_agent: 0,
   waiting_on_human: 1,
@@ -630,6 +630,18 @@ const project = {
   proven_sessions: false,
 };
 
+const refusal = (path: string, status: number, code: string, error: string): CapturedRead => ({
+  ...capturedAnswer(path, { code, error }),
+  status,
+});
+const ended = (path: string) => refusal(path, 410, "API_V1_ENDED", "it has ended");
+const resolvedAsk = {
+  ...ask,
+  id: "ask-2",
+  last_reply: null,
+  resolution: { actor: owner, at, kind: "withdrawn", reason: "Decided elsewhere." },
+  state: "resolved",
+};
 const GAPS: readonly {
   readonly read: string;
   readonly partial: readonly CapturedRead[];
@@ -737,13 +749,40 @@ const GAPS: readonly {
   },
   {
     read: "/api/v2/lens-kinds",
+    partial: [ended("/api/v1/lens-kinds")],
+  },
+  {
+    read: "/api/v2/artifacts/art-1/versions/1",
+    partial: [...recording, ended("/api/v1/artifacts/art-1/versions/1")],
+  },
+  {
+    read: "/api/v2/issues?ref=DEMO-1",
+    partial: [...recording, ended("/api/v1/issues/resolve?ref=DEMO-1")],
+  },
+  {
+    read: "/api/v2/issues/DEMO-1/messages",
     partial: [
-      {
-        ...capturedAnswer("/api/v1/lens-kinds", { code: "API_V1_ENDED", error: "it has ended" }),
-        status: 410,
-      },
+      ...replaced(`${issueRoute}/messages`),
+      refusal(`${issueRoute}/messages`, 400, "INVALID_QUERY", "a query of /api/v1"),
     ],
   },
+  ...(
+    [
+      ["/issues/DEMO-1/asks", ask],
+      ["/artifacts/art-1/asks", { ...ask, artifact_id: "art-1", issue_key: null }],
+    ] as const
+  ).map(([path, open]) => ({
+    read: `/api/v2${path}?state=resolved`,
+    partial: [
+      ...replaced(`/api/v1${path}`),
+      capturedAnswer(`/api/v1${path}?state=open`, [{ ...open, last_reply: null }]),
+    ],
+    whole: replaced(`/api/v1${path}`, [
+      { ...open, last_reply: null },
+      { ...open, ...resolvedAsk, artifact_id: open.artifact_id, issue_key: open.issue_key },
+    ]),
+    answer: { items: [{ id: "ask-2", state: "resolved" }], total: 1 },
+  })),
   {
     read: "/api/v2/asks?from=2026-02-01T00:00:00Z",
     partial: [
@@ -756,7 +795,11 @@ const GAPS: readonly {
     read: "/api/v2/asks",
     partial: replaced("/api/v1/asks/ask-1"),
     whole: [...recording, capturedAnswer("/api/v1/asks/open", openAsks)],
-    answer: { count: 1, items: [{ id: "ask-1", scope_artifact_id: "art-1" }], total: 1 },
+    answer: {
+      count: 1,
+      items: [{ id: "ask-1", ref: "dispatch://DEMO-1/ask/ask-1", scope_artifact_id: "art-1" }],
+      total: 1,
+    },
   },
   {
     read: "/api/v2/projects/DEMO/artifacts?slug=spec-md&issue=none&include_deleted=true",
@@ -1028,13 +1071,19 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
         }),
         status: 400,
       },
-      {
-        ...capturedAnswer("/api/v1/issues/resolve?ref=nowhere", {
-          code: "INVALID_ISSUE_REF",
-          error: "nowhere is no reference",
-        }),
-        status: 400,
-      },
+      refusal(
+        "/api/v1/issues/resolve?ref=nowhere",
+        400,
+        "INVALID_ISSUE_REF",
+        "nowhere is no reference"
+      ),
+      refusal(
+        "/api/v1/artifacts/art-7/asks",
+        400,
+        "ARTIFACT_LINKED",
+        "use /api/v1/issues/DEMO-1/asks"
+      ),
+      refusal("/api/v1/artifacts/art-8/comments", 410, "ARTIFACT_DELETED", "it is deleted"),
     ],
     ["/api/v1/issues/DEMO-3/comments"]
   );
@@ -1063,6 +1112,10 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
     ["/api/v2/artifacts/art-9/versions/2", 404, "REBUILD_NOT_CAPTURED", false],
     ["/api/v2/comments/first", 404, "COMMENT_NOT_FOUND", true],
     ["/api/v2/issues?ref=nowhere", 400, "INVALID_ISSUE_REF", true],
+    ["/api/v2/artifacts/art-7/asks", 400, "ARTIFACT_LINKED", true],
+    ["/api/v2/artifacts/art-7/asks?include=thread", 400, "ARTIFACT_LINKED", true],
+    ["/api/v2/artifacts/art-1/asks?include=thread", 404, "REBUILD_NOT_CAPTURED", false],
+    ["/api/v2/artifacts/art-8/comments", 410, "ARTIFACT_DELETED", true],
     ["/api/v2/issues/DEMO-9", 404, "ISSUE_NOT_FOUND", true],
     ["/api/v2/issues/DEMO-9/comments", 404, "ISSUE_NOT_FOUND", true],
     ["/api/v2/issues/DEMO-2", 404, "REBUILD_NOT_CAPTURED", false],
@@ -1081,6 +1134,9 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
   const detail = async (route: string) => (await server.get(route)).body;
   expect(await detail("/api/v2/issues/DEMO-1/asks?state=closed")).toMatchObject({
     detail: 'state takes all, open, answered, resolved; "closed" is none of them',
+  });
+  expect(await detail("/api/v2/artifacts/art-7/asks")).toMatchObject({
+    detail: "use /api/v2/issues/DEMO-1/asks",
   });
   for (const [query, said] of [
     ["after=x", 'after reads this log\'s seq, an integer of 0 or more; "x" is none'],
@@ -1267,6 +1323,7 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     `${issueAt}/checks`,
     `${issueAt}/comments`,
     `${issueAt}/decisions?include=open_questions`,
+    `${issueAt}/asks?state=resolved`,
     `${issueAt}/events`,
     `${issueAt}/events?after=1&sort=-seq`,
     `${issueAt}/events?after=1&before=3`,
@@ -1278,6 +1335,7 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     "/api/v2/artifacts/art-1",
     "/api/v2/artifacts/art-1?include=text,blocks",
     "/api/v2/artifacts/art-1/asks",
+    "/api/v2/artifacts/art-1/asks?state=resolved",
     "/api/v2/artifacts/art-1/references?direction=out",
     "/api/v2/artifacts/art-1/versions",
     "/api/v2/artifacts/art-1/versions/1?include=blocks",
@@ -1307,7 +1365,8 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     [`${issueAt}/handoffs?include=body`, "the body of each handoff"],
     ["/api/v2/issues?ref=https://github.com/acme/widgets/pull/1", "the issue"],
     ["/api/v2/projects/DEMO/artifacts?slug=spec-md&include=text", "the text of each document"],
-    ["/api/v2/asks", "each ask"],
+    ["/api/v2/asks", "each ask and its issue"],
+    ["/api/v2/artifacts/art-1/asks?include=thread", "the thread of each ask"],
   ] as const)
     expect(() => RebuildCase.shape.dispatchReads.parse([read])).toThrow(
       `${read} also needs ${needs}, which only its answer names`
@@ -1317,7 +1376,6 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     ["/api/v2/issues?key=DEMO-2", "key"],
     ["/api/v2/projects/DEMO/artifacts?issue=DEMO-9", "issue"],
     ["/api/v2/projects/DEMO/artifacts?reference=out", "reference"],
-    ["/api/v2/artifacts/art-1/asks?include=thread", "thread"],
     [
       `${issueAt}/events?exclude_types=issue.updated&exclude_types=comment.created`,
       "exclude_types",

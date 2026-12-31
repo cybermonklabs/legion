@@ -123,6 +123,14 @@ const REACH_MEMBERS = [
 ];
 const TEXT_MEMBERS = ["asks", "markdown", "markdown_tree", "token", "unsettled", "version"];
 const PAGE_MEMBERS = ["items", "total", "limit", "offset"];
+const REFUSED_FOR_THE_DATA: Readonly<Partial<Record<number, "each" | readonly string[]>>> = {
+  400: ["ARTIFACT_AGENT_OWNED", "ARTIFACT_LINKED", "INVALID_ISSUE_REF", "NOT_DOCUMENT"],
+  403: "each",
+  404: "each",
+  409: "each",
+  410: ["ARTIFACT_DELETED"],
+  422: "each",
+};
 const V1_PAGE: Readonly<Partial<Record<string, number>>> = {
   "/agents/{session_id}/artifacts": 100,
   "/artifacts/{id}/events": 200,
@@ -252,14 +260,8 @@ class Read {
   answer(route: string): unknown {
     const answer = ignoredKeys(route).length > 0 ? undefined : this.v1.read(route);
     if (answer === undefined) return undefined;
-    if (answer.status >= 300) throw new Ended(this.refusal(answer));
+    if (answer.status >= 300) throw new Ended(dataRefusal(this.url, answer));
     return parsedAnswer(answer);
-  }
-
-  refusal(answer: ApiAnswer): ApiAnswer | undefined {
-    const body = answer.status === 410 ? parsedAnswer(answer) : undefined;
-    const ended = isJson(body) && body.code === "API_V1_ENDED";
-    return ended ? undefined : refusalAtV2(this.url.pathname, answer);
   }
 
   object(route: string): Json {
@@ -316,6 +318,14 @@ class Read {
     }
     throw new Ended(undefined);
   }
+}
+
+function dataRefusal(url: URL, answer: ApiAnswer): ApiAnswer | undefined {
+  const refusal = refusalAtV2(url.pathname, answer);
+  const codes = REFUSED_FOR_THE_DATA[refusal.status];
+  const body = parsedAnswer(refusal);
+  const code = isJson(body) ? body.code : undefined;
+  return codes === "each" || codes?.some((known) => known === code) ? refusal : undefined;
 }
 
 function documentBases(id: string, artifact: Json | undefined): string[] {
@@ -422,7 +432,7 @@ function versionRead(read: Read): Json {
     if (answer === undefined) continue;
     if (answer.status === 404 || answer.status === 400)
       throw new Ended(artifact === undefined ? undefined : missing);
-    if (answer.status >= 300) throw new Ended(refusalAtV2(read.url.pathname, answer));
+    if (answer.status >= 300) throw new Ended(dataRefusal(read.url, answer));
     const body = parsedAnswer(answer);
     if (isJson(body) && (artifact?.kind ?? "doc") === "doc") return body;
     throw new Ended(artifact?.kind === "doc" ? undefined : answer);
@@ -512,14 +522,25 @@ function askRead(read: Read): Json {
   };
 }
 
+export function asksQueryAtV1(
+  template: string,
+  asked: URLSearchParams,
+  include: ReadonlySet<string>
+): URLSearchParams {
+  const query = new URLSearchParams(asked);
+  if (include.has("thread") && template === "/issues/{key}/asks") query.set("thread", "1");
+  if (query.get("state") === "resolved") query.delete("state");
+  return query;
+}
+
 function askList(read: Read, template: string): Json {
-  const query = new URLSearchParams(read.query);
-  if (read.include.has("thread")) query.set("thread", "1");
-  const { listed, total } = read.list(template, query);
-  return read.page(
-    listed.map((ask) => (isJson(ask) ? askRow(read, ask) : ask)),
-    { total }
-  );
+  const { listed, total } = read.list(template, asksQueryAtV1(template, read.query, read.include));
+  const converted = (asks: readonly unknown[]) =>
+    asks.map((ask) => (isJson(ask) ? askRow(read, ask) : ask));
+  if (read.query.get("state") !== "resolved") return read.page(converted(listed), { total });
+  const whole = rows(listed);
+  if (whole.length !== total) throw new Ended(undefined);
+  return read.page(converted(whole.filter((ask) => ask.state === "resolved")));
 }
 
 function openAsks(read: Read): Json {
@@ -530,7 +551,8 @@ function openAsks(read: Read): Json {
   return read.page(
     rows(listed).map((listedAsk) => {
       const { ask } = read.object(v1At("/asks/{id}", { id: String(listedAsk.id) }));
-      return askRow(read, isJson(ask) ? { ...ask, ...listedAsk } : listedAsk);
+      if (!isJson(ask)) throw new Ended(undefined);
+      return askRow(read, { ...ask, last_reply: listedAsk.last_reply });
     }),
     { ...picked(extra, ["as_of", "count", "waiting_on_agent", "waiting_on_human"]), total }
   );
@@ -709,8 +731,7 @@ function issueList(read: Read): Json {
   }
   const answer = read.v1.read(v1At("/issues/resolve", {}, new URLSearchParams({ ref: reference })));
   if (answer?.status === 404) return read.page([]);
-  if (answer !== undefined && answer.status >= 300)
-    throw new Ended(refusalAtV2(read.url.pathname, answer));
+  if (answer !== undefined && answer.status >= 300) throw new Ended(dataRefusal(read.url, answer));
   const found = answer === undefined ? undefined : parsedAnswer(answer);
   const issue = isJson(found) ? read.issue(found.key) : undefined;
   if (issue === undefined || read.query.size > 1) throw new Ended(undefined);
@@ -916,7 +937,7 @@ export function v2Read(url: URL, v1: V1Reads): ApiAnswer | undefined {
   const issue = template.startsWith("/issues/{key}/")
     ? v1.known(v1At("/issues/{key}", found.params))
     : undefined;
-  if (issue?.status === 404) return refusalAtV2(url.pathname, issue);
+  if (issue?.status === 404) return dataRefusal(url, issue);
   try {
     const read = new Read(url, found.params, found.route[2], v1);
     const body = convert(read, template);

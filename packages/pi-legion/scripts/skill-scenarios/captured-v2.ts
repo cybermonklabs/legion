@@ -2,6 +2,7 @@ import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import type { z } from "zod";
 import { declaredAt, ignoredKeys, isV2 } from "./dispatch-v2";
 import {
+  asksQueryAtV1,
   documentsAtV1,
   included,
   latestHandoffAtV1,
@@ -57,16 +58,18 @@ function v1Form(route: string): V1Form {
       return { routes: [own, issue] };
     case "/issues/{key}/asks":
     case "/artifacts/{id}/asks":
-      if (include.has("thread")) query.set("thread", "1");
       return {
         routes: [
-          v1At(v1, params, query),
+          v1At(v1, params, asksQueryAtV1(template, query, include)),
           template.startsWith("/issues/") ? issue : v1At("/artifacts/{id}", params),
         ],
+        ...(include.has("thread") && template.startsWith("/artifacts/")
+          ? { unnamed: "the thread of each ask" }
+          : {}),
       };
     case "/asks":
       query.delete("state");
-      return { routes: [v1At("/asks/open", {}, query)], unnamed: "each ask" };
+      return { routes: [v1At("/asks/open", {}, query)], unnamed: "each ask and its issue" };
     case "/issues/{key}/events":
     case "/artifacts/{id}/events": {
       query.delete("sort");
