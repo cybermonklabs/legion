@@ -1,11 +1,12 @@
 # A test that skips for what the machine lacks says so first
 
 When you add or change a skip because the machine lacks a program or a right, start its reason with `the machine lacks <what>: `.
-`<what>` names what is missing, such as `root` or `curl`, and holds no colon.
+`<what>` names what is missing, such as `curl` or `the codegraph CLI`, and holds no colon.
 The words after the colon say what the test needs it for.
-The weekly run on `main` records the reason of each case that no target ran, so a reader can find these skips by their first words.
+A full run of `main` keeps each target's `test.xml`, which holds the reason, so a reader can find these skips by their first words.
 
-In `test.xml` Go puts the file and line before the reason (`gh_relay_cache_test.go:397: the machine lacks root: ...`), so look for the words after that prefix.
+In `test.xml` Go puts the file and line before the reason, so look for the words after that prefix.
+For example, `TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRealCli` skips with `codegraph_test.go:<line>: the machine lacks the codegraph CLI: ...`.
 In TypeScript and shell the same words start the reason wherever the runner keeps one, such as the second argument of Playwright's `test.skip`.
 Bun's JUnit report keeps no reason for a skip.
 
