@@ -399,6 +399,79 @@ func TestPublishFixtureKeepsIndexLostDuringPublicationMissing(t *testing.T) {
 	}
 }
 
+// Ruling 104: a fixture publication that found neither an index nor a seed receipt in a bucket can
+// meet, before it writes the index, a concurrent fixture that seeded the chain there and the loss of
+// the index that seed created. The publication refuses that bucket and leaves the index missing beside
+// the concurrent fixture's seed receipt.
+func TestPublishFixtureRefusesIndexLostAfterEmptyReceiptScan(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	serveFixtureObjectList(fake)
+	engine := objectTestEngine()
+	consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+	engineStore := t.TempDir()
+	sealFixtureGeneration(t, engineStore, objectTestGeneration, objectTestCommit)
+	sealFixtureGeneration(t, engineStore, objectTestOtherGeneration, strings.Repeat("c", 40))
+
+	indexPath := "/storage/v1/b/" + objectTestBucket + "/o/" + objectTestIndexName()
+	listing := fake.handleRequest
+	paused, resume := make(chan struct{}), make(chan struct{})
+	defer close(resume)
+	indexReads := 0
+	fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Path == indexPath && r.URL.Query().Get("alt") == "media" {
+			fake.mu.Lock()
+			indexReads++
+			read := indexReads
+			fake.mu.Unlock()
+			if read == 2 {
+				close(paused)
+				select {
+				case <-resume:
+				case <-r.Context().Done():
+				}
+			}
+		}
+		return listing(w, r)
+	}
+	type result struct {
+		publication FixturePublication
+		err         error
+	}
+	background := make(chan result, 1)
+	go func() {
+		publication, err := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, objectTestOtherGeneration, &engine)
+		background <- result{publication, err}
+	}()
+	select {
+	case <-paused:
+	case stopped := <-background:
+		t.Fatalf("fixture never reached the index read after the empty receipt scan: %+v", stopped)
+	}
+	if _, err := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, objectTestGeneration, &engine); err != nil {
+		t.Fatalf("concurrent fixture could not seed the chain: %v", err)
+	}
+	seeded, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash)
+	if err != nil || len(seeded.Entries) != 1 || seeded.Entries[0].Generation != objectTestGeneration {
+		t.Fatalf("index after the concurrent seed = %+v, %v; want it to list only %s", seeded.Entries, err, objectTestGeneration)
+	}
+	receipts, err := store.ReadSeedReceipts(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash)
+	if err != nil || !slices.Equal(slices.Collect(maps.Values(receipts)), []string{objectTestGeneration}) {
+		t.Fatalf("seed receipts after the concurrent seed = %v, %v; want only %s", receipts, err, objectTestGeneration)
+	}
+	fake.mu.Lock()
+	delete(fake.live, objectTestIndexName())
+	fake.mu.Unlock()
+	resume <- struct{}{}
+
+	second := <-background
+	_, _, readErr := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash)
+	if second.err == nil || !strings.Contains(second.err.Error(), objectTestBucket) || strings.Contains(second.err.Error(), objectTestRepo) ||
+		!errors.Is(readErr, storage.ErrObjectNotExist) {
+		t.Fatalf("fixture after a concurrent seed and the loss of its index = %+v, %v; index read %v; want a refusal naming %s and not %s, and the index missing",
+			second.publication, second.err, readErr, objectTestBucket, objectTestRepo)
+	}
+}
+
 // Ruling 104: each fixture publication leaves a seed receipt that names its generation in the bucket,
 // where it creates the index and also where the index already lists the generation without a receipt.
 func TestPublishFixtureLeavesSeedReceipt(t *testing.T) {
