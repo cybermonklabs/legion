@@ -979,3 +979,33 @@ test("a selected experiment ID that is a time word still names a period", () => 
   for (const id of ["exp-2025-01-01", "release-2"])
     expect(under(id, `How many sessions does ${id} have?`)).not.toThrow();
 });
+
+// Fails if the project part of an issue key reads as a scope word: in a project named OTHER,
+// LEGION, STORE or REST (or a configured scope name), a question about one of its issues was
+// refused as a scope conflict. The same words written alone still widen the question.
+test("an issue key is never a scope word, also when its project's name is one", () => {
+  for (const [project, key, names] of [
+    ["OTHER", "OTHER-1", []],
+    ["LEGION", "LEGION-5", []],
+    ["STORE", "STORE-2", []],
+    ["REST", "REST-3", []],
+    ["ACME", "ACME-4", ["Acme"]],
+  ] as const) {
+    const selection: Selection = { scope: { kind: "project", project }, window: day };
+    const run = (question: string) => () =>
+      checkQuestion(
+        parseQuestion(question, new Set([...projects, project]), now, undefined, names),
+        selection,
+        { ...snapshot, issues: (keys) => keys.filter((named) => named === key) }
+      );
+    for (const question of [`What happened on ${key}?`, `Investigate ${key.toLowerCase()}.`])
+      expect(run(question)).not.toThrow();
+    for (const question of [
+      `What happened on ${key} and the others?`,
+      "How many issues are in other projects?",
+      "How many sessions did the other teams run?",
+      `How many issues does ${project.toLowerCase()} have?`,
+    ])
+      expect(run(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  }
+});

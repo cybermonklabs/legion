@@ -431,8 +431,13 @@ export function parseQuestion(
     ? new RegExp(`\\b(?:${scopeNames.map(escapeRegExp).join("|")})\\b`, "gi")
     : undefined;
   const words: RegExp[] = names ? [scopeWord, names] : [scopeWord];
+  // An issue key ("OTHER-1", "LEGION-5") is never a scope word, also when its project's name is one.
+  const wordText = [...scopeText.matchAll(issueToken)].reduce(
+    (text, key) => blank(text, key.index, key[0].length),
+    scopeText
+  );
   for (const pattern of [allProjects, otherProjects, ...words])
-    for (const match of scopeText.matchAll(pattern)) {
+    for (const match of (words.includes(pattern) ? wordText : scopeText).matchAll(pattern)) {
       const end = match.index + match[0].length;
       if (words.includes(pattern) && phrases.some(([from, to]) => match.index < to && end > from))
         continue;
