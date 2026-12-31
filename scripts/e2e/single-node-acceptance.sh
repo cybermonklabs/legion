@@ -1314,7 +1314,7 @@ EOF
 
   zero_start=$(counter_window_start)
   seq=$(dispatch_get "issues/$issue" | jq -er '.last_seq | numbers')
-  dispatch_human PATCH "issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
+  dispatch_human PATCH "/api/v2/issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
   until_true 300 "the daemon to queue the park of the idle issue" counter_park_queued "$zero_start"
   verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$zero_start")
   [ "$verdict" = "daemon writes: ZERO 0" ] || fail "a window with the daemon parking $issue reads '$verdict', not ZERO 0"
@@ -1412,7 +1412,7 @@ tree_stop_patch() {
   local key=$1 change=$2 seq attempt answer
   for attempt in 1 2 3 4 5; do
     seq=$(dispatch_get "issues/$key" | jq -er '.last_seq | numbers') || return 1
-    if answer=$(dispatch_human PATCH "issues/$key" "$(jq -cn --argjson seq "$seq" --argjson change "$change" '$change + {expected_sequence: $seq}')" 2>&1); then
+    if answer=$(dispatch_human PATCH "/api/v2/issues/$key" "$(jq -cn --argjson seq "$seq" --argjson change "$change" '$change + {expected_sequence: $seq}')" 2>&1); then
       printf '%s\n' "$answer" >>"$tree_stop_dir/patches.jsonl"
       return 0
     fi
