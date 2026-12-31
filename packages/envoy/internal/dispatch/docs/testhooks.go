@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 var blockReadBacksCounted atomic.Pointer[atomic.Int64]
@@ -248,7 +249,15 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if parsed, err := pmdoc.ParseRendering(markdown); err == nil {
 		schemaVersion = pmdoc.DocumentSince(parsed)
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion)
+	ids, err := versions.StoredPlanTaskIDs(markdown)
+	if err != nil {
+		return model.Version{}, err
+	}
+	runs, err := prepareVersionTaskRuns(ctx, tx, artifactID, ids)
+	if err != nil {
+		return model.Version{}, err
+	}
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion, runs)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -350,15 +359,6 @@ const SettlementApplicationName = "dispatch-settlement"
 // since a settlement reads it unlocked; an error it returns abandons the settlement.
 func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
-}
-
-// BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
-// the room's generation and before it takes any lock (beforeSettleStart). A test holds a
-// settlement there until the room's own append has landed, which that settlement's lock would
-// otherwise hold back (package api's, once the api piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement
-// reads it unlocked.
-func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
-	s.beforeSettleStart = hook
 }
 
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption

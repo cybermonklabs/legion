@@ -183,26 +183,76 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 
 type taskIssueEventRead = func(context.Context, string, int64) (json.RawMessage, bool, error)
 
-func (q *taskIssueQueue) reconcileEventReader() taskIssueEventRead {
-	type eventKey struct {
-		issue string
-		id    int64
-	}
-	events := make(map[eventKey]json.RawMessage)
-	return func(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
-		key := eventKey{issue: issue, id: id}
-		if raw, ok := events[key]; ok {
-			return raw, true, nil
-		}
-		raw, found, err := q.work.dispatch.IssueEvent(ctx, issue, id)
-		if found && err == nil {
-			events[key] = raw
-		}
-		return raw, found, err
-	}
+type reconcileEventKey struct {
+	issue string
+	id    int64
 }
 
+// reconcileEvents reads each stored Dispatch event at most once in one reconcile, and keeps whether
+// Dispatch's last answer for an event was that it stores none.
+type reconcileEvents struct {
+	q          *taskIssueQueue
+	stored     map[reconcileEventKey]json.RawMessage
+	absentKeys map[reconcileEventKey]bool
+}
+
+func (q *taskIssueQueue) reconcileEventReader() *reconcileEvents {
+	return &reconcileEvents{q: q, stored: make(map[reconcileEventKey]json.RawMessage), absentKeys: make(map[reconcileEventKey]bool)}
+}
+
+func (e *reconcileEvents) read(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
+	key := reconcileEventKey{issue: issue, id: id}
+	if raw, ok := e.stored[key]; ok {
+		return raw, true, nil
+	}
+	raw, found, err := e.q.work.dispatch.IssueEvent(ctx, issue, id)
+	if err == nil {
+		if found {
+			e.stored[key] = raw
+		}
+		e.absentKeys[key] = !found
+	}
+	return raw, found, err
+}
+
+// absent reports whether Dispatch answered a read of the event in this reconcile that it stores none.
+func (e *reconcileEvents) absent(issue string, id int64) bool {
+	return e.absentKeys[reconcileEventKey{issue: issue, id: id}]
+}
+
+type workflowBehindError struct {
+	issue       string
+	shown, need int64
+}
+
+func (e workflowBehindError) Error() string {
+	return fmt.Sprintf("workflow of %s is at revision %d, need at least %d", e.issue, e.shown, e.need)
+}
+
+// reconcile reads hint's issue and applies what Dispatch shows. For a notification of the project's
+// own issue that cannot settle, it tells the intake whether Dispatch stores the event the
+// notification names, without a read of its own: where the reconcile already read that event by id
+// and Dispatch stores none, reconcile answers intake.DispatchEventNotStoredError; where the
+// workflow read is behind the notification, it answers intake.DispatchEventUnconfirmedError, and the
+// intake asks Dispatch by id only once the notification is old. The intake drops a notification whose
+// event Dispatch does not store once instead of giving it back each time: it is forged or
+// misaddressed, and it applies nothing.
 func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
+	events := q.reconcileEventReader()
+	err := q.reconcileWith(ctx, hint, events)
+	if err == nil || ctx.Err() != nil || hint.Event <= 0 || hint.Revision <= 0 || !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
+		return err
+	}
+	if behind := (workflowBehindError{}); errors.As(err, &behind) {
+		return &intake.DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Err: err}
+	}
+	if !events.absent(hint.Issue, hint.Event) {
+		return err
+	}
+	return &intake.DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
+}
+
+func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) error {
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -219,7 +269,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		return fmt.Errorf("received workflow %s from project %s for %s", snapshot.Issue, snapshot.Project, hint.Issue)
 	}
 	if snapshot.Revision < hint.Revision {
-		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
+		return workflowBehindError{issue: hint.Issue, shown: snapshot.Revision, need: hint.Revision}
 	}
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
@@ -235,7 +285,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 	}
 	var resumed bool
-	readEvent := q.reconcileEventReader()
+	readEvent := events.read
 	if snapshot.Project == q.work.dispatchProject {
 		before := snapshot.Revision
 		if hint.Revision > 0 && hint.Revision <= snapshot.Revision {
