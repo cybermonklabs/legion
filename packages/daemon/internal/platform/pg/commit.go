@@ -357,7 +357,7 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 		registered, first, uncertain, before, final = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease), len(scope.before)
 	}
 	held := treelock.HeldOf(ctx)
-	mark := false
+	var mark treelock.Mark
 	if held != nil {
 		mark = held.Mark()
 	}
