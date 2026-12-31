@@ -139,6 +139,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
   The worker image's commit and version tags, the Legion release and distribution image, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside the signers' queues; the worker and Listener jobs run their own exact-tag check first.
   The worker's `publish_worker` job holds `release-publish-legion`, so the Legion releases of both groups go one at a time.
+  Before publishing the worker image, the protected `publish` job in `worker-image.yaml` requires successful publication of each reserved Pi Envoy, Pi Legion or Pi Dispatch release; if Claude Envoy has a reserved release, its package download must also succeed.
   A skipped plugin supplies its previous public version; a superseded or deferred plugin cannot be embedded in a Legion release or worker image.
   Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
   Proven workflow drift defers an automatic family; other reservation refusals fail.
