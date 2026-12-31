@@ -592,8 +592,7 @@ func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing
 				rig.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "open the issue for the pull request", created, http.StatusCreated))
 			} else {
 				document := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md",
-					":::plan_task{#review role=\"reviewer\"}\nReview the dependency bump.\n:::\n\n"+
-						":::plan_task{#acceptance role=\"acceptance\" agent=\"owner\"}\nAccept the dependency bump.\n:::\n")
+					":::plan_task{#review}\nReview the dependency bump.\n:::\n\n:::plan_task{#acceptance}\nAccept the dependency bump.\n:::\n")
 				testserver.AwaitSettled(t, rig.Database, document.ID)
 				plan["source"], plan["artifact_id"], plan["version"] = "owner", document.ID, 1
 				take = func(task, team string) string {
