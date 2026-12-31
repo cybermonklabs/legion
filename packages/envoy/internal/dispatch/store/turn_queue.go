@@ -54,7 +54,7 @@ type turnQueue struct {
 	last   uint64
 	places int
 	byLock map[turnLock][]*turn
-	loads  map[turnLock]bool
+	loads  map[turnLock]*turn
 
 	metrics *turnMetrics
 }
@@ -77,7 +77,7 @@ type turn struct {
 }
 
 func newTurnQueue(limits TurnLimits) *turnQueue {
-	return &turnQueue{limits: limits, byLock: map[turnLock][]*turn{}, loads: map[turnLock]bool{}}
+	return &turnQueue{limits: limits, byLock: map[turnLock][]*turn{}, loads: map[turnLock]*turn{}}
 }
 
 func (q *turnQueue) join(request *turnRequest, load *TurnLoad) *turn {
@@ -237,14 +237,22 @@ func (q *turnQueue) leaveEnded(t *turn) {
 		return
 	}
 	q.leavePlace(t)
+	t.state = turnWorking
+	order := t.order
+	t.order = nil
+	q.leave(t, order)
+	q.wakeOn(order)
+}
+
+func (q *turnQueue) leave(t *turn, locks []turnLock) {
 	if !t.granted.IsZero() {
 		q.metrics.kept(t.writer, time.Since(t.granted))
 		t.granted = time.Time{}
 	}
-	t.state = turnWorking
-	order := t.order
-	t.order = nil
-	for _, lock := range order {
+	for _, lock := range locks {
+		if q.loads[lock] == t {
+			delete(q.loads, lock)
+		}
 		left := slices.DeleteFunc(q.byLock[lock], func(other *turn) bool { return other == t })
 		if len(left) == 0 {
 			delete(q.byLock, lock)
@@ -252,7 +260,6 @@ func (q *turnQueue) leaveEnded(t *turn) {
 			q.byLock[lock] = left
 		}
 	}
-	q.wakeOn(order)
 }
 
 func (q *turnQueue) wakeOn(locks []turnLock) {
@@ -328,7 +335,7 @@ func (q *turnQueue) knownInOrder(t *turn) []turnWant {
 	defer q.mu.Unlock()
 	wants := make([]turnWant, 0, len(t.order))
 	for _, lock := range t.order {
-		if lock != t.load {
+		if lock.load == "" {
 			wants = append(wants, turnWant{lock: lock, mode: t.known[lock], turnAsk: t.asks[lock]})
 		}
 	}
