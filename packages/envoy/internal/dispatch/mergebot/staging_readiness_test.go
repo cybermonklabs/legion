@@ -51,6 +51,48 @@ func TestStagingDropsMembersHeldOrDraftAtTheNextStep(t *testing.T) {
 	}
 }
 
+// causeReadCounted is the rig's GitHub whose read of a run's failed targets fails, and counts.
+type causeReadCounted struct {
+	*stagingReads
+	reads atomic.Int64
+}
+
+func (g *causeReadCounted) FailedTargets(context.Context, string, mergebot.GroupRun) (mergebot.RunFailures, error) {
+	g.reads.Add(1)
+	return mergebot.RunFailures{}, errors.New("the failed targets of the run are not readable")
+}
+
+// A failed run whose every member is not ready at its end ends not_ready, and the bot reads no
+// cause of it: no member is left for a cause to name, and the read goes to GitHub.
+func TestStagingReadsNoCauseOfAFailedRunWithNoReadyMemberLeft(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	reads := &causeReadCounted{stagingReads: r.g}
+	r.b.StagingGitHub = reads
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	running := r.first(t)
+	if running.Verdict != "" || !running.EndedAt.IsZero() || len(running.Members) == 0 {
+		t.Fatalf("control: the staging = %+v; want a run in flight; logs %s", running, r.logs.String())
+	}
+	for _, m := range running.Members {
+		notReadyInWindow(r, m.Number, mergebot.LeftOutDraft)
+	}
+	r.g.jobs[100] = redStagingJobs()
+	r.step(t)
+	s := r.first(t)
+	left := departures(t, r, s.ID)
+	if s.Verdict != mergebot.StagingNotReady || len(left) != len(running.Members) || reads.reads.Load() != 0 {
+		t.Fatalf("staging %+v, departures %+v, cause reads %d; want not_ready with every member gone and no cause read; logs %s",
+			s, left, reads.reads.Load(), r.logs.String())
+	}
+	for number, l := range left {
+		if l.reason != mergebot.LeftNotReady {
+			t.Fatalf("departure of #%d = %+v; want not_ready", number, l)
+		}
+	}
+}
+
 func TestBuildWatchForgetsAStagingThatEndsWhileItsBuildRuns(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
