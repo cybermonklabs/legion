@@ -76,7 +76,6 @@ function OrderCell({ item }: { item: PriorityItem }) {
   return (
     <div className="flex flex-col items-start gap-1 xl:any-pointer-coarse:gap-2">
       {actions.canWrite && actions.canReorder ? (
-        // biome-ignore lint/plugin/native-control: a drag source that draws its grip and the place number as one handle, with its own arrow keys; the shared buttons take only a string child
         <button
           aria-label={`Move ${item.order} ${item.priority.title}: drag it, or press the up and down arrows`}
           className={`-ml-1 flex cursor-grab items-center gap-1 rounded p-0.5 active:cursor-grabbing ${textMutedOnCanvas} ${focusVisibleRing}`}
