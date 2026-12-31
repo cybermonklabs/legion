@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { type Receipt, receiptSchema, type Selection } from "../../shared/contract";
-import { readActivity, subscribeWarming, warmingNotice } from "./api";
+import { readActivity, subscribeWarming, untilWarm, warmingNotice } from "./api";
 
 const selection = {
   scope: { kind: "project", project: "TEST" },
@@ -181,6 +181,26 @@ test("a read clears its words when its answer stops saying warming", async () =>
     expect(await read).toEqual({ receipt });
   } finally {
     later.resolve(Response.json({ receipt }));
+    fetch.mockRestore();
+  }
+});
+
+test("a read with its own onWarming gets its words and then null, and the shell's notice does not show them", async () => {
+  const { fetch } = answers({ "/api/example": [warmingAt("Step 4."), Response.json({ receipt })] });
+  const got: (string | null)[] = [];
+  try {
+    const response = await untilWarm("/api/example", {
+      signal: new AbortController().signal,
+      onWarming: (words) => {
+        got.push(words);
+        // The shell's notice stays empty while the read waits.
+        expect(warmingNotice()).toBeNull();
+      },
+    });
+    expect(await response.json()).toEqual({ receipt });
+    expect(got).toEqual(["Activity is preparing its first data set. Step 4.", null]);
+    expect(warmingNotice()).toBeNull();
+  } finally {
     fetch.mockRestore();
   }
 });

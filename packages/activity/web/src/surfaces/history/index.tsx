@@ -9,8 +9,15 @@ import { lengthWords, shortened, timeLabel, unreadPullWords, waitingWords } from
 import { Scope } from "./scope";
 import "./history.css";
 
-async function readHistory(issue: string, signal: AbortSignal): Promise<History> {
-  const response = await untilWarm(`/api/history?${new URLSearchParams({ issue })}`, { signal });
+async function readHistory(
+  issue: string,
+  signal: AbortSignal,
+  onWarming: (words: string | null) => void
+): Promise<History> {
+  const response = await untilWarm(`/api/history?${new URLSearchParams({ issue })}`, {
+    signal,
+    onWarming,
+  });
   return readActivityResponse(
     response,
     historySchema,
@@ -162,9 +169,17 @@ export function HistoryView({ history }: { history: History }) {
 function IssueHistory({ queryParameters, setQueryParameters }: SurfaceProps) {
   const issue = queryParameters.get("issue")?.trim().toUpperCase() ?? "";
   const [draft, setDraft] = useState(issue);
+  // The server's words while it reads the tree, for example "Read 64 of 1130 pull requests of
+  // DEMO-1…", kept with the key they came for.
+  const [progress, setProgress] = useState<{ issue: string; words: string } | null>(null);
   const query = useQuery({
     queryKey: ["history", issue],
-    queryFn: ({ signal }) => readHistory(issue, signal),
+    queryFn: ({ signal }) =>
+      readHistory(issue, signal, (words) =>
+        setProgress((shown) =>
+          words !== null ? { issue, words } : shown?.issue === issue ? null : shown
+        )
+      ),
     enabled: issue !== "",
     retry: false,
     staleTime: 60_000,
@@ -193,7 +208,11 @@ function IssueHistory({ queryParameters, setQueryParameters }: SurfaceProps) {
           Enter an issue key to see what it and the issues under it waited on.
         </p>
       ) : query.isPending ? (
-        <p role="status">Reading the records of {issue} from Dispatch and GitHub…</p>
+        <p role="status">
+          {progress?.issue === issue
+            ? progress.words
+            : `Reading the records of ${issue} from Dispatch and GitHub…`}
+        </p>
       ) : query.isError ? (
         <p role="alert">{query.error.message}</p>
       ) : (
