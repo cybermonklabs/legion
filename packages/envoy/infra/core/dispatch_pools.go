@@ -37,8 +37,12 @@ type dispatchPoolRow struct {
 	field       func(*DispatchPoolSizesArgs) **int
 }
 
+var dispatchSharedPool = dispatchPoolRow{
+	"shared", roles.All, dispatchSharedPoolSetting, 48, 3, func(s *DispatchPoolSizesArgs) **int { return &s.Shared },
+}
+
 var dispatchPoolTable = [...]dispatchPoolRow{
-	{"shared", roles.All, dispatchSharedPoolSetting, 48, 3, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	dispatchSharedPool,
 	{"health", roles.All, "", 1, 0, nil},
 	{"health retirement", roles.All, "", 1, 0, nil},
 	{"registry", roles.All, "", 1, 0, nil},
@@ -119,6 +123,19 @@ func ValidateDispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, ref
 	return nil
 }
 
+func (row dispatchPoolRow) demandFor(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
+	size := row.defaultFor(mask)
+	if override := row.override(sizes); override != nil {
+		size = *override
+	}
+	return size - row.indexBuildsShare(mask)
+}
+
+// DispatchSharedPoolCapacity is the shared pool size after reserving connections for background index builds.
+func DispatchSharedPoolCapacity(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
+	return dispatchSharedPool.demandFor(mask, sizes)
+}
+
 // DispatchPoolDemand is the maximum number of connections one process can hold.
 // Call it after validating the pool sizes for the process's roles. Tests check
 // these sizes against the server's store without adding it to the infrastructure binaries.
@@ -128,11 +145,7 @@ func DispatchPoolDemand(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
 		if mask&row.roles == 0 {
 			continue
 		}
-		size := row.defaultFor(mask)
-		if override := row.override(sizes); override != nil {
-			size = *override
-		}
-		total += size - row.indexBuildsShare(mask)
+		total += row.demandFor(mask, sizes)
 	}
 	return total
 }

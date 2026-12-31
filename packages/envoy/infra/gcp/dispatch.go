@@ -1081,21 +1081,19 @@ func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
 	if s.meaningSlots == nil {
 		return nil
 	}
-	shared := dispatchPoolTable[slices.IndexFunc(dispatchPoolTable[:], func(row dispatchPoolRow) bool { return row.name == "shared" })]
-	size, mask := shared.defaultSize, roles.All
+	mask := roles.All
+	var pools *core.DispatchPoolSizesArgs
 	for _, role := range s.roles {
-		if !role.hasAPI() {
-			continue
-		}
-		mask = role.roles
-		if override := shared.override(role.poolSizes); override != nil {
-			size = *override
+		if role.hasAPI() {
+			mask = role.roles
+			pools = (*core.DispatchPoolSizesArgs)(role.poolSizes)
+			break
 		}
 	}
-	size -= shared.indexBuildsShare(mask)
+	size := core.DispatchSharedPoolCapacity(mask, pools)
 	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
-		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool %s (%s) where api runs: the holder of a slot can have %d at once",
-			*s.meaningSlots, size, shared.name, shared.setting, dispatchMeaningSlotConnections)
+		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool shared (DISPATCH_POOL_SIZE_SHARED) where api runs: the holder of a slot can have %d at once",
+			*s.meaningSlots, size, dispatchMeaningSlotConnections)
 	}
 	return nil
 }
