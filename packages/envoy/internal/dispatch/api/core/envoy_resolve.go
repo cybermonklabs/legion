@@ -46,7 +46,7 @@ func WithClaimHolders[T any](
 			break
 		}
 		for _, claim := range pending.Claims {
-			live, err := s.FetchHolderLiveness(ctx, claim.holder)
+			live, err := s.FetchHolderLiveness(ctx, s.Database(), claim.holder, claim.viewer)
 			holders[claim.issue] = PlanHolder{judged: Judgement{Holder: &claim.holder, Live: live}, err: err}
 			if err != nil {
 				break

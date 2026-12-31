@@ -66,9 +66,9 @@ What the daemon's own messages do without `role_service` in its `legion.yaml`:
   A new start of the role closes it for no row, though the hour of that row then runs again from the ready of its session.
   Look at the Envoy listener and at its NATS server; for `error_401` at the daemon's token, and for `error_421` at the address the daemon has for the listener.
 
-  A row that a project release holds waits unrun until the daemon's next boot and spends no attempt, and nothing ends it while the release holds it ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
-  At that boot, a row for a role the release stopped and the boot starts again waits for that start until its session holds the role again; the hour cannot end it while that start is coming, and then runs from that session's ready.
-  A row for any other role is counted from its making or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release goes out after the boot, and ends once an attempt finds no holder or is refused.
+  A row that a project release holds waits unrun until the release finishes and spends no attempt, and nothing ends it while the release holds it ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
+  From then, a row for a role the release stopped waits for that role's next start, which the finish's read of the task roster or the daemon's next boot gives, until its session holds the role again; the hour cannot end it while that start is coming, and then runs from that session's ready.
+  A row for any other role is counted from its making or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release goes out after the finish, and ends once an attempt finds no holder or is refused.
   Each attempt that finds no holder costs a `404` from Envoy and a WARN request line naming the outcome `role_no_source_session`;
 
 - a hook prompt that ends undelivered is named in a comment on the issue that says, for each prompt, the hook, the move back the prompt was for, why it ended and its words, and that no session received them.

@@ -344,7 +344,7 @@ func TestCICopyRetryAfterBrokerRestartKeepsOriginalReceipt(t *testing.T) {
 		t.Fatalf("retry changed the original receipt: %+v, %v", identity, err)
 	}
 	for _, copy := range restarted.streamMessages(t, "ENVOY_CI_COPIES") {
-		if item := envelopeOf(t, copy); item.SourceEventID != identity.DeliveryGUID || item.Payload != string(body) {
+		if item := envelopeOf(t, copy); item.SourceEventID != identity.DeliveryGUID || item.Payload != projectedCopy(t, "workflow_job", body) {
 			t.Fatalf("retried raw copy did not identify the same delivery %s", identity.DeliveryGUID)
 		}
 	}
