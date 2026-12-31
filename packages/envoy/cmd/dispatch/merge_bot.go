@@ -58,6 +58,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
+		Intervals:     boot.mergeBotIntervals(),
 		Stacks:        boot.MergeBotStacks,
 		Store:         records,
 		GitHub:        &reads,
@@ -68,9 +69,6 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Tokens:        mergeBotTokens{writer: writer},
 		Teller:        apiMoveDelivery.NewMergeBotTeller(deps),
 		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
-	}
-	if boot.MergeBotFast {
-		bot.Intervals = mergebot.FastIntervals()
 	}
 	if worker != nil {
 		bot.Builder = worker

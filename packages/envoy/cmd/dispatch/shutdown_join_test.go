@@ -112,9 +112,10 @@ func TestShutdownStopsAdmissionAtTheDrainBoundAndClosesThePoolOnceTheJoinReturns
 	var returnedAt time.Time
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), shutdownPlan{
-			server: server.Config, documents: router.documents, pool: database.Pool,
-			background: []shutdownStep{{"api", router.background.Wait}}, stopAdmission: router.background.Stop,
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server.Config, documents: router.documents, pool: database.Pool,
+			background: []stopStep{{"api", router.background.Wait}}, stopAdmission: router.background.Stop,
 			running: router.background.Running, deregister: func() {}, httpDrain: quickHTTPDrain, probes: shutdownProbes(0),
 		}, exitDeadline)
 		returnedAt = time.Now()
@@ -206,20 +207,24 @@ func continuedOn(answers *bufio.Reader) <-chan error {
 	return continued
 }
 
-func shutdownStateOf(router interruptRouter) *startupState {
+func shutdownStateOf(t *testing.T, router interruptRouter) *startupState {
+	t.Helper()
 	none := func() {}
-	return &startupState{
+	state := &startupState{
 		server: &http.Server{Handler: router.handler}, documentService: router.documents, database: router.database,
 		background: router.background, appCtx: router.appCtx, runner: jobRunner{roles: roles.All},
-		waitFill: none, waitCounts: none, waitKeepWarm: none, waitCancel: none, waitMergeReads: none, waitMergeBot: none, waitPush: none,
+		waitFill: none, waitKeepWarm: none, waitCancel: none, waitMergeReads: none, waitMergeBot: none, waitPush: none,
+		stopping: stopProgress{clock: clock.Real()},
 	}
+	t.Cleanup(state.stopping.end)
+	return state
 }
 
 func TestThePlannedShutdownKeepsThePoolsOpenWhileTheAPIsJoinIsHeld(t *testing.T) {
 	t.Parallel()
 	router := newInterruptRouter(t, agentstream.NewMemory())
 	database := router.database
-	state := shutdownStateOf(router)
+	state := shutdownStateOf(t, router)
 	joining, release := make(chan struct{}), make(chan struct{})
 	releaseJoin := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseJoin)
@@ -243,7 +248,7 @@ func TestThePlannedShutdownKeepsThePoolsOpenWhileTheAPIsJoinIsHeld(t *testing.T)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), state.planShutdown(new(sync.WaitGroup), func() {}), exitDeadline)
+		shutdown(state.planShutdown(new(sync.WaitGroup), func() {}), exitDeadline)
 	}()
 	t.Cleanup(func() {
 		releaseJoin()

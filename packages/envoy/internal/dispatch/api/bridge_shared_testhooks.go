@@ -225,6 +225,8 @@ var RegisterWithForTest = registerWith
 
 const RoomReadIntervalForTest = roomReadInterval
 
+const DefaultSocketCheckBoundForTest = defaultSocketCheckBound
+
 var RouteContextForTest = routeContext
 
 func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }

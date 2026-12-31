@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -66,9 +67,7 @@ type silenceBounds struct {
 }
 
 func shutdownProbes(probe time.Duration) silenceBounds {
-	if probe <= 0 {
-		return silenceBounds{clock: clock.Real(), probeTimeout: store.HealthProbeTimeout, pause: drainPollInterval}
-	}
+	probe = cmp.Or(probe, store.HealthProbeTimeout)
 	return silenceBounds{clock: clock.Real(), probeTimeout: probe, pause: min(probe/8, drainPollInterval)}
 }
 
@@ -199,10 +198,11 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 }
 
 type shutdownPlan struct {
+	progress      *stopProgress
 	server        *http.Server
 	documents     *docs.Service
 	pool          *store.Pool
-	background    []shutdownStep
+	background    []stopStep
 	intakes       *intakeJoin
 	stopAdmission func()
 	running       func() map[string]int
@@ -211,11 +211,6 @@ type shutdownPlan struct {
 	httpDrain     time.Duration
 	probes        silenceBounds
 	lines         *accesslog.Lines
-}
-
-type shutdownStep struct {
-	name string
-	wait func()
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr, lost <-chan error, beginStop func(exitDeadline time.Time), plan shutdownPlan) (time.Time, error) {
@@ -230,7 +225,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr,
 	beginStop(exitDeadline)
 	plan.pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), plan, exitDeadline)
+	shutdown(plan, exitDeadline)
 	closeAccessLines(plan.lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
 	select {
 	case err := <-serveErr:
@@ -240,7 +235,10 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr,
 	}
 }
 
-func shutdown(c clock.Clock, plan shutdownPlan, exitDeadline time.Time) {
+func shutdown(plan shutdownPlan, exitDeadline time.Time) {
+	progress, c := plan.progress, plan.progress.clock
+	progress.begin(requestsInFlight)
+	progress.reportPast(exitDeadline, plan.pool)
 	steps := append(slices.Clip(plan.background), plan.intakes.handToShutdown()...)
 	drained := make(chan struct{})
 	go func() {
@@ -259,19 +257,35 @@ func shutdown(c clock.Clock, plan shutdownPlan, exitDeadline time.Time) {
 	if inFlight {
 		slog.Warn("dispatch: settle documents with requests still in flight")
 	}
+	progress.begin("document service")
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
 	defer cancelDocuments()
 	if err := plan.documents.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
-	switch waitUntilIdle(c, startJoins(drained, steps), plan, exitDeadline.Add(drainPollInterval)) {
+	joins := startJoins(c, drained, steps)
+	progress.follow(func() (string, time.Time) { return joins.waitsFor(plan.pool) })
+	switch waitUntilIdle(c, joins, plan, exitDeadline.Add(drainPollInterval)) {
 	case poolIdle:
+		progress.begin("events outbox")
 		waitForOutbox(c, plan.outboxStopped, exitDeadline)
-		plan.deregister()
+		progress.wait("registry entry", plan.deregister)
+		progress.begin("close of the connection pools")
 		closePool(plan.pool, plan.probes)
 	case exitDeadlinePassed:
-		plan.deregister()
+		progress.wait("registry entry", plan.deregister)
 	case databaseSilent:
+	}
+}
+
+type stopStep struct {
+	name string
+	wait func()
+}
+
+func waitAll(steps []stopStep) {
+	for _, step := range steps {
+		step.wait()
 	}
 }
 
@@ -294,13 +308,21 @@ func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 }
 
 type shutdownJoins struct {
-	step    atomic.Pointer[string]
+	clock   clock.Clock
+	began   time.Time
+	step    atomic.Pointer[heldStep]
+	passed  atomic.Bool
 	drained <-chan struct{}
 	joined  chan struct{}
 }
 
-func startJoins(drained <-chan struct{}, steps []shutdownStep) *shutdownJoins {
-	joins := &shutdownJoins{drained: drained, joined: make(chan struct{})}
+type heldStep struct {
+	name  string
+	began time.Time
+}
+
+func startJoins(c clock.Clock, drained <-chan struct{}, steps []stopStep) *shutdownJoins {
+	joins := &shutdownJoins{clock: c, began: c.Now(), drained: drained, joined: make(chan struct{})}
 	go func() {
 		defer close(joins.joined)
 		for _, step := range steps {
@@ -310,15 +332,15 @@ func startJoins(drained <-chan struct{}, steps []shutdownStep) *shutdownJoins {
 	return joins
 }
 
-func (j *shutdownJoins) run(step shutdownStep) {
-	j.step.Store(&step.name)
+func (j *shutdownJoins) run(step stopStep) {
+	j.step.Store(&heldStep{step.name, j.clock.Now()})
 	step.wait()
 	j.step.Store(nil)
 }
 
 func (j *shutdownJoins) held() []string {
 	if step := j.step.Load(); step != nil {
-		return []string{*step}
+		return []string{step.name}
 	}
 	return nil
 }
@@ -326,7 +348,7 @@ func (j *shutdownJoins) held() []string {
 func (j *shutdownJoins) waiting() []string {
 	waiting := j.held()
 	if !isClosed(j.drained) {
-		waiting = append(waiting, "http_drain")
+		waiting = append(waiting, requestsInFlight)
 	}
 	return waiting
 }
@@ -341,7 +363,6 @@ const (
 
 func waitUntilIdle(c clock.Clock, joins *shutdownJoins, plan shutdownPlan, passAt time.Time) joinEnd {
 	silent := silence{bounds: plan.probes}
-	warned := false
 	for {
 		drained, joined := isClosed(joins.drained), isClosed(joins.joined)
 		before := plan.pool.Use()
@@ -350,8 +371,8 @@ func waitUntilIdle(c clock.Clock, joins *shutdownJoins, plan shutdownPlan, passA
 		}
 		if !c.Now().Before(passAt) {
 			held, running := joins.held(), plan.running()
-			if !warned && (drained || len(held) != 0 || len(running) != 0) {
-				warned = true
+			if !joins.passed.Load() && (drained || len(held) != 0 || len(running) != 0) {
+				joins.passed.Store(true)
 				slog.Warn(joinsPastDeadlineWarning, append(stillJoining(held, running), "connections_in_use", before.InUse)...)
 			}
 			if drained {

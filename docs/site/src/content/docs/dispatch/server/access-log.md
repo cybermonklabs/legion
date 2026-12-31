@@ -112,14 +112,16 @@ A stop first switches the default diagnostic logger to a separate, empty stop-re
 Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
 Exit joins its writes only after access-line accounting, within the exit budget.
 The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.
+At its exit deadline a stop gives up the background jobs that still run, and logs `dispatch: stopped waiting for background work at the exit deadline`: `waiting_for` names the job that held it, and `connections_in_use` counts the connections in use.
+A stop that one second later still waits, for example for a request in flight or for a step after the background jobs, logs `dispatch: the stop still waits after its exit deadline`: `waits_for` names what holds it, `waited` says for how long, and `connections_in_use` counts the connections in use of each pool but the health pool.
 Neither the drain nor the possible metrics response waits for those pipe writes.
 
 ## Upload alignment
 
 Each whole-document Markdown upload that replaces a document's text writes an INFO line once its transaction commits:
 
-```text
-msg="dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided" artifact=<artifact-id> orphans=<count>
+```json
+{"time":"2026-12-31T05:55:15.446Z","severity":"INFO","message":"dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided","artifact":"<artifact-id>","orphans":0}
 ```
 
 `orphans` counts open anchors left orphaned on blocks whose alignment did not finish within its share of the upload's work budget, or that the comparison by words reached after its own budget had ended.
