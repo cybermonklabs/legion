@@ -733,7 +733,8 @@ func TestTheJudgeJoinsEachTryWithItsLine(t *testing.T) {
 		return path
 	}
 	put("summary.json", `{"requests": {"dropped_inflight_cap": 3}, "mix": {
-		"entries": [{"name": "GET /a", "method": "GET", "route": "/a", "requests_per_day": 600, "unsent": 4}, {"name": "PUT /b", "method": "PUT", "route": "/b", "requests_per_day": 300, "unsent": 9}],
+		"entries": [{"name": "GET /a", "method": "GET", "route": "/a", "requests_per_day": 600, "unsent": 4}, {"name": "PUT /b", "method": "PUT", "route": "/b", "requests_per_day": 300, "unsent": 9},
+			{"name": "GET /ws/live", "method": "GET", "route": "/ws/live", "family": "websockets", "unsent": 7}],
 		"left_out": [{"name": "GET /named", "requests_per_day": 60}, {"name": "GET /new", "requests_per_day": 40}]}}`)
 	put(overloadStepsFile, `[{"name": "reference", "minutes": 1, "factor": 1, "from": "2026-12-31T12:00:00Z", "to": "2026-12-31T12:01:00Z"}]`)
 	l, err := newAttemptLog(dir, "loadgen/n")

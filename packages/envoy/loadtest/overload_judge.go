@@ -266,7 +266,7 @@ func readOverloadData(p overloadPaths) (*overloadData, error) {
 			d.entries[i].perDay += e.RequestsPerDay
 			d.entries[i].class = routeClass{Family: e.Family, Kind: e.Kind}
 			d.perDay += e.RequestsPerDay
-			if !slices.Contains(p.leftOut, e.Method+" "+e.Route) && !slices.Contains(p.leftOut, e.Name) && e.Unsent > 0 {
+			if !slices.Contains(p.leftOut, e.Method+" "+e.Route) && !slices.Contains(p.leftOut, e.Name) && e.Family != familyWebsockets && e.Unsent > 0 {
 				d.unsent[e.Name] += e.Unsent
 			}
 		}
