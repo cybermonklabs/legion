@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,6 +122,28 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	begin := time.Now()
 	tour := witnessedTour(t)
 	t.Logf("repeat-phase fixture=%s", time.Since(begin))
+	var createdMu sync.Mutex
+	createdIssues := map[string]struct{}{}
+	serve := tour.Handler
+	tour.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serve.ServeHTTP(w, r)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues" {
+			return
+		}
+		answer, recorded := w.(*httptest.ResponseRecorder)
+		if !recorded || answer.Code != http.StatusCreated {
+			t.Errorf("could not observe an issue fixture's first write")
+			return
+		}
+		var issue apitest.TourIssue
+		if err := json.Unmarshal(answer.Body.Bytes(), &issue); err != nil || issue.Key == "" {
+			t.Errorf("main tour's issue fixture had no issue key: %q, %v", answer.Body.String(), err)
+			return
+		}
+		createdMu.Lock()
+		createdIssues[issue.Key] = struct{}{}
+		createdMu.Unlock()
+	})
 	totals := map[string]time.Duration{}
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string
@@ -216,6 +239,20 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 					t.Fatal(err)
 				}
 				sent += body.String()
+			}
+			if route.Method == http.MethodPut && route.Pattern == "/api/v2/settings/new-issue" {
+				createdMu.Lock()
+				keys := slices.Sorted(maps.Keys(createdIssues))
+				createdMu.Unlock()
+				if len(keys) != 113 {
+					t.Fatalf("observed %d distinct main-tour V1 issues, want 113", len(keys))
+				}
+				for _, key := range keys {
+					if !slices.Contains(hidden, key) || strings.Contains(sent, key) {
+						t.Fatalf("issue %q is missing from the hidden-name corpus or is present in the settings request", key)
+					}
+				}
+				t.Logf("REPEAT_CORPUS final settings replay checks all %d distinct main-tour V1 issue keys", len(keys))
 			}
 			for _, name := range hidden {
 				if strings.Contains(again.Body.String(), name) && !strings.Contains(sent, name) {
