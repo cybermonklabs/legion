@@ -5855,6 +5855,14 @@ func joinedWriteContext(ctx context.Context, service *Service, write func(ctx co
 	return ledger.Commit(ctx)
 }
 
+func loadEdit(ctx context.Context, service *Service, artifactID string) (context.Context, error) {
+	loaded, load := service.LoadBeforeLock(ctx, artifactID, store.ArtifactOwner(artifactID))
+	if !load.Needed() {
+		return loaded, nil
+	}
+	return loaded, load.Load(ctx)
+}
+
 func replacementPrecondition(ctx context.Context, service *Service, artifactID string) (*model.EditPrecondition, error) {
 	token, err := documentTokenForReplacement(ctx, service, artifactID)
 	if errors.Is(err, ErrDocOutsideSchema) || errors.Is(err, ErrDocSchema) {
@@ -6089,12 +6097,12 @@ func waitForPersistedProofText(t *testing.T, database *store.Store, artifactID, 
 	})
 }
 
-func editLiveTree(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
+func editLiveTree(t testing.TB, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	editLiveTreeUnder(context.Background(), t, service, artifactID, edit)
 }
 
-func editLiveTreeUnder(ctx context.Context, t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
+func editLiveTreeUnder(ctx context.Context, t testing.TB, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)

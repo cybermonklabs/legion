@@ -430,14 +430,17 @@ dispatch_gone() { ! kill -0 "$dispatch_pid" 2>/dev/null; }
 
 stop_dispatch() {
   begin shutdown
-  local status=0 stopped=$SECONDS log=$evidence/logs/dispatch.log
+  local status=0 stopped=$SECONDS log=$evidence/logs/dispatch.log ended
   kill -TERM "$dispatch_pid" || fail "envoy-dispatch was gone before the end of the run; see $log"
   until_true "$shutdown_bound" "envoy-dispatch to exit after SIGTERM" dispatch_gone
   wait "$dispatch_pid" || status=$?
   dispatch_pid=""
   [ "$status" = 0 ] || fail "envoy-dispatch exited $status after SIGTERM; see $log"
-  grep -E 'msg="merge state hold ended".* reason=shutdown$' "$log" ||
+  read_entry_fields
+  ended=$(jq -Rr "$entry_fields"'. as $line | line_fields
+    | select(.message == "merge state hold ended" and .reason == "shutdown") | $line' "$log") && [ -n "$ended" ] ||
     fail "envoy-dispatch exited and logged no end of the merge-state reader's hold for the shutdown; see $log"
+  printf '%s\n' "$ended"
   ! grep -F 'merge state hold not released' "$log" || fail "the merge-state reader's hold was not released (above)"
   note "envoy-dispatch exited $((SECONDS - stopped))s after SIGTERM"
   pass

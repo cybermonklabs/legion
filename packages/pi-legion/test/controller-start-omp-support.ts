@@ -284,11 +284,9 @@ async function serveController(
     const answered = await hooks.listener?.(url, body);
     if (answered !== undefined) return answered;
     const otherHolder = hooks.roleHeldBy?.();
-    if (
-      url.pathname === "/v1/roles/set" &&
-      body.role === registered.claimToken &&
-      hooks.roleSetBusy?.()
-    ) {
+    const claimsRole =
+      url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder";
+    if (claimsRole && body.role === registered.claimToken && hooks.roleSetBusy?.()) {
       return Response.json(
         {
           error:
@@ -297,7 +295,7 @@ async function serveController(
         { status: 503, headers: { "Retry-After": "1" } }
       );
     }
-    if (url.pathname === "/v1/roles/set") {
+    if (claimsRole) {
       if (otherHolder !== undefined && body.role === registered.claimToken) {
         return Response.json(
           {

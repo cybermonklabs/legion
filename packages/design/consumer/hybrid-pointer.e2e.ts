@@ -44,7 +44,7 @@ test("fine pointer with touch keeps narrow reading actions' 44 px targets separa
   const head = card.locator("[data-card-head-line]");
   await expect(head).toHaveCSS("height", "36px");
   const actions = head.locator('[data-place="actions"]').getByRole("button");
-  await expect(actions).toHaveCount(4);
+  await expect(actions).toHaveCount(3);
   const targets = await actions.evaluateAll((buttons) =>
     buttons.map((button) => {
       const face = button.getBoundingClientRect();

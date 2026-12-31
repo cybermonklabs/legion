@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  When a document in Dispatch stops taking text while a person types in it, the first key that goes
+  nowhere shows a line that says so, where the cursor was: whether the text is coming back, waits
+  for a click or takes no text now, and how the keyboard gets out. Where Dispatch was updated and
+  the open page is too old to write, the line offers the reload.
+time: 2026-12-30T23:20:00Z
+custom:
+  Issue: INFRA-7437

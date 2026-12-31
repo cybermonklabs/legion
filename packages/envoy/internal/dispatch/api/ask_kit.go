@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -46,7 +47,7 @@ func (s *server) openIssueAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openDocumentAsk(w http.ResponseWriter, r *http.Request) {
-	if owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted); ok {
+	if owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.askRoutes().Create(w, r, s.AskOwner(owner))
 	}
 }
@@ -56,7 +57,7 @@ func (s *server) listDocumentAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	first := &pgx.Batch{}
-	id, err := queueDocumentAskOwner(first, r)
+	id, err := documents.QueueDocumentAskOwner(first, r)
 	if err == nil {
 		err = s.Deps.Store.Pool.SendBatchInOneTrip(r.Context(), first).Close()
 	}
@@ -74,7 +75,7 @@ func (s *server) openIssueAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
-	if owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted); ok {
+	if owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.askRoutes().CreateV2(w, r, s.AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r))
 	}
 }
@@ -96,7 +97,7 @@ func (s *server) listDocumentAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	owner := s.AskOwner(core.DocumentOwner(id))
 	owner.Held = func(b *pgx.Batch) error {
-		_, err := queueDocumentAskOwner(b, r)
+		_, err := documents.QueueDocumentAskOwner(b, r)
 		return err
 	}
 	s.askRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
