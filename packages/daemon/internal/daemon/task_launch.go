@@ -329,6 +329,15 @@ func (w *workflowRuntime) deferTaskRead(issue string, revision int64, why string
 }
 
 func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot dispatch.WorkflowSnapshot, issue, tree string) (bool, error) {
+	placed, err := w.bootStore.IssueTree(ctx, issue)
+	if err != nil {
+		return false, err
+	}
+	if placed != tree {
+		w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its issue moved after the launch read the issue's tree",
+			fmt.Errorf("%s is placed in tree %s, not in tree %s that the launch read", issue, placed, tree))
+		return true, nil
+	}
 	machines := w.outbox.claimsOfIssue(issue)
 	var left []string
 	for _, machine := range machines {
