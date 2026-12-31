@@ -41,7 +41,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 			target := "/api/" + version + apitest.AgentHistoryPath + "?before=cursor"
 			world.Entries.Advance(identity.IdentityCacheTTL)
 			var answer *httptest.ResponseRecorder
-			statements := world.Tracer.Window(t, target, 0, func() {
+			statements := world.Tracer.Window(t, target, func() {
 				answer = world.Rig.Serve(viewer.Request(t, target))
 			})
 			apitest.RequireHistoryPage(t, answer, page)
