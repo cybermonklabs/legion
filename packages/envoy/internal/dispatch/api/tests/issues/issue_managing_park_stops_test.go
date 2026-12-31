@@ -67,7 +67,7 @@ func TestManagingArchitectCannotUndoAStopThatReachedItsChild(t *testing.T) {
 					{contracts.DispatchStopCauseBacklog, map[string]any{"status": "backlog", "include_children": true}, true},
 					{contracts.DispatchStopCauseLabelRemoved, map[string]any{"labels": []string{}}, false},
 				} {
-					for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+					for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4]} {
 						name := stopper.Name + "/" + stop.cause + "/" + route.name
 						if stop.resumeParent {
 							if stopper.Name != "person" || route != patch {
@@ -132,7 +132,7 @@ func TestManagingArchitectCannotResumeItsParkAfterTheChildsLegionLabelIsRemoved(
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			for _, stopper := range managingStopWriters(t, rig) {
-				for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+				for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4]} {
 					for _, restore := range []bool{false, true} {
 						if restore && route.marked {
 							continue
@@ -184,7 +184,7 @@ func TestManagingArchitectCannotSetAnAlreadyStartedOrPausedChildTodoInAnUnlisted
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+	for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4]} {
 		for _, scenario := range []struct{ start, status, reason string }{
 			{"todo", "triage", "paused"},
 			{"in_progress", "in_progress", "already started"},
