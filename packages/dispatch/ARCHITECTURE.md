@@ -148,6 +148,8 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
+- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`features/activity/ActivityTab.tsx`).
+
 - What a reader sees of a read: `ReadState` (`api/page-error.ts`), one answer for the page, its error, its `RefreshFailed` line, its name in the browser tab, its part of the margin and Approve.
   `DispatchQueryClient` records how each query's last read ended, since the query itself names only its newest error and clears that when a write puts its answer into the data; nothing but a read changes the record.
   A next or previous page's answer clears only a failure of pagination; a failed refresh of pages already held stays until a read from the first page succeeds, and its Retry reads from the first page.
