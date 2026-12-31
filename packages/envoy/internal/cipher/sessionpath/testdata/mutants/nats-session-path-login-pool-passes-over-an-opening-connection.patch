@@ -3,7 +3,7 @@
 # must fail: TestAConnectionThatOpensWhileTheTablesAreMadeIsPrepared
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -183,6 +183,9 @@
+@@ -185,6 +185,9 @@
  	d.mu.Unlock()
  	var preparing sync.WaitGroup
  	for _, pool := range pools {

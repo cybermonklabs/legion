@@ -11,7 +11,7 @@
  
  	"github.com/jackc/pgx/v5/pgxpool"
  
-@@ -123,8 +124,12 @@
+@@ -127,8 +128,12 @@
  }
  
  func loginReady(callout *atomic.Pointer[natscallout.Service]) func() error {

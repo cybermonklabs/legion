@@ -5,7 +5,7 @@
 # must fail: TestADialToTheLoginsDatabaseEndsInTime/a-pool-to-the-brokers-own-database
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -227,7 +227,6 @@
+@@ -229,7 +229,6 @@
  }
  
  const (
@@ -13,7 +13,7 @@
  	unansweredLimit = 25 * time.Second
  )
  
-@@ -243,7 +242,6 @@
+@@ -245,7 +244,6 @@
  func leaveDeadConnections(config *pgxpool.Config) {
  	config.BeforeClose = store.CloseUnanswered
  	dialer := &net.Dialer{

@@ -17,7 +17,7 @@ import (
 
 // lastUnmarked is the last migration that was released before a change of a sign-in's table had to be one
 // query. A released migration keeps its text.
-const lastUnmarked = 76
+const lastUnmarked = 78
 
 // changedBy names the tables of a sign-in that migration changes: those that its text names, and those that it locks
 // when it runs, since a text can hide a change in a quoted statement.

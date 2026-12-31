@@ -85,7 +85,7 @@ type rollout struct {
 	was      bool
 }
 
-func newRollout(t *testing.T, change laterChange, ownDatabase bool, copies int) *rollout {
+func newRollout(t *testing.T, change laterChange, ownDatabase bool, copies int, more ...func(*pathStand, *testing.T) []string) *rollout {
 	t.Helper()
 	r := &rollout{change: change, reads: &databaseReads{}, older: []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", "BROKER_NATS_PATH_POOL_SIZE=2", operatorAndDaemon}}
 	r.tables = storetest.URL(t)
@@ -97,6 +97,9 @@ func newRollout(t *testing.T, change laterChange, ownDatabase bool, copies int) 
 	r.watch = connectTo(t, r.tables)
 	if ownDatabase {
 		r.older = append(r.older, setting+"="+r.tables)
+	}
+	for _, settings := range more {
+		r.older = append(r.older, settings(r.pathStand, t)...)
 	}
 	if copies > 0 {
 		r.serve(t, copies, r.older)
@@ -214,17 +217,27 @@ func (r *rollout) signInWhile(t *testing.T, goes func() bool) {
 	}
 }
 
+func sessionsAdmitted(t *testing.T, broker *brokerProcess) (count float64) {
+	t.Helper()
+	for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
+		if strings.Contains(labels, `kind="session"`) && strings.Contains(labels, `outcome="admitted"`) {
+			count += value
+		}
+	}
+	return count
+}
+
 func (r *rollout) requireAllServe(t *testing.T) {
 	t.Helper()
 	copies := append(slices.Clone(r.brokers), r.third)
 	before := make([]float64, len(copies))
 	for i, broker := range copies {
-		before[i], _ = decisions(t, broker, "admitted")
+		before[i] = sessionsAdmitted(t, broker)
 	}
 	testwait.Eventually(t, "each of the three copies to let a session in", func() bool {
 		r.signInOnce(t)
 		for i, broker := range copies {
-			if admitted, _ := decisions(t, broker, "admitted"); admitted == before[i] {
+			if sessionsAdmitted(t, broker) == before[i] {
 				return false
 			}
 		}
@@ -375,10 +388,10 @@ func (r *rollout) refusal(t *testing.T, p pathSession) string {
 
 const silenceLasts = 16 * time.Second
 
-func silentAt(change laterChange, ownDatabase, after bool) func(*testing.T) {
+func silentAt(change laterChange, ownDatabase, after bool, more ...func(*pathStand, *testing.T) []string) func(*testing.T) {
 	return func(t *testing.T) {
 		t.Parallel()
-		r := newRollout(t, change, ownDatabase, 2)
+		r := newRollout(t, change, ownDatabase, 2, more...)
 		silent := r.reads.goSilentAt(change.sql, after)
 		var wentSilent time.Time
 		spoke := false
@@ -425,8 +438,8 @@ func heldBy(change laterChange, statement string) func(*testing.T) {
 
 func TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase(t *testing.T) {
 	t.Parallel()
-	t.Run("1-silent-before-the-change-is-sent", silentAt(loginChange, true, false))
-	t.Run("1-silent-after-the-change-is-sent", silentAt(loginChange, true, true))
+	t.Run("1-silent-before-the-change-is-sent", silentAt(loginChange, true, false, (*pathStand).cuts))
+	t.Run("1-silent-after-the-change-is-sent", silentAt(loginChange, true, true, (*pathStand).cuts))
 }
 
 func TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase(t *testing.T) {
@@ -451,8 +464,8 @@ func TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase(t *testing.
 
 func TestAChangeOfTheTablesKeepsNoSessionOutOnTheAuthServicesDatabase(t *testing.T) {
 	t.Parallel()
-	t.Run("3-the-auth-services-own-database-silent-before", silentAt(loginChange, false, false))
-	t.Run("3-the-auth-services-own-database-silent-after", silentAt(loginChange, false, true))
+	t.Run("3-the-auth-services-own-database-silent-before", silentAt(loginChange, false, false, (*pathStand).cuts))
+	t.Run("3-the-auth-services-own-database-silent-after", silentAt(loginChange, false, true, (*pathStand).cuts))
 }
 
 func TestAChangeOfTheTokensKeepsNoSessionOutOnTheAuthServicesDatabase(t *testing.T) {
