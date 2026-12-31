@@ -13,9 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciGapFetchedNotApplied is a copy the copy lane fetched and whose apply never committed, which
-// the copy durable's acknowledgement floor then passed: the durable will not deliver it again.
-const ciGapFetchedNotApplied = "fetched_not_applied"
+const ciGapFetchedNotApplied = cievents.CIGapFetchedNotApplied
 
 func (c *CIIntake) readCopyFetchEpoch(ctx context.Context) (int64, error) {
 	conn := c.nats.ConnectedConn()

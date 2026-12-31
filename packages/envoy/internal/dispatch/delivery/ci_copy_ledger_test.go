@@ -292,37 +292,30 @@ func (c *copyRepairRig) requireProofWithoutRead(lost uint64) {
 		ranges := c.lossRanges()
 		return ranges, strings.Contains(ranges, want)
 	})
+	c.requireRetainedCopyIsNotRead(lost)
+}
+
+func (c *copyRepairRig) requireRetainedCopyIsNotRead(seq uint64) {
+	c.t.Helper()
+	if _, err := c.js.GetMsg(cievidence.CopiesStream, seq); err != nil {
+		c.t.Fatalf("the copy stream no longer holds copy %d: %v", seq, err)
+	}
 	c.clock.set(time.Now().UTC())
 	c.step.Run(c.t.Context(), time.Now().Add(5*time.Second))
-	if got := c.paths(); len(got) != 0 {
-		c.t.Fatalf("the proof of copy %d sent reads %v before an authorized purge", lost, got)
+	var authorized bool
+	err := c.pool.QueryRow(c.t.Context(), `select exists (
+		select 1 from ci_loss_recovery where first_seq=$1 and last_seq=$1
+			and request_retained_through is not null and request_earliest_at is not null)`, int64(seq)).Scan(&authorized)
+	if err != nil || authorized {
+		c.t.Fatalf("request authority while copy %d remained = %t (%v), want false", seq, authorized, err)
 	}
+	if got := c.gh.Requests(); len(got) != 0 {
+		c.t.Fatalf("repair while copy %d remained sent %v, want zero HTTP requests", seq, got)
+	}
+	c.t.Log("LEDGER RETAINED: 0 HTTP requests")
 }
 
-func (c *copyRepairRig) publishedAt(seq uint64) time.Time {
-	c.t.Helper()
-	msg, err := c.js.GetMsg(cievidence.CopiesStream, seq)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	return msg.Time
-}
-
-func (c *copyRepairRig) recordPurgeAt(copy uint64, published time.Time) {
-	c.t.Helper()
-	ctx := c.t.Context()
-	stream, err := c.js.StreamInfo(cievidence.CopiesStream)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	if _, err := c.pool.Exec(ctx, `insert into ci_event_gaps
-		(stream_epoch,first_seq,last_seq,gap_from,gap_to,operator_purge,unmeasured)
-		values ($1,$2,$2,$3,now(),true,false)`, envoybustest.StreamEpoch(stream.Created), int64(copy), published); err != nil {
-		c.t.Fatal(err)
-	}
-}
-
-func TestAnOlderCopyLeftUnappliedNeedsSeparateRequestAuthority(t *testing.T) {
+func TestAnOlderUnappliedCopyCanReadOnlyAfterItLeavesTheStream(t *testing.T) {
 	t.Parallel()
 	c := newCopyRepairRig(t, 125)
 	const object = 75001
@@ -333,7 +326,6 @@ func TestAnOlderCopyLeftUnappliedNeedsSeparateRequestAuthority(t *testing.T) {
 	receiptSeq := c.publishReceipt(newerReceipt)
 	c.set(runRead(object), http.StatusOK, c.seed(object).json())
 	stop := c.startFast()
-	olderPublished := c.publishedAt(older)
 	defer stop()
 	c.awaitApplied("the-newer-copy")
 	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
@@ -341,14 +333,13 @@ func TestAnOlderCopyLeftUnappliedNeedsSeparateRequestAuthority(t *testing.T) {
 	if ranges := c.lossRanges(); ranges != "[]" {
 		t.Fatalf("loss ranges %s while the durable still holds copy %d, want none", ranges, older)
 	}
+	c.requireRetainedCopyIsNotRead(older)
 	c.remove(older)
 	c.awaitFloor(cievidence.CopiesStream, envoybustest.DispatchCIDurable, newer)
-	c.requireProofWithoutRead(older)
-	c.recordPurgeAt(older, olderPublished)
 	c.requireOneReadOf(object, older)
 }
 
-func TestACopyADeliveryLimitPassedNeedsSeparateRequestAuthority(t *testing.T) {
+func TestACopyADeliveryLimitPassedCanReadOnlyAfterItLeavesTheStream(t *testing.T) {
 	t.Parallel()
 	c := newCopyRepairRig(t, 126)
 	const object, later, last = 76001, 76002, 76003
@@ -371,16 +362,48 @@ func TestACopyADeliveryLimitPassedNeedsSeparateRequestAuthority(t *testing.T) {
 	c.setCopyMaxDeliver(-1)
 	_, after := c.copy("the-copy-after-the-limit", last)
 	c.awaitFloor(cievidence.CopiesStream, envoybustest.DispatchCIDurable, after)
-	if _, err := c.js.GetMsg(cievidence.CopiesStream, held); err != nil {
-		t.Fatalf("the copy stream no longer holds copy %d: %v", held, err)
-	}
 	if info := c.copyConsumer(); info.Config.MaxDeliver != -1 {
 		t.Fatalf("the copy durable keeps a delivery limit of %d, want none", info.Config.MaxDeliver)
 	}
 	c.requireProofWithoutRead(held)
-	c.recordPurgeAt(held, c.publishedAt(held))
 	c.remove(held)
 	c.requireOneReadOf(object, held)
+}
+
+func TestACopyExpiresAfterADifferentObjectIsApplied(t *testing.T) {
+	t.Parallel()
+	c := newCopyRepairRig(t, 128)
+	const object, later = 78001, 78002
+	c.failCommitOf("the-copy-that-expires")
+	receipt, lost := c.copy("the-copy-that-expires", object)
+	_, applied := c.copy("the-different-copy", later)
+	receiptSeq := c.publishReceipt(receipt)
+	c.set(runRead(object), http.StatusOK, c.seed(object).json())
+	stop := c.startFast()
+	defer stop()
+	c.awaitApplied("the-different-copy")
+	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	c.awaitRedelivered(lost, 3)
+	position, err := readCIPosition(t.Context(), c.pool, envoybustest.DispatchCICopiesPosition, false)
+	if err != nil || !position.stored || position.lastAppliedSeq != applied {
+		t.Fatalf("before expiry the durable's applied position is %d (%v), want %d", position.lastAppliedSeq, err, applied)
+	}
+	c.requireRetainedCopyIsNotRead(lost)
+	c.setCopyMaxAge(time.Second)
+	testwait.Until(t, fmt.Sprintf("copy %d to expire from the stream", lost), func() (string, bool) {
+		info, err := c.js.StreamInfo(cievidence.CopiesStream)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("first %d, last %d", info.State.FirstSeq, info.State.LastSeq), info.State.FirstSeq > lost
+	})
+	c.setCopyMaxAge(0)
+	c.awaitFloor(cievidence.CopiesStream, envoybustest.DispatchCIDurable, applied)
+	c.requireOneReadOf(object, lost)
+	if got := len(c.gh.Requests()); got != 3 {
+		t.Fatalf("expiry repair sent %d total HTTP requests, want one object read and two credential requests", got)
+	}
+	t.Logf("LEDGER EXPIRED: one object read for %d, none for %d, 3 charged / 3 total including credentials", object, later)
 }
 
 // TestTheRepairReadsACopyFetchedAndNeverAppliedThatExpires pins the plain case: the lane fetches a

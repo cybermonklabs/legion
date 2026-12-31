@@ -53,7 +53,7 @@ Once the durable's acknowledgement floor passes a row, the durable will not deli
 The durable reports its floor past a copy whose delivery limit is spent only at its next acknowledgement, so that copy is judged once a later copy is acknowledged.
 At each watch the intake deletes the rows the floor passed, and records each run of consecutive copies among them as lost, one gap row of the durable's proof (reason `fetched_not_applied`, with `durable_proved`) from its first copy's publish time to its last one's, unless a copy's delivery has a claim of its kind with no hold pending, or the copy was parked.
 A copy whose claim still waits on a hold counts as lost.
-To read its object, the repair still needs a checkpoint prefix or an operator purge for that range.
+The repair may read the objects in that proved range once the stream’s first sequence in the same epoch passes the whole range, subject to the same receipt coverage and request limits as a checkpoint prefix or an operator purge.
 A copy in the batch that the watch judges keeps its row, though the floor passed it: the lane may still apply the copy it holds after the stream removed it, and a later watch judges the row if the lane hands the copy back.
 A run is an observation of its own: it may name copies a quiet tail, a jump's span or a purge also names, and each copy still counts once ([CI intake](/legion/dispatch/server/ci-intake/)).
 A copy this lane handed back for a retry keeps its fetch row, so the intake both records it in a quiet tail and proves it lost once the floor passes it.
@@ -70,9 +70,9 @@ A delivery proof or a run of the fetch record is retained through its own last c
 A quiet tail and a jump's span prove nothing and another reader may still hold their copies, so they, like a replaced consumer's span, are retained through the stream's last sequence at the watch, and the applied gate waits for them.
 Repeat observations reuse the loss range of the same extent.
 The intake records permission to read GitHub for copies between the persisted applied position and the first retained sequence.
-The repair also records that permission for an operator purge once the copy stream's first sequence has passed the entire purge.
+The repair records permission for a proved fetch range or an operator purge once the copy stream's first sequence in the same epoch has passed the whole range.
 It records the request watermark from the stream's last sequence at that check.
-Receipt coverage and exact proof can narrow a warning before either observation permits a request.
+Receipt coverage and exact proof can narrow a warning before the range qualifies for a request.
 The first request also needs a retained receipt window that reaches the request's own lower bound.
 After the copy stream passes the authorized range and reaches its request watermark, the repair records that receipt cutoff separately.
 Later requests continue from that cutoff in the same receipt epoch as long as the retained receipts still reach it.

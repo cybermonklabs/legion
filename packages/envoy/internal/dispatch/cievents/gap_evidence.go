@@ -187,6 +187,9 @@ const (
 	CIGapOperatorPurge              = "operator_purge"
 )
 
+// CIGapFetchedNotApplied names copies that were fetched, never applied, and passed by the copy durable.
+const CIGapFetchedNotApplied = "fetched_not_applied"
+
 // The stored reasons of the rows the copy durable's own deliveries produce, from generation 2. A
 // delivery proof (CIGapRetentionPrefix) names the copies the durable passed between two deliveries
 // whose consumer sequences follow each other, and is the only one of them with durable_proved. The
