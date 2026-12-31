@@ -713,10 +713,7 @@ def check(graph, base_graph, head=None, base=None):
         if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
             problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
-    for label, count in sorted(shards.items()):
-        if count > old_shards.get(label, 1):
-            problems.append(f"{label}: shard_count rose from {old_shards.get(label, 1)} to {count}; each shard "
-                            "gets the whole limit, so use no more shards than the change base")
+    moved_from = {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
     for (label, case), (seconds, _) in sorted(rows.items()):
         if (label, case) in prohibited:
@@ -754,12 +751,21 @@ def check(graph, base_graph, head=None, base=None):
             elif label in now and (SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]):
                 problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
+            elif label in shards and label not in before and (
+                source[0] not in now or shards.get(source[0]) == 1
+            ):
+                moved_from[label] = source[0]
         elif source not in base_rows or (path_of(source[0]), source[1]) in {(path_of(l), c) for l, c in rows}:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}, which is no row of "
                             "the change base that this change removes")
         elif base_rows[source][0] is None or seconds > base_rows[source][0]:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
+    for label, count in sorted(shards.items()):
+        old = old_shards.get(moved_from.get(label, label), 1)
+        if count > old:
+            problems.append(f"{label}: shard_count rose from {old} to {count}; each shard "
+                            "gets the whole limit, so use no more shards than the change base")
     added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
     freed = sum(above(budget) and not (label in now and above(now[label]))
                 for label, budget in before.items() if label != NATIVE_REFILL) - len(added)

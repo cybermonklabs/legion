@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -208,5 +209,29 @@ func TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk(t *testing.T
 	pending := pendingSettlements(t, service)
 	if len(open) != 1 || pending != 0 || !sharesOneAsk(t, service, copies, open[0], shown) {
 		t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other two name, none pending; copies:\n%v", open, pending, shown)
+	}
+}
+
+func TestAReadOfAnAsksPastNamesTheEventThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var event int64
+	if err := tx.QueryRow(t.Context(), `
+		insert into events (seq, type, actor, payload, notify)
+		values (0, 'ask.opened', '{"kind":"user","id":"alice"}', '{"id":"a-1","options":7}', false) returning id
+	`).Scan(&event); err != nil {
+		t.Fatalf("insert an ask event that does not decode: %v", err)
+	}
+	_, history := askHistories(t.Context(), tx, []string{"a-1"})
+	_, _, prior := asks.BeforeRemovalUnchecked(t.Context(), tx, "a-1")
+	for read, err := range map[string]error{"the histories of copied asks": history, "the ask before its block's removal": prior} {
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("event %d (ask.opened)", event)) {
+			t.Errorf("%s: %v, want an error that names event %d and its type", read, err, event)
+		}
 	}
 }

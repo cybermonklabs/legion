@@ -61,7 +61,7 @@ func TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter(t *testing.T
 		listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 		t.Cleanup(listener.Close)
 		client := New(listener.URL, WithAccountTokenFile(path), WithToken("shared"), WithTimeout(window),
-			WithLogger(slog.New(slog.DiscardHandler)))
+			withLogger(slog.New(slog.DiscardHandler)))
 		began := time.Now()
 		result, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "example-role"})
 		return result, time.Since(began), err
@@ -133,7 +133,7 @@ func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {
 			}))
 			t.Cleanup(listener.Close)
 			client := New(listener.URL, WithAccountTokenFile(path), WithToken("shared"), WithTimeout(window),
-				WithLogger(slog.New(slog.DiscardHandler)))
+				withLogger(slog.New(slog.DiscardHandler)))
 			ctx, cancel := context.WithTimeout(context.Background(), 2*window)
 			defer cancel()
 			began := time.Now()

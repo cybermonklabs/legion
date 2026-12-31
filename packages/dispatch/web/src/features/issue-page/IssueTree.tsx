@@ -951,6 +951,7 @@ export function IssueTree({
       <div
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
+        data-address-reveal={focusReveal && targetId !== rootId ? targetId : undefined}
         onBlur={releaseFocus}
         onMouseDown={press.onMouseDown}
         ref={body}

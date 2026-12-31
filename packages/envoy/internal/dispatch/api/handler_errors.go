@@ -10,5 +10,12 @@ func init() {
 		(*server).refuseStatusChangeKey,
 		refuseStatusChangeKeyOf,
 		(*server).refusePriorityWrite,
+		(*server).githubReadRefusal,
+		(*server).githubUnanswered,
+		(*server).jobRefusal,
+		(*server).logGitHubRead,
+		(*server).checkSourceAccess,
+		(*server).sourceAccessError,
+		(*server).logSourceAccess,
 	)
 }

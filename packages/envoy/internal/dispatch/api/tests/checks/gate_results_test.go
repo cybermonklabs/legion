@@ -109,6 +109,24 @@ func (r gateRig) Pass(t *testing.T, check, commit string) string {
 	return apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
 }
 
+func (r gateRig) fail(t *testing.T, check, commit string) {
+	t.Helper()
+	if response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody(check, "fail", commit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
+		t.Fatalf("record a fail of %s at %s: status=%d body=%s", check, commit, response.Code, response.Body.String())
+	}
+}
+
+func (r gateRig) push(t *testing.T, number int, branch, before, commit string) {
+	t.Helper()
+	now := time.Now()
+	head := delivery.PullRequestHead{Repo: r.repo, Number: number, HeadRef: branch, HeadSHA: commit, BaseRef: "main", Before: before, EventAt: &now,
+		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, State: "open",
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", r.repo, number), CheckedAt: &now}
+	if err := delivery.UpsertPullRequestHead(t.Context(), api.ServerDepsForTest(r.served).Store.Pool, nil, head); err != nil {
+		t.Fatalf("push %s#%d from %s to %s: %v", r.repo, number, before, commit, err)
+	}
+}
+
 func (r gateRig) holdCIOKCheck(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
@@ -191,8 +209,11 @@ func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 // head the gate reads no run at (not_derived_at, after a push; no_head, an issue with no pull
 // request head) and a read of it there that failed still leave the pull request out, as does a fail of
 // another check beside it, and so does no result once a check of the issue names branches: at the
-// issue's own head, after the one pull request on that check's branch merged. The results route at
-// the head answers no pass of each check the gate fails.
+// issue's own head, after the one pull request on that check's branch merged. A fail at a head that
+// a push replaced, the check's newest result there, keeps the pull request out too, also beside a
+// newer pass at another pull request's head and where another pull request still holds that
+// commit; a fail at another pull request's head, current or replaced by a push, does not.
+// The results route at the head answers no pass of each check the gate fails.
 func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Parallel()
 	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
@@ -261,6 +282,40 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				if response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1})); response.Code != http.StatusCreated {
 					t.Fatalf("record a fail of k1 at %s: status=%d body=%s", apitest.HeadCommit, response.Code, response.Body.String())
 				}
+			}},
+		{name: "a check that names no branch, with no result at the head, whose newest result is a fail at a head a push replaced", verification: gateCheck,
+			head: apitest.NewHeadCommit, want: resultsNotPassed, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.fail(t, "k1", apitest.HeadCommit)
+				r.push(t, 70, "legion/work", apitest.HeadCommit, apitest.NewHeadCommit)
+			}},
+		{name: "a check that names no branch, with no result at the head, whose fail at a head a push replaced is older than a pass at another pull request's head", verification: gateCheck,
+			head: apitest.NewHeadCommit, want: resultsNotPassed, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.fail(t, "k1", apitest.HeadCommit)
+				r.push(t, 70, "legion/work", apitest.HeadCommit, apitest.NewHeadCommit)
+				r.Head(t, 71, "legion/other", ciEachHeadH3, nil)
+				r.Pass(t, "k1", ciEachHeadH3)
+			}},
+		{name: "a check that names no branch, with no result at the head, whose newest result is a fail at a head a push replaced that another pull request still holds", verification: gateCheck,
+			head: apitest.NewHeadCommit, want: resultsNotPassed, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.Head(t, 71, "legion/other", apitest.HeadCommit, nil)
+				r.fail(t, "k1", apitest.HeadCommit)
+				r.push(t, 70, "legion/work", apitest.HeadCommit, apitest.NewHeadCommit)
+			}},
+		{name: "a check that names no branch, with no result at the head, whose only fail is at another pull request's head", verification: gateCheck,
+			head: apitest.HeadCommit, want: ready, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.Head(t, 71, "legion/other", ciEachHeadH3, nil)
+				r.fail(t, "k1", ciEachHeadH3)
+			}},
+		{name: "a check that names no branch, with no result at the head, whose only fail is at a head a push replaced on another pull request", verification: gateCheck,
+			head: apitest.HeadCommit, want: ready, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.Head(t, 71, "legion/other", ciEachHeadH3, nil)
+				r.fail(t, "k1", ciEachHeadH3)
+				r.push(t, 71, "legion/other", ciEachHeadH3, apitest.NewHeadCommit)
 			}},
 		{name: "a check that names no branch with no result at the head, beside one whose result there is a fail", head: apitest.HeadCommit,
 			verification: gateCheck + "\n:::check{#k2 surface=\"cli\" run=\"go test ./...\"}\nThe gate fails at the pull request's head.\n:::\n",
@@ -399,6 +454,83 @@ func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(
 		if got := slices.Contains(results.NoBranchNoResult, "c1"); got != row.waived {
 			t.Errorf("absent causes %v: waived=%t, want %t", row.answers, got, row.waived)
 		}
+	}
+}
+
+// TestTheGateWaivesNoCheckWhoseNewestResultFailed: while no check of the issue names a branch
+// (the INFRA-7964 interim), a check whose read at the head answers no result keeps no pull request
+// out (NoBranchNoResult). A merge of main can leave a manual check with no result at the new head
+// (INFRA-4843, R41). Where the read answers no result, a check whose newest result at the pull
+// request's head or at a head that a push replaced is a failure is not waived: the merge of main
+// does not clear it. Newest is by insertion time (OrderTime), then by id. A retracted failure and
+// one the read does not count are no result, and a result at another pull request's head decides
+// nothing here: a failure there does not hold this pull request, and a newer pass there does not
+// clear this pull request's failure. In each row the check stays in Failing; only the waiver
+// changes. Of two such checks, only the one whose newest result failed loses the waiver, and the
+// proposed list is left as it was. It fails where the gate waives every check with no result at
+// the head.
+func TestTheGateWaivesNoCheckWhoseNewestResultFailed(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	former, current, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	pullHeads := map[string]bool{former: true, current: true}
+	result := func(id, verdict, commit string, minutes int) displaymodel.CheckResult {
+		return displaymodel.CheckResult{ID: id, CheckBlockID: "m1", Verdict: verdict, CommitSHA: commit,
+			CreatedAt: at.Add(time.Duration(minutes) * time.Minute)}
+	}
+	retracted := func(r displaymodel.CheckResult) displaymodel.CheckResult {
+		r.Retracted = &model.CheckResultRetracted{}
+		return r
+	}
+	notCounted := func(r displaymodel.CheckResult) displaymodel.CheckResult {
+		r.NotCounted = "this read has no verified evidence for the result's repository and commit"
+		return r
+	}
+	recordedAt := func(r displaymodel.CheckResult, minutes int) displaymodel.CheckResult {
+		r.RecordedAt = at.Add(time.Duration(minutes) * time.Minute)
+		return r
+	}
+	for _, row := range []struct {
+		name    string
+		results []displaymodel.CheckResult
+		waived  bool
+	}{
+		{"no result anywhere", nil, true},
+		{"newest is a failure at a former head", []displaymodel.CheckResult{result("p", "pass", former, 1), result("f", "fail", former, 2)}, false},
+		{"newest is a failure at the head", []displaymodel.CheckResult{result("p", "pass", former, 1), result("f", "fail", current, 2)}, false},
+		{"newest is a pass", []displaymodel.CheckResult{result("f", "fail", former, 1), result("p", "pass", former, 2)}, true},
+		{"newest failure is retracted", []displaymodel.CheckResult{result("p", "pass", former, 1), retracted(result("f", "fail", former, 2))}, true},
+		{"newest failure is not counted", []displaymodel.CheckResult{result("p", "pass", former, 1), notCounted(result("f", "fail", former, 2))}, true},
+		{"newest failure is at another pull request's head", []displaymodel.CheckResult{result("p", "pass", former, 1), result("f", "fail", other, 2)}, true},
+		{"a newer pass at another pull request's head", []displaymodel.CheckResult{result("f", "fail", former, 1), result("p", "pass", other, 2)}, false},
+		{"a failure created first and recorded last", []displaymodel.CheckResult{recordedAt(result("f", "fail", former, 1), 3), result("p", "pass", former, 2)}, false},
+		{"a pass created first and recorded last", []displaymodel.CheckResult{recordedAt(result("p", "pass", former, 1), 3), result("f", "fail", former, 2)}, true},
+		{"at one time, the failure's id is larger", []displaymodel.CheckResult{result("id-2", "fail", former, 1), result("id-1", "pass", former, 1)}, false},
+		{"at one time, the pass's id is larger", []displaymodel.CheckResult{result("id-1", "fail", former, 1), result("id-2", "pass", former, 1)}, true},
+	} {
+		check := displaymodel.CheckBlock{
+			BlockID: "m1", When: docs.CheckWhenBeforeMerge, Results: row.results,
+			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult},
+		}
+		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"m1"}, true, nil, "acme/widgets")
+		if !slices.Equal(results.Failing, []string{"m1"}) || !slices.Equal(results.NoBranchNoResult, []string{"m1"}) {
+			t.Fatalf("%s: failing = %v and waived = %v before the results are read, want [m1] in both", row.name, results.Failing, results.NoBranchNoResult)
+		}
+		waived := api.WithoutNewestFailuresForTest([]displaymodel.CheckBlock{check}, results.NoBranchNoResult, pullHeads)
+		if got := slices.Contains(waived, "m1"); got != row.waived {
+			t.Errorf("%s: waived=%t, want %t", row.name, got, row.waived)
+		}
+	}
+	noResult := displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
+	two := []displaymodel.CheckBlock{
+		{BlockID: "m1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{result("f", "fail", former, 1)}, PassStands: noResult},
+		{BlockID: "m2", When: docs.CheckWhenBeforeMerge, PassStands: noResult},
+	}
+	results, _ := api.GateResultsOfForTest(two, []string{"m1", "m2"}, true, nil, "acme/widgets")
+	waived := api.WithoutNewestFailuresForTest(two, results.NoBranchNoResult, pullHeads)
+	if !slices.Equal(results.Failing, []string{"m1", "m2"}) || !slices.Equal(results.NoBranchNoResult, []string{"m1", "m2"}) || !slices.Equal(waived, []string{"m2"}) {
+		t.Errorf("m1 failed at a former head and m2 holds no result: failing = %v, proposed = %v, waived = %v; want [m1 m2], [m1 m2] and [m2]",
+			results.Failing, results.NoBranchNoResult, waived)
 	}
 }
 

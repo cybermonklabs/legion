@@ -3,6 +3,16 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 
+# keep
+UNIQUE_STRINGS = ["TestUniqueStringsAnswersAsTheScanDid"]
+
+# Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
+# keep
+WALL_CLOCK = [
+    "TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap",
+    "TestTheDeliveryWritersLocksWaitPastTheRolesDefault",
+]
+
 # gazelle:build_tags testhooks
 
 go_library(
@@ -20,6 +30,7 @@ go_library(
         "ci_event_intake_gaps.go",
         "ci_event_intake_open.go",
         "ci_event_intake_tuning.go",
+        "ci_event_intake_watch.go",
         "ci_event_intake_window.go",
         "ci_merged_heads.go",
         "ci_read_whole.go",
@@ -34,6 +45,8 @@ go_library(
         "deploy_fan_out.go",
         "deployed.go",
         "deploys.go",
+        "event_apply.go",
+        "event_outcome.go",
         "failures.go",
         "github_authority.go",
         "github_pages.go",
@@ -50,7 +63,7 @@ go_library(
         "intake_testhooks.go",
         "intake_tuning.go",
         "intakes.go",
-        "jobs.go",
+        "job_consumer_gone.go",
         "joined_verification.go",
         "keyed.go",
         "linked_pull_requests.go",
@@ -58,6 +71,7 @@ go_library(
         "merge_bot_reads.go",
         "merges.go",
         "model.go",
+        "old_end.go",
         "open_head_marks.go",
         "operating_limits.go",
         "owed_deliveries.go",
@@ -121,11 +135,11 @@ go_library(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery/distinct",
         "//packages/envoy/internal/dispatch/deliveryrank",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -134,6 +148,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
@@ -240,8 +255,12 @@ go_test(
         "deploys_test.go",
         "deploys_two_builds_test.go",
         "durable_acks_test.go",
+        "event_cases_test.go",
+        "event_kept_test.go",
+        "event_outcome_test.go",
         "explain_test.go",
         "export_test.go",
+        "failing_calls_test.go",
         "failures_test.go",
         "first_deploy_lead_time_test.go",
         "github_authority_test.go",
@@ -266,6 +285,7 @@ go_test(
         "intake_head_write_test.go",
         "intake_headers_test.go",
         "intake_hold_test.go",
+        "intake_keyed_hooks_test.go",
         "intake_keyed_test.go",
         "intake_lapse_timer_test.go",
         "intake_lost_durable_test.go",
@@ -286,14 +306,16 @@ go_test(
         "intake_unconfigured_test.go",
         "intake_write_deadline_test.go",
         "intakes_test.go",
-        "jobs_test.go",
+        "job_consumer_gone_test.go",
         "keyed_test.go",
         "linear_history_test.go",
         "lock_waits_test.go",
         "main_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
+        "old_end_test.go",
         "open_head_marks_test.go",
+        "owed_deliveries_test.go",
         "parent_agent_test.go",
         "parent_pull_request_history_repo_test.go",
         "parent_pull_requests_owed_test.go",
@@ -339,6 +361,7 @@ go_test(
         "take_deadline_bound_test.go",
         "takeover_denied_test.go",
         "takeover_fallback_test.go",
+        "takeover_old_end_test.go",
         "takeover_start_test.go",
         "task_pull_evidence_test.go",
         "task_pull_read_inputs_test.go",
@@ -366,6 +389,7 @@ go_test(
         "window_events_test.go",
         "window_facts_test.go",
         "window_file_choose_test.go",
+        "window_file_recovery_publication_test.go",
         "window_github_readiness_coverage_test.go",
         "window_github_readiness_fence_test.go",
         "window_github_readiness_scale_test.go",
@@ -404,7 +428,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD),
+        anchored(WINDOW_UNREAD + UNIQUE_STRINGS + WALL_CLOCK),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
@@ -449,11 +473,11 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery/distinct",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/deliveryrank",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/lanerepair",
@@ -491,6 +515,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/webhooktest",  # keep
@@ -499,6 +524,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -519,6 +545,35 @@ go_test_part(
     deadline = 60,
     shared = True,
     tools = ["git"],
+)
+
+# keep
+go_test_part(
+    name = "delivery_wall_clock_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(WALL_CLOCK),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["git"],
+)
+
+# keep
+go_test_part(
+    name = "delivery_unique_strings_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(UNIQUE_STRINGS),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # keep

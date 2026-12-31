@@ -119,10 +119,10 @@ func (rig *servedRig) message(t *testing.T) sentPost {
 
 func (rig *servedRig) event(t *testing.T) model.Event {
 	t.Helper()
-	return rig.routed(t, "issue.updated", map[string]any{"title": "An issue"})
+	return rig.routed(t, "issue.updated", model.IssueEventPayload{Issue: model.Issue{Title: "An issue"}})
 }
 
-func (rig *servedRig) routed(t *testing.T, eventType string, payload map[string]any) model.Event {
+func (rig *servedRig) routed(t *testing.T, eventType string, payload any) model.Event {
 	t.Helper()
 	rig.exec(t, `update issues set route = $1 where key = $2`, "role:"+rig.route, relayIssue)
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
@@ -236,9 +236,9 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		rig.pass(t)
 		rig.requireEventTold(t, event, notDelivered, "(`key_taken`)", written(event), sendAgain)
 
-		for eventType, payload := range map[string]map[string]any{
-			contracts.DispatchChildStatus: {contracts.DispatchChildKeyField: "KID-7", "from": "todo", "to": "done", "title": "A child"},
-			"result.recorded":             {"issue": "KID-7", "check_issue": relayIssue, "verdict": "pass"},
+		for eventType, payload := range map[string]any{
+			contracts.DispatchChildStatus: model.ChildStatusEventPayload{ChildKey: "KID-7", From: "todo", To: "done"},
+			"result.recorded":             model.CheckResultEventPayload{Issue: "KID-7", CheckIssue: relayIssue, Verdict: "pass"},
 		} {
 			ofAnother := rig.routed(t, eventType, payload)
 			sent := func() []rolesend.Request { return rig.asked(fmt.Sprint(ofAnother.ID)) }

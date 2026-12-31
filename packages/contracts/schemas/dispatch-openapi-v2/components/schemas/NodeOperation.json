@@ -93,6 +93,7 @@
       "type": "string"
     },
     "serves": {
+      "description": "In a create, op:N names the requirement that op N of the same write made, N counting from 1.",
       "items": {
         "type": "string"
       },
@@ -102,6 +103,7 @@
       "type": "string"
     },
     "under": {
+      "description": "In a create, op:N names the node that op N of the same write made, N counting from 1.",
       "type": "string"
     }
   },

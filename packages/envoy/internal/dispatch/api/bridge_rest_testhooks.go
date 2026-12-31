@@ -36,11 +36,9 @@ type BodyKindForTest = bodyKind
 
 var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
-var BoundedTransactionForTest = boundedTransaction
+var BoundedTransactionForTest = core.BoundedTransaction
 
 type CallerWriterForTest = callerWriter
-
-type CheckResultRecordedForTest = checkResultRecorded
 
 var CliBindingStepsForTest = cliBindingSteps
 
@@ -67,6 +65,8 @@ type DefinitionAnswerReadForTest = definitionAnswerRead
 const DefinitionClaimWaitForTest = definitionClaimWait
 
 const DefaultCredentialCheckForTest = defaultCredentialCheck
+
+const SignInCommitAgeForTest = signInCommitAge
 
 var DeniedStepForTest = deniedStep
 
@@ -120,6 +120,14 @@ func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { ret
 type InvocationRefusalWriterForTest = invocationRefusalWriter
 
 func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
+
+const InvocationStateAnsweredForTest = invocationStateAnswered
+
+const InvocationStateCommittedForTest = invocationStateCommitted
+
+const InvocationStateInFlightForTest = invocationStateInFlight
+
+const InvocationStateRecoveredForTest = invocationStateRecovered
 
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
@@ -196,12 +204,14 @@ func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter 
 }
 
 func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
-	return &core.TestHookFanout{Server: f.Server.Server, Waiting: f.Waiting}
+	return &core.TestHookFanout{Lifetime: f.Lifetime, Partial: f.Partial, Server: f.Server.Server, Waiting: f.Waiting}
 }
 
 var OpenAPIDocumentForForTest = openAPIDocumentFor
 
 var PathObjectOfForTest = pathObjectOf
+
+const PendingDefinitionForTest = pendingDefinition
 
 type PendingMessageDeliveryFieldsForTest struct {
 	Resolved ResolvedMention
@@ -250,6 +260,8 @@ const ReasonTargetNotReadableForTest = reasonTargetNotReadable
 var ReceiptErrorForTest = receiptError
 
 type RequestPartForTest = requestPart
+
+type ResolvedCheckForTest = resolvedCheck
 
 var RouteFromPolicyForTest = routeFromPolicy
 
@@ -304,7 +316,13 @@ var ServerIssueEventBasisForTest = (*server).issueEventBasis
 
 var ServerJudgeSightForTest = (*server).judgeSight
 
+var ServerKeptRoleHolderForTest = (*server).keptRoleHolder
+
 var ServerKeyLeaseForTest = (*server).keyLease
+
+var ServerLateBodyAskForTest = (*server).lateBodyAsk
+
+var ServerLookUpRoleHolderReplyForTest = (*server).lookUpRoleHolderReply
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
@@ -319,6 +337,8 @@ var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessC
 var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
+
+var ServerRequireCIAbsenceForTest = (*server).requireCIAbsence
 
 var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
 
@@ -338,15 +358,27 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 	return v.SignInRequired
 }
 
+var ServerSocketCheckRefusalForTest = (*server).socketCheckRefusal
+
 var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
 
+var ServerTrackWriteCredentialForTest = (*server).trackWriteCredential
+
+var ServerVerifyRefusalForTest = (*server).VerifyRefusal
+
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
+
+var ServerWithResolvedCallerForTest = (*server).WithResolvedCaller
+
+var ServerWithWriteCredentialCheckForTest = (*server).withWriteCredentialCheck
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 
 var ServerWithinReviewLimitForTest = (*server).withinReviewLimit
+
+var ServerWriteAuthenticationErrorForTest = (*server).WriteAuthenticationError
 
 var ServerWriteBrokerLookupErrorForTest = (*server).writeBrokerLookupError
 
@@ -397,8 +429,10 @@ var SweepPassErrorForTest = sweepPassError
 type TaggingWriterForTest = taggingWriter
 
 type TestHookFanoutFieldsForTest struct {
-	Server  *server
-	Waiting map[string]*core.TestHookWait
+	Lifetime context.Context
+	Partial  map[string]*core.TestHookParts
+	Server   *server
+	Waiting  map[string]*core.TestHookWait
 }
 
 var TestHookRoutesForTest = testHookRoutes

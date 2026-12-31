@@ -42,10 +42,10 @@ func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 		seed  string
 	}
 	allowed := []user{
-		{name: "Listener", grant: natsgrant.Listener("example-host-a")},
-		{name: "ListenerHost", grant: natsgrant.ListenerHost("example-host-b")},
-		{name: "WebhookListener", grant: natsgrant.WebhookListener("example-host-c")},
-		{name: "Dispatch", grant: natsgrant.Dispatch("example-dispatch")},
+		{name: "Listener", grant: natsgrant.Listener("example-host-a", storeWords)},
+		{name: "ListenerHost", grant: natsgrant.ListenerHost("example-host-b", storeWords)},
+		{name: "WebhookListener", grant: natsgrant.WebhookListener("example-host-c", storeWords)},
+		{name: "Dispatch", grant: natsgrant.Dispatch("example-dispatch", storeWords)},
 	}
 	refused := []user{
 		{name: "Host", grant: natsgrant.Host("example-host-d")},
@@ -144,7 +144,7 @@ func requireNoViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, who 
 func TestAStartUnderTheDispatchGrantListsTheNamesAndReturnsTheRefusalOfAnotherServicesConsumer(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(natsgrant.Dispatch("example-dispatch"))})
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(natsgrant.Dispatch("example-dispatch", storeWords))})
 	admin := testnats.Connect(t, server.AdminURL)
 	js, err := jetstream.New(admin)
 	require.NoError(t, err)

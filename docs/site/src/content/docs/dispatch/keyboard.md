@@ -287,11 +287,13 @@ The `@` of an email address and the `#` of `issue#5` open nothing.
 | `Enter` at the end of a list item that holds only its marker | End the list: the marker, its box and its indent go, so the line is left blank, or holds only its quote marks, and the cursor goes to a new line below it that starts with the same quote marks. Words typed there start a paragraph after the list. |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |
 | `Tab` / `Shift+Tab` in a list item | Indent or outdent one level, with descendants. An item that cannot move keeps the focus. |
-| `Control+M`, then `Tab` / `Shift+Tab` | Leave a list using the next key. On a Mac, use Control, not Command. |
+| `Control+M`, then `Tab` / `Shift+Tab` | Leave the text of a document, or a list in a writing box, using the next key. On a Mac, use Control, not Command. |
 
 The `Tab` and `Shift+Tab` list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
 The two `Enter` rows for a list item are those of the message boxes, where the newline key reads only the cursor's line, as GitHub's and Slack's comment boxes do.
 A new numbered sublist starts at 1.
 One undo takes back one list key, and the cursor or selection goes back where it was before the key.
-Outside a list, `Tab` and `Shift+Tab` move focus as before, and a new line has no marker.
+In a document's text, `Tab` and `Shift+Tab` never move the focus: in a table they go to the next or the previous cell, and where they can move nothing, a line names the way out.
+In a document that you can only read, and outside a list in a writing box, they move the focus.
+Outside a list, a new line has no marker.
 Another key, or leaving the box, cancels a pending `Control+M` exit.

@@ -254,7 +254,9 @@ func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool
 	return attribution.HiddenFrom(source, sees)
 }
 
-func visibleArtifactActor(ctx context.Context, source string, actor model.Actor) model.Actor {
+// VisibleActor is actor as the request's caller may see it in a row of the project source: an agent of a
+// private project that the caller does not see is shown as Dispatch itself.
+func VisibleActor(ctx context.Context, source string, actor model.Actor) model.Actor {
 	if ViewerHidesRows(ctx) && hidesDispatchActor(actor, source, ReferenceSeen(ctx)) {
 		return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
 	}
@@ -283,9 +285,9 @@ func VisibleArtifactAttribution(ctx context.Context, artifact model.Artifact) mo
 	if artifact.Project == "" || !ViewerHidesRows(ctx) {
 		return artifact
 	}
-	artifact.CreatedBy = visibleArtifactActor(ctx, artifact.Project, artifact.CreatedBy)
+	artifact.CreatedBy = VisibleActor(ctx, artifact.Project, artifact.CreatedBy)
 	if artifact.DeletedBy != nil {
-		if deletedBy := visibleArtifactActor(ctx, artifact.Project, *artifact.DeletedBy); deletedBy != *artifact.DeletedBy {
+		if deletedBy := VisibleActor(ctx, artifact.Project, *artifact.DeletedBy); deletedBy != *artifact.DeletedBy {
 			artifact.DeletedBy = &deletedBy
 		}
 	}
@@ -312,13 +314,13 @@ func visibleArtifactApproval(ctx context.Context, source string, stored *model.A
 	approval := *stored
 	changed := false
 	if approval.By != nil {
-		if by := visibleArtifactActor(ctx, source, *approval.By); by != *approval.By {
+		if by := VisibleActor(ctx, source, *approval.By); by != *approval.By {
 			approval.By = &by
 			changed = true
 		}
 	}
 	if approval.RequestedBy != nil {
-		if by := visibleArtifactActor(ctx, source, *approval.RequestedBy); by != *approval.RequestedBy {
+		if by := VisibleActor(ctx, source, *approval.RequestedBy); by != *approval.RequestedBy {
 			approval.RequestedBy = &by
 			changed = true
 		}

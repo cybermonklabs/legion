@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -394,7 +395,8 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 		for _, path := range []string{"/v1/interests/", "/v1/sessions"} {
 			refuse(path, refilling)
 			response, refillingLines := read(route)
-			apitest.RequireEnvoyRefilling(t, response, "7")
+			pattern := strings.ReplaceAll(strings.ReplaceAll(route, key, "{key}"), document.ID, "{id}")
+			testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), pattern, response, "7")
 
 			refuse(path, plain)
 			response, plainLines := read(route)
@@ -614,25 +616,9 @@ func (rig unsubscribeRig) requireRequests(t *testing.T, place unsubscribePlace, 
 	return stored
 }
 
-func requestNamedBy(t *testing.T, what string, response *httptest.ResponseRecorder) int64 {
-	t.Helper()
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("%s: status=%d body=%s, want 202", what, response.Code, response.Body.String())
-	}
-	body := response.Body.String()
-	answer := apitest.DecodeBody[map[string]struct {
-		EventIDs []int64 `json:"event_ids"`
-	}](t, response)
-	named := answer["write_recipients"].EventIDs
-	if len(answer) != 1 || len(named) != 1 {
-		t.Fatalf("%s: body=%s, want write_recipients alone, with the id of one event", what, body)
-	}
-	return named[0]
-}
-
 func (rig unsubscribeRig) requireUnsubscribeTaken(t *testing.T, what string, place unsubscribePlace, session string, response *httptest.ResponseRecorder) {
 	t.Helper()
-	named := requestNamedBy(t, what, response)
+	named := apitest.RequestNamedBy(t, what, response)
 	stored := rig.Stored(t, place, session)
 	if len(stored) == 0 || stored[len(stored)-1].ID != named {
 		t.Fatalf("%s: the answer names event %d, want the newest request of %s on the %s: %+v", what, named, session, place.name, stored)
@@ -706,8 +692,8 @@ func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
 		topics = append(topics, place.topic)
 		for _, session := range []string{"ses_leaving", "ses_registered", "ses_stopped", "ses_seen"} {
 			for at, topic := range map[time.Time]string{first: place.topic, newest: place.second} {
-				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
-					"session_id": session, "by": user, "topics": []string{topic},
+				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+					SessionID: session, By: user, Topics: []string{topic},
 				}, at)
 			}
 		}
@@ -920,8 +906,8 @@ func TestARemovalActsOnWhatEachReadAnswers(t *testing.T) {
 					var requested [][]string
 					if open {
 						requested = [][]string{{older}}
-						testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
-							"session_id": session, "by": user, "topics": requested[0],
+						testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+							SessionID: session, By: user, Topics: requested[0],
 						}, time.Time{})
 					}
 					ended := len(rig.listener.UnsubscribeCalls())
@@ -1003,12 +989,12 @@ func TestAnUnsubscribeWithNoOpenRequestIsRefusedAsTheListenerAnswers(t *testing.
 		for index, place := range rig.places {
 			t.Run(state.name+"/"+place.name, func(t *testing.T) {
 				session := fmt.Sprintf("ses_without_%d_%d", at, index)
-				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
-					"session_id": session + "_other", "by": user, "topics": []string{place.topic},
+				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+					SessionID: session + "_other", By: user, Topics: []string{place.topic},
 				}, time.Time{})
 				elsewhere := rig.places[1-index%2]
-				testserver.SeedUnsubscribeEvent(t, rig.database, elsewhere.own, "subscription.remove_requested", user, map[string]any{
-					"session_id": session, "by": user, "topics": []string{elsewhere.topic},
+				testserver.SeedUnsubscribeEvent(t, rig.database, elsewhere.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+					SessionID: session, By: user, Topics: []string{elsewhere.topic},
 				}, time.Time{})
 				if state.topics != nil {
 					rig.Follow(session, state.topics(place)...)
@@ -1114,7 +1100,7 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 func (rig unsubscribeRig) appendReport(t *testing.T, tx pgx.Tx, place unsubscribePlace, session string, requestID int64) {
 	t.Helper()
 	program := model.Actor{Kind: "session", ID: session}
-	if _, err := rig.deps.Events.Append(context.Background(), tx, core.OwnerEventForTest(place.own, "subscription.removed", program, core.SubscriptionRemovedPayloadForTest{
+	if _, err := rig.deps.Events.Append(context.Background(), tx, model.SubscriptionRemoved.New(core.OwnerEventForTest(place.own, "", program, nil), program, model.SubscriptionRemovedEventPayload{
 		SessionID: session, By: program, Topics: []string{place.topic}, RequestEventID: requestID, Reported: true,
 	})); err != nil {
 		t.Fatalf("append the report: %v", err)
@@ -1143,7 +1129,7 @@ func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing
 			session := fmt.Sprintf("ses_reported_at_once_%d", index)
 			rig.Follow(session, place.topic)
 			rig.Follow(other, place.topic)
-			requestNamedBy(t, "a press on another agent, whose request stays open", rig.press(t, place, other))
+			apitest.RequestNamedBy(t, "a press on another agent, whose request stays open", rig.press(t, place, other))
 			attempts := rig.attempts()
 			var reported int64
 			reportOnceCommitted := func() {
@@ -1162,7 +1148,7 @@ func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing
 			press := apitest.NewDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
 			response := httptest.NewRecorder()
 			rig.handler.ServeHTTP(response, press.WithContext(context.WithValue(press.Context(), beforeRequestsAreRead{}, reportOnceCommitted)))
-			if named := requestNamedBy(t, "a press whose request is reported once it is stored", response); named != reported {
+			if named := apitest.RequestNamedBy(t, "a press whose request is reported once it is stored", response); named != reported {
 				t.Fatalf("the press stored request %d, and the report before its second read names %d", named, reported)
 			}
 			if got := rig.attempts(); got != attempts {
@@ -1266,8 +1252,8 @@ func TestAnUnsubscribeNamesTheTopicsOfTheListenerAndOfTheOpenRequests(t *testing
 			session := fmt.Sprintf("ses_topics_%d", index)
 			rig.Follow(session, place.topic, place.topic)
 			open := []string{place.second, place.topic}
-			testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
-				"session_id": session, "by": user, "topics": open,
+			testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+				SessionID: session, By: user, Topics: open,
 			}, time.Time{})
 
 			rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, rig.press(t, place, session))
@@ -1340,8 +1326,8 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	for _, place := range rig.places[:2] {
 		for _, session := range []string{"ses_working", "ses_listed", "ses_silent", "ses_away", "ses_wide", "ses_both", "ses_handed_over", "ses_unknown"} {
 			for _, requested := range [][]string{{place.topic}, {place.topic, place.second}} {
-				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
-					"session_id": session, "by": user, "topics": requested,
+				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+					SessionID: session, By: user, Topics: requested,
 				}, time.Time{})
 			}
 		}
@@ -1631,7 +1617,7 @@ func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 			}
 			var named []int64
 			for range 2 {
-				named = append(named, requestNamedBy(t, "one of two presses at once", apitest.AwaitResponse(t, answered)))
+				named = append(named, apitest.RequestNamedBy(t, "one of two presses at once", apitest.AwaitResponse(t, answered)))
 			}
 			slices.Sort(named)
 			stored := rig.requireRequests(t, place, session, []string{place.topic}, []string{place.topic})
@@ -1924,7 +1910,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	t.Run("a person's removal reaches the session", func(t *testing.T) {
 		place := rig.places[0]
 		rig.Follow(session, place.topic)
-		request := fmt.Sprint(requestNamedBy(t, "the removal", rig.press(t, place, session)))
+		request := fmt.Sprint(apitest.RequestNamedBy(t, "the removal", rig.press(t, place, session)))
 		if !slices.ContainsFunc(sent(t), func(item contracts.Envelope) bool {
 			return item.Topic == contracts.LegacyAgentSubject(session) && item.SourceEventID == request
 		}) {
@@ -1969,18 +1955,21 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		}
 	}
 
+	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 	for _, credential := range unproven {
 		t.Run("the open requests/"+credential.name, func(t *testing.T) {
 			place, requests := rig.places[0], "/api/v2/agents/"+session+"/unsubscribe-requests"
 			rig.Follow(session, place.topic)
 			rig.requireUnsubscribeTaken(t, "the press", place, session, rig.press(t, place, session))
-			open := func() unsubscribeRequestPage {
+			open := func() core.PageForTest[api.UnsubscribeRequestForTest] {
 				t.Helper()
 				read := bearer(credential.token, nil)(t, http.MethodGet, requests)
 				if read.Code != http.StatusOK {
 					t.Fatalf("read the open requests: status=%d body=%s, want 200", read.Code, read.Body.String())
 				}
-				return apitest.DecodeBody[unsubscribeRequestPage](t, read)
+				contract.Hold(t, listRoute, read)
+				return apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, read)
 			}
 			before := open()
 			if len(before.Items) == 0 {
@@ -1990,6 +1979,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 			if reported.Code != http.StatusNoContent {
 				t.Fatalf("report a request: status=%d body=%s, want 204", reported.Code, reported.Body.String())
 			}
+			contract.Hold(t, reportRoute, reported)
 			if after := open(); after.Total != before.Total-1 {
 				t.Fatalf("%d requests are open after one report of %d", after.Total, before.Total)
 			}
@@ -2325,7 +2315,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 			}
 
 			own := rig.Serve(caller.Presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionA, token, nil))
-			requestID := requestNamedBy(t, "the live document's own subscriber", own)
+			requestID := apitest.RequestNamedBy(t, "the live document's own subscriber", own)
 			listener.Mu.Lock()
 			remaining := slices.Clone(listener.Interests[sessionA])
 			listener.Mu.Unlock()
@@ -2436,59 +2426,60 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 		{core.IssueOwnerForTest(key), issueTopic},
 		{core.DocumentOwnerForTest(document.ID), docTopic},
 	} {
-		_ = testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", user, map[string]any{
-			"session_id": "open-session", "by": user, "topics": []string{item.topic},
+		_ = testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+			SessionID: "open-session", By: user, Topics: []string{item.topic},
 		}, time.Time{})
-		reportedReq := testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", user, map[string]any{
-			"session_id": "reported-session", "by": user, "topics": []string{item.topic},
+		reportedReq := testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+			SessionID: "reported-session", By: user, Topics: []string{item.topic},
 		}, time.Time{})
 		repActor := model.Actor{Kind: "session", ID: "reported-session"}
-		_ = testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", repActor, map[string]any{
-			"session_id": "reported-session", "by": repActor, "topics": []string{item.topic},
-			"request_event_id": reportedReq.ID, "reported": true,
+		_ = testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", repActor, model.SubscriptionRemovedEventPayload{
+			SessionID: "reported-session", By: repActor, Topics: []string{item.topic},
+			RequestEventID: reportedReq.ID, Reported: true,
 		}, time.Time{})
 	}
 
-	checkRows := func(t *testing.T, what string, rows []map[string]any) {
+	checkRows := func(t *testing.T, what string, rows []core.SubscriberForTest, members []map[string]json.RawMessage) {
 		t.Helper()
-		bySession := map[string]map[string]any{}
-		for _, row := range rows {
-			bySession[row["session_id"].(string)] = row
+		requested, carried := map[string]bool{}, map[string]bool{}
+		for index, row := range rows {
+			requested[row.SessionID] = row.UnsubscribeRequested
+			_, carried[row.SessionID] = members[index]["unsubscribe_requested"]
 		}
-		if len(bySession) != 3 {
-			t.Fatalf("%s: got %d subscribers, want 3: %+v", what, len(bySession), rows)
+		if len(requested) != 3 {
+			t.Fatalf("%s: got %d subscribers, want 3: %+v", what, len(requested), rows)
 		}
-		if got, ok := bySession["open-session"]["unsubscribe_requested"]; !ok || got != true {
-			t.Errorf("%s: open-session unsubscribe_requested = %v (present=%t), want true", what, got, ok)
+		if !requested["open-session"] {
+			t.Errorf("%s: open-session unsubscribe_requested = false (present=%t), want true", what, carried["open-session"])
 		}
 		for _, sessionID := range []string{"reported-session", "plain-session"} {
-			if got, ok := bySession[sessionID]["unsubscribe_requested"]; ok {
-				t.Errorf("%s: %s unexpectedly carries unsubscribe_requested=%v", what, sessionID, got)
+			if carried[sessionID] {
+				t.Errorf("%s: %s unexpectedly carries unsubscribe_requested=%t", what, sessionID, requested[sessionID])
 			}
 		}
 	}
+	contract := testserver.NewTourContract(t)
 
 	for _, target := range []struct {
-		what, path string
-		v2         bool
+		what, path, v2Route string
 	}{
-		{"v1 issue subscribers", "/api/v1/issues/" + key + "/subscribers", false},
-		{"v2 issue subscribers", "/api/v2/issues/" + key + "/subscribers", true},
-		{"v1 document subscribers", "/api/v1/artifacts/" + document.ID + "/subscribers", false},
-		{"v2 document subscribers", "/api/v2/artifacts/" + document.ID + "/subscribers", true},
+		{"v1 issue subscribers", "/api/v1/issues/" + key + "/subscribers", ""},
+		{"v2 issue subscribers", "/api/v2/issues/" + key + "/subscribers", "GET /api/v2/issues/{key}/subscribers"},
+		{"v1 document subscribers", "/api/v1/artifacts/" + document.ID + "/subscribers", ""},
+		{"v2 document subscribers", "/api/v2/artifacts/" + document.ID + "/subscribers", "GET /api/v2/artifacts/{id}/subscribers"},
 	} {
 		t.Run(target.what, func(t *testing.T) {
 			resp := apitest.DispatchRequest(t, handler, http.MethodGet, target.path, nil, "alice")
 			if resp.Code != http.StatusOK {
 				t.Fatalf("%s: status=%d body=%s", target.what, resp.Code, resp.Body.String())
 			}
-			if target.v2 {
-				page := apitest.DecodeBody[struct {
-					Items []map[string]any `json:"items"`
-				}](t, resp)
-				checkRows(t, target.what, page.Items)
+			if target.v2Route != "" {
+				contract.Hold(t, testserver.TableRoute(t, target.v2Route), resp)
+				checkRows(t, target.what, apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, resp).Items,
+					apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, resp).Items)
 			} else {
-				checkRows(t, target.what, apitest.DecodeBody[[]map[string]any](t, resp))
+				checkRows(t, target.what, apitest.DecodeBody[[]core.SubscriberForTest](t, resp),
+					apitest.DecodeBody[[]map[string]json.RawMessage](t, resp))
 			}
 		})
 	}
