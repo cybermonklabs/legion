@@ -526,6 +526,13 @@ func (h *privateHold) over(sessionID string) *privateHold {
 	return h.asIssued()
 }
 
+func (p *privateProjects) holdNaming(projects []string) *privateHold {
+	if p == nil {
+		return nil
+	}
+	return &privateHold{allowed: projects, issued: projects, source: p}
+}
+
 func (h *privateHold) refuses(project string) (bool, error) {
 	if h == nil || project == "" || project == contracts.NoProject || slices.Contains(h.allowed, project) {
 		return false, nil

@@ -406,7 +406,7 @@ func TestAnAnswerGoesOnlyToTheCallersOwnReplySubject(t *testing.T) {
 		{newCaller(t, url, native.RoleCallerDaemon, "infra", ""), of(native.RoleRequestAuthority{Scope: &ofDaemon})},
 		{newCaller(t, url, native.RoleCallerOperator, "operator-a", ""), of(native.RoleRequestAuthority{Scope: &ofOperator})},
 	} {
-		inbox, found := strings.CutSuffix(row.caller.replies, ".roles")
+		inbox, _, found := strings.Cut(row.caller.replies, ".roles")
 		require.True(t, found, row.caller.replies)
 		for _, reply := range []string{fmt.Sprintf("elsewhere.%d", i), inbox + ".a"} {
 			answers, err := conn.SubscribeSync(reply)
