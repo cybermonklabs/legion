@@ -539,3 +539,61 @@ test("a question given to the panel before Dispatch has said who is signed in ru
     shell.restore();
   }
 });
+
+function stackOf(node: Element): number {
+  const level = node.className
+    .toString()
+    .split(/\s+/u)
+    .map((token) => /^z-\[?(\d+)\]?$/u.exec(token)?.[1])
+    .find((found) => found !== undefined);
+  return level === undefined ? 0 : Number(level);
+}
+
+test("the bar opened over the panel dims the panel too: the panel lies under the bar's backdrop", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    expect(screen.getByRole("dialog", { name: "Search" })).toBeTruthy();
+    const backdrop = document.querySelector('div[aria-hidden="true"].fixed.inset-0');
+    expect(backdrop).not.toBeNull();
+    expect(stackOf(panel())).toBeGreaterThan(0);
+    expect(stackOf(panel())).toBeLessThan(stackOf(backdrop ?? panel()));
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the widened panel reads in one column of at most 48rem, its box under it, as mockup A6", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await shell.user.click(
+      within(panel()).getByRole("button", { name: "Widen to the whole page" })
+    );
+    await flush();
+    const column = within(panel()).getByTestId("plan-run").parentElement;
+    expect(column?.className.split(/\s+/u)).toEqual(
+      expect.arrayContaining(["mx-auto", "max-w-3xl"])
+    );
+    expect(column?.contains(panelBox())).toBe(true);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the panel's head draws History with the same border as New", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    const history = within(panel()).getByRole("link", { name: "History" }).className.split(/\s+/u);
+    const fresh = within(panel())
+      .getByRole("button", { name: "New conversation" })
+      .className.split(/\s+/u);
+    for (const look of ["border", "rounded-lg", "min-h-11", "sm:min-h-7"]) {
+      expect(fresh).toContain(look);
+      expect(history).toContain(look);
+    }
+  } finally {
+    shell.restore();
+  }
+});
