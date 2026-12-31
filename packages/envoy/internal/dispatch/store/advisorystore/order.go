@@ -441,7 +441,7 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // (delivery.UpsertPullRequestHead), as the walk of stored merged pull requests takes its
 // repositories' and then its pull requests' (delivery.AttributePullRequests), and a write of a
 // repository's default branch takes that lock exclusive before the owner locks of the finalized
-// pull requests it corrects (delivery.RefreshRepositoryBranches); the lens catalogue's add
+// pull requests it corrects (delivery's refreshRepositoryBranches); the lens catalogue's add
 // takes a kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors'
 // owner lock comes after every lock a writer of embeddings holds, since the triggers of that write
 // take it, shared, and the fill's batch, a move of a project's vectors, which holds the partition
