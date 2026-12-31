@@ -37,7 +37,7 @@ func readBodyAs(route core.ApiRouteForTest, request *http.Request, delegated boo
 
 func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	issue := testserver.CreateTestIssue(t, handler, "CORE", "One JSON value")
 	ask := testserver.OpenAskAs(t, handler, issue, apitest.AgentSession, "Which one?")
 	values := map[string]any{"default_assignee": "alice", "default_repository": "acme/widgets", "proven_sessions": true, "asked_of": "alice"}
@@ -56,9 +56,14 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 		}
 		return state
 	}
+	rulesABodyMember := func(route core.ApiRouteForTest) bool {
+		return route.Version == core.ApiV2ForTest &&
+			slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool { return rule.Where.In == core.PartBodyForTest })
+	}
+	visits := apptest.VisitsOf(t, true, rulesABodyMember)
 	ruled, heldByTheRoute := 0, 0
 	for _, route := range apptest.ReadOnlyTable() {
-		if route.Version != core.ApiV2ForTest {
+		if !rulesABodyMember(route) {
 			continue
 		}
 		for _, rule := range route.Authorities {
@@ -113,6 +118,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 				t.Errorf("%s stored a change:\nbefore=%s\nafter=%s", what, before, after)
 			}
 		}
+		visits.Add(route)
 	}
 	if ruled == 0 {
 		t.Fatal("the route table holds no rule on a member of a body")
@@ -149,12 +155,14 @@ func TestADelegatedRequestWithNoBodyIsRefusedWhereItsStateIsAskedFor(t *testing.
 
 func TestADelegatedListBodyIsNoStateRequest(t *testing.T) {
 	t.Parallel()
-	walked := 0
+	delegatesAState := func(route core.ApiRouteForTest) bool {
+		return route.Version == core.ApiV2ForTest && route.DelegationState != ""
+	}
+	visits := apptest.VisitsOf(t, true, delegatesAState)
 	for _, route := range apptest.ReadOnlyTable() {
-		if route.Version != core.ApiV2ForTest || route.DelegationState == "" {
+		if !delegatesAState(route) {
 			continue
 		}
-		walked++
 		for _, row := range []struct {
 			name, body string
 			delegated  bool
@@ -169,8 +177,6 @@ func TestADelegatedListBodyIsNoStateRequest(t *testing.T) {
 				t.Errorf("%s %s, %s: %q (%v), want %q", route.Method, route.Pattern, row.name, got, err, row.want)
 			}
 		}
-	}
-	if walked == 0 {
-		t.Fatal("no /api/v2 route has a delegated state")
+		visits.Add(route)
 	}
 }
