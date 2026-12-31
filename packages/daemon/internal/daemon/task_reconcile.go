@@ -199,7 +199,7 @@ func (q *taskIssueQueue) reconcileEventReader() taskIssueEventRead {
 	}
 }
 
-func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
+func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) (err error) {
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -239,6 +239,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			before = hint.Revision - 1
 		}
 		var scan missedStopScan
+		defer func() {
+			if err != nil {
+				q.oweWaitingNotices(hint, scan.waiting)
+			}
+		}()
 		if snapshot.Open {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
 				return err
@@ -1112,6 +1117,14 @@ func (q *taskIssueQueue) retryWaitingNotices(ctx context.Context, scan *missedSt
 		}
 	}
 	return nil
+}
+
+func (q *taskIssueQueue) oweWaitingNotices(hint intake.IssueHint, waiting []intake.TaskStopNotice) {
+	events := make([]intake.IssueHint, 0, len(waiting))
+	for _, notice := range waiting {
+		events = append(events, intake.IssueHint{Issue: hint.Issue, Kind: intake.StopReachedEventType, Event: notice.Event, Revision: notice.Fact.Seq})
+	}
+	q.deferReplay(events, hint)
 }
 
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
