@@ -382,7 +382,7 @@ func (q *taskIssueQueue) applyTaskTreeEvidence(ctx context.Context, snapshot dis
 		return err
 	}
 	change, fact, err := intake.ReadTaskIssueChange(ctx, readEvent, hint)
-	if err != nil || change.RemovedLabel || !change.ParentChanged && !fact.AncestorsKnown {
+	if err != nil || change.RemovedLabel || !fact.HandedOver || !change.ParentChanged && !fact.AncestorsKnown {
 		return err
 	}
 	if snapshot.Revision > fact.Seq {
