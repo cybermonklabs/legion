@@ -381,6 +381,7 @@ func acceptCreateProofFixtures() []createProofFixture {
 			{"question-block-by-a-session", "The service ships behind a flag.", apitest.TourQuestionBlock, false, true, map[string]int{"artifact_versions": 1, "asks": 1, "ask_followers": 1, "doc_updates": 2}},
 		} {
 			held := &createProofDocument{}
+			var block *string
 			fixtures = append(fixtures, createProofFixture{
 				Route: route, Variant: suggestion.variant, Arm: arm, Status: http.StatusOK, Stores: suggestion.stores,
 				Setup: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
@@ -393,6 +394,7 @@ func acceptCreateProofFixtures() []createProofFixture {
 						"body": "Say it as it was.", "anchor": map[string]any{"artifact": held.slug, "quote": suggestion.quote},
 						"suggestion": map[string]any{"replace_with": suggestion.with},
 					}, "alice")
+					block = comment.Anchor.BlockID
 					testserver.AwaitSettled(t, tour.Database, held.id)
 					request := testserver.TourRequest{Path: map[string]string{"id": comment.ID}, Body: maps.Clone(body), As: testserver.TourPerson("alice")}
 					if suggestion.bySession {
@@ -410,6 +412,10 @@ func acceptCreateProofFixtures() []createProofFixture {
 						if suggestion.restores {
 							return slices.Insert(expected, 0, createProofCarriedEvent(held, number, createProofTextRestored))
 						}
+						expected = slices.Insert(expected, 0, createProofEventFields("comment.anchor_refreshed", held.owner, map[string]any{
+							"id": request.Path["id"], "anchor.artifact_id": held.id, "anchor.quote": suggestion.quote, "anchor.orphaned": false,
+							"anchor.block_id": nil, "cleared_block_id": block, "orphaned_before": false,
+						}))
 						return append(expected, createProofBlockAskEvent(rows, held.owner, held.id))
 					}
 				},
