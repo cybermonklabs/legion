@@ -403,8 +403,10 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return line, false, err
 			}
 			switch {
-			case code == apicode.WriteConflict, code == apicode.IssueChecksChanged:
+			case code == apicode.WriteConflict:
 				refused = core.WriteConflictRefusal()
+			case code == apicode.IssueChecksChanged:
+				refused = s.WriteConflict(ctx, "the checks of an issue that it reverses changed at each attempt", "row", l.Row)
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
 			case code == apicode.KeyInFlight:

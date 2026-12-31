@@ -208,6 +208,14 @@ _PARTS = {
         ["dependency_kinds"],
         check = _SKIPS_CHECK,
     ),
+    "dependency_private_issue_test": _part(
+        ["dependency_private_issue"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_private_links_and_imports_test": _part(
+        ["dependency_private_links_and_imports"],
+        check = _SKIPS_CHECK,
+    ),
     "dependency_races_test": _part(
         ["dependency_races"],
         check = _SKIPS_CHECK,

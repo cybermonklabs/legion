@@ -82,7 +82,7 @@ func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treel
 	}
 	if conflict, ok := errors.AsType[*treelocks.ConflictError](err); ok {
 		s.countTrees(ctx, conflict.Rounds, conflict.Needed)
-		return nil, s.writeConflict(ctx, "its issue trees changed in each round", "trees", conflict.Trees, "rounds", conflict.Rounds)
+		return nil, s.WriteConflict(ctx, "its issue trees changed in each round", "trees", conflict.Trees, "rounds", conflict.Rounds)
 	}
 	if err != nil {
 		return nil, err
@@ -106,10 +106,10 @@ func (s *Server) countTrees(ctx context.Context, rounds, trees int) {
 // where PostgreSQL ends one of them as a deadlock. Every other error stays as it is.
 func (s *Server) RefuseWriteConflict(ctx context.Context, err error) error {
 	if conflict, ok := errors.AsType[*treelocks.ConflictError](err); ok {
-		return s.writeConflict(ctx, "it reads an issue created after it took its locks", "trees", conflict.Trees, "rounds", conflict.Rounds)
+		return s.WriteConflict(ctx, "it reads an issue created after it took its locks", "trees", conflict.Trees, "rounds", conflict.Rounds)
 	}
 	if _, refused := errors.AsType[*apicode.Refused](err); !refused && isDependencyWrite(ctx) && store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
-		refusal := s.writeConflict(ctx, "PostgreSQL ended it as a deadlock", "err", err)
+		refusal := s.WriteConflict(ctx, "PostgreSQL ended it as a deadlock", "err", err)
 		refusal.Message = "this write and another one waited for each other; nothing was applied"
 		refusal.Cause = err
 		return refusal
@@ -122,13 +122,14 @@ func (s *Server) RefuseWriteConflict(ctx context.Context, err error) error {
 // looks for the trees of one.
 func (s *Server) RefuseMissedTrees(ctx context.Context, rounds int, trees []string) error {
 	if rounds == treelocks.RoundLimit {
-		return s.writeConflict(ctx, "it changes issue trees that it did not hold, in each round", "trees", trees, "rounds", rounds)
+		return s.WriteConflict(ctx, "it changes issue trees that it did not hold, in each round", "trees", trees, "rounds", rounds)
 	}
 	s.Deps.TreeLocks.RoundsRepeated.Inc()
 	return nil
 }
 
-func (s *Server) writeConflict(ctx context.Context, cause string, attributes ...any) *apicode.Refused {
+// WriteConflict refuses a write that lost to another one, counts it, and logs its route and its cause.
+func (s *Server) WriteConflict(ctx context.Context, cause string, attributes ...any) *apicode.Refused {
 	s.Deps.TreeLocks.Conflicts.Inc()
 	s.Log().WarnContext(ctx, "dispatch: a dependency write was refused with WRITE_CONFLICT",
 		append([]any{"route", RouteName(ctx), "cause", cause}, attributes...)...)

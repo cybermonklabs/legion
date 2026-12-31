@@ -376,6 +376,8 @@ func (roles dependencyRoles) plantMany(first int, parent string) {
 		from generate_series($2::int, $2::int + 1023) n`, roles.project, first, parent)
 }
 
+const overTheTreeLimit = "the dependency graph reads more than 1,024 issue trees"
+
 var issueKeyInText = regexp.MustCompile(`[A-Z][A-Z0-9]+-\d+`)
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
@@ -385,7 +387,6 @@ func TestAWriteOverTheTreeLimitIsRefused(t *testing.T) {
 		roles.waitsOnTooManyTrees("blocker")
 		roles.plantMany(2101, roles.key("parent"))
 	})(t, rig, "LIMIT")
-	const refusal = "the dependency graph reads more than 1,024 issue trees"
 	for _, over := range []struct {
 		name, code string
 		request    *http.Request
@@ -404,8 +405,8 @@ func TestAWriteOverTheTreeLimitIsRefused(t *testing.T) {
 			if now := projectEvents(t, roles); now != events {
 				t.Errorf("the refused write left %d events, want %d", now, events)
 			}
-			if !strings.Contains(answer.Body.String(), refusal) {
-				t.Errorf("the refusal says %s, want %q", answer.Body, refusal)
+			if !strings.Contains(answer.Body.String(), overTheTreeLimit) {
+				t.Errorf("the refusal says %s, want %q", answer.Body, overTheTreeLimit)
 			}
 		})
 	}
@@ -419,84 +420,14 @@ func TestAWriteOverTheTreeLimitIsRefused(t *testing.T) {
 		apitest.WantCode(t, write.answers(t), "DEPENDENCY_CYCLE")
 		requireSeries(t, rig, `envoy_dispatch_tree_lock_trees_count 4`, `envoy_dispatch_tree_lock_rounds_repeated_total 1`)
 	})
-
-	hidden := planting("secret", "held").then(func(roles dependencyRoles) { roles.plant("child", "") })(t, rig, "HUSH")
-	moved := planting("issue")(t, rig, "MOVED")
-	apitest.SeedExec(t, rig.Database, "the child in the other project", `update issues set parent_key = $2 where key = $1`, hidden.key("child"), moved.key("issue"))
-	delegating := func(id, issue string) map[string]any {
-		return map[string]any{"id": id, "role": "implementer", "child_issue": issue}
-	}
-	moved.selects("issue", apitest.GraphTask("first", "dispatch://"+hidden.key("held")), delegating("bound", hidden.key("child")))
-	apitest.SeedExec(t, rig.Database, "the private project", `update projects set owner = 'alice', visibility = 'private' where key = $1`, hidden.project)
-	work := func(issues []string) (map[string]any, []any) {
-		var needs []string
-		var qualified []any
-		for _, issue := range issues {
-			needs = append(needs, "dispatch://"+issue)
-			qualified = append(qualified, map[string]any{"reference": "dispatch://" + issue, "issue": issue})
-		}
-		return apitest.GraphTask("work", needs...), qualified
-	}
-	for _, write := range []struct {
-		name, secret string
-		visible      []int
-		naming       func(visible []string, guess string) *http.Request
-	}{
-		{"a link beside a blocker that waits on 1,024 trees", hidden.key("secret"), []int{0}, func(visible []string, guess string) *http.Request {
-			return roles.as(roles.daemon(), http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), map[string]any{"blocked_by": []string{roles.key("blocker"), guess}})
-		}},
-		{"a link by a person beside a blocker that waits on 1,024 trees", hidden.key("secret"), []int{0}, func(visible []string, guess string) *http.Request {
-			return apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), map[string]any{"blocked_by": []string{roles.key("blocker"), guess}}, "bob")
-		}},
-		{"a plan", hidden.key("secret"), []int{1023, 1024}, func(visible []string, guess string) *http.Request {
-			task, _ := work(append(visible, guess))
-			return roles.planRequest("issue", 1, task)
-		}},
-		{"a plan that also delegates", hidden.key("secret"), []int{1023, 1024}, func(visible []string, guess string) *http.Request {
-			task, _ := work(visible)
-			return roles.planRequest("issue", 1, task, delegating("child", guess))
-		}},
-		{"a plan whose new task takes a need over", hidden.key("held"), []int{1024}, func(visible []string, guess string) *http.Request {
-			task, _ := work(append(visible, guess))
-			return moved.planRequest("issue", 2, task)
-		}},
-		{"a plan whose new task takes a child over", hidden.key("child"), []int{1024}, func(visible []string, guess string) *http.Request {
-			task, _ := work(visible)
-			return moved.planRequest("issue", 2, task, delegating("second", guess))
-		}},
-		{"an import", hidden.key("secret"), []int{1023, 1024}, func(visible []string, guess string) *http.Request {
-			task, qualified := work(append(visible, guess))
-			task["qualified_needs"] = qualified
-			return roles.importRequest("issue", task)
-		}},
-		{"an import that resolves no need", hidden.key("secret"), []int{0}, func(visible []string, guess string) *http.Request {
-			task, _ := work(append(visible, guess))
-			return roles.importRequest("issue", task)
-		}},
-	} {
-		for _, count := range write.visible {
-			t.Run(fmt.Sprintf("%s, with %d more issues, tells no private issue from a missing one", write.name, count), func(t *testing.T) {
-				visible := make([]string, count)
-				for i := range visible {
-					visible[i] = fmt.Sprintf("%s-%d", roles.project, 101+i)
-				}
-				var answers []string
-				for _, guess := range []string{write.secret, hidden.project + "-999"} {
-					answer := rig.Serve(write.naming(slices.Clone(visible), guess))
-					if answer.Code != http.StatusBadRequest || strings.Contains(answer.Body.String(), refusal) {
-						t.Errorf("the write that names %s answered %d %s", guess, answer.Code, answer.Body)
-					}
-					answers = append(answers, strings.ReplaceAll(answer.Body.String(), guess, "the guess"))
-				}
-				if answers[0] != answers[1] {
-					t.Errorf("a private issue answers\n%s\na missing one\n%s", answers[0], answers[1])
-				}
-			})
-		}
-	}
-	t.Run("an import by the daemon of another project", func(t *testing.T) {
-		task, _ := work([]string{roles.key("blocker")})
-		apitest.WantCode(t, rig.Serve(roles.importRequestBy(moved.daemon(), "issue", task)), "RUN_REPORT_FORBIDDEN")
+	t.Run("a state write at the limit whose child leaves for another tree while it counts", func(t *testing.T) {
+		roles.issues["closed child"], roles.issues["leaving child"] = roles.project+"-2101", roles.project+"-2102"
+		roles.set("closed child", closedIssue)
+		request := putting("parent", map[string]any{"state": "done", "unlink_children": true, "expected_sequence": roles.sequence("parent") + 1})(roles)
+		write := start(t, rig.Handler, request, func(sql string, _ []any) bool { return strings.Contains(sql, "dispatch-issue-dependencies-deployment") })
+		write.arrives(t)
+		moving(t, rig.Database)(roles.key("leaving child"), roles.key("later root"))
+		apitest.WantCode(t, write.answers(t), "ISSUE_CHANGED")
 	})
 }
 

@@ -354,6 +354,24 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 				t.Fatalf("trees = %d, want the 1024 that a write may lock", trees.Count())
 			}
 		},
+		"a write over the limit that reads other trees at each count is a conflict that names those alone": func(t *testing.T, g graph) {
+			g.exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
+				select 'LEG-' || n, 'LEG', n, 'n', 'todo', '{"kind":"user","id":"alice"}', 'U' || n from generate_series(1, 1028) n`)
+			keys := g.byLock(1028)
+			w := g.writer()
+			next := 1024
+			w.lock(Write{Shared: keys[:next], Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
+				next++
+				return holder.Hold(ctx, keys[next-1:next])
+			}})
+			got := testwait.Receive(t, "the write's answer", w.answered)
+			last := slices.Sorted(slices.Values(keys[1026:]))
+			conflict, ok := errors.AsType[*ConflictError](got.err)
+			if !ok || conflict.Rounds != 3 || !slices.Equal(conflict.Trees, last) || conflict.Needed != 1025 {
+				t.Fatalf("answer = %+v, %#v, want a conflict after 3 rounds that needed 1025 trees in the last and names %v", got.trees, got.err, last)
+			}
+			w.requireHeld(nil)
+		},
 		"a tree that the walk no longer reads counts no more towards the limit": func(t *testing.T, g graph) {
 			g.root("LEG-1", "LEG-2")
 			g.exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
