@@ -137,7 +137,8 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 // tenth of the base's mean, or below v1PairSmallMS for a list that fits in one block. A list that
 // does not pass is read once more, and that reading alone counts. The list of one priority is held
 // to the same rule on its full time. The lists of the largest priority are read again once one
-// project is private, when each answer hides that project's keys from its reader.
+// project is private: from then on the server judges each answer by its reader, who owns that
+// project and still sees every issue.
 //
 // It runs in the load test's Job alone (issue-list-run.sh v1-tenfold), which names the servers.
 //
