@@ -123,6 +123,7 @@ go_test(
         "workflow_task_spec_launch_approval_test.go",
         "workflow_task_stop_after_binding_test.go",
         "workflow_task_tester_report_test.go",
+        "workflow_task_tester_wait_notice_test.go",
         "workflow_task_text_test.go",
         "workflow_tasks_test.go",
     ],

@@ -2172,6 +2172,11 @@ var workerAloneWork = []workerAloneRow{
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
+	{job: jobTesterWaitNotices, unitTests: []string{
+		"TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce",
+		"TestATesterReportWithNoCheckSetToldTheArchitectNoneNamesItsChecks",
+		"TestATesterReportDecidedEarlyOrRetiredGetsNoWaitNotice",
+	}},
 }
 
 func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {

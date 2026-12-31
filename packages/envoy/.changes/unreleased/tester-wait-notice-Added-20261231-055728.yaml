@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Dispatch tells an issue's architect once when a tester report of a current launch still has no
+  decision ten minutes after Dispatch received it. The notice names the task, the receipt and the
+  applicable checks at the tested revision that have no decisive state, or says that no check set
+  names them yet. It decides nothing: the task stays in testing until the checks give a decision.
+  A decision before ten minutes, or a retired launch, sends no notice. The job `tester wait
+  notices` runs on each `worker` process without a lease, so a restart or a second process sends
+  no second notice.
+time: 2026-12-31T05:57:28Z
+custom:
+  Issue: tester-wait-notice
