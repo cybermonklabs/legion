@@ -1082,6 +1082,15 @@ func TestTwoCallersWhoseIDsHoldACredentialsFormStayTwo(t *testing.T) {
 				t.Errorf("%s, %s, is charged under the keys %v, want its own id", name, id, slices.Collect(maps.Keys(callers)))
 			}
 		}
+		shares := NewShares(metrics.New(), clocktest.New(testMinute))
+		refused := httptest.NewRequest(http.MethodGet, "/r", nil)
+		refused.RemoteAddr = id
+		Refused(httptest.NewRecorder(), refused, func(_ http.ResponseWriter, r *http.Request) {
+			TimingOf(r.Context()).AddDatabase(time.Second, 1)
+		}, shares)
+		if callers := shares.minutes[0].callers; callers[chargedCaller{chargeAddress, id}] == nil {
+			t.Errorf("a refused request from %s is charged under the keys %v, want its own address", id, slices.Collect(maps.Keys(callers)))
+		}
 	}
 }
 
@@ -1122,7 +1131,7 @@ func TestEachFieldThatACallerWritesIsMaskedBeforeItsCut(t *testing.T) {
 }
 
 func acrossTheCut(t *testing.T) string {
-	return strings.Repeat("a", fieldBytes-len(" "+credentialform.Mark)) + " " + credentialformtest.Planteds(t)[0].Text
+	return strings.Repeat("a", fieldBytes-len(" "+credentialform.Mark)) + " " + credentialformtest.Planteds(t)[0].Text + " tail"
 }
 
 func TestTheLineNamesThePagesBuild(t *testing.T) {
@@ -1998,6 +2007,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"edit_queue_wait_ms", number}, member{"edit_lock_wait_ms", number}, member{"edit_lock_held_ms", number},
 		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
 		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
+		member{"edit_operations", number}, member{"edit_document_bytes", number},
 	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
@@ -2107,12 +2117,14 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		logged := capture(t)
 		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			edit := StartEdit(r.Context())
+			edit.AskOperations(2)
 			edit.AwaitTurn()()
 			edit.ReadHistory(7)
 			edit.AwaitLock()(true)
 			edit.FoundDocument(true)
 			edit.Load()()
 			edit.AskServers()()
+			edit.WroteDocument(9)
 			edit.ReleaseLock()
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
 		check(t, line(t, logged), edited)

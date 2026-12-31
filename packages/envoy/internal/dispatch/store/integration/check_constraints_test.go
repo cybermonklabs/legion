@@ -52,9 +52,16 @@ func issueRoleRows() []storetest.CheckRow {
 }
 
 func resultRoleRows() []storetest.CheckRow {
-	accepted := true
-	return append(issueRoleRows(), storetest.CheckRow{
+	accepted, rule := true, time.Date(2026, 12, 2, 19, 20, 55, 0, time.UTC)
+	rows := append(issueRoleRows(), storetest.CheckRow{
 		Name: "''", Values: map[string]any{"role": ""}, Go: legionclaim.IsRole(""), Clause: &accepted,
+	})
+	for _, row := range rows {
+		row.Values["created_at"] = rule
+	}
+	return append(rows, storetest.CheckRow{
+		Name: "controller, on a result older than the rule", Values: map[string]any{"role": "controller", "created_at": rule.Add(-time.Second)},
+		Go: legionclaim.IsRole("controller"), Clause: &accepted,
 	})
 }
 
