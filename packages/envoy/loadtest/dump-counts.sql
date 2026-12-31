@@ -16,10 +16,9 @@
 --   dump_counts.version_ids     on: the last line also holds the ids of at most 20 versions whose text
 --                               cannot be read. The copy leaves it off.
 --
--- Three counts stop a copy. The scrub is not relied on for a project that is not public, whoever names
+-- Two counts stop a copy. The scrub is not relied on for a project that is not public, whoever names
 -- it, nor for an issue or a document that only its author may read, also where it was removed: its graph
--- node stays, in state gone. And the multiply breaks a packed version, one that is stored as its
--- difference from a later one. The other counts are reported. A project whose newest switch to private is not
+-- node stays, in state gone. The other counts are reported. A project whose newest switch to private is not
 -- cancelled is not public here, whatever its visibility says: the server hides it (store.HiddenProjectSQL).
 --
 -- A row is private by the rules of the scrub (copyIDSchema.private and PrivateScrubWhere in copyRules):
@@ -318,10 +317,7 @@ begin
         'leave them out of the dump, with every row that belongs to them'),
       (2, author_only -> 'issues_and_documents' <> '0', 'author_only_items',
         format('issues and documents that only their author may read, removed ones too: %s', author_only -> 'issues_and_documents'),
-        'leave them out of the dump, with every row that belongs to them'),
-      (3, packed > 0, 'packed_versions',
-        format('document versions that are stored packed: %s', packed),
-        'this program cannot multiply packed versions, so take a dump that holds none')
+        'leave them out of the dump, with every row that belongs to them')
     ) r (nth, refused, name, reason, repair)
    where r.refused;
   perform set_config('dump_counts.result', jsonb_build_object(
