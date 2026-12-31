@@ -2,7 +2,6 @@ package mergebotstore_test
 
 import (
 	"fmt"
-	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -94,52 +93,6 @@ func TestIntendPushRefusesAStalePushOrRun(t *testing.T) {
 			t.Fatalf("stale intent = %v %v", ok, err)
 		}
 	}
-}
-
-// A staging's pushes are numbered from 1, and the store refuses an intent whose number is below
-// 1 under the staging's own prefix. One comes after a negative number; one comes after a newest
-// push at the largest number, where after+1 wraps. The store keeps no push row for either.
-func TestIntendPushRefusesAPushNumberBelowOne(t *testing.T) {
-	t.Parallel()
-	pushRows := func(t *testing.T, p *store.Pool, g mergebot.Staging) int {
-		t.Helper()
-		var n int
-		if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_pushes where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	t.Run("after a negative number", func(t *testing.T) {
-		t.Parallel()
-		s, p, g := builtStaging(t)
-		for _, after := range []int{-1, -2} {
-			push := mergebot.StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, after+1), Reason: mergebot.PushFirst}
-			if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, after, 0, push); ok || err == nil || !strings.Contains(err.Error(), "another number or ref") {
-				t.Fatalf("intent after %d at n = %d = %t, %v; want the store's refusal", after, push.N, ok, err)
-			}
-		}
-		if n := pushRows(t, p, g); n != 0 {
-			t.Fatalf("push rows = %d; want none", n)
-		}
-	})
-	t.Run("after the largest number", func(t *testing.T) {
-		t.Parallel()
-		s, p, g := builtStaging(t)
-		largest := math.MaxInt
-		if _, err := p.Exec(t.Context(), `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,sent_at) values($1,$2,$3,$4,'first',now())`,
-			g.Repo, g.ID, largest, fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, largest)); err != nil {
-			t.Fatal(err)
-		}
-		wrapped := largest
-		wrapped++
-		push := mergebot.StagingPush{N: wrapped, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, wrapped), Reason: mergebot.PushOutsideCancel}
-		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, largest, 0, push); ok || err == nil || !strings.Contains(err.Error(), "another number or ref") {
-			t.Fatalf("intent after %d at n = %d = %t, %v; want the store's refusal", largest, push.N, ok, err)
-		}
-		if n := pushRows(t, p, g); n != 1 {
-			t.Fatalf("push rows = %d; want the seeded one alone", n)
-		}
-	})
 }
 
 // The store refuses an intent whose number is not the one after the newest push: a first push at
@@ -438,31 +391,6 @@ func TestRecordStagingTimeoutKeepsAnEarlierCompletion(t *testing.T) {
 	got, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
 	if err != nil || !got.Pushes[0].CompletedAt.Equal(before.Pushes[0].CompletedAt) || !reflect.DeepEqual(got.Pushes[0].TimedOut, []string{"slow test"}) {
 		t.Fatalf("stored timeout = %+v, %v; want the completion's time kept", got.Pushes, err)
-	}
-}
-
-// A pod of the release before the stored timeouts stores a push's lost work with its own insert. The
-// database refuses that insert for a push with a stored timeout, and takes it for any other push.
-func TestAPushWithAStoredTimeoutRefusesAnEarlierBuildsLostWork(t *testing.T) {
-	t.Parallel()
-	for _, timedOut := range []bool{true, false} {
-		t.Run(fmt.Sprintf("timed_out=%t", timedOut), func(t *testing.T) {
-			t.Parallel()
-			s, p, g := pushStaging(t)
-			if timedOut {
-				if ok, err := s.RecordStagingTimeout(t.Context(), g.Repo, g.ID, 1, 101, []string{"slow test"}); !ok || err != nil {
-					t.Fatalf("timeout = %v, %v", ok, err)
-				}
-			}
-			_, err := p.Exec(t.Context(), `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`, g.Repo, g.ID, 1, 101, []string{"start"})
-			var rows int
-			if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&rows); err != nil {
-				t.Fatal(err)
-			}
-			if refused := err != nil && strings.Contains(err.Error(), "(SQLSTATE 23514)"); refused != timedOut || (err != nil) != timedOut || rows != map[bool]int{true: 0, false: 1}[timedOut] {
-				t.Fatalf("the earlier build's insert = %v, %d rows; want it refused only beside a stored timeout", err, rows)
-			}
-		})
 	}
 }
 

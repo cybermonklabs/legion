@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (t *MergeBotTeller) MainFailureWriter(document string, lastPackageCommit func(context.Context, string, string, string) (string, error)) func(context.Context, mergebot.Staging, int, string, map[string]string) error {
@@ -142,12 +143,6 @@ func failureMarkdownCell(value string) string {
 }
 
 func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artifact, run, group, commit string, rows []mainFailureRow) error {
-	loaded, release, err := s.Deps.Docs.LoadBeforeLock(ctx, artifact.ID, true)
-	if err != nil {
-		return err
-	}
-	defer release()
-	ctx = loaded
 	text, token, err := s.Deps.Docs.TextWithToken(ctx, artifact.ID)
 	if err != nil {
 		return err
@@ -163,19 +158,20 @@ func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artif
 		return nil
 	}
 	owner := core.OwnerForArtifact(artifact)
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return s.RequireOpenOwner(ctx, tx, owner)
+	ctx, load := s.Deps.Docs.LoadBeforeLock(ctx, artifact.ID, *store.OwnerOf(artifact.IssueKey, &artifact.ID))
+	tx, err := s.BeginInTurnLoading(ctx, load, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.RequireOpenOwner(ctx, tx, owner); err != nil {
+			return err
+		}
+		if err := core.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
+			return err
+		}
+		return core.RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID)
 	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := core.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
-		return err
-	}
-	if err := core.RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
-		return err
-	}
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	actor := model.Actor{Kind: "system", ID: "merge-bot"}

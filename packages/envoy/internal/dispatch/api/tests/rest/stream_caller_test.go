@@ -160,7 +160,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		id := rig.Ask(apitest.RewriteQuestion)
 		rig.Rewrite(id)
 		apitest.WaitUntil(t, "the model's call, before which the run clears its draft", func() bool { return len(rig.RewriteRequests()) == 1 })
-		return stream{rig.Served, rig.Handler, "/api/v1/asks/" + id + "/rewrites/stream", running(rig.Served, `select finished_at is null from ask_rewrites where ask_id = $1::uuid`, id)}, id
+		return stream{rig.Served, rig.Handler, "/api/v2/asks/" + id + "/rewrites/stream", running(rig.Served, `select finished_at is null from ask_rewrites where ask_id = $1::uuid`, id)}, id
 	}
 	const runFrames = "select sequence, name, data from going_run_events"
 
@@ -173,7 +173,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		{"a definition's", func(t *testing.T, _ *atomic.Int64) stream {
 			hold, _ := apitest.HeldReply(t)
 			rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Rules: []modeltest.Rule{{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[]}`, Hold: hold}}}})
-			created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions",
+			created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
 				map[string]any{"ask_id": rig.Ask("The store keeps the deploy record."), "words": []string{"store"}}, "alice")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)

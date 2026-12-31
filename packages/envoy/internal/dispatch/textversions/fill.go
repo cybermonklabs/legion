@@ -57,8 +57,8 @@ const (
 	// stands below an id an observation saw: 1 s, doubling to 8 s (rereadBackoff). rereadFirst,
 	// the base, is how soon the fill reads again a horizon whose writer ends at once, so such a
 	// hold costs it about a second. rereadMax, the cap, bounds how long after the horizon passes
-	// an event the fill can take to write its rows, and what a horizon held for long costs, one
-	// pass every 8 s for as long as the writer stays open.
+	// an event the fill can take to write its rows where no signal reaches it, and what a horizon
+	// that stands still costs, one pass every 8 s for as long as the writer stays open.
 	rereadFirst = time.Second
 	rereadMax   = 8 * time.Second
 	// progressEvery bounds the fill's progress line while it catches up, and the spec vector
