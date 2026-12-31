@@ -128,9 +128,7 @@ func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) 
 	var run *relayRun
 	withHeldRelayFrame(t, rig, frames[0], func(frame *relayFrame) { run = frame.run })
 
-	expireReceiptWait(t, fake)
-	pause := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the unresponsive relay's pause backoff", pause)
+	pause := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	failed := failCreates(t, rig, sessionID, 1)
 	fake.Set(pause)
 	probe := standIn.receive(t, 1)
