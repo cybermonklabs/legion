@@ -2252,6 +2252,7 @@ The intake receiver sits in `INTAKE`, an account of its own with no JetStream: t
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
 The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
+Nothing crosses from `ROLE` to the live subject of a session: the role service's other login, `role-service` in `CLIENTS`, tells a session that mail waits.
 Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups` and `KV_envoy_role_outcomes` into `STORE`; no call of the six crosses into `CLIENTS`.
 While the hold is held, the operator may also purge each of the four streams, since a stream refuses a barrier as long as the one of an earlier hold is in it.
 

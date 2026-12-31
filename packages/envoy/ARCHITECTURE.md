@@ -1569,6 +1569,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   There the service writes no lease, since the listener keeps the holders of its roles itself.
   While the move of a group is not finished, no message of its roles ends by its age, since a copy can lie on the other side and be read there.
 
+- The push that tells a running holder of its mail leaves on the role service's login for calls (`natsgrant.RoleService`).
+  The login that writes the stores (`natsgrant.RoleStorage`) has no right on the live subject of a session.
+
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
   An answer counts only if it belongs to what was asked, by its subject or by the name of its stream (`bus.RefuseCrossed`).
@@ -1616,7 +1619,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A leader that is lost never answers what it was asked, and a write whose answer is lost may have landed; deletes can make a stream stand still for two seconds, so a shorter wait would fail calls for nothing.
   Each try is longer than the second for which a read asks again where a server answers that does not lead the stream (`bus.LeaderAsks`), so such a read ends after that second with that server's answer, and does not wait as if nobody had answered.
 
-- An engine lives on one NATS connection that never connects again by itself, and so does every answer.
+- An engine has its stores on one NATS connection that never connects again by itself, and every answer and every push leaves on another one.
   A bucket that was deleted and made again starts its revisions anew, so a write decided on the old one could land in the new one; and an answer that was judged before a project turned private may not go out on a later connection.
   So a new connection gets a new engine, which reads everything again, and it takes the requests before the hub ends the old one.
 

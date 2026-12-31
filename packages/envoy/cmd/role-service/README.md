@@ -68,8 +68,8 @@ A static user whose rules somebody writes by hand could do the same on any hub: 
 
 | Program | Entry | What it adds |
 | --- | --- | --- |
-| The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends over and answers them. |
-| The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, pushes to a holder, and wakes an agent. |
+| The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends over, answers them, and tells a holder that mail waits. |
+| The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, and wakes an agent. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
 | A Legion daemon | `daemon/-/-=<account>`. With `daemon/-/*` it cannot send. `daemon/-/-` also lets the daemon read the events of private projects only where they are its own. | It may send as `daemon`, `<project token>`, for each project of its account, once it has its row in `ENVOY_ROLE_TRUSTED_SCOPES` too. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs. |
@@ -119,6 +119,8 @@ Go back in the other order:
 ## Connections and stores
 
 The service connects to NATS with its token as the password: as the CONNECT user `role-service` where the requests come, and as `role-storage` to its stores.
+The push that tells a running holder of its mail leaves on the first of the two.
+A push that NATS refuses or loses costs no mail: the message stays in the role's mailbox, and the next minute pass pushes again.
 The hub ends each connection 10 minutes after its sign-in at the latest (`natsgrant.MailLoginLife`), whatever the token's expiry, and no connection is made again in place.
 The auth service gives that end by the time that the hub put on its request, so the clocks of the two need not agree.
 Once half of the time that the hub leaves is over, the service opens two new connections with an engine of their own, reads the waiting mail once, and takes the requests there.
