@@ -331,8 +331,20 @@ function createLink(): SessionLink {
   let startsForeignTurn = false
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
-  let wakeEvents: (() => void) | undefined
+  let oldestSessionId = ""
+  let nextEvent = Promise.withResolvers<void>()
   let connecting: Promise<boolean> | undefined
+
+  const announce = (): void => {
+    nextEvent.resolve()
+    nextEvent = Promise.withResolvers<void>()
+  }
+
+  const leaveQueue = (count: number): void => {
+    for (const event of queued.splice(0, count)) {
+      if (event.kind === "session-id") oldestSessionId = event.sessionId
+    }
+  }
 
   const sleep = async (ms: number, signal?: AbortSignal): Promise<boolean> => {
     let left = ms
@@ -370,7 +382,7 @@ function createLink(): SessionLink {
         finished = true
         connected = false
         queued.length = 0
-        wakeEvents?.()
+        announce()
         return undefined
       }
       return response.ok ? response.text : undefined
@@ -392,6 +404,13 @@ function createLink(): SessionLink {
     return body.link === MOD_HEALTH_MARKER
   }
 
+  const tellsSession = async (): Promise<boolean> => {
+    const sessionId = oldestSessionId
+    const body = { events: [{ kind: "session-id", sessionId }] } satisfies ModEventsBody
+    if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body))) === undefined) return false
+    return sessionId === oldestSessionId || (await tellsSession())
+  }
+
   const connect = (): Promise<boolean> => {
     if (connecting !== undefined) return connecting
     const { signal } = sessionOver
@@ -399,19 +418,23 @@ function createLink(): SessionLink {
     const attempt = async (): Promise<boolean> => {
       for (const delay of CONNECT_DELAYS_MS) {
         if (!isSearching()) return false
-        if (await probe()) {
+        if ((await probe()) && (await tellsSession())) {
           connected = !finished
           return connected
         }
         if (isSearching()) await sleep(delay, signal)
       }
-      connected = isSearching() && (await probe())
+      connected = isSearching() && (await probe()) && (await tellsSession())
       if (connected || !isSearching() || !isInteractive) return connected
       isAway = true
       let isSeen = false
-      while (!connected && isSearching() && (await sleep(AWAY_PROBE_MS, signal))) {
-        const isThere = await probe()
-        connected = isSeen && isThere
+      let isCutOff = false
+      while (!connected && isSearching()) {
+        const hasWaited = await sleep(AWAY_PROBE_MS, signal)
+        if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
+        isCutOff = !hasWaited
+        const isThere = isSearching() && (await probe())
+        connected = isSeen && isThere && (await tellsSession())
         isSeen = isThere
       }
       isAway = false
@@ -422,7 +445,7 @@ function createLink(): SessionLink {
       if (!ready) {
         finished = true
         queued.length = 0
-        wakeEvents?.()
+        announce()
       }
       return ready
     })
@@ -434,10 +457,7 @@ function createLink(): SessionLink {
       if (!connected && !(await connect())) return
       if (finished) return
       if (queued.length === 0) {
-        const waiting = Promise.withResolvers<void>()
-        wakeEvents = waiting.resolve
-        await waiting.promise
-        wakeEvents = undefined
+        await nextEvent.promise
         continue
       }
       const texts: string[] = []
@@ -448,7 +468,7 @@ function createLink(): SessionLink {
         if (texts.length > 0 && chars > MOD_POST_CHARS_MAX) break
         texts.push(text)
       }
-      queued.splice(0, texts.length)
+      leaveQueue(texts.length)
       if ((await fetch(MOD_ROUTE_EVENTS, `{"events":[${texts.join(",")}]}`)) === undefined) {
         connected = false
       }
@@ -475,8 +495,8 @@ function createLink(): SessionLink {
       last.index === event.index
     if (isNewerSnapshot) queued.pop()
     queued.push(event)
-    if (queued.length > EVENT_QUEUE_MAX) queued.splice(0, queued.length - EVENT_QUEUE_MAX)
-    wakeEvents?.()
+    if (queued.length > EVENT_QUEUE_MAX) leaveQueue(queued.length - EVENT_QUEUE_MAX)
+    announce()
   }
 
   const writer = createMessageWriter({
@@ -850,6 +870,7 @@ function createLink(): SessionLink {
       claudeVersion = version.version
       const sessionId = await engine.sessionId()
       currentSessionId = sessionId
+      oldestSessionId = sessionId
       const configDir = await engine.configDirectory()
       const resolved = resolveModSocketPath(sessionId, {
         XDG_RUNTIME_DIR: await engine.runtimeDirectory(),

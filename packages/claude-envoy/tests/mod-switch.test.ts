@@ -559,7 +559,7 @@ const NEXT_SESSION = "after-the-switch"
 const ANSWERED = { answer: "", durationMs: 1, isAborted: false, reason: "answer" } as const
 
 async function startWatched() {
-  const { clock, passes, waiting } = heldClock()
+  const { breaks, clock, passes, waiting } = heldClock()
   const answer = Promise.withResolvers<PromptSubmitResult>()
   let session = STARTED_SESSION
   const mod = await startMod({
@@ -587,6 +587,7 @@ async function startWatched() {
   return {
     ...mod,
     acts,
+    breaks,
     passes,
     waiting,
     drops: () => answer.resolve({ drop: "Another plugin dropped it." }),
@@ -629,6 +630,7 @@ interface Meanwhile {
 const switched = (reason: "clear" | "resume"): Meanwhile => ({
   happens: ({ switches }) => switches(reason),
   heard: [
+    { kind: "session-id", sessionId: STARTED_SESSION },
     { kind: "session-end", reason },
     { kind: "session-id", sessionId: NEXT_SESSION },
   ],
@@ -637,6 +639,19 @@ const switched = (reason: "clear" | "resume"): Meanwhile => ({
 const MEANWHILE: readonly (readonly [string, Meanwhile])[] = [
   ["a /clear", switched("clear")],
   ["a resume", switched("resume")],
+  [
+    "a /clear and more turns than the mod keeps",
+    {
+      async happens({ run, switches }) {
+        await switches("clear")
+        await loopTurns()
+        for (let turn = 0; turn < 2_048; turn += 1) {
+          await run("turn.start", { text: "go", turnId: `turn-${turn}` })
+        }
+      },
+      heard: [{ kind: "session-id", sessionId: NEXT_SESSION }],
+    },
+  ],
   [
     "a whole turn",
     {
@@ -703,6 +718,18 @@ test.each(MEANWHILE)(
   },
 )
 
+test("the next server hears of a /clear that only the server before it heard", async () => {
+  const { minuteWithoutServer, nextServer, server, starts, switches } = await startWatched()
+  await starts()
+  await switches("clear")
+  await until("the /clear at the first server", () => server.sessionId() === NEXT_SESSION)
+  await minuteWithoutServer()
+  const events = await nextServer()
+  expect(events.filter(({ kind }) => kind === "session-id")).toEqual([
+    { kind: "session-id", sessionId: NEXT_SESSION },
+  ])
+})
+
 test("a session that opens without a server and then writes for minutes tells the next server its start and its whole answer", async () => {
   const { minuteWithoutServer, nextServer, passes, request, run, server, starts } =
     await startWatched()
@@ -721,6 +748,7 @@ test("a session that opens without a server and then writes for minutes tells th
   const events = await nextServer()
   const kinds = events.map(({ kind }) => kind)
   expect(kinds.filter((kind) => kind !== "step" && kind !== "model")).toEqual([
+    "session-id",
     "hello",
     "turn-start",
     "turn-complete",
@@ -753,6 +781,54 @@ test.each([
     }).toEqual({ held: goesOn, looks: goesOn, waits: goesOn })
   },
 )
+
+test.each([
+  ["one wait is cut off", 1],
+  ["every wait ends at once", 0],
+] as const)("the mod goes on looking for its server where %s", async (_, waits) => {
+  const { acts, breaks, engine, minuteWithoutServer, nextServer, run, starts, waiting } =
+    await startWatched()
+  await starts()
+  await minuteWithoutServer()
+  const { sleep } = engine.clock
+  const { fetch } = engine.http
+  engine.http.fetch = async () => {
+    acts.looks += 1
+    await new Promise((resolve) => setImmediate(resolve))
+    throw new Error("no server is there")
+  }
+  if (waits === 0) engine.clock.sleep = rejects
+  breaks(0)
+  for (let round = 0; round < 3; round += 1) await loopTurns()
+  const { looks } = acts
+  await loopTurns()
+  expect({ looks: acts.looks - looks, waits: waiting() }).toEqual({ looks: 0, waits })
+  engine.clock.sleep = sleep
+  engine.http.fetch = fetch
+  await run("turn.start", { text: "go", turnId: "turn" })
+  const events = await nextServer()
+  expect(events.filter(({ kind }) => kind === "turn-start")).toHaveLength(1)
+})
+
+test("a server that does not answer one post hears of its session once", async () => {
+  const { directory, engine, events, run } = await startMod()
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await until("the start of the session", () => events.some(({ kind }) => kind === "hello"))
+  const { fetch } = engine.http
+  let isLost = false
+  engine.http.fetch = async (url, init) => {
+    if (isLost || !url.endsWith(MOD_ROUTE_EVENTS)) return await fetch(url, init)
+    isLost = true
+    throw new Error("the server does not answer")
+  }
+  await run("turn.start", { text: "go", turnId: "lost" })
+  await until("the lost post", () => isLost)
+  await run("turn.start", { text: "go", turnId: "heard" })
+  await until("the turn after it", () =>
+    events.some((event) => event.kind === "turn-start" && event.turnId === "heard"),
+  )
+  expect(events.filter(({ kind }) => kind === "session-id")).toHaveLength(1)
+})
 
 interface SendOptions {
   readonly hasRecord?: boolean

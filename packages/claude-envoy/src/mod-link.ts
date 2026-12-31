@@ -411,6 +411,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
         return
       }
       for (const event of events) {
+        if (event.kind === "session-id" && event.sessionId === reportedSessionId) continue
         if (event.kind === "hello" || event.kind === "session-id") reportSessionId(event.sessionId)
         if (event.kind === "turn-complete") turnEnded()
         stream.push(event)

@@ -1203,11 +1203,18 @@ An event over the limit alone goes without the bytes of its pictures and documen
 An event that is still over the limit keeps the first 65,536 and the last 1,024 characters of each long text, with the count of the characters left out between them.
 If even that is too large, the event carries one text that names its size.
 Both workers share one reconnect attempt.
-After about half a minute without a server a person's words enter the conversation without waiting for a record.
+Words that a person types in the terminal need no record, so they enter the conversation with or without a server.
+They wait only while the mod writes a held message again, and without a server for about half a minute at most.
+The line of a message from Dispatch or Envoy waits until the server answers that it may enter.
+After about half a minute without a server a fixed text enters in place of its words, and the mod or the next server brings the message again (`UNSAVED_ROW`).
+For a guarded Send that text says that the session could not take the message (`UNTAKEN_ROW`).
 In a terminal the mod then looks for a server every 5 s (`AWAY_PROBE_MS`), since a person can start the plugin's server again at any time.
 Its events wait for that server in order, the newest 2,048 of them (`EVENT_QUEUE_MAX`).
 While no server is there, a new snapshot of a step takes the place of the one queued just before it, so a long answer pushes nothing else out.
 It takes a server that it finds twice in a row, so a server of another Claude Code process on the same session goes to the mod of that process first.
+A wait that is cut off does not end the search: the mod looks and waits again, and after two such waits in a row it looks again only at the session's next event.
+Each new connection begins with a `session-id` event that names the session of the oldest waiting event, or the current session where none waits, since the server can be new and the event of a `/clear` can be gone.
+A server leaves out a `session-id` that names the session it already has.
 A headless session stops looking and drops its queued events, since a wait of the mod could hold its exit.
 The end of a session stops the search and its wait at once; a `/clear` or a resume goes on with it.
 What the mod gives back names the token of each delivery (`tokens`), so a server that started since then does not take it for its own delivery of the same message.
