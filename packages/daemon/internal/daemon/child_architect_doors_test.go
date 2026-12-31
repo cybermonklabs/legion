@@ -912,7 +912,9 @@ func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
 // workflow read of its own moment, as the daemon's owed-pass and rank loops do. The task-native rig
 // pays each owed pass as the daemon's owed-pass loop does (applyOwedAdmissionPass), which checks
 // each reserved slot with Dispatch before admission grants it. It then delivers the notifications of
-// the daemon's own writes through the task issue queue, and settles again until none is left.
+// the daemon's own writes through the task issue queue, and settles again until no notification and
+// no owed pass is left: an answered rank ask can owe the pass that checks a reserved slot, and the
+// daemon's owed-pass loop pays it at once.
 func (r *childArchitectRig) settle() {
 	r.t.Helper()
 	ctx := pg.Worker(r.ctx, pg.ClassSupervise)
@@ -926,7 +928,8 @@ func (r *childArchitectRig) settle() {
 			r.t.Fatal(err)
 		}
 		hints := r.board.takeNotified()
-		if len(hints) == 0 {
+		owed, paid, _ := r.admission.OwedPasses()
+		if len(hints) == 0 && (!r.taskNative || owed <= paid) {
 			return
 		}
 		for _, hint := range hints {
