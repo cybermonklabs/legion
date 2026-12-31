@@ -694,6 +694,9 @@ func (s *server) planMessageReply(
 	ctx context.Context, tx pgx.Tx, who model.Actor, message model.Message, body string, inReplyToBlock, quote *string, occurrence *int,
 ) (messageReplyPlan, error) {
 	plan := messageReplyPlan{body: body}
+	if message.DeletedAt != nil {
+		return plan, nil
+	}
 	if inReplyToBlock != nil {
 		repair, block, err := s.PlanReplyBlock(ctx, tx, who, core.AnsweredMessage(message.ID), *inReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, quote, occurrence)
 		if err != nil {
@@ -796,7 +799,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil); err != nil {
+	if err := deletedMessageReplyRefusal(r.Context(), tx, message, input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -873,7 +876,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, texttrees.Wanted(r))
+		read, posted, err := s.replyAfterAnswer(r.Context(), tx, message, answer, actor, input.Body != nil && followUp, plan, texttrees.Wanted(r))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -976,6 +979,22 @@ func replyInputRefusal(input messageReplyInput, body bool) error {
 	return nil
 }
 
+func deletedMessageReplyRefusal(ctx context.Context, q core.Queryer, message model.Message, input messageReplyInput) error {
+	if message.DeletedAt == nil {
+		return nil
+	}
+	var stored bool
+	if err := q.QueryRow(ctx, `
+		select exists (
+			select from message_deliveries
+			where message_id = $1 and attempt = $2::bigint and (reply_id is not null or $3 and state = 'failed')
+		)
+	`, message.ID, input.Attempt, input.Error != nil).Scan(&stored); err != nil {
+		return err
+	}
+	return core.WithdrawnMessageRefusal(!stored)
+}
+
 func deliveryReplyRefusal(actor model.Actor, attempt int, body, failure bool) error {
 	if actor.Kind != "session" || body == failure {
 		return core.Errorf(apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
@@ -1065,27 +1084,31 @@ func (s *server) keptMessageReplier(ctx context.Context, messageID string, attem
 	return s.keptRoleHolder(ctx, core.MessageTarget(target))
 }
 
-func (s *server) replyAfterAnswer(
-	ctx context.Context, tx pgx.Tx, answer model.Message, actor model.Actor, post bool,
-	plan messageReplyPlan, trees bool,
-) (core.ReplyRead, *model.Event, error) {
-	if !post {
-		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(answer, trees), Duplicate: true}, nil, nil
-	}
-	if err := core.WithdrawnMessageRefusal(answer.DeletedAt != nil); err != nil {
-		return core.ReplyRead{}, nil, err
-	}
-	posted, err := core.ScanMessage(tx.QueryRow(ctx, `
+func postedUnderAnswer(ctx context.Context, q core.Queryer, answer model.Message, actor model.Actor, body string) (model.Message, error) {
+	return core.ScanMessage(q.QueryRow(ctx, `
 		select `+core.MessageColumns+`
 		from messages
 		where (id = $1 or in_reply_to = $1) and body = $2
 		  and author->>'kind' = 'session' and author->>'id' = $3
 		order by created_at desc limit 1
-	`, answer.ID, plan.body, actor.ID))
+	`, answer.ID, body, actor.ID))
+}
+
+func (s *server) replyAfterAnswer(
+	ctx context.Context, tx pgx.Tx, message, answer model.Message, actor model.Actor, post bool,
+	plan messageReplyPlan, trees bool,
+) (core.ReplyRead, *model.Event, error) {
+	if !post {
+		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(answer, trees), Duplicate: true}, nil, nil
+	}
+	posted, err := postedUnderAnswer(ctx, tx, answer, actor, plan.body)
 	if err == nil {
 		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(posted, trees), Duplicate: true}, nil, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
+		return core.ReplyRead{}, nil, err
+	}
+	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil || answer.DeletedAt != nil); err != nil {
 		return core.ReplyRead{}, nil, err
 	}
 	followUpReply, event, err := s.insertSessionReply(ctx, tx, answer, actor, plan)
