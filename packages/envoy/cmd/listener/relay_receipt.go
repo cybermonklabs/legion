@@ -86,9 +86,8 @@ func (m *sessionRelays) settleControllerFeedReceipt(parent context.Context, fram
 	m.logger.Warn("listener could not store a controller feed receipt; the consumer will deliver the feed again",
 		slog.String("role", frame.feed.Role), slog.Int64("event_id", frame.feed.EventID),
 		slog.String("holder", frame.run.sessionID), slog.Any("error", err))
-	delay := relayNakDelayFor(m.nakDelay, frame.delivered)
-	m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
-	return m.clk().Now().Add(delay)
+	m.acknowledgeAnswered(frame)
+	return time.Time{}
 }
 
 func (m *sessionRelays) answerConsumer(frame *relayFrame, reply string, err error) {
