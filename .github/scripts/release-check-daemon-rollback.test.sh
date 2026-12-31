@@ -180,7 +180,7 @@ LEGION_TEST_PG_DSN='' DOCKER_RM_FAILS=1 WANT_DOCKER=$docker_calls expect 'a pass
   $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
 
 # The case fails unless the check exits with the status, prints exactly one no-verdict line and exactly one ::error::
-# line, each naming the reason, and runs the checker as WANT_CALLS says (by default, not at all).
+# line (no other annotation), each naming the reason, and runs the checker as WANT_CALLS says (by default, not at all).
 expect_no_verdict() {
   local name=$1 want_status=$2 reason=$3 lines errors calls
   shift 3
@@ -192,14 +192,14 @@ expect_no_verdict() {
     failures=$((failures + 1))
   fi
   lines=$(awk -v prefix="$no_verdict" 'index($0, prefix) == 1' "$work/output")
-  errors=$(awk -v prefix="::error::$no_verdict" 'index($0, prefix) == 1' "$work/output")
+  errors=$(awk 'index($0, "::error::") == 1' "$work/output")
   if [[ -z $lines || $lines == *$'\n'* || $lines != *"$reason"* ]]; then
     printf 'FAIL %s: the output lacks exactly one line that starts %q and names %q\n%s\n' \
       "$name" "$no_verdict" "$reason" "$(<"$work/output")"
     failures=$((failures + 1))
   fi
-  if [[ -z $errors || $errors == *$'\n'* || $errors != *"$reason"* ]]; then
-    printf 'FAIL %s: the output lacks exactly one ::error:: annotation that says the check gave no verdict and names %q\n%s\n' \
+  if [[ -z $errors || $errors == *$'\n'* || $errors != "::error::$no_verdict"* || $errors != *"$reason"* ]]; then
+    printf 'FAIL %s: the output does not have exactly one ::error:: annotation, one that says the check gave no verdict and names %q\n%s\n' \
       "$name" "$reason" "$(<"$work/output")"
     failures=$((failures + 1))
   fi
@@ -238,10 +238,16 @@ RM_FAILS=1 GO_BUILD_FAILS=7 expect_no_verdict 'a checker build that fails with s
   'go -C "$root" build -o' 1.0.0 "$head" ''
 status=0
 (cd "$repo" && GO_BUILD_FAILS=7 TMPDIR=$work/tmp bash "$script" 1.0.0 "$head" '' >&-) 2> "$work/output" || status=$?
+leftover=$(ls -A "$work/tmp")
 rm -rf -- "$work/tmp" && mkdir "$work/tmp"
 if [[ $status != 7 ]]; then
   printf 'FAIL a checker build that fails with status 7, with standard output closed: the wrapper exited %s, want 7\n%s\n' \
     "$status" "$(<"$work/output")"
+  failures=$((failures + 1))
+fi
+if [[ -n $leftover ]]; then
+  printf 'FAIL a checker build that fails with status 7, with standard output closed: the check left %s in its TMPDIR\n' \
+    "$leftover"
   failures=$((failures + 1))
 fi
 
