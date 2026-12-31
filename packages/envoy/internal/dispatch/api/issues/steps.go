@@ -406,8 +406,11 @@ func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks
 		return nil, nil
 	}
 
-	q := s.Deps.Store.Pool
-	rows, err := q.Query(ctx, stepConversationRoots, sessions, access.VisibilityArgument(viewer))
+	roots := seenStepConversationRoots
+	if access.SeesEveryRow(viewer) {
+		roots = everyStepConversationRoots
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read recorded conversations: %w", err)
 	}
@@ -506,15 +509,27 @@ func (s *Server) sessionsWithReadableContent(ctx context.Context, viewer model.V
 	return readable, nil
 }
 
-// Match the two root sources and their project visibility in agentConversationRootsCTE.
-var stepConversationRoots = `
+// The roots that Steps counts are the roots that the conversation page lists
+// (agentConversationRoots in api/conversations): the same two sources, the roots targeted at the
+// session and the roots that one of its deliveries names, each passed by
+// core.AgentConversationRootClause for the same kind of viewer. So a session with a root is named
+// with no further check, and the page shows the reader that root.
+var (
+	everyStepConversationRoots = stepConversationRoots(true)
+	seenStepConversationRoots  = stepConversationRoots(false)
+)
+
+func stepConversationRoots(seesEveryRow bool) string {
+	readable := core.AgentConversationRootClause(seesEveryRow, "m", "session.id", "$2")
+	return `
 	select session.id, exists (
 		select from messages m
 		where m.in_reply_to is null and m.target = 'session:' || session.id
-		  and (m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$2") + `)
+		  and ` + readable + `
 	) or exists (
 		select from message_deliveries d join messages m on m.id = d.message_id
 		where d.session_id = session.id and m.in_reply_to is null
-		  and (m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$2") + `)
+		  and ` + readable + `
 	)
 	from (select distinct id from unnest($1::text[]) session(id)) session`
+}
