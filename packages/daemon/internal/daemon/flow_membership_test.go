@@ -66,6 +66,15 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.seedPhase("FP-11", phase.Implementing)
 	state, _ := settled(t, p.d, "FP-11 holds its slot before the link", func(state api.State) bool { return holdsSlot(state, "FP-11") })
 	committed := *state.Issues["FP-11"].Slot
+	slotWriter := func() string {
+		t.Helper()
+		var writer string
+		if err := p.st.Pool().QueryRow(t.Context(), `select xmin::text from slots where issue = $1`, "FP-11").Scan(&writer); err != nil {
+			t.Fatalf("read the grant transaction of FP-11: %v", err)
+		}
+		return writer
+	}
+	committedBy := slotWriter()
 	keepsSlot := func(when string) {
 		t.Helper()
 		state, body := settled(t, p.d, "FP-11 "+when, func(api.State) bool { return true })
@@ -73,6 +82,9 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		if !holdsSlot(state, "FP-11") || slot.Index != committed.Index || !slot.AdmittedAt.Equal(committed.AdmittedAt) {
 			t.Fatalf("FP-11 %s shows slot %+v, active = %v; want slot %d admitted at %s: a slot reserves capacity for its issue "+
 				"through its waits\nstate %s", when, slot, state.Admission.Active, committed.Index, committed.AdmittedAt.Format(time.RFC3339Nano), body)
+		}
+		if got := slotWriter(); got != committedBy {
+			t.Fatalf("FP-11's slot row was written again %s by transaction %s, want the original grant %s", when, got, committedBy)
 		}
 		if waits, listed := blockedOn(state, "FP-11"); listed {
 			t.Fatalf("FP-11 %s holds its slot and the state lists it blocked by %v\nstate %s", when, waits, body)
