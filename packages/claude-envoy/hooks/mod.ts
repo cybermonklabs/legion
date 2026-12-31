@@ -396,8 +396,10 @@ function createLink(): SessionLink {
         connected = false
         return undefined
       }
+      if (!response.ok) console.error('PROBE status', route, response.status)
       return response.ok ? response.text : undefined
-    } catch {
+    } catch (error) {
+      console.error('PROBE failed', route, String(error))
       return undefined
     }
   }
