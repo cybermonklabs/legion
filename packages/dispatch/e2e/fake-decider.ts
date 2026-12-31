@@ -30,7 +30,6 @@ const usual = ["unchanged", "open", "any", "none", "same"];
 const LINE_NOULS: Readonly<Record<string, readonly string[]>> = {
   acts: ["do", "file"],
   finds: ["search"],
-  phrased: ["ask", "do", "file"],
 };
 
 function lineWanted(): string {
@@ -56,7 +55,9 @@ function decide(id: string, question: WireQuestion): Record<string, unknown> {
   const picked =
     id === "wants"
       ? lineWanted()
-      : (decisions.picks[id] ?? decisions.picks[`${id.split(":")[0]}:*`]);
+      : (decisions.picks[id] ??
+        decisions.picks[`${id.split(":")[0]}:*`] ??
+        (id === "written" ? (lineWanted() === "search" ? "name" : "asks") : undefined));
   const choice =
     picked !== undefined && options.includes(picked)
       ? picked
