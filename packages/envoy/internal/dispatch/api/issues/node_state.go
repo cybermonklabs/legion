@@ -129,6 +129,12 @@ type nodeStateWritten struct {
 	Previous string            `json:"previous" enum:"live,gone,proposed,settled,overtaken"`
 }
 
+func (written *nodeStateWritten) nodes() []string {
+	return []string{written.Node.Address}
+}
+
+var authorizeStoredNodeState = core.AuthorizeStoredGraphNodes((*nodeStateWritten).nodes)
+
 func stateWritten(target stateTarget, node graphstore.Node, previous string) nodeStateWritten {
 	return nodeStateWritten{
 		Node:     core.ReasoningEnd{Address: target.address, Kind: target.kind, State: node.State, Visibility: node.Visibility},

@@ -70,6 +70,10 @@ func (finding *lensFinding) shape(reader *texttrees.Reader) {
 	finding.texts(reader.Text)
 }
 
+func (finding *lensFinding) nodes() []string {
+	return []string{finding.Address, finding.Lens}
+}
+
 type lensInvoked struct {
 	Address     string                   `json:"address"`
 	ID          string                   `json:"id"`
@@ -95,6 +99,20 @@ func (lens *lensInvoked) texts(visit core.TextVisit) {
 func (lens *lensInvoked) shape(reader *texttrees.Reader) {
 	lens.texts(reader.Text)
 }
+
+func (lens *lensInvoked) nodes() []string {
+	nodes := make([]string, 0, 4+2*len(lens.Findings))
+	nodes = append(nodes, lens.Address, refs.StoreRef(graphstore.KindLensKind, lens.Kind), lens.On)
+	if lens.TriggeredBy != nil {
+		nodes = append(nodes, *lens.TriggeredBy)
+	}
+	for index := range lens.Findings {
+		nodes = append(nodes, lens.Findings[index].Address, lens.Findings[index].Lens)
+	}
+	return nodes
+}
+
+var authorizeStoredLensInvocation = core.AuthorizeStoredGraphNodes((*lensInvoked).nodes)
 
 func newFinding(lens, visibility, text string) core.ReasoningNode {
 	id := graphstore.FindingID(lens, uuid.NewString())
@@ -341,6 +359,11 @@ type riskWritten struct {
 	CreatedAt      time.Time             `json:"created_at"`
 	State          string                `json:"state" enum:"live,gone,proposed,settled,overtaken"`
 	Visibility     string                `json:"visibility" enum:"project,author"`
+}
+
+func (risk *riskWritten) nodes() []string {
+	nodes := make([]string, 0, 2+len(risk.PreventedBy))
+	return append(append(nodes, risk.Address, risk.Lens), risk.PreventedBy...)
 }
 
 func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {

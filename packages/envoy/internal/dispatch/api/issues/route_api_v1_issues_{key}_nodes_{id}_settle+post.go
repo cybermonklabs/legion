@@ -22,4 +22,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusOK, Response: nodeStateWritten{}, Request: core.ActorInput{}, OptionalRequest: true,
 		Refusals: []core.RouteAnswer{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},
 	},
+	AuthorizeStoredSuccess: authorizeStoredNodeState,
 })

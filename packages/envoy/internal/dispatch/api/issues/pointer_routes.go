@@ -36,6 +36,13 @@ type pointerWritten struct {
 	From   *core.ReasoningEnd `json:"from"`
 }
 
+func (pointer *pointerWritten) nodes() []string {
+	if pointer.From == nil {
+		return []string{pointer.Node.Address, pointer.To.Address}
+	}
+	return []string{pointer.Node.Address, pointer.To.Address, pointer.From.Address}
+}
+
 func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, core.StoredEnd, error) {
 	if kind == graphstore.TupleHasKind {
 		node, err := core.LensKindNamed(ctx, q, who, address)

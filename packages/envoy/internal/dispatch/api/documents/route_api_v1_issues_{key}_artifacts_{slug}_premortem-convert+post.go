@@ -21,4 +21,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusOK, Response: PremortemReport{}, Request: PremortemConvertInput{},
 		Refusals: []core.RouteAnswer{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},
 	},
+	AuthorizeStoredSuccess: core.AuthorizeStoredGraphNodes((*PremortemReport).nodes),
 })

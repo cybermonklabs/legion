@@ -81,6 +81,28 @@ func (report *PremortemReport) shape(reader *texttrees.Reader) {
 	report.texts(reader.Text)
 }
 
+func (report *PremortemReport) nodes() []string {
+	size := 5
+	for index := range report.Risks {
+		size += 1 + len(report.Risks[index].PreventedBy)
+	}
+	nodes := make([]string, 0, size)
+	nodes = append(nodes, report.Document.Address, refs.StoreRef(graphstore.KindLensKind, report.Lens.Kind), report.Lens.On)
+	if report.Document.MovedTo != nil {
+		nodes = append(nodes, *report.Document.MovedTo)
+	}
+	if report.Lens.Address != nil {
+		nodes = append(nodes, *report.Lens.Address)
+	}
+	for index := range report.Risks {
+		if address := report.Risks[index].Address; address != nil {
+			nodes = append(nodes, *address)
+		}
+		nodes = append(nodes, report.Risks[index].PreventedBy...)
+	}
+	return nodes
+}
+
 type PremortemMapError struct {
 	Entry   int
 	Risk    int

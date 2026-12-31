@@ -178,6 +178,7 @@ go_library(
         "going_routes.go",
         "going_run_stream.go",
         "graph_reader.go",
+        "graph_stored_answers.go",
         "handler_errors.go",
         "handoffs.go",
         "hidden_rows.go",

@@ -92,6 +92,10 @@ func (constraint *constraintRead) shape(reader *texttrees.Reader) {
 	constraint.texts(reader.Text)
 }
 
+func (constraint *constraintRead) nodes() []string {
+	return []string{constraint.Address}
+}
+
 type issueConstraints struct {
 	Issue       string           `json:"issue"`
 	Constraints []constraintRead `json:"constraints"`
