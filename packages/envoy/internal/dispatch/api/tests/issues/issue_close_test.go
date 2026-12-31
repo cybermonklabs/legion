@@ -1280,6 +1280,30 @@ func TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose(t *testing.T) {
 	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
+// Check c names the issue's own branch, where task a works. a does not merge separately: b needs
+// and attests it, and only b merges, from its own branch. No pull request is ever on c's branch, so
+// after b merges with the other check passing, the close still waits for c.
+func TestABranchCheckWhoseBranchDoesNotMergeHoldsTheClose(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLBE")
+	rig.ApproveVerification(t, apitest.CiCheckBlock("c", `branches="legion/`+rig.Issue+`"`)+"\n"+apitest.CiCheckBlock("whole", apitest.CiCheckOrdinary))
+	plan := map[string]any{"tasks": []any{
+		apitest.CloseTask("a", nil),
+		apitest.CloseTask("b", map[string]any{"needs": []string{"a"}, "attests": []string{"a"}, "merges": true}),
+	}}
+	apitest.WantStatus(t, "select b as a's only merge", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
+	rig.SeedAttempt(t, "b", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
+	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 70, apitest.HeadCommit, rig.Issue, "main", apitest.MergeCommit)
+	apitest.SeedExec(t, rig.Database, "name b's branch", `update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`,
+		apitest.CloseRepo, 70, "legion/"+rig.Issue+".b")
+	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, 70)
+	rig.Record(t, "whole", "pass", apitest.HeadCommit)
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "c")
+	if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 1 || !slices.Equal(state.Blockers[0].Keys, []string{"c"}) {
+		t.Fatalf("verified close blockers = %+v; want only c, whose branch no pull request is on", state.Blockers)
+	}
+}
+
 func TestAVerifiedCloseRefusesACheckWithNoStandingPass(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLN")
