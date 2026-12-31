@@ -57,7 +57,7 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	})
 	t.Run("the turn's re-read of one issue", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{key: boardIssue(key, "in_progress", 7, labels, rank)}}, 1)
+		w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true, issues: map[string]map[string]any{key: boardIssue(key, "in_progress", 7, labels, rank)}}, 1)
 		seedWaitingRoot(t, pool, "CAPTURE-1", "A")
 		seedTickMirror(t, pool, "CAPTURE-1", "todo", 1, key)
 		seedTickMirror(t, pool, key, "todo", 1)
@@ -155,7 +155,7 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 	})
 	t.Run("the turn's re-read", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{
+		w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true, issues: map[string]map[string]any{
 			blocker: boardIssue(blocker, "in_progress", 7, []string{"legion"}, "B", other),
 		}}, 1)
 		seedWaitingRoot(t, pool, waiter, "A")

@@ -57,7 +57,7 @@ func TestAControllerTickCannotStartARootFromAnIncompleteRecoveryMirror(t *testin
 	t.Parallel()
 	const root, first, second = "CAPTURE-100", "CAPTURE-101", "CAPTURE-102"
 	pool := isolatedOutboxPool(t)
-	w := copyRuntime(t, pool, &copyBoard{}, 1)
+	w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true}, 1)
 	w.consumers = bootClaimConsumers(t, pool)
 	seedWaitingRoot(t, pool, root, "A")
 	seedTickMirror(t, pool, root, "todo", 1, first, second)
