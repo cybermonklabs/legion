@@ -17,8 +17,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"With no check-in, the body names thread_id and session_id and the write turns one on (201): the caller becomes " +
 			"its owner and takes part in the thread with nothing unread, and a check-in with no prompt or interval_hours " +
 			"takes the default prompt and comes every 2 hours. With a check-in, only its owner writes; anyone else is 403 " +
-			"CHECK_IN_NOT_OWNER, also a person whose turn-on another person's turn-on at the same moment beat; the body is " +
-			"checked first, so a body that is 400 for the owner is 400 for anyone else too. A thread_id " +
+			"CHECK_IN_NOT_OWNER, also a person whose turn-on another person's turn-on at the same moment beat. Dispatch " +
+			"checks the body before the owner, so a body that is 400 CHECK_IN_INPUT for the owner is 400 CHECK_IN_INPUT " +
+			"for anyone else too, and checks thread_id after the owner, so a thread_id that is 400 CHECK_IN_THREAD_KIND " +
+			"for the owner is 403 CHECK_IN_NOT_OWNER for anyone else. A thread_id " +
 			"of another thread moves the check-in (201): the check-in of the old thread is removed and keeps its reminders " +
 			"there, and a new one starts in the new thread with the session, prompt, interval_hours and state the body " +
 			"gives, else the old ones, its next due time one interval after the move, and no former reminder counted " +

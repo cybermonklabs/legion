@@ -9,13 +9,15 @@ body: |-
   with the default prompt and a two-hour interval unless the body names others; with the same route
   its owner changes its agent, prompt or interval, pauses or resumes it, or moves it to another
   thread of the issue, which removes the old check-in and starts a new one. The owner removes it with
-  `DELETE /api/v2/issues/{key}/check-in`, and a delete of the thread's first comment removes it too.
-  Agents change nothing. The session a check-in names reads its check-ins with `GET
+  `DELETE /api/v2/issues/{key}/check-in`. No agent uses the routes that turn on, change or remove a
+  check-in. A delete of the thread's first comment removes the check-in, also when the agent that
+  wrote that comment deletes it, and a takeover of the issue's claim moves the check-in to the new
+  session. The session a check-in names reads its check-ins with `GET
   /api/v2/agents/{session_id}/check-ins` and records each reminder with `POST
   /api/v2/check-ins/{id}/reminders`, which starts the next interval and writes no comment. The
   record's answer carries `reminder.message`, the whole text for the agent, which Dispatch composes;
-  the reminder stores the prompt alone as its `text`, which the thread shows. A takeover of the
-  issue's claim moves its check-in to the new session, and a reopen starts a new interval.
+  the reminder stores the prompt alone as its `text`, which the thread shows. A reopen of the issue
+  starts a new interval.
   `check_in.changed` reaches only the session that the check-in names and the session that it named
   before, as a direct copy on no topic of the issue. `check_in.reminded` reaches no session and no
   person, and is a record of the issue that no issue owns (`issue_key` null, `payload.issue`), so a
