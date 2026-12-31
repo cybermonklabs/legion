@@ -285,6 +285,7 @@ go_test(
         "intake_head_write_test.go",
         "intake_headers_test.go",
         "intake_hold_test.go",
+        "intake_keyed_hooks_test.go",
         "intake_keyed_test.go",
         "intake_lapse_timer_test.go",
         "intake_lost_durable_test.go",
