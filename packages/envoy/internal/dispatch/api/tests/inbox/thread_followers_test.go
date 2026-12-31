@@ -370,6 +370,26 @@ func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t 
 	})
 }
 
+func TestTheRefusalOfAnAsksThreadNamesAnAddressThatTakesASlashInTheSessionsID(t *testing.T) {
+	t.Parallel()
+	onEachFollowVersion(t, func(t *testing.T, version string) {
+		f := testserver.NewAnswersFixture(t)
+		askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
+		askReply := f.Comment(t, map[string]any{"body": "Which pool size?", "ask_id": askID}, "alice")
+		const session = "/followers/run-holds%2Fexample"
+		remedy := version + "/asks/" + askID + session
+		for _, method := range []string{http.MethodPut, http.MethodDelete} {
+			refused := apitest.DispatchRequest(t, f.Handler, method, version+"/comments/"+askReply+session, nil, "alice")
+			if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), method+" "+remedy+")") {
+				t.Errorf("%s: status=%d body=%s, want 409 that names %s %s", method, refused.Code, refused.Body.String(), method, remedy)
+			}
+			if followed := apitest.DispatchRequest(t, f.Handler, method, remedy, nil, "alice"); followed.Code >= http.StatusBadRequest {
+				t.Errorf("%s %s: status=%d body=%s, want it to work", method, remedy, followed.Code, followed.Body.String())
+			}
+		}
+	})
+}
+
 func TestAThreadFollowOfACommentItsCallerCannotReadAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	onEachFollowVersion(t, func(t *testing.T, version string) {

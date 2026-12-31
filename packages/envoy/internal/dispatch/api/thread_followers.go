@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -171,7 +172,7 @@ func followableThread(ctx context.Context, q core.Queryer, version core.ApiVersi
 		}
 		return "", core.Errorf(apicode.AskThread,
 			"comment %s is in the thread of ask %s, which is the ask's to follow: run `dispatch %s --ask %s` (%s %s/asks/%s/followers/%s)",
-			commentID, askID, verb, askID, method, core.VersionPrefix(version), askID, sessionID)
+			commentID, askID, verb, askID, method, core.VersionPrefix(version), askID, url.PathEscape(sessionID))
 	case root == "":
 		return "", conversations.ThreadRootless(commentID)
 	}
