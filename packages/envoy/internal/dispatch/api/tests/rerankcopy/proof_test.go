@@ -674,9 +674,36 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	inHiddenAsk := readerSeedRow(t, database, "a comment in the thread of the hidden ask",
 		`insert into comments (issue_key, ask_id, author, body) values ($1, $2::uuid, '{"kind":"user","id":"alice"}'::jsonb, 'A note.') returning id::text`, issues[7], hiddenAsk.ID)
 	deletedParent := commentOn("a comment to delete, with a reply", "issue_key", issues[8])
-	replyToDeleted := readerSeedRow(t, database, "a reply to the comment to delete",
-		`insert into comments (issue_key, reply_to, author, body) values ($1, $2::uuid, '{"kind":"user","id":"alice"}'::jsonb, 'A reply.') returning id::text`, issues[8], deletedParent)
+	commentUnder := func(what, column, parent string) string {
+		return readerSeedRow(t, database, what, `insert into comments (issue_key, `+column+`, author, body) values ($1, $2::uuid, '{"kind":"user","id":"alice"}'::jsonb, 'A reply.') returning id::text`, issues[8], parent)
+	}
+	replyToDeleted := commentUnder("a reply to the comment to delete", "reply_to", deletedParent)
+	twoBelowDeleted := commentUnder("a reply to that reply", "reply_to", replyToDeleted)
+	answersDeleted := commentUnder("a comment that answers the comment to delete", "answers", deletedParent)
+	belowAnswer := commentUnder("a reply to that answer", "reply_to", answersDeleted)
+	hiddenComment := apitest.CreateThreadComment(t, handler, issues[8], map[string]any{"body": "A note."}, "alice").ID
+	twoBelowHidden := commentUnder("a reply to a reply to the hidden comment", "reply_to", commentUnder("a reply to the hidden comment", "reply_to", hiddenComment))
+	cleanParent := commentOn("a clean comment with replies", "issue_key", issues[8])
+	twoBelowClean := commentUnder("a reply to a reply to the clean comment", "reply_to", commentUnder("a reply to the clean comment", "reply_to", cleanParent))
+	answersClean := commentUnder("a comment that answers the clean comment", "answers", cleanParent)
 	apitest.SeedExec(t, database, "delete the clean comment and the replied one", `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = any($1::uuid[])`, []string{cleanComment, deletedParent})
+	apitest.SeedExec(t, database, "hide a comment's node", `update graph_nodes set visibility = 'author' where kind = 'comment' and id = $1`, hiddenComment)
+	messageUnder := func(issue, parent string) string {
+		return apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": "A note of the count.", "in_reply_to": parent}, "alice").ID
+	}
+	deletedFirst := apitest.CreateIssueMessage(t, handler, issues[14], map[string]any{"body": "A note of the count."}, "alice").ID
+	replyToDeletedFirst := messageUnder(issues[14], deletedFirst)
+	twoBelowDeletedFirst := messageUnder(issues[14], replyToDeletedFirst)
+	hiddenFirst := apitest.CreateIssueMessage(t, handler, issues[14], map[string]any{"body": "A note of the count."}, "alice").ID
+	replyToHiddenFirst := messageUnder(issues[14], hiddenFirst)
+	cleanFirst := apitest.CreateIssueMessage(t, handler, issues[14], map[string]any{"body": "A note of the count."}, "alice").ID
+	twoBelowCleanFirst := messageUnder(issues[14], messageUnder(issues[14], cleanFirst))
+	apitest.SeedExec(t, database, "delete a first message with replies", `update messages set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1::uuid`, deletedFirst)
+	apitest.SeedExec(t, database, "hide a first message's node", `update graph_nodes set visibility = 'author' where kind = 'message' and id = $1`, hiddenFirst)
+	var hid int64
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from graph_nodes where visibility = 'author' and ((kind = 'comment' and id = $1) or (kind = 'message' and id = $2))`, hiddenComment, hiddenFirst).Scan(&hid); err != nil || hid != 2 {
+		t.Fatalf("hid %d of the comment's and the first message's nodes (%v), want 2, so the hidden-parent cases prove nothing", hid, err)
+	}
 	apitest.SeedExec(t, database, "hide an issue's node", `update graph_nodes set visibility = 'author' where kind = 'issue' and id = $1`, issues[2])
 	blockNode := func(what, artifactID, visibility string) {
 		apitest.SeedExec(t, database, what, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
@@ -701,11 +728,14 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	apitest.SeedAsk(t, database, issues[14], publicAsk, "Is the count right?")
 	absent := "comment/00000000-0000-4000-8000-0000000000aa"
 	present := []string{"issue/" + issues[0], "document/" + cleanDoc, "comment/" + onCleanDoc, "issue/" + projectIssue["PREPB"],
-		"document/" + plainBlockDoc, "issue/" + issues[10], "message/" + publicMessage, "ask/" + publicAsk}
+		"document/" + plainBlockDoc, "issue/" + issues[10], "message/" + publicMessage, "ask/" + publicAsk,
+		"comment/" + twoBelowClean, "comment/" + answersClean, "message/" + twoBelowCleanFirst}
 	gone := []string{"comment/" + cleanComment, "issue/" + issues[2], absent, "issue/" + leftOutIssue, "document/" + deletedDoc, "comment/" + onDeletedDoc,
 		"document/" + hiddenDoc, "comment/" + onHiddenDoc, "comment/" + onHiddenIssue, "issue/" + issues[6], "issue/" + projectIssue["PRIV"],
 		"issue/" + projectIssue["PREP"], "issue/" + projectIssue["SMOKE"], "comment/" + inHiddenAsk, "comment/" + deletedParent, "comment/" + replyToDeleted,
-		"document/" + authorBlockDoc, "issue/" + issues[9], "comment/" + orphanComment}
+		"document/" + authorBlockDoc, "issue/" + issues[9], "comment/" + orphanComment,
+		"comment/" + twoBelowDeleted, "comment/" + answersDeleted, "comment/" + belowAnswer, "comment/" + twoBelowHidden,
+		"message/" + deletedFirst, "message/" + replyToDeletedFirst, "message/" + twoBelowDeletedFirst, "message/" + hiddenFirst, "message/" + replyToHiddenFirst}
 	asked := append(slices.Clone(present), gone...)
 	query, err := os.ReadFile(filepath.Join(readerSQLDir(t), "gone.sql"))
 	if err != nil {
@@ -728,7 +758,7 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	}
 	slices.Sort(wantGone)
 	got := strings.Split(strings.TrimSpace(readerPsql(t, database, controlQuery)), "\n")
-	t.Logf("CONTROL of the query: %d ids gone (deleted, hidden, absent, left out, on a deleted or hidden document or issue, of a private, preparing or listed project, an issue with a deleted primary document, a comment in a hidden ask's thread, a reply to a deleted comment, a document and an issue's primary document with an author-only block, a comment of no project) and %d present (a clean issue, document and comment, a project whose preparation was cancelled, the same document and primary document with the block not marked, a message and an ask on a public issue): %q", len(gone), len(present), got)
+	t.Logf("CONTROL of the query: %d ids gone (deleted, hidden, absent, left out, on a deleted or hidden document or issue, of a private, preparing or listed project, an issue with a deleted primary document, a comment in a hidden ask's thread, a reply or answer at any depth below a deleted or hidden comment, a reply at any depth below a deleted or hidden first message, a document and an issue's primary document with an author-only block, a comment of no project) and %d present (a clean issue, document and comment, a project whose preparation was cancelled, the same document and primary document with the block not marked, a message and an ask on a public issue, replies two deep and an answer below clean ones): %q", len(gone), len(present), got)
 	sorted := slices.Clone(got)
 	if len(sorted) > 1 {
 		slices.Sort(sorted[:len(sorted)-1])
