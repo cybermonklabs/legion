@@ -1259,7 +1259,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
   Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
-  While no session claims the role, the outbox parks the project's feeds: it counts no attempt, times no retry, and leaves them out of `envoy_dispatch_outbox_oldest_unsent_seconds`.
+  While no session claims the role, an outbox that watches the role claims parks the project's feeds: it counts no attempt, times no retry, and leaves them out of `envoy_dispatch_outbox_oldest_unsent_seconds`.
   A feed whose claim names a session that is gone or not answering, or whose claim cannot be read, waits on the outbox's back-off instead.
   A new claim releases that project's parked and pending feeds, which then go in the order of their writes.
   The claim watch reads every current claim each time it starts, a release that fails is tried again until it commits, and a batch that parks a feed reads the role again, so a claim made while no publisher runs or while a batch parks the feed still releases it.

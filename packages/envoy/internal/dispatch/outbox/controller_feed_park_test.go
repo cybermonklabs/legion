@@ -31,6 +31,14 @@ func readFeedRowState(t *testing.T, database *store.Store, id int64) feedRowStat
 	return row
 }
 
+func parkingDeps(rig *roleRig) Deps {
+	deps := rig.deps()
+	deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
+		return roles.WatchControllerClaims(ctx, rig.client, wake)
+	}
+	return deps
+}
+
 func requireForwardsInOrder(t *testing.T, rig *roleRig, recv *receiver, what string, feeds ...model.Event) {
 	t.Helper()
 	forwards := recv.receivedNow(t, rig.client)
@@ -54,7 +62,7 @@ func TestAFeedWhoseControllerRoleNobodyClaimedIsParkedUntilAClaimReleasesItInOrd
 	t.Parallel()
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, parkingDeps(rig))
 	first := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
 	outbox.scan(t.Context(), unfenced{})
 	later := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "bob"})
@@ -95,7 +103,7 @@ func TestAFeedWhoseControllerRoleHolderIsGoneIsNotParked(t *testing.T) {
 	seedProject(t, rig.database)
 	rig.claimRegisteredAt(t, feedRole, "ses_feed_controller_gone", roleresolution.GoneHorizon+time.Minute)
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, parkingDeps(rig))
 	outbox.scan(t.Context(), unfenced{})
 	if row := readFeedRowState(t, rig.database, event.ID); row.attempts != 1 || row.parked || row.published {
 		t.Errorf("the gone holder's feed has %d attempts, parked %t, published %t, want one attempt and a timed retry", row.attempts, row.parked, row.published)
@@ -158,7 +166,7 @@ func TestTheOldestUnsentGaugeSkipsAParkedFeedAndCountsAHeldRolesFeed(t *testing.
 	if oldest == nil || !oldest.Equal(held) {
 		t.Errorf("the oldest-unsent gauge reads from %v, want the held role's feed from %s", oldest, held)
 	}
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, parkingDeps(rig))
 	if wait, timed := outbox.nextRetry(t.Context(), false); !timed || wait <= 0 || wait > time.Minute {
 		t.Errorf("the outbox times a retry in %s (%t), want one within the held feed's minute", wait, timed)
 	}
@@ -173,16 +181,12 @@ func TestAPublisherStartedWhileTheRoleIsClaimedReleasesTheParkedFeeds(t *testing
 	seedProject(t, rig.database)
 	first := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
 	later := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "bob"})
-	before := holding(t, rig.deps())
+	before := holding(t, parkingDeps(rig))
 	before.scan(t.Context(), unfenced{})
 
 	recv := rig.receiver(t, feedHolder)
 	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
-	deps := rig.deps()
-	deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
-		return roles.WatchControllerClaims(ctx, rig.client, wake)
-	}
-	after := holding(t, deps)
+	after := holding(t, parkingDeps(rig))
 	wakes, stop := after.startControllerWakes(t.Context())
 	defer stop()
 	testwait.Receive(t, "the new publisher's watch to replay TT's claim", wakes.ready)

@@ -60,7 +60,7 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 	watch := o.deps.WatchControllerClaims
 	if watch == nil {
 		if o.deps.RoleClaims != nil {
-			o.deps.log().Warn("dispatch outbox: role claims are read but no controller claim watch is wired; a claim does not release the parked controller feeds", "instance", o.instance)
+			o.deps.log().Warn("dispatch outbox: role claims are read but no controller claim watch is wired; pending controller feeds wait for their timed retries", "instance", o.instance)
 		}
 		return &controllerWakes{}, func() {}
 	}

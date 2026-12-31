@@ -129,7 +129,7 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
 		forward.keptFor = ""
 		forward.heldState = heldControllerVacant
 		forward.err = errControllerVacant
-		forward.unclaimed = result.err == nil && result.resolution.State == roles.Unclaimed
+		forward.unclaimed = deps.WatchControllerClaims != nil && result.err == nil && result.resolution.State == roles.Unclaimed
 	}
 	if deps.RoleSender != nil {
 		return throughRoleService(event.event, role, forward)

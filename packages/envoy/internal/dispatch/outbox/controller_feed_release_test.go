@@ -84,7 +84,7 @@ func TestAClaimMadeWhileTheBatchParksTheFeedReleasesIt(t *testing.T) {
 	seedProject(t, rig.database)
 	recv := rig.receiver(t, feedHolder)
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
-	deps := rig.deps()
+	deps := parkingDeps(rig)
 	claims := &claimOnFirstRead{ClaimStore: deps.RoleClaims, role: feedRole, claim: func() error {
 		return rig.claimUnder(feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	}}
