@@ -505,6 +505,23 @@ impl Owned {
         self.went.insert(name.to_vec(), was);
     }
 
+    /// The kernel did not do what this span asked for: to take away what is at a name, or to move it to another one. So nothing of that
+    /// counts as done. Says whether the very thing is there still that was there before.
+    pub fn stays(&mut self, name: &[u8], to: Option<&[u8]>, by: usize) -> bool {
+        let is_as_before = answer::stat(name, false).is_ok_and(|there| !self.is_another(name, &there));
+        // Another thread can have made something there since, or taken that away.
+        if self.taken.get(name).is_some_and(|taken| taken.span == by) {
+            self.taken.remove(name);
+            self.went.remove(name);
+        }
+        if let Some(to) = to
+            && self.made.get(to).is_some_and(|made| made.by.span == by && !made.is_there(to))
+        {
+            self.made.remove(to);
+        }
+        is_as_before
+    }
+
     fn take(&mut self, name: &[u8], by: Doer) {
         self.races.note(name, by.span, ENTRY);
         self.changed.insert(name.to_vec());
