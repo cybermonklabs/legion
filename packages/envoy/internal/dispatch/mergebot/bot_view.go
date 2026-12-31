@@ -289,7 +289,7 @@ type legionPullBatch interface {
 // PrepareTakes reads the workflow classification for fresh take checks together and returns
 // each pull's check by its position in pulls. An unreadable batch leaves the classification to
 // the individual checks, so a malformed issue's workflow affects only that issue's pulls.
-func (v View) PrepareTakes(ctx context.Context, s mergewindow.Snapshot, pulls []mergewindow.PullRequest) func(int) mergewindow.BotTake {
+func (v View) UnbatchedTakesControl(ctx context.Context, s mergewindow.Snapshot, pulls []mergewindow.PullRequest) func(int) mergewindow.BotTake {
 	reader, supported := v.Bot.Stagings.(legionPullBatch)
 	if !supported || !readsDesignGate(v.Bot.Modes.Of(s.Repo)) {
 		return nil
