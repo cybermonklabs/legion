@@ -52,7 +52,7 @@ func newWindow(t *testing.T, f *fakeServerRuntime, spec runtime.SpawnSpec) ([]st
 	return nil, nil
 }
 
-func TestAMemoryGroupPaneNamesTheMemoryOverlaysBeforeTheWorkerOverlay(t *testing.T) {
+func TestAMemoryGroupPaneNamesTheMemoryOverlaysAfterTheOperatorsAndItsOwn(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	instructions := filepath.Join(t.TempDir(), "memory-instructions.md")
