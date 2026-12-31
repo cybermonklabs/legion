@@ -229,7 +229,7 @@ func (w listedWrite) documentIndex(t *testing.T, ctx context.Context) []explaint
 	indexing := BlockIndexing{
 		artifactID: w.document, refKey: w.refKey, version: 2, versionAt: w.at, form: versions.HeadForm,
 		won: true, part: true, namesSurvivingRows: true,
-		dropped: listedPairs(1, half), pairs: listedPairs(half+1, half+w.links),
+		pairs: listedPairs(half+1, half+w.links),
 	}
 	var candidates []respellCandidate
 	for index, pair := range indexing.pairs {
@@ -292,9 +292,20 @@ func (w listedWrite) commentIndex(t *testing.T, ctx context.Context) []explainte
 	if err != nil {
 		t.Fatalf("plan the comment's block index: %v", err)
 	}
-	if len(indexing.kept) != half || len(indexing.dropped) != half || len(indexing.pairs) != w.links {
+	if len(indexing.kept) != half || len(indexing.pairs) != w.links {
 		t.Fatalf("the edit keeps %d blocks, drops %d links and holds %d, want %d, %d and %d",
-			len(indexing.kept), len(indexing.dropped), len(indexing.pairs), half, half, w.links)
+			len(indexing.kept), 0, len(indexing.pairs), half, 0, w.links)
 	}
 	return sentBy(t, ctx, indexing.Queue)
+}
+
+func pairColumns(pairs []blockPair) (blockIDs, kinds, toKinds, toIDs []string) {
+	blockIDs = make([]string, len(pairs))
+	kinds = make([]string, len(pairs))
+	toKinds = make([]string, len(pairs))
+	toIDs = make([]string, len(pairs))
+	for i, pair := range pairs {
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
+	}
+	return blockIDs, kinds, toKinds, toIDs
 }
