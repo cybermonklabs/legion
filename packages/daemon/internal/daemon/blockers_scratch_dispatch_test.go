@@ -395,10 +395,6 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	setDispatchStatus(t, baseURL, pending, "in_progress")
 	verifyClose(pending)
 	closeEvent := verifiedCloseEvent(pending)
-	// The verified close is the release: the held implementer starts in the slot free kept, granted on that close (R40).
-	// The test waits on that start and not on the daemon's kept answer for free: the live event of the close readies the
-	// task without an admission pass, and the kept answer changes only when an admission pass reads free again. Run
-	// 20261231T155346Z-f419e452092f-8578 started the implementer and ran no admission pass in the 68s after it.
 	testwait.Eventually(t, "the daemon to start the held implementer in "+free+"'s existing slot once "+pending+" closed", func() bool {
 		return slices.Contains(workerLaunches(free), claim.RoleImplementer)
 	})
@@ -477,6 +473,12 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("%s started and the state lists it blocked by %v\nstate %s", ready, waits, body)
 	}
 	releasedRun := map[string]uint64{stalled: state.Issues[stalled].Generation, ready: state.Issues[ready].Generation}
+	settled(t, d, "keep Dispatch's answer that "+free+" waits on nothing once "+pending+" closed", func(api.State) bool {
+		kept := keptBlockers(t, pool, cfg.Project)[free]
+		return kept.Revision > shown.Revision && len(kept.Keys) == 0
+	})
+	state, body = settled(t, d, "answer its state once admission read that "+pending+" closed", func(api.State) bool { return true })
+	keepsCommittedSlot("once admission read that "+pending+" closed", state, body)
 
 	noPlannerYet := func(when string, issues ...string) {
 		t.Helper()
