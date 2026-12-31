@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentsession"
+	"github.com/sjawhar/envoy/agentsocket"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
@@ -75,13 +76,11 @@ func approveURL() string {
 
 var sessionAncestry agentsession.Ancestry = agentsession.ProcessAncestry
 
-var readSocketSession agentsession.SocketSessionReader
-
 var requestSession = newRequestSession()
 
 func newRequestSession() func() (agentsession.Detection, error) {
 	return sync.OnceValues(func() (agentsession.Detection, error) {
-		return agentsession.Resolve(context.Background(), os.LookupEnv, sessionAncestry, readSocketSession)
+		return agentsession.Resolve(context.Background(), os.LookupEnv, sessionAncestry, agentsocket.ReadSession)
 	})
 }
 

@@ -124,6 +124,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/agentsession",
+        "//packages/envoy/agentsocket",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
@@ -509,6 +510,7 @@ go_test(
     deps = [
         "//packages/envoy/agentsession",
         "//packages/envoy/agentsession/agentsessiontest",
+        "//packages/envoy/agentsocket/agentsockettest",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
