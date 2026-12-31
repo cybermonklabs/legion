@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -13,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -711,18 +712,6 @@ func holdAfterStep(t *testing.T, service *Service, room string, want func(compac
 		<-released
 	}
 	return release
-}
-
-func storeAgedRows(t *testing.T, database *store.Store, rows int, age time.Duration) string {
-	t.Helper()
-	artifactID := createDocument(t, database, "aged")
-	versioned := NewPgVersioned(database)
-	writer := newProofHistory(t, 101)
-	for index := range rows {
-		appendUpdates(t, versioned, artifactID, writer.write(fmt.Sprintf("Row %d.\n", index)))
-	}
-	ageUpdatesThrough(t, database, artifactID, everyVersion, age)
-	return artifactID
 }
 
 func loadStored(t *testing.T, service *Service, artifactID string) {

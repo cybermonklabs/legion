@@ -191,12 +191,29 @@ func markTargetID(kind, id string) string {
 	return id
 }
 
-func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireHeldV2(w, r, id, "thread", `
-		select exists (select 1 from `+askrows.Judged(askrows.ID)+` a where a.id = $1)
+var (
+	threadHeldSQL = `
+		select exists (select 1 from ` + askrows.Judged(askrows.ID) + ` a where a.id = $1)
 		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
-		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
-	`, core.Errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
+		    or exists (select 1 from messages where id = $1 and in_reply_to is null)`
+	threadSeenSQL = `
+		select exists (select 1 from ` + askrows.Seen("$2", askrows.ID) + ` a where a.id = $1)
+		    or exists (select 1 from comments c where c.id = $1 and c.ask_id is null and c.reply_to is null
+		         and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + `)
+		    or exists (select 1 from messages m where m.id = $1 and m.in_reply_to is null
+		         and ` + access.MessageClause("m", "$2") + `)`
+	messageSeenSQL = `select exists (select 1 from messages m where m.id = $1 and ` + access.MessageClause("m", "$2") + `)`
+)
+
+func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	statement, viewer := core.HeldStatement(r.Context(), threadHeldSQL, threadSeenSQL)
+	return s.RequireHeldV2(w, r, id, "thread", statement,
+		core.Errorf(apicode.ThreadNotFound, "%s", core.NoThreadText(id)), viewer...)
+}
+
+func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id string) bool {
+	statement, viewer := core.HeldStatement(r.Context(), core.MessageHeldSQL, messageSeenSQL)
+	return s.RequireHeldV2(w, r, id, "message", statement, core.MissingMessageV2(id), viewer...)
 }
 
 func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -210,7 +227,7 @@ func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "thread":
 		return s.requireThreadV2(w, r, id)
 	case "message":
-		return s.RequireMessageV2(w, r, id)
+		return s.requireMarkedMessage(w, r, id)
 	case "ask":
 		held, err := s.AskReads().Held(r.Context(), id)
 		if err == nil && !held {
@@ -418,10 +435,12 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	if r.PathValue("kind") != "" {
 		return r, nil
 	}
-	var documents, asks []string
+	var documents, asks, issues []string
 	for _, write := range writes {
 		canonical, ok := access.CanonicalID(write.id)
 		switch {
+		case write.kind == "issue":
+			issues = append(issues, write.id)
 		case !ok:
 		case write.kind == "document":
 			documents = append(documents, canonical)
@@ -429,7 +448,15 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 			asks = append(asks, canonical)
 		}
 	}
-	return (&apiaccess.Server{Server: s.Server}).MarkHiddenTargets(r, documents, asks)
+	r, err := (&apiaccess.Server{Server: s.Server}).MarkHiddenTargets(r, documents, asks)
+	if err != nil {
+		return r, err
+	}
+	hidden, err := core.HiddenIssueKeys(r.Context(), s.Deps.Store.Pool, issues)
+	if err != nil || len(hidden) == 0 {
+		return r, err
+	}
+	return core.MarkHidden(r, nil, slices.Sorted(maps.Keys(hidden))), nil
 }
 
 func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {

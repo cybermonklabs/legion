@@ -14,7 +14,7 @@ import {
 } from "@legion/pi-shared/test/host-registry";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
-import { CHILD_STOPPED_UNANSWERED, LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
+import { type ChildRefusal, LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
 import type { EnvoyModule } from "../test/envoy-module";
 import type { WorkerTask } from "../test/envoy-session-worker";
 import {
@@ -477,9 +477,14 @@ async function startParent(
           discovery.close();
           link.close();
         },
-        end: (how: "parked" | "finished", refusal?: string) => {
-          if (refusal !== undefined) {
-            link.postMessage({ kind: "direct-written", requestID: writing, error: refusal });
+        end: (how: "parked" | "finished", childRefusal?: ChildRefusal) => {
+          if (childRefusal !== undefined) {
+            link.postMessage({
+              kind: "direct-written",
+              requestID: writing,
+              error: "the task subagent refused the message",
+              childRefusal,
+            });
           }
           const roster = testAgentRoster();
           const status = how === "parked" ? "parked" : "aborted";
@@ -1968,8 +1973,8 @@ describe("mail for a task subagent that has ended", () => {
   }
 
   for (const [seconds, refusal, says] of [
-    [2, CHILD_STOPPED_UNANSWERED, "refused"],
-    [8, CHILD_STOPPED_UNANSWERED, "refused"],
+    [2, "stopped-unanswered", "refused"],
+    [8, "stopped-unanswered", "refused"],
     [8, undefined, "said nothing of"],
   ] as const) {
     test(

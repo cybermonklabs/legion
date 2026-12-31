@@ -1,4 +1,4 @@
-import { type InboundEnvelope, inboundTimestamp, senderName } from "@legion/envoy-client/delivery"
+import { type InboundEnvelope, inboundTimestamp, senderLabel } from "@legion/envoy-client/delivery"
 
 export const CHANNEL_INBOX_LIMIT = 50
 
@@ -13,7 +13,7 @@ export function channelInboxEntry(envelope: InboundEnvelope): ChannelInboxEntry 
   return {
     event_id: envelope.event_id ?? "unknown",
     at: inboundTimestamp(envelope.issued_at),
-    from: senderName(envelope),
+    from: senderLabel(envelope),
     summary: envelope.payload_summary ?? "unknown",
   }
 }

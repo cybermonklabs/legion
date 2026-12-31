@@ -48,7 +48,6 @@ const (
 	outcomeNotInProject            requestOutcome = "not_in_project"
 	outcomeEarlierAttemptInProcess requestOutcome = "earlier_attempt_in_process"
 	outcomeSubjectNotDeployed      requestOutcome = "subject_not_deployed"
-	outcomeRolePassBusy            requestOutcome = "role_pass_busy"
 	outcomeListenerStopping        requestOutcome = "listener_stopping"
 )
 

@@ -23,6 +23,8 @@ testOnBothPaths(
       { source: "slack", source_session: "dispatch" },
       { source: "agent", source_session: "legion-daemon:infra" },
       { source: "" },
+      { source: "agent", sender: { session_id: "github" } },
+      { source: "agent", sender: { session_id: "legion-daemon:INFRA", title: "Coordinator" } },
     ]
     try {
       for (const [index, sender] of sent.entries()) {
@@ -41,6 +43,8 @@ testOnBothPaths(
       )
 
       expect(session.delivery.inbox().map(({ from }) => from)).toEqual([
+        "legion-daemon:INFRA (Coordinator)",
+        "agent",
         "agent",
         "legion-daemon:infra",
         "slack",

@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,6 +91,7 @@ type windowTestGitHub struct {
 	rulesETag            string
 	restRetry            bool
 	pulls                []map[string]any
+	pullsPerPage         int
 	direct               map[int]map[string]any
 	rest                 map[int]map[string]any
 	readers              map[string]bool
@@ -357,7 +359,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			}
 			cursor, _ := body.Variables["cursor"].(string)
 			start, _ := strconv.Atoi(cursor)
-			end := min(start+100, len(state.pulls))
+			end := min(start+cmp.Or(state.pullsPerPage, 100), len(state.pulls))
 			source := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
 				source[i] = pull

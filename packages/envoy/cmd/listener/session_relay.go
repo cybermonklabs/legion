@@ -2175,7 +2175,7 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 	})
 	eventline.APIError("sessionRelays.probeIncarnationMatches", "STREAM.MSG.GET", err)
 	switch {
-	case errors.Is(err, nats.ErrMsgNotFound):
+	case bus.LeaderReturnedNoMessage(err):
 		return nil, nil, probeMismatch
 	case err != nil:
 		return unread("message", err)
