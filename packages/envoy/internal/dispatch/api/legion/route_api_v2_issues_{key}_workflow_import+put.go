@@ -165,7 +165,7 @@ func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue stri
 		where issue_key = $1 and ask_id = $2::uuid and ask_revision = $3)`, issue, askID, wait.AskRevision).Scan(&exists); err != nil || exists {
 		return err
 	}
-	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(issue).Event("", ask.Author, nil), ask.Author,
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(issue).Event(ask.Author), ask.Author,
 		model.WorkflowWaitDeclaredEventPayload{WaitID: id, AskID: askID, AskRevision: wait.AskRevision}))
 	if err != nil {
 		return err
@@ -204,13 +204,14 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			if target == "" {
 				continue
 			}
-			failed, valid := workflowstore.TaskFailureTargets(workflow, attempt, []string{target})
+			failedTasks, valid := workflowstore.TaskFailureTargets(workflow, attempt, []string{target})
 			if !valid {
 				continue
 			}
-			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failed); err != nil {
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failedTasks); err != nil {
 				return nil, err
 			}
+			failed = true
 			continue
 		}
 		if !attempt.Current {
