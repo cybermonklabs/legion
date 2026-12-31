@@ -90,7 +90,7 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 			p.pull_repository_id * 1000000000 + n, 'main', head, head
 		from pulls cross join pull_request_heads p where p.repo = $3 and p.number = $2 order by n`,
 		`insert into pull_request_window_facts (repo, number, head_sha, draft, cross_repository, unread_causes, updated_at)
-		select f.repo, n, head, false, false, '{}', f.updated_at + shift
+		select f.repo, n, head, false, false, '{}', f.updated_at + shift + interval '1 second'
 		from pulls cross join pull_request_window_facts f where f.repo = $3 and f.number = $2 order by n`,
 		`insert into issue_external_links (issue_key, url, kind)
 		select issue, url, 'url' from pulls order by n`,
