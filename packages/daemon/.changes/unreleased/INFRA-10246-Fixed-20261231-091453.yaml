@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The pod part of the role prompts (`roles/pod.md`) no longer says that a later workspace read
+  clears the hold of a recovery push, or that the hold ends when a read finds no unpushed work. No
+  close or pod update reads the workspace or keeps the pod for unpushed work, and the prompt now
+  says so.
+time: 2026-12-31T09:14:53Z
+custom:
+    Issue: INFRA-10246
