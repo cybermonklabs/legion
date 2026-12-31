@@ -45,7 +45,11 @@ type idleRigPods struct {
 	dirRoot string
 	dirNext int
 
-	workspace string
+	// workspace is a clean issue workspace in a state directory's layout. A launcher in a pod runs in its issue's
+	// workspace and reads it there (launcher/workspaceread.go:62-68); the rig's launchers share one process, so each is
+	// told its pod's workspace: the one workspaceOf names for the pod, or this one.
+	workspace   string
+	workspaceOf func(pod string) (string, bool)
 }
 
 type idleRigPodProcesses struct {
@@ -116,6 +120,12 @@ func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]str
 				return
 			}
 		}
+		work := p.workspace
+		if p.workspaceOf != nil {
+			if provisioned, ok := p.workspaceOf(pod); ok {
+				work = provisioned
+			}
+		}
 		for role, token := range roles {
 			dir, err := p.privateDir()
 			if err != nil {
@@ -131,7 +141,7 @@ func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]str
 			record(role, dir, processes)
 			cfg := launcher.Config{
 				Connect: connect, MicroVM: microVM, Token: token, Sandbox: pod, Role: role, PodUID: podUID, PrivateDir: dir,
-				Stdout: p.logs, Stderr: p.logs, StopGrace: 10 * time.Second,
+				Workspace: work, Stdout: p.logs, Stderr: p.logs, StopGrace: 10 * time.Second,
 				SessionDatabase: p.session, SessionDialer: p.dial, GHDir: gh,
 			}
 			processes.run(func(ctx context.Context) {

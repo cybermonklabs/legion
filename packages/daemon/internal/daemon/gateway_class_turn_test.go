@@ -20,12 +20,14 @@ func (a *issueSandboxAPI) podUIDOf(name string) string {
 	return uid
 }
 
-func (r *idleWakeRig) priorityChange(issue idleRigIssue, seq, level int) {
+func (r *idleWakeRig) priorityChange(issue idleRigIssue, level int) {
 	r.t.Helper()
-	r.board.sequence(issue.key, "U", int64(seq))
-	payload, at := priorityPayload(r.board, issue.key, seq, &liveDispatchPriority{own: new(level), resolved: new(level)},
-		"priority", "resolved_priority")
-	r.publishDispatch("notifications.dispatch.issue."+issue.key+".issue.updated", issueUpdatedEvent(r.cfg.Project, issue.key, seq, payload, at))
+	_, stored, eventID := r.board.storeIssueUpdateNext(issue.key, 0, &liveDispatchPriority{own: new(level), resolved: new(level)},
+		func(seq int64, body map[string]any) map[string]any {
+			at := time.Now().UTC().Format(time.RFC3339Nano)
+			return issueUpdatedEvent(r.cfg.Project, issue.key, int(seq), priorityBody(body, int(seq), at, "priority", "resolved_priority"), at)
+		})
+	r.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", eventID, string(stored))
 }
 
 func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
@@ -83,7 +85,7 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 		}
 	}
 
-	for i, change := range []struct {
+	for _, change := range []struct {
 		what  string
 		level int
 		label string
@@ -91,7 +93,7 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 		{what: "the promotion to P0", level: 0, label: "high"},
 		{what: "the demotion to P2", level: 2, label: ""},
 	} {
-		rig.priorityChange(issue, 10+i, change.level)
+		rig.priorityChange(issue, change.level)
 		idleRigEventually(t, change.what+" on the Sandbox's pod template", func() bool {
 			label, counter := rig.kube.templateMark(issue.pod)
 			return label == change.label && counter != ""
