@@ -335,6 +335,56 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	}
 }
 
+// From the release that delivers test reports, an authorized agent records a result for a check
+// that names a CI job beside a counted run of that job at the commit it tested (INFRA-4843 R11a):
+// Dispatch keeps the result, and until the cut the job's run decides the check there.
+func TestAnAgentResultBesideARunOfTheNamedJobIsKeptAndDecidesNothing(t *testing.T) {
+	t.Parallel()
+	const repo, block, job = "acme/widgets", "fixture", "runme"
+	const run, suite = 31, 301
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	rig := apitest.NewCIRecordRig(t)
+	rig.Attach(database.Pool)
+	issue := testserver.IssueInRepository(t, handler, "CIBESIDE", repo, "Keep an agent result beside a run of the named job")
+	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
+	ran := apitest.CiTime(t, apitest.CiRunCompletedAt)
+	rig.W().Head(cieventstest.Run{Repo: repo, SHA: apitest.HeadCommit, Name: job, ID: run, SuiteID: suite,
+		Conclusion: "failure", StartedAt: ran, CompletedAt: ran.Add(time.Minute)})
+	if check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), block); check.CI == nil || check.CI.State != model.CIStateFail {
+		t.Fatalf("the job's failed run is not the check's CI state before the agent writes: CI=%+v", check.CI)
+	}
+
+	response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("an agent result beside the job's run: %d %s; want 201", response.Code, response.Body.String())
+	}
+	id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
+	check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), block)
+	kept := false
+	for _, result := range check.Results {
+		kept = kept || result.ID == id
+	}
+	if !kept {
+		t.Errorf("the agent result %s is not in the check's history: %+v", id, check.Results)
+	}
+	if check.CI == nil || check.CI.State != model.CIStateFail || check.PassStands.Answer != model.PassStandsNo {
+		t.Errorf("the agent's pass decided the check beside the job's failed run: CI=%+v standing=%+v", check.CI, check.PassStands)
+	}
+
+	settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
+	if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	var marked int16
+	var superseding int64
+	if err := database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results where id = $1::uuid`, id).Scan(&marked, &superseding); err != nil ||
+		marked != int16(core.CiSupersededFailureForTest) || superseding != run {
+		t.Errorf("stored supersession of the agent result: outcome=%d, run=%d, err=%v; want the job's failed run %d", marked, superseding, err, run)
+	}
+}
+
 func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 	t.Parallel()
 	const repo, block, job = "acme/widgets", "fixture", "runme"
