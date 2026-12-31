@@ -32,7 +32,7 @@ type stoppedOwnerRig struct {
 func startStoppedOwnerRig(t *testing.T) *stoppedOwnerRig {
 	t.Helper()
 	rig := &stoppedOwnerRig{
-		aloneRig: startAloneRig(t), binary: aloneListenerBinary(t),
+		aloneRig: startAloneRigOn(t, true), binary: aloneListenerBinary(t),
 		broker: ciphertokentest.NewStubBroker(t), caller: ciphertokentest.NewCaller(t),
 	}
 	js := rig.publisher.JS()

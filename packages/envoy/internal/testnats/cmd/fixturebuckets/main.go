@@ -5,8 +5,11 @@
 //	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence]
 //
 // A listener that serves callers without a login of their own reads the list of private projects.
-// Where a Dispatch writes that list, give -private-projects, which makes its bucket. Where none
-// runs, give -private-projects-synced, which also marks the list as finished, with no project in it.
+// Where a Dispatch writes that list, give -private-projects, which makes its bucket and leaves it
+// empty: a listener that reads it finds no finished list there until Dispatch writes one, and refuses
+// each act that needs one (503 private_projects_unknown). Where none runs, give
+// -private-projects-synced, which makes the same bucket and then writes in it a finished list that
+// names no private project, through the writer Dispatch writes its list with (bus.PrivateProjects.Sync).
 //
 // A script whose URL can carry a credential, a password or a token, gives it in FIXTUREBUCKETS_URL:
 // every user of the machine reads a process's arguments, and only its owner its environment.
@@ -18,16 +21,19 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func main() {
@@ -92,7 +98,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 			}
 		}
 		if *privateProjectsSynced {
-			if err := bustest.MarkPrivateProjectsSynced(js); err != nil {
+			if err := syncNoPrivateProject(*url, getenv(seedFile)); err != nil {
 				return err
 			}
 		}
@@ -104,4 +110,22 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	}
 	_, err = fmt.Fprintf(stdout, "provisioned the server at %s: %v and %s\n", server, bus.CopiedBuckets(), bustest.MarkerStream)
 	return err
+}
+
+const syncWait = 30 * time.Second
+
+// syncNoPrivateProject writes the private-projects bucket's list as Dispatch's writer writes it
+// (bustest.WriteNoPrivateProject, through bus.PrivateProjects.Sync), over a database that holds no
+// private project. It connects with the fixture's own credential (FIXTUREBUCKETS_NKEY_SEED_FILE) or
+// none, and reads no other variable of the environment.
+func syncNoPrivateProject(url, seedFile string) error {
+	environment := func(name string) (string, bool) {
+		if name == natscred.NkeySeedFileEnvVar && seedFile != "" {
+			return seedFile, true
+		}
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), syncWait)
+	defer cancel()
+	return bustest.WriteNoPrivateProject(ctx, url, bus.WithName("fixturebuckets-private-projects"), bus.WithEnvironment(environment))
 }

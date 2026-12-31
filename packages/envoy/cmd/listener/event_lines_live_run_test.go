@@ -183,7 +183,7 @@ func newLinesRun(t *testing.T) *linesRun {
 	r.service = issuer.Mint(t, key, issuer.Claims(linesService, listenerTestAudience))
 	r.ledger.secrets = []string{listenerTestToken, edgeAccountToken, r.dispatch, r.service, linesGitHubSecret, linesSlackSecret}
 	r.listener = listenertest.Start(t, listenertest.Options{Binary: eventLinesBinary(t), NATSURL: r.uri, MachineID: linesMachine,
-		Token: listenerTestToken, Observe: true, Env: []string{
+		Token: listenerTestToken, Observe: true, FinishedPrivateProjects: true, Env: []string{
 			"ENVOY_INSTANCE_ID=" + linesReplica,
 			EnvBrokerURL + "=" + r.broker.Server.URL,
 			EnvBrokerAccountTokenFile + "=" + account,

@@ -48,7 +48,7 @@ func send(t *testing.T, server *listenerservertest.Server, authorize, target, ro
 // earlier listener stored past this one's write bound is listed, and read by its id.
 func TestTheServerRunsTheListenerThatItsHelpersDrive(t *testing.T) {
 	t.Parallel()
-	server := listenerservertest.Start(t)
+	server := listenerservertest.Start(t, listenerservertest.WithFinishedPrivateProjects())
 	const role, text, refused = "server-role", "a marked send to the holder", "a send on an unlisted token"
 	holder := server.Register(t, "ses_server_holder", "Holder", "steer")
 	server.Claim(t, holder.ID, role)
@@ -113,7 +113,7 @@ func TestAServerWhoseKeysFailAnswersDispatchsToken503(t *testing.T) {
 
 func TestEndSessionWaitsForTheRegistryToForgetTheSession(t *testing.T) {
 	t.Parallel()
-	server := listenerservertest.Start(t)
+	server := listenerservertest.Start(t, listenerservertest.WithFinishedPrivateProjects())
 	const sessionID = "ses_listener_ending"
 	const lookup = "/v1/registry/" + sessionID + "?include=unresponsive"
 	server.StoreSession(t, sessionID, "Ending session")
