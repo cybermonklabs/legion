@@ -104,6 +104,36 @@ export function createLedger(backend: LedgerBackend): Ledger {
       ).flat()
     );
   }
+
+  async function projectBatchDay(entries: readonly ProxyEntry[]): Promise<string> {
+    const staged: { entry: ProxyEntry; day: string }[] = [];
+    const snapshots = new Map<string, ProxyEntry[]>();
+    let history: ProxyEntry[] | undefined;
+    for (const entry of entries) {
+      let day = (entry.arrived ?? entry.at).slice(0, 10);
+      if (entry.item && (entry.type !== "found" || entry.arrived == null)) {
+        const earlier = staged.find((record) => sameItem(record.entry, entry));
+        let sameDay = earlier?.day === day;
+        if (!sameDay && entry.arrived != null) {
+          let rows = snapshots.get(day);
+          if (!rows) {
+            rows = entriesOf(backend, await backend.read(day), day);
+            snapshots.set(day, rows);
+          }
+          sameDay = rows.some((record) => sameItem(record, entry));
+        }
+        if (!sameDay) {
+          history ??= await readDays();
+          const first = history.find((record) => sameItem(record, entry));
+          day = (first?.arrived ?? first?.at)?.slice(0, 10) ?? earlier?.day ?? day;
+        }
+      }
+      if (staged.length && day !== staged[0]?.day)
+        throw new Error("An atomic project ledger batch must use one daily document");
+      staged.push({ entry, day });
+    }
+    return staged[0]?.day ?? "";
+  }
   return {
     readDays,
     async append(input, options) {
@@ -194,15 +224,17 @@ export function createLedger(backend: LedgerBackend): Ledger {
     async appendBatch(input) {
       const entries = input.map(parseEntry);
       if (!entries.length) return [];
-      if (!backend.dated || !backend.insertBatch)
-        throw new Error("This ledger does not support atomic batches");
+      if (!backend.insertBatch) throw new Error("This ledger does not support atomic batches");
+      verifiedWrite = undefined;
+      const firstDay = backend.dated
+        ? (entries[0].arrived ?? entries[0].at).slice(0, 10)
+        : await projectBatchDay(entries);
       const readBatch = (snapshot: LedgerSnapshot) =>
         new Map(
-          datedDays(snapshot.markdown).flatMap((day) =>
+          (backend.dated ? datedDays(snapshot.markdown) : [firstDay]).flatMap((day) =>
             entriesOf(backend, snapshot, day).map((entry) => [entry.id, { entry, day }] as const)
           )
         );
-      const firstDay = (entries[0].arrived ?? entries[0].at).slice(0, 10);
       for (let attempt = 0; attempt < 5; attempt++) {
         const snapshot = await backend.read(firstDay);
         const existing = readBatch(snapshot);
@@ -214,8 +246,8 @@ export function createLedger(backend: LedgerBackend): Ledger {
               throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
             continue;
           }
-          let day = (entry.arrived ?? entry.at).slice(0, 10);
-          if (entry.item && (entry.type !== "found" || entry.arrived == null)) {
+          let day = backend.dated ? (entry.arrived ?? entry.at).slice(0, 10) : firstDay;
+          if (backend.dated && entry.item && (entry.type !== "found" || entry.arrived == null)) {
             const matches = [...existing.values()].filter(({ entry: row }) => sameItem(row, entry));
             if (entry.arrived == null || !matches.some((row) => row.day === day)) {
               const first = ordered(matches.map(({ entry }) => entry))[0];
@@ -230,7 +262,12 @@ export function createLedger(backend: LedgerBackend): Ledger {
         try {
           result = await backend.insertBatch(snapshot, inserts);
         } catch (error) {
-          if (error instanceof WakeDeadlineExceeded) throw error;
+          if (
+            error instanceof WakeDeadlineExceeded ||
+            error instanceof DispatchLedgerCreateUnknown ||
+            error instanceof DispatchCreateRefused
+          )
+            throw error;
           result = { status: "ambiguous", reason: String(error) };
         }
         if (result.status === "stale") continue;
