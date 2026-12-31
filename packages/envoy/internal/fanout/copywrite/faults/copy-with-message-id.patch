@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -358,6 +358,7 @@
+@@ -369,6 +369,7 @@
  		msg := &nats.Msg{Subject: subject, Header: nats.Header(lines), Data: req.copy.Body}
  		msg.Header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(pos.seq, 10))
  		msg.Header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, mailbox(req.copy.Session)+"*")
