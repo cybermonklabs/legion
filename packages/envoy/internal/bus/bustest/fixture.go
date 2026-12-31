@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -58,6 +59,17 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 		}
 	}
 	return fmt.Errorf("topology does not declare %s", topology.PrivateProjectsBucket)
+}
+
+func MarkPrivateProjectsSynced(js natsgo.JetStreamContext) error {
+	kv, err := js.KeyValue(topology.PrivateProjectsBucket)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", topology.PrivateProjectsBucket, err)
+	}
+	if _, err := kv.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+		return fmt.Errorf("put %s in %s: %w", bus.PrivateProjectsSyncedKey, topology.PrivateProjectsBucket, err)
+	}
+	return nil
 }
 
 func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
