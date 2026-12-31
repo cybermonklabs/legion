@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch's webhook redelivery sweep asks for due deliveries in a new order: every event that is not a CI result, then the CI results (`check_run`, `check_suite` and `workflow_job`), then every delivery whose last answer was a 422.
+  In each group a delivery that no sweep has asked for comes before one that a sweep has, and among equals the oldest comes first.
+  Of the CI results never asked for, those with 24 hours or less of their 72 left come first, and then the newest.
+  A delivery last answered 422 waits up to 12 hours for its next request; others still wait up to an hour.
+  A pass that sent its 300 requests with more due is followed by the next at once, not after about two minutes.
+  A pass that finds its NATS connection down waits for the next one, for at most two minutes in all, and goes on.
+  The line `webhook redelivery sweep` gains `due_events`, `due_ci_results`, `due_answered_422`, `expired_events`, `expired_ci_results`, `expired_answered_422`, `capped`, `open_answered_422` and `open_answered_422_at`.
+time: 2026-12-30T06:45:00Z
+custom:
+  Issue: INFRA-7885

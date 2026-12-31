@@ -518,13 +518,13 @@ func splitsAndJoins(t *testing.T, tab, src string, want []record, starts []start
 }
 
 func TestACommentAloneInABlockGoesWithTheSpecBelow(t *testing.T) {
-	const src = "package model\n\n// The codes.\nvar (\n\tA = 1\n\tB = 2\n\n" +
+	const src = "package model\n\n// The codes.\nvar (\n\t//line codes.y:1\n\n\tA = 1\n\tB = 2\n\n" +
 		"\t// The codes of the second part, which stand apart.\n\n\t// C is c.\n\tC = 3\n\tD = 4\n)\n"
 	splitsAndJoins(t, "a.go A\nb.go C\n", src, []record{
-		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n\tB = 2\n)\n"},
+		{"pkg/model/a.go", "package model\n\nvar (\n\t//line codes.y:1\n\n\tA = 1\n\tB = 2\n)\n"},
 		{"pkg/model/b.go", "package model\n\nvar (\n\t// The codes of the second part, which stand apart.\n\n\t// C is c.\n\tC = 3\n\tD = 4\n)\n"},
 		{shared, "package model\n\n// The codes.\nvar (\n//carry:part a.go\n\n//carry:part b.go\n)\n"},
-	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 8}})
+	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 10}})
 }
 
 func TestARunEndsAtItsBlock(t *testing.T) {
@@ -546,6 +546,47 @@ func TestGofmtLeavesEachPlaceWhereItIs(t *testing.T) {
 		{shared, "package model\n\n// The codes.\nvar (\n\t//carry:part a.go\n\t// B is b, which the skeleton keeps.\n\tB = 2\n)\n\n" +
 			"//carry:part a.go\n\n// G is g, which the skeleton keeps.\nfunc G() {}\n"},
 	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/a.go", 10}})
+}
+
+func TestDoclessWholeBlocksBesideCutRuns(t *testing.T) {
+	const (
+		src = "package model\n\n// The codes.\nvar (\n\tA = 1\n\tB = 2\n)\n\n" +
+			"var (\n\tC = 3\n\tD = 4\n)\n\nvar (\n\tE = 5\n)\n"
+		tab = "a.go A\nb.go B\na.go C\na.go D\nb.go E\n"
+	)
+	splitsAndJoins(t, tab, src, []record{
+		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n)\n\nvar (\n\tC = 3\n\tD = 4\n)\n"},
+		{"pkg/model/b.go", "package model\n\nvar (\n\tB = 2\n)\n\nvar (\n\tE = 5\n)\n"},
+		{shared, "package model\n\n// The codes.\nvar (\n//carry:part a.go\n//carry:part b.go\n)\n\n" +
+			"var (\n//carry:part a.go\n)\n\nvar (\n//carry:part b.go\n)\n"},
+	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/a.go", 10}, {"pkg/model/b.go", 6}, {"pkg/model/b.go", 15}})
+}
+
+func TestDoclessWholeConstKeepsIota(t *testing.T) {
+	const src = "package model\n\nconst (\n\tA = 1\n\tB = 2\n)\n\nconst (\n\tC = iota\n\tD\n)\n"
+	splitsAndJoins(t, "a.go A\nb.go B\na.go C\n", src, []record{
+		{"pkg/model/a.go", "package model\n\nconst (\n\tA = 1\n)\n\nconst (\n\tC = iota\n\tD\n)\n"},
+		{"pkg/model/b.go", "package model\n\nconst (\n\tB = 2\n)\n"},
+		{shared, "package model\n\nconst (\n//carry:part a.go\n//carry:part b.go\n)\n\nconst (\n//carry:part a.go\n)\n"},
+	}, []start{{"pkg/model/a.go", 4}, {"pkg/model/a.go", 9}, {"pkg/model/b.go", 5}})
+}
+
+func TestAnEmptyBlockBesideACutRun(t *testing.T) {
+	const src = "package model\n\nvar (\n\tA = 1\n\tB = 2\n)\n\nvar ()\n\n// F is f.\nfunc F() {}\n"
+	splitsAndJoins(t, "a.go A\nb.go B\n", src, []record{
+		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n)\n"},
+		{"pkg/model/b.go", "package model\n\nvar (\n\tB = 2\n)\n\nvar ()\n\n// F is f.\nfunc F() {}\n"},
+		{shared, "package model\n\nvar (\n//carry:part a.go\n//carry:part b.go\n)\n\n//carry:part b.go\n"},
+	}, []start{{"pkg/model/a.go", 4}, {"pkg/model/b.go", 5}, {"pkg/model/b.go", 8}})
+}
+
+func TestDoclessWholeBlockTakesItsImports(t *testing.T) {
+	const src = "package model\n\nimport (\n\t\"fmt\"\n)\n\nvar (\n\tA = 1\n\tB = 2\n)\n\nvar (\n\tC = fmt.Sprint(A)\n)\n"
+	splitsAndJoins(t, "a.go A\nb.go B\na.go C\n", src, []record{
+		{"pkg/model/a.go", "package model\n\nimport (\n\t\"fmt\"\n)\n\nvar (\n\tA = 1\n)\n\nvar (\n\tC = fmt.Sprint(A)\n)\n"},
+		{"pkg/model/b.go", "package model\n\nvar (\n\tB = 2\n)\n"},
+		{shared, "package model\n\nvar (\n//carry:part a.go\n//carry:part b.go\n)\n\nvar (\n//carry:part a.go\n)\n"},
+	}, []start{{"pkg/model/a.go", 8}, {"pkg/model/a.go", 13}, {"pkg/model/b.go", 9}})
 }
 
 func TestAdjacentStartsOfOnePartAreOneRun(t *testing.T) {
@@ -735,6 +776,10 @@ func TestSplitRefuses(t *testing.T) {
 		{name: "a //go:embed var that the skeleton keeps where the file imports embed by name and a part takes its only use", src: namedEmbed,
 			table: "v.go Files\n- Version",
 			says:  []string{`pkg/model/model.go:14: a //go:embed directive that the skeleton keeps, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ "embed"`}},
+		{name: "a //go:embed line apart from its variable", src: "package model\n\nimport (\n\t_ \"embed\"\n)\n\n//go:embed version.txt\n\n// Version is the version file's text.\nvar Version string\n", table: "v.go Version",
+			says: []string{"pkg/model/model.go:7: a //go:embed directive with no variable right below it"}},
+		{name: "a blank line that go/format adds to the skeleton", src: "package model\n\n// The codes.\nvar (\n\tA = 1\n//line codes.y:1\n\n\tB = 2\n)\n", table: "- A\nb.go B",
+			says: []string{"pkg/model/model.go: go/format adds or drops a blank line at line 6 of the file it would write at pkg/model/model.go"}},
 		{name: "imports out of order", src: "package model\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n\nvar _ = fmt.Sprint(os.Args)\n", table: "a.go A",
 			says: []string{`pkg/model/model.go: the import declaration is not the canonical one (-local "example.com/m"): line 4 holds "\t\"os\"", and the canonical form holds "\t\"fmt\"" there`}},
 		{name: "an import with no parentheses", src: "package model\n\nimport \"fmt\"\n\nvar _ = fmt.Sprint()\n", table: "a.go A",
@@ -755,9 +800,6 @@ func TestSplitRefuses(t *testing.T) {
 			says: []string{"pkg/model/model.go:4: a const block the table cuts between parts, where a value uses iota or a spec repeats the values above it"}},
 		{name: "a cut inside a const block with an implicit value", src: cut("\tA = 1\n\tB\n"), table: "a.go A\nb.go B",
 			says: []string{"pkg/model/model.go:4: a const block the table cuts between parts, where a value uses iota or a spec repeats the values above it"}},
-		{name: "a block with no doc comment that a part holds whole beside its run in a cut block",
-			src: "package model\n\n// The codes.\nvar (\n\tA = 1\n\tB = 2\n)\n\nvar (\n\tC = 3\n)\n", table: "a.go A\nb.go B\na.go C",
-			says: []string{"pkg/model/model.go:9: a var block with no doc comment that part a.go holds whole, beside a run of that part inside a var block the table cuts"}},
 		{name: "part file names", src: small, table: "a/b.go A\nb.txt B\n_c.go A\nd_linux.go B\ne_test.go A\nmodel.go B",
 			says: []string{
 				"table line 1: part a/b.go is no Go file name of the shared file's directory",

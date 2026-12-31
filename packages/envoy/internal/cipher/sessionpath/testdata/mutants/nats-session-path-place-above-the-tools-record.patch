@@ -4,7 +4,7 @@
 # must fail: TestARestoreTakesNoPathFromAChangeToAnUnknownWord/at-the-highest-place
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -176,9 +176,6 @@
+@@ -185,9 +185,6 @@
  		return verdict{changed: stands}, nil
  	}
  	next.Place, next.From, next.FromPathEnds = max(r.Place, next.Place), Legacy, now
@@ -14,10 +14,10 @@
  	if to == Legacy {
  		next.From = Native
  	}
-@@ -253,7 +250,7 @@
- 			return `"from": "none" takes "to": "legacy", and no "transfer" and no "place"`
+@@ -272,7 +269,7 @@
+ 		if linked && (move || placed) {
+ 			return `"from": "any" with an "after" takes no "transfer" and no "place"`
  		}
- 	case FromAny:
 -		if move != placed || placed && (r.Place < 1 || r.Place > native.JSONSequenceMax) {
 +		if move != placed || placed && r.Place < 1 {
  			return fmt.Sprintf(`"from": "any" takes a "transfer" with a "place" from 1 to %d, or neither`, native.JSONSequenceMax)

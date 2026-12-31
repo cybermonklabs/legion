@@ -1,4 +1,12 @@
-import { createContext, type RefObject } from "react";
+import {
+  createContext,
+  type RefObject,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 export type HoldPanel = (panel: HTMLElement) => () => void;
 
@@ -10,6 +18,13 @@ interface OpenPanel {
 }
 
 const openPanels = new Map<HTMLElement, OpenPanel>();
+
+export function panelOf(trigger: Element): HTMLElement | null {
+  for (const [panel, { anchorRef }] of openPanels) {
+    if (anchorRef.current === trigger) return panel;
+  }
+  return null;
+}
 
 const openingHeard = new Set<(dialog: HTMLElement) => void>();
 
@@ -56,14 +71,15 @@ export function closeUnderDialogs(
   panel: HTMLElement,
   anchorRef: RefObject<HTMLElement | null>,
   inner: ReadonlySet<HTMLElement>,
-  close: () => void
+  close: () => void,
+  dialogScope?: Element | null
 ): () => void {
   openPanels.set(panel, { anchorRef, inner });
   const stop = () => {
     openingHeard.delete(hear);
   };
   const hear = (dialog: HTMLElement) => {
-    if (staysOpenUnder(panel, dialog)) return;
+    if (dialogScope?.contains(dialog) || staysOpenUnder(panel, dialog)) return;
     stop();
     const active = document.activeElement;
     if (focusInPanel(panel, inner, active)) anchorRef.current?.focus({ preventScroll: true });
@@ -74,4 +90,35 @@ export function closeUnderDialogs(
     stop();
     openPanels.delete(panel);
   };
+}
+
+export function usePanelNesting(
+  panel: HTMLElement | null,
+  anchorRef: RefObject<HTMLElement | null>,
+  closeUnderDialog: () => void
+): { readonly hold: HoldPanel; readonly inner: ReadonlySet<HTMLElement> } {
+  const enclosing = useContext(EnclosingPanel);
+  const [inner] = useState(() => new Set<HTMLElement>());
+  const close = useRef(closeUnderDialog);
+  close.current = closeUnderDialog;
+  const hold = useCallback<HoldPanel>(
+    (held) => {
+      inner.add(held);
+      const release = enclosing?.(held);
+      return () => {
+        inner.delete(held);
+        release?.();
+      };
+    },
+    [enclosing, inner]
+  );
+  useLayoutEffect(() => (panel === null ? undefined : enclosing?.(panel)), [enclosing, panel]);
+  useLayoutEffect(
+    () =>
+      panel === null
+        ? undefined
+        : closeUnderDialogs(panel, anchorRef, inner, () => close.current()),
+    [anchorRef, inner, panel]
+  );
+  return { hold, inner };
 }

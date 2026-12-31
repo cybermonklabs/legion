@@ -4,9 +4,17 @@
 # must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/nothing_left
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -492,7 +492,7 @@
+@@ -495,15 +495,12 @@
+ func loginEnd(issued, received, expires time.Time, draw func() float64) (time.Time, bool) {
+ 	left := min(userLife, expires.Sub(received))
  	if issued.IsZero() {
- 		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+-		if left <= unnamedTimeReserve {
+-			return time.Time{}, false
+-		}
+ 		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
+ 	}
+ 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+ 		left = shortest + time.Duration(draw()*float64(left-shortest))
  	}
 -	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
 +	return issued.Add((left + time.Second - 1).Truncate(time.Second)), true

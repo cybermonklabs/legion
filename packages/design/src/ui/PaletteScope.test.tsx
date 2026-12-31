@@ -6,10 +6,29 @@ import type { ReactNode } from "react";
 import { colorRoles, rolesReadIn } from "../../checks";
 import {
   Button,
+  Checkbox,
+  Combobox,
+  ComboboxChip,
+  ComboboxChipRemove,
+  ComboboxChips,
+  ComboboxClear,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxStatus,
+  ComboboxTextarea,
+  ComboboxTrigger,
   Field,
   GrowingTextarea,
   IconButton,
+  InlineTextarea,
   Input,
+  Listbox,
+  ListboxAction,
+  ListboxOption,
+  ListboxSearch,
   Menu,
   MenuCheckboxItem,
   MenuGroup,
@@ -27,6 +46,20 @@ import {
   PopoverClose,
   PopoverPopup,
   PopoverTrigger,
+  Radio,
+  RadioGroup,
+  Select,
+  SelectGroup,
+  SelectGroupLabel,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  Switch,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Textarea,
 } from "./index";
 
@@ -56,6 +89,96 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     </Field>,
   ],
   ["GrowingTextarea", <GrowingTextarea id="notes" key="growing" />],
+  [
+    "InlineTextarea",
+    <InlineTextarea
+      focusShownBy="outline"
+      key="inline"
+      label="Title"
+      onChange={() => {}}
+      value=""
+    />,
+  ],
+  ["Checkbox", <Checkbox checked key="checkbox" label="Shown" />],
+  ["Switch", <Switch checked key="switch" label="Live" />],
+  [
+    "Listbox",
+    <div key="listbox">
+      <ListboxSearch aria-controls="labels" aria-label="Search labels" />
+      <Listbox aria-label="Labels" id="labels" multiple>
+        <ListboxOption active detail="3" mark="box" selected>
+          api
+        </ListboxOption>
+        <ListboxOption active={false} mark="check" selected={false}>
+          docs
+        </ListboxOption>
+        <ListboxAction>Clear</ListboxAction>
+      </Listbox>
+    </div>,
+  ],
+  [
+    "Radio",
+    <RadioGroup defaultValue="new" key="radio" label="Order">
+      <Radio label="Newest" value="new" />
+      <Radio label="Oldest" value="old" />
+    </RadioGroup>,
+  ],
+  [
+    "Tabs",
+    <Tabs defaultValue="open" key="tabs">
+      <TabList aria-label="Issues">
+        <Tab value="open">Open</Tab>
+        <Tab value="closed">Closed</Tab>
+      </TabList>
+      <TabPanel value="open">Two issues</TabPanel>
+    </Tabs>,
+  ],
+  [
+    "Select",
+    <Select defaultOpen defaultValue="new" key="select">
+      <SelectTrigger aria-label="Order">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectPopup>
+        <SelectGroup>
+          <SelectGroupLabel>Order</SelectGroupLabel>
+          <SelectItem value="new">Newest</SelectItem>
+        </SelectGroup>
+      </SelectPopup>
+    </Select>,
+  ],
+  [
+    "Combobox",
+    <Combobox defaultOpen defaultValue={["Ada"]} items={["Ada", "Grace"]} key="combobox" multiple>
+      <ComboboxChips>
+        <ComboboxChip>
+          Ada
+          <ComboboxChipRemove aria-label="Remove Ada">x</ComboboxChipRemove>
+        </ComboboxChip>
+      </ComboboxChips>
+      <ComboboxInput aria-label="People" />
+      <ComboboxTrigger>People</ComboboxTrigger>
+      <ComboboxClear>Clear</ComboboxClear>
+      <ComboboxPopup>
+        <ComboboxStatus>Two people</ComboboxStatus>
+        <ComboboxEmpty>No one</ComboboxEmpty>
+        <ComboboxList>
+          {(name: string) => <ComboboxItem key={name}>{name}</ComboboxItem>}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>,
+  ],
+  [
+    "Combobox over a text area, with its list in the page",
+    <Combobox inline items={["Ada"]} key="inline-combobox">
+      <ComboboxTextarea aria-label="Comment" />
+      <ComboboxPopup>
+        <ComboboxList>
+          {(name: string) => <ComboboxItem key={name}>{name}</ComboboxItem>}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>,
+  ],
   [
     "Menu",
     <Menu defaultOpen key="menu">
@@ -94,7 +217,8 @@ test.each(CONTROLS)(
     await act(async () => {});
     const painted = [...document.body.querySelectorAll("*")].filter(takesRole);
     expect(painted).not.toEqual([]);
-    expect(painted.filter((part) => part.getAttribute("data-palette") !== "page")).toEqual([]);
+    const unmarked = painted.filter((part) => part.getAttribute("data-palette") !== "page");
+    expect(unmarked.map((part) => part.className)).toEqual([]);
     inside.unmount();
     render(controls);
     await act(async () => {});
@@ -132,10 +256,18 @@ test("a trigger the caller draws carries no mark of its own", () => {
       <Popover>
         <PopoverTrigger render={<button type="button">Edit</button>} />
       </Popover>
+      <Select>
+        <SelectTrigger aria-label="Order" render={<button type="button">Newest</button>} />
+      </Select>
+      <Combobox items={["Ada"]}>
+        <ComboboxTrigger aria-label="People" render={<button type="button">Ada</button>} />
+      </Combobox>
     </PaletteScope>
   );
-  for (const name of ["Actions", "Edit"]) {
-    expect(screen.getByRole("button", { name }).hasAttribute("data-palette")).toBe(false);
+  for (const name of ["Actions", "Edit", "Order", "People"]) {
+    const trigger =
+      document.querySelector(`button[aria-label="${name}"]`) ?? screen.getByText(name);
+    expect(trigger.hasAttribute("data-palette")).toBe(false);
   }
 });
 

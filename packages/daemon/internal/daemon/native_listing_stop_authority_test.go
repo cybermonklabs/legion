@@ -102,6 +102,10 @@ func TestAListingTodoOutdatesAStopBeforeItOnlyWithTheAuthorityToResumeIt(t *test
 		{name: "the controller's todo of a root after a stop", want: false, log: func(key string) []json.RawMessage {
 			return []json.RawMessage{nativeStopNotice(key, 2, 14), nativeStatusMove(key, 3, nativeReadmitController, "todo", nativeReadmitControllerFields())}
 		}},
+		{name: "the controller's todo of a root after a stop with no source", want: false, log: func(key string) []json.RawMessage {
+			return []json.RawMessage{issueEvent(key, 2, intake.StopReachedEventType, nativeReadmitPerson, map[string]any{"cause": "backlog"}),
+				nativeStatusMove(key, 3, nativeReadmitController, "todo", nativeReadmitControllerFields())}
+		}},
 		{name: "a person's todo of a root after a stop", want: true, log: func(key string) []json.RawMessage {
 			return []json.RawMessage{nativeStopNotice(key, 2, 14), nativeStatusMove(key, 3, nativeReadmitPerson, "todo", nil)}
 		}},

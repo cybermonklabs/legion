@@ -266,21 +266,23 @@ async function headerBeforeAnyTurn({ main, page, S }: Context): Promise<void> {
     header.modelPicker && header.thinkingPicker,
     `the header offers no picker: ${headerText(header)}`
   );
+  const models = await page.rows("Model");
   expect(
-    JSON.stringify([...header.modelOptions].sort()) === JSON.stringify([...listed].sort()),
-    `the model picker offers ${header.modelOptions.length} models, get_available_models lists ${listed.length}; only in the picker: ${header.modelOptions.filter((m) => !listed.includes(m)).join(", ")}; only listed: ${listed.filter((m) => !header.modelOptions.includes(m)).join(", ")}`
+    JSON.stringify([...models].sort()) === JSON.stringify([...listed].sort()),
+    `the model picker offers ${models.length} models, get_available_models lists ${listed.length}; only in the picker: ${models.filter((m) => !listed.includes(m)).join(", ")}; only listed: ${listed.filter((m) => !models.includes(m)).join(", ")}`
   );
   const offered = "none" in effort ? [] : effort.available;
+  const levels = await page.rows("Thinking level");
   expect(
-    JSON.stringify(header.thinkingOptions) === JSON.stringify(offered),
-    `the thinking picker offers [${header.thinkingOptions.join(", ")}], /effort offers [${offered.join(", ")}]`
+    JSON.stringify(levels) === JSON.stringify(offered),
+    `the thinking picker offers [${levels.join(", ")}], /effort offers [${offered.join(", ")}]`
   );
   const file = (await main.state()).sessionFile;
   expect(assistantMessages(file).length === 0, `${S} has run a turn already`);
   expect((await page.thread()).turnModels.length === 0, "the page shows a turn");
   note(`get_state ${model}; /effort ${effortText(effort)}; header ${headerText(header)}`);
   note(
-    `the model picker offers the ${listed.length} models get_available_models lists; the thinking picker offers [${header.thinkingOptions.join(", ")}]; no turn has run`
+    `the model picker offers the ${listed.length} models get_available_models lists; the thinking picker offers [${levels.join(", ")}]; no turn has run`
   );
 }
 
@@ -599,8 +601,8 @@ async function pickerRefusal(context: Context): Promise<void> {
     seq: top + 1_000_000,
   };
   await services.publishFrame(S, injected);
-  await page.headerUntil(`${rig.unkeyedModel} among the models`, SHOWN_WITHIN_MS, (h) =>
-    h.modelOptions.includes(rig.unkeyedModel)
+  await page.modelsUntil(rig.unkeyedModel, SHOWN_WITHIN_MS, (offered) =>
+    offered.includes(rig.unkeyedModel)
   );
   note(
     `a bare bus client published on agentstream.${S}.frames a reported settings frame at seq ${injected.seq} (the replay's highest is ${top}) listing the session's ${models.length} models and ${rig.unkeyedModel}`
@@ -623,18 +625,13 @@ async function pickerRefusal(context: Context): Promise<void> {
     `picked ${rig.unkeyedModel}: the switch line read "${picked.status}"; get_state ${after.model} and /effort ${effortText(after.effort)}, as before; header ${headerText(header)}`
   );
   await page.reload();
-  const listed = await main.models();
-  const restored = await page.headerUntil(
-    "the session's own list after a reload",
+  const own = (await main.models()).sort().join("\n");
+  const restored = await page.modelsUntil(
+    `the session's own models, at ${before.model}, after a reload`,
     60_000,
-    (h) =>
-      h.model === before.model &&
-      !h.modelOptions.includes(rig.unkeyedModel) &&
-      h.modelOptions.length === listed.length
+    (offered, h) => h.model === before.model && [...offered].sort().join("\n") === own
   );
-  note(
-    `after a reload the header offers the session's own ${restored.header.modelOptions.length} models again`
-  );
+  note(`after a reload the header offers the session's own ${restored.length} models again`);
 }
 
 async function forgedSwitchChangesNothing({

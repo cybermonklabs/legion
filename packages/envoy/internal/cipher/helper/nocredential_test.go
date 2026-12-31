@@ -244,12 +244,27 @@ func TestARegisterWaitWaitsForAConfirmationThatNeedsNoCredential(t *testing.T) {
 	if first.Code != CodeNoCredential || first.State == "enrolled" {
 		t.Fatalf("register with no wait: %+v; want NO_CREDENTIAL and a state that is not enrolled", first)
 	}
+	sign := Request{Op: "sign", Method: "GET", URL: r.fake.srv.URL + "/v1/enrollments/self"}
+	signRequest := Request{Op: "sign-request", Secrets: []string{"FIXTURE"}}
+	signedProof := r.call(t, sign)
+	object := r.call(t, signRequest)
+	if !signedProof.OK || signedProof.Proof == "" || !object.OK || object.RequestObject == "" {
+		t.Fatal("ordinary signing must still work while enrollment confirmation is pending")
+	}
+	if signedProof.SignerBinding != "" || object.SignerBinding != "" {
+		t.Fatal("the helper reported a signer binding before confirming its inherited enrollment")
+	}
 
 	replies := registerWaitBlocked(t, r, &id)
 	release()
 	got := testwait.Receive(t, "register --wait to answer once the confirming renew was released", replies)
 	if got.err != nil || !got.resp.OK || got.resp.Code != "" || got.resp.State != "enrolled" || got.resp.EnrollmentID != "enr-before" {
 		t.Fatalf("register --wait after the confirmation: %+v (%v); want OK, enrolled, enr-before and no code", got.resp, got.err)
+	}
+	signedProof = r.call(t, sign)
+	object = r.call(t, signRequest)
+	if !signedProof.OK || signedProof.SignerBinding == "" || !object.OK || object.SignerBinding != signedProof.SignerBinding {
+		t.Fatal("both signing operations must identify the confirmed enrollment")
 	}
 }
 

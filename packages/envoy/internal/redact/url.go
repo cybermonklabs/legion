@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -208,6 +209,12 @@ func printedCause(err error, raw string, accepted func(named string) bool, serve
 	case ue == nil && err.Error() == checked:
 		return err
 	default:
+		var re *oauth2.RetrieveError
+		if errors.As(err, &re) {
+			if _, coded := codedAnswer(re); coded {
+				err = &printed{error: err, code: re.ErrorCode, description: Description(re.ErrorDescription)}
+			}
+		}
 		return &classified{checked, err}
 	}
 }
@@ -292,6 +299,9 @@ func checked(err error) (string, bool) {
 		if transport(e) || trustedAnswer(e) {
 			return e.Error(), true
 		}
+		if re, ok := codedAnswer(e); ok {
+			return fmt.Sprintf("oauth2: %q %s", re.ErrorCode, descriptionNotPrinted), true
+		}
 	}
 	return "", false
 }
@@ -332,9 +342,75 @@ func transport(err error) bool {
 	return tlsError(err)
 }
 
+// AnswerLimit is the most of an answer that a client reads, golang.org/x/oauth2's own among them.
+const AnswerLimit = 1 << 20
+
+const descriptionNotPrinted = "(description not printed: it may hold a credential)"
+
+var (
+	errorCode      = regexp.MustCompile(`^[A-Za-z_]{1,64}$`)
+	plainWord      = regexp.MustCompile("^[\\p{L}\\p{N}.,;!()'\"`*>\\[\\]—_-]+:?$")
+	authorization  = regexp.MustCompile(`(?i)^[^\pL]*(?:bearer|basic|authorization[^\pL]*:)[^\pL]*$`)
+	serviceAccount = regexp.MustCompile(`^system:serviceaccount:[a-z0-9.-]{1,63}:[a-z0-9.-]{1,63}('s)?[.,;)]*$`)
+	mailbox        = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,32}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+('s)?[.,;)]*$`)
+)
+
+// Code returns the error code of a server's answer, or "" where it is not of a code's form: at most
+// 64 letters and underscores.
+func Code(code string) string {
+	if errorCode.MatchString(code) {
+		return code
+	}
+	return ""
+}
+
+// Description returns the description of a server's refusal, and a fixed text in its place where it
+// may hold a credential.
+func Description(text string) string {
+	prints, known := brokersRefusal(text)
+	if prints || !known && plainWords(text) {
+		return text
+	}
+	return descriptionNotPrinted
+}
+
+// Cut reports whether body reached AnswerLimit, so that what it holds may end inside a value.
+func Cut(body []byte) bool { return len(body) >= AnswerLimit }
+
+func plainWords(text string) bool {
+	addressed, mailed := false, false
+	for word := range strings.SplitSeq(text, " ") {
+		if holdsToken(word) {
+			return false
+		}
+		switch {
+		case word == "":
+		case plainWord.MatchString(word):
+			if tokenSized(word) || authorization.MatchString(word) {
+				return false
+			}
+		case clean(word) || serviceAccount.MatchString(word):
+			if valueHoldsToken(word) {
+				return false
+			}
+			addressed = true
+		case mailbox.MatchString(word):
+			mailed = true
+		default:
+			return false
+		}
+	}
+	return !addressed || !mailed
+}
+
 func trustedAnswer(err error) bool {
+	re, ok := codedAnswer(err)
+	return ok && Description(re.ErrorDescription) == re.ErrorDescription
+}
+
+func codedAnswer(err error) (*oauth2.RetrieveError, bool) {
 	re, ok := err.(*oauth2.RetrieveError)
-	return ok && re.ErrorCode != "" && re.ErrorURI == ""
+	return re, ok && Code(re.ErrorCode) != "" && re.ErrorURI == "" && !Cut(re.Body)
 }
 
 type classified struct {
@@ -344,6 +420,13 @@ type classified struct {
 
 func (c *classified) Error() string { return c.text }
 func (c *classified) Unwrap() error { return c.err }
+
+type printed struct {
+	error
+	code, description string
+}
+
+func (p *printed) Unwrap() error { return p.error }
 
 const (
 	ClassNotAURL        = "not a valid URL"

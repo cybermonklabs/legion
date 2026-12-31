@@ -120,7 +120,7 @@ Where the launch names no session, the shim of a virtual-mode pod chooses one an
 
 ## When vwsd cannot mount
 
-An issue volume that holds the issue's checkout, a sidecar that is not ready, an issue branch with no one fork point, or a mount vwsd refuses gives the pod a checkout instead.
+An issue volume that holds the issue's checkout, a sidecar that is not ready, a SHA-256 origin, an issue branch with no one fork point, or a mount vwsd refuses gives the pod a checkout instead.
 A checkout on the volume may hold edits no jj command has snapshotted, which its own working copy alone holds, so the pod keeps it rather than forget its jj workspace.
 `workspace-init` logs `virtual workspace unavailable (<reason>); checking out`, checks the issue out at `/legion/workspaces/<owner>/<repo>/<issue>`, makes the virtual workspace's path a symbolic link to that checkout, and logs `virtual-miss reason=<reason>`.
 A clone an earlier virtual provision left with a shallow boundary, one that stopped before `commit-history`, is made whole by the checkout's fetch, with no blob.
@@ -138,7 +138,7 @@ Locally created side heads still count as unpublished work in both release reads
 The workspace guards refuse every symbolic link in the workspace layout (`workspace.GuardJJ`).
 So the launcher's read of unpushed work and its git lock sweep follow exactly that one link: a virtual workspace that is a link to the checkout of the same repository and issue on the issue volume is guarded and swept as that checkout (`fallbackCheckout`, `internal/launcher/virtual.go`).
 The read still runs jj on the virtual workspace's own path, since the shim makes each task's working copy beside the workspace its role was told.
-A link there to anywhere else is refused by the guards, and the daemon keeps the pod, as for any read that cannot be made.
+A link there to anywhere else is refused by the guards, so the read fails.
 
 ## File monitor
 

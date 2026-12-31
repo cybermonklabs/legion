@@ -6,7 +6,6 @@ import {
   badgeBlocking,
   calloutDangerBg,
   focusVisibleRing,
-  pageInkText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButtonText,
@@ -204,7 +203,6 @@ export const SUCCESS_HOVER_TEXT = THEME_COLORS["success-hover"];
 export const dangerHoverText = "hover:text-danger-hover";
 export const dangerHoverBorder = "hover:border-danger-hover-line";
 export const successText = "text-success";
-export const successHoverText = "hover:text-success-hover";
 export const hoverToDangerText = "hover:text-danger";
 
 export const chipRemoveButton = `font-medium ${secondaryButtonText} ${hoverToDangerText} refused:cursor-not-allowed refused:opacity-50`;
@@ -597,9 +595,6 @@ registerText(
   THEME_COLORS["selection-bar"]
 );
 
-export const growingField =
-  "field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!";
-
 registerText("rail primary text", THEME_COLORS["rail-ink"], THEME_COLORS.rail);
 registerText("rail secondary text", THEME_COLORS["rail-ink-secondary"], THEME_COLORS.rail);
 registerText("rail muted text", THEME_COLORS["rail-ink-muted"], THEME_COLORS.rail);
@@ -652,6 +647,7 @@ export const PAGE_COLORS = {
   "page-question": pair(P.PAGE_QUESTION, P.BLUE_400),
   "page-question-tint": pair(P.PAGE_QUESTION_TINT, P.BLUE_950),
   "page-quiet": pair(P.PAGE_QUIET, P.SLATE_400),
+  "page-selected": pair(P.PAGE_SELECTED, P.SLATE_900),
   "page-statement": pair(P.PAGE_STATEMENT, P.TEAL_400),
   "page-statement-tint": pair(P.PAGE_STATEMENT_TINT, P.TEAL_950),
   "page-step": pair(P.PAGE_STEP, P.AMBER_400),
@@ -747,6 +743,11 @@ export const pageStateText = {
   waiting: "text-page-waiting-text",
 } as const;
 
+export const lineBoxLimit = "[--growing-limit:150px]";
+export const lineBoxFlush = `[--growing-pad:0px] [--growing-focus-offset:-1px] ${lineBoxLimit}`;
+export const overPageBoxLimit = "[--growing-limit:20dvh]";
+export const pageLineField = `min-w-0 flex-1 pb-px text-sm leading-prose text-page-ink ${lineBoxLimit}`;
+
 export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
@@ -761,18 +762,17 @@ export const pageComposer = {
     comment: "border-page-ink bg-page-ink text-page-paper",
   },
   controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
-  field:
-    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
+  field: `${pageLineField} max-[761px]:group-focus-within:basis-full`,
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
   option:
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
-    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-[22px] text-page-muted",
+    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
   targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
 } as const;
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
+const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
 export const pageSend = `${pageSendBox} bg-page-ink`;
 export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
 
@@ -784,8 +784,9 @@ export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
   "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
 
-export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
-export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
+export const pageMenu =
+  "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
+export const pageMenuItem = "cursor-default! rounded-[7px]! font-medium";
 
 /** The Plan view's Gantt chart (`features/issue-page/plan-filter/GanttChart.tsx`): a row's
  *  planned bar, the step's tint inside a solid rule of the step's colour; its actual bar, solid in
@@ -819,6 +820,20 @@ registerText("page-paper text on page-ink", pageColor("page-paper"), pageColor("
 registerText("page-ink text on page-mark", pageColor("page-ink"), pageColor("page-mark"));
 registerText("page-muted text on page-mark", pageColor("page-muted"), pageColor("page-mark"));
 registerText("page-quiet twisty on page-mark", pageColor("page-quiet"), pageColor("page-mark"), 3);
+for (const ink of [
+  "page-ink",
+  "page-words",
+  "page-muted",
+  "page-quiet",
+  "page-check",
+  "page-decision",
+  "page-failed",
+  "page-question",
+  "page-statement",
+  "page-waiting-text",
+] as const) {
+  registerText(`${ink} text on page-selected`, pageColor(ink), pageColor("page-selected"));
+}
 for (const kind of [
   "page-agent",
   "page-check",
@@ -856,6 +871,7 @@ registerText(
   pageColor("page-ink"),
   pageColor("page-waiting-tint")
 );
+registerText("danger text on page-paper", DANGER_TEXT, pageColor("page-paper"));
 registerText(
   "page-waiting-text text on page-paper",
   pageColor("page-waiting-text"),
@@ -963,7 +979,7 @@ registerText(
 );
 
 export const scrollFadeTrailing =
-  "[mask-image:linear-gradient(to_right,black_calc(100%-32px),transparent)]";
+  "[mask-image:linear-gradient(to_right,var(--color-white)_calc(100%-32px),transparent)]";
 
 export const STALE_BLOCK_BORDER = THEME_COLORS["warning-line"];
 export const staleBlockMark = "border-l-2 border-dashed border-l-warning-line pl-2";

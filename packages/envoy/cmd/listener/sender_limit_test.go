@@ -504,6 +504,14 @@ func (a limitedAnswer) requireUnnamed(t *testing.T, what string) {
 	}
 }
 
+func (a limitedAnswer) requireCode(t *testing.T, what, code string) {
+	t.Helper()
+	var answer listenerwire.APIError
+	if err := json.Unmarshal([]byte(a.raw), &answer); err != nil || answer.Code != code {
+		t.Fatalf("%s: answer %s (%v), want code %q", what, a.raw, err, code)
+	}
+}
+
 func (a limitedAnswer) requireRefused(t *testing.T, what, sender string, perMinute, burst, seconds int) {
 	t.Helper()
 	a.requireStatus(t, what, http.StatusTooManyRequests)
@@ -1050,6 +1058,7 @@ func TestSenderLimitCost(t *testing.T) {
 		refused := full.sendFrom(t, sender, target, nil)
 		refused.requireStatus(t, "the send to a full stream", http.StatusServiceUnavailable)
 		refused.requireOutcome(t, "the send to a full stream", outcomeStreamFull)
+		refused.requireCode(t, "the send to a full stream", listenerwire.CodeStreamFull)
 		refused.requireNamed(t, "the send to a full stream", sender)
 		awaitWake(t, full.wakes, wakeKindAgent, target)
 		full.requireCount(t, sender, false)
@@ -1171,7 +1180,7 @@ func TestSenderLimitCost(t *testing.T) {
 		lost.requireCount(t, sender, false)
 	})
 
-	t.Run("role send whose receipt times out answers 503 maybe_stored and costs one", func(t *testing.T) {
+	t.Run("role send whose window ends with its forward unacknowledged answers 503 maybe_stored and costs one", func(t *testing.T) {
 		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		frozen.deps.clock = heldToTheGiveUp(t)
 		frozen.limit(4, 1)
@@ -1406,4 +1415,42 @@ func TestSenderLimitSenders(t *testing.T) {
 		requireUncounted(t, "Dispatch's message", messages)
 		rig.requireCount(t, sender, true)
 	})
+}
+
+// The limit is each listener pod's own (senderLimit). Two listeners of one machine, each with deps
+// of its own under the same limit, as two pods of a deployment that both serve every route, each
+// give one sender the whole burst and refuse its next message: with two pods the sender sends
+// twice the burst. A pod that restarts, fresh deps for the same machine, gives the burst again,
+// while the pod that did not restart still refuses. Every rig registers its routes as the machine
+// test-machine (newSessionConsumerRigOn), and its clock stands still, so no count refills by itself.
+func TestSenderLimitCountsPerPod(t *testing.T) {
+	t.Parallel()
+	const perMinute, burst, sender = 4, 2, "ses_sender_limit_per_pod"
+	const refusedFor = 60 / perMinute
+	pod := func() *senderLimitRig {
+		t.Helper()
+		rig := newSenderLimitRig(t)
+		rig.limit(perMinute, burst)
+		return rig
+	}
+	topic := "notifications.team.sender-limit-per-pod-" + id.New()
+	refused := func(which string, rig *senderLimitRig) {
+		t.Helper()
+		rig.publishFrom(t, sender, topic, nil).requireRefused(t, which+": the message past the burst", sender, perMinute, burst, refusedFor)
+	}
+	givesTheBurst := func(which string, rig *senderLimitRig) {
+		t.Helper()
+		for i := range burst {
+			rig.publishFrom(t, sender, topic, nil).requireStatus(t, fmt.Sprintf("%s: message %d of the burst", which, i+1), http.StatusOK)
+		}
+		refused(which, rig)
+	}
+
+	first, second := pod(), pod()
+	givesTheBurst("the first pod", first)
+	givesTheBurst("the second pod", second)
+
+	restarted := pod()
+	givesTheBurst("the first pod, restarted", restarted)
+	refused("the second pod, which did not restart", second)
 }

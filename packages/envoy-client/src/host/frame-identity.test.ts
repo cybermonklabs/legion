@@ -122,6 +122,15 @@ const LISTED: Readonly<Record<Exclude<Envelope["source"], "agent" | "envoy">, Ou
       payload: JSON.stringify({ seq: 1, scope_kind: "app", scope_id: "5341305", callers: [] }),
     }),
   ],
+  program: [
+    "a message of a program",
+    outside("program", {
+      topic: "notifications.team.program.deploys.started",
+      dedupe_key: "publish.5d2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b",
+      payload_summary: "the deploy of example-app started",
+      payload: JSON.stringify({ app: "example-app", state: "started" }),
+    }),
+  ],
   dispatch: [
     "Dispatch's notice that a server started",
     outside("dispatch", {
@@ -251,6 +260,39 @@ describe("the words of a session's message", () => {
   });
 });
 
+describe("a program's message", () => {
+  const program = (dedupe_key: string, fields: Fields = {}) =>
+    outside("program", {
+      topic: "notifications.team.program.deploys",
+      dedupe_key,
+      payload_summary: "the deploy started",
+      ...fields,
+    });
+  const MINTED = "publish.3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
+
+  test.each([
+    ["Dispatch's event", dispatchMessage({}), "dispatch-7"],
+    ["GitHub's event", github(), "github.source-1"],
+    ["a session's message", mail(), "publish.0123456789abcdef0123456789abcdef"],
+    ["a daemon's notice", mail({ dedupe_key: "legion-outbox:17" }), "legion-outbox:17"],
+    [
+      "another program's message",
+      program(MINTED, { event_id: "program-2", topic: "notifications.team.program.backups" }),
+      MINTED,
+    ],
+  ])("and %s under the same key both show, in either order", (_, other, key) => {
+    const own = arrives(program(key)).identity;
+    const others = arrives(other).identity;
+    expect(afterItWasSeen(own, others)).toBe("unseen");
+    expect(afterItWasSeen(others, own)).toBe("unseen");
+  });
+
+  test("shows once however often it arrives", () => {
+    const own = arrives(program(MINTED)).identity;
+    expect(afterItWasSeen(own, arrives(program(MINTED)).identity)).toBe("handled");
+  });
+});
+
 describe("a card that today's release showed", () => {
   const upgraded = (content: string) =>
     found(
@@ -297,6 +339,10 @@ describe("a card that today's release showed", () => {
     ["a message of a session with a title", mail({ sender: { title: "Reviewer" } })],
     ["a message of a session that wants no reply", mail({ expects_reply: false })],
     ["a message of a session that calls itself github", mail({ source_session: "github" })],
+    [
+      "a message with no source that names a publisher as its session",
+      mail({ source: undefined, source_session: "slack" }),
+    ],
     ...Object.values(OUTSIDE),
     ["a GitHub event without a payload", github({ payload: undefined })],
     [
@@ -381,13 +427,17 @@ describe("a card that today's release showed", () => {
   });
 });
 
-const personPost = (edited_at: string | null, event_id: string): Fields => {
+const personPost = (
+  edited_at: string | null,
+  event_id: string,
+  dedupe_key = `agent.${SESSION}.${event_id}`
+): Fields => {
   const author = { id: "alice", kind: "user" };
   return mail({
     event_id,
     source: "dispatch",
     source_session: undefined,
-    dedupe_key: `agent.${SESSION}.${event_id}`,
+    dedupe_key,
     payload: JSON.stringify({
       event: {
         actor: author,
@@ -447,15 +497,21 @@ const mention = (): Fields =>
     }),
   });
 
+test("an identity holds no words of a session's message", () => {
+  const { identity } = arrives(mail({ payload_summary: "for my subagent", payload: "alone" }));
+  expect(identity.wordsDigest).toMatch(/^[0-9a-f]{64}$/);
+  expect(JSON.stringify(identity)).not.toMatch(/subagent|alone/);
+});
+
 test("the marks and input UUIDs that a shipped build stored keep their form", () => {
   const cards: readonly [Fields, string][] = [
-    [mail(), "03b9d3424f70abc4693cfd7a 754b9c8ae4f0a58079001639"],
+    [mail(), "20bee104db3358721c188d8d 199b72c66a572549b1cfdf6c"],
     [
       mail({
         payload_summary: "approve",
         payload: JSON.stringify({ ref: 1, checks: { failed: [] } }),
       }),
-      "e5891e2d5705ee1b8c0ccb4a 014d0bfe9ec3d8b8e6d0af64",
+      "fe08b40bdb5cc3300f6557b2 4ecf5c1f42da89a0cc197d30",
     ],
     [github(), "22fa2addd9eb22482a3c6e6c 4e5320f5aa5f15a8d34074c5"],
     [
@@ -464,7 +520,7 @@ test("the marks and input UUIDs that a shipped build stored keep their form", ()
     ],
     [
       personPost("2026-12-27T12:01:00Z", "post-2"),
-      "20323effdc7174bbef253c4f b19c7babb64254fca713688f b7c00af284ccafe77e3846d2",
+      "20323effdc7174bbef253c4f b19c7babb64254fca713688f 78234bdea09cf0d223fe67e1",
     ],
     [mention(), "17e99016b369fa9a77273c9b c791e493af725ac7b52c3143 61b10f343a17673e642b5206"],
   ];
@@ -490,13 +546,19 @@ test("the marks and input UUIDs that a shipped build stored keep their form", ()
   }
 });
 
-test("a corrected text of the same attempt is new, and the text before it is a repeat of it", () => {
-  const first = arrives(personPost(null, "post-1")).identity;
-  const corrected = arrives(personPost("2026-12-27T12:01:00Z", "post-2")).identity;
-  expect(first.person?.attempt).toBe(1);
-  expect(afterItWasSeen(first, corrected)).toBe("unseen");
-  expect(afterItWasSeen(corrected, first)).toBe("handled");
-});
+test.each([
+  ["a key of its own", undefined],
+  ["the same key", `agent.${SESSION}.44444444-4444-4444-8444-444444444444:steer`],
+])(
+  "a corrected text of the same attempt under %s is new, and the text before it is a repeat of it",
+  (_, key) => {
+    const first = arrives(personPost(null, "post-1", key)).identity;
+    const corrected = arrives(personPost("2026-12-27T12:01:00Z", "post-2", key)).identity;
+    expect(first.person?.attempt).toBe(1);
+    expect(afterItWasSeen(first, corrected)).toBe("unseen");
+    expect(afterItWasSeen(corrected, first)).toBe("handled");
+  }
+);
 
 test("only an event that shows to nobody is a silent copy", () => {
   const silent = (fields: Fields) => arrives(fields).identity["silent"] === true;

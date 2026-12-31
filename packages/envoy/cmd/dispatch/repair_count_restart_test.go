@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -85,20 +86,21 @@ func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 	if text := second.call(t, http.MethodGet, "/api/v1/artifacts/"+notes+"/text", "", http.StatusOK); !strings.Contains(string(text), `"markdown":"repaired\n"`) {
 		t.Errorf("the repaired document reads %s, want the markdown repaired", text)
 	}
+	second.awaitLinesQueuedSoFar(t)
 
 	runs := []struct {
 		name    string
 		process *dispatchProcess
 	}{{"first", first}, {"second", second}}
 	for _, kind := range []struct {
-		message, attribute string
-	}{{replacementLine, "kind=replacement"}, {repairLine, "kind=repair"}} {
-		var lines []string
+		message, name string
+	}{{replacementLine, "replacement"}, {repairLine, "repair"}} {
+		var lines []dispatchlog.Line
 		for _, run := range runs {
-			lines = append(lines, run.process.logLines(kind.message)...)
+			lines = append(lines, run.process.linesMatching(logLine(kind.message))...)
 		}
-		if len(lines) != 1 || !holdsAll(lines[0], kind.attribute, "artifact="+notes, "document="+key+"/notes-md") {
-			t.Errorf("the two runs logged %q, want one line naming %s, artifact=%s and document=%s/notes-md", lines, kind.attribute, notes, key)
+		if len(lines) != 1 || !logLine(kind.message, "kind", kind.name, "artifact", notes, "document", key+"/notes-md").holds(lines[0]) {
+			t.Errorf("the two runs logged %q, want one line naming kind=%s, artifact=%s and document=%s/notes-md", rawLines(lines), kind.name, notes, key)
 		}
 	}
 }

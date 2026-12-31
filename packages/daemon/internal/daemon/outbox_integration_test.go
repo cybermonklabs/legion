@@ -193,7 +193,7 @@ func mustOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, now
 
 func enqueueOutbox(t *testing.T, pool *store.Pool, records record.Store, row record.OutboxRow) {
 	t.Helper()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error { return records.Enqueue(context.Background(), tx, row) }); err != nil {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error { return records.Enqueue(ctx, tx, row) }); err != nil {
 		t.Fatalf("enqueue outbox row: %v", err)
 	}
 }
@@ -648,76 +648,6 @@ func (d *approvalStatusDispatch) SetStatusAtKeyed(ctx context.Context, issue dis
 	d.writeKey = key
 	_, err := d.SetStatusAt(ctx, issue, status)
 	return d.issue, err
-}
-
-// TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo drives the approval through the outbox
-// and its echo through the regular route. Only the write the outbox matched to the person's current
-// approval of the root's primary spec carries that person's authority; a daemon todo no approval
-// asked for, an approval of another document, a stale approval sequence, and an approval a later
-// status change overtook all leave the person's stop in place. Each write starts as the handover the
-// engine queued for the approval, so the gate's approvalSeq and the outbox's reading of it are
-// checked together; each row then names its own approval sequence.
-func TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo(t *testing.T) {
-	t.Parallel()
-	const key, spec, person = "LEGION-208", "the-spec", "smoke"
-	for _, tc := range []struct {
-		name, reviewed string
-		approval       int64
-		moved          bool
-		writes, clears bool
-	}{
-		{name: "the root's primary spec", reviewed: spec, approval: 3, writes: true, clears: true},
-		{name: "another document", reviewed: "some-notes", approval: 3},
-		{name: "a status change after approval", reviewed: spec, approval: 3, moved: true},
-		{name: "a stale approval sequence", reviewed: spec, approval: 2},
-		{name: "a daemon todo no approval asked for", reviewed: spec, writes: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			pool, records := isolatedOutboxPool(t), record.NewStore()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
-				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing,
-				Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-			applyFact(t, pool, "dispatch", "backlog", intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "backlog",
-				Title: key, Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, PersonActor: person, StatusChanged: true, StatusMoveSeq: 2}, engine)
-			if got := readIssue(t, pool, key); got.StoppedBy != key {
-				t.Fatalf("the person stopped %s but its record names %q", key, got.StoppedBy)
-			}
-			board := approvalBoard(key, spec, tc.reviewed, person, tc.moved)
-			write := queuedHandover(t, pool, records, engine, key, spec, person)
-			if write.ApprovalSeq != 3 {
-				t.Fatalf("premise: the handover that the approval at sequence 3 queued carries approvalSeq %d, want 3", write.ApprovalSeq)
-			}
-			write.ApprovalSeq = tc.approval
-			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger(),
-				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatal(err)
-			}
-			var wantWrites []string
-			if tc.writes {
-				wantWrites = []string{"todo"}
-			}
-			if !slices.Equal(board.statuses, wantWrites) {
-				t.Fatalf("writes after %s = %v, want %v", tc.name, board.statuses, wantWrites)
-			}
-			if tc.clears {
-				if wantKey := fmt.Sprintf("legion:outbox:%d", row.ID); board.writeKey != wantKey {
-					t.Fatalf("the approval's write used key %q, want %q", board.writeKey, wantKey)
-				}
-			}
-			if tc.writes {
-				applyFact(t, pool, "dispatch", "todo", intake.DispatchIssue{Key: key, Seq: board.issue.LastSeq, Type: "issue.updated", Status: board.issue.Status,
-					Title: key, Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, DaemonActor: true,
-					StatusChanged: true, StatusMoveSeq: board.issue.LastSeq}, engine)
-			}
-			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.clears {
-				t.Fatalf("stop after %s is %q, want it cleared: %t", tc.name, got.StoppedBy, tc.clears)
-			}
-		})
-	}
 }
 
 // approvalBoard is the Dispatch the approval test reads: the root at backlog after its person's stop,

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "proxy",
@@ -39,6 +39,7 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/hopheader",
         "//packages/envoy/internal/cipher/answer",
@@ -86,6 +87,7 @@ go_test(
         "embedded_test.go",
         "enrollment_test.go",
         "field_cut_test.go",
+        "first_call_mint_test.go",
         "github_account_test.go",
         "github_call_line_test.go",
         "github_conditional_test.go",
@@ -108,6 +110,7 @@ go_test(
         "member_kind_test.go",
         "meter_repeat_test.go",
         "minted_installations_test.go",
+        "no_placeholder_call_test.go",
         "prefix_alone_test.go",
         "private_upstream_test.go",
         "profile_test.go",
@@ -117,6 +120,7 @@ go_test(
         "roster_unavailable_test.go",
         "scope_token_test.go",
         "slack_test.go",
+        "slow_reading_test.go",
         "trailer_test.go",
         "upgrade_test.go",
         "value_cache_test.go",
@@ -125,6 +129,7 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [],  # keep
     embed = [":proxy"],
+    env = {"AIRLOCK_PROXY_TEST_PROTOCOL": "http/1.1"},  # keep
     services = ["postgres"],
     shards = 3,  # keep
     deps = [
@@ -181,4 +186,14 @@ go_test(
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# keep
+go_test_part(
+    name = "proxy_h2_test",
+    of = "proxy_test",
+    args = [],
+    check = "//packages/envoy/scripts:database_skips_check",
+    env = {"AIRLOCK_PROXY_TEST_PROTOCOL": "h2"},
+    shards = 3,
 )

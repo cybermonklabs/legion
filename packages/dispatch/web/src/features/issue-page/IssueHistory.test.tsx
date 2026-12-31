@@ -8,7 +8,13 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+} from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -29,6 +35,7 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -36,6 +43,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
+import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
@@ -73,7 +81,7 @@ import { presetPath } from "./issue-address";
 import { type MarginDrawer, MarginSlotProvider, useMarginDrawer } from "./margin-slot";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
@@ -425,12 +433,83 @@ test("a repaired block's words are a link to its question's address, and its id 
   }
 });
 
+test("the line of a mention's delivery links its session only if the delivery found it or Dispatch has a record of it", async () => {
+  const delivered = (seq: number, session: string, found: string | null) =>
+    ({
+      ...claim(seq),
+      payload: {
+        attempt: 1,
+        comment_id: "comment-1",
+        delivery: "btw",
+        duplicate: false,
+        ...(found === null ? { error: `no live session ${session}` } : {}),
+        reply_id: null,
+        session_id: found,
+        state: found === null ? "failed" : "sent",
+        target: `session:${session}`,
+      },
+      type: "comment.delivery",
+    }) as DispatchEvent;
+  const asked: Comment = {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author: { id: "planner", kind: "session" },
+    body: "Over to you.",
+    created_at: new Date(Date.now() - 60_000).toISOString(),
+    edited_at: null,
+    id: "comment-1",
+    issue_key: KEY,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+  const reads = stubHistoryReads(
+    [delivered(3, "nobody", null), delivered(2, "recorded", null), delivered(1, "found", "found")],
+    { comments: [asked] }
+  );
+  const known = stubKnownSessions(async (sessions) => ({
+    sessions: sessions
+      .filter((session) => session === "recorded")
+      .map((session) => ({ session_id: session, title: null })),
+  }));
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    const lines = () =>
+      ["nobody", "recorded", "found"].map((session) => {
+        const name = document.querySelector(`[data-event-seq] [data-agent-name="${session}"]`);
+        const line = name?.closest("[data-node-words]")?.textContent;
+        return [
+          line?.includes("a comment mention to ") === true,
+          name?.querySelector("a")?.getAttribute("href"),
+        ];
+      });
+    await waitFor(() =>
+      expect(lines()).toEqual([
+        [true, undefined],
+        [true, "/agents/recorded/live"],
+        [true, "/agents/found/live"],
+      ])
+    );
+  } finally {
+    unmount?.();
+    reads.restore();
+    known.mockRestore();
+  }
+});
+
 const FOLLOWING = "default /issues/CORE-1/messages";
 
 function drawHistory(
   item: string | undefined,
   {
     at,
+    cached,
     container,
     details,
     published,
@@ -438,6 +517,7 @@ function drawHistory(
     writer,
   }: {
     at?: string;
+    cached?: { key: QueryKey; rows: unknown };
     container?: HTMLElement;
     details?: HeldDetails;
     published?: PublishedReferences;
@@ -448,10 +528,11 @@ function drawHistory(
   queryClient: QueryClient;
   unmount: () => void;
 } {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
+  if (cached !== undefined) queryClient.setQueryData(cached.key, cached.rows);
   const issue = { artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails;
   const history = (
     <HeldHistory
@@ -1692,7 +1773,8 @@ function installDetailsLayout(
 
 async function drawFortyFiveIn(
   heightOf: (row: Element) => number,
-  scrollTop: number
+  scrollTop: number,
+  heldFromStart = true
 ): Promise<{ box: HTMLElement; more: HTMLElement; restore: () => void }> {
   const { restore: restoreReads } = stubHistoryReads(
     Array.from({ length: 45 }, (_, index) => claimAgo(45 - index, index + 1))
@@ -1700,7 +1782,9 @@ async function drawFortyFiveIn(
   const box = document.body.appendChild(document.createElement("div"));
   box.style.overflowY = "auto";
   const restoreLayout = installDetailsLayout(box, heightOf);
-  const { unmount } = drawHistory(undefined, { container: box });
+  const stage = document.createElement("div");
+  if (heldFromStart) box.append(stage);
+  const { unmount } = drawHistory(undefined, { container: stage });
   const restore = () => {
     unmount();
     restoreLayout();
@@ -1708,7 +1792,8 @@ async function drawFortyFiveIn(
     restoreReads();
   };
   try {
-    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    const more = await within(stage).findByRole("button", { name: SHOW_MORE });
+    if (!heldFromStart) box.append(stage);
     expect(drawnEntries()).toHaveLength(PAGE_SIZE);
     box.scrollTop = scrollTop;
     return { box, more, restore };
@@ -1722,7 +1807,7 @@ const TALL_ENTRY = "event:26";
 
 const TALL_HEIGHT = 560;
 
-async function pressedToFoot(): Promise<{
+async function pressedToFoot(heldFromStart = true): Promise<{
   box: HTMLElement;
   entry: string;
   focused: HTMLElement;
@@ -1739,7 +1824,8 @@ async function pressedToFoot(): Promise<{
   try {
     const drawn = await drawFortyFiveIn(
       (row) => heights.get(row.getAttribute("data-history-entry") ?? "") ?? ROW_HEIGHT,
-      LIST_TOP + (PAGE_SIZE - 1) * ROW_HEIGHT - 40
+      LIST_TOP + (PAGE_SIZE - 1) * ROW_HEIGHT - 40,
+      heldFromStart
     );
     undraw = drawn.restore;
     const { box, more } = drawn;
@@ -1756,7 +1842,7 @@ async function pressedToFoot(): Promise<{
     }
     expect(
       focused.getBoundingClientRect().bottom,
-      "the press did not bring the focused control into Details' view by its foot, so the case proves nothing"
+      "the press did not bring the focused control into Details' view by its foot"
     ).toBe(VIEW_HEIGHT);
     return {
       box,
@@ -1773,6 +1859,16 @@ async function pressedToFoot(): Promise<{
     throw error;
   }
 }
+
+test("a keyboard press of Show more brings the entry it focuses into Details' view when the history was drawn before Details held it", async () => {
+  const { focused, restore } = await pressedToFoot(false);
+
+  try {
+    expect(focused.getBoundingClientRect().bottom).toBe(VIEW_HEIGHT);
+  } finally {
+    restore();
+  }
+});
 
 // If this test fails because it is brittle, delete it.
 test("after a wheel of the reader's over Details, the control a keyboard press of Show more focused grows below the view's foot and Details does not follow it", async () => {
@@ -4222,3 +4318,297 @@ describe("an address lands as its table says", () => {
     }
   });
 });
+
+interface HistoryPart {
+  readonly entry: string;
+  readonly key: readonly unknown[];
+  readonly list: "listComments" | "listIssueAsks" | "listIssueMessages";
+  readonly notRefreshed: string;
+  readonly own: () => unknown[];
+  readonly unread: string;
+  readonly what: string;
+}
+
+const HISTORY_PARTS: HistoryPart[] = [
+  {
+    entry: "thread:c-own",
+    key: ["comments", KEY],
+    list: "listComments",
+    notRefreshed: STATE_LINES.comments_not_refreshed,
+    own: () => [
+      {
+        ...commentDeliveryFields(),
+        anchor: null,
+        ask_id: null,
+        author: { id: "planner", kind: "session" },
+        body: "An agent's comment.",
+        created_at: new Date(Date.now() - 5_000).toISOString(),
+        edited_at: null,
+        id: "c-own",
+        issue_key: KEY,
+        reply_to: null,
+        resolved: false,
+        resolved_at: null,
+        resolved_by: null,
+        suggestion: null,
+        turn: null,
+      } satisfies Comment,
+    ],
+    unread: STATE_LINES.comments_unreadable,
+    what: "comments",
+  },
+  {
+    entry: "thread:m-own",
+    key: ["issue-messages", KEY],
+    list: "listIssueMessages",
+    notRefreshed: STATE_LINES.messages_not_refreshed,
+    own: () => [agentMessage("m-own", 5)],
+    unread: STATE_LINES.messages_unreadable,
+    what: "messages",
+  },
+  {
+    entry: "event:3",
+    key: ["asks", KEY],
+    list: "listIssueAsks",
+    notRefreshed: STATE_LINES.asks_not_refreshed,
+    own: () => [{ block_id: null, id: "approval-own", kind: "approval" }],
+    unread: STATE_LINES.asks_unreadable,
+    what: "questions",
+  },
+];
+
+const FOLLOWED_APPROVAL = {
+  ...claim(3),
+  payload: { ask_id: "approval-own", subscriber: { id: "bob", kind: "user" } },
+  type: "ask.follower_added",
+} as unknown as DispatchEvent;
+
+function drawHistoryPart({ key, list, own }: HistoryPart) {
+  const { restore } = stubHistoryReads([FOLLOWED_APPROVAL, claim(2), claim(1)]);
+  const read = api[list] as unknown as Mock<() => Promise<unknown[]>>;
+  let drawn: ReturnType<typeof drawHistory> | undefined;
+  return {
+    draw: async ({ cached = false }: { cached?: boolean } = {}) => {
+      drawn = drawHistory(undefined, cached ? { cached: { key, rows: own() } } : {});
+      const { queryClient } = drawn;
+      const history = within(await screen.findByTestId("issue-history"));
+      return {
+        history,
+        queryClient,
+        refresh: () => act(() => queryClient.invalidateQueries({ queryKey: key })),
+        retry: () => history.getByRole("button", { name: CONTROL_LABELS.retry }),
+      };
+    },
+    end: () => {
+      drawn?.unmount();
+      restore();
+    },
+    fails: () => read.mockRejectedValue(new Error("the read is down")),
+    read,
+    succeeds: () => read.mockImplementation(async () => own()),
+  };
+}
+
+test.each(HISTORY_PARTS)(
+  "a history whose $what did not read says so with a Retry, and says nothing once the Retry reads them",
+  async (part) => {
+    const user = userEvent.setup();
+    const { draw, end, fails, succeeds } = drawHistoryPart(part);
+    fails();
+    try {
+      const { history, retry } = await draw();
+      expect((await history.findByText(part.unread)).getAttribute("role")).toBe("alert");
+      expect(history.getAllByRole("alert")).toHaveLength(1);
+      await waitFor(() => expect(drawnIds()).toEqual(["event:2", "event:1"]));
+
+      succeeds();
+      await user.click(retry());
+      await waitFor(() => expect(history.queryByText(part.unread)).toBeNull());
+      expect(drawnIds()).toContain(part.entry);
+    } finally {
+      end();
+    }
+  }
+);
+
+test.each(HISTORY_PARTS)(
+  "a history whose $what were read once and then could not be refreshed keeps their entry and says so, until a Retry reads them",
+  async (part) => {
+    const user = userEvent.setup();
+    const { draw, end, fails, read, succeeds } = drawHistoryPart(part);
+    const words = part.notRefreshed;
+    succeeds();
+    try {
+      const { history, refresh, retry } = await draw();
+      await waitFor(() => expect(drawnIds()).toContain(part.entry));
+      expect(history.queryByRole("alert")).toBeNull();
+
+      fails();
+      await refresh();
+      expect((await history.findByText(words)).getAttribute("role")).toBe("alert");
+      expect(history.getAllByRole("alert")).toHaveLength(1);
+      expect(drawnIds()).toContain(part.entry);
+
+      const answer = Promise.withResolvers<unknown[]>();
+      read.mockReturnValue(answer.promise);
+      const reads = read.mock.calls.length;
+      await user.click(retry());
+      await waitFor(() => expect(retry().getAttribute("aria-disabled")).toBe("true"));
+      await user.click(retry());
+      expect(read.mock.calls.length).toBe(reads + 1);
+      expect(history.getByText(words)).toBeDefined();
+      await act(async () => answer.resolve(part.own()));
+      await waitFor(() => expect(history.queryByText(words)).toBeNull());
+      expect(drawnIds()).toContain(part.entry);
+    } finally {
+      end();
+    }
+  }
+);
+
+test.each(HISTORY_PARTS)(
+  "a history whose $what did not read never says that they could not be refreshed, told in one task as in the app",
+  async (part) => {
+    const { draw, end, read } = drawHistoryPart(part);
+    const first = Promise.withResolvers<unknown[]>();
+    read.mockReturnValue(first.promise);
+    const said = new Set<string>();
+    const watch = new MutationObserver(() => {
+      for (const alert of screen.queryAllByRole("alert")) said.add(alert.textContent ?? "");
+    });
+    notifyManager.setScheduler(oneTaskNotifications());
+    try {
+      const { history } = await draw();
+      await waitFor(() => expect(drawnIds()).toEqual(["event:2", "event:1"]));
+      watch.observe(document.body, { characterData: true, childList: true, subtree: true });
+      first.reject(new Error("the read is down"));
+      await history.findByText(part.unread);
+      expect([...said]).toEqual([part.unread]);
+    } finally {
+      watch.disconnect();
+      notifyManager.setScheduler((tell) => tell());
+      end();
+    }
+  }
+);
+
+test.each(
+  HISTORY_PARTS.filter(({ list }) => list !== "listComments").flatMap((part) => [
+    { ...part, lands: "nothing else", logLands: false },
+    { ...part, lands: "a newer log", logLands: true },
+  ])
+)(
+  "a history that holds its $what while the comments are still being read says at once that they could not be refreshed when $lands lands during the refresh, and its Retry hands the focus on",
+  async ({ logLands, ...part }) => {
+    const { draw, end, read } = drawHistoryPart(part);
+    const comments = Promise.withResolvers<Comment[]>();
+    (api.listComments as unknown as Mock<typeof api.listComments>).mockReturnValue(
+      comments.promise
+    );
+    try {
+      const { history, queryClient, retry } = await draw({ cached: true });
+      await waitFor(() => expect(api.listComments).toHaveBeenCalled());
+      expect(read).not.toHaveBeenCalled();
+      expect(history.queryByRole("alert")).toBeNull();
+
+      const refresh = Promise.withResolvers<unknown[]>();
+      read.mockReturnValue(refresh.promise);
+      act(() => void queryClient.invalidateQueries({ queryKey: part.key }));
+      if (logLands) {
+        (api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>).mockResolvedValue([
+          claim(4),
+          FOLLOWED_APPROVAL,
+          claim(2),
+          claim(1),
+        ]);
+        await act(() => queryClient.refetchQueries({ queryKey: historyLogKey(KEY) }));
+        expect(drawnIds()).toContain("event:4");
+      }
+      await act(async () => refresh.reject(new Error("the read is down")));
+      expect(queryClient.getQueryState(["comments", KEY])?.status).toBe("pending");
+      expect(history.getByRole("alert").textContent).toContain(part.notRefreshed);
+      const pressed = retry();
+      expect(pressed.getAttribute("aria-disabled")).toBeNull();
+
+      const again = Promise.withResolvers<unknown[]>();
+      read.mockReturnValue(again.promise);
+      act(() => pressed.focus());
+      await userEvent.keyboard("{Enter}");
+      expect(pressed.getAttribute("aria-disabled")).toBe("true");
+      await act(async () => again.resolve(part.own()));
+      expect(history.queryByRole("alert")).toBeNull();
+      expect(document.activeElement).toBe(
+        history.getByRole("heading", { name: CONTROL_LABELS.history })
+      );
+    } finally {
+      await act(async () => comments.resolve([]));
+      end();
+    }
+  }
+);
+
+test.each(HISTORY_PARTS)(
+  "a history whose $what could not be refreshed still says so after the feed writes into them",
+  async (part) => {
+    const { draw, end, fails, succeeds } = drawHistoryPart(part);
+    const words = part.notRefreshed;
+    succeeds();
+    try {
+      const { history, queryClient, refresh, retry } = await draw();
+      await waitFor(() => expect(drawnIds()).toContain(part.entry));
+      fails();
+      await refresh();
+      await history.findByText(words);
+
+      act(() => queryClient.setQueryData(part.key, part.own()));
+      expect(queryClient.getQueryState(part.key)?.status).toBe("success");
+      expect(history.getByText(words)).toBeDefined();
+
+      succeeds();
+      await userEvent.click(retry());
+      await waitFor(() => expect(history.queryByText(words)).toBeNull());
+    } finally {
+      end();
+    }
+  }
+);
+
+test.each(
+  HISTORY_PARTS.flatMap((part) => [
+    { ...part, before: "first read", words: part.unread },
+    { ...part, before: "refresh", words: part.notRefreshed },
+  ])
+)(
+  "a Retry of the $what pressed without a connection after a failed $before hands the focus to History once they read",
+  async ({ before, words, ...part }) => {
+    const { draw, end, fails, succeeds } = drawHistoryPart(part);
+    if (before === "refresh") succeeds();
+    else fails();
+    try {
+      const { history, queryClient, refresh, retry } = await draw();
+      if (before === "refresh") {
+        await waitFor(() => expect(drawnIds()).toContain(part.entry));
+        fails();
+        await refresh();
+      }
+      await history.findByText(words);
+
+      succeeds();
+      act(() => onlineManager.setOnline(false));
+      const pressed = retry();
+      act(() => pressed.focus());
+      await userEvent.keyboard("{Enter}");
+      expect(queryClient.getQueryState(part.key)?.fetchStatus).toBe("paused");
+      expect(document.activeElement).toBe(pressed);
+
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(history.queryByText(words)).toBeNull());
+      expect(document.activeElement).toBe(
+        history.getByRole("heading", { name: CONTROL_LABELS.history })
+      );
+    } finally {
+      onlineManager.setOnline(true);
+      end();
+    }
+  }
+);

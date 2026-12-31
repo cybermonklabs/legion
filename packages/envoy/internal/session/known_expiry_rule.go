@@ -66,8 +66,9 @@ func (e *KnownExpiry) Pass(next ExpiryCandidate) {
 }
 
 // Reconcile takes the owed messages that the session has read off the record and records those that left the stream
-// unread as lost. An open set's place moves as far as the proof speaks. Where the front has passed it first, what
-// left in between is a possible loss. A set closes once its session has caught up.
+// unread as lost, and once the session has caught up also those from before its consumer's start, which nothing hands
+// out any more. An open set's place moves as far as the proof speaks. Where the front has passed it first, what left in
+// between is a possible loss. A set closes once its session has caught up.
 func (e *KnownExpiry) Reconcile(read ExpiryRead) {
 	e.takeSettled()
 	e.take(read.hasRead)
@@ -90,6 +91,9 @@ func (e *KnownExpiry) Reconcile(read ExpiryRead) {
 	e.Open = slices.DeleteFunc(e.Open, func(set ExpiryOpenSet) bool { return set.StreamID != read.StreamID })
 	for i := range e.Open {
 		e.judge(&e.Open[i], read)
+	}
+	if read.Proof.CaughtUp {
+		e.settleBefore(read)
 	}
 	e.Open = slices.DeleteFunc(e.Open, func(set ExpiryOpenSet) bool {
 		return read.Proof.CaughtUp && set.Sequence >= read.Proof.Through
@@ -114,6 +118,39 @@ func (e *KnownExpiry) judge(set *ExpiryOpenSet, read ExpiryRead) {
 		e.loseAfter(*set, read.Now.Add(ExpiryLossPatience).UnixMilli())
 		set.passLoss(read)
 		e.Judged = read.gone()
+	}
+}
+
+func (e *KnownExpiry) settleBefore(read ExpiryRead) {
+	before := func(streamID string, sequence uint64) bool {
+		return streamID == read.StreamID && sequence < read.Proof.From
+	}
+	told := !e.ToldUnder.IsZero() && e.ToldUnder.Equal(read.Proof.Began)
+	e.Owed = slices.DeleteFunc(e.Owed, func(owed ExpiryCandidate) bool {
+		if !before(owed.StreamID, owed.Sequence) {
+			return false
+		}
+		if !told {
+			e.Lose(owed)
+		}
+		return true
+	})
+	if told && read.First <= read.Proof.From {
+		e.Lost = slices.DeleteFunc(e.Lost, func(lost ExpiryCandidate) bool {
+			streamID, possible := strings.CutPrefix(lost.StreamID, afterKeyPrefix)
+			return possible && before(streamID, lost.Sequence) && !e.reported(lost.Key())
+		})
+	}
+	if told || slices.ContainsFunc(e.Lost, func(lost ExpiryCandidate) bool { return !e.reported(lost.Key()) }) {
+		e.Open = slices.DeleteFunc(e.Open, func(set ExpiryOpenSet) bool {
+			if !before(set.StreamID, set.Sequence+1) {
+				return false
+			}
+			if !told {
+				e.loseAfter(set, 0)
+			}
+			return true
+		})
 	}
 }
 

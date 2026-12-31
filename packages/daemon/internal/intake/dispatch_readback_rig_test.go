@@ -255,8 +255,7 @@ func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 	}
 	pool := &refusingClearPool{TxPool: testpg.ForProject(raw)}
 	return &readBack{t: t, raw: raw, pool: pool, logs: logs, feed: feed, facts: &factsHandler{},
-		run: consumerRun{spec: spec, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
-			remade: &remadeFailures{}}}
+		run: consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: &remadeFailures{}, placed: &time.Time{}}}
 }
 
 func (r *readBack) message(subject string, data []byte, seq uint64, stored time.Time) *fakeDelivery {

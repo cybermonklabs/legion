@@ -36,24 +36,17 @@ type Profiles struct {
 	// order (Of). index and of are built once as the file is read, since every set Current makes
 	// live and every reread reads them.
 	of map[string][]string
-	// fileRules is FileRules: the file's kinds, and an inline binding for each dpop block, built
-	// once as the file is read, since every set the policy builds starts from it (Set.ProxyRules).
-	// In a file that declares no kinds, its kinds are the kinds of its own each proxy block of kind
-	// "", aws or azure is served behind (readsBlocks), which Kinds leaves out.
+	// fileRules is FileRules, cached for Set.ProxyRules. Declared kinds precede derived legacy
+	// kinds so a stored source's proxy tag can name only a declared kind (Kinds).
 	fileRules proxyrules.Rules
-	// declared is how many of fileRules' kinds the file declares, the first ones (Kinds): all of
-	// them, except in a file that declares none, where none of them is.
+	// declared is the length of the prefix of fileRules.Kinds that the file declares.
 	declared int
 	// kindAllow is, for each kind of the file that has an allow, that allow in its one written
 	// form (allowForm), built once as the file is read: every fingerprint of a name behind the kind
 	// holds it (proxyDigest, digestOf), and the load writes one for each such name at each load.
 	kindAllow map[string]string
-	// legacy is, at each index of list, the proxy block an old file gives that profile in a form the
-	// kinds replaced (LegacyProxy), and nil where it gives none. ParseProfiles' answer holds one only
-	// for a file that declares no kinds (readsBlocks), and refuses such a block in any other. It is
-	// transitional: it goes, with LegacyProxy, once no profiles file in force before the kinds is
-	// left for the broker or `profiles check --against` to read, which is once every deployment's
-	// file in force declares kinds.
+	// legacy holds each legacy proxy block for LegacyProxy, including blocks DecodeProfiles
+	// preserves for comparison without deriving a kind for them.
 	legacy []*ProxyBlock
 	// namespaces is Namespaces: the namespaces the file declares, sorted and each once, nil for a
 	// file that declares none. A dotted name's namespace the file does not declare is a person's
@@ -96,11 +89,7 @@ type Profile struct {
 	// keyed by that name (secrets.SlackLogin). It renames a person's login for every caller
 	// without moving its stored secret.
 	ReplacesSourceName bool `json:"replacesSource,omitempty"`
-	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
-	// capability the broker mints for a grant of its own and holds), and nil for every other
-	// profile. It is transitional: it goes, with each branch that reads it, once the broker's
-	// minted capabilities are a kind of the file whose grants name the kind (the dispatch kind),
-	// so that no profile holds a block.
+	// Proxy holds a dpop capability the broker mints and holds in an inline binding.
 	Proxy *ProxyBlock `json:"proxy,omitempty"`
 	// ProxyKind is the kind the profile's proxy key names as a string, and "" for none: the
 	// profile is served behind that kind until its source carries a proxy tag (TagProxy).
@@ -113,12 +102,8 @@ type Profile struct {
 	// proxy, within its kind's (proxyrules.Covers). A nil list leaves the kind's scope in force.
 	// A present empty list allows nothing, so digestOf writes it explicitly.
 	Allow []proxyrules.Allow `json:"-"`
-	// blockKind and block are, in a file that declares no kinds, the name of the kind of its own
-	// that the profile's proxy block of kind "", aws or azure is served behind (readsBlocks,
-	// blockKindName), and that block; "" and nil for every other profile. ProfileKind answers the
-	// name, since in such a file neither a source's proxy tag nor a proxy string can name a kind,
-	// and digestOf fingerprints the block whole, as the broker before the kinds did. Neither is a
-	// field of the JSON a Profile marshals to, and both go with readsBlocks.
+	// blockKind and block hold the derived kind's name and its legacy proxy block. digestOf
+	// writes the whole block to preserve the fingerprint recorded on existing grants.
 	blockKind string
 	block     *ProxyBlock
 }
@@ -143,34 +128,22 @@ type GoogleBlock struct {
 	Scopes []string `json:"scopes"`
 }
 
-// ProxyBlock is a proxy block as a profile's proxy key writes it: the hosts, headers and allow of
-// one name behind the proxy, and its kind. A kinds file serves a block of kind dpop alone
-// (Profile.Proxy), which the proxy reads as an inline binding of the profile's name (FileRules);
-// a block of kind "", aws or azure is the form the kinds replaced, which a file that declares no
-// kinds serves behind a kind of its own (readsBlocks) and DecodeProfiles reads in any file
-// (LegacyProxy). Who decides a request for the credential is no part of it: that is the source
-// key's own judge and guidance tags (TagJudge, TagGuidance). The type goes when both its readers
-// have: the dpop block once the minted capabilities are a kind of the file, and the old blocks
-// once no file before the kinds is left for the broker or `profiles check --against` to read.
+// ProxyBlock holds the hosts, headers and allow of one proxied profile. A dpop block binds
+// a capability the broker mints and holds. A legacy block of kind "", aws or azure gives an
+// untagged source's profile a derived kind, which may coexist with the file's declared kinds.
 type ProxyBlock struct {
 	Hosts   []string           `json:"hosts"`
 	Headers []string           `json:"headers"` // nil: the default ["authorization"]; empty: no header
 	Allow   []proxyrules.Allow `json:"allow"`   // nil: any method and path; empty: nothing allowed
-	Kind    string             `json:"kind"`    // ProxyBlockKindDPoP; in an old file also "", "aws" or "azure"
+	Kind    string             `json:"kind"`    // dpop, "", aws or azure
 }
 
-// ProxyBlockKindDPoP is the value of ProxyBlock.Kind for a dpop block: the proxy block of a
-// capability the broker mints and holds, the one kind of block a kinds file serves. It names a kind
-// of block, not a way, and not the kind of its own a file of no kinds serves an old block behind
-// (blockKindName): the block's binding takes the dpop way (proxyrules.WayDPoP), and a block's kind
-// is compared with this constant, never with the way.
+// ProxyBlockKindDPoP is the block kind of a capability the broker mints and holds, which
+// FileRules binds inline with proxyrules.WayDPoP.
 const ProxyBlockKindDPoP = "dpop"
 
-// proxyEntry is a proxy block as the file writes it: the block, and the judge and guidance a block
-// held before they became the source key's own tags (TagJudge, TagGuidance). The two are read
-// only so that ParseProfiles refuses a dpop block that sets either, rather than as a field it does
-// not know, and so that DecodeProfiles reads a file in force written before the move, without
-// them.
+// proxyEntry reads judge and guidance so ParseProfiles can refuse those obsolete fields
+// and DecodeProfiles can still compare against a file written before they became source tags.
 type proxyEntry struct {
 	ProxyBlock
 	Judge    json.RawMessage `json:"judge"`
@@ -196,7 +169,8 @@ type profileEntry struct {
 	// written is the name of each member the file writes for the profile, as written, whatever
 	// its value (writtenMembers). A null reads as no value into the fields above, so only this
 	// tells a member written null from one left out.
-	written []string
+	written       []string
+	repeatedProxy bool
 }
 
 // ParseProfiles reads a profiles file and refuses one the broker would not serve. It decodes the
@@ -214,23 +188,25 @@ type profileEntry struct {
 // tier, requesters, maxGrant, github, google or allow on a profile whose proxy block is of kind
 // dpop; a login alias (loginAlias) with a source of another name, which writes none of
 // aliasOverrides, whatever the value, an empty one or a null included; and a proxy key that
-// names one of the file's kinds, or is a proxy block of kind dpop whose
-// hosts are in the one grammar a rules host is written in (rulehost.Refusal), which
-// proxyrules.Validate, the Lean model's answer, accepts, and which sets no judge and no guidance.
-// A proxy block of another kind is refused, naming kinds, which replaced it, in a file that
-// declares a kind; a file that declares none reads it as the broker before the kinds did
-// (readsBlocks, checkBlock).
+// names one of the file's declared kinds or holds a proxy block (checkProxy). Each legacy block
+// gives its profile a derived kind whose name must be distinct from every declared kind.
+// The file's profiles member and each entry's proxy member may occur only once, including
+// case variants.
+// A block's hosts follow the rules host grammar (rulehost.Refusal).
 // Who decides a request, and the guidance the judge reads whole, are the source key's tags, not
 // fields of the block. Each refusal names the kind or the profile by its index and name and the
 // field it refuses.
 //
 // It reads no secret: whether a profile fits its source, and is no looser than it, is the policy
-// load's question, and so is whether a profile's allow fits its kind, since the kind of a profile
-// with no proxy string is its source's tag. Nor does it read the deployment's services:
+// load's question, as is whether a profile's allow fits its resolved kind.
+// Nor does it read the deployment's services:
 // CheckRequesters does, at the boot.
 func ParseProfiles(data []byte) (Profiles, error) {
 	file, err := decodeProfiles(data)
 	if err != nil {
+		return Profiles{}, err
+	}
+	if err := checkSingleProfilesMember(data); err != nil {
 		return Profiles{}, err
 	}
 	kinds, entries, namespaces := file.Kinds, *file.Profiles, file.Namespaces
@@ -247,7 +223,7 @@ func ParseProfiles(data []byte) (Profiles, error) {
 		}
 		seen[e.Name] = i
 	}
-	profiles, err := readProfiles(kinds, entries, namespaces)
+	profiles, err := readProfiles(kinds, entries, namespaces, true)
 	if err != nil {
 		return Profiles{}, err
 	}
@@ -255,22 +231,17 @@ func ParseProfiles(data []byte) (Profiles, error) {
 	return profiles, nil
 }
 
-// DecodeProfiles reads a profiles file as ParseProfiles does, into the same form, and holds it to
-// none of the file's shape rules. It exists for `profiles check --against`, which reports what a
-// change does to the file in force: that file may be one a stricter rule of this broker refuses,
-// and a report that refused it would also refuse the pull request that fixes it. So it reads a file
-// in either form, kinds or the proxy blocks they replaced, whose blocks LegacyProxy answers, and a
-// proxy block's judge and guidance, which a file written before they became the source key's tags
-// still sets, and drops them; and it reads each namespace as written, a label or not. It still
-// refuses a file that is not JSON or holds a field the broker does not know, and a maxGrant that is
-// no duration, since such a file has no profiles to compare. It keeps the file's generation and
-// digest as ParseProfiles does, which profiles check orders the change by.
+// DecodeProfiles reads the profile file in force for `profiles check --against`, including
+// values ParseProfiles would refuse. It retains legacy blocks for comparison and discards
+// their former judge and guidance fields. In a mixed file, an unsupported or repeated
+// block, or one whose derived name collides with a declared kind, is kept without its
+// derived kind. DecodeProfiles still refuses malformed JSON, unknown fields and invalid durations.
 func DecodeProfiles(data []byte) (Profiles, error) {
 	file, err := decodeProfiles(data)
 	if err != nil {
 		return Profiles{}, err
 	}
-	profiles, err := readProfiles(file.Kinds, *file.Profiles, file.Namespaces)
+	profiles, err := readProfiles(file.Kinds, *file.Profiles, file.Namespaces, false)
 	if err != nil {
 		return Profiles{}, err
 	}
@@ -312,17 +283,12 @@ func checkNamespaces(namespaces []string) error {
 	return nil
 }
 
-// readProfiles answers each entry in the one form the broker serves it in, under the file's kinds,
-// with the file's namespaces sorted and each once. The entries have been checked when
-// ParseProfiles calls it, so the forms it falls back to for a value the rules refuse (a login as
-// written, a proxy block of a kind the kinds replaced in a file of kinds, a namespace given twice
-// held once) are DecodeProfiles' alone; a maxGrant that is no duration has no form. In a file that
-// declares no kinds, each proxy block of kind "", aws or azure is served behind a kind of its own,
-// named for its profile (readsBlocks), which the rules hold after the file's kinds.
-func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []string) (Profiles, error) {
+// readProfiles attaches derived kinds after the declared kinds so only the latter are
+// available to proxy tags. Strict parsing checks each entry before calling it.
+func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []string, strict bool) (Profiles, error) {
 	list := make([]Profile, 0, len(entries))
 	var legacy []*ProxyBlock
-	declared, blocks := len(kinds), readsBlocks(kinds)
+	declared := len(kinds)
 	for i, e := range entries {
 		p := Profile{
 			Name:               e.Name,
@@ -345,10 +311,21 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 			if legacy == nil {
 				legacy = make([]*ProxyBlock, len(entries))
 			}
-			legacy[i] = &e.Proxy.block.ProxyBlock
-			if blocks {
-				p.blockKind, p.block = blockKindName(e.Name), legacy[i]
-				kinds = append(kinds, legacy[i].kindOf(p.blockKind))
+			block := &e.Proxy.block.ProxyBlock
+			legacy[i] = block
+			if declared != 0 && e.repeatedProxy {
+				break
+			}
+			name := blockKindName(e.Name)
+			if slices.ContainsFunc(kinds[:declared], func(k proxyrules.Kind) bool { return k.Name == name }) {
+				if strict {
+					return Profiles{}, refusal(i, e.Name, "proxy", fmt.Sprintf("derives kind %q, which the file already declares", name))
+				}
+				break
+			}
+			if _, supported := blockWays[block.Kind]; supported || declared == 0 {
+				p.blockKind, p.block = name, block
+				kinds = append(kinds, block.kindOf(name))
 			}
 		}
 		if e.MaxGrant != "" {
@@ -510,6 +487,9 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	if j, ok := seen[e.Name]; ok {
 		return refuse("name", fmt.Sprintf("repeats profiles[%d]'s name, and a caller asks for one profile by it", j))
 	}
+	if e.repeatedProxy {
+		return refuse("proxy", "is written more than once")
+	}
 	if e.Source != "" {
 		if _, err := NameToSlug(e.Source); err != nil {
 			return refuse("source", fmt.Sprintf("%q is %v, so it names no stored secret", e.Source, err))
@@ -588,16 +568,7 @@ func checkKinds(kinds []proxyrules.Kind) error {
 	return nil
 }
 
-// checkProxy holds the entry's proxy key to the two forms a kinds file serves: a string naming one
-// of kinds, which serves the profile behind that kind until its source carries a proxy tag; or a
-// proxy block of kind dpop, which sets no judge and no guidance and binds what the airlock serves
-// (ProxyBlock.check). A block of any other kind is the form the kinds replaced, and is refused
-// naming them, so a file written before them is not served with its names' rules missing; but a
-// file that declares no kind at all is one written before them, and its block is held to what the
-// broker before the kinds held it to (readsBlocks, checkBlock). Both forms a kinds file serves are
-// transitional: the string goes once every source a profile names carries its own proxy tag, and
-// the dpop block once the minted capabilities are a kind of the file; then the key goes too, and
-// the file's strict read refuses it as a field it does not know.
+// checkProxy holds a string to the declared kinds and a block to its own form's rules.
 func (e profileEntry) checkProxy(kinds []proxyrules.Kind, refuse func(field, why string) error) error {
 	switch {
 	case e.Proxy == nil:
@@ -607,10 +578,8 @@ func (e profileEntry) checkProxy(kinds []proxyrules.Kind, refuse func(field, why
 			return refuse("proxy", fmt.Sprintf("names the kind %q, which the file's kinds do not declare", e.Proxy.kind))
 		}
 		return nil
-	case e.Proxy.block.Kind != ProxyBlockKindDPoP && readsBlocks(kinds):
-		return e.Proxy.block.checkBlock(e.Name, cmp.Or(e.Source, e.Name), refuse)
 	case e.Proxy.block.Kind != ProxyBlockKindDPoP:
-		return refuse("proxy", fmt.Sprintf("is a proxy block, and a proxy block is no longer read: declare the kind under kinds and tag the source, %s, proxy=<kind>", cmp.Or(e.Source, e.Name)))
+		return e.Proxy.block.checkBlock(e.Name, cmp.Or(e.Source, e.Name), refuse)
 	}
 	if err := e.Proxy.block.judgeFields(refuse); err != nil {
 		return err
@@ -618,12 +587,8 @@ func (e profileEntry) checkProxy(kinds []proxyrules.Kind, refuse func(field, why
 	return e.Proxy.block.ProxyBlock.check(e.Name, refuse)
 }
 
-// checkBlock holds a proxy block of a kind the kinds replaced, the block of the profile of name in
-// a file that declares no kind (readsBlocks), to what the broker before the kinds held it to: a
-// kind of "", aws or azure (blockWays), since checkProxy has read dpop already; and then what
-// ProxyBlock.check holds every block to. A judge or guidance in the block is refused, naming the
-// tag of the profile's source that holds it now: a key's judge seconds and guidance are its own
-// tags (TagJudge, TagGuidance), and a block's would decide nothing. It goes with readsBlocks.
+// checkBlock holds a legacy proxy block to its original ways and rules. Judge and guidance
+// belong to the source tags, which decide requests independently of the block.
 func (e *proxyEntry) checkBlock(name, source string, refuse func(field, why string) error) error {
 	if _, took := blockWays[e.Kind]; !took {
 		return refuse("proxy.kind", fmt.Sprintf("is %q, and a proxy block's kind is \"\", aws, azure or dpop", e.Kind))
@@ -834,15 +799,8 @@ func (b *GoogleBlock) check(refuse func(field, why string) error) error {
 	return nil
 }
 
-// check holds a proxy block, a dpop block or one a file of no kinds reads (checkBlock), to what
-// the airlock serves, in the order the boot always has: a block names at least one host, since a
-// block binds its credential to the hosts it names; then each host in the one grammar a rules host
-// is written in (rulehost.Refusal), whose refusal names the host's reason and repeats no text of
-// it but the form to write; then proxyrules.Validate's answer for the block as an inline binding
-// of the profile's name (binding), which is the Lean model's; and last proxyrules.CheckKind's for
-// its inline kind, which refuses an allow row that names a host, since a block's rows bind every
-// host it names. The grammar serves a host only where Validate's proxyrules.HostShapeOK accepts
-// it, so Validate refuses no host here.
+// check uses an inline binding to validate the host and allow rules shared by both block forms.
+// A block's allow applies across its hosts, so its rows cannot name a host of their own.
 func (b *ProxyBlock) check(name string, refuse func(field, why string) error) error {
 	if len(b.Hosts) == 0 {
 		return refuse("proxy.hosts", "is required, with at least one host: a proxy block binds its credential to the hosts it names")
@@ -873,44 +831,22 @@ func (b *ProxyBlock) binding(name string) proxyrules.Binding {
 	}}
 }
 
-// readsBlocks reports whether a profiles file whose kinds are kinds reads a proxy block of kind "",
-// aws or azure, the form the kinds replaced, as the broker before the kinds read it: as its
-// profile's name behind the block's hosts, headers and allow, in the way the block's kind took,
-// which is a kind of its own (kindOf, blockKindName) that no proxy tag names (Kinds). Only a file
-// that declares no kind does: every deployment's file was one before the kinds, and a broker that
-// refused it could not start against it. A file that declares a kind never does, and ParseProfiles
-// refuses such a block there, naming kinds. It is transitional: it goes, with each branch that
-// reads it, once every deployment's file declares kinds, and a block of those kinds is then
-// refused in every file.
-func readsBlocks(kinds []proxyrules.Kind) bool {
-	return len(kinds) == 0
-}
-
-// blockWays is, for each kind a proxy block took before the kinds but dpop, the ways its credential
-// went into a call, as the ways of the kind a file that declares no kinds serves such a block
-// behind (readsBlocks); a block of any other kind is refused (checkBlock). A block of no kind
-// swapped its value into its headers, a stored value as it is and a token the broker mints alike
-// (a GitHub App's, Google's, Anthropic's); a block of kind aws signed the call with a stored key
-// pair; a block of kind azure exchanged an azure-login secret's federated token at the token
-// endpoint. The policy load reads each source's way among them (WayOf), as for any kind.
+// blockWays preserves how each legacy proxy block puts a credential into a call. A block
+// of no kind swaps stored values and mints tokens, aws signs, and azure exchanges.
 var blockWays = map[string][]string{
 	"":      {proxyrules.WaySwap, proxyrules.WayMint},
 	"aws":   {proxyrules.WaySign},
 	"azure": {proxyrules.WayExchange},
 }
 
-// kindOf is this block, of a kind the kinds replaced, as the kind of name it is served behind in a
-// file that declares no kinds (readsBlocks): the block's hosts, headers and allow, and the ways of
-// its kind (blockWays).
+// kindOf carries the legacy block's hosts, headers and allow into its derived kind.
 func (b *ProxyBlock) kindOf(name string) proxyrules.Kind {
 	return proxyrules.Kind{Name: name, Hosts: b.Hosts, Headers: b.Headers, Allow: b.Allow, Ways: blockWays[b.Kind]}
 }
 
-// blockKindName is the name of the kind of its own that a file of no kinds serves the proxy block
-// of the profile of name behind (readsBlocks): one lowercase word, as every kind's name is
-// (proxyrules.Validate), and another one for each name a profile may hold, of either form
-// (NameToSlug), so no two blocks share a kind. A letter is itself lowercased, but q; an underscore
-// is x; and q, x, each digit, a dot and a hyphen are q and one letter after it (qq, qx, qa for 0
+// blockKindName encodes each name NameToSlug accepts as a distinct lowercase word.
+// A letter is itself lowercased, but q; an underscore is x; and q, x, each digit, a dot
+// and a hyphen are q and one letter after it (qq, qx, qa for 0
 // to qj for 9, qk for a dot and ql for a hyphen), so DEEL_API_KEY is deelxapixkey, TOKEN_2 is
 // tokenxqc and github.a-b is githubqkaqlb. No uppercase name holds a dot or a hyphen, so no dotted
 // name's kind is an uppercase name's. A character no name holds, which only a file DecodeProfiles
@@ -1016,10 +952,7 @@ func (p Profiles) Names() []string {
 	return names
 }
 
-// Kinds is the file's kinds, in the file's order: where a credential of each may go, and how,
-// for every secret whose proxy tag names it. A file that declares none has none, the kinds its
-// proxy blocks are served behind (readsBlocks) among them, so no proxy tag names one. The answer
-// is p's own and is never changed.
+// Kinds returns the file's declared kinds in order. Source tags may name only these kinds.
 func (p Profiles) Kinds() []proxyrules.Kind {
 	return p.fileRules.Kinds[:p.declared]
 }
@@ -1032,14 +965,9 @@ func (p Profiles) Namespaces() []string {
 	return p.namespaces
 }
 
-// FileRules is the airlock's rules as the file alone gives them, before any secret's tags are
-// read: the file's kinds, or in a file that declares none the kind each proxy block of kind "",
-// aws or azure is served behind (readsBlocks); and one inline binding (way dpop) for each proxy
-// block of kind dpop, under its profile's name, in the file's order. It binds no stored secret's
-// name, since a name is behind the proxy by its secret's proxy tag or its profile's kind, which
-// the policy load reads (Set.ProxyRules). The boot reads it for the hosts the proxy's certificate
-// authority signs leaves for. For a file ParseProfiles accepted, proxyrules.Validate accepts it.
-// The answer is p's own and is never changed.
+// FileRules returns the declared and derived kinds, and the inline dpop bindings.
+// The policy load adds bindings for stored secrets (Set.ProxyRules). Broker startup also
+// reads these rules to decide the hosts for which the proxy signs certificates.
 func (p Profiles) FileRules() proxyrules.Rules {
 	return p.fileRules
 }
@@ -1076,13 +1004,9 @@ func (p Profiles) proxyRules(secrets map[string]Secret) proxyrules.Rules {
 	return rules
 }
 
-// LegacyProxy is the proxy block an old file gives the profile of name in a form the kinds
-// replaced, of kind "", aws or azure, and nil for any other profile and for a name p holds no
-// profile of. ParseProfiles' answer holds one only for a file that declares no kinds, which serves
-// it behind a kind of its own (readsBlocks); DecodeProfiles' holds one in any file, so `profiles
-// check --against` reads a file in force written before the kinds through it. It is transitional:
-// it goes once no profiles file in force before the kinds is left for the broker or `--against`
-// to read, which is once every deployment's file in force declares kinds.
+// LegacyProxy returns the legacy proxy block for name, if present. DecodeProfiles preserves
+// these blocks even when ParseProfiles would refuse them, for `profiles check --against`.
+// The returned block belongs to p and must not be changed.
 func (p Profiles) LegacyProxy(name string) *ProxyBlock {
 	if i, held := p.index[name]; held {
 		return p.legacyAt(i)
@@ -1121,7 +1045,7 @@ type servedAs struct {
 }
 
 // fileServed is how profile, an entry of p, is served by its file alone: behind the kind its own
-// proxy string names, or the kind its proxy block is served behind in a file of no kinds
+// proxy string names, or the kind derived from its legacy proxy block
 // (ProfileKind), with that kind's allow, under no proxy-narrowed tag, no judge tag and no scopes
 // tag. Its fingerprint is the file's own (Digest).
 func (p Profiles) fileServed(profile *Profile) servedAs {
@@ -1168,9 +1092,9 @@ func (p Profiles) kindAllowForm(name string) string {
 }
 
 // digestOf is the fingerprint of profile served as served. Its JSON is the Profile's, and then,
-// for a profile behind the proxy, how it is: a dpop block, and a block of kind "", aws or azure a
-// file of no kinds serves (Profile.block), is marshalled under "proxy" with a "judge" field after
-// the block's own fields, the source's judge seconds or null for none, which are the bytes such a
+// for a profile behind the proxy, a dpop or legacy block is marshalled under "proxy" with a
+// "judge" field after the block's own fields, the source's judge seconds or null for none,
+// which are the bytes such a
 // block wrote while the judge was a field of it, so a minted grant's entry digest
 // (config.MintedEntryDigest), and the grant of a name behind such a block that the broker before
 // the kinds decided, stays the one it was made under; a profile behind a kind writes that kind's

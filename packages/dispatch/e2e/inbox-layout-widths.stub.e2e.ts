@@ -28,7 +28,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
-import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
+import { COMPACT_VIEWPORT_WIDTH, holdReadMarks } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
@@ -150,7 +150,7 @@ function columnWidths(page: Page, what: string): Promise<{ list: number; pane: n
 // docked at 1280 px. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px
 // wide at its default place and at both ends of a drag.
 // SLOW(>=2s): the layout read at 337 widths, five loads read for the sidebar, and six divider
-// places. A step of the merged row below.
+// places.
 async function twoLayouts(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -235,7 +235,6 @@ async function twoLayouts(page: Page, testInfo: TestInfo): Promise<void> {
 // below the split width, then the window widened past it. The divider's largest value is the
 // widest list that leaves the pane its minimum, and its value is the list's drawn width, also
 // after ArrowRight asks for a wider list than the grid can draw.
-// A step of the merged row below.
 async function dividerLimitsAfterWidening(page: Page, scene: LayoutItems): Promise<void> {
   const ask = scene.asks[0];
   await openInbox(page, PHONE_LAYOUT_WIDTH, LAYOUT_ITEMS);
@@ -265,6 +264,15 @@ async function dividerLimitsAfterWidening(page: Page, scene: LayoutItems): Promi
       `the divider's value (${aria.now}) against the list's drawn width, ${list} px`
     )
     .toBeLessThanOrEqual(1);
+}
+
+async function restoreDraggedListWidth(page: Page): Promise<void> {
+  await openInbox(page, COMPACT_VIEWPORT_WIDTH, LAYOUT_ITEMS);
+  await dragDividerTo(page, COMPACT_VIEWPORT_WIDTH - 1);
+  const { list } = await columnWidths(page, "the list after dragging the divider to the right");
+  await openInbox(page, 1440, LAYOUT_ITEMS);
+  const reloaded = await columnWidths(page, "the list after reopening the Inbox at 1440 px");
+  expect(reloaded.list, "the saved list width after reopening the Inbox").toBe(list);
 }
 
 /**
@@ -434,7 +442,6 @@ function widestEmptyBand(
 
 // R7: from the split width to 2560 px, with a short ask, a reply and a long document open in
 // turn, no vertical band of the Inbox wider than 64 px holds no text, control or picture.
-// A step of the merged row below: three items opened at each of four sizes.
 async function noEmptyBand(page: Page, scene: LayoutItems, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   const opened: [string, string, string][] = [
@@ -691,10 +698,7 @@ const PHONE_WINDOWS = [
 /** The most of the window's top that may stand above the opened item's card. */
 const CARD_AT_MOST = 128;
 
-/** The opened item's card, whatever its kind: a question's card or record, an approval's
- *  question, or a thread. */
-const ITEM_CARD =
-  ":is([data-ask-card], [data-ask-record], [data-inbox-approval-question], [data-inbox-thread])";
+const ITEM_CARD = ":is(article[data-ask-card], [data-ask-record], article[data-inbox-thread-card])";
 
 /** How the reader presses a row: the mouse clicks it and a finger taps it. */
 type Press = "click" | "tap";
@@ -769,7 +773,6 @@ async function sideBySideInEachWindow(
 // a mouse and with touch; at 1023x768 and 820x1000 with touch the item opens in the phone reading
 // view, its card within 128 px of the window's top, its strip's Previous and Next drawn. Rows 5
 // and 6 keep the swipe and `j` and `k`.
-// A step of the merged row below.
 async function row8WithMouse(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -845,7 +848,6 @@ async function headingsInEachWindow(
 // Inbox's bands and a grouped table's lines alike, is one line at most 36 px tall at 1024x768,
 // 1180x820 and 1440x900, with a mouse and with touch, and under a finger its fold toggle takes a
 // press of at least 44 by 44 px that reaches past the line.
-// A step of the merged row below.
 async function row9HeadingWithMouse(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -878,18 +880,19 @@ interface CardParts {
   readonly question: { readonly top: number; readonly width: number } | null;
 }
 
-/** The card of `askId` and the pane it stands in (`CardParts`), or null where neither is drawn. */
 function cardParts(page: Page, askId: string): Promise<CardParts | null> {
   return page.evaluate((id): CardParts | null => {
-    const card = [...document.querySelectorAll(`[data-ask-card="${id}"]`)].find(
+    const card = [...document.querySelectorAll(`article[data-ask-card="${id}"]`)].find(
       (element) => element.getClientRects().length > 0
     );
-    const content = card?.closest("[data-inbox-pane-content]");
+    const content = card?.closest('[data-testid="inbox-pane"]');
     if (card === undefined || content === null || content === undefined) return null;
     const style = getComputedStyle(content);
     const box = content.getBoundingClientRect();
     const question = card.querySelector("[data-ask-question]")?.getBoundingClientRect();
-    const asker = card.querySelector("[data-ask-asker-name]")?.getBoundingClientRect();
+    const asker = card
+      .querySelector("[data-ask-byline] [data-byline-name]")
+      ?.getBoundingClientRect();
     const cardBox = card.getBoundingClientRect();
     return {
       askerBottom: asker === undefined ? null : Math.round(asker.bottom),
@@ -1030,7 +1033,7 @@ async function hoverCardsHoldOneColumn(page: Page, ask: string, pointer: string)
     await page.setViewportSize({ height: HEIGHT, width });
     await page.goto(`/?item=${ask}`);
     const reference = page
-      .locator(`[data-ask-card="${ask}"] [data-dispatch-ref]`)
+      .locator(`[data-ask-card="${ask}"] [data-dispatch-ref="dispatch://CORE-1"]`)
       .filter({ visible: true })
       .first();
     await expect(reference, `${named}: the question's reference`).toBeVisible();
@@ -1091,7 +1094,8 @@ async function auditsAt(page: Page, scene: LayoutItems, width: number): Promise<
   if (width === 1440) {
     const fault = await more.evaluateHandle((button) => {
       const style = document.createElement("style");
-      style.textContent = '[data-inbox-head] button[aria-label="More"] { height: 40px !important; }';
+      style.textContent =
+        '[data-inbox-head] button[aria-label="More"] { height: 40px !important; }';
       button.ownerDocument.head.append(style);
       return style;
     });
@@ -1118,29 +1122,41 @@ async function auditsOnPhone(page: Page): Promise<void> {
   await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
 }
 
-// The three rows run each layout check over a shared seed, one row per pointer. A step that fails
-// ends its row, and the step's name identifies the plan row it checks.
-
-// SLOW(>=2s): the layout read at 337 widths, three items opened at four sizes, an item opened and
-// widened, two audited loads, two windows of row 8, six pages of row 9, the card read at seven
-// widths twice and at two divider places, and five hovered widths.
-test("with a mouse: two layouts, no empty band, the divider's limits, row 7 at 1440 and 1024 px, row 8, row 9's group heading, c-fixes rows 9 and 10 of the card, and row 30's hover card, including design audits @pr", async ({
+// SLOW(>=2s): the layout at 337 widths, five sidebar loads, divider drags at the split and docked
+// widths, and a selected item widened from the phone layout.
+test("with a mouse: the Inbox switches layouts once and keeps both columns usable @pr", async ({
   page,
   scene,
 }, testInfo) => {
-  test.setTimeout(720_000);
-  // The no-empty-band step opens the seeded reply. Once its read mark lands, More has no item
-  // left and correctly disappears. Audit both widths before opening that reply.
+  await test.step("c-two-layouts: side by side from one split width of at most 1100 px, the phone layout below it, the sidebar a drawer below 1280 px, the divider keeping the list 320 px and the pane 480 px", () =>
+    twoLayouts(page, testInfo));
+  await test.step("an item opened below the split width keeps the divider's limits once the window widens past it", () =>
+    dividerLimitsAfterWidening(page, scene));
+});
+
+// SLOW(>=2s): two audited page loads and three items opened at each of four sizes.
+test("with a mouse: the Inbox passes design audits and leaves no empty band @pr", async ({
+  page,
+  scene,
+}, testInfo) => {
+  await holdReadMarks(page);
   for (const width of [1440, SPLIT_WIDTH] as const) {
     await test.step(`row 7: the Inbox head and layouts pass the design audits at ${width} px`, () =>
       auditsAt(page, scene, width));
   }
-  await test.step("c-two-layouts: side by side from one split width of at most 1100 px, the phone layout below it, the sidebar a drawer below 1280 px, the divider keeping the list 320 px and the pane 480 px", () =>
-    twoLayouts(page, testInfo));
+  await restoreDraggedListWidth(page);
   await test.step("c-no-empty-band: no empty band wider than 64 px from the split width to 2560 px, whichever item is open", () =>
     noEmptyBand(page, scene, testInfo));
-  await test.step("an item opened below the split width keeps the divider's limits once the window widens past it", () =>
-    dividerLimitsAfterWidening(page, scene));
+});
+
+// SLOW(>=2s): two middle-width windows, six heading loads, the question card at seven widths and
+// two divider places, and five hovered widths.
+test("with a mouse: Inbox headings and cards stay readable across widths @pr", async ({
+  page,
+  scene,
+}, testInfo) => {
+  await holdReadMarks(page);
+  await restoreDraggedListWidth(page);
   await test.step("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820", () =>
     row8WithMouse(page, testInfo));
   await test.step("row 9: a group's heading is one line at most 36 px tall in the Inbox and a grouped table", () =>
@@ -1162,6 +1178,7 @@ test.describe("with touch", () => {
     scene,
   }, testInfo) => {
     test.setTimeout(300_000);
+    await holdReadMarks(page);
     await test.step("row 8: side by side at 1024x768 and 1180x820, the phone reading view with Previous and Next at 1023x768 and 820x1000", () =>
       row8WithTouch(page, testInfo));
     await test.step("row 9: a group's heading is one 36 px line in the Inbox and a grouped table, its toggle a 44 px press", () =>

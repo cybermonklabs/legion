@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -239,7 +241,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
 		r.feed.fail(errFeedUnanswered)
-		retained := readBackNow.Add(-(notificationStreamMaxAge - 30*time.Second))
+		retained := readBackNow.Add(-(subjectforms.NotificationRetention - 30*time.Second))
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, retained))
 		r.requireReads(t, pair.asked())
 		requireAsked(t, first, 0, 1, 0)

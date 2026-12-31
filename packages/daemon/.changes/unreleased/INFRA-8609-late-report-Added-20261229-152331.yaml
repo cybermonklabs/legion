@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The launcher of an agent program keeps a report that came after its launch was over, and names its file when the same attempt starts again (`earlier_report` in the answer to `dispatch start-task`).
+  So the new agent checks the work that is there and does not do it again.
+  Both files go when a report of the attempt counts, or when another attempt starts.
+time: 2026-12-29T15:23:31Z
+custom:
+    Issue: INFRA-8609

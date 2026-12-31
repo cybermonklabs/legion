@@ -161,7 +161,10 @@ func TestARegistrationThatFollowsATopicDuringAPauseRestartsAtTheAckFloor(t *test
 	expireReceiptWait(t, fake)
 
 	followed, _ := rig.storeEvent(t, topic)
-	requireFrames(t, silent.receive(t, 3), e1, e2, followed)
+	again := silent.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{again}, e1)
+	silent.reply(again, bus.RelayReplyReceived)
+	requireFrames(t, silent.receive(t, 2), e2, followed)
 	requireSameConsumer(t, "a registration that followed "+topic, before, rig.sessionConsumer(t, sessionID))
 	requireRewinds(t, rig, sessionID, "wake_filter_changed")
 }

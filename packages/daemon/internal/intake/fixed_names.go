@@ -4,25 +4,69 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/natsgrant"
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type fixedNaming struct {
 	js     jetstream.JetStream
-	stream jetstream.Stream
 	pool   store.TxPool
 	spec   ConsumerSpec
 	remade *remadeFailures
+	always []string
+}
+
+func newFixedNaming(js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, rows []natsgrant.DaemonConsumer) *fixedNaming {
+	f := &fixedNaming{js: js, pool: pool, spec: spec, remade: remade}
+	for _, row := range rows {
+		if row.FixedName {
+			f.always = append(f.always, row.Name)
+		}
+	}
+	return f
+}
+
+func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	return openConsumer(ctx, f.js, f.pool, f.spec, f.remade, config, slices.Contains(f.always, config.Durable))
+}
+
+func (f *fixedNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	consumer, err := f.js.Consumer(ctx, notificationStream, physical)
+	eventline.APIError("fixedNaming.again", "CONSUMER.INFO", err)
+	return consumer, err
+}
+
+func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	consumer, err := readEachTry(ctx, f.spec.Clock, func(ctx context.Context) (jetstream.Consumer, error) {
+		return f.js.Consumer(ctx, notificationStream, name)
+	})
+	eventline.APIError("fixedNaming.info", "CONSUMER.INFO", err)
+	if err != nil {
+		return nil, err
+	}
+	return consumer.CachedInfo(), nil
+}
+
+func (f *fixedNaming) connection(string) *nats.Conn { return f.js.Conn() }
+
+func (f *fixedNaming) watch(context.Context) error { return nil }
+
+func (f *fixedNaming) close() {}
+
+type unconvertedNaming struct {
+	*fixedNaming
 
 	marker struct {
 		sync.Mutex
@@ -31,29 +75,20 @@ type fixedNaming struct {
 	}
 }
 
-func newFixedNaming(js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures) *fixedNaming {
-	f := &fixedNaming{js: js, stream: stream, pool: pool, spec: spec, remade: remade}
-	f.marker.reconnects = js.Conn().Stats().Reconnects
+func newUnconvertedNaming(fixed *fixedNaming) *unconvertedNaming {
+	f := &unconvertedNaming{fixedNaming: fixed}
+	f.marker.reconnects = fixed.js.Conn().Stats().Reconnects
 	return f
 }
 
-func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func (f *unconvertedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	if err := f.rereadMarker(ctx); err != nil {
 		return nil, err
 	}
-	return openConsumer(ctx, f.js, f.stream, f.pool, f.spec, f.remade, config)
+	return f.fixedNaming.open(ctx, config)
 }
 
-func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	consumer, err := f.stream.Consumer(ctx, name)
-	eventline.APIError("fixedNaming.info", "CONSUMER.INFO", err)
-	if err != nil {
-		return nil, err
-	}
-	return consumer.CachedInfo(), nil
-}
-
-func (f *fixedNaming) watch(ctx context.Context) error {
+func (f *unconvertedNaming) watch(ctx context.Context) error {
 	ticker := time.NewTicker(markerCheckEvery)
 	defer ticker.Stop()
 	for {
@@ -71,14 +106,12 @@ func (f *fixedNaming) watch(ctx context.Context) error {
 	}
 }
 
-func (f *fixedNaming) close() {}
-
 const (
 	markerCheckEvery = 250 * time.Millisecond
 	markerReadBound  = 30 * time.Second
 )
 
-func (f *fixedNaming) rereadMarker(ctx context.Context) error {
+func (f *unconvertedNaming) rereadMarker(ctx context.Context) error {
 	f.marker.Lock()
 	converted, seen := f.marker.converted, f.marker.reconnects
 	f.marker.Unlock()

@@ -22,6 +22,7 @@ import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
 import type { TextExtent } from "./code-ranges";
+import { loadMarkdownEngineCode } from "./markdown-engine-code";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { isPartyRoute } from "./party-references";
@@ -30,6 +31,7 @@ import {
   buildDispatchReference,
   type DispatchReferenceRoute,
   issueOfRoute,
+  namedWithoutPage,
   nodeRouteFromHref,
   referenceHref,
   referenceRouteFromHref,
@@ -52,9 +54,6 @@ export interface MarkdownEngine {
   parse(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode | undefined;
 }
 
-type HeadlessModule = typeof import("@legion/proof-editor/headless");
-
-let headlessModule: Promise<HeadlessModule> | undefined;
 let loadingEngine: Promise<MarkdownEngine> | undefined;
 let readyEngine: MarkdownEngine | undefined;
 
@@ -62,8 +61,7 @@ function loadEngine(): Promise<MarkdownEngine> {
   if (loadingEngine !== undefined) {
     return loadingEngine;
   }
-  headlessModule ??= import("@legion/proof-editor/headless");
-  const created = Promise.all([headlessModule, import("./markdown-serializer")])
+  const created = loadMarkdownEngineCode()
     .then(async ([{ createHeadlessProof }, { buildEngine }]) =>
       buildEngine(
         await createHeadlessProof({
@@ -365,7 +363,7 @@ interface LineReferences {
 }
 
 function drawnByName(route: DispatchReferenceRoute): boolean {
-  return referenceHref(route) !== undefined || route.kind === "person";
+  return referenceHref(route) !== undefined || namedWithoutPage(route);
 }
 
 function candidateTarget(

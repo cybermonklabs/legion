@@ -22,7 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -36,7 +37,7 @@ func TestLegionObservationsProcess(t *testing.T) {
 		t.Fatalf("%s is required; this process scenario must not skip its database proof", storetest.DatabaseURLEnv)
 	}
 	proof := newObservationHistoryProof(t)
-	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
+	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" GOMAXPROCS=2 go test -tags testhooks -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
 	t.Log("Generate contracts first: go run ./cmd/dispatch openapi; check them with: go run ./cmd/dispatch openapi --check")
 	database := storetest.Open(t)
 	binary, commit := observationsBuild(t)
@@ -595,9 +596,9 @@ func (proof *observationHistoryProof) plans(t *testing.T, database *store.Store,
 		count, compare bool
 		offset         int
 	}{{name: "first-page"}, {name: "later-offset", offset: 1000}, {name: "count", count: true}, {name: "comparison-page", compare: true}, {name: "comparison-count", count: true, compare: true}} {
-		statement := api.LegionObservationsPageQuery
+		statement := legion.LegionObservationsPageQuery
 		if scenario.count {
-			statement = api.LegionObservationsCountQuery
+			statement = legion.LegionObservationsCountQuery
 		}
 		var compareFrom, compareTo any
 		windows := []observationHistoryWindow{primary}
@@ -683,7 +684,7 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 		if version == "v2" {
 			path = api.OpenAPIV2DocumentPath
 		}
-		raw, err := openapifiles.Read(filepath.Join(root, path))
+		raw, err := openapifilestest.Read(filepath.Join(root, path))
 		if err != nil {
 			t.Fatalf("read generated %s entries; run the OpenAPI producer before this scenario: %v", version, err)
 		}

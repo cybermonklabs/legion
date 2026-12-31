@@ -308,6 +308,23 @@ type IssueSuspender interface {
 		settle ...func(context.Context, ActRead) error) error
 }
 
+// IssueSuspenderWithReceipt binds cleanup to the Sandbox the outbox row authorized.
+type IssueSuspenderWithReceipt interface {
+	IssueSuspender
+	SuspendIssueWithReceipt(ctx context.Context, issue, tree string, receipt IssueSuspensionReceipt, authorize func(context.Context) (bool, error),
+		settle ...func(context.Context, ActRead) error) (resumed bool, err error)
+}
+
+type IssueSuspensionReceipt struct {
+	Key               string
+	SandboxUID        string
+	SandboxGeneration int64
+	BindSandbox       func(ctx context.Context, uid string, generation int64) error
+	Reauthorize       func(context.Context) (bool, error)
+}
+
+var ErrSandboxChanged = errors.New("the Sandbox changed before cleanup")
+
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
@@ -550,6 +567,11 @@ type TaskScopeEndReader interface {
 	TaskScopeEnd(context.Context, Locator, uint64) (bool, error)
 }
 
+type NativeTaskScopeEndReader interface {
+	NativeIssuePod(context.Context, string) (string, error)
+	NativeTaskScopeEnd(context.Context, Locator, uint64, *time.Time) (bool, error)
+}
+
 type TaskScopeStopper interface {
 	// StopTaskScope returns nil only with proof that the exact generation's process scope has ended.
 	// Sending a stop signal or losing contact with the process is not proof.
@@ -579,8 +601,30 @@ type FinishProcessStart func(unresolved func(context.Context) error)
 
 var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
 
+var ErrNoProcessStarted = errors.New("the launch returned before it started a process")
+
+type noProcessStarted struct{ error }
+
+func (e noProcessStarted) Unwrap() error { return e.error }
+
+func (e noProcessStarted) Is(target error) bool { return target == ErrNoProcessStarted }
+
+func NoProcessStarted(err error) error {
+	if err == nil || errors.Is(err, ErrNoProcessStarted) {
+		return err
+	}
+	return noProcessStarted{err}
+}
+
+// TaskWorktree names a local working copy and the revision from which to create it.
+type TaskWorktree struct {
+	Name     string
+	Revision string
+}
+
 type SpawnSpec struct {
 	TaskRepositoryCredential *TaskGitHubRole
+	TaskWorktree             *TaskWorktree `json:",omitempty"`
 	TaskPodUID               string
 	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
 	CheckProcessStart        func(context.Context) error          `json:"-"`
@@ -622,6 +666,8 @@ type SpawnSpec struct {
 	MergedHeads  []string
 	PlanRole     bool
 	PhaseCommits PhaseCommits
+
+	AgentProgram string
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64

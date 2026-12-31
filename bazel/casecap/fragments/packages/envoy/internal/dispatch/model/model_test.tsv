@@ -18,4 +18,3 @@
 ["TestIsPersonIsThePersonsOwnCredentialAlone"]	300
 ["TestIssueDependencyCopiesFollowStoredBlockedBy"]	300
 ["TestIssueEventsKeepEqualDependencySpellings"]	300
-["TestTypedAndMapPayloadsNameTheSameReferenceKeys"]	300

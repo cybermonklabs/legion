@@ -39,17 +39,21 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_room_resident_bytes":           false,
 	"envoy_dispatch_room_append_queue_max_updates": false,
 	"envoy_dispatch_room_sync_sends_total":         false,
+	"envoy_dispatch_room_sync_drops_total":         false,
+	"envoy_dispatch_room_bus_sends_total":          false,
+	"envoy_dispatch_room_bus_drops_total":          false,
 	"envoy_dispatch_ci_oldest_unread_head_seconds": false,
 	"envoy_dispatch_ci_unread_undated_heads":       false,
 	"envoy_dispatch_ci_receipts_set_aside":         false,
 	"envoy_dispatch_webhook_projection_seconds":    true,
 	"envoy_dispatch_access_lines_total":            false,
+	"envoy_dispatch_diagnostic_lines_total":        false,
 	"envoy_dispatch_db_table_bytes":                false,
 	"envoy_dispatch_db_index_bytes":                false,
 	"envoy_dispatch_db_sizes_read_at_seconds":      false,
 }
 
-var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "table", "index"}
+var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "result", "table", "index"}
 
 type labelScale struct{ projects, issues, sessions, roles, people int }
 

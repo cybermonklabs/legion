@@ -14,12 +14,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -77,7 +82,7 @@ func readmitRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 func readmit(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
+		Status: "todo", Title: "root", Rank: "A", HandedOver: true, StatusChanged: true}, admission.engine)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -482,14 +487,23 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 		policy config.DesignGate
 		gate   *record.DesignGate
 		keeps  bool
+		step   record.DesignStep
 	}{
 		{"an armed gate approved at its latest version", config.DesignGateRootIssues,
-			&record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(4)}, false},
-		{"an armed gate approved at no version", config.DesignGateRootIssues, &record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4}, false},
-		{"an armed policy and no gate", config.DesignGateRootIssues, nil, true},
-		{"gates.design off and no gate", config.DesignGateOff, nil, false},
+			&record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(4)}, false, record.DesignStepSpec},
+		{"an armed gate approved at no version", config.DesignGateRootIssues, &record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4}, false, record.DesignStepSpec},
+		{"an armed policy and no gate", config.DesignGateRootIssues, nil, true, record.DesignStepSpec},
+		{"gates.design off and no gate", config.DesignGateOff, nil, false, record.DesignStepSpec},
 		{"gates.design off and a stale approval", config.DesignGateOff,
-			&record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(3)}, false},
+			&record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(3)}, false, record.DesignStepSpec},
+		{"the approval of the criteria, whose gate is approved at its latest version, and no gate of the spec", config.DesignGateRootIssues,
+			&record.DesignGate{Issue: "LEGION-ROOT", Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria", LatestVersion: 4, ApprovedVersion: new(4)},
+			false, record.DesignStepCriteria},
+		{"the approval of the spec, which has no gate, and a gate of the criteria", config.DesignGateRootIssues,
+			&record.DesignGate{Issue: "LEGION-ROOT", Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria", LatestVersion: 4, ApprovedVersion: new(4)},
+			true, record.DesignStepSpec},
+		{"the approval of the criteria, which have no gate, and a gate of the spec", config.DesignGateRootIssues,
+			&record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(4)}, true, record.DesignStepCriteria},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -501,7 +515,7 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 			parkedRoot(t, pool)
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
-				if err := records.KeepReadmittedApproval(ctx, tx, "LEGION-ROOT", record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 3}); err != nil {
+				if err := records.KeepReadmittedApproval(ctx, tx, "LEGION-ROOT", record.KeptApproval{Step: tc.step, Approved: 2, Latest: 3}); err != nil {
 					t.Fatalf("keep the earlier re-admission's pair: %v", err)
 				}
 				if tc.gate != nil {
@@ -521,6 +535,98 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// One pass of admission starts LEGION-900 and then LEGION-300. The start of LEGION-300's earlier run holds the approval of
+// that root, a decision of it and one whose issue has moved to LEGION-900, and confirms its task at that moment.
+func TestAPassThatStartsTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	seedWaiting(t, pool, "LEGION-900", "A")
+	seedWaiting(t, pool, "LEGION-300", "B")
+	seedNoRankRoute(t, pool)
+	child := record.Issue{Key: "LEGION-301", Tree: "LEGION-300", Project: testProject, Title: "child", Phase: phase.Done, Generation: 1, Status: "done",
+		Rank: "C", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	putIssue(t, pool, child)
+	kept := record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-root", Approved: 3, Latest: 4}}
+	for _, issue := range []string{"LEGION-300", child.Key} {
+		kept.Decisions = append(kept.Decisions, record.DecisionMark{Issue: issue, Ref: "dispatch://" + issue + "/ask/ask-1", At: fixedNow,
+			Decision: record.DecisionAskAnswered, Actor: "user:alice"})
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if err := records.KeepReadmittedApproval(ctx, tx, "LEGION-300", kept.KeptApproval); err != nil {
+			t.Fatalf("keep the approval: %v", err)
+		}
+		for _, decision := range kept.Decisions {
+			if err := records.AddParkedDecision(ctx, tx, decision.Parked()); err != nil {
+				t.Fatalf("keep the decision on %s: %v", decision.Issue, err)
+			}
+		}
+	})
+	claims, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer claims.Close()
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	architect := supervise.Claim{Token: awaitingArchitect(t, "LEGION-300"), Project: project, Tree: "LEGION-300", Issue: "LEGION-300",
+		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateReady}
+	task := supervise.Delivery{ID: "outbox:1", Task: "a person decided", Generation: 1, QueuedAt: fixedNow, Kept: encoded}
+	if _, err := claims.PutClaimAndDelivery(ctx, architect, task); err != nil {
+		t.Fatalf("queue the start's task: %v", err)
+	}
+	task.DeliveredAt, task.ConfirmedAt = fixedNow, fixedNow
+	child.Tree = "LEGION-900"
+	putIssue(t, pool, child)
+
+	stop, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stop.Rollback(ctx) }()
+	if _, err := stop.Exec(ctx, "select 1 from readmitted_approvals where issue = 'LEGION-300' for update"); err != nil {
+		t.Fatalf("hold the approval: %v", err)
+	}
+	ended := make(chan error, 2)
+	for i, run := range []func() error{
+		func() error { return claims.PutDelivery(ctx, architect.Token, task) },
+		func() error {
+			return store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+				return err
+			})
+		},
+	} {
+		go func() { ended <- run() }()
+		testwait.Eventually(t, []string{"the confirmation to wait", "the pass to wait"}[i], func() bool {
+			var blocked int
+			err := claims.Pool().QueryRow(ctx, lockwaittest.CountWaiting).Scan(&blocked)
+			return err == nil && blocked == i+1
+		})
+	}
+	if err := stop.Commit(ctx); err != nil {
+		t.Fatalf("let the approval go: %v", err)
+	}
+	for range 2 {
+		if err := testwait.Receive(t, "the confirmation and the pass to end", ended); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, root := range []string{"LEGION-900", "LEGION-300"} {
+		if starts := architectStarts(t, pool, root); starts != 1 {
+			t.Errorf("the pass queued %d starts for the architect of %s, want one", starts, root)
+		}
 	}
 }
 
@@ -548,7 +654,7 @@ func TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions(t *test
 	}
 	parkedRoot(t, pool)
 	apply(t, pool, admission, "readmitted-again", intake.DispatchIssue{Key: "LEGION-ROOT", ResolvedRepo: "acme/widgets", Seq: 9, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
+		Status: "todo", Title: "root", Rank: "A", HandedOver: true, StatusChanged: true}, admission.engine)
 	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, 3, 4)
 }
 

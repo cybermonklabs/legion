@@ -34,6 +34,25 @@ func unloggedPublishRefusals(record func(*nats.Conn, error)) nats.Option {
 	}
 }
 
+func refusedSubscriptions() nats.Option {
+	return func(o *nats.Options) error {
+		o.PermissionErrOnSubscribe = true
+		logged := o.AsyncErrorCB
+		o.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
+			if refusal, ok := readSubscriptionRefusal(err); ok {
+				if refusal.taken {
+					_ = nc.ForceReconnect()
+				}
+				return
+			}
+			if logged != nil {
+				logged(nc, sub, err)
+			}
+		}
+		return nil
+	}
+}
+
 func RefusedPublishSubject(err error) (string, bool) {
 	match := publishRefusal.FindStringSubmatch(err.Error())
 	if match == nil {
@@ -302,9 +321,7 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 		case <-signal:
 			signal = owner.refusalSignal()
 			denial := denied(sentAt)
-			if read := owner.signalledRecordRead; read != nil {
-				read(denial)
-			}
+			owner.signalledRecordReadForTest(denial)
 			if denial != nil {
 				owner.backOffBucketRefusal(denial)
 				if release != nil {

@@ -574,10 +574,8 @@ test.describe("agents page", () => {
       await expect(field).toHaveValue(`${plannerMention} `);
       await toggle.click();
       const option = await issueOption(row, "CORE-2").elementHandle();
-      await row.evaluate((node, pick) => {
-        const textarea = node.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
-        if (textarea === null || !(pick instanceof HTMLElement))
-          throw new Error("expected the composer and the issue's option");
+      await field.evaluate((textarea, pick) => {
+        if (!(pick instanceof HTMLElement)) throw new Error("expected the issue's option");
         const data = new DataTransfer();
         data.items.add(new File(["# Notes\n"], "notes.md", { type: "text/markdown" }));
         const paste = new Event("paste", { bubbles: true, cancelable: true });
