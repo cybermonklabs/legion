@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
 type recordAnswers struct {
@@ -27,26 +28,10 @@ func (r *recordAnswers) RequestWithContext(_ context.Context, subject string, _ 
 	}
 	next := r.answers[0]
 	r.answers = r.answers[1:]
-	return answerAbout(subject, []byte(next)), nil
+	return &nats.Msg{Data: bustest.NamedInfo(subject, []byte(next))}, nil
 }
 
-func answerAbout(subject string, answer []byte) *nats.Msg {
-	stream, isInfo := strings.CutPrefix(subject, "$JS.API.STREAM.INFO.")
-	var fields, config map[string]json.RawMessage
-	if !isInfo || json.Unmarshal(answer, &fields) != nil || fields["state"] == nil {
-		return &nats.Msg{Data: answer}
-	}
-	_ = json.Unmarshal(fields["config"], &config)
-	if config == nil {
-		config = map[string]json.RawMessage{}
-	}
-	config["name"], _ = json.Marshal(stream)
-	fields["config"], _ = json.Marshal(config)
-	named, _ := json.Marshal(fields)
-	return &nats.Msg{Data: named}
-}
-
-const recordInfo = `{"config":{"name":"KV_envoy_session_records","metadata":{"envoy_stream_id":"records-a"},"max_age":259200000000000,"max_msgs_per_subject":1,"max_msg_size":393216,"max_bytes":68719476736,"max_msgs":-1,"deny_delete":true,"storage":"file","num_replicas":3,"discard":"new"},"state":{"first_seq":1,"last_seq":9},"cluster":{"leader":"n1","leader_since":"2026-01-01T00:00:00Z"}}`
+const recordInfo = `{"config":{"metadata":{"envoy_stream_id":"records-a"},"max_age":259200000000000,"max_msgs_per_subject":1,"max_msg_size":393216,"max_bytes":68719476736,"max_msgs":-1,"deny_delete":true,"storage":"file","num_replicas":3,"discard":"new"},"state":{"first_seq":1,"last_seq":9},"cluster":{"leader":"n1","leader_since":"2026-01-01T00:00:00Z"}}`
 
 func storedRecord(t *testing.T, value string, seq uint64) string {
 	t.Helper()
@@ -136,9 +121,9 @@ func (r *remadeRecords) RequestWithContext(_ context.Context, subject string, _ 
 	case strings.Contains(subject, ".STREAM.MSG.GET."):
 		return &nats.Msg{Data: []byte(r.marker)}, nil
 	case r.asked == 1:
-		return &nats.Msg{Data: []byte(r.first)}, nil
+		return &nats.Msg{Data: bustest.NamedInfo(subject, []byte(r.first))}, nil
 	default:
-		return &nats.Msg{Data: []byte(r.later)}, nil
+		return &nats.Msg{Data: bustest.NamedInfo(subject, []byte(r.later))}, nil
 	}
 }
 

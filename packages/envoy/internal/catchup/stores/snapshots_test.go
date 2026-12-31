@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
 type snapshotRequest struct {
@@ -54,7 +55,7 @@ func (a *snapshotAPI) RequestWithContext(ctx context.Context, subject string, bo
 	}
 	select {
 	case answer := <-request.answer:
-		return answerAbout(subject, answer.body), answer.err
+		return &nats.Msg{Data: bustest.NamedInfo(subject, answer.body)}, answer.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -419,11 +420,11 @@ func TestAnUnansweredSnapshotStopsAfterItsLastWaiterLeaves(t *testing.T) {
 type infoAsk func(context.Context) (*nats.Msg, error)
 
 func (a infoAsk) RequestWithContext(ctx context.Context, subject string, _ []byte) (*nats.Msg, error) {
-	answer, err := a(ctx)
+	reply, err := a(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return answerAbout(subject, answer.Data), nil
+	return &nats.Msg{Data: bustest.NamedInfo(subject, reply.Data)}, nil
 }
 
 func TestAnInfoWhoseTimeIsUpIsAskedAgain(t *testing.T) {
