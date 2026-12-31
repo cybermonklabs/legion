@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -uo pipefail
+bash wipcheck/why.sh nats-session-path-away-from-the-hub-forgets-the-program nats-session-path-every-bound-token-away-from-the-hub nats-session-path-successor-away-from-the-hub-on-native nats-session-path-told-native-where-the-hub-takes-no-token nats-session-list-no-hub-own-database nats-session-path-actor-away-from-the-hub-on-legacy nats-session-path-no-hub-entry-forgets-the-hub nats-session-path-no-hub-entry-with-the-hub-refused nats-session-path-no-hub-own-database nats-session-path-no-hub-settings-dropped nats-session-path-no-hub-settings-refused nats-session-path-no-hub-stored-with-the-secrets nats-session-path-unknown-word-stops-a-legacy-program; echo "faults $?"

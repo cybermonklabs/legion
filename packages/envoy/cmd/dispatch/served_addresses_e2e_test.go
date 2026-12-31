@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -475,6 +476,23 @@ func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string
 	return signedProof(t, caller, http.MethodGet, origin+"/api/v1/whoami", token)
 }
 
+func runtimeSource(t *testing.T) string {
+	t.Helper()
+	dir, err := testcheckout.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Clean(filepath.Join(dir, "../../../.."))
+}
+
+func runtimeFixture(t *testing.T, path string) string {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return testcheckout.Runfile(path)
+	}
+	return filepath.Join(runtimeSource(t), path)
+}
+
 const dispatchCLIEnv = "DISPATCH_TEST_CLI"
 
 func e2eDispatchCLI(t *testing.T) (bun, cli string) {
@@ -569,7 +587,7 @@ func e2eLogFields(line dispatchlog.Line) map[string]string {
 func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	output := s.process.Output.String()
 	var lines []map[string]string
-	for _, line := range dispatchlog.ServerLinesEitherForm(output[min(since, len(output)):]) {
+	for _, line := range s.process.linesOf(output[min(since, len(output)):]) {
 		if line.Message == message {
 			lines = append(lines, e2eLogFields(line))
 		}
@@ -577,22 +595,25 @@ func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	return lines
 }
 
-// TestTheServedAddressesLineReaderTakesBothForms reads, from the captured stderr of a start with
-// slog's text handler and of one with logging.NewCloudHandler's JSON, the form Cloud Logging reads,
-// each the output of a start that served one GET /api/v1/whoami and one on the previous shared
-// token, the fields c-l-proxy (3) reads of the request line and of the previous-token line. The
-// reader takes slog's JSON too, which dispatchlog's own tests hold it to.
-func TestTheServedAddressesLineReaderTakesBothForms(t *testing.T) {
+// TestTheServedAddressesLineReaderReadsEachBuildsLines reads, from the captured stderr of an earlier
+// build's start with slog's text handler and of a start with logging.NewCloudHandler's JSON, as this
+// tree's server writes, each the output of a start that served one GET /api/v1/whoami and one on the
+// previous shared token, the fields c-l-proxy (3) reads of the request line and of the previous-token
+// line.
+func TestTheServedAddressesLineReaderReadsEachBuildsLines(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ fixture, host string }{
-		{"text.stderr", "127.0.0.1:17431"},
-		{"json.stderr", "127.0.0.1:17491"},
+	for _, row := range []struct {
+		fixture, host string
+		earlierBuild  bool
+	}{
+		{"text.stderr", "127.0.0.1:17431", true},
+		{"json.stderr", "127.0.0.1:17491", false},
 	} {
 		t.Run(row.fixture, func(t *testing.T) {
 			t.Parallel()
 			logged := &cmdtest.LockedBuffer{}
 			_, _ = logged.Write([]byte(serverLinesFixture(t, row.fixture)))
-			server := &e2eServer{process: &dispatchProcess{Process: &cmdtest.Process{Output: logged}}}
+			server := &e2eServer{process: &dispatchProcess{Process: &cmdtest.Process{Output: logged}, earlierBuild: row.earlierBuild}}
 			for _, read := range []struct {
 				message string
 				want    map[string]string
