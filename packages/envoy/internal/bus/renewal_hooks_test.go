@@ -30,20 +30,27 @@ func TestAGatedRequestWhoseConnectionChangesWhileItReadsTheMarkerIsMadeOnTheNewC
 	t.Cleanup(owner.Close)
 
 	var (
-		armed, holdEnd atomic.Bool
-		sends          atomic.Int32
-		cutFrom        atomic.Uint64
-		client         atomic.Pointer[Client]
-		reached        = make(chan struct{})
-		letEnd         = make(chan struct{})
-		cutErr         = make(chan error, 1)
+		armed, holdEnd, remade atomic.Bool
+		sends                  atomic.Int32
+		cutFrom                atomic.Uint64
+		client                 atomic.Pointer[Client]
+		reached                = make(chan struct{})
+		letEnd                 = make(chan struct{})
+		cutErr                 = make(chan error, 1)
 	)
 	endLetGo := sync.OnceFunc(func() { close(letEnd) })
-	cutAtMarkerRead := func() {
-		if !armed.Load() || sends.Add(1) != 2 {
+	beforeSend := func() {
+		if !armed.Load() {
 			return
 		}
-		conn := client.Load().Connection()
+		c := client.Load()
+		if gate := c.marker.Load(); gate != nil && gate.admits(c.Connection()) == nil {
+			remade.Store(true)
+		}
+		if sends.Add(1) != 2 {
+			return
+		}
+		conn := c.Connection()
 		if err := conn.ForceReconnect(); err != nil {
 			cutErr <- err
 			return
@@ -53,15 +60,12 @@ func TestAGatedRequestWhoseConnectionChangesWhileItReadsTheMarkerIsMadeOnTheNewC
 		})
 		holdEnd.Store(true)
 	}
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithReconnectWait(10*time.Millisecond), clientOption(func(o *connectOpts) {
-		o.beforeRequestSend = cutAtMarkerRead
-		o.testHooks.lifeEndGate = func() {
-			if !holdEnd.CompareAndSwap(true, false) {
-				return
-			}
-			close(reached)
-			<-letEnd
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithReconnectWait(10*time.Millisecond), withBeforeRequestSend(beforeSend), withLifeEndGate(func() {
+		if !holdEnd.CompareAndSwap(true, false) {
+			return
 		}
+		close(reached)
+		<-letEnd
 	}))...)
 	if err != nil {
 		t.Fatal(err)
@@ -101,10 +105,12 @@ func TestAGatedRequestWhoseConnectionChangesWhileItReadsTheMarkerIsMadeOnTheNewC
 	t.Cleanup(responder.Close)
 	if _, err := responder.Subscribe(subject, func(msg *natsgo.Msg) {
 		go func() {
-			select {
-			case <-reached:
-				<-returned
-			default:
+			if !remade.Load() {
+				select {
+				case <-reached:
+					<-returned
+				default:
+				}
 			}
 			_ = msg.Respond([]byte("answer"))
 		}()
@@ -121,16 +127,19 @@ func TestAGatedRequestWhoseConnectionChangesWhileItReadsTheMarkerIsMadeOnTheNewC
 			return
 		}
 		requestCtx.Store(&request)
+		if remade.Load() {
+			return
+		}
 		select {
 		case <-reached:
-		case <-time.After(time.Second):
+		case <-request.Done():
 		}
 	}
 	consumers.client.beforeConfirmedPublish.Store(&publish)
 	t.Cleanup(func() { consumers.client.beforeConfirmedPublish.Store(nil) })
 	replyWait := func() {
 		request := requestCtx.Swap(nil)
-		if request == nil {
+		if request == nil || remade.Load() {
 			return
 		}
 		select {
@@ -165,6 +174,10 @@ func TestAGatedRequestWhoseConnectionChangesWhileItReadsTheMarkerIsMadeOnTheNewC
 		t.Fatal("UNKNOWN: no reconnect was forced at the marker read, so the request's connection never changed while it read the marker")
 	}
 	if err != nil || reply == nil || string(reply.Data) != "answer" {
-		t.Fatalf("a gated request after a planned renewal, whose connection changed while it read the marker, answered %v; want the answer from the request made on the new connection", err)
+		answer := "no reply"
+		if reply != nil {
+			answer = string(reply.Data)
+		}
+		t.Fatalf("a gated request after a planned renewal, whose connection changed while it read the marker, answered %q, %v; want the answer from the request made on the new connection", answer, err)
 	}
 }
