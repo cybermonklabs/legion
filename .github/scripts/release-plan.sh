@@ -74,7 +74,7 @@ read_releases() {
         elif $release == null then "none"
         elif ($release | type) != "object" or ($release.isDraft | type) != "boolean"
           or ($release.isPrerelease | type) != "boolean" then "invalid"
-        elif $release.isDraft then "none"
+        elif $release.isDraft then "draft"
         elif $release.isPrerelease then "unpublished"
         else "public" end
       end' "$work/github-answer" 2> /dev/null); then
@@ -84,6 +84,25 @@ read_releases() {
     exit 1
   fi
   mapfile -t -O "$first" states <<< "$answers"
+}
+
+gh_http_status() {
+  local err pattern='^gh: .* \(HTTP ([0-9]{3})\)$'
+  err=$(<"$1")
+  if [[ $err != *$'\n'* && $err =~ $pattern ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  fi
+}
+
+read_release() {
+  requests=$((requests + 1))
+  if ! states[$1]=$(gh api "repos/$repo/releases/tags/$2" --jq \
+    'if .draft == false and .prerelease == false then "public"
+     elif .draft == true or .prerelease == true then "unpublished"
+     else error("invalid release state") end' 2> "$work/github-error"); then
+    [[ $(gh_http_status "$work/github-error") == 404 ]] || { cat "$work/github-error" >&2; exit 1; }
+    states[$1]=none
+  fi
 }
 
 skip_release() {
@@ -124,6 +143,7 @@ for ((index = 0; index < ${#versions[@]}; index++)); do
     tag_commit=$(git rev-parse --verify "$object^{commit}")
   fi
   ((index < asked)) || read_releases "$index"
+  [ "${states[index]}" != draft ] || read_release "$index" "$tag"
   case ${states[index]} in
     public)
       if is_ancestor "$tag_commit" "$commit"; then

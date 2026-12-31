@@ -9,7 +9,23 @@ mkdir -p "$work/bin" "$work/seed/widget/.changes/unreleased"
 
 cat > "$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
-[[ "$1 $2" == 'api graphql' ]] || { echo "not a GraphQL request: $*" >&2; exit 2; }
+if [[ $# -eq 4 && "$1 $3" == 'api --jq' && $2 == repos/example/project/releases/tags/* ]]; then
+  tag=${2#repos/example/project/releases/tags/}
+  printf 'rest %s\n' "$tag" >> "${GH_CALLS:-/dev/null}"
+  if [ "${GH_REFUSE:-}" = forbidden-rest ]; then
+    echo '{"message":"Resource not accessible by integration","status":"403"}'
+    echo 'gh: Resource not accessible by integration (HTTP 403)' >&2
+    exit 1
+  fi
+  case $(awk -v tag="$tag" '$1 == tag { print $2 }' "$RELEASE_TAGS") in
+    public | draft-over-public) release='{"draft":false,"prerelease":false}' ;;
+    prerelease | draft-over-prerelease) release='{"draft":false,"prerelease":true}' ;;
+    *) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  esac
+  jq -r "$4" <<< "$release"
+  exit
+fi
+[[ "$1 $2" == 'api graphql' ]] || { echo "not a GraphQL request or a release by tag: $*" >&2; exit 2; }
 shift 2
 owner='' name='' query=''
 while [ "$#" -gt 0 ]; do
@@ -46,7 +62,7 @@ if [[ $refusal == *@* ]]; then
   refusal=${refusal%@*}
 fi
 case $refusal in
-  '') ;;
+  '' | forbidden-rest) ;;
   rate-limited)
     echo '{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 1."}]}'
     echo 'gh: API rate limit already exceeded for installation ID 1.' >&2
@@ -78,7 +94,7 @@ answer=$(jq -Rnc '
   | {data: {repository: ($rows | map({key: .alias, value: (
       if .state == "public" then {isDraft: false, isPrerelease: false}
       elif .state == "prerelease" then {isDraft: false, isPrerelease: true}
-      elif .state == "draft" then {isDraft: true, isPrerelease: false}
+      elif .state | IN("draft", "draft-over-public", "draft-over-prerelease") then {isDraft: true, isPrerelease: false}
       elif .state == "invalid" then {isDraft: "unknown", isPrerelease: false}
       else null end)}) | from_entries)}}
   + ([$rows[] | select(.state == "unreadable" or .state == "not-found-error" or .state == "404-message")
@@ -359,9 +375,30 @@ a_draft_is_answered_as_no_release() {
   remote "1.0.1:$older:public" "1.1.0:$newer:draft"
   plan_at "$newer"
   expect_release 1.1.0 1.0.1 newer
+  expect_requests 'graphql widget-v1.1.0 widget-v1.0.1' 'rest widget-v1.1.0'
+  expect_counted 2 2 2
   plan_at "$newer" --npm example
   expect_plugin_release 1.1.0 1.0.1 newer
   npm_latest=1.1.0
+}
+
+a_draft_beside_a_published_release_is_the_published_release() {
+  remote "1.0.1:$older:public" "1.1.0:$newer:draft-over-public"
+  plan_at "$next"
+  expect_release 1.1.1 1.1.0 next
+  expect_requests 'graphql widget-v1.1.0 widget-v1.0.1' 'rest widget-v1.1.0'
+  expect_counted 2 2 1
+  remote "1.0.1:$older:public" "1.1.0:$newer:draft-over-prerelease"
+  plan_at "$newer"
+  expect_release 1.1.1 1.0.1 newer
+  expect_requests 'graphql widget-v1.1.0 widget-v1.0.1' 'rest widget-v1.1.0'
+  remote "1.0.1:$older:public" "1.1.0:$newer:draft"
+  gh_refuse=forbidden-rest
+  plan_at "$newer"
+  [ "$status" -eq 1 ] && [ -z "$result" ] &&
+    grep -Fxq 'gh: Resource not accessible by integration (HTTP 403)' "$work/error" ||
+    fail 'expected a refused release request to stop the plan with gh'\''s words'
+  gh_refuse=''
 }
 
 a_new_version_passes_the_highest_merged_tag() {
@@ -481,7 +518,7 @@ the_walk_asks_github_once_for_a_hundred_tags() {
   expect_release 1.1.0 1.0.1 newer
   expect_requests 'graphql widget-v1.0.1 widget-v1.0.0'
   expect_counted 1 2 1
-  for state in bare draft prerelease; do
+  for state in bare prerelease; do
     remote "1.0.1:$older:public" "1.1.0:$newer:$state"
     plan_at "$newer"
     expect_requests 'graphql widget-v1.1.0 widget-v1.0.1'
@@ -613,6 +650,7 @@ if [ "$#" -eq 0 ]; then
     a_reservation_belongs_to_its_source
     a_prerelease_is_not_adopted_as_reservation
     a_draft_is_answered_as_no_release
+    a_draft_beside_a_published_release_is_the_published_release
     a_new_version_passes_the_highest_merged_tag
     npm_orphan_without_tag_bumps_past_published_version
     exact_remote_tags_identify_releases
