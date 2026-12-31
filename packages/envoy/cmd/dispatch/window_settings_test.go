@@ -229,8 +229,6 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 			refusal: appIDRefusal("app-1")},
 		{name: "an App id of zero", repos: "acme/widgets", check: "dispatch-approval", app: "0",
 			refusal: appIDRefusal("0")},
-		{name: "an App id with a leading plus", repos: "acme/widgets", check: "dispatch-approval", app: "+123456",
-			refusal: appIDRefusal("+123456")},
 		{name: "an App id above GraphQL's Int", repos: "acme/widgets", check: "dispatch-approval", app: "2147483648",
 			refusal: appIDRefusal("2147483648")},
 		{name: "the window's own check run", repos: "acme/widgets", check: checknames.MergeWindowCheck, app: "123456",

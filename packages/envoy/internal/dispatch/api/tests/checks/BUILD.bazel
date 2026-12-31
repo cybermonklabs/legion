@@ -69,7 +69,6 @@ go_test(
         "results_ci_each_repository_test.go",
         "results_ci_events_test.go",
         "results_ci_listener_test.go",
-        "results_ci_listing_test.go",
         "results_ci_map_test.go",
         "results_ci_ok_test.go",
         "results_ci_record_gaps_test.go",

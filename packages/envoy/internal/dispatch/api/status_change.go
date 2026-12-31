@@ -59,11 +59,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
 	if err == nil && change.Status == "done" {
 		if !change.DryRun {
-			fenced := make([]string, 0, len(plan.steps))
-			for _, step := range plan.steps {
-				fenced = append(fenced, step.Key)
-			}
-			ctx = core.WithCloseRequest(ctx, fenced...)
+			ctx = core.WithCloseRequest(ctx)
 		}
 		err = run.readClosingChecks(ctx, plan.steps)
 	}
@@ -110,6 +106,7 @@ func (plan statusChangePlan) dryRunAnswer() core.StatusChangeAnswer {
 func (s *server) planStatusChange(
 	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
 ) (statusChangePlan, error) {
+	core.MarkDependencyWrite(ctx)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return statusChangePlan{}, err

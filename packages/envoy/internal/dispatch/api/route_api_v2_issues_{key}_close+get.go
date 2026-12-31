@@ -114,5 +114,5 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 			return answer, err
 		}
 	}
-	return issueCloseState{}, core.CloseCheckInputsChanged(key)
+	return issueCloseState{}, core.CloseChecksChanged(key, core.ErrStaleCloseChecks)
 }

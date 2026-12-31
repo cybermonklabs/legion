@@ -98,8 +98,8 @@ func (s *server) readVerifiedCloseState(ctx context.Context, issueKey string) (*
 		return nil, err
 	}
 	read.Checks = checks
-	read.Containing = reader.ContainingMerges
-	read.Branches = maps.Clone(reader.Live().Observed)
+	read.Close.Containing = reader.ContainingMerges
+	read.Close.Branches = maps.Clone(reader.Live().Observed)
 	read.ExactCommits = reader.ExactCommits
 	read.Close.Deploys = core.CheckedDeployReads(checks, reader.Deploys)
 	return read, nil
@@ -109,20 +109,7 @@ func (s *server) verifiedCloseStateBlockers(ctx context.Context, q pgx.Tx, issue
 	if read == nil {
 		return nil, core.ErrStaleCloseChecks
 	}
-	inputs, _, err := s.ReadCloseCheckInputs(ctx, q, issue.Key, true)
-	if err != nil {
-		return nil, err
-	}
-	if !read.Close.Inputs.Equal(inputs) {
-		return nil, core.ErrStaleCloseChecks
-	}
-	if err := read.Close.Deploys.Confirm(ctx, q); err != nil {
-		return nil, err
-	}
-	if err := core.ConfirmContainingMerges(ctx, q, read.Containing); err != nil {
-		return nil, err
-	}
-	if err := s.ConfirmStoredBranches(ctx, q, issue.Key, read.Branches); err != nil {
+	if err := s.ConfirmLiveCloseRead(ctx, q, issue.Key, read.Close); err != nil {
 		return nil, err
 	}
 	return core.CloseBlockers(ctx, q, issue, read.Checks, sees, nil)

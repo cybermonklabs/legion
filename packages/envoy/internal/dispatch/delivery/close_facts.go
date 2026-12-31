@@ -1,8 +1,6 @@
 package delivery
 
 import (
-	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -179,7 +177,7 @@ func (index ContainmentIndex) answer(commit, merge string) (held, read bool) {
 // LandingHolds answers whether a landing's head, or a result commit, holds the merge commit a
 // close's decision follows: with no merge commit it answers HoldUnknown, a head that is the merge
 // commit holds it without asking lookup, and any other head holds it as lookup answers.
-// ReadCloseFacts walks a landing exactly where this answers Holds, and reads the stored ancestry
+// CloseFactsStatement walks a landing exactly where this answers Holds, and reads the stored ancestry
 // of a walked landing's head or a result commit exactly where this would ask lookup.
 func LandingHolds(head, merge string, lookup func() HoldAnswer) HoldAnswer {
 	switch {
@@ -223,7 +221,8 @@ type CloseSnapshot struct {
 	Proposed *CloseFacts
 }
 
-// ReadCloseFacts reads in one SQL statement snapshot the stored facts a close's decision reads:
+// CloseFactsStatement is the SQL statement, with its arguments, that reads in one snapshot the
+// stored facts a close's decision reads:
 // the issue's resolved repository, its heads (headsAttributedQuery), its own merges
 // (mergeOfIssueQuery), its linked merges and each fact queries names, together with the view the
 // edit of a closing write proposes. The proposed repository starts from the issue's proposed
@@ -237,31 +236,8 @@ type CloseSnapshot struct {
 // with it wherever LandingHolds asks its lookup, so a landing stored after key selection is
 // answered in the same snapshot and an unanswered pair is returned as absent. Branches also hold
 // the stored membership of each result commit of queries.Commits on the base branch of each
-// walked landing.
-func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries CloseFactQueries) (CloseSnapshot, error) {
-	statement, args := CloseFactsStatement(issue, queries)
-	rows, err := q.Query(ctx, statement, args...)
-	if err != nil {
-		return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
-	}
-	defer rows.Close()
-	var read []CloseFactsRow
-	for rows.Next() {
-		var row CloseFactsRow
-		if err := rows.Scan(row.ScanTargets()...); err != nil {
-			return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
-		}
-		read = append(read, row)
-	}
-	if err := rows.Err(); err != nil {
-		return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
-	}
-	return CloseSnapshotOf(read), nil
-}
-
-// CloseFactsStatement is the statement ReadCloseFacts runs for issue and queries, with its
-// arguments, for a caller that reads more columns in the same statement snapshot. Each of its rows
-// begins with the columns CloseFactsRow.ScanTargets scans.
+// walked landing. Each of its rows begins with the columns CloseFactsRow.ScanTargets scans, so a
+// caller can read more columns in the same snapshot.
 func CloseFactsStatement(issue string, queries CloseFactQueries) (string, []any) {
 	keys := closeKeysOf(queries)
 	args := []any{issue, keys.headRepos, keys.headCommits, keys.branchRepos, keys.branches, keys.branchCommits,

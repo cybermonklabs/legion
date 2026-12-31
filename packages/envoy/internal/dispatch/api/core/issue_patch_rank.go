@@ -30,7 +30,7 @@ type closeLockRetry struct {
 }
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
-	ctx = WithCloseRequest(ctx, call.Key)
+	ctx = MarkDependencyWrites(WithCloseRequest(ctx, call.Key))
 	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
@@ -49,7 +49,7 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 					return err
 				}
 				if retry.ctx != nil && retry.ctx.Err() != nil {
-					return CloseCheckInputsChanged(call.Key)
+					return CloseChecksChanged(call.Key, errCloseChecksUnconfirmed)
 				}
 				var err error
 				call.CloseRead = read
@@ -61,7 +61,7 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 				read = nil
 			}
 		})
-	return written, err
+	return written, s.RefuseWriteConflict(ctx, err)
 }
 
 func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
@@ -154,7 +154,7 @@ func (s *Server) appendRankRunEvents(
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, IssueOwner(key).Event("issue.updated", actor, payload))
+		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event("", actor, nil), actor, payload))
 		if err != nil {
 			return nil, err
 		}

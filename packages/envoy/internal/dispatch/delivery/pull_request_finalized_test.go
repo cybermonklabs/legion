@@ -8,22 +8,23 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const finalizedMerge = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
 
-func finalizedPayloads(t *testing.T, ctx context.Context, pool *store.Pool, issue string) []PullRequestFinalizedEventPayload {
+func finalizedPayloads(t *testing.T, ctx context.Context, pool *store.Pool, issue string) []model.PullRequestFinalizedEventPayload {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select payload from events where issue_key = $1 and type = $2 order by id`, issue, FinalizedEventType)
 	if err != nil {
 		t.Fatalf("read the finalized events of %s: %v", issue, err)
 	}
 	defer rows.Close()
-	var found []PullRequestFinalizedEventPayload
+	var found []model.PullRequestFinalizedEventPayload
 	for rows.Next() {
 		var raw []byte
-		var payload PullRequestFinalizedEventPayload
+		var payload model.PullRequestFinalizedEventPayload
 		if err := rows.Scan(&raw); err != nil {
 			t.Fatalf("scan a finalized event of %s: %v", issue, err)
 		}
@@ -69,7 +70,7 @@ func TestAPullRequestFinalizedEventIsAppendedOnceForEachFinalStateOfAnAttributed
 	merged := open
 	merged.State, merged.MergeCommitSHA = "merged", finalizedMerge
 	write("merge the pull request", merged)
-	want := PullRequestFinalizedEventPayload{Repository: "acme/widgets", Number: 180, Head: open.HeadSHA, Merge: finalizedMerge,
+	want := model.PullRequestFinalizedEventPayload{Repository: "acme/widgets", Number: 180, Head: open.HeadSHA, Merge: finalizedMerge,
 		State: "merged", Base: "main", Protected: true}
 	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0] != want {
 		t.Fatalf("the merge appended %+v, want one %+v", found, want)
@@ -85,7 +86,7 @@ func TestAPullRequestFinalizedEventIsAppendedOnceForEachFinalStateOfAnAttributed
 	write("close the second pull request", closed)
 	write("close the second pull request again", closed)
 	found := finalizedPayloads(t, ctx, pool, issue)
-	wantClosed := PullRequestFinalizedEventPayload{Repository: "acme/widgets", Number: 181, Head: closed.HeadSHA, State: "closed", Base: "main"}
+	wantClosed := model.PullRequestFinalizedEventPayload{Repository: "acme/widgets", Number: 181, Head: closed.HeadSHA, State: "closed", Base: "main"}
 	if len(found) != 2 || found[1] != wantClosed {
 		t.Fatalf("the close left %+v, want the merge's event and one %+v", found, wantClosed)
 	}
@@ -202,7 +203,7 @@ func TestAPullRequestFinalizedEventNamesOnlyTheJoinedPullRequestAsProtected(t *t
 			}
 			for position, index := range tc.order {
 				pull := pulls[index]
-				want := PullRequestFinalizedEventPayload{Repository: pull.Repo, Number: pull.Number,
+				want := model.PullRequestFinalizedEventPayload{Repository: pull.Repo, Number: pull.Number,
 					Head: pull.HeadSHA, Merge: pull.MergeCommitSHA, State: "merged", Base: "main", Protected: index == 0}
 				if found[position] != want {
 					t.Errorf("finalized #%d = %+v, want %+v", pull.Number, found[position], want)
@@ -230,7 +231,7 @@ func TestAPullRequestFinalizedEventStaysProtectedAtTheHeadOfAReleasePullRequest(
 		t.Fatalf("record the merge into main: %v", err)
 	}
 
-	want := PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number,
+	want := model.PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number,
 		Head: merged.HeadSHA, Merge: finalizedMerge, State: "merged", Base: "main", Protected: true}
 	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0] != want {
 		t.Fatalf("finalized events with an open release pull request at the merge commit = %+v, want one %+v", found, want)
@@ -268,7 +269,7 @@ func TestAPullRequestFinalizedEventStaysProtectedWithAMatchingHead(t *testing.T)
 				t.Fatalf("record the merge into main: %v", err)
 			}
 
-			want := PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number,
+			want := model.PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number,
 				Head: merged.HeadSHA, Merge: merged.MergeCommitSHA, State: "merged", Base: "main", Protected: true}
 			if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0] != want {
 				t.Fatalf("finalized events with a matching head = %+v, want one %+v", found, want)
@@ -312,7 +313,8 @@ func TestAHeadEvidenceWriteStoresTheMergeAndLeavesTheIssueAtItsRevision(t *testi
 	seedDefaultBranch(t, ctx, pool)
 	issue := seedHeadIssue(t, ctx, pool, 87)
 	broker := events.NewBroker()
-	open := attributedHeadRow(187, &issue, sourceBranch)
+	open, readAt := attributedHeadRow(187, &issue, sourceBranch), time.Now()
+	open.CheckedAt = &readAt
 	if err := UpsertPullRequestHead(ctx, pool, broker, open); err != nil {
 		t.Fatalf("seed the head at the same credit: %v", err)
 	}
@@ -342,13 +344,55 @@ func TestAHeadEvidenceWriteStoresTheMergeAndLeavesTheIssueAtItsRevision(t *testi
 		t.Fatalf("the evidence write moved %s from revision %d with %d events to %d with %d, want it unchanged", issue, beforeSeq, beforeEvents, seq, appended)
 	}
 
-	if _, err := StoreCommitPulls(ctx, pool, events.NewBroker(), CommitPulls{Heads: []PullRequestHead{merged}}); err != nil {
+	readAgain := func() CommitPulls {
+		t.Helper()
+		began, err := unreadMarksMade(ctx, pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := merged
+		head.unreadMarks = began
+		return CommitPulls{Heads: []PullRequestHead{head}}
+	}
+	readState := func() (checked bool, marks int64) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select checked_at is not null, unread_marks from pull_request_heads where repo = $1 and number = 187`,
+			merged.Repo).Scan(&checked, &marks); err != nil {
+			t.Fatalf("read whether #187 is checked: %v", err)
+		}
+		return checked, marks
+	}
+	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stale) != 1 || stale[0].Repo != merged.Repo || stale[0].Number != merged.Number {
+		t.Fatalf("the reconcile lists %+v after the evidence write, want #187, whose finalized event is owed", stale)
+	}
+	if written, err := StoreHeadEvidence(ctx, pool, broker, readAgain(), []string{issue}); err != nil || written != 1 {
+		t.Fatalf("store the merge as evidence again = %d, %v; want 1 row written", written, err)
+	}
+	if checked, _ := readState(); checked {
+		t.Fatal("a second evidence write stamped #187 as checked while its finalized event is owed")
+	}
+
+	if _, err := StoreCommitPulls(ctx, pool, events.NewBroker(), readAgain()); err != nil {
 		t.Fatalf("write the merged head again with a broker: %v", err)
 	}
-	want := PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number, Head: merged.HeadSHA, Merge: finalizedMerge,
+	want := model.PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number, Head: merged.HeadSHA, Merge: finalizedMerge,
 		State: "merged", Base: "main", Protected: true}
 	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0] != want {
 		t.Fatalf("the next write that records events appended %+v, want the one %+v the evidence write left owed", found, want)
+	}
+	checked, marks := readState()
+	if !checked {
+		t.Fatal("the write that recorded the finalized event left #187 unread")
+	}
+	if written, err := StoreHeadEvidence(ctx, pool, broker, readAgain(), []string{issue}); err != nil || written != 1 {
+		t.Fatalf("store the finalized merge as evidence = %d, %v; want 1 row written", written, err)
+	}
+	if again, after := readState(); !again || after != marks {
+		t.Fatalf("an evidence write of a finalized merge left #187 checked %t at mark %d, want it checked at mark %d", again, after, marks)
 	}
 
 	refused := attributedHeadRow(188, &issue, sourceBranch)

@@ -160,6 +160,14 @@ type issueCloseRequest struct {
 	sees       func(project string) bool
 	byToken    bool
 	Record     *IssueCloseRecord `json:"-" dispatch:"private"`
+	revision   *delivery.IssueRevision
+}
+
+func (c *issueCloseRequest) reached() int64 {
+	if c.revision == nil {
+		return c.Expected
+	}
+	return c.revision.At
 }
 
 func (c *issueCloseRequest) needsManagingParent() bool {
@@ -235,7 +243,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	switch {
 	case before.Status == "done" && (c.reason == "" || c.Expected == record.Revision):
 		record.Outcome = closeOutcomeAlreadyClosed
-	case c.Expected != record.Revision:
+	case c.reached() != record.Revision:
 		result := "stays open"
 		if before.Status == "done" {
 			result = "is already closed"
@@ -704,11 +712,9 @@ func CloseChildReason(issue string, children []closeReasonDetail, sees func(stri
 }
 
 type VerifiedCloseCheckRead struct {
-	Close        *CloseCheckRead                                     `json:"-" dispatch:"private"`
-	Containing   map[[2]string][]workflowstore.ContainingMerge       `json:"-" dispatch:"private"`
-	Branches     map[delivery.CloseBranchQuery]delivery.BranchAnswer `json:"-" dispatch:"private"`
-	ExactCommits map[[3]string]delivery.BranchAnswer                 `json:"-" dispatch:"private"`
-	Checks       []displaymodel.CheckBlock                           `json:"-" dispatch:"private"`
+	Close        *CloseCheckRead                     `json:"-" dispatch:"private"`
+	ExactCommits map[[3]string]delivery.BranchAnswer `json:"-" dispatch:"private"`
+	Checks       []displaymodel.CheckBlock           `json:"-" dispatch:"private"`
 	mainRefused  bool
 }
 
@@ -782,6 +788,10 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 		return nil, err
 	}
 	reader.Live().trace = &factTrace{blocks: cloneCheckBlocks(checks)}
+	if request.revision == nil {
+		request.revision = &delivery.IssueRevision{Issue: issueKey, At: request.Expected}
+	}
+	reader.Live().revision = request.revision
 	reader.asked = &closeKeySet{}
 	if _, err := DecideChecks(ctx, reader, issueKey, checks, nil); err != nil {
 		return nil, err
@@ -789,8 +799,8 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 	read.Checks = checks
 	read.ExactCommits = maps.Clone(reader.ExactCommits)
 	read.Close.Deploys = CheckedDeployReads(checks, reader.Deploys)
-	read.Containing = reader.ContainingMerges
-	read.Branches = maps.Clone(reader.Live().Observed)
+	read.Close.Containing = reader.ContainingMerges
+	read.Close.Branches = maps.Clone(reader.Live().Observed)
 	read.Close.Refusal = closeChecksRefusal(issueKey, IssueCheckResults{Checks: checks})
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -800,6 +810,9 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 	before, err := s.LoadIssue(ctx, tx, issueKey)
 	if err != nil {
 		return nil, err
+	}
+	if int64(before.LastSeq) != request.reached() {
+		return nil, nil
 	}
 	blockers, err := CloseBlockers(ctx, tx, before, checks, request.sees, request.Inclusions)
 	if err != nil {
@@ -814,10 +827,6 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 			return nil, err
 		}
 		reader.Live().markRefusedPullsUnread(ctx, issueKey, blockers)
-		held := reader.Live().requestOf(ctx)
-		if err := held.flushWholeReads(ctx, pool); err != nil {
-			s.Log().Warn("dispatch: store the whole-read requests of a refused close", "issue", issueKey, "error", err)
-		}
 		return read, nil
 	}
 	flushed, err := s.runCloseChecks(ctx, pool, issueKey, read.Close, reader, checks)
@@ -860,18 +869,18 @@ func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *Ve
 }
 
 type closeDeployRead struct {
-	before   []displaymodel.Deploy
+	before   []model.Deploy
 	programs []string
 	implicit bool
 }
 
 type closeDeployReads map[string]closeDeployRead
 
-func (read closeDeployRead) selectPrograms(rows []displaymodel.Deploy) []displaymodel.Deploy {
+func (read closeDeployRead) selectPrograms(rows []model.Deploy) []model.Deploy {
 	if read.implicit {
 		return rows
 	}
-	return slices.DeleteFunc(slices.Clone(rows), func(deploy displaymodel.Deploy) bool {
+	return slices.DeleteFunc(slices.Clone(rows), func(deploy model.Deploy) bool {
 		return !slices.Contains(read.programs, deploy.Program)
 	})
 }
@@ -955,8 +964,8 @@ func lockCloseDeploys(ctx context.Context, tx pgx.Tx, closes ...closeDeployReads
 	return nil
 }
 
-func (read closeDeployRead) stillCurrent(current []displaymodel.Deploy) bool {
-	return slices.EqualFunc(read.before, read.selectPrograms(current), func(a, b displaymodel.Deploy) bool {
+func (read closeDeployRead) stillCurrent(current []model.Deploy) bool {
+	return slices.EqualFunc(read.before, read.selectPrograms(current), func(a, b model.Deploy) bool {
 		return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
 	})
 }
@@ -1008,23 +1017,29 @@ func (s *Server) confirmVerifiedCloseRead(ctx context.Context, q pgx.Tx, key str
 		}
 		return nil
 	}
-	inputs, _, err := s.ReadCloseCheckInputs(ctx, q, key, true)
+	return s.ConfirmLiveCloseRead(ctx, q, key, read.Close)
+}
+
+// ConfirmLiveCloseRead answers ErrStaleCloseChecks where the stored inputs, deploys, branch answers or
+// containing merges that the live read of key's checks took are no longer the stored ones.
+func (s *Server) ConfirmLiveCloseRead(ctx context.Context, q Queryer, key string, read *CloseCheckRead) error {
+	inputs, _, err := s.ReadCloseCheckInputs(ctx, q, key, read.Verified)
 	if err != nil {
 		return err
 	}
-	if !read.Close.Inputs.Equal(inputs) {
+	if !read.Inputs.Equal(inputs) {
 		return ErrStaleCloseChecks
 	}
-	if err := read.Close.Deploys.Confirm(ctx, q); err != nil {
+	if err := read.Deploys.Confirm(ctx, q); err != nil {
 		return err
 	}
-	if err := s.ConfirmStoredBranches(ctx, q, key, read.Branches); err != nil {
+	if err := s.confirmStoredBranches(ctx, q, read.Branches); err != nil {
 		return err
 	}
 	return ConfirmContainingMerges(ctx, q, read.Containing)
 }
 
-func (s *Server) ConfirmStoredBranches(ctx context.Context, q Queryer, _ string, read map[delivery.CloseBranchQuery]delivery.BranchAnswer) error {
+func (s *Server) confirmStoredBranches(ctx context.Context, q Queryer, read map[delivery.CloseBranchQuery]delivery.BranchAnswer) error {
 	now := s.ResultsNow()
 	for key, before := range read {
 		current, err := delivery.StoredBranchAnswer(ctx, q, key.Repo, key.Branch, key.Commit, now)

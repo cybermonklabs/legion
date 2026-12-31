@@ -26,22 +26,25 @@ const IssueCloseChecksText = " A close of an issue with a merged pull request is
 	"Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
 	"and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
 	"longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
-	"closes as before. A status change's dry run reads each issue on its own and confirms nothing, so it can answer 200 where the status change then refuses. A real status change checks all " +
+	"closes as before. A status change's dry run does not confirm its answers against stored state, so it can answer 200 where the status change then refuses. A real status change checks all " +
 	"issues it would close before changing any status. Document versions settled before a recheck are saved even " +
-	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED, which Dispatch answers when no attempt confirms its read. " +
-	"Its causes include an input of the read that changed before Dispatch confirmed it, such as the check results it read " +
-	"(their ids, retractions and document version), the deploys it read, a cached default branch or the pull requests " +
-	"that decide its checks, and checks that no longer all pass on the same basis when Dispatch decides them again from " +
-	"one database snapshot of the stored facts they read, taking commit ancestry, the default branch and CI runs as the " +
-	"read took them. " +
+	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED: on every attempt an input of the checks changed while Dispatch " +
+	"read it, such as a check result, a deploy or a pull request, or Dispatch could not confirm the check answers against " +
+	"stored state. " +
 	"409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks, or the " +
 	"repository the issue resolves to while those pull requests stay the same; " +
 	"save the links, repository, or parent first, then retry."
 
 var ErrStaleCloseChecks = errors.New("close check inputs changed")
 
-func CloseCheckInputsChanged(key string) error {
-	return Errorf(apicode.IssueChecksChanged, "%s cannot be done yet: Dispatch could not confirm its Verification check answers against stored state. Retry the close.", key)
+var errCloseChecksUnconfirmed = fmt.Errorf("a fact of a close check could not be read or stored: %w", ErrStaleCloseChecks)
+
+// CloseChecksChanged refuses the close of key whose last attempt ended in stale.
+func CloseChecksChanged(key string, stale error) error {
+	if errors.Is(stale, errCloseChecksUnconfirmed) {
+		return Errorf(apicode.IssueChecksChanged, "%s cannot be done yet: Dispatch could not confirm its Verification check answers against stored state. Retry the close.", key)
+	}
+	return Errorf(apicode.IssueChecksChanged, "%s cannot be done yet: the inputs to its Verification checks changed while Dispatch read them. Retry the close.", key)
 }
 
 type closeCheckHead struct {
@@ -123,6 +126,65 @@ func newCloseBasisEdit(links *[]model.ExternalLink, repo *string, namesRepo bool
 func closeBasisChanged(key string) error {
 	return Errorf(apicode.IssueCloseBasisChanged,
 		"%s cannot be closed in the same write that changes the pull requests its checks are compared with; save the links, repository or parent first, then retry the close", key)
+}
+
+func closeProposalNotPassing(key string, read *CloseCheckRead, view *closeView, proposed storedDecision) error {
+	var unpassed []string
+	for _, block := range read.run.blocks {
+		if answer := proposed.answers[block.BlockID]; answer != model.PassStandsYes {
+			unpassed = append(unpassed, nameCheckAnswer(block.BlockID, answer, proposed.reasons[block.BlockID]))
+		}
+	}
+	if len(unpassed) == 0 {
+		return closeBasisChanged(key)
+	}
+	return Errorf(apicode.IssueCloseBasisChanged,
+		"%s cannot be closed in the same write that saves %s: with it, these checks do not pass: %s. Save the change first, and close the issue once they pass.",
+		key, closeEditNames(read.edit, view.snapshot), listCheckAnswers(unpassed))
+}
+
+func closeEditNames(edit *delivery.CloseBasisEdit, snapshot delivery.CloseSnapshot) string {
+	var names []string
+	if edit.Links != nil {
+		stored, proposed := linkedClosePulls(snapshot.Stored), linkedClosePulls(*snapshot.Proposed)
+		for _, url := range *edit.Links {
+			repo, number, _ := openingPullURLParts(url)
+			if pull := repo + "#" + number; proposed[pull] && !stored[pull] {
+				names = append(names, url)
+			}
+		}
+		if len(names) == 0 {
+			names = append(names, "its external links")
+		}
+	}
+	switch {
+	case edit.NamesRepo && edit.Repo != nil:
+		names = append(names, "repository "+*edit.Repo)
+	case edit.NamesRepo:
+		names = append(names, "the removal of its repository")
+	}
+	switch {
+	case edit.NamesParent && edit.Parent != nil:
+		names = append(names, "parent "+*edit.Parent)
+	case edit.NamesParent:
+		names = append(names, "the removal of its parent")
+	}
+	return JoinAnd(names)
+}
+
+func linkedClosePulls(facts delivery.CloseFacts) map[string]bool {
+	pulls := make(map[string]bool)
+	for _, linked := range facts.Linked {
+		for _, pull := range linked.Pulls {
+			pulls[fmt.Sprintf("%s#%d", strings.ToLower(linked.Repo), pull.Number)] = true
+		}
+	}
+	for _, head := range facts.Heads {
+		if head.LinkedRepo != "" {
+			pulls[fmt.Sprintf("%s#%d", strings.ToLower(head.LinkedRepo), head.Number)] = true
+		}
+	}
+	return pulls
 }
 
 func (s *Server) closeBasisMoves(key string, before closeCheckInputs, edit *delivery.CloseBasisEdit, statement closeStatement) (moves, recheck bool, err error) {
@@ -226,9 +288,11 @@ type CloseCheckRead struct {
 	edit         *delivery.CloseBasisEdit
 	storedShared bool
 	basisRefused bool
-	Verified     bool             `json:"-" dispatch:"private"`
-	Refusal      error            `json:"-" dispatch:"private"`
-	Deploys      closeDeployReads `json:"-" dispatch:"private"`
+	Verified     bool                                                `json:"-" dispatch:"private"`
+	Refusal      error                                               `json:"-" dispatch:"private"`
+	Deploys      closeDeployReads                                    `json:"-" dispatch:"private"`
+	Branches     map[delivery.CloseBranchQuery]delivery.BranchAnswer `json:"-" dispatch:"private"`
+	Containing   map[[2]string][]workflowstore.ContainingMerge       `json:"-" dispatch:"private"`
 	copies       closeCopies
 	run          *closeRun
 	authorize    CloseAuthority
@@ -256,11 +320,21 @@ type closeRun struct {
 type closeRequested struct {
 	heads      map[[2]string][]delivery.AttributedHead
 	predicates map[[2]string]predicateAnswer
+	branches   map[delivery.CloseBranchQuery]delivery.BranchAnswer
 }
 
 func closeRequestedOf(ctx context.Context, key string, reader *ComparisonReader) (closeRequested, error) {
 	live := reader.Live()
-	requested := closeRequested{heads: map[[2]string][]delivery.AttributedHead{}, predicates: map[[2]string]predicateAnswer{}}
+	requested := closeRequested{
+		heads:      map[[2]string][]delivery.AttributedHead{},
+		predicates: map[[2]string]predicateAnswer{},
+		branches:   make(map[delivery.CloseBranchQuery]delivery.BranchAnswer, len(reader.commits)),
+	}
+	for at, answer := range reader.commits {
+		if answer == delivery.BranchCarries || answer == delivery.BranchDoesNotCarry {
+			requested.branches[delivery.CloseBranchQuery{Repo: at[0], Branch: at[1], Commit: at[2]}] = answer
+		}
+	}
 	if len(live.unstored) == 0 {
 		return requested, nil
 	}
@@ -466,13 +540,35 @@ func (s *Server) readCloseChecksReadOnly(ctx context.Context, q Queryer, key str
 	if err != nil || read == nil || read.basisRefused || read.Inputs.artifact == "" {
 		return read, err
 	}
-	results, _, err := s.discoverIssueChecks(store.WithoutBeforeCommit(ctx), key, NoCommitNamed, true, nil, nil, ResultsView{}, nil)
+	results, reader, err := s.discoverIssueChecks(store.WithoutBeforeCommit(ctx), key, NoCommitNamed, true, nil, nil, ResultsView{}, nil)
 	if err != nil {
 		read.Refusal = err
 		return read, nil
 	}
+	if reader != nil {
+		read.Deploys = CheckedDeployReads(results.Checks, reader.Deploys)
+		read.Branches = maps.Clone(reader.Live().Observed)
+		read.Containing = reader.ContainingMerges
+	}
 	read.Refusal = closeChecksRefusal(key, results)
 	return read, nil
+}
+
+// ConfirmDryRunClose confirms the live read of a close's dry run with ConfirmLiveCloseRead, then
+// answers the read's own refusal. It decides no check again.
+func (s *Server) ConfirmDryRunClose(ctx context.Context, q Queryer, key string, read *CloseCheckRead) error {
+	if read == nil {
+		return ErrStaleCloseChecks
+	}
+	if s.CloseConfirming != nil {
+		if done := s.CloseConfirming(ctx, key); done != nil {
+			defer done()
+		}
+	}
+	if err := s.ConfirmLiveCloseRead(ctx, q, key, read); err != nil {
+		return err
+	}
+	return read.Refusal
 }
 
 func closeCopiesOf(reader *ComparisonReader) closeCopies {
@@ -523,9 +619,9 @@ func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, rea
 		if !view.snapshot.Found {
 			return nil
 		}
-		for at, answer := range view.containing {
-			if _, held := read.copies.containing[at]; !held {
-				keepAnswer(&read.copies.containing, at, answer.merges)
+		for at, merges := range view.containing {
+			if _, held := read.copies.containing[at]; !held && len(merges) > 0 {
+				keepAnswer(&read.copies.containing, at, merges)
 			}
 		}
 		for {
@@ -543,9 +639,6 @@ func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, rea
 				run.keys.add(decided.wanted)
 				run.keys.add(decided.misses.keys)
 				misses.add(decided.misses)
-				if proposed {
-					decided.misses.merged = nil
-				}
 				fills.add(decided.misses)
 			}
 			if !misses.any() {
@@ -631,10 +724,11 @@ func (s *Server) fillCloseMisses(ctx context.Context, key string, read *CloseChe
 }
 
 type storedDecision struct {
-	answers map[string]string
-	reasons map[string]string
-	wanted  closeKeySet
-	misses  closeMisses
+	answers  map[string]string
+	reasons  map[string]string
+	wanted   closeKeySet
+	misses   closeMisses
+	unstored bool
 }
 
 func (d storedDecision) agrees(answers map[string]string) bool {
@@ -643,6 +737,30 @@ func (d storedDecision) agrees(answers map[string]string) bool {
 
 func (d storedDecision) decidesAs(answers, reasons map[string]string) bool {
 	return !d.misses.any() && maps.Equal(d.answers, answers) && maps.Equal(d.reasons, reasons)
+}
+
+func (d storedDecision) unread(answers map[string]string) bool {
+	if d.misses.any() || d.unstored {
+		return d.unstored
+	}
+	failed := false
+	for check, answer := range d.answers {
+		if answer == answers[check] {
+			continue
+		}
+		if d.reasons[check] != model.PassStandsReasonReadFailed {
+			return false
+		}
+		failed = true
+	}
+	return failed
+}
+
+func (d storedDecision) stale(answers map[string]string) error {
+	if d.unread(answers) {
+		return errCloseChecksUnconfirmed
+	}
+	return ErrStaleCloseChecks
 }
 
 func (d storedDecision) passes() bool {
@@ -677,7 +795,10 @@ func (s *Server) decideFromStorage(ctx context.Context, key string, read *CloseC
 	}
 	decided := storedDecision{answers: answers, reasons: reasons, wanted: *reader.asked, misses: facts.misses}
 	if !remote.storageOnly || decided.misses.any() || !decided.passes() {
-		decided.misses.add(facts.unstored)
+		decided.unstored = !decided.misses.any() && facts.unstored.any()
+		if requested == nil {
+			decided.misses.add(facts.unstored)
+		}
 	}
 	return decided, nil
 }
@@ -693,7 +814,7 @@ func (s *Server) decideCloseAgain(ctx context.Context, key string, read *CloseCh
 			return err
 		}
 		if !stored.decidesAs(read.run.answers, read.run.reasons) {
-			return ErrStaleCloseChecks
+			return stored.stale(read.run.answers)
 		}
 		return nil
 	}
@@ -702,7 +823,7 @@ func (s *Server) decideCloseAgain(ctx context.Context, key string, read *CloseCh
 		return err
 	}
 	if !stored.agrees(read.run.answers) {
-		return ErrStaleCloseChecks
+		return stored.stale(read.run.answers)
 	}
 	if !stored.passes() {
 		return ErrStaleCloseChecks
@@ -717,10 +838,10 @@ func (s *Server) decideCloseAgain(ctx context.Context, key string, read *CloseCh
 	switch {
 	case proposed.agrees(stored.answers):
 		return nil
-	case proposed.misses.any():
-		return ErrStaleCloseChecks
+	case proposed.misses.any(), proposed.unread(stored.answers):
+		return proposed.stale(stored.answers)
 	}
-	return closeBasisChanged(key)
+	return closeProposalNotPassing(key, read, view, proposed)
 }
 
 func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key string, read *CloseCheckRead) (recheck bool, err error) {
@@ -759,11 +880,6 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 			return false, err
 		}
 	}
-	for at := range view.containing {
-		if _, held := read.copies.containing[at]; !held {
-			return false, ErrStaleCloseChecks
-		}
-	}
 	if err := ConfirmContainingMerges(ctx, q, read.copies.containing); err != nil {
 		return false, err
 	}
@@ -800,11 +916,25 @@ func ConfirmContainingMerges(ctx context.Context, q Queryer, read map[[2]string]
 	return nil
 }
 
-func closeChecksRefusal(key string, results IssueCheckResults) error {
+func nameCheckAnswer(block, answer, reason string) string {
+	if reason == "" {
+		return block + " (" + answer + ")"
+	}
+	return block + " (" + answer + ", " + reason + ")"
+}
 
-	const maxNamed = 10
-	var names [maxNamed]string
-	unpassed, unread := 0, 0
+func listCheckAnswers(named []string) string {
+	const most = 10
+	listed := strings.Join(named[:min(len(named), most)], ", ")
+	if len(named) > most {
+		listed += fmt.Sprintf(", and %d more", len(named)-most)
+	}
+	return listed
+}
+
+func closeChecksRefusal(key string, results IssueCheckResults) error {
+	var unpassed []string
+	unread := 0
 	for _, check := range results.Checks {
 		stands := check.PassStands
 		if stands.Answer == model.PassStandsYes {
@@ -814,31 +944,20 @@ func closeChecksRefusal(key string, results IssueCheckResults) error {
 		if reason == model.PassStandsReasonReadFailed {
 			unread++
 		}
-		if unpassed < maxNamed {
-			if reason == "" {
-				names[unpassed] = check.BlockID + " (" + stands.Answer + ")"
-			} else {
-				names[unpassed] = check.BlockID + " (" + stands.Answer + ", " + reason + ")"
-			}
-		}
-		unpassed++
+		unpassed = append(unpassed, nameCheckAnswer(check.BlockID, stands.Answer, reason))
 	}
-	if unpassed == 0 {
+	if len(unpassed) == 0 {
 		return nil
-	}
-	listed := strings.Join(names[:min(unpassed, maxNamed)], ", ")
-	if unpassed > maxNamed {
-		listed += fmt.Sprintf(", and %d more", unpassed-maxNamed)
 	}
 	code := apicode.IssueChecksNotPassing
 	pending, diagnosis, retry := "", "do not pass as Dispatch computes them", ""
-	if unpassed == unread {
+	if len(unpassed) == unread {
 		code = apicode.IssueChecksUnreadable
 		pending, diagnosis, retry = " yet", "could not be read by Dispatch", "Retry the close; "
 	}
 	return Errorf(code,
 		"%s cannot be done%s: it has a merged pull request, and %d of the %d checks of its Verification document %s: %s. %sdispatch results --issue %s shows each one; close the issue once every check passes, or remove from its Verification document each check that no longer applies.",
-		key, pending, unpassed, len(results.Checks), diagnosis, listed, retry, key)
+		key, pending, len(unpassed), len(results.Checks), diagnosis, listCheckAnswers(unpassed), retry, key)
 }
 
 func closeCheckReason(check displaymodel.CheckBlock) string {
@@ -868,11 +987,13 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 
 type CloseWindowCounts struct {
 	Confirmed, stale map[string]int `json:"-" dispatch:"private"`
+	Refusal          error          `json:"-" dispatch:"private"`
+	last             map[string]error
 	tried, shared    int
 }
 
 func NewCloseWindowCounts() *CloseWindowCounts {
-	return &CloseWindowCounts{Confirmed: map[string]int{}, stale: map[string]int{}}
+	return &CloseWindowCounts{Confirmed: map[string]int{}, stale: map[string]int{}, last: map[string]error{}}
 }
 
 func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[string]*CloseCheckRead, windows int, counts *CloseWindowCounts,
@@ -887,7 +1008,10 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 				continue
 			}
 			if counts.stale[key] == windows {
-				return CloseCheckInputsChanged(key)
+				if counts.Refusal != nil {
+					return counts.Refusal
+				}
+				return CloseChecksChanged(key, counts.last[key])
 			}
 			counts.tried++
 			given := reads[key]
@@ -897,8 +1021,13 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 			}
 			switch {
 			case errors.Is(err, ErrStaleCloseChecks):
+				ForgetFailedCloseLookups(ctx)
+				if read := reads[key]; counts.Refusal != nil && read != nil && read.Refusal != nil {
+					counts.Refusal = read.Refusal
+				}
 				reads[key], counts.Confirmed[key] = nil, 0
 				counts.stale[key]++
+				counts.last[key] = err
 			case err != nil:
 				return err
 			default:

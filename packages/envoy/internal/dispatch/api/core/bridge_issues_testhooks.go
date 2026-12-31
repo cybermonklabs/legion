@@ -165,7 +165,7 @@ var CloseMissesStrictForTest = closeMisses.strict
 // CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
 type CloseDeploySampleForTest struct {
 	Held, Implicit bool
-	Deploys        []displaymodel.Deploy
+	Deploys        []model.Deploy
 }
 
 func closeDeploySampleForTest(reads closeDeployReads, repo string) CloseDeploySampleForTest {
@@ -226,8 +226,6 @@ var CloseRequestPendingWholeReadsForTest = (*closeRequest).pendingWholeReads
 
 var CloseRequestPullsAtForTest = (*closeRequest).pullsAt
 
-var CloseRequestWantWholeReadForTest = (*closeRequest).wantWholeRead
-
 func CloseRunAnswersForTest(v *closeRun) map[string]string { return v.answers }
 
 type CloseRunFieldsForTest struct {
@@ -285,7 +283,7 @@ type CreateIssueInputForTest = CreateIssueInput
 
 func CreateIssueInputWaitsForTest(v *CreateIssueInput) IssueWaitsInput { return v.waits }
 
-func CurrentDeploysAnswerDeploysForTest(v *currentDeploysAnswer) []displaymodel.Deploy {
+func CurrentDeploysAnswerDeploysForTest(v *currentDeploysAnswer) []model.Deploy {
 	return v.deploys
 }
 
@@ -495,8 +493,6 @@ type MissedCIFieldsForTest struct {
 type MissedCIForTest = missedCI
 
 var NameTreeKindsForTest = nameTreeKinds
-
-var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 
 func NewCheckStateOpenPullForTest(f CheckStateOpenPullFieldsForTest) *checkStateOpenPull {
 	return &checkStateOpenPull{number: f.Number, repo: f.Repo, rowRepo: f.RowRepo}
@@ -851,8 +847,6 @@ var StatusGroupForTest = StatusGroup
 
 var StopCauseOfForTest = stopCauseOf
 
-type StopNoticeForTest = stopNotice
-
 var StoredDecisionAgreesForTest = storedDecision.agrees
 
 func StoredDecisionAnswersForTest(v *storedDecision) map[string]string { return v.answers }
@@ -966,10 +960,6 @@ type ViewCISourceFieldsForTest struct {
 }
 
 func ViewCISourceMissedForTest(v *viewCISource) bool { return v.missed }
-
-func ViewFactsBranchesForTest(v *viewFacts) map[delivery.CloseBranchQuery]delivery.CloseBranchFact {
-	return v.branches
-}
 
 type ViewFactsFieldsForTest struct {
 	Branches map[delivery.CloseBranchQuery]delivery.CloseBranchFact

@@ -22,14 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and to a personal token its reason names only what that token may read. Changing the actor, revision, or reason " +
 			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
-			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock. Repeated changes give 503 ISSUE_CHECKS_CHANGED. " +
-			"Named blockers and reasoned cancellation use stored pull requests and live check answers before stored-proof fills. " +
-			"A successful mutable GitHub answer absent from storage needs a fill only when storage and the established request-only inputs do not pass every check. " +
-			"The same request's fixed-commit ancestry answer may confirm without a stored row; a stored ancestry answer takes precedence, and a changed or vanished observed row makes that attempt stale. " +
-			"A needed answer affecting a stored closed pull request uses the ordinary eventful writer before the close transaction. " +
-			"The caller's expected_revision is unchanged, so events that move it give CLOSE_REVISION_STALE. " +
-			"When a refusal uses a stored open pull request whose fetched state or credit changed, Dispatch marks the pull request to be read from GitHub again while the row remains open and credited to this issue. " +
-			"That mark changes no credit or issue revision and creates no event. The scheduled refresh applies the answer with its ordinary events. " +
+			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock. Repeated changes, or check answers that Dispatch cannot confirm against stored state, give 503 ISSUE_CHECKS_CHANGED. " +
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +
 			"A changed revision gives CLOSE_REVISION_STALE. An open child gives CLOSE_CHILD_OPEN. An open attributed pull request " +
 			"gives CLOSE_PULL_REQUEST_OPEN. A non-cancelled task that merges separately gives CLOSE_DELIVERY_MISSING until it " +
@@ -64,7 +57,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
-			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, parentStatusConflictRefusal,
+			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, parentStatusConflictRefusal, graphMovedRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},

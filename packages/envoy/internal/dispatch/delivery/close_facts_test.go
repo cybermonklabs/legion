@@ -306,7 +306,28 @@ func closeFactHold(facts CloseFacts, repo, commit, merge string) (HoldAnswer, bo
 	return answer, true
 }
 
-func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
+func readCloseFacts(ctx context.Context, q store.Queryer, issue string, queries CloseFactQueries) (CloseSnapshot, error) {
+	statement, args := CloseFactsStatement(issue, queries)
+	rows, err := q.Query(ctx, statement, args...)
+	if err != nil {
+		return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
+	}
+	defer rows.Close()
+	var read []CloseFactsRow
+	for rows.Next() {
+		var row CloseFactsRow
+		if err := rows.Scan(row.ScanTargets()...); err != nil {
+			return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
+		}
+		read = append(read, row)
+	}
+	if err := rows.Err(); err != nil {
+		return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
+	}
+	return CloseSnapshotOf(read), nil
+}
+
+func TestCloseFactsAnswerEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 81)
@@ -380,12 +401,12 @@ func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 		Edit:    &CloseBasisEdit{Links: &links},
 	}
 
-	snapshot, err := ReadCloseFacts(ctx, pool, issue, queries)
+	snapshot, err := readCloseFacts(ctx, pool, issue, queries)
 	if err != nil {
-		t.Fatalf("ReadCloseFacts: %v", err)
+		t.Fatalf("the close facts: %v", err)
 	}
 	if !snapshot.Found || snapshot.Proposed == nil {
-		t.Fatalf("ReadCloseFacts found the issue %t and read a proposed view %t, want both", snapshot.Found, snapshot.Proposed != nil)
+		t.Fatalf("the close facts found the issue %t and read a proposed view %t, want both", snapshot.Found, snapshot.Proposed != nil)
 	}
 	read, looked := describeCloseLandings(snapshot.Stored.Landings), describeCloseHolds(snapshot.Stored.Holds)
 	var wantSets, wantPairs []string
@@ -518,9 +539,9 @@ func TestTheSnapshotWalksALandingExactlyWhereLandingHoldsAnswersHolds(t *testing
 		queries.Landings = append(queries.Landings, CloseLandingQuery{Repo: repos[index], Branch: "case", Merge: merges[index]})
 	}
 
-	snapshot, err := ReadCloseFacts(ctx, pool, issue, queries)
+	snapshot, err := readCloseFacts(ctx, pool, issue, queries)
 	if err != nil {
-		t.Fatalf("ReadCloseFacts: %v", err)
+		t.Fatalf("the close facts: %v", err)
 	}
 	read := describeCloseLandings(snapshot.Stored.Landings)
 	for index, row := range rows {
@@ -570,9 +591,9 @@ func TestTheSnapshotFollowsAMergeThroughItsJoinerAsLandedMergeDoes(t *testing.T)
 		Depth:    3,
 	}
 
-	snapshot, err := ReadCloseFacts(ctx, pool, issue, queries)
+	snapshot, err := readCloseFacts(ctx, pool, issue, queries)
 	if err != nil {
-		t.Fatalf("ReadCloseFacts: %v", err)
+		t.Fatalf("the close facts: %v", err)
 	}
 	closeFactsMatchOneKeyReads(t, ctx, pool, issue, "the stored view", snapshot.Stored, queries)
 	if own := snapshot.Stored.Merges; len(own) != 1 {

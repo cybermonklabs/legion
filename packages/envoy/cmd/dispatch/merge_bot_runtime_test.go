@@ -35,6 +35,8 @@ const runtimeResultsCI = "packages/envoy/internal/dispatch/api/core/results_ci.g
 const runtimeCloseRequests = "packages/envoy/internal/dispatch/api/core/close_requests.go"
 const runtimeCISelection = "packages/envoy/internal/dispatch/cievents/selection.go"
 
+var runtimeHoldsIgnoredInSelection = []runtimeMutation{{runtimeBot + "staging_selection.go", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, nil, true)"}}
+
 var runtimeControls = map[string]runtimeControl{
 	"skip-member":               {"group", "three-members", "worker", []runtimeMutation{{runtimeWorker, "for _, member := range req.Members {\n\t\tvar options []string", "for index, member := range req.Members {\n\t\tif index == 1 { continue }\n\t\tvar options []string"}}},
 	"swap-members":              {"group", "three-members", "worker", []runtimeMutation{{runtimeWorker, "tip := req.Base", "req.Members[0], req.Members[1] = req.Members[1], req.Members[0]\n\ttip := req.Base"}}},
@@ -42,8 +44,8 @@ var runtimeControls = map[string]runtimeControl{
 	"always-split":              {"red", "one", "server", []runtimeMutation{{runtimeBot + "cause.go", "if len(leave) > 0 {", "if len(leave) > 0 { return CauseSplits, nil }; if len(leave) > 0 {"}}},
 	"never-split":               {"red", "two", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several { return CauseLands, nil }; if several || !c.Complete {"}}},
 	"hold-unrelated":            {"red", "unrelated", "server", []runtimeMutation{{runtimeBot + "cause.go", "return CauseLands, nil", "return CauseSplits, nil"}}},
-	"hold-ignored":              {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, nil, true)"}}},
-	"hold-ignored-in-store":     {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, nil, true)"}, {runtimeBot + "mergebotstore/staging.go", "if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {", "if false && len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {"}}},
+	"hold-ignored":              {"staging", "held-unit", "server", runtimeHoldsIgnoredInSelection},
+	"hold-ignored-everywhere":   {"staging", "held-unit", "server", slices.Concat(runtimeHoldsIgnoredInSelection, []runtimeMutation{{runtimeBot + "mergebotstore/staging.go", "if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {", "if false && len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {"}})},
 	"stale-metadata":            {"red", "stale", "server", []runtimeMutation{{runtimeBot + "cause.go", "if member.Truncated {", "if false && member.Truncated {"}}},
 	"missing-metadata":          {"red", "missing", "server", []runtimeMutation{{runtimeBot + "cause.go", "if c.Unknown != \"\" {", "if false && c.Unknown != \"\" {"}, {runtimeBot + "cause_projection.go", "if cause.Unknown != \"\" {", "if false && cause.Unknown != \"\" {"}}},
 	"incomplete-work":           {"red", "incomplete", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several {"}}},
@@ -101,10 +103,8 @@ var runtimeControls = map[string]runtimeControl{
 	"results-gap-read-failed-at-head-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
 		"at.undecided = ciCaseRecordUndecided\n\t\t\tlogEventRecordCannotDecide(source, issueKey, head, at.answers)",
 		"at.undecided = ciCaseRecordUndecided\n\t\t\tif issueKey == \"ACME-1\" {\n\t\t\t\tat.undecided = CiCaseReadFailed\n\t\t\t}\n\t\t\tlogEventRecordCannotDecide(source, issueKey, head, at.answers)"}}},
-	"results-lists-github-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := reads[0].head, reads[0].err",
-		"if gate != nil {\n\t\t\t_ = source.listings(ctx, []delivery.NewestHead{head}, map[ciHeadKey]bool{ciHeadKeyOf(head.Repo, head.HeadSHA): true})\n\t\t}\n\t\trecorded, err := reads[0].head, reads[0].err"}}},
-	"results-ordinary-lists-github": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := reads[0].head, reads[0].err",
-		"if gate == nil {\n\t\t\t_ = source.listings(ctx, []delivery.NewestHead{head}, map[ciHeadKey]bool{ciHeadKeyOf(head.Repo, head.HeadSHA): true})\n\t\t}\n\t\trecorded, err := reads[0].head, reads[0].err"}}},
+	"results-lists-github-event":    runtimeListingControl("gate != nil"),
+	"results-ordinary-lists-github": runtimeListingControl("gate == nil"),
 	"results-no-undecided-line-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
 		"func logEventRecordCannotDecide(source ciSource, issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {",
 		"func logEventRecordCannotDecide(source ciSource, issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {\n\treturn"}}},
@@ -196,6 +196,11 @@ var runtimeControls = map[string]runtimeControl{
 }
 
 var runtimeMergePath = regexp.MustCompile(`/pulls/[0-9]+/merge(-async)?$`)
+
+func runtimeListingControl(condition string) runtimeControl {
+	return runtimeControl{"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := reads[0].head, reads[0].err",
+		"if " + condition + " {\n\t\t\t_ = source.listings(ctx, []delivery.NewestHead{head}, map[ciHeadKey]bool{ciHeadKeyOf(head.Repo, head.HeadSHA): true})\n\t\t}\n\t\trecorded, err := reads[0].head, reads[0].err"}}}
+}
 
 func runtimeInactiveFault(action string, journalled bool) runtimeControl {
 	method, path, body := http.MethodPut, runtimeRepoPath+"/pulls/1/merge", `{"merge_method":"squash","sha":"${HEAD}"}`
@@ -547,7 +552,7 @@ func runtimeStaging(t *testing.T) {
 				otherProceeded = true
 			}
 		}
-		h.assert("held-unit-is-omitted", "c-staging-runtime", []string{"hold-ignored-in-store"}, !heldAgain, rows)
+		h.assert("held-unit-is-omitted", "c-staging-runtime", []string{"hold-ignored-everywhere"}, !heldAgain, rows)
 		h.assert("other-ready-unit-proceeds", "c-staging-runtime", []string{"hold-ignored"}, otherProceeded, rows)
 		mainAfter := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
 		h.assert("held-unit-main-unchanged", "c-staging-runtime", nil, sameBase && mainBefore == mainAfter, map[string]any{"before": mainBefore, "after": mainAfter, "same_base": sameBase})

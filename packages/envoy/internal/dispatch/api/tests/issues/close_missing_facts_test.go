@@ -276,9 +276,9 @@ func TestACloseWhoseMergeRefreshFailsToStoreKeepsTheMergeMissing(t *testing.T) {
 			build: closeUnreadLinkedMergeRig("store_fails", closeOwnPassNewest)},
 		{name: "rejected_unused", want: onEveryPath(closeTaken.atOnce()),
 			build: closeUnreadLinkedMergeRig("rejected", closeOwnPassNewest)},
-		{name: "store_fails_needed", want: byPath(closeChanged.inEveryAttempt(), closeChanged.inEveryAttempt(), closeTaken),
+		{name: "store_fails_needed", want: byPath(closeUnreadable("k1 (unknown, read_failed)").confirmedIn(1), closeUnreadable("k1 (unknown, read_failed)").confirmedIn(1), closeTaken),
 			build: closeUnreadLinkedMergeRig("store_fails", closeLinkedPassAlone)},
-		{name: "rejected_needed", want: byPath(closeChanged.inEveryAttempt(), closeChanged.inEveryAttempt(), closeTaken),
+		{name: "rejected_needed", want: byPath(closeUnreadable("k1 (unknown, read_failed)").confirmedIn(1), closeUnreadable("k1 (unknown, read_failed)").confirmedIn(1), closeTaken),
 			build: closeUnreadLinkedMergeRig("rejected", closeLinkedPassAlone)},
 		{name: "stored_unused", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(3), closeTaken), build: closeUnreadLinkedMergeRig("stored", closeOwnPassNewest)},
 		{name: "stored_needed", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(3), closeTaken), build: closeUnreadLinkedMergeRig("stored", closeLinkedPassAlone)},
@@ -317,6 +317,150 @@ func TestAStoredAncestryAnswerDecidesBeforeAFailedAskOfTheSameRequest(t *testing
 		{name: "a_linked_failure", want: byPath(refused, refused, closeTaken), build: closeStoredAncestryRig(closeOwnPassNewest)},
 		{name: "a_linked_pass_alone", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(4), closeUnreadable("k1 (unknown, read_failed)")),
 			build: closeStoredAncestryRig(closeLinkedPassAlone)},
+	})
+}
+
+type closeLookupOutsideScope int
+
+const (
+	closeLookupFindsNone closeLookupOutsideScope = iota
+	closeLookupFails
+	closeLookupFindsNewerMerge
+)
+
+func closeLookupOutsideScopeRig(lookup closeLookupOutsideScope) func(t *testing.T, path closePath) closeRig {
+	return func(t *testing.T, _ closePath) closeRig {
+		const (
+			elsewhere  = "cacacacacacacacacacacacacacacacacacacaca"
+			newerMerge = "cececececececececececececececececececece"
+		)
+		newer := closeMergedPull(closeTools, 71, "The next tools work", "legion/next", elsewhere, newerMerge, "2026-11-25T12:00:00Z")
+		var asked atomic.Int64
+		options, counter := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseCheckRepo: true, closeTools: true}, nil, "main",
+			closeBehind([2]string{"main", closeLinkedOwnMerge}, [2]string{"main", closeLinkedToolsMerge}, [2]string{"main", newerMerge},
+				[2]string{newerMerge, closeLinkedToolsMerge}),
+			apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.PathValue("owner")+"/"+r.PathValue("repo") != closeTools || r.PathValue("sha") != elsewhere {
+					fmt.Fprint(w, `[]`)
+					return
+				}
+				asked.Add(1)
+				switch lookup {
+				case closeLookupFails:
+					w.WriteHeader(http.StatusBadGateway)
+					fmt.Fprint(w, `{"message":"bad gateway"}`)
+				case closeLookupFindsNewerMerge:
+					fmt.Fprint(w, newer)
+				default:
+					fmt.Fprint(w, `[]`)
+				}
+			}},
+			apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}", Handler: func(w http.ResponseWriter, r *http.Request) {
+				if lookup != closeLookupFindsNewerMerge || r.PathValue("number") != "71" {
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"message":"Not Found"}`)
+					return
+				}
+				fmt.Fprint(w, strings.TrimSuffix(strings.TrimPrefix(newer, "["), "]"))
+			}},
+			closeCommitList)
+		rig := closeServedRig(t, options, func() int { return len(counter.Requests()) })
+		rig.open(t, "A default-branch check rests on a repository no before-merge check covers",
+			apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary+` ci_repo="`+apitest.CloseCheckRepo+`"`)+"\n"+
+				apitest.CiCheckBlock("d1", apitest.CiCheckOrdinary+` when="default_branch" ci_repo="`+closeTools+`"`))
+		apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 12, closeLinkedOwnHead, rig.issue, "main", closeLinkedOwnMerge)
+		apitest.WriteKnownMergeOnBase(t, rig.database, closeTools, 70, closeLinkedToolsHead, "", "main", closeLinkedToolsMerge)
+		links := []string{"https://github.com/acme/tools/pull/70"}
+		if lookup == closeLookupFindsNewerMerge {
+			links = append(links, "https://github.com/acme/tools/pull/71")
+		}
+		apitest.LinkPullRequests(t, rig.handler, rig.issue, links...)
+		rig.record(t, "k1", "pass", closeLinkedOwnHead, apitest.CloseCheckRepo)
+		rig.record(t, "k1", "pass", elsewhere, closeTools)
+		rig.record(t, "d1", "pass", closeLinkedToolsMerge, closeTools)
+		testserver.ForgetCommitPullReads(t, rig.served)
+		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
+			if asked.Load() == 0 {
+				t.Errorf("the close on the %s asked GitHub nothing about the pull requests of %s@%s", path, closeTools, elsewhere)
+			}
+		}
+		return rig
+	}
+}
+
+func TestACloseAsksForTheHeadsOfARepositoryOnlyADefaultBranchCheckReads(t *testing.T) {
+	t.Parallel()
+	runCloseCases(t, []closeCase{
+		{name: "lookup_fails", want: onEveryPath(closeUnreadable("d1 (unknown, read_failed)")), build: closeLookupOutsideScopeRig(closeLookupFails)},
+		{name: "lookup_finds_none", want: onEveryPath(closeTaken), build: closeLookupOutsideScopeRig(closeLookupFindsNone)},
+		{name: "lookup_finds_a_newer_merge", want: onEveryPath(closeNotPassing("d1 (no")), build: closeLookupOutsideScopeRig(closeLookupFindsNewerMerge)},
+	})
+}
+
+func TestAResultsReadAsksForTheHeadsOfARepositoryOnlyADefaultBranchCheckReads(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		lookup closeLookupOutsideScope
+		want   string
+	}{
+		"lookup_fails":               {closeLookupFails, model.PassStandsUnknown},
+		"lookup_finds_none":          {closeLookupFindsNone, model.PassStandsYes},
+		"lookup_finds_a_newer_merge": {closeLookupFindsNewerMerge, model.PassStandsNo},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			closeLookupOutsideScopeRig(c.lookup)(t, closeByPatch).expect(t, map[string]string{"k1": model.PassStandsYes, "d1": c.want})
+		})
+	}
+}
+
+func TestAResultsReadWhoseMergeRefreshFailsToStoreKnowsNoMerge(t *testing.T) {
+	t.Parallel()
+	for mode, want := range map[string]string{"store_fails": model.PassStandsUnknown, "stored": model.PassStandsYes} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			closeUnreadLinkedMergeRig(mode, closeLinkedPassAlone)(t, closeByPatch).expect(t, map[string]string{"k1": want})
+		})
+	}
+}
+
+func closeRowExpiredBeforeRig(t *testing.T, _ closePath) closeRig {
+	rig, _ := closeLinkedSharedRig(t, "A linked repository's negative branch answer expired before the close", closeOwnPassNewest, closeCompareAnswers(nil))
+	apitest.WriteBranchAnswer(t, rig.database, closeTools, "main", closeLinkedShared, false)
+	closeHolds(t, rig.database, closeTools, closeLinkedShared, closeLinkedToolsMerge, true)
+	rig.ageLinkedNegativeBranchAnswer(t)
+	closeCheckRefuseWrites(t, rig.database, "branch_commits", "true")
+	rig.expectEvery(t, model.PassStandsYes)
+	return rig
+}
+
+func closeUnstoredBranchRefusalRig(verdict string, onBranch bool) func(t *testing.T, path closePath) closeRig {
+	return func(t *testing.T, _ closePath) closeRig {
+		const (
+			head   = "cbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcb"
+			merge  = "cccccccccccccccccccccccccccccccccccccccc"
+			placed = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+		)
+		pairs := [][2]string{{"main", merge}}
+		if onBranch {
+			pairs = append(pairs, [2]string{"main", placed})
+		}
+		rig := closeCompareRig(t, map[string]bool{apitest.CloseCheckRepo: true}, closeBehind(pairs...))
+		rig.open(t, "A refusal rests on a branch answer storage refuses", apitest.CiCheckBlock("k9", `when="after_merge"`))
+		apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 12, head, rig.issue, "main", merge)
+		closeHolds(t, rig.database, apitest.CloseCheckRepo, placed, merge, true)
+		testserver.CloseCheckResult(t, rig.handler, rig.issue, "k9", verdict, placed)
+		closeCheckRefuseWrites(t, rig.database, "branch_commits", "true")
+		return rig
+	}
+}
+
+func TestACloseWhoseBranchAnswersAreNotStoredKeepsItsAnswer(t *testing.T) {
+	t.Parallel()
+	runCloseCases(t, []closeCase{
+		{name: "expired_before_the_close", want: onEveryPath(closeTaken.atOnce()), build: closeRowExpiredBeforeRig},
+		{name: "refused_pass_off_the_branch", want: onEveryPath(closeNotPassing("k9 (no, no_result)").confirmedIn(1)), build: closeUnstoredBranchRefusalRig("pass", false)},
+		{name: "refused_fail_on_the_branch", want: onEveryPath(closeNotPassing("k9 (no, fail)").confirmedIn(1)), build: closeUnstoredBranchRefusalRig("fail", true)},
 	})
 }
 
@@ -495,7 +639,7 @@ func closeLinkedLandingsRig(landings int, stored bool) func(t *testing.T, path c
 func TestLinkedLandingsAtEachConfirmationEndInARetryOnlyWhileTheyRace(t *testing.T) {
 	t.Parallel()
 	runCloseCases(t, []closeCase{
-		{name: "three_landings", want: byPath(closeChanged.inEveryAttempt(), closeTaken.confirmedIn(5), closeTaken), build: closeLinkedLandingsRig(3, false)},
+		{name: "three_landings", want: byPath(closeRetried.confirmedIn(4), closeTaken.confirmedIn(5), closeTaken), build: closeLinkedLandingsRig(3, false)},
 		{name: "one_landing", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(3), closeTaken), build: closeLinkedLandingsRig(1, false)},
 	})
 }

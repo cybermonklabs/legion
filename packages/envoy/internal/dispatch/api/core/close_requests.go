@@ -3,6 +3,7 @@ package core
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"strings"
 
@@ -27,7 +28,6 @@ type closeAnswers struct {
 	merges     map[mergeRow]mergeRefresh
 	pulls      map[[2]string]commitPullsAnswer
 	holds      map[[3]string]delivery.HoldAnswer
-	defaults   map[string]defaultBranchAnswer
 	carried    delivery.BranchCarry
 	branches   map[[3]string]*delivery.BranchComparison
 	wholeReads []delivery.CIWholeRead
@@ -96,6 +96,26 @@ func keepAnswer[K comparable, V any](answers *map[K]V, key K, answer V) V {
 	}
 	(*answers)[key] = answer
 	return answer
+}
+
+// ForgetFailedCloseLookups drops each GitHub lookup of the request that failed and each merged pull
+// request that the request read and stored, so that the attempt after a stale one asks again for
+// what storage does not hold. Every other answer GitHub gave stays.
+func ForgetFailedCloseLookups(ctx context.Context) {
+	if answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers); held {
+		answers.forgetFailures()
+	}
+}
+
+func (a *closeAnswers) forgetFailures() {
+	a.carried.ForgetUnread()
+	maps.DeleteFunc(a.pulls, func(_ [2]string, answer commitPullsAnswer) bool { return answer.err != nil })
+	maps.DeleteFunc(a.merges, func(_ mergeRow, refresh mergeRefresh) bool {
+		return refresh.outcome == mergeLookupFailed || refresh.outcome == mergeStored
+	})
+	maps.DeleteFunc(a.holds, func(_ [3]string, answer delivery.HoldAnswer) bool { return answer == delivery.HoldUnknown })
+	maps.DeleteFunc(a.branches, func(_ [3]string, compared *delivery.BranchComparison) bool { return compared.Failed() })
+	maps.DeleteFunc(a.runs, func(_ ciHeadKey, listing ciListing) bool { return listing.err != nil })
 }
 
 func (r *closeRequest) keepPulls(repo, sha string, answer commitPullsAnswer) {

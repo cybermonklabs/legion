@@ -1,19 +1,10 @@
 kind: Changed
 body: |-
-  The words that tell a caller to retry 503 ISSUE_CHECKS_CHANGED give its new causes.
-  The OpenAPI descriptions of the issue update, status change, status write and Legion
-  outage routes say Dispatch answers it when no attempt confirms its read, and name
-  its causes as examples: an input of the read that changed before Dispatch confirmed
-  it, such as the check results it read, the deploys it read, a cached default branch
-  or the pull requests that decide its checks, and checks that no longer all pass when
-  Dispatch decides them again from one database snapshot of the stored facts they
-  read. The issue update tool says to retry it when Dispatch cannot confirm the check
-  answers against stored state, including when the check results it read (their ids,
-  retractions and document version) changed before it confirmed them. Both say 409
-  ISSUE_CLOSE_BASIS_CHANGED also covers a change of the repository the issue resolves
-  to while its pull requests stay the same, and that a status change's dry run reads
-  each issue on its own and confirms nothing, so it can answer 200 where the status
-  change then refuses. The refusal codes and HTTP statuses stay unchanged.
+  The descriptions of the routes and of the tool that close an issue say that Dispatch
+  answers 503 ISSUE_CHECKS_CHANGED also when it could not confirm the check answers against
+  stored state, that 409 ISSUE_CLOSE_BASIS_CHANGED also covers a change of the repository
+  the issue resolves to, and that a status change's dry run can answer 200 where the
+  change is then refused. No code or status changes.
 time: 2026-12-27T12:06:00Z
 custom:
   Issue: INFRA-8661

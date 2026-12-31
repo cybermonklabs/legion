@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  A to-do update in an agent's live view reads as one line where it happened, in the
+  to-do list's status words, for example: To-do · "Read the notes" done.
+time: 2026-12-30T09:31:49.000000000Z
+custom:
+  Issue: LINUX-2501

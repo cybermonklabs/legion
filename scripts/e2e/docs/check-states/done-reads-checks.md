@@ -63,8 +63,8 @@ Apply each of the following changes to production code alone in a separate scrat
 Reuse the unchanged driver and fixtures.
 The listed assertion must fail; a setup failure or a failure only in another row is not evidence.
 
-- `failing-check` / `failing-check-refusal`: In `readCloseChecks`, set `read.refusal` to nil right after `closeChecksRefusal` assigns it.
-  P's close returns 503 `ISSUE_CHECKS_CHANGED`, not 409, because the stored decision refuses to confirm a close whose checks do not all answer yes in each of the status change's four windows.
+- `failing-check` / `failing-check-refusal`: In `ReadProjectedCloseChecks`, set `read.Refusal` to nil right after `closeChecksRefusal` assigns it.
+  P's close returns 503 `ISSUE_CHECKS_CHANGED`, not 409, because the stored decision does not confirm a close whose checks do not all answer yes.
 
 - `no-merge` / `no-merge-accepted`: In `hasMergedCloseHead`, return `len(heads) > 0`, treating an open head as merged.
   Keep #75 open and its failing result unchanged.
@@ -76,7 +76,7 @@ The listed assertion must fail; a setup failure or a failure only in another row
 - `after-merge` / `after-merge-refusal`: In `closeChecksRefusal`, skip checks whose `When` is not `before_merge` when selecting non-passing checks.
   The close with `k9` missing returns 503 `ISSUE_CHECKS_CHANGED`, not 409, because the stored decision refuses to confirm a missing check.
 
-- `open-pr` / `open-pr-refusal`: When an open pull request exists, pass its commit as `at` to `discoverIssueChecksView` from `readCloseChecks` instead of `noCommitNamed`.
+- `open-pr` / `open-pr-refusal`: When an open pull request exists, pass its commit as `at` to `discoverIssueChecks` from `ReadProjectedCloseChecks` instead of `NoCommitNamed`.
   With no open pull request, keep the normal comparison.
   The refusal wrongly lists `k6` from the open head, instead of only `k1`.
 

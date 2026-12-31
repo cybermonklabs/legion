@@ -74,18 +74,16 @@ applies.
 Dispatch checks every issue in a close that includes children before changing any status.
 If saving pending document edits changes a check, Dispatch checks it again. Those versions
 stay saved even if the recheck refuses the close. Retry `503 ISSUE_CHECKS_CHANGED`, which
-means Dispatch could not confirm the check answers against stored state on any attempt.
-Its causes include something the close read that changed before Dispatch confirmed it, such
-as the check results, the deploys, a cached default branch or the pull requests the checks
-compare, and checks that did not all pass again over the stored facts they read. If a close
-would also change the set of pull requests it checks, or the repository the issue resolves
-to, save the links, repository, or parent separately, then close the issue.
+means that on every attempt the inputs changed while Dispatch read them, or Dispatch could
+not confirm the check answers against what it has stored. If a close would also change the
+set of pull requests it checks, or the repository the issue resolves to, save the links,
+repository, or parent separately, then close the issue.
 
 A status-change dry run to Done accepts proposed `external_links`, `repo`, and `parent` values.
 Dispatch uses them to check the basis for the close without saving them or anything it discovers.
 Those fields are valid only on a status-change request to Done with `dry_run: true`.
-A dry run reads each issue on its own and confirms nothing, so it can answer 200 where the
-status change then refuses.
+A dry run does not confirm its answers against what Dispatch has stored, so it can answer 200
+where the status change then refuses.
 
 A closed issue still takes comments and messages, from people and agents: a comment, a reply, a
 reply on an ask, a comment on a quote of one of its documents, and a message to an agent all post,

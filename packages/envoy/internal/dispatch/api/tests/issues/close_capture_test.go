@@ -236,6 +236,62 @@ func TestARecoveredDefaultBranchPrecedesAMemoizedUnseenAnswer(t *testing.T) {
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
 }
 
+func TestACloseReadsAgainADefaultBranchTheProcessReplacedOnce(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		branch string
+		fails  bool
+		status int
+		code   string
+		names  []string
+	}{
+		"moves":              {branch: "trunk", status: http.StatusConflict, code: apitest.CloseCheckNotPassing, names: []string{"d1 (no, no_result)"}},
+		"one_refresh_failed": {branch: "main", fails: true, status: http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var branch atomic.Value
+			branch.Store("main")
+			var failing atomic.Bool
+			options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+				closeBehind([2]string{"main", apitest.MergeCommit}),
+				apitest.GitHubRoute{Pattern: "GET /repos/" + apitest.CloseCheckRepo, Handler: func(w http.ResponseWriter, _ *http.Request) {
+					if failing.Load() {
+						w.WriteHeader(http.StatusBadGateway)
+						fmt.Fprint(w, `{"message":"bad gateway"}`)
+						return
+					}
+					fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, apitest.TestRepositoryIDOf(apitest.CloseCheckRepo), apitest.CloseCheckRepo, branch.Load())
+				}})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A close whose default branch another reader refreshes").Key
+			apitest.CloseCheckDocument(t, handler, issue, apitest.CloseDocumentCheck)
+			apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 12, apitest.HeadCommit, issue, "main", apitest.MergeCommit)
+			testserver.CloseCheckResult(t, handler, issue, "d1", "pass", apitest.MergeCommit)
+			var loads atomic.Int32
+			(*api.ServerAfterIssueLoadForTest(served)) = func(ctx context.Context, key string) {
+				if key != issue || loads.Add(1) != 1 {
+					return
+				}
+				branch.Store(c.branch)
+				failing.Store(c.fails)
+				(*api.ServerBranchesForTest(served)).DefaultBranchOf(ctx, (*api.ServerDepsForTest(served)).ResultsGitHubForAPI(), nil, apitest.CloseCheckRepo,
+					api.ServerResultsNowForTest(served).Add(delivery.BranchCommitStaleAfter))
+				failing.Store(false)
+			}
+			answer := closeCheckPatch(t, handler, issue, "done")
+			if loads.Load() < 2 {
+				t.Fatalf("premise: the close loaded its issue %d times, want a second attempt after the refresh", loads.Load())
+			}
+			if c.status == http.StatusOK {
+				apitest.RequireTaken(t, "the close after another reader's failed refresh", answer, http.StatusOK)
+			} else {
+				apitest.CloseCheckRefusal(t, answer, c.status, c.code, c.names...)
+			}
+		})
+	}
+}
+
 func TestACapturedCloseViewDecidesAsCapturedAfterLaterWrites(t *testing.T) {
 	t.Parallel()
 	const (

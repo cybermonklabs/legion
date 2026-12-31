@@ -38,8 +38,14 @@ type closeWant struct {
 
 var (
 	closeTaken       = closeWant{status: http.StatusOK}
+	closeRetried     = closeWant{status: http.StatusOK, thenRetry: true}
 	closeChanged     = closeWant{status: http.StatusServiceUnavailable, code: "ISSUE_CHECKS_CHANGED", names: []string{"Retry the close"}}
-	closeMoved       = closeWant{status: http.StatusConflict, code: "ISSUE_CLOSE_BASIS_CHANGED", names: []string{"save the links"}}
+	closeInputsMoved = closeWant{status: http.StatusServiceUnavailable, code: "ISSUE_CHECKS_CHANGED",
+		names: []string{"the inputs to its Verification checks changed while Dispatch read them"}}
+	closeUnconfirmed = closeWant{status: http.StatusServiceUnavailable, code: "ISSUE_CHECKS_CHANGED",
+		names: []string{"Dispatch could not confirm its Verification check answers against stored state"}}
+	closeMoved = closeWant{status: http.StatusConflict, code: "ISSUE_CLOSE_BASIS_CHANGED",
+		names: []string{"https://github.com/acme/tools/pull/71", "k9 (no, no_result)"}}
 	closeEditRefused = closeWant{status: http.StatusBadRequest, code: "STATUS_CHANGE_INPUT", names: []string{"require dry_run"}}
 	closeParentLoop  = closeWant{status: http.StatusConflict, code: "PARENT_INPUT", names: []string{"would create a cycle"}}
 )
@@ -240,7 +246,7 @@ func closeMatrixStatus(t *testing.T, database *store.Store, issue string) string
 func closeMatrixRows() []closeRow {
 	return []closeRow{
 		{"R1-1", []closeCase{
-			closeRequiredHeadsCase("store_fails", true, false, true, byPath(closeChanged, closeChanged, closeTaken)),
+			closeRequiredHeadsCase("store_fails", true, false, true, byPath(closeUnconfirmed, closeUnconfirmed, closeTaken)),
 			closeRequiredHeadsCase("held_claim", false, true, true, byPath(closeChanged, closeChanged, closeTaken)),
 			closeRequiredHeadsCase("github_names_none", true, false, false, onEveryPath(closeNotPassing("k1 (no, fail)"))),
 		}},
@@ -248,14 +254,19 @@ func closeMatrixRows() []closeRow {
 		{"R1-3", []closeCase{{want: byPath(closeChanged.inEveryAttempt(), closeChanged.inEveryAttempt(), closeTaken), build: closeOneSnapshotRig}}},
 		{"R1-4", []closeCase{{want: byPath(closeNotPassing("k1 (no, no_result)"), closeNotPassing("k1 (no, no_result)"), closeTaken), build: closeRefreshedLandingRig}}},
 		{"R1-5", []closeCase{{want: byPath(closeMoved, closeEditRefused, closeTaken), build: closeOwnPatchLinkRig}}},
-		{"R1-6", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeHeldOutsideScopeRig}}},
+		{"R1-6", []closeCase{
+			{want: onEveryPath(closeTaken.atOnce()), build: closeHeldOtherIssueRig(true, "pass")},
+			{name: "refused", want: onEveryPath(closeNotPassing("k1 (no, fail)").confirmedIn(1)), build: closeHeldOtherIssueRig(true, "fail")},
+			{name: "refused_unscoped", want: onEveryPath(closeNotPassing("k1 (no, fail)").confirmedIn(1)), build: closeHeldOtherIssueRig(false, "fail")},
+		}},
 		{"R1-7", []closeCase{{want: onEveryPath(closeTaken), build: closeSpelledLandingRig}}},
 		{"R2-N1", closeStoredPlacementCases()},
 		{"R2-N2", []closeCase{{want: byPath(closeTaken, closeEditRefused, closeTaken), build: closeRemoveOnlyMergeRig}}},
 		{"R2-N3", closeRequestLocalHeadCases()},
 		{"D2a", []closeCase{
 			{name: "newly_linked_merge_stored", want: byPath(closeMoved, closeEditRefused, closeTaken), build: closeSameLinksRig(false)},
-			{name: "newly_linked_merge_unread", want: byPath(closeChanged.inEveryAttempt(), closeEditRefused, closeTaken), build: closeSameLinksRig(true)},
+			{name: "newly_linked_merge_unread", want: byPath(closeMoved, closeEditRefused, closeTaken), build: closeSameLinksRig(true)},
+			{name: "newly_linked_merge_lookup_fails", want: byPath(closeUnconfirmed.inEveryAttempt(), closeEditRefused, closeTaken), build: closeNewLinkLookupFailsRig},
 		}},
 		{"D2b", []closeCase{{name: "a_linked_basis_no_result_rests_on", want: byPath(closeTaken, closeEditRefused, closeTaken), build: closeUnusedLinkedBasisRig}}},
 		{"R3-1", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeSoleMergeTimeRig}}},
@@ -275,17 +286,17 @@ func closeMatrixRows() []closeRow {
 		{"R3-4", []closeCase{{want: byPath(closeTaken, closeEditRefused, closeTaken), build: closeHeldLinkProposedRig}}},
 		{"R3-5b", []closeCase{{want: byPath(closeChanged, closeChanged, closeTaken), build: closeLinkedHeldRig}}},
 		{"RT-3", []closeCase{
-			{name: "after_merge", want: byPath(closeUnreadable("k9 (unknown, read_failed)"), closeUnreadable("k9 (unknown, read_failed)"), closeTaken), build: closeConsumedRefreshRig(core.CheckWhenAfterMergeForTest, false)},
-			{name: "default_branch", want: byPath(closeUnreadable("k9 (unknown, read_failed)"), closeUnreadable("k9 (unknown, read_failed)"), closeTaken), build: closeConsumedRefreshRig(core.CheckWhenDefaultBranchForTest, false)},
-			{name: "proposed_repository/after_merge", want: byPath(closeUnreadable("k9 (unknown, read_failed)"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(core.CheckWhenAfterMergeForTest, true)},
-			{name: "proposed_repository/default_branch", want: byPath(closeUnreadable("k9 (unknown, read_failed)"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(core.CheckWhenDefaultBranchForTest, true)},
+			{name: "after_merge", want: byPath(closeNotPassing("k9 (no"), closeNotPassing("k9 (no"), closeTaken), build: closeConsumedRefreshRig(core.CheckWhenAfterMergeForTest, false)},
+			{name: "default_branch", want: byPath(closeNotPassing("k9 (no"), closeNotPassing("k9 (no"), closeTaken), build: closeConsumedRefreshRig(core.CheckWhenDefaultBranchForTest, false)},
+			{name: "proposed_repository/after_merge", want: byPath(closeNotPassing("k9 (no"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(core.CheckWhenAfterMergeForTest, true)},
+			{name: "proposed_repository/default_branch", want: byPath(closeNotPassing("k9 (no"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(core.CheckWhenDefaultBranchForTest, true)},
 		}},
 		{"V17-a", closeLandingCases(closeLandings{side: true, landings: 3}, onEveryPath(closeTaken.atOnce()))},
 		{"V17-b", closeLandingCases(closeLandings{landings: 1, cached: 1}, onEveryPath(closeTaken))},
 		{"V17-c", closeLandingCases(closeLandings{landings: 2, cached: 2}, onEveryPath(closeTaken))},
 		{"V17-d", closeLandingCases(closeLandings{landings: 3, preSeed: true}, onEveryPath(closeTaken.atOnce()))},
 		{"V17-e", closeLandingCases(closeLandings{landings: 3, older: true, noAncestry: true}, onEveryPath(closeTaken.atOnce()))},
-		{"V17-f", closeLandingCases(closeLandings{landings: 3}, byPath(closeWant{status: http.StatusOK, thenRetry: true}, closeTaken.confirmedIn(5), closeTaken))},
+		{"V17-f", closeLandingCases(closeLandings{landings: 3}, byPath(closeRetried, closeTaken.confirmedIn(5), closeTaken))},
 		{"V17-g", []closeCase{closeHeadExclusionCase("unrelated_held_claim", onEveryPath(closeTaken.atOnce()))}},
 		{"OB-1", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeOptionBRig(closeHeld, closeHoldsYes)}}},
 		{"OB-2", []closeCase{{want: byPath(closeChanged, closeChanged, closeTaken), build: closeOptionBRig(closeHeld, closeHoldsNo)}}},
@@ -319,8 +330,8 @@ func closeMatrixRows() []closeRow {
 			{name: "a_linked_merge_read_through_another_repository_adds_no_head", want: byPath(closeNotPassing("k1 (no"), closeNotPassing("k1 (no"), closeTaken), build: closeLinkedMergeWithoutHeadRig},
 		}},
 		{"PB-1", []closeCase{
-			{name: "a_hold_no_answer_uses", want: byPath(closeChanged.inEveryAttempt(), closeEditRefused, closeTaken), build: closeProposedHoldMissRig},
-			{name: "a_linked_merge_no_answer_uses", want: byPath(closeChanged.inEveryAttempt(), closeEditRefused, closeTaken), build: closeProposedLinkedMissRig},
+			{name: "a_hold_no_answer_uses", want: byPath(closeRetried.confirmedIn(4), closeEditRefused, closeTaken), build: closeProposedHoldMissRig},
+			{name: "a_linked_merge_no_answer_uses", want: byPath(closeRetried.confirmedIn(4), closeEditRefused, closeTaken), build: closeProposedLinkedMissRig},
 		}},
 		{"RF-1", []closeCase{
 			{name: "turns_before_the_write", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(4), closeNotPassing("k9 (no, no_result)")), build: closeRefusedBranchRig(true)},
@@ -366,7 +377,7 @@ func closeMatrixRows() []closeRow {
 			{name: "stored", want: onEveryPath(closeTaken.atOnce()), build: closeUnusedRequestFactRig(false, true)},
 			{name: "needed_store_fails", want: byPath(closeChanged, closeChanged, closeTaken), build: closeUnusedRequestFactRig(true, false)},
 		}},
-		{"G-15", []closeCase{{want: byPath(closeChanged, closeChanged, closeTaken), build: closeInputsMoveRig}}},
+		{"G-15", []closeCase{{want: byPath(closeInputsMoved, closeInputsMoved, closeTaken), build: closeInputsMoveRig}}},
 		{"G-16", []closeCase{
 			closeHeadExclusionCase("stored", onEveryPath(closeTaken.atOnce())),
 			closeHeadExclusionCase("store_fails", byPath(closeChanged, closeChanged, closeTaken)),
