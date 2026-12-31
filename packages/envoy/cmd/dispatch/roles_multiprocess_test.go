@@ -4956,11 +4956,17 @@ func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
 		t.Run(word+" without worker", func(t *testing.T) {
 			database := storetest.Open(t)
 			seedWorkerFills(t, database)
+			migrateSQL(t, database, `select pg_stat_force_next_flush()`)
+			progressReads := func() map[string]int64 {
+				return postgresTableStats(t, database, `seq_scan + coalesce(idx_scan, 0)`, []string{"search_text_versions_fill", "search_items_bm25_terms_fill"})
+			}
+			before := progressReads()
 			tag := "fill-before-" + word
 			p := startTaggedRole(t, database, tag, word, options)
 			p.waitHealthy(t)
 			requireNoRoleFill(t, database, p, tag)
-			stopRepairBoot(t, p)
+			stopToReportStats(t, database, p)
+			assertTableStatsUnchanged(t, before, progressReads())
 			if progress := readWorkerFillProgress(t, database); progress != (workerFillProgress{}) {
 				t.Fatalf("%s wrote fill progress without worker: %+v", word, progress)
 			}
