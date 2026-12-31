@@ -428,11 +428,11 @@ func TestTaskWorkflowImportDistinguishesServedAndQueuedEarlierRuns(t *testing.T)
 	}
 }
 
-// R20: one in-place upgrade preserves the wait deadlines of live sessions. The import of a wait that the serving
-// session declared and that has not ended keeps its deadline, its session and what it waits on under the run's
-// original attempt. R54: a wait that already ended cannot wake work, and R20 does not let migration readmit it, so the
-// import carries none. The fixture's wait has the fields that record.RunWait always writes, and an open wait has no
-// endedAt key.
+// INFRA-3570 R20: one in-place upgrade preserves the wait deadlines of live sessions. The import of a wait that the
+// serving session declared and that has not ended keeps its deadline, its session and what it waits on under the run's
+// original attempt. INFRA-3570 R54: a wait that already ended cannot wake work, and R20 does not let migration readmit
+// it, so the import carries none. A run whose start is only queued has no serving session, so the import does not
+// carry even its open wait.
 func TestTaskWorkflowImportKeepsTheDeadlineOfTheServingSessionsWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -481,6 +481,22 @@ func TestTaskWorkflowImportKeepsTheDeadlineOfTheServingSessionsWait(t *testing.T
 	}
 	if len(input.Waits) != 0 {
 		t.Fatalf("the import carried the waits %+v of a wait that ended at %s, want none", input.Waits, ended.Format(time.RFC3339))
+	}
+
+	source.Runs[0].Wait.EndedAt = nil
+	source.Claims[0].ServingGeneration, source.Claims[0].ServedEntry = 0, 0
+	queuedAt := time.Date(2026, time.December, 30, 10, 0, 0, 0, time.UTC)
+	source.Deliveries = []store.LegacyTaskDelivery{{Claim: worker, ID: "work-message", Generation: 1, Entry: 7, Role: "implementer",
+		PlanTask: "work", QueuedAt: &queuedAt}}
+	input, err = convertTaskWorkflow(issue, stage, team, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued := findImportAttempt(input.Attempts, live); queued == nil || !queued.Current || len(queued.Launches) != 0 {
+		t.Fatalf("the run whose start is only queued lost its original attempt or gained a launch: %+v", input.Attempts)
+	}
+	if len(input.Waits) != 0 {
+		t.Fatalf("the import carried the waits %+v of a run whose start is only queued, want none", input.Waits)
 	}
 }
 
