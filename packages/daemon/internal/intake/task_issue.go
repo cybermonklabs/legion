@@ -589,8 +589,9 @@ var errVerifiedTaskCloseUnavailable = errors.New("the recorded verified close is
 var ErrTaskRootMembershipChanged = errors.New("root membership changed after its verified close")
 
 // ReadTaskReopenRecovery reads a complete issue history from the recorded close through the roster revision.
+// A change of the root's parent in it means the admission it would prove has moved (ErrTaskRootMembershipChanged).
 func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
-	recovered, err := ReadTaskReopenProgress(ctx, read, issue, cursor, through, closedAt)
+	recovered, err := readTaskReopenProgress(ctx, read, issue, cursor, through, closedAt, true)
 	if err != nil {
 		return TaskReopenRecovery{}, err
 	}
@@ -600,19 +601,28 @@ func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 	return recovered, nil
 }
 
-// ReadTaskReopenProgress reads through the close-clearing event even if the root is still parked.
+// ReadTaskReopenProgress reads through the close-clearing event even if the root is still parked, for the
+// root's stop. A change of its parent in that history is part of it: the stop admits nothing.
 func ReadTaskReopenProgress(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
+	return readTaskReopenProgress(ctx, read, issue, cursor, through, closedAt, false)
+}
+
+func readTaskReopenProgress(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64,
+	closedAt time.Time, admission bool,
+) (TaskReopenRecovery, error) {
 	if cursor <= 0 || through <= cursor || closedAt.IsZero() {
 		return TaskReopenRecovery{}, fmt.Errorf("no readable verified close and reopen interval for %s at revisions %d–%d", issue, cursor, through)
 	}
-	recovered, err := readTaskReopenRecovery(ctx, read, issue, cursor-1, through, closedAt)
+	recovered, err := readTaskReopenRecovery(ctx, read, issue, cursor-1, through, closedAt, admission)
 	if cursor > 1 && errors.Is(err, errVerifiedTaskCloseUnavailable) {
-		return readTaskReopenRecovery(ctx, read, issue, 0, through, closedAt)
+		return readTaskReopenRecovery(ctx, read, issue, 0, through, closedAt, admission)
 	}
 	return recovered, err
 }
 
-func readTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
+func readTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64,
+	closedAt time.Time, admission bool,
+) (TaskReopenRecovery, error) {
 	var recovered TaskReopenRecovery
 	for after < through {
 		start := after
@@ -659,7 +669,7 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				if err != nil {
 					return TaskReopenRecovery{}, err
 				}
-				if change.ParentChanged || fact.Parent != "" {
+				if admission && (change.ParentChanged || fact.Parent != "") {
 					return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s at revision %d: %w", issue, event.Seq, ErrTaskRootMembershipChanged)
 				}
 				if change.Parked || change.RemovedLabel {
@@ -793,11 +803,27 @@ func readTaskResultRetraction(ctx context.Context, read func(context.Context, st
 }
 
 // ReadUnobservedTaskClose checks every revision between local verification and the current todo fact.
+// A change of the root's parent among them means the admission has moved (ErrTaskRootMembershipChanged).
 func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
+	return readUnobservedTaskClose(ctx, read, issue, after, through, true)
+}
+
+// ReadUnobservedTaskCloseBeforeStop checks every revision between the root's record and its stop for a
+// verified close of the root. A change of its parent among them is part of that history: the stop admits nothing.
+func ReadUnobservedTaskCloseBeforeStop(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
+	return readUnobservedTaskClose(ctx, read, issue, after, through, false)
+}
+
+func readUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64,
+	admission bool,
+) (TaskCloseObservation, error) {
 	var verified TaskCloseObservation
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
 		case "issue.updated":
+			if !admission {
+				return nil
+			}
 			payload, err := taskLifecyclePayloadOf(event)
 			if err != nil {
 				return err
