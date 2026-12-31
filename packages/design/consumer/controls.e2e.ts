@@ -5,6 +5,7 @@ import {
   choiceLabel,
   controlTarget,
   expectedRoles,
+  forceColours,
   measureOwnLookTargets,
   measureTargets,
   openControls as open,
@@ -1030,12 +1031,6 @@ for (const scheme of SCHEMES) {
   });
 }
 
-async function forceColours(page: Page): Promise<void> {
-  await page.emulateMedia({ colorScheme: "light", forcedColors: "active" });
-  const forced = await page.evaluate(() => matchMedia("(forced-colors: active)").matches);
-  expect(forced, "UNKNOWN: (forced-colors: active) does not match").toBe(true);
-}
-
 test("focus stays visible under forced colours", async ({ page }) => {
   await open(page, 1440);
   await forceColours(page);
@@ -1112,6 +1107,31 @@ for (const [width, face] of [
     expect(short?.top).toBeGreaterThanOrEqual(long?.bottom ?? 0);
   });
 }
+
+test("a small button that wraps stays inside a place narrower than its words, and its words inside it, also in a font of 32 px", async ({
+  page,
+}) => {
+  await open(page, 390);
+  const place = page.locator('[data-case="wrapped-small"]');
+  for (const font of [16, 32]) {
+    await page.addStyleTag({ content: `html { font-size: ${font}px; }` });
+    const past = await place.evaluate((line) => {
+      const button = line.querySelector("button");
+      if (button === null) throw new Error("the small button is not drawn");
+      const drawn = document.createRange();
+      drawn.selectNodeContents(button);
+      const [frame, box, words] = [line, button, drawn].map((one) => one.getBoundingClientRect());
+      if (frame === undefined || box === undefined || words === undefined)
+        throw new Error("no box");
+      const sides = [box.right - frame.right, words.right - box.right, box.left - words.left];
+      return { lines: Math.round(words.height), px: Math.max(0, Math.round(Math.max(...sides))) };
+    });
+    expect(past.lines, `the words stand on one line in a font of ${font} px`).toBeGreaterThan(
+      font * 3
+    );
+    expect(past.px, `px past its place in a font of ${font} px`).toBe(0);
+  }
+});
 
 test("each control stays inside its row in order on a narrow screen", async ({ page }) => {
   await open(page, 1440);

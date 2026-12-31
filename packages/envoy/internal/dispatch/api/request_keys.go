@@ -364,6 +364,12 @@ type keyedRequestInspector func(r *http.Request, discarded bool) (established bo
 func (s *server) prepareKeyedRequest(
 	w http.ResponseWriter, r *http.Request, mounted *core.ApiRoute, wildcards []string, route core.KeyedRoute, inspect keyedRequestInspector,
 ) (*http.Request, *preparedKeyedRequest, bool) {
+	invocation, err := parseInvocation(r)
+	if err != nil {
+		s.RefuseKeyed(w, r, route, err, nil)
+		return r, nil, false
+	}
+	r = withInvocation(r, invocation)
 	key, present, err := core.RequestKeyHeader(r)
 	switch {
 	case !present:
@@ -557,12 +563,16 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 }
 
 func bodyDigest(digest io.Writer, contentType string) (target io.Writer, flush func()) {
-	if mediaType, parameters, err := mime.ParseMediaType(contentType); err == nil &&
-		strings.HasPrefix(mediaType, "multipart/") && parameters["boundary"] != "" {
-		mask := &boundaryMask{w: digest, boundary: []byte(parameters["boundary"])}
-		return mask, mask.flush
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
+		return digest, func() {}
 	}
-	return digest, func() {}
+	boundary, err := core.MultipartBoundary(contentType)
+	if err != nil || boundary == "" {
+		return digest, func() {}
+	}
+	mask := &boundaryMask{w: digest, boundary: []byte(boundary)}
+	return mask, mask.flush
 }
 
 type boundaryMask struct {

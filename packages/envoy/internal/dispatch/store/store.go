@@ -56,7 +56,6 @@ type storeSettings struct {
 	FileSearch                     FileSearch
 	searchIndexStepTimeout         time.Duration
 	searchIndexStepLockTimeout     time.Duration
-	searchIndexStepIdleTimeout     time.Duration
 	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
@@ -124,10 +123,6 @@ type openOptions struct {
 	roles               roles.Set
 	sizes               PoolSizes
 	leaseCallers        *LeaseCallers
-	budget              int
-	hasBudget           bool
-	maxConnIdleTime     time.Duration
-	hasMaxConnIdleTime  bool
 	idleSessionEnded    func(EndedSession)
 	largeTableBytes     int64
 	migrations          []pgmigrate.Migration
@@ -136,6 +131,7 @@ type openOptions struct {
 	retired             []retiredIndex
 	refusal             error
 	decorators          []Decorator
+	hooks               openHooks
 }
 
 func WithRoles(set roles.Set) OpenOption {
@@ -148,20 +144,6 @@ func WithPoolSizes(sizes PoolSizes) OpenOption {
 
 func WithLeaseCallers(callers *LeaseCallers) OpenOption {
 	return func(o *openOptions) { o.leaseCallers = callers }
-}
-
-func WithPoolBudget(budget int) OpenOption {
-	return func(options *openOptions) {
-		options.budget = budget
-		options.hasBudget = true
-	}
-}
-
-func WithMaxConnIdleTime(idle time.Duration) OpenOption {
-	return func(options *openOptions) {
-		options.maxConnIdleTime = idle
-		options.hasMaxConnIdleTime = true
-	}
 }
 
 // WithIdleSessionEnded calls ended each time a connection of the store's pools reads that Postgres ended its session for
@@ -188,16 +170,9 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if err := poolTable[sharedPool].checkRoles(options.roles); err != nil {
 		return nil, err
 	}
-	sizes := options.sizes.effective(options.roles)
-	if options.hasBudget {
-		scaled, err := ScaledPoolSizes(options.budget)
-		if err != nil {
-			return nil, err
-		}
-		sizes = sizes.within(scaled)
-	}
-	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
-		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
+	sizes, err := options.hooks.sizes(options.sizes.effective(options.roles))
+	if err != nil {
+		return nil, err
 	}
 	if options.hasIndexBuildBudget && options.indexBuildBudget <= 0 {
 		return nil, fmt.Errorf("store.WithIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
@@ -234,10 +209,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		return nil, err
 	}
 	config.MaxConns = int32(sizes[sharedPool])
-	if options.maxConnIdleTime > 0 {
-		config.MaxConnIdleTime = options.maxConnIdleTime
-		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
-	}
+	options.hooks.configure(config)
 	cancels := &poolCancels{}
 	cancels.countAs(poolTable[sharedPool].Name, config)
 	onPgError := config.ConnConfig.OnPgError
