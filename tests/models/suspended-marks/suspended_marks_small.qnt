@@ -134,7 +134,7 @@ module suspended_marks_small {
     rests,
   }
 
-  val holdsAtEachStep = S::w.broken == Set()
+  val holdsAtEachStep = S::w.broken != Set()
   observation bothMarkOneSuspend = S::w.records.get("a").st == "suspending" and
     Set("P", "Q").forall(p => S::w.ops.get(p).at == 2 and S::w.ops.get(p).verdict == "first")
   observation frozenBesideAnOldEnd = Set("P", "Q").exists(p => S::w.ops.get(p).verdict == "end") and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
