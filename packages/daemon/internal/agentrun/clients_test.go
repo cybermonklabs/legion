@@ -141,18 +141,16 @@ func told(t *testing.T, params json.RawMessage) string {
 	t.Helper()
 	var line struct {
 		Update struct {
-			Kind    string `json:"sessionUpdate"`
-			Turn    string `json:"turn"`
-			Message string `json:"messageId"`
-			Stop    string `json:"stopReason"`
-			Reason  string `json:"reason"`
-			State   string `json:"state"`
-			Status  string `json:"status"`
-			Since   string `json:"since"`
-			Content struct {
-				Text string `json:"text"`
-			} `json:"content"`
-			Meta struct {
+			Kind    string          `json:"sessionUpdate"`
+			Turn    string          `json:"turn"`
+			Message string          `json:"messageId"`
+			Stop    string          `json:"stopReason"`
+			Reason  string          `json:"reason"`
+			State   string          `json:"state"`
+			Status  string          `json:"status"`
+			Since   string          `json:"since"`
+			Content json.RawMessage `json:"content"`
+			Meta    struct {
 				Turn  string `json:"dev.theorem.legion/turn"`
 				Actor string `json:"dev.theorem.legion/actingFor"`
 			} `json:"_meta"`
@@ -161,14 +159,22 @@ func told(t *testing.T, params json.RawMessage) string {
 	if err := json.Unmarshal(params, &line); err != nil {
 		t.Errorf("the line %s: %v", params, err)
 	}
+	var content struct {
+		Text string `json:"text"`
+	}
+	if strings.HasSuffix(line.Update.Kind, "_message_chunk") {
+		if err := json.Unmarshal(line.Update.Content, &content); err != nil {
+			t.Errorf("the line %s: %v", params, err)
+		}
+	}
 	switch update := line.Update; update.Kind {
 	case "user_message_chunk":
 		if update.Meta.Actor != "" {
-			return "in from " + update.Meta.Actor + ": " + update.Content.Text
+			return "in from " + update.Meta.Actor + ": " + content.Text
 		}
-		return "in: " + update.Content.Text
+		return "in: " + content.Text
 	case "agent_message_chunk":
-		return "out: " + update.Content.Text
+		return "out: " + content.Text
 	case legionacp.UpdateTurnStarted:
 		return fmt.Sprintf("begins %s for %q", update.Turn, update.Message)
 	case legionacp.UpdateTurnComplete:

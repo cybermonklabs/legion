@@ -16,6 +16,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -244,6 +245,24 @@ func TestARunWhoseConversationTheProgramDoesNotKnowEndsAsAnExit(t *testing.T) {
 	left, err := os.ReadDir(filepath.Join(a.configDir(), "projects", "-scripted"))
 	if err == nil && len(left) > 0 {
 		t.Errorf("the program opened %d conversation(s) in the place of the one it does not know", len(left))
+	}
+}
+
+func TestAnAdapterThatKeepsNoIDEndsTheRunAndTheLogSaysWhy(t *testing.T) {
+	t.Parallel()
+	a := newAgentLive(t)
+	const generation = 9
+	order := a.order("tester", generation)
+	order.Env = append(order.Env, agentruntest.UnchangedVariable+"=1")
+	if result := a.conn.start(order); !result.OK {
+		t.Fatalf("the start: %q; the launcher's log:\n%s", result.Error, a.log.String())
+	}
+	a.conn.awaitExit(generation)
+	if said := a.log.String(); !strings.Contains(said, agentrun.ErrNoMessageID.Error()) {
+		t.Errorf("the launcher's log does not say that the adapter keeps no ID of a message:\n%s", said)
+	}
+	if left, err := os.ReadDir(filepath.Join(a.configDir(), "projects")); err == nil && len(left) > 0 {
+		t.Errorf("the program opened %d conversation(s) for a launcher that sends it nothing", len(left))
 	}
 }
 
