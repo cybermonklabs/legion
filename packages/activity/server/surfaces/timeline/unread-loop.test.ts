@@ -337,6 +337,167 @@ test.each<{ name: string; steps: IssueRecord[][]; looped: number[] }>([
   }
 );
 
+// SAMPLE-1 holds a 1 h session, SAMPLE-2 a 2 h session, SAMPLE-3 a 4 h session and SAMPLE-4 an
+// 8 h session.
+const keptLinks: M[] = [
+  link("SAMPLE-1", "k1", start + day, start + day + hour),
+  link("SAMPLE-2", "k2", start + 2 * day, start + 2 * day + 2 * hour),
+  link("SAMPLE-3", "k3", start + 3 * day, start + 3 * day + 4 * hour),
+  link("SAMPLE-4", "k4", start + 4 * day, start + 4 * day + 8 * hour),
+];
+const keptRoots = ["SAMPLE-1", "SAMPLE-2", "SAMPLE-3"];
+const ownHours: Record<string, number> = { "SAMPLE-1": 1, "SAMPLE-2": 2, "SAMPLE-3": 4 };
+const threeDetail =
+  "3 issues in the read model have parents that cannot be followed to a top-level issue, because the snapshot of an issue among them names one of its own descendants as its ancestor. Their ancestors are unknown.";
+// The issues, sessions and hours of each root's tree, as the records read so far place them.
+type Trees = Record<string, [issues: number, sessions: number, hours: number]>;
+// The parents of SAMPLE-1, SAMPLE-2 and SAMPLE-3 are outside the read model, so each keeps its
+// own snapshot's chain.
+const chained: Trees = { "SAMPLE-1": [1, 1, 1], "SAMPLE-2": [2, 2, 3], "SAMPLE-3": [1, 1, 4] };
+const underOne: Trees = { "SAMPLE-1": [3, 3, 7], "SAMPLE-2": [1, 1, 2], "SAMPLE-3": [2, 2, 6] };
+
+test.each<{ name: string; steps: IssueRecord[][]; trees: (Trees | "looped")[]; roots?: string[] }>([
+  {
+    // Each chain is true when it is written; the moves of HIDDEN-1, -2 and -3 are not read. The
+    // chains then say SAMPLE-1 < SAMPLE-2 < SAMPLE-3 < SAMPLE-1, and no two name each other. A
+    // newer snapshot of SAMPLE-1 ends the loop: HIDDEN-1 > SAMPLE-1 > SAMPLE-3 > SAMPLE-2.
+    name: "three kept chains that loop, over refreshes",
+    steps: [
+      [
+        issue("SAMPLE-1", ["HIDDEN-1", "SAMPLE-2"], 2),
+        issue("SAMPLE-2", [], 1),
+        issue("SAMPLE-3", [], 3),
+      ],
+      [
+        issue("SAMPLE-2", ["HIDDEN-2", "SAMPLE-3"], 110),
+        issue("SAMPLE-3", ["HIDDEN-3", "SAMPLE-1", "HIDDEN-1"], 120),
+      ],
+      [],
+      [issue("SAMPLE-1", ["HIDDEN-1"], 130)],
+    ],
+    trees: [chained, "looped", "looped", underOne],
+  },
+  {
+    name: "three kept chains that loop, in one read",
+    steps: [
+      [
+        issue("SAMPLE-1", ["HIDDEN-1", "SAMPLE-2"], 2),
+        issue("SAMPLE-2", ["HIDDEN-2", "SAMPLE-3"], 110),
+        issue("SAMPLE-3", ["HIDDEN-3", "SAMPLE-1", "HIDDEN-1"], 120),
+      ],
+    ],
+    trees: ["looped"],
+  },
+  {
+    // No loop, and every record is true: SAMPLE-2 < HIDDEN-2 < SAMPLE-3, and then SAMPLE-3 moves
+    // under SAMPLE-1, so SAMPLE-2 is under SAMPLE-1 too.
+    name: "a kept chain through an issue that moves",
+    steps: [
+      [
+        issue("SAMPLE-1", [], 1),
+        issue("SAMPLE-3", [], 2),
+        issue("SAMPLE-2", ["HIDDEN-2", "SAMPLE-3"], 3),
+      ],
+      [issue("SAMPLE-3", ["SAMPLE-1"], 110)],
+    ],
+    trees: [{ "SAMPLE-1": [1, 1, 1], "SAMPLE-2": [1, 1, 2], "SAMPLE-3": [2, 2, 6] }, underOne],
+  },
+  {
+    // No loop, and every record is true: SAMPLE-2 < HIDDEN-2 < SAMPLE-3 < SAMPLE-1, and then
+    // SAMPLE-3 moves under SAMPLE-4. SAMPLE-2's chain still names SAMPLE-1 past SAMPLE-3, but
+    // SAMPLE-3's own snapshot is newer, so SAMPLE-2 is under SAMPLE-4 alone, also over a refresh
+    // that reads no new record.
+    name: "a kept chain past an issue that moves",
+    steps: [
+      [
+        issue("SAMPLE-1", [], 1),
+        issue("SAMPLE-4", [], 4),
+        issue("SAMPLE-3", ["SAMPLE-1"], 3),
+        issue("SAMPLE-2", ["HIDDEN-2", "SAMPLE-3", "SAMPLE-1"], 2),
+      ],
+      [issue("SAMPLE-3", ["SAMPLE-4"], 110)],
+      [],
+    ],
+    trees: [
+      {
+        "SAMPLE-1": [3, 3, 7],
+        "SAMPLE-2": [1, 1, 2],
+        "SAMPLE-3": [2, 2, 6],
+        "SAMPLE-4": [1, 1, 8],
+      },
+      {
+        "SAMPLE-1": [1, 1, 1],
+        "SAMPLE-2": [1, 1, 2],
+        "SAMPLE-3": [2, 2, 6],
+        "SAMPLE-4": [3, 3, 14],
+      },
+      {
+        "SAMPLE-1": [1, 1, 1],
+        "SAMPLE-2": [1, 1, 2],
+        "SAMPLE-3": [2, 2, 6],
+        "SAMPLE-4": [3, 3, 14],
+      },
+    ],
+    roots: [...keptRoots, "SAMPLE-4"],
+  },
+])(
+  "a kept chain takes the ancestors of the issue it reaches in the read model: $name",
+  async ({ steps, trees, roots = keptRoots }) => {
+    const model = openModel(":memory:", migrations);
+    let step = 0;
+    const links = keptLinks.filter(({ issueKey }) => roots.includes(issueKey));
+    const input = sources(() => steps[step] ?? [], links);
+    const cut = (i: number) => ({
+      from: start + (i * hour) / 2,
+      to: end + (i * hour) / 2,
+      observedAt: end + (i * hour) / 2 + 1_000,
+    });
+    try {
+      for (step = 0; step < steps.length; step++) {
+        await model.refresh(input, cut(step), new AbortController().signal, refresh());
+        const read = await readAll(model, cut(step), roots);
+        const expected = trees[step];
+        if (expected === undefined) throw new Error(`No expected trees for step ${step}`);
+        for (const root of roots) {
+          const figures = read[root] as {
+            totals: { issues: number; sessions: number; timeByState: Record<string, number> };
+            snapshots: { state: string; detail: string | null };
+          };
+          const treeHours = (read.treeHours as Record<string, number>)[root] ?? 0;
+          const shown = [
+            figures.totals.issues,
+            figures.totals.sessions,
+            total(figures.totals.timeByState) / hour,
+          ];
+          // While the chains loop, each root counts itself alone, with the walk's reason, and so
+          // do its tree hours.
+          const own = ownHours[root] ?? -1;
+          const [issues, sessions, hours] =
+            expected === "looped" ? [1, 1, own] : (expected[root] ?? [-1, -1, -1]);
+          expect([step, root, figures.snapshots.state, shown, treeHours / hour]).toEqual([
+            step,
+            root,
+            expected === "looped" ? "partial" : "complete",
+            [issues, sessions, hours],
+            hours,
+          ]);
+          if (expected === "looped") expect(figures.snapshots.detail).toContain(threeDetail);
+        }
+        expect([step, (read.ancestors as string[]).length === 0, read.walk]).toEqual(
+          expected === "looped"
+            ? [step, true, { state: "partial", detail: threeDetail }]
+            : [step, false, { state: "complete", detail: null }]
+        );
+        expect([step, read["walkGap:project"], read["walkGap:all"]]).toEqual(
+          expected === "looped" ? [step, threeDetail, threeDetail] : [step, null, null]
+        );
+      }
+    } finally {
+      model.close();
+    }
+  }
+);
+
 const noStore: StoreReader = () => {
   throw new Error("Unexpected store read");
 };
@@ -399,6 +560,19 @@ test.each<{
     named: "SAMPLE-3",
     looped: [0],
     detail: chainDetail,
+  },
+  {
+    name: "a loop through three kept chains",
+    steps: [
+      [
+        issue("SAMPLE-1", ["HIDDEN-1", "SAMPLE-2"], 2),
+        issue("SAMPLE-2", ["HIDDEN-2", "SAMPLE-3"], 110),
+        issue("SAMPLE-3", ["HIDDEN-3", "SAMPLE-1", "HIDDEN-1"], 120),
+      ],
+    ],
+    named: "SAMPLE-2",
+    looped: [0],
+    detail: "3 issues in the read model have parents that cannot be followed",
   },
 ])(
   "Ask's answer about an issue in a project takes the walk's reason: $name",

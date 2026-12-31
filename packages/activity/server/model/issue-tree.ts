@@ -6,9 +6,9 @@ const walkable = `SELECT n.issue_key, n.parent FROM stage_issue_tree_nodes n
 
 /** The issues that the walk in `stageIssueTree` cannot place under a top-level issue. */
 export type Unplaced = {
-  /** Issues whose walk over the parents never ends. */
+  /** Issues in, or below, a loop of parents alone. */
   loop: number;
-  /** Issues on, or below, a chain that names an issue's own descendant among its ancestors. */
+  /** Issues in, or below, a loop that runs through a kept chain. */
   chain: number;
 };
 
@@ -19,65 +19,88 @@ export type Unplaced = {
  * Each issue's own snapshot names its parent when the issue last changed, but the ancestor chain
  * in that snapshot is as old as the snapshot: Dispatch does not write a new event for an issue
  * when an issue above it moves. So an issue's ancestors are its parent and its parent's
- * ancestors. Only an issue whose parent the read model holds no snapshot of keeps the chain its
- * own snapshot names (`stage_issue_chains`), as no record says more about it.
+ * ancestors. An issue whose parent the read model holds no snapshot of keeps the chain its own
+ * snapshot names (`stage_issue_chains`) as far as the first issue on it that the read model holds
+ * a snapshot of, as no record says more about the issues before it. Past that issue, the chain is
+ * as old as the snapshot, so the issue takes that issue's ancestors instead.
  *
- * A walk ends at an issue with no parent, or at one that keeps its own chain. A walk that never
- * ends goes round a loop of parents: an issue that names itself as its parent, or names one of
- * its own descendants, as when one move of an issue is not yet read. A kept chain can loop too:
- * it can name, among the issue's ancestors, an issue that is now below it. Then two issues are
- * each other's ancestors. No record places the issues in either loop, or the issues below it,
- * under a top-level issue, so the counts are of those issues. Going round a loop names ancestors
- * that an issue may no longer have, so those issues keep no ancestor links: a tree that holds one
- * of them counts only what it surely holds. The chains stay as they are, so each refresh that
- * keeps them finds the loop again until a newer snapshot reads differently.
+ * A walk ends at an issue with no parent, or at the end of a kept chain that names no issue the
+ * read model holds a snapshot of. A walk that never ends goes round a loop. Parents can loop: an
+ * issue names itself as its parent, or one of its own descendants, as when one move of an issue
+ * is not yet read. A kept chain can loop too: it can name, among the issue's ancestors, an issue
+ * that is now below it, alone or through other kept chains. Either way, each issue in the loop is
+ * among its own ancestors. No record places the issues in a loop, or the issues below it, under a
+ * top-level issue, so the counts are of those issues: `loop` for each issue in or below a loop of
+ * parents alone, and `chain` for the others. Going round a loop names ancestors that an issue may
+ * no longer have, so those issues keep no ancestor links: a tree that holds one of them counts
+ * only what it surely holds. The chains stay as they are, so each refresh that keeps them finds
+ * the loop again until a newer snapshot reads differently.
  */
 export function stageIssueTree(db: Database): Unplaced {
   db.run(`WITH RECURSIVE
     walkable(issue_key, parent) AS (${walkable}),
+    kept(issue_key) AS (
+      SELECT issue_key FROM stage_issue_tree_nodes
+      WHERE parent_known = 1 AND parent IS NOT NULL
+        AND issue_key NOT IN (SELECT issue_key FROM walkable)
+    ),
+    stop(issue_key, depth) AS (
+      SELECT c.issue_key, min(c.depth) FROM stage_issue_chains c
+      JOIN stage_issue_tree_nodes n ON n.issue_key = c.ancestor AND n.parent_known = 1
+      WHERE c.issue_key IN (SELECT issue_key FROM kept)
+      GROUP BY c.issue_key
+    ),
+    next(issue_key, ancestor) AS (
+      SELECT issue_key, parent FROM walkable
+      UNION ALL
+      SELECT c.issue_key, c.ancestor FROM stage_issue_chains c
+      JOIN stop s ON s.issue_key = c.issue_key AND s.depth = c.depth
+    ),
     lineage(ancestor, issue_key) AS (
       SELECT parent, issue_key FROM walkable
       UNION
       SELECT c.ancestor, c.issue_key FROM stage_issue_chains c
-      JOIN stage_issue_tree_nodes n USING (issue_key)
-      WHERE n.parent_known = 1 AND n.parent IS NOT NULL
-        AND n.issue_key NOT IN (SELECT issue_key FROM walkable)
+      JOIN kept k ON k.issue_key = c.issue_key
+      LEFT JOIN stop s ON s.issue_key = c.issue_key
+      WHERE s.depth IS NULL OR c.depth <= s.depth
       UNION
-      SELECT l.ancestor, w.issue_key FROM walkable w JOIN lineage l ON l.issue_key = w.parent
+      SELECT l.ancestor, n.issue_key FROM next n JOIN lineage l ON l.issue_key = n.ancestor
     )
     INSERT OR IGNORE INTO stage_issue_ancestors (ancestor, issue_key)
-    SELECT ancestor, issue_key FROM lineage WHERE ancestor <> issue_key`);
-  // A walk that ends names the issue it ends at, which is not walkable, among the ancestors. The
-  // walkable issues with no such ancestor are the ones whose walk never ends.
-  const loop = db
-    .query<{ issue_key: string }, []>(`WITH walkable(issue_key, parent) AS (${walkable})
-      SELECT issue_key FROM walkable WHERE issue_key NOT IN (
-        SELECT issue_key FROM stage_issue_ancestors
-        WHERE ancestor NOT IN (SELECT issue_key FROM walkable))`)
-    .all()
-    .map(({ issue_key }) => issue_key);
-  // Every other issue that is an ancestor of one of its own ancestors, and every issue below it.
-  const chain = db
-    .query<{ issue_key: string }, [string]>(`WITH
-      loop(issue_key) AS (SELECT value FROM json_each(?)),
-      paired(issue_key) AS (
-        SELECT a.issue_key FROM stage_issue_ancestors a JOIN stage_issue_ancestors b
-          ON b.ancestor = a.issue_key AND b.issue_key = a.ancestor
-        WHERE a.issue_key NOT IN (SELECT issue_key FROM loop)
-      )
-      SELECT issue_key FROM paired
-      UNION SELECT issue_key FROM stage_issue_ancestors
-        WHERE ancestor IN (SELECT issue_key FROM paired)
-          AND issue_key NOT IN (SELECT issue_key FROM loop)`)
-    .all(JSON.stringify(loop))
-    .map(({ issue_key }) => issue_key);
-  const unplaced = [...loop, ...chain];
-  if (unplaced.length > 0)
+    SELECT ancestor, issue_key FROM lineage`);
+  // A walk over the parents alone that ends names the issue it ends at, which is not walkable,
+  // among the ancestors. The walkable issues with no such ancestor are in or below a loop of
+  // parents, and so is every issue with one of them among its ancestors. Every other issue that is
+  // among its own ancestors is in a loop through a kept chain, and so is every issue below it.
+  const found = db
+    .query<{ issue_key: string; parents: number }, []>(`WITH
+      walkable(issue_key, parent) AS (${walkable}),
+      parents(issue_key) AS (
+        SELECT issue_key FROM walkable WHERE issue_key NOT IN (
+          SELECT issue_key FROM stage_issue_ancestors
+          WHERE ancestor NOT IN (SELECT issue_key FROM walkable))
+      ),
+      loop(issue_key) AS (
+        SELECT issue_key FROM parents
+        UNION SELECT issue_key FROM stage_issue_ancestors
+          WHERE ancestor IN (SELECT issue_key FROM parents)
+      ),
+      own(issue_key) AS (SELECT issue_key FROM stage_issue_ancestors WHERE ancestor = issue_key)
+      SELECT issue_key, 1 AS parents FROM loop
+      UNION
+      SELECT issue_key, 0 FROM (
+        SELECT issue_key FROM own
+        UNION SELECT issue_key FROM stage_issue_ancestors
+          WHERE ancestor IN (SELECT issue_key FROM own)
+      ) WHERE issue_key NOT IN (SELECT issue_key FROM loop)`)
+    .all();
+  if (found.length > 0)
     db.run(
       "DELETE FROM stage_issue_ancestors WHERE issue_key IN (SELECT value FROM json_each(?))",
-      [JSON.stringify(unplaced)]
+      [JSON.stringify(found.map(({ issue_key }) => issue_key))]
     );
-  return { loop: loop.length, chain: chain.length };
+  const loop = found.filter(({ parents }) => parents === 1).length;
+  return { loop, chain: found.length - loop };
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;

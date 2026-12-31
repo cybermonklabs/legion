@@ -195,12 +195,15 @@ test.each(moves.flatMap((move) => reads.map((read) => [move.to, read.read, move,
   }
 );
 
-test("a refresh after a generation whose writer kept no issue tree reads every issue", async () => {
+test.each([
+  ["no issue tree", "issue_tree_generation_id"],
+  ["no snapshot chains", "issue_chains_generation_id"],
+])("a refresh after a generation whose writer kept %s reads every issue", async (_kept, stamp) => {
   const model = openModel(":memory:");
   const input = sources(() => [issue("TREE-1", [], 1), issue("TREE-3", ["TREE-1"], 3)]);
   try {
     await model.refresh(input, first, signal());
-    model.db.run("UPDATE generation SET issue_tree_generation_id = NULL");
+    model.db.run(`UPDATE generation SET ${stamp} = NULL`);
     await model.refresh(input, second, signal());
     expect(input.cuts.map(({ previous }) => previous)).toEqual([null, null]);
     expect(tree(model).ancestors).toEqual(["TREE-3 < TREE-1"]);
@@ -445,6 +448,134 @@ test("the receipts state both an issue with no snapshot and a loop of parents", 
       },
       { source: "issue tree", state: "partial", detail: loopOf(1) },
     ]);
+  } finally {
+    model.close();
+  }
+});
+
+// Three issues whose parents OUT-1, OUT-2 and OUT-3 are not in the read model, so each keeps its
+// own snapshot's chain. Each chain was true when it was written, and the moves of the OUT issues
+// are not read. The chains say TREE-1 < TREE-2, TREE-2 < TREE-3 and TREE-3 < TREE-1: a loop of
+// three kept chains, no two of which name each other.
+const threeChains = [
+  issue("TREE-1", ["OUT-1", "TREE-2"], 2),
+  issue("TREE-2", ["OUT-2", "TREE-3"], 110),
+  issue("TREE-3", ["OUT-3", "TREE-1", "OUT-1"], 120),
+];
+
+const untilNewer = [
+  { name: "in one read", steps: [threeChains, []], before: [] as string[] },
+  {
+    // TREE-1's chain is read first, while it is true, and is kept on the refreshes after it.
+    name: "over refreshes",
+    steps: [
+      [issue("TREE-1", ["OUT-1", "TREE-2"], 2), issue("TREE-2", [], 1), issue("TREE-3", [], 3)],
+      threeChains.slice(1),
+      [],
+    ],
+    before: ["TREE-1 < OUT-1", "TREE-1 < TREE-2"],
+  },
+];
+
+test.each(untilNewer.map((shape) => [shape.name, shape] as const))(
+  "a loop through three kept chains is partial %s, until a newer snapshot ends it",
+  async (_name, { steps, before }) => {
+    const model = openModel(":memory:");
+    let step = 0;
+    const input = sources(() => steps[step] ?? [issue("TREE-1", ["OUT-1"], 130)]);
+    const cut = (i: number) => ({ from: 20 * i, to: 100 + 20 * i, observedAt: 200 + 100 * i });
+    try {
+      for (step = 0; step < steps.length; step++) {
+        await model.refresh(input, cut(step), signal());
+        const { ancestors, receipt } = tree(model);
+        if (before.length > 0 && step === 0)
+          expect([step, ancestors, receipt]).toEqual([step, before, complete]);
+        // Each chain stops at the next issue on it that the read model holds a snapshot of and
+        // takes that issue's ancestors, so each of the three is among its own ancestors: no record
+        // places them under a top-level issue, also on a refresh that reads no new record.
+        else expect([step, ancestors, receipt]).toEqual([step, [], looped(chainOf(3))]);
+      }
+      // TREE-1's newer snapshot names OUT-1 alone, so no chain loops: TREE-3's chain stops at
+      // TREE-1 and TREE-2's at TREE-3, and each takes the ancestors of the issue it stops at.
+      await model.refresh(input, cut(step), signal());
+      expect(tree(model)).toMatchObject({
+        ancestors: [
+          "TREE-1 < OUT-1",
+          "TREE-2 < OUT-1",
+          "TREE-2 < OUT-2",
+          "TREE-2 < OUT-3",
+          "TREE-2 < TREE-1",
+          "TREE-2 < TREE-3",
+          "TREE-3 < OUT-1",
+          "TREE-3 < OUT-3",
+          "TREE-3 < TREE-1",
+        ],
+        receipt: complete,
+      });
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test("a kept chain takes the ancestors of the first issue on it that the read model holds a snapshot of", async () => {
+  const model = openModel(":memory:");
+  let step = 0;
+  // TREE-2's parent OUT-2 is not in the read model, and its snapshot names OUT-2 under TREE-3.
+  // TREE-3 then moves under TREE-1. Every record is true: TREE-2 < OUT-2 < TREE-3 < TREE-1.
+  const input = sources(() => {
+    switch (step) {
+      case 0:
+        return [
+          issue("TREE-1", [], 1),
+          issue("TREE-3", [], 2),
+          issue("TREE-2", ["OUT-2", "TREE-3", "OUT-9"], 3),
+        ];
+      case 1:
+        return [issue("TREE-3", ["TREE-1"], 110)];
+      default:
+        // A newer event of TREE-2 with no snapshot, so the read model keeps TREE-2's snapshot
+        // and its chain, nearest first.
+        return [
+          {
+            ...issue("TREE-2", [], 3),
+            ancestors: null,
+            order: { newest: at(120, 120), snapshot: at(3, 3) },
+          },
+        ];
+    }
+  });
+  const ancestors = ["TREE-2 < OUT-2", "TREE-2 < TREE-1", "TREE-2 < TREE-3", "TREE-3 < TREE-1"];
+  try {
+    await model.refresh(input, first, signal());
+    expect(tree(model).ancestors).toEqual(["TREE-2 < OUT-2", "TREE-2 < TREE-3"]);
+    step = 1;
+    await model.refresh(input, second, signal());
+    expect(tree(model)).toMatchObject({ ancestors, receipt: complete });
+    expect(issueTreeGap(model.db, ["TREE-1"])).toBeUndefined();
+    step = 2;
+    await model.refresh(input, { from: 40, to: 140, observedAt: 400 }, signal());
+    expect(tree(model)).toMatchObject({ ancestors, receipt: complete });
+  } finally {
+    model.close();
+  }
+});
+
+test("a kept chain that stops at an issue in a loop of parents is in that loop's count", async () => {
+  const model = openModel(":memory:");
+  try {
+    await model.refresh(
+      sources(() => [
+        issue("TREE-1", [], 1),
+        issue("TREE-2", ["TREE-2"], 2),
+        issue("TREE-6", ["OUT-1", "TREE-2", "TREE-1"], 6),
+        issue("TREE-7", ["TREE-6", "OUT-1"], 7),
+      ]),
+      first,
+      signal()
+    );
+    expect(tree(model).receipt).toEqual(looped(loopOf(3)));
+    expect(tree(model).ancestors).toEqual([]);
   } finally {
     model.close();
   }

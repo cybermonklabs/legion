@@ -1151,7 +1151,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   // The ancestor chain an issue's own snapshot names; `stageIssueTree` reads it only for an issue
   // whose parent the read model holds no snapshot of.
   const keepChain = db.query(`INSERT OR IGNORE INTO stage_issue_chains
-    SELECT ancestor, issue_key FROM issue_chains WHERE issue_key = ?`);
+    SELECT ancestor, issue_key, depth FROM issue_chains WHERE issue_key = ?`);
   const keptParent = db.query<{ parent: string | null; parent_known: number }, [string]>(
     "SELECT parent, parent_known FROM issue_tree_nodes WHERE issue_key = ?"
   );
@@ -1160,7 +1160,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     `SELECT count(*) AS n FROM issue_events WHERE snapshot_event IS NULL AND ${notRead}`
   );
   const keepIssues = () => {
-    db.run(`INSERT OR IGNORE INTO stage_issue_chains SELECT c.ancestor, c.issue_key
+    db.run(`INSERT OR IGNORE INTO stage_issue_chains SELECT c.ancestor, c.issue_key, c.depth
       FROM issue_chains c JOIN issue_events e USING (issue_key) WHERE c.${notRead}`);
     db.run(`INSERT OR IGNORE INTO stage_issue_tree_nodes SELECT ${tableColumns.issue_tree_nodes}
       FROM issue_tree_nodes n JOIN issue_events e USING (issue_key) WHERE n.${notRead}`);
@@ -1180,7 +1180,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     SELECT issue_key FROM stage_memberships
     UNION SELECT issue_key FROM stage_markers
     EXCEPT SELECT issue_key FROM stage_issues`);
-  const chainLink = db.query("INSERT OR IGNORE INTO stage_issue_chains VALUES (?, ?)");
+  const chainLink = db.query("INSERT OR IGNORE INTO stage_issue_chains VALUES (?, ?, ?)");
   const treeNode = db.query(
     "INSERT OR REPLACE INTO stage_issue_tree_nodes VALUES (?, ?, ?, ?, ?, ?)"
   );
@@ -1775,7 +1775,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 row.ancestors?.[0] ?? null,
                 row.ancestors === null ? 0 : 1
               );
-              for (const key of row.ancestors ?? []) chainLink.run(key, row.key);
+              for (const [index, key] of (row.ancestors ?? []).entries())
+                chainLink.run(key, row.key, index + 1);
             }
           });
           if (order ? order.snapshot === null : row.ancestors === null) unknownSnapshots++;

@@ -88,12 +88,14 @@ export const tables = {
   issue_tree_nodes: `issue_key TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT, status TEXT,
     parent TEXT, parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1))`,
   /**
-   * The ancestor chain each issue's own newest snapshot names. The walk over `issue_tree_nodes`
-   * reads it only for an issue whose parent the read model holds no snapshot of, but a refresh
-   * that keeps an issue keeps its chain from here, so a chain that the walk proves wrong is still
-   * there for the next refresh to find.
+   * The ancestor chain each issue's own newest snapshot names, nearest first: `depth` is 1 for
+   * the parent. The walk over `issue_tree_nodes` reads it only for an issue whose parent the read
+   * model holds no snapshot of, and only as far as the first issue on it that the read model holds
+   * a snapshot of. A refresh that keeps an issue keeps its chain from here, so a chain that the
+   * walk proves wrong is still there for the next refresh to find.
    */
-  issue_chains: `ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, PRIMARY KEY (issue_key, ancestor)`,
+  issue_chains: `ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, depth INTEGER NOT NULL,
+    PRIMARY KEY (issue_key, ancestor)`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -117,7 +119,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   transcript_ends: "host, session_id, transcript_to",
   visible_projects: "project, issue_key",
   issue_tree_nodes: "issue_key, project, title, status, parent, parent_known",
-  issue_chains: "ancestor, issue_key",
+  issue_chains: "ancestor, issue_key, depth",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
