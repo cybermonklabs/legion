@@ -548,7 +548,8 @@ On tables without statistics PostgreSQL rates an index on the target as highly a
 Only the primary key serves the row comparison well, and a hash join of long lists uses the expression.
 Where the source alone precedes the target in the key, as in `refs`, the statement compares it with `= any(array[…])`, as `isNamedReference` does.
 With `=`, PostgreSQL can join the list and the key's index on the source alone, since both are in that order, and then compares each of the document's references with each entry.
-For the same reason a condition on an empty column that begins an index is written `num_nulls(column) = 1`, which no index serves.
+For the same reason a condition on an empty column that begins an index is written with `num_nulls`, which no index serves.
+It counts a column of the list beside the stored one, as in `num_nulls(r.node_kind, p.block_id) = 1`: PostgreSQL expects one row in 200 to meet a condition on the stored row alone, and then compares each row of a small table with each entry.
 Where a statement must keep both the list and the stored rows, it takes a full join, as `recordRuleWrites` does, because PostgreSQL never runs one by comparing each row with each entry.
 
 An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
