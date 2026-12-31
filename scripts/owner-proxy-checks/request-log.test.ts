@@ -134,6 +134,13 @@ const dispatchCredentialRoutes = [
   ["POST", "/api/v1/me/agent-tokens", "/api/v1/me/agent-tokens"],
   ["PATCH", `/api/v1/me/agent-tokens/${credentialId}`, "/api/v1/me/agent-tokens/{id}"],
   ["DELETE", `/api/v1/me/agent-tokens/${credentialId}`, "/api/v1/me/agent-tokens/{id}"],
+  ["GET", "/api/v1/me/github-account", "/api/v1/me/github-account"],
+  ["DELETE", "/api/v1/me/github-account", "/api/v1/me/github-account"],
+  [
+    "GET",
+    "/api/v1/repositories/fixture-private-owner/fixture-private-repo/snippet",
+    "/api/v1/repositories/{owner}/{repo}/snippet",
+  ],
   ["GET", "/api/v2/credential-requests", "/api/v2/credential-requests"],
   [
     "PUT",
@@ -154,6 +161,11 @@ const dispatchCredentialRoutes = [
   ["DELETE", `/api/v2/me/agent-tokens/${credentialId}`, "/api/v2/me/agent-tokens/{id}"],
   ["GET", "/api/v2/me/github-account", "/api/v2/me/github-account"],
   ["DELETE", "/api/v2/me/github-account", "/api/v2/me/github-account"],
+  [
+    "GET",
+    "/api/v2/repositories/fixture-private-owner/fixture-private-repo/snippet",
+    "/api/v2/repositories/{owner}/{repo}/snippet",
+  ],
 ] as const;
 
 const brokerCredentialRoutes = [

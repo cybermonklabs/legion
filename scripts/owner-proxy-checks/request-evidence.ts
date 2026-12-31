@@ -66,6 +66,7 @@ const dispatchCredentialEndpoints = new Set([
   "/api/v1/signins",
   "/api/v1/credentials/capabilities",
   "/api/v1/me/agent-tokens",
+  "/api/v1/me/github-account",
   "/api/v2/credential-requests",
   "/api/v2/credential-grants",
   "/api/v2/machine-logins",
@@ -94,6 +95,8 @@ function pathLiterals(path: string) {
 function dispatchCredentialRoute(path: string): Route | undefined {
   const normalized = pathLiterals(path);
   if (dispatchCredentialEndpoints.has(normalized)) return { path: normalized, redactQuery: true };
+  const snippet = /^(\/api\/v[12]\/repositories)\/[^/]+\/[^/]+\/snippet$/.exec(normalized);
+  if (snippet) return { path: `${snippet[1]}/{owner}/{repo}/snippet`, redactQuery: true };
   for (const pattern of dispatchCredentialIdRoutes) {
     const matched = pattern.exec(normalized);
     if (matched) return { path: `${matched[1]}/{id}${matched[2] ?? ""}`, redactQuery: true };
