@@ -16,7 +16,7 @@ token_setup() {
   problem=$(lacking OUTSIDE_SWEEP_FULL_TOKEN_FILE OUTSIDE_TAILNET_DISPATCH_URL)
   [ -n "$problem" ] || [ -r "$OUTSIDE_SWEEP_FULL_TOKEN_FILE" ] ||
     problem="OUTSIDE_SWEEP_FULL_TOKEN_FILE names $OUTSIDE_SWEEP_FULL_TOKEN_FILE, which cannot be read"
-  [ -n "$problem" ] || [ -n "$work" ] || problem='mktemp -d made no scratch directory'
+  [ -n "$problem" ] || [ -n "$work" ] || problem='mktemp -d made no scratch directory, or none in /dev/shm for the sign-ins'
   printf '%s' "$problem"
 }
 

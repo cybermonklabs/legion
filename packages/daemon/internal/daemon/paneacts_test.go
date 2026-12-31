@@ -313,7 +313,6 @@ func TestACloneAsTheDaemonsOwnUserKeepsItsTokenInTheSecretsDirectory(t *testing.
 				}
 				secrets = memory
 			}
-			// The chmod stands for a mount that runs no program.
 			script := `#!/bin/sh
 [ -n "$LEGION_PROVISIONING_TOKEN_FILE" ] || exit 0
 chmod 0600 "$(dirname "$LEGION_PROVISIONING_TOKEN_FILE")/helper"

@@ -107,7 +107,7 @@ approved_version_news() {
 multi_repo_state() {
   MULTIREPO_EVIDENCE_DIR=$watch/kept/work LEGION_E2E_DAEMON_URL=http://daemon.example.test \
     dispatch_token=$(<"$watch/given/token") daemon_token=$(<"$watch/given/token") last_line='state_raw first >/dev/null' lines_run none 'arm_signal_traps cleanup' multi-repo-acceptance.sh \
-    multi-repo-acceptance.sh '^curl_configs=.*mktemp' '^)$\|^printf .*"$daemon_token"' \
+    multi-repo-acceptance.sh '^curl_configs=.*mktemp' '^)$' \
     multi-repo-acceptance.sh '^raw_fetch() {$' '^}$' \
     multi-repo-acceptance.sh '^state_raw() {$' '^}$'
 }

@@ -41,7 +41,8 @@ Each item below names a function, then what it does.
 - `make_state_dir`
 
   makes the daemon's state directory `$state`, mode 0700, whose `secrets` is a link to a private directory of the run in `/dev/shm`:
-  the daemon writes there each pane's GitHub credential, a clone's token and, on the proxy route, the address of the broker's proxy with its password, and a failed run keeps `$state` but never `/dev/shm`
+  the daemon writes there each pane's GitHub credential, a clone's token and, on the proxy route, the address of the broker's proxy with its password, and a failed run keeps `$state` but never `/dev/shm`;
+  the daemon of an older release tree, which `workflow-production.sh` and `multi-task-release.sh` can run, keeps a clone's token directly in `$state` while it clones
 
 - `start_listener`, `start_dispatch [VAR=VALUE…]`
 

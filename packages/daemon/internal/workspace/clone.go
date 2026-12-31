@@ -100,7 +100,6 @@ func newProvisioningCredential(parent, token string) (remote, error) {
 		}, 0, [][2]string{
 			{"credential.helper", ""},
 			{"credential.https://github.com.helper", ""},
-			// Through sh, since the directory can lie on a mount that runs no program (noexec).
 			{"credential.https://github.com.helper", "!sh " + shellprefix.Literal(helper)},
 		}),
 	}, nil

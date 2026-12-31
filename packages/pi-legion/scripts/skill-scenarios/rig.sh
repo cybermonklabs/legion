@@ -1248,7 +1248,9 @@ key_command_file() {
 restore_key_cache() {
   local target
   [ -L "$P/cache" ] || return 0
-  target=$(key_directory "$P/cache") && mkdir -p -m 0700 -- "$target" ||
+  target=$(key_directory "$P/cache") ||
+    fail "$P/cache is a link to a folder that this rig did not make: remove the profile $P and build it again"
+  mkdir -p -m 0700 -- "$target" ||
     fail "could not make the private directory in /dev/shm that $P/cache names for the gateway's key"
 }
 

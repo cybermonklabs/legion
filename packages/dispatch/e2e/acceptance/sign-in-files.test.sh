@@ -25,7 +25,6 @@ driver() {
     STORE_DSN=postgres://127.0.0.1:1/none DISPATCH_E2E_SERVER_BIN="$watch/bin/bun" bash "$here/$1.sh"
 }
 
-# The calls come first, then each address of the driver's own lines.
 lines_run() {
   local script=$1 calls=$2 lines
   shift 2
@@ -90,6 +89,7 @@ outside_agent_tailnet() {
     OUTSIDE_TAILNET_DISPATCH_URL=http://dispatch.example.test OUTSIDE_PEER_AGENT_DIR=$watch/given
   sed 's/^/session=/' "$watch/given/token" >"$watch/given/cookie"
   cp "$watch/given/token" "$watch/given/models.yml"
+  : >"$watch/given/refuse-unsigned"
   stand_in omp <<<'grep -qF -- "$sign_in" "$HOME/.omp/agent/models.yml" && echo signed >>"$watch/calls"'
   lines_run outside-agent-tailnet.sh '. "$here/outside-agent-grants.sh"
      . "$here/outside-agent-peer.sh"
@@ -104,8 +104,7 @@ outside_agent_tailnet() {
 }
 outside_agent_public() {
   stand_in dispatch <<<'cat "$watch/given/token" >"$HOME/.config/legion/login"; curl -H "@$HOME/.config/legion/login" -w "%{http_code}" http://dispatch.example.test | grep -q 200'
-  lines_run outside-agent-public.sh 'mkdir -p "$home/.config/legion"
-     HOME=$home dispatch' \
+  lines_run outside-agent-public.sh 'HOME=$home dispatch' \
     "/^tmux_socket=''/,/^background=''/" '/^nonce=/' '/^secrets=$(/' '/^\[ -z "$secrets" \] || work=/' '/^home=/,/^fi$/'
 }
 

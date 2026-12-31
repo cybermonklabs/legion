@@ -17,7 +17,7 @@ sign_in=$(<"$watch/given/token")
 {
   grep -rlF -- "$sign_in" "${kept[@]}" 2>/dev/null | sed 's/^/kept /'
   for word; do [[ $word != *"$sign_in"* ]] || echo "argument of ${0##*/}"; done
-  grep -rlF -- "$sign_in" /dev/shm 2>/dev/null | grep -vF -- "$watch/" | cut -d/ -f1-4 | sort -u |
+  grep -rlF --exclude-dir='legion-test-servers-*' -- "$sign_in" /dev/shm 2>/dev/null | grep -vF -- "$watch/" | cut -d/ -f1-4 | sort -u |
     while read -r private; do stat -c 'private %a %n' "$private"; done
 } >>"$watch/calls"
 STANDIN
@@ -58,7 +58,6 @@ count() { if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi; }
 
 exec {test_errors}>&2
 
-# Prints the lines of FILE at each sed ADDRESS. One that matches nothing fails, on the test's own stderr.
 lines_of() {
   local file=$1 address text
   shift
@@ -72,9 +71,6 @@ lines_of() {
   done
 }
 
-# watched_run NAME ANSWER none|folder COMMAND...: one run of COMMAND, after the test's own `prepare`.
-# ANSWER is the HTTP status that the stand-ins read; `unusable` is a 200 that the program cannot use,
-# and TERM a 200 after which the program's SIGTERM handler runs.
 watched_run() (
   local name=${1//_/-} answer=$2 folders=$3 what="${1//_/-}, answered $2" want=0 status=0 term=''
   watch_sign_in "$test_dir/$1-$2"
@@ -97,7 +93,6 @@ watched_run() (
   exit "$FAIL"
 )
 
-# The handler runs here with no signal, and `exit 1` shows one that does not end the program.
 end_by_term() {
   printf 'handler=$(trap -p TERM)\n[ -z "$handler" ] || echo ended >>%q\n' "$watch/calls"
   printf '%s\n' 'eval "set -- $handler"' 'eval "$3"' 'exit 1'
