@@ -400,8 +400,8 @@ func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {
 			}
 			orphan := anchoredMark{id: "00000000-0000-4000-8000-0000000000a1", markType: ref.Type,
 				anchor: model.Anchor{MarkID: ref.ID, BlockID: &held, Orphaned: true}}
-			uploaded := uploadAnchors{live: live, target: after}.keptBlock(orphan, false, stands,
-				pmdoc.BlockIDSpans(live, map[string]struct{}{held: {}}))
+			uploaded := uploadAnchors{live: live, target: after}.keptBlock(orphan, map[pmdoc.MarkRef]int{}, stands,
+				blocksHoldingIDs(live, map[string]struct{}{held: {}}))
 
 			for _, path := range []struct {
 				name   string

@@ -30,8 +30,13 @@ import (
 
 func connectPeer(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
 	t.Helper()
+	return connectPeerHolding(t, serverURL, artifactID, login, crdt.New())
+}
+
+func connectPeerHolding(t *testing.T, serverURL, artifactID, login string, doc *crdt.Doc) *docstest.Peer {
+	t.Helper()
 	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID + "?" + schemapage.Query()
-	return docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
+	return docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{login}}, artifactID, doc)
 }
 
 func connectWriter(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
