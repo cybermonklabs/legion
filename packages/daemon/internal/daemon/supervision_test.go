@@ -1339,6 +1339,11 @@ func putClaim(t *testing.T, cfg config.Config, c supervise.Claim) {
 	if _, err := st.AdmitClaim(ctx, c); err != nil {
 		t.Fatalf("put %s: %v", c.Token, err)
 	}
+	if c.Pending != nil {
+		if err := st.PutDelivery(ctx, c.Token, *c.Pending); err != nil {
+			t.Fatalf("put the pending delivery of %s: %v", c.Token, err)
+		}
+	}
 }
 
 func writePrompt(t *testing.T, cfg config.Config, token claim.Token) {
