@@ -1,5 +1,7 @@
 package core
 
+import "context"
+
 type ProjectsDeps struct {
 	// Admins are the deployment's administrators (cmd/dispatch: DISPATCH_ADMINS), each a lowercase
 	// email: one signed in as themselves lists the members and sets a member's kind (members.go),
@@ -14,7 +16,9 @@ type ProjectsDeps struct {
 	// routes admit no caller.
 	AccessAccounts []ServiceSubject
 	// PrivacyStores maps verified service-account pairs to the stores they represent.
-	PrivacyStores PrivacyStores
+	PrivacyStores      PrivacyStores
+	PrivateSwitch      []string
+	AwaitPrivateListed func(ctx context.Context, project string) (visibility string, err error)
 	// ProjectRepositoryReaders are the verified service-account tokens that may read
 	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
 	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; listsServiceAccount). Empty refuses

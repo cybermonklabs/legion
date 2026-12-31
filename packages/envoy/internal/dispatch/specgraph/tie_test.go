@@ -8,13 +8,7 @@ import (
 
 func TestTieCovers(t *testing.T) {
 	t.Parallel()
-	tie, err := NewTie([]string{"p/testdata/**", "go.work", "p/*", "go.work"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"go.work", "p/*", "p/testdata/**"}; !tie.Known || !slices.Equal(tie.Paths, want) {
-		t.Errorf("NewTie = %+v, want known, paths %q", tie, want)
-	}
+	tie := Tie{Paths: []string{"go.work", "p/*", "p/testdata/**"}, Known: true}
 	for path, want := range map[string]bool{
 		"go.work":             true,
 		"p/a.go":              true,
@@ -38,26 +32,26 @@ func TestTieCovers(t *testing.T) {
 	}
 }
 
-func TestNewTieRefusesAnotherForm(t *testing.T) {
+func TestATieOfAnotherFormIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, entry := range []string{"p/*.go", "p/**/x", "", "/abs", "*", "**", "p/", "p//a.go", "./p/a.go", "p/../q", `p\a.go`} {
-		_, err := NewTie([]string{"go.work", entry})
+		err := tiePathsFault([]string{"go.work", entry})
 		if err == nil {
-			t.Errorf("NewTie accepts %q", entry)
+			t.Errorf("tiePathsFault accepts %q", entry)
 			continue
 		}
 		if quoted := `"` + strings.ReplaceAll(entry, `\`, `\\`) + `"`; !strings.Contains(err.Error(), quoted) {
-			t.Errorf("NewTie(%q): %v, want the entry %s named", entry, err, quoted)
+			t.Errorf("tiePathsFault(%q): %v, want the entry %s named", entry, err, quoted)
 		}
 	}
-	if _, err := NewTie(nil); err == nil {
-		t.Error("NewTie accepts a tie of no path")
+	if err := tiePathsFault(nil); err == nil {
+		t.Error("tiePathsFault accepts a tie of no path")
 	}
 }
 
 func TestReadCommitTies(t *testing.T) {
 	t.Parallel()
-	ties, err := ReadCommitTies(strings.NewReader(`{"c1":{"a":["p/**","go.work"],"b":["go.work"]},"c2":{"a":["go.work"]}}`))
+	ties, err := ReadCommitTies(strings.NewReader(`{"c1":{"a":["go.work","p/**","go.work"],"b":["go.work"]},"c2":{"a":["go.work"]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
