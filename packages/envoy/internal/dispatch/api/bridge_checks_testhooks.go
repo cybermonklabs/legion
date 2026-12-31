@@ -44,8 +44,6 @@ func ServerCheckStatesScheduleForTest(v *server) *core.CheckStatesSchedule {
 
 var ServerCiReadBoundForTest = (*server).CiReadBound
 
-var ServerDeriveCIResultsForTest = (*server).DeriveCIResults
-
 var ServerReadCIRunsForTest = (*server).ReadCIRuns
 
 func ServerRecordSpecCheckResultFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {

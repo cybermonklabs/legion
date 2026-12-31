@@ -11,7 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const CiMapCommit = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+const (
+	CiMapRace   = "go / race"
+	CiMapCommit = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+)
 
 func StoreCIChecksMap(t *testing.T, database *store.Store, repo, commit string, appID *int64, apps map[string]int64, checks map[string][]string) {
 	t.Helper()

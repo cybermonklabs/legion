@@ -825,8 +825,6 @@ const parityRepo = "acme/widgets"
 
 const parityLinkedRepo = "acme/tools"
 
-const parityParentRepo = "acme-upstream/widgets"
-
 const behindHeadCommit = "7777777777777777777777777777777777777777"
 
 const (
@@ -1084,7 +1082,7 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 		}
 		parent := ""
 		if repoOf(r) == parityRepo {
-			parent = fmt.Sprintf(`,"fork":true,"parent":{"full_name":%q}`, parityParentRepo)
+			parent = fmt.Sprintf(`,"fork":true,"parent":{"full_name":%q}`, apitest.ParityParentRepo)
 		}
 		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"%s}`, apitest.TestRepositoryIDOf(repoOf(r)), repoOf(r), parent)
 	})
@@ -1242,14 +1240,6 @@ func parityLinkedPull(number int, head, base, mergeCommit string) string {
 		%s,"updated_at":"2026-11-14T00:00:00Z",
 		"head":{"ref":"work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q}}]`,
 		number, parityLinkedRepo, number, state, head, parityLinkedRepo, base)
-}
-
-func parityParentPull(number int, head, issueKey string) string {
-	baseID, pullID := apitest.TestPullIDs(parityParentRepo, number)
-	return fmt.Sprintf(`[{"id":%d,"number":%d,"title":"Fix the popup","body":"","html_url":"https://github.com/%s/pull/%d",
-		"state":"open","merged":false,"updated_at":"2026-12-10T05:13:17Z",
-		"head":{"ref":%q,"sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
-		pullID, number, parityParentRepo, number, issueKey+"-fix", head, apitest.TestRepositoryIDOf(parityRepo), parityRepo, baseID, parityParentRepo)
 }
 
 type parityStack struct {
@@ -1640,8 +1630,8 @@ func storeParityParentHead(t *testing.T, database *store.Store, number int, sha,
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, read_via)
 		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5, $6)
-	`, parityParentRepo, number, sha, issueKey, learned, parityRepo); err != nil {
-		t.Fatalf("store the head of %s#%d: %v", parityParentRepo, number, err)
+	`, apitest.ParityParentRepo, number, sha, issueKey, learned, parityRepo); err != nil {
+		t.Fatalf("store the head of %s#%d: %v", apitest.ParityParentRepo, number, err)
 	}
 }
 

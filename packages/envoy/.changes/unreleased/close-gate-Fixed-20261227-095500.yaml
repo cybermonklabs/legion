@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Where its checks decide the close of an issue with a merged pull request, Dispatch
+  decides them a second time over what it has stored before it closes the issue. A live
+  answer of GitHub that Dispatch should have stored and did not can no longer close it,
+  except whether one commit holds another, which cannot change. What the checks never read
+  from storage, such as the default branch, still comes from the live read. A PATCH, a
+  status change, an issue-state PUT and the verified POST /close store what the checks
+  need first, and answer 503 ISSUE_CHECKS_CHANGED when Dispatch cannot confirm the checks
+  against what it has stored. The close can be sent again, a verified POST /close at the
+  revision that the issue has then.
+time: 2026-12-27T09:55:00Z
+custom:
+  Issue: INFRA-8661

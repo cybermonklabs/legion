@@ -33,6 +33,8 @@ type HandoffBodyForTest = handoffBody
 
 type HandoffV2ForTest = handoffV2
 
+type IndexedCheckForTest = indexedCheck
+
 func IssueBlockActorsForTest(v *IssueBlock) core.ActorDecodeCache { return v.actors }
 
 var IssueBlocksStatementAtCutForTest = issueBlocksStatementAtCut

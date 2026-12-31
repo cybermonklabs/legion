@@ -1,0 +1,195 @@
+//go:build testhooks
+
+package issues_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+const exactCloseLater = "4e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+
+type exactCloseRig struct {
+	handler       http.Handler
+	database      *store.Store
+	served        *api.ServerForTest
+	issue         string
+	github        *githubtest.Counter
+	head          *atomic.Pointer[string]
+	moves, unread *atomic.Bool
+	refAsks       *atomic.Int64
+}
+
+func newExactCloseRig(t *testing.T) exactCloseRig {
+	t.Helper()
+	merge := apitest.MergeCommit
+	rig := exactCloseRig{head: &atomic.Pointer[string]{}, moves: &atomic.Bool{}, unread: &atomic.Bool{}, refAsks: &atomic.Int64{}}
+	rig.head.Store(&merge)
+	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+		func(base, head string) (int, string) {
+			if base == "main" || base == exactCloseLater && head == apitest.MergeCommit {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		},
+		apitest.GitHubRoute{Pattern: "GET /repos/" + apitest.CloseCheckRepo, Handler: func(w http.ResponseWriter, _ *http.Request) {
+			if rig.unread.Load() {
+				w.WriteHeader(http.StatusBadGateway)
+				fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+				return
+			}
+			fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, apitest.TestRepositoryIDOf(apitest.CloseCheckRepo), apitest.CloseCheckRepo)
+		}},
+		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/git/ref/heads/{branch}", Handler: func(w http.ResponseWriter, r *http.Request) {
+			if rig.refAsks.Add(1) == 2 && rig.moves.Load() {
+				moved := apitest.NewHeadCommit
+				rig.head.Store(&moved)
+			}
+			fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+r.PathValue("branch"), *rig.head.Load())
+		}})
+	rig.github = github
+	rig.handler, rig.database, _, rig.served = testserver.NewRegisteredTestServer(t, options)
+	rig.issue = testserver.IssueInRepository(t, rig.handler, "CLOSE", apitest.CloseCheckRepo, "A merged issue whose recovery the exact branch proves").Key
+	apitest.CloseCheckDocument(t, rig.handler, rig.issue,
+		":::check{#k1 when=\"default_branch\"}\nThe trunk builds.\n:::\n\n"+apitest.CiCheckBlock("k9", `when="after_merge"`))
+	apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 31, apitest.HeadCommit, rig.issue, "main", apitest.MergeCommit)
+	apitest.VerifyFixturePullRepository(t, rig.database, apitest.CloseCheckRepo, 31)
+	closeCheckRefuseWrites(t, rig.database, "commit_holds", "true")
+	fail := apitest.RecordBranchResultAsPerson(t, rig.handler, rig.issue, "alice",
+		apitest.ResultBody("k1", "fail", apitest.MergeCommit, map[string]any{"failed": 1, "run_branch": "main"}))
+	pass := apitest.RecordBranchResultAsPerson(t, rig.handler, rig.issue, "bob",
+		apitest.ResultBody("k1", "pass", apitest.MergeCommit, map[string]any{"run_branch": "main"}))
+	apitest.WantStatus(t, "say that the pass supersedes the fail", apitest.DispatchRequest(t, rig.handler, http.MethodPut,
+		"/api/v2/results/"+pass.ID+"/supersession", apitest.SupersessionBody(fail.ID, "The repaired environment passed."), "alice"), http.StatusOK)
+	testserver.RecordAfterMerge(t, rig.handler, rig.issue, "k9", "tester", "pass", exactCloseLater)
+	results := apitest.ReadResults(t, rig.handler, rig.issue)
+	for _, check := range []string{"k1", "k9"} {
+		if stands := apitest.CheckOf(t, results, check).PassStands; stands.Answer != model.PassStandsYes {
+			t.Fatalf("before the close %s stands %+v, want yes", check, stands)
+		}
+	}
+	testserver.AwaitBackgroundWrites(t, rig.served)
+	testserver.AwaitSettledDocuments(t, rig.database)
+	apitest.SeedExec(t, rig.database, "forget the branch answers the reads before the close stored", `delete from branch_commits`)
+	(*api.ServerBranchesForTest(rig.served)) = delivery.Branches{}
+	testserver.ForgetCommitPullReads(t, rig.served)
+	rig.refAsks.Store(0)
+	return rig
+}
+
+func (rig exactCloseRig) verifiedClose(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/close",
+		map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, rig.database, rig.issue)}, "alice")
+}
+
+// A close that a schema install overtakes at its confirmation sends GitHub the requests of the same
+// close undisturbed, no more and no fewer: whether its checks pass or a lookup of them failed.
+// A verified close that its first read refuses confirms nothing again, so no install meets it there.
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestACloseAnInstallOvertakesAsksGitHubNothingTwice(t *testing.T) {
+	const (
+		repository = "GET /repos/" + apitest.CloseCheckRepo
+		exact      = repository + "/git/ref/heads/main"
+		hold       = repository + "/compare/" + exactCloseLater + "..." + apitest.MergeCommit
+	)
+	closes := map[string]func(*testing.T, exactCloseRig) *httptest.ResponseRecorder{
+		"verified": func(t *testing.T, rig exactCloseRig) *httptest.ResponseRecorder { return rig.verifiedClose(t) },
+	}
+	for _, path := range closeRequestPaths {
+		closes[path.name] = func(t *testing.T, rig exactCloseRig) *httptest.ResponseRecorder {
+			return closeRequestClose(t, rig.handler, rig.issue, path)
+		}
+	}
+	closeAsking := func(t *testing.T, request func(*testing.T, exactCloseRig) *httptest.ResponseRecorder, unread bool, installs ...pmdoc.BlockSchema) (status int, asked []string) {
+		t.Helper()
+		pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+		rig := newExactCloseRig(t)
+		rig.unread.Store(unread)
+		var confirmations atomic.Int64
+		(*api.ServerCloseConfirmingForTest(rig.served)) = func(context.Context, string) func() {
+			if at := int(confirmations.Add(1)); at <= len(installs) {
+				if err := pmdoc.Install(installs[at-1]); err != nil {
+					t.Errorf("install a schema while the close confirms its read: %v", err)
+				}
+			}
+			return nil
+		}
+		before := len(rig.github.Requests())
+		response := request(t, rig)
+		testserver.AwaitBackgroundWrites(t, rig.served)
+		for _, request := range rig.github.Requests()[before:] {
+			asked = append(asked, request.Method+" "+request.Path)
+		}
+		slices.Sort(asked)
+		if got := int(confirmations.Load()); got <= len(installs) {
+			t.Fatalf("the close confirmed %d reads, want one more after its %d installs: %d %s", got, len(installs), response.Code, response.Body)
+		}
+		return response.Code, asked
+	}
+	for name, request := range closes {
+		for _, lookups := range []struct {
+			name   string
+			unread bool
+			asks   []string
+		}{
+			{name: "every lookup answers", asks: []string{repository, exact, hold}},
+			{name: "the repository's lookup fails", unread: true, asks: []string{repository}},
+		} {
+			if name == "verified" && lookups.unread {
+				continue
+			}
+			t.Run(name+", "+lookups.name, func(t *testing.T) {
+				var want, got int
+				var once, repeated []string
+				t.Run("no install", func(t *testing.T) { want, once = closeAsking(t, request, lookups.unread) })
+				t.Run("an install at its confirmation", func(t *testing.T) {
+					got, repeated = closeAsking(t, request, lookups.unread, pmdoctest.CalloutKindCreatableSince(t, 1))
+				})
+				for _, ask := range lookups.asks {
+					if !slices.Contains(once, ask) {
+						t.Fatalf("the undisturbed close asked GitHub for %v, want %s among them", once, ask)
+					}
+				}
+				if closed := want == http.StatusOK; closed == lookups.unread || got != want {
+					t.Errorf("the undisturbed close answered %d and the overtaken one %d, want one answer that closes the issue only where every lookup answers", want, got)
+				}
+				if !slices.Equal(repeated, once) {
+					t.Errorf("the overtaken close asked GitHub for\n%s\nand the undisturbed one for\n%s", strings.Join(repeated, "\n"), strings.Join(once, "\n"))
+				}
+			})
+		}
+	}
+}
+
+func TestAVerifiedCloseDecidesAgainAfterItsExactBranchMovedAtTheConfirmation(t *testing.T) {
+	t.Parallel()
+	rig := newExactCloseRig(t)
+	rig.moves.Store(true)
+	response := rig.verifiedClose(t)
+	testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, "k1")
+	if asks := rig.refAsks.Load(); asks < 3 {
+		t.Errorf("the close asked GitHub for the head of main %d times, want its read, its confirmation and a read again", asks)
+	}
+	apitest.CloseCheckStatus(t, rig.database, rig.issue, "triage", false)
+}

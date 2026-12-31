@@ -105,7 +105,7 @@ type issueFoldCLI struct {
 	child, target string
 	home          string
 	credentialEnv []string
-	close         testserver.CloseRig
+	close         testserver.VerifiedCloseRig
 	mu            sync.Mutex
 	dropReplies   bool
 	patches       []cliFoldPatch
@@ -128,7 +128,7 @@ func newIssueFoldCLI(t *testing.T) *issueFoldCLI {
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	fixture.child = rig.Issue(t, nil, parent, "testing")
 	fixture.target = rig.Issue(t, nil, "", "in_progress")
-	fixture.close = testserver.CloseRig{RouteTour: &testserver.RouteTour{Database: rig.Database, Served: rig.Served}, Issue: fixture.child}
+	fixture.close = testserver.VerifiedCloseRig{RouteTour: &testserver.RouteTour{Database: rig.Database, Served: rig.Served}, Issue: fixture.child}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

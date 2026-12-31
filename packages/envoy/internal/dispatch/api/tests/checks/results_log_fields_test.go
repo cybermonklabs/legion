@@ -218,7 +218,7 @@ func withMergedHead(base, merge string, plant failedReadPlant) failedReadPlant {
 
 func withLanding(plant failedReadPlant) failedReadPlant {
 	return withMergedHead("integration/x", apitest.IntegrationCommit, func(t *testing.T, rig failedReadRig) planted {
-		writeKnownBranchLanding(t, rig.database, 143, "integration/x", "main", apitest.StrayCommit, apitest.MergeCommit)
+		apitest.WriteKnownBranchLanding(t, rig.database, 143, "integration/x", "main", apitest.StrayCommit, apitest.MergeCommit)
 		return plant(t, rig)
 	})
 }

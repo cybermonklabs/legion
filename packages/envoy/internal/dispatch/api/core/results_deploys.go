@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -71,13 +70,14 @@ func (c *ComparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 	if scope := ciRepoScope(check); scope != "" {
 		repo, commitRepo = &scope, &scope
 	}
-	if c.deploys == nil {
-		c.deploys = map[string]currentDeploysAnswer{}
+	if c.Deploys == nil {
+		c.Deploys = map[string]currentDeploysAnswer{}
 	}
-	answer, held := c.deploys[*repo]
+	c.asked.deploy(*repo)
+	answer, held := c.Deploys[*repo]
 	if !held {
-		answer.deploys, answer.err = delivery.CurrentDeploys(ctx, c.server.Deps.Store.Pool, *repo)
-		c.deploys[*repo] = answer
+		answer = c.facts.Deploys(ctx, *repo)
+		c.Deploys[*repo] = answer
 	}
 	if answer.err != nil {
 		compared.deployReason = "read_failed"

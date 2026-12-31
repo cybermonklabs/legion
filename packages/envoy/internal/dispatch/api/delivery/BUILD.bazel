@@ -34,6 +34,7 @@ go_library(
         "merge_window_tail.go",
         "results_ci.go",
         "results_deploys.go",
+        "results_rows.go",
         "route_api_v1_ci-reconcile_passes+get.go",
         "route_api_v1_deploys+get.go",
         "route_api_v1_deploys+post.go",

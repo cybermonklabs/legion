@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-func closeRigOnALiveDefaultBranchCheck(t *testing.T) testserver.CloseRig {
+func closeRigOnALiveDefaultBranchCheck(t *testing.T) testserver.VerifiedCloseRig {
 	t.Helper()
 	rig := testserver.NewCloseRig(t, "VCLI")
 	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
@@ -54,12 +54,12 @@ func TestAVerifiedCloseAnInstallOvertakesReadsItsChecksAgain(t *testing.T) {
 func TestAStatusCloseAnInstallOvertakesReadsItsChecksAgain(t *testing.T) {
 	for _, write := range []struct {
 		name  string
-		close func(t *testing.T, rig testserver.CloseRig) *httptest.ResponseRecorder
+		close func(t *testing.T, rig testserver.VerifiedCloseRig) *httptest.ResponseRecorder
 	}{
-		{"the status of an issue edit", func(t *testing.T, rig testserver.CloseRig) *httptest.ResponseRecorder {
+		{"the status of an issue edit", func(t *testing.T, rig testserver.VerifiedCloseRig) *httptest.ResponseRecorder {
 			return closeCheckPatch(t, rig.Handler, rig.Issue, "done")
 		}},
-		{"the state with a reason", func(t *testing.T, rig testserver.CloseRig) *httptest.ResponseRecorder {
+		{"the state with a reason", func(t *testing.T, rig testserver.VerifiedCloseRig) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(rig.Issue),
 				map[string]any{"state": "done", "reason": "Delivered."}, "alice")
 		}},

@@ -10,6 +10,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -112,9 +113,11 @@ type CiHeadKeyForTest = ciHeadKey
 
 var CiHeadKeyOfForTest = ciHeadKeyOf
 
-func CiHeadReadByIDForTest(v *ciHeadRead) map[int64]*CiRun { return v.byID }
+func CiListingErrForTest(v *ciListing) error { return v.err }
 
-func CiHeadReadErrForTest(v *ciHeadRead) error { return v.err }
+func CiListingListedForTest(v *ciListing) []*CiRun { return v.listed }
+
+func CiListingRunsForTest(v *ciListing) []cichecks.Run { return v.runs }
 
 var CiListsUnheldSuiteForTest = ciListsUnheldSuite
 
@@ -165,6 +168,8 @@ type CiRunFieldsForTest struct {
 
 type CiRunForTest = CiRun
 
+func CiRunIDForTest(v *CiRun) int64 { return v.id }
+
 func CiRunNameForTest(v *CiRun) string { return v.name }
 
 var CiSelectForTest = CiSelect
@@ -192,6 +197,8 @@ var ComparisonReaderAfterMergeInForTest = (*ComparisonReader).afterMergeIn
 var ComparisonReaderLearnForTest = (*ComparisonReader).learn
 
 var ComparisonReaderMergeOnForTest = (*ComparisonReader).mergeOn
+
+var DeriveCIResultsForTest = deriveCIResults
 
 var EqualCheckWordsForTest = EqualCheckWords
 
@@ -314,6 +321,8 @@ var SubjectStateForTest = SubjectState
 var ValidDeliveryForTest = ValidDelivery
 
 var ValidMessageUrgencyForTest = validMessageUrgency
+
+var VerificationDocumentOfReadQueryForTest = verificationDocumentOfReadQuery
 
 func LiveCloseChecksForTest(ctx context.Context, q Queryer, documents docs.API, artifactID string) ([]displaymodel.CheckBlock, error) {
 	projection, err := liveVerification(ctx, documents, artifactID)

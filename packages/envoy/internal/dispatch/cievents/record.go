@@ -485,18 +485,21 @@ func readGaveUp(ctx context.Context, q store.Queryer, asked askedHeads, records 
 		return err
 	}
 	for i := range records {
-		record := &records[i]
-		for _, row := range owed[i] {
-			gap := Gap{SuiteID: row.suite, Name: row.name, Reason: GapRepairGaveUp, FromStatus: row.kind == contracts.GithubStatusKind}
-			if row.kind == contracts.GithubCheckRun {
-				if at := slices.IndexFunc(record.held, func(run headRunRow) bool { return run.ID == row.id && !run.Stub && run.Name != "" }); at >= 0 {
-					gap.SuiteID, gap.Name = record.held[at].CheckSuiteID, record.held[at].Name
-				}
-			}
-			record.Missing = append(record.Missing, gap)
-		}
+		records[i].addGaveUp(owed[i])
 	}
 	return nil
+}
+
+func (r *headRecord) addGaveUp(owed []gaveUpRow) {
+	for _, row := range owed {
+		gap := Gap{SuiteID: row.suite, Name: row.name, Reason: GapRepairGaveUp, FromStatus: row.kind == contracts.GithubStatusKind}
+		if row.kind == contracts.GithubCheckRun {
+			if at := slices.IndexFunc(r.held, func(run headRunRow) bool { return run.ID == row.id && !run.Stub && run.Name != "" }); at >= 0 {
+				gap.SuiteID, gap.Name = r.held[at].CheckSuiteID, r.held[at].Name
+			}
+		}
+		r.Missing = append(r.Missing, gap)
+	}
 }
 
 func readSuites(ctx context.Context, q store.Queryer, asked askedHeads, records []headRecord) error {
@@ -526,10 +529,7 @@ func readSuites(ctx context.Context, q store.Queryer, asked askedHeads, records 
 			return err
 		}
 	}
-	bySuite := map[int64][]attemptRow{}
-	for _, a := range attempts {
-		bySuite[a.CheckSuiteID] = append(bySuite[a.CheckSuiteID], a)
-	}
+	bySuite := attemptsBySuite(attempts)
 	var cut []Suite
 	for i := range records {
 		record := &records[i]
@@ -548,6 +548,14 @@ func readSuites(ctx context.Context, q store.Queryer, asked askedHeads, records 
 		records[i].addSuiteGaps(bySuite, whole)
 	}
 	return nil
+}
+
+func attemptsBySuite(attempts []attemptRow) map[int64][]attemptRow {
+	bySuite := map[int64][]attemptRow{}
+	for _, a := range attempts {
+		bySuite[a.CheckSuiteID] = append(bySuite[a.CheckSuiteID], a)
+	}
+	return bySuite
 }
 
 func (r *headRecord) addSuites(suites []heldSuite, bySuite map[int64][]attemptRow) {

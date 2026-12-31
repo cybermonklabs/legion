@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,81 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-const (
-	mergedOrderF70 = "7070707070707070707070707070707070707070"
-	mergedOrderF71 = "7171717171717171717171717171717171717171"
-	mergedOrderM70 = "a070a070a070a070a070a070a070a070a070a070"
-	mergedOrderM71 = "a071a071a071a071a071a071a071a071a071a071"
-	mergedOrderT1  = "2026-11-20T11:00:00Z"
-	mergedOrderT2  = "2026-11-20T12:00:00Z"
-)
-
 var mergedOrderVerification = apitest.CiCheckBlock("c1", apitest.CiCheckKept) + "\n" + apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)
-
-type mergedOrderPulls struct {
-	mu    sync.Mutex
-	pulls map[string]map[string]any
-}
-
-func (p *mergedOrderPulls) Set(number int, pull map[string]any) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pulls[fmt.Sprint(number)] = pull
-}
-
-func (p *mergedOrderPulls) Serve(w http.ResponseWriter, r *http.Request) {
-	p.mu.Lock()
-	pull, held := p.pulls[r.PathValue("number")]
-	p.mu.Unlock()
-	if !held {
-		w.WriteHeader(http.StatusNotFound)
-		fmt.Fprint(w, `{"message":"Not Found"}`)
-		return
-	}
-	body, err := json.Marshal(pull)
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	_, _ = w.Write(body)
-}
-
-func mergedPull(issue string, number int, head, merge, mergedAt string) map[string]any {
-	const repo = "acme/widgets"
-	repositoryID, pullID := apitest.TestPullIDs(repo, number)
-	repository := map[string]any{"id": repositoryID, "full_name": repo}
-	return map[string]any{
-		"id": pullID, "number": number, "title": issue + ": a change", "body": "",
-		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
-		"user":     map[string]any{"login": "alice"}, "labels": []any{},
-		"state": "closed", "merged": true, "merged_at": mergedAt, "merge_commit_sha": merge,
-		"created_at": "2026-11-20T09:00:00Z", "updated_at": mergedAt,
-		"head": map[string]any{"ref": "legion/" + issue, "sha": head, "repo": repository},
-		"base": map[string]any{"ref": "main", "repo": repository},
-	}
-}
-
-func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head, issueKey string) {
-	t.Helper()
-	attributed := issueKey
-	if err := delivery.UpsertPullRequestHead(context.Background(), database.Pool, nil, apitest.WithTestPullIDs(delivery.PullRequestHead{
-		Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: "legion/" + issueKey,
-		BaseRef: "main", State: "merged", IssueKey: &attributed, AttributionSource: "title",
-		AttributionComplete: true, Title: issueKey + ": a change",
-		URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
-	})); err != nil {
-		t.Fatalf("store the merge of acme/widgets#%d: %v", number, err)
-	}
-	if _, err := database.Pool.Exec(context.Background(),
-		`update pull_request_heads set attribution_rule = $3 where repo = $1 and number = $2`,
-		"acme/widgets", number, delivery.AttributionRuleVersion-1); err != nil {
-		t.Fatalf("judge acme/widgets#%d by the rule before this build's: %v", number, err)
-	}
-}
 
 type mergedOrderRig struct {
 	handler http.Handler
@@ -100,7 +28,7 @@ type mergedOrderRig struct {
 
 func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	t.Helper()
-	pulls := &mergedOrderPulls{pulls: map[string]map[string]any{}}
+	pulls := &apitest.MergedOrderPulls{Pulls: map[string]map[string]any{}}
 	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
 		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}", Handler: pulls.Serve},
@@ -111,14 +39,14 @@ func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RESMO", "acme/widgets", "Two merges").Key
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", mergedOrderVerification)
-	pulls.Set(71, mergedPull(issue, 71, mergedOrderF71, mergedOrderM71, mergedOrderT1))
+	pulls.Set(71, apitest.MergedPull(issue, 71, apitest.MergedOrderF71, apitest.MergedOrderM71, apitest.MergedOrderT1))
 	if !seventyGone {
-		pulls.Set(70, mergedPull(issue, 70, mergedOrderF70, mergedOrderM70, mergedOrderT2))
+		pulls.Set(70, apitest.MergedPull(issue, 70, apitest.MergedOrderF70, apitest.MergedOrderM70, apitest.MergedOrderT2))
 	}
-	writeMergeWithNoTime(t, database, 70, mergedOrderF70, issue)
-	writeMergeWithNoTime(t, database, 71, mergedOrderF71, issue)
-	apitest.DeliverCIRuns(t, options.CiRecord, "acme/widgets", mergedOrderF70, []map[string]any{apitest.CompletedRun(170, apitest.CiCheckRun, "success")})
-	apitest.DeliverCIRuns(t, options.CiRecord, "acme/widgets", mergedOrderF71, []map[string]any{apitest.CompletedRun(171, apitest.CiCheckRun, "success")})
+	apitest.WriteMergeWithNoTime(t, database, 70, apitest.MergedOrderF70, issue)
+	apitest.WriteMergeWithNoTime(t, database, 71, apitest.MergedOrderF71, issue)
+	apitest.DeliverCIRuns(t, options.CiRecord, "acme/widgets", apitest.MergedOrderF70, []map[string]any{apitest.CompletedRun(170, apitest.CiCheckRun, "success")})
+	apitest.DeliverCIRuns(t, options.CiRecord, "acme/widgets", apitest.MergedOrderF71, []map[string]any{apitest.CompletedRun(171, apitest.CiCheckRun, "success")})
 	return mergedOrderRig{handler: handler, github: github, issue: issue}
 }
 
@@ -174,8 +102,8 @@ func TestTheNewestMergedSubjectIsTheLastToMerge(t *testing.T) {
 	t.Parallel()
 	rig := newMergedOrderRig(t, false)
 	k1 := rig.Read(t)["k1"]
-	if subjects := k1.PassStands.Subjects; len(subjects) != 1 || subjects[0].Basis.Commit != mergedOrderF70 {
-		t.Fatalf("k1's subjects are %+v, want #70's final head %s alone: #70 merged last", subjects, mergedOrderF70)
+	if subjects := k1.PassStands.Subjects; len(subjects) != 1 || subjects[0].Basis.Commit != apitest.MergedOrderF70 {
+		t.Fatalf("k1's subjects are %+v, want #70's final head %s alone: #70 merged last", subjects, apitest.MergedOrderF70)
 	}
 }
 
@@ -183,8 +111,8 @@ func TestTheCIReadWithNoOpenHeadReadsTheLastToMerge(t *testing.T) {
 	t.Parallel()
 	rig := newMergedOrderRig(t, false)
 	c1 := rig.Read(t)["c1"]
-	if commit := c1.CI["commit"]; commit != mergedOrderF70 {
-		t.Fatalf("c1's read is %v, want the read at #70's final head %s: #70 merged last", c1.CI, mergedOrderF70)
+	if commit := c1.CI["commit"]; commit != apitest.MergedOrderF70 {
+		t.Fatalf("c1's read is %v, want the read at #70's final head %s: #70 merged last", c1.CI, apitest.MergedOrderF70)
 	}
 	if len(c1.Results) != 1 || c1.Results[0].ID != "ci-run:170" {
 		t.Fatalf("c1 holds the results %+v, want ci-run:170 of #70's head alone: #71's head is not read", c1.Results)
@@ -209,8 +137,8 @@ func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 				merged[*basis.PullRequest] = basis.Commit
 			}
 		}
-		if len(k1.ComparedWith) != 2 || merged[70] != mergedOrderF70 || merged[71] != mergedOrderF71 {
-			t.Fatalf("k1 compares with %+v, want the merged heads of #70 (%s) and #71 (%s)", k1.ComparedWith, mergedOrderF70, mergedOrderF71)
+		if len(k1.ComparedWith) != 2 || merged[70] != apitest.MergedOrderF70 || merged[71] != apitest.MergedOrderF71 {
+			t.Fatalf("k1 compares with %+v, want the merged heads of #70 (%s) and #71 (%s)", k1.ComparedWith, apitest.MergedOrderF70, apitest.MergedOrderF71)
 		}
 		c1 := checks["c1"]
 		if c1.CI["state"] != "unread" || c1.CI["case"] != "read_failed" || c1.PassStands.Answer != "unknown" || c1.PassStands.Reason != "read_failed" {
@@ -225,7 +153,7 @@ func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 	t.Run("a pass at the older merged head", func(t *testing.T) {
 		t.Parallel()
 		rig := newMergedOrderRig(t, true)
-		recorded := testserver.RecordResult(t, rig.handler, rig.issue, apitest.ResultBody("k1", "pass", mergedOrderF71, map[string]any{"role": "tester"}))
+		recorded := testserver.RecordResult(t, rig.handler, rig.issue, apitest.ResultBody("k1", "pass", apitest.MergedOrderF71, map[string]any{"role": "tester"}))
 		if recorded.Code != http.StatusCreated {
 			t.Fatalf("the tester's pass of k1 at #71's head: status=%d body=%s", recorded.Code, recorded.Body.String())
 		}
@@ -252,8 +180,8 @@ func newMergeOrderBranchRig(t *testing.T) (*testserver.AfterMergeRig, string) {
 	t.Helper()
 	rig := testserver.NewAfterMergeRig(t)
 	issue := rig.Issue(t, "Two merges into main", mergeOrderBranchChecks)
-	rig.Github.SetPull(5, apitest.AfterMergePull(issue, 5, mergeOrderF5, "legion/"+issue, "main", mergeOrderM5, mergedOrderT2), 0)
-	rig.Github.SetPull(6, apitest.AfterMergePull(issue, 6, mergeOrderF6, "legion/"+issue, "main", mergeOrderM6, mergedOrderT1), 0)
+	rig.Github.SetPull(5, apitest.AfterMergePull(issue, 5, mergeOrderF5, "legion/"+issue, "main", mergeOrderM5, apitest.MergedOrderT2), 0)
+	rig.Github.SetPull(6, apitest.AfterMergePull(issue, 6, mergeOrderF6, "legion/"+issue, "main", mergeOrderM6, apitest.MergedOrderT1), 0)
 	rig.Github.Carry("main", mergeOrderP)
 	rig.Github.Hold(mergeOrderM6, mergeOrderP)
 	return rig, issue
@@ -271,8 +199,8 @@ func wantMergeNotKnown(t *testing.T, what string, a1 apitest.AfterMergeCheck, pa
 func TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
-	writeMergeWithNoTime(t, rig.Database, 5, mergeOrderF5, issue)
-	writeMergeWithNoTime(t, rig.Database, 6, mergeOrderF6, issue)
+	apitest.WriteMergeWithNoTime(t, rig.Database, 5, mergeOrderF5, issue)
+	apitest.WriteMergeWithNoTime(t, rig.Database, 6, mergeOrderF6, issue)
 	pass := rig.Record(t, issue, "a1", "tester", "pass", mergeOrderP)
 	a1 := rig.Read(t, issue)["a1"]
 	apitest.WantBases(t, "two merges with no time", a1, apitest.BranchBasis("main", mergeOrderM5))
@@ -285,8 +213,8 @@ func TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged(t *testing.T) {
 func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
-	writeMergeWithNoTime(t, rig.Database, 5, mergeOrderF5, issue)
-	sixMerged, err := time.Parse(time.RFC3339, mergedOrderT1)
+	apitest.WriteMergeWithNoTime(t, rig.Database, 5, mergeOrderF5, issue)
+	sixMerged, err := time.Parse(time.RFC3339, apitest.MergedOrderT1)
 	if err != nil {
 		t.Fatalf("read #6's time of merge: %v", err)
 	}
@@ -412,7 +340,7 @@ func TestResultsSelectionFollowsAJoinerLearnedByRefreshingTheInput(t *testing.T)
 					apitest.WriteHeadOnBase(t, rig.Database, repo, 1360, apitest.IntegrationCommit, "open", "", "main")
 				}
 				rig.Github.SetPull(1358, apitest.AfterMergePull(issue, 1358, apitest.HeadCommit, "legion/"+issue,
-					"main", apitest.IntegrationCommit, mergedOrderT1), 0)
+					"main", apitest.IntegrationCommit, apitest.MergedOrderT1), 0)
 
 				reader := api.NewComparisonReaderForTest(rig.Served, core.NoCommitNamedForTest, false, nil)
 				var got core.MergeAnswerForTest
@@ -462,8 +390,8 @@ func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
 	rig.Github.SetPull(5, nil, http.StatusBadGateway)
-	writeMergeWithNoTime(t, rig.Database, 5, mergeOrderF5, issue)
-	writeMergeWithNoTime(t, rig.Database, 6, mergeOrderF6, issue)
+	apitest.WriteMergeWithNoTime(t, rig.Database, 5, mergeOrderF5, issue)
+	apitest.WriteMergeWithNoTime(t, rig.Database, 6, mergeOrderF6, issue)
 	pass := rig.Record(t, issue, "a1", "tester", "pass", mergeOrderP)
 	wantMergeNotKnown(t, "#5's time cannot be read", rig.Read(t, issue)["a1"], pass)
 }
@@ -471,8 +399,8 @@ func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {
 func TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
-	writeMergeWithNoTime(t, rig.Database, 5, mergeOrderF5, issue)
-	writeMergeWithNoTime(t, rig.Database, 6, mergeOrderF6, issue)
+	apitest.WriteMergeWithNoTime(t, rig.Database, 5, mergeOrderF5, issue)
+	apitest.WriteMergeWithNoTime(t, rig.Database, 6, mergeOrderF6, issue)
 	if err := delivery.MarkPullRequestHeadChecked(context.Background(), rig.Database.Pool, "acme/widgets", 5, 0, time.Now()); err != nil {
 		t.Fatalf("stamp #5 at this build's rule: %v", err)
 	}

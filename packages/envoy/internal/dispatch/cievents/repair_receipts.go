@@ -80,16 +80,15 @@ type receiptDebt struct {
 
 func applyReceiptGaps(records []headRecord) {
 	for i := range records {
-		record := &records[i]
-		for j, name := range record.lane.receiptContexts {
-			record.Missing = append(record.Missing, Gap{
-				Name:       name,
-				Reason:     GapCICopyNotApplied,
-				FromStatus: record.lane.receiptFromStatus[j],
-			})
-			if name != "" {
-				record.Statuses = slices.DeleteFunc(record.Statuses, func(st cievidence.Status) bool { return st.Context == name })
-			}
+		records[i].addReceiptGaps()
+	}
+}
+
+func (r *headRecord) addReceiptGaps() {
+	for i, name := range r.lane.receiptContexts {
+		r.Missing = append(r.Missing, Gap{Name: name, Reason: GapCICopyNotApplied, FromStatus: r.lane.receiptFromStatus[i]})
+		if name != "" {
+			r.Statuses = slices.DeleteFunc(r.Statuses, func(st cievidence.Status) bool { return st.Context == name })
 		}
 	}
 }

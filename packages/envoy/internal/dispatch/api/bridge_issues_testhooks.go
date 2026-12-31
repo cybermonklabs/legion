@@ -5,12 +5,10 @@ package api
 import (
 	"context"
 	apiMoveContext "context"
-	apiMoveHttp "net/http"
-	apiMoveTime "time"
-
 	"net/http"
-
+	apiMoveHttp "net/http"
 	"time"
+	apiMoveTime "time"
 
 	apiMovePgx "github.com/jackc/pgx/v5"
 	pgx "github.com/jackc/pgx/v5"
@@ -53,6 +51,10 @@ var RunParentStatusRepairAtBootForTest = func(arg0 apiMoveContext.Context, arg1 
 		}
 		return &server{Server: state}
 	}(result0), result1
+}
+
+func ServerCloseConfirmingForTest(v *server) *func(ctx context.Context, key string) (done func()) {
+	return &v.CloseConfirming
 }
 
 var ServerAskUsesForTest = (*server).AskUses

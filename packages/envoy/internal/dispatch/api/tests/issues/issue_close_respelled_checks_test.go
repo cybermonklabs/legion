@@ -134,12 +134,13 @@ var closeWordsRoutes = []closeWordsRoute{
 	{"POST close", http.MethodPost, func(issue string) string { return "/api/v2/issues/" + issue + "/close" }, func(t *testing.T, database *store.Store, issue string) map[string]any {
 		return map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.ReadMarkedIssueState(t, database, issue).LastSeq}
 	}},
+	{"GET close", http.MethodGet, nil, nil},
 }
 
 var (
-	closeWordsEveryRoute = []string{"PUT state", "PUT state, a dry run", "PATCH", "POST close"}
-	closeWordsReadsAsIs  = []string{"PUT state, a dry run", "PATCH"}
-	closeWordsAllButPut  = []string{"PUT state, a dry run", "PATCH", "POST close"}
+	closeWordsEveryRoute = []string{"PUT state", "PUT state, a dry run", "PATCH", "POST close", "GET close"}
+	closeWordsReadsAsIs  = []string{"PUT state, a dry run", "PATCH", "GET close"}
+	closeWordsAllButPut  = []string{"PUT state, a dry run", "PATCH", "POST close", "GET close"}
 )
 
 func (rig *closeWordsRig) close(t *testing.T, route closeWordsRoute, issue string) *httptest.ResponseRecorder {
@@ -153,12 +154,38 @@ func (rig *closeWordsRig) close(t *testing.T, route closeWordsRoute, issue strin
 
 func (rig *closeWordsRig) requireClose(t *testing.T, route closeWordsRoute, issue string, closes bool) {
 	t.Helper()
+	if route.method == http.MethodGet {
+		var want []string
+		if !closes {
+			want = []string{"k1"}
+		}
+		if waits := rig.closeWaitsFor(t, issue); !slices.Equal(waits, want) {
+			t.Fatalf("%s: the close waits for %v, want %v", route.name, waits, want)
+		}
+		return
+	}
 	response := rig.close(t, route, issue)
 	if closes {
 		apitest.RequireTaken(t, route.name+" closes the issue", response, http.StatusOK)
 		return
 	}
 	requireCloseWaitsForK1(t, route.name, response)
+}
+
+func (rig *closeWordsRig) closeWaitsFor(t *testing.T, issue string) []string {
+	t.Helper()
+	answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+issue+"/close", nil, "alice")
+	apitest.RequireTaken(t, "read what blocks the close", answer, http.StatusOK)
+	blockers := apitest.DecodeBody[struct {
+		Blockers []struct {
+			Keys []string `json:"keys"`
+		} `json:"blockers"`
+	}](t, answer).Blockers
+	var keys []string
+	for _, blocker := range blockers {
+		keys = append(keys, blocker.Keys...)
+	}
+	return keys
 }
 
 func requireCloseWaitsForK1(t *testing.T, route string, response *httptest.ResponseRecorder) {
@@ -290,6 +317,10 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 					defer peer.CloseAndWait(t)
 					rig.typeEach(t, peer, document, closeWordsAnotherBlock)
 				}
+				if route.method == http.MethodGet {
+					rig.requireClose(t, route, issue, false)
+					return
+				}
 				want := "k1 (no, fail)"
 				if route.name == "POST close" {
 					want = `"CLOSE_CHECK_FAILED"`
@@ -414,23 +445,14 @@ func TestACloseReadsTheWordsOfACheckThatNoIndexedVersionHolds(t *testing.T) {
 			} else if now := stored(); now != before {
 				t.Fatalf("the document has %d stored updates, want the %d from before the edit", now, before)
 			}
-			blockers := apitest.DecodeBody[struct {
-				Blockers []struct {
-					Keys []string `json:"keys"`
-				} `json:"blockers"`
-			}](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+issue+"/close", nil, "alice")).Blockers
-			var keys []string
-			for _, blocker := range blockers {
-				keys = append(keys, blocker.Keys...)
-			}
-			if !slices.Equal(keys, test.waits) {
+			if keys := rig.closeWaitsFor(t, issue); !slices.Equal(keys, test.waits) {
 				t.Fatalf("the close waits for %v, want %v", keys, test.waits)
 			}
 			if test.waits == nil {
 				return
 			}
 			for _, route := range closeWordsRoutes {
-				if route.name != "PUT state" {
+				if route.name != "PUT state" && route.method != http.MethodGet {
 					requireCloseWaitsForK1(t, route.name, rig.close(t, route, issue))
 				}
 			}

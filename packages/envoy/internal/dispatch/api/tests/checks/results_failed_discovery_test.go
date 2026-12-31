@@ -1247,7 +1247,7 @@ func TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails(t *testing.T) {
 				t.Run("then "+next.who+"'s read", func(t *testing.T) {
 					t.Parallel()
 					rig := newStoreFailureRig(t, appKey, failure.pulls)
-					refuseHeadWrites(t, rig.stack.rig.Database, 61)
+					apitest.RefuseHeadWrites(t, rig.stack.rig.Database, 61)
 					read, asked := rig.Read(t, discoveryWriter, "the writer's read whose store fails")
 					wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
 					if got := rig.summary(read); got != oracle {
@@ -1809,24 +1809,7 @@ func (r *discoveryRig) storeHead(t *testing.T, repo string, number int, issue st
 	}
 }
 
-// refuseHeadWrites makes the test's own database refuse every write of a pull_request_heads row of
-func refuseHeadWrites(t *testing.T, database *store.Store, number int) {
-	t.Helper()
-	for _, statement := range []string{
-		`create function refuse_head_write() returns trigger language plpgsql as $$
-		begin
-			raise exception 'this test refuses the write of pull request %', new.number;
-		end $$`,
-		fmt.Sprintf(`create trigger refuse_head_write before insert or update on pull_request_heads
-			for each row when (new.number = %d) execute function refuse_head_write()`, number),
-	} {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("refuse the writes of pull request %d: %v", number, err)
-		}
-	}
-}
-
-// allowHeadWrites drops refuseHeadWrites' refusal.
+// allowHeadWrites drops apitest.RefuseHeadWrites' refusal.
 func allowHeadWrites(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{

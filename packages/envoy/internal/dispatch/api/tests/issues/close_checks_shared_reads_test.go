@@ -29,9 +29,9 @@ type branchCommitConfirmations struct {
 }
 
 func (c *branchCommitConfirmations) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if conn.PgConn().TxStatus() == 'T' && strings.Contains(data.SQL, "select on_branch, checked_at from branch_commits") {
+	if conn.PgConn().TxStatus() == 'T' && strings.Contains(data.SQL, "left join branch_commits stored") {
 		c.mu.Lock()
-		c.confirmed = append(c.confirmed, data.Args[2].(string))
+		c.confirmed = append(c.confirmed, data.Args[5].([]string)...)
 		c.mu.Unlock()
 	}
 	return ctx
@@ -109,7 +109,7 @@ func newMergedFamily(t *testing.T) *mergedFamily {
 
 func (f *mergedFamily) read(t *testing.T, ctx context.Context, issue string) *core.CloseCheckRead {
 	t.Helper()
-	read, err := f.served.ReadCloseChecks(ctx, issue, nil, false)
+	read, err := f.served.ReadCloseChecks(ctx, issue, nil, func(context.Context) error { return nil })
 	if err != nil {
 		t.Fatalf("read the checks of %s: %v", issue, err)
 	}
@@ -172,7 +172,7 @@ func TestAChangedBranchAnswerStalesOnlyTheIssueThatReadIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newMergedFamily(t)
-			ctx := core.ShareGitHubFacts(t.Context())
+			ctx := core.WithCloseRequest(t.Context())
 			reads := map[string]*core.CloseCheckRead{}
 			for _, issue := range f.issues[1:] {
 				reads[issue] = f.read(t, ctx, issue)

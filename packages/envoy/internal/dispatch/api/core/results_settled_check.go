@@ -27,14 +27,7 @@ func approvedVerificationVersion(ctx context.Context, q Queryer, artifactID stri
 }
 
 func ReadVerificationApproval(ctx context.Context, q Queryer, artifactID string) (version int, required bool, err error) {
-	err = q.QueryRow(ctx, `
-		select coalesce(approved.version, 0), `+inboxsql.VerificationApprovalApplies+`
-		from artifacts a
-		join issues i on i.key = a.issue_key
-		join projects p on p.key = i.project_key
-		left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
-		where a.id = $1
-	`, artifactID).Scan(&version, &required)
+	err = q.QueryRow(ctx, verificationApprovalSQL("$1"), artifactID).Scan(&version, &required)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -42,6 +35,16 @@ func ReadVerificationApproval(ctx context.Context, q Queryer, artifactID string)
 		return 0, false, fmt.Errorf("read the Verification approval of %s: %w", artifactID, err)
 	}
 	return version, required, nil
+}
+
+func verificationApprovalSQL(artifact string) string {
+	return `
+		select coalesce(approved.version, 0), ` + inboxsql.VerificationApprovalApplies + `
+		from artifacts a
+		join issues i on i.key = a.issue_key
+		join projects p on p.key = i.project_key
+		left join lateral (` + inboxsql.VerificationApprovalSQL + `) approved on true
+		where a.id = ` + artifact
 }
 
 const ApprovedCheckHistorySQL = `
@@ -164,15 +167,11 @@ type IssueStateVerification struct {
 }
 
 func preparedCheckBlocks(
-	ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact,
-	trees *texttrees.Reader, projection *IssueStateVerification,
+	ctx context.Context, q Queryer, artifact model.Artifact,
+	trees *texttrees.Reader, projection *IssueStateVerification, approved int,
 ) ([]displaymodel.CheckBlock, error) {
-	if projection == nil || projection.Artifact != artifact.ID {
-		return CheckBlocksOf(ctx, q, documents, artifact, trees)
-	}
-	approved, err := approvedVerificationVersion(ctx, q, artifact.ID)
-	if err != nil {
-		return nil, err
+	if projection.Artifact != artifact.ID {
+		return nil, ErrStaleCloseChecks
 	}
 	if projection.Approved != 0 {
 		approved = projection.Approved
@@ -359,16 +358,9 @@ func seedPreparedCheckWords(reader *ComparisonReader, projection *IssueStateVeri
 }
 
 func CheckBlocksOf(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	return readVerificationChecks(ctx, q, documents, artifact, trees, false)
-}
-
-func readVerificationChecks(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *texttrees.Reader, requireApproval bool) ([]displaymodel.CheckBlock, error) {
-	version, required, err := ReadVerificationApproval(ctx, q, artifact.ID)
+	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {
 		return nil, err
-	}
-	if requireApproval && required && version == 0 {
-		return nil, nil
 	}
 	var checks []displaymodel.CheckBlock
 	if version == 0 {

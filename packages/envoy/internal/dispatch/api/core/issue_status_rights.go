@@ -391,6 +391,10 @@ func childTriageHold(ctx context.Context, q Queryer, key, project string) (strin
 	}
 }
 
+func (s *Server) RefuseUnauthorizedStepClose(ctx context.Context, writer IssueWriter, key string) error {
+	return s.refuseUnauthorizedCloseBeforeSettlement(ctx, IssueWriteCall{Writer: writer, Key: key}, issueWriteRead{})
+}
+
 func (s *Server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, call IssueWriteCall, read issueWriteRead) error {
 	if personOrStatusRepair(call.Writer) {
 		return nil

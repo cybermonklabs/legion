@@ -957,16 +957,71 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 		apitest.SettleIssue(t, rig.Deps.Docs.(*docs.Service), issue)
 		var held map[string]int
 		lookups := 0
-		reads.Arm("select case when $2 then coalesce(", nil, func(any) {
+		reads.Arm(strings.TrimSpace(core.CheckResultSelect), nil, func(any) {
 			lookups++
 			testserver.CloseCheckResult(t, rig.Handler, issue, "k1", "pass", head)
 			held = issueLastSeqs(t, rig.Database, issue)
 		})
 		requireMovingCloseRefused(t, rig, reads, issue, nil, &held, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED")
 		if lookups != core.CloseCheckAttempts {
-			t.Errorf("the refused close read its check inputs %d times, want %d", lookups, core.CloseCheckAttempts)
+			t.Errorf("the refused close read its check results %d times, want %d", lookups, core.CloseCheckAttempts)
 		}
 	})
+}
+
+func TestACloseWhoseVerificationIsReplacedDuringItsRead(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name, lookup, method string
+		path                 func(issue string) string
+		body                 any
+		status               int
+	}{
+		{"GET close", core.VerificationDocumentQuery, http.MethodGet, func(issue string) string { return "/api/v2/issues/" + issue + "/close" }, nil, http.StatusOK},
+		{"a status change", core.VerificationDocumentOfReadQueryForTest, http.MethodPost, apitest.LegionStatusChangePath,
+			map[string]any{"status": "done"}, http.StatusConflict},
+		{"a dry run of a status change", core.VerificationDocumentOfReadQueryForTest, http.MethodPost, apitest.LegionStatusChangePath,
+			map[string]any{"status": "done", "dry_run": true}, http.StatusConflict},
+	} {
+		for _, everyRead := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, during every read %t", route.name, everyRead), func(t *testing.T) {
+				t.Parallel()
+				reads := &readMove{}
+				options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+					func(string, string) (int, string) { return http.StatusOK, "diverged" })
+				options.Tracer = reads
+				rig := testserver.NewLegionStatusRigOn(t, options)
+				issue := rig.Issue(t, []string{core.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
+				documents := []string{
+					apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)).Artifact.ID,
+					apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "later-checks.md", apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary)).Artifact.ID,
+				}
+				head := apitest.CloseCheckStoredMerge(t, rig.Database, issue)
+				testserver.CloseCheckResult(t, rig.Handler, issue, "k1", "pass", head)
+				apitest.SettleIssue(t, rig.Deps.Docs.(*docs.Service), issue)
+				moves := 0
+				reads.Arm(strings.TrimSpace(route.lookup), func(subject any) {
+					if subject != issue || moves > 0 && !everyRead {
+						return
+					}
+					apitest.SeedExec(t, rig.Database, "one document leaves the role", `update artifacts set role = null where id = $1`, documents[moves%2])
+					moves++
+					apitest.SeedExec(t, rig.Database, "the other document takes it", `update artifacts set role = 'verification' where id = $1`, documents[moves%2])
+				}, nil)
+				answer := apitest.DispatchRequest(t, rig.Handler, route.method, route.path(issue), route.body, "alice")
+				reads.armed.Store(false)
+				if everyRead {
+					apitest.CloseCheckRefusal(t, answer, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", issue)
+					if moves < core.CloseCheckAttempts {
+						t.Errorf("the role moved %d times, want once in each of %d reads", moves, core.CloseCheckAttempts)
+					}
+				} else if text := answer.Body.String(); moves != 1 || answer.Code != route.status || !strings.Contains(text, "k2") || strings.Contains(text, "k1") {
+					t.Errorf("after %d moves of the role the answer is %d %s, want %d after one move, for k2 of the new document alone", moves, answer.Code, text, route.status)
+				}
+				apitest.CloseCheckStatus(t, rig.Database, issue, "in_progress", false)
+			})
+		}
+	}
 }
 
 func requireMovingCloseRefused(

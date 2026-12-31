@@ -55,7 +55,7 @@ func newFoldRig(t *testing.T) foldRig {
 	f.grandchild = rig.IssueIn(t, apitest.LegionOtherProject, f.child, "in_progress", "legion")
 	f.closedGrand = rig.IssueIn(t, apitest.LegionOtherProject, f.child, "done")
 	f.outsider = rig.IssueIn(t, apitest.LegionOtherProject, "", "in_progress", "legion")
-	proof := testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}, Issue: f.child}
+	proof := testserver.VerifiedCloseRig{RouteTour: &testserver.RouteTour{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}, Issue: f.child}
 	proof.ApproveVerification(t, apitest.CheckStatesBlock("remaining-check", apitest.CiCheckOrdinary, "The command exits successfully."))
 	proof.ProtectedMerge(t, 71)
 	// The source's sequence is driven past every recipient's, as in the backlog cases: where the

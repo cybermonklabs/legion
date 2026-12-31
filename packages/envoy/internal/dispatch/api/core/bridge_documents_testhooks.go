@@ -65,7 +65,7 @@ var DocumentsNearestForTest = documentsNearest
 
 type EditLostErrorForTest = EditLostError
 
-var FallbackMarkedVersionsSQLForTest = fallbackMarkedVersionsSQL
+var FallbackMarksSQLForTest = fallbackMarksSQL
 
 type GraphNodeReadForTest = GraphNodeRead
 

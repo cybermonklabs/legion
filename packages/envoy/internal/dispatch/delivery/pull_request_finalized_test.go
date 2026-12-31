@@ -306,3 +306,132 @@ func TestAPullRequestFinalizedEventReachesTheIssueAStoredPassMovesAMergedRowTo(t
 		t.Fatalf("%s, which held the merge first, holds %d finalized events, want its 1", m.issues.bystander, len(bystander))
 	}
 }
+
+func TestAHeadEvidenceWriteStoresTheMergeAndLeavesTheIssueAtItsRevision(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDefaultBranch(t, ctx, pool)
+	issue := seedHeadIssue(t, ctx, pool, 87)
+	broker := events.NewBroker()
+	open, readAt := attributedHeadRow(187, &issue, sourceBranch), time.Now()
+	open.CheckedAt = &readAt
+	if err := UpsertPullRequestHead(ctx, pool, broker, open); err != nil {
+		t.Fatalf("seed the head at the same credit: %v", err)
+	}
+	revision := func() (lastSeq, appended int64) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `
+			select i.last_seq, (select count(*) from events e where e.issue_key = i.key) from issues i where i.key = $1
+		`, issue).Scan(&lastSeq, &appended); err != nil {
+			t.Fatalf("read the revision of %s: %v", issue, err)
+		}
+		return lastSeq, appended
+	}
+	beforeSeq, beforeEvents := revision()
+	merged := open
+	merged.State, merged.MergeCommitSHA = "merged", finalizedMerge
+
+	if written, err := StoreHeadEvidence(ctx, pool, broker, CommitPulls{Heads: []PullRequestHead{merged}}, []string{issue}); err != nil || written != 1 {
+		t.Fatalf("store the merge as evidence = %d, %v; want 1 row written", written, err)
+	}
+	var commit string
+	var credited *string
+	if err := pool.QueryRow(ctx, `select coalesce(merge_commit_sha, ''), issue_key from pull_request_heads where repo = $1 and number = 187`,
+		merged.Repo).Scan(&commit, &credited); err != nil || commit != finalizedMerge || credited == nil || *credited != issue {
+		t.Fatalf("the evidence write stored merge %q credited to %v (%v), want %s credited to %s", commit, credited, err, finalizedMerge, issue)
+	}
+	if seq, appended := revision(); seq != beforeSeq || appended != beforeEvents {
+		t.Fatalf("the evidence write moved %s from revision %d with %d events to %d with %d, want it unchanged", issue, beforeSeq, beforeEvents, seq, appended)
+	}
+
+	readAgain := func() CommitPulls {
+		t.Helper()
+		began, err := unreadMarksMade(ctx, pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := merged
+		head.unreadMarks = began
+		return CommitPulls{Heads: []PullRequestHead{head}}
+	}
+	readState := func() (checked bool, marks int64) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select checked_at is not null, unread_marks from pull_request_heads where repo = $1 and number = 187`,
+			merged.Repo).Scan(&checked, &marks); err != nil {
+			t.Fatalf("read whether #187 is checked: %v", err)
+		}
+		return checked, marks
+	}
+	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stale) != 1 || stale[0].Repo != merged.Repo || stale[0].Number != merged.Number {
+		t.Fatalf("the reconcile lists %+v after the evidence write, want #187, whose finalized event is owed", stale)
+	}
+	if written, err := StoreHeadEvidence(ctx, pool, broker, readAgain(), []string{issue}); err != nil || written != 1 {
+		t.Fatalf("store the merge as evidence again = %d, %v; want 1 row written", written, err)
+	}
+	if checked, _ := readState(); checked {
+		t.Fatal("a second evidence write stamped #187 as checked while its finalized event is owed")
+	}
+
+	if _, err := StoreCommitPulls(ctx, pool, events.NewBroker(), readAgain()); err != nil {
+		t.Fatalf("write the merged head again with a broker: %v", err)
+	}
+	want := model.PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number, Head: merged.HeadSHA, Merge: finalizedMerge,
+		State: "merged", Base: "main", Protected: true}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0] != want {
+		t.Fatalf("the next write that records events appended %+v, want the one %+v the evidence write left owed", found, want)
+	}
+	checked, marks := readState()
+	if !checked {
+		t.Fatal("the write that recorded the finalized event left #187 unread")
+	}
+	if written, err := StoreHeadEvidence(ctx, pool, broker, readAgain(), []string{issue}); err != nil || written != 1 {
+		t.Fatalf("store the finalized merge as evidence = %d, %v; want 1 row written", written, err)
+	}
+	if again, after := readState(); !again || after != marks {
+		t.Fatalf("an evidence write of a finalized merge left #187 checked %t at mark %d, want it checked at mark %d", again, after, marks)
+	}
+
+	refused := attributedHeadRow(188, &issue, sourceBranch)
+	if written, err := StoreHeadEvidence(ctx, pool, broker, CommitPulls{Heads: []PullRequestHead{refused}, stamped: true}, []string{issue}); err != nil || written != 0 {
+		t.Fatalf("store a refused read as evidence = %d, %v; want nothing written", written, err)
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = $1 and number = 188`, refused.Repo).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the refused read left %d rows of #188 (%v), want none", rows, err)
+	}
+}
+
+func TestAHeadEvidenceWriteCountsNoRowWhoseGuardRejectedItsAnswer(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 88)
+	newer, older := time.Now(), time.Now().Add(-time.Hour)
+	head := attributedHeadRow(189, &issue, sourceBranch)
+	head.State, head.EventAt = "merged", &newer
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatalf("store the newer merged row without its merge commit: %v", err)
+	}
+	head.EventAt, head.MergeCommitSHA, head.MergedAt = &older, finalizedMerge, &older
+	stale := CommitPulls{Heads: []PullRequestHead{head}}
+	if written, err := StoreHeadEvidence(ctx, pool, events.NewBroker(), stale, []string{issue}); err != nil || written != 0 {
+		t.Fatalf("store the older answer as evidence = %d, %v; want no row counted: the guard keeps the newer row", written, err)
+	}
+	var merge string
+	var seeded int
+	if err := pool.QueryRow(ctx, `
+		select coalesce((select merge_commit_sha from pull_request_heads where repo = $1 and number = 189), ''),
+			(select count(*) from branch_commits where sha = $2)
+	`, head.Repo, finalizedMerge).Scan(&merge, &seeded); err != nil || merge != "" || seeded != 0 {
+		t.Fatalf("the rejected evidence write left merge %q and %d branch answers of it (%v), want the newer row's empty merge and none", merge, seeded, err)
+	}
+	if accepted, err := StoreAcceptedCommitPulls(ctx, pool, nil, stale); err != nil || accepted != 0 {
+		t.Fatalf("the accepted count of a writer's store of the older answer = %d, %v; want 0", accepted, err)
+	}
+	if written, err := StoreCommitPulls(ctx, pool, nil, stale); err != nil || written != 1 {
+		t.Fatalf("the write count of a writer's store of the older answer = %d, %v; want its one write", written, err)
+	}
+}

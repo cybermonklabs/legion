@@ -32,7 +32,7 @@ func TestTheReviewerFallbackRequiresATaskWithoutATester(t *testing.T) {
 			const repo = "acme/widgets"
 			const session = "ses-bridge-reviewer"
 			f := &apitest.ListenerBridgeFixture{}
-			f.Set(settledBridgeFixture(""), true, nil)
+			f.Set(apitest.SettledBridgeFixture(""), true, nil)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIATTEST", repo, "An absent job is the assigned tester's check")
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
@@ -83,7 +83,7 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 			const repo = "acme/widgets"
 			const project = "CIPLAN"
 			f := &apitest.ListenerBridgeFixture{}
-			f.Set(settledBridgeFixture(""), true, nil)
+			f.Set(apitest.SettledBridgeFixture(""), true, nil)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, project, repo, "The selected plan assigns the absent-job check")
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
@@ -190,7 +190,7 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 			const role = "checker"
 			const session = "ses-ci-checker"
 			f := &apitest.ListenerBridgeFixture{}
-			f.Set(settledBridgeFixture(""), true, nil)
+			f.Set(apitest.SettledBridgeFixture(""), true, nil)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, project, repo, "An absent job uses the role type of the recorded step")
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))

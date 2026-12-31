@@ -548,10 +548,25 @@ var planSettings = []string{
 	"set local enable_mergejoin = off",
 }
 
+const unmeasuredTables = `do $$
+	declare relation record;
+	begin
+		for relation in select oid::regclass as name from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' loop
+			execute format('alter table %s set (autovacuum_enabled = false, toast.autovacuum_enabled = false)', relation.name);
+		end loop;
+		perform pg_clear_relation_stats('public', relname) from pg_class
+		where relnamespace = 'public'::regnamespace and relkind in ('r', 'i');
+		perform pg_clear_attribute_stats('public', tablename, attname, inherited) from pg_stats where schemaname = 'public';
+	end
+$$`
+
 func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
 	ctx := context.Background()
+	if _, err := fixture.database.Pool.Exec(ctx, unmeasuredTables); err != nil {
+		t.Fatalf("clear the statistics the clone holds: %v", err)
+	}
 
 	for _, toKind := range nodeKinds {
 		t.Run(toKind, func(t *testing.T) {

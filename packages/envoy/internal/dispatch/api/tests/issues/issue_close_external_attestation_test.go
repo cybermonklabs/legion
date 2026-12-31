@@ -48,7 +48,7 @@ func TestExternallyMergedWorkClosesWithItsApprovedChecks(t *testing.T) {
 			}
 			rig.SetPlan(t, tasks...)
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
-			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			close := testserver.VerifiedCloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 			repoID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 			pull := delivery.PullRequestHead{
 				Repo: apitest.SettlementRepo, Number: apitest.SettlementPull, HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main",
