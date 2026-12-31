@@ -68,8 +68,7 @@ func TestEveryTakeKeyTakesItsRowsKey(t *testing.T) {
 	}
 }
 
-// A take of several keys gives each distinct key once, in the order it takes them, and two
-// spellings of one key give one text.
+// A take of several keys gives each key once, and two spellings of one key give one text.
 func TestATakeOfSeveralKeysGivesEachKeyOnce(t *testing.T) {
 	t.Parallel()
 	texts := func(take Take) []string {
@@ -92,12 +91,38 @@ func TestATakeOfSeveralKeysGivesEachKeyOnce(t *testing.T) {
 	if got := texts(LockRepositoryDefaultBranch("Acme/Web")); !slices.Equal(got, texts(LockRepositoryHeadWrites([]string{"acme/web"}))) {
 		t.Errorf("the exclusive and shared takes of one repository give the texts %q and %q, want one", got, texts(LockRepositoryHeadWrites([]string{"acme/web"})))
 	}
+	if got, want := texts(OwnerLocks(Exclusive, []string{"issue:ACME-1", "project:ACME", "issue:ACME-1"})), []string{
+		"owner-lock/issue/ACME-1", "owner-lock/project/ACME",
+	}; !slices.Equal(got, want) {
+		t.Errorf("owner locks give %q, want %q", got, want)
+	}
 }
 
-// A key that a caller's own statement took and reported (Report) is timed and recorded as the
-// registry's own take of it is: one wait and, at the transaction's end, one hold on its row's
-// timers, and one recorded line beside what the transaction held. A rollback to a savepoint begun
-// before it ends its hold. The control takes the same lock through the registry.
+type recordLine struct {
+	takes, held string
+	tried       bool
+}
+
+func recordLines(records []Record) []recordLine {
+	var lines []recordLine
+	for _, record := range records {
+		var takes, held []string
+		for _, taken := range record.Takes {
+			takes = append(takes, taken.Class)
+		}
+		for _, h := range record.Held {
+			held = append(held, h.Class)
+		}
+		lines = append(lines, recordLine{strings.Join(takes, ","), strings.Join(held, ","), record.Tried})
+	}
+	return lines
+}
+
+// Keys that a caller's own statement took and reported (Report) are timed and recorded as the
+// registry's own statement that took them is: two keys of one row observe one wait, share one hold
+// to the transaction's end, and add one take to one recorded line; a reported try records a tried
+// line; and a rollback to a savepoint begun before a take ends its hold. The control takes the same
+// locks through the registry.
 //
 //nolint:paralleltest // it turns on the process's lock-order recorder and installs the process-wide timers.
 func TestAReportedKeyIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
@@ -107,31 +132,33 @@ func TestAReportedKeyIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 		dir := recordInto(t)
 		tx := r.tx()
 		r.take(tx, LockSpecTerms("ACME-1"))
-		lock := LockGoingPlanWrites("run-1")
+		heads := LockRepositoryHeadWrites([]string{"acme/web", "acme/api"})
 		if report {
-			keys := lock.Keys()
+			keys := heads.Keys()
 			started := time.Now()
-			_, err := tx.Exec(r.ctx, "select pg_catalog.pg_advisory_xact_lock("+keys[0].SQL+")", keys[0].Args...)
-			must(t, err)
+			for _, key := range keys {
+				r.sql(tx, "select pg_catalog.pg_advisory_xact_lock_shared("+key.SQL+")", key.Args...)
+			}
 			Report(r.ctx, tx, false, started, time.Now(), keys...)
 		} else {
-			r.take(tx, lock)
+			r.take(tx, heads)
 		}
-		_, err := tx.Exec(r.ctx, "savepoint sp_1")
-		must(t, err)
-		project := LockProjectArtifacts("ACME")
+		r.sql(tx, "savepoint sp_1")
+		copies := TryProjectCopies("ACME")
 		if report {
-			keys := project.Keys()
-			_, err = tx.Exec(r.ctx, "select pg_catalog.pg_advisory_xact_lock("+keys[0].SQL+")", keys[0].Args...)
-			must(t, err)
+			keys := copies.Keys()
+			var granted bool
+			must(t, tx.QueryRow(r.ctx, "select pg_catalog.pg_try_advisory_xact_lock("+keys[0].SQL+")", keys[0].Args...).Scan(&granted))
+			if !granted {
+				t.Fatal("an uncontended try was refused")
+			}
 			now := time.Now()
 			Report(r.ctx, tx, true, now, now, keys...)
-		} else {
-			r.take(tx, project)
+		} else if granted, err := copies.Try(r.ctx, tx); err != nil || !granted {
+			t.Fatalf("an uncontended try answered %v, %v", granted, err)
 		}
-		_, err = tx.Exec(r.ctx, "rollback to savepoint sp_1")
-		must(t, err)
-		r.counts(&ProjectArtifacts, 1, 1)
+		r.sql(tx, "rollback to savepoint sp_1")
+		r.counts(&ProjectCopies, 1, 1)
 		must(t, tx.Commit(r.ctx))
 		stopRecording()
 		records, _, err := ReadRecords(dir)
@@ -145,28 +172,44 @@ func TestAReportedKeyIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			records, r := run(t, report)
-			r.counts(&GoingPlanWrites, 1, 1)
+			r.counts(&RepositoryDefaultBranch, 1, 1)
 			r.counts(&SpecTerms, 1, 1)
-			type line struct{ takes, held string }
-			var got []line
-			for _, record := range records {
-				var takes, held []string
-				for _, taken := range record.Takes {
-					takes = append(takes, taken.Class)
-				}
-				for _, h := range record.Held {
-					held = append(held, h.Class)
-				}
-				got = append(got, line{strings.Join(takes, ","), strings.Join(held, ",")})
+			want := []recordLine{
+				{SpecTerms.Name, "", false},
+				{RepositoryDefaultBranch.Name, SpecTerms.Name, false},
+				{ProjectCopies.Name, RepositoryDefaultBranch.Name + "," + SpecTerms.Name, true},
 			}
-			want := []line{
-				{SpecTerms.Name, ""},
-				{GoingPlanWrites.Name, SpecTerms.Name},
-				{ProjectArtifacts.Name, GoingPlanWrites.Name + "," + SpecTerms.Name},
-			}
-			if !slices.Equal(got, want) {
+			if got := recordLines(records); !slices.Equal(got, want) {
 				t.Errorf("records %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// On a connection without the registry's tracer a reported key observes its wait and starts no
+// hold and no record, as the registry's own take there does.
+//
+//nolint:paralleltest // it turns on the process's lock-order recorder and installs the process-wide timers.
+func TestAReportOnAConnectionWithoutTheTracerTimesItsWaitAlone(t *testing.T) {
+	pool := testPool(t, false)
+	r := instrumented(t, pool)
+	dir := recordInto(t)
+	config := pool.Config().ConnConfig.Copy()
+	config.Tracer = nil
+	conn, err := pgx.ConnectConfig(r.ctx, config)
+	must(t, err)
+	defer func() { _ = conn.Close(context.Background()) }()
+	tx, err := conn.Begin(r.ctx)
+	must(t, err)
+	keys := LockSpecTerms("ACME-1").Keys()
+	r.sql(tx, "select pg_catalog.pg_advisory_xact_lock("+keys[0].SQL+")", keys[0].Args...)
+	Report(r.ctx, tx, false, time.Now(), time.Now(), keys...)
+	must(t, tx.Commit(r.ctx))
+	r.counts(&SpecTerms, 1, 0)
+	stopRecording()
+	records, _, err := ReadRecords(dir)
+	must(t, err)
+	if len(records) != 0 {
+		t.Errorf("records %+v, want none", recordLines(records))
 	}
 }

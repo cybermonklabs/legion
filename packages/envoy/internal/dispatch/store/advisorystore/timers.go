@@ -61,6 +61,7 @@ type attempt struct {
 	done                     bool
 	granted                  bool
 	refused                  bool
+	reportedTry              bool
 	rankGrants               []string
 	ownerGrant               string
 	ownerGrants              map[string]struct{}
@@ -228,7 +229,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 		}
 	}
 	if len(takes) != 0 {
-		write(Record{Takes: takes, Held: held, Tried: t.statement.Mode == Tried})
+		write(Record{Takes: takes, Held: held, Tried: t.statement.Mode == Tried || a.reportedTry})
 	}
 }
 
