@@ -466,11 +466,11 @@ func (r *EventStreamRelay) window() time.Duration {
 
 func (r *EventStreamRelay) firstRelayCursor(ctx context.Context, read func()) (int64, time.Time, error) {
 	pool := r.deps.Pool
-	floor, err := r.deps.Marks.LiveReadFloor(ctx, r.deps.Horizon(), r.deps.BootMark)
+	_, err := r.deps.Marks.LiveReadFloor(ctx, r.deps.Horizon(), r.deps.BootMark)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
-	newest, gaps, err := eventLogGapsAbove(ctx, pool, floor)
+	newest, gaps, err := eventLogGapsAbove(ctx, pool, 0)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
