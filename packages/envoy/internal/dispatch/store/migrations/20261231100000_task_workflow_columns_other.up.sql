@@ -1,11 +1,13 @@
 -- These rows store their parents' protection. Nullable columns let an earlier build write before the fill.
 set local lock_timeout = '500ms';
 lock table "public"."repository_default_branches",
+  "public"."workflow_launch_task_texts",
   "public"."workflow_people_waits",
   "public"."workflow_plan_cancellation_answers",
   "public"."workflow_run_report_acceptances",
   "public"."workflow_run_report_refusals",
   "public"."workflow_task_attempt_inputs",
+  "public"."workflow_task_attempt_keys",
   "public"."workflow_task_attempts",
   "public"."workflow_task_carried_heads",
   "public"."workflow_task_ci_failures",
@@ -24,6 +26,14 @@ do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select ("target_project_keys", "target_owner_required", "target_parties", "source_rule_required", "words_unread", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."repository_default_branches" to dispatch_reader;
+  end if;
+end
+$$;
+alter table "public"."workflow_launch_task_texts" add column "project_key" text;
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select ("project_key") on "public"."workflow_launch_task_texts" to dispatch_reader;
   end if;
 end
 $$;
@@ -64,6 +74,14 @@ do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select ("project_key") on "public"."workflow_task_attempt_inputs" to dispatch_reader;
+  end if;
+end
+$$;
+alter table "public"."workflow_task_attempt_keys" add column "project_key" text;
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select ("project_key") on "public"."workflow_task_attempt_keys" to dispatch_reader;
   end if;
 end
 $$;

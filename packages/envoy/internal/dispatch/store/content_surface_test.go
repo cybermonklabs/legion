@@ -844,7 +844,9 @@ func contentSeedOverrides(table string) map[string]string {
 
 		"workflow_task_slots":                {"issue_key": issue},
 		"workflow_task_attempts":             {"issue_key": issue},
+		"workflow_launch_task_texts":         {"issue_key": issue},
 		"workflow_task_attempt_inputs":       {"issue_key": issue},
+		"workflow_task_attempt_keys":         {"issue_key": issue},
 		"workflow_task_take_requests":        {"issue_key": issue},
 		"workflow_task_failure_rounds":       {"issue_key": issue},
 		"workflow_task_ci_failures":          {"issue_key": issue},

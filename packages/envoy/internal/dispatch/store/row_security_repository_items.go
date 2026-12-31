@@ -39,6 +39,7 @@ func init() {
 	configureRepositoryEvents(RowSecurityClasses)
 	repositoryEventRegistry = cloneRowSecurityClasses(RowSecurityClasses)
 	configureMainTables(RowSecurityClasses)
+	configureTaskWorkflow(RowSecurityClasses)
 }
 
 func configureRepositoryItems(classes RowSecurityList) {

@@ -24,6 +24,8 @@ drop trigger zz_row_security_stamp_unfilled on public.workflow_task_carried_head
 drop trigger zz_row_security_stamp on public.workflow_task_carried_heads;
 drop trigger zz_row_security_stamp_unfilled on public.workflow_task_attempts;
 drop trigger zz_row_security_stamp on public.workflow_task_attempts;
+drop trigger zz_row_security_stamp_unfilled on public.workflow_task_attempt_keys;
+drop trigger zz_row_security_stamp on public.workflow_task_attempt_keys;
 drop trigger zz_row_security_stamp_unfilled on public.workflow_task_attempt_inputs;
 drop trigger zz_row_security_stamp on public.workflow_task_attempt_inputs;
 drop trigger zz_row_security_stamp_unfilled on public.workflow_run_report_refusals;
@@ -34,5 +36,7 @@ drop trigger zz_row_security_stamp_unfilled on public.workflow_plan_cancellation
 drop trigger zz_row_security_stamp on public.workflow_plan_cancellation_answers;
 drop trigger zz_row_security_stamp_unfilled on public.workflow_people_waits;
 drop trigger zz_row_security_stamp on public.workflow_people_waits;
+drop trigger zz_row_security_stamp_unfilled on public.workflow_launch_task_texts;
+drop trigger zz_row_security_stamp on public.workflow_launch_task_texts;
 drop trigger zz_row_security_stamp_unfilled on public.repository_default_branches;
 drop trigger zz_row_security_stamp on public.repository_default_branches;

@@ -15,9 +15,10 @@ import (
 func taskWorkflowKeyCases() []rowSecurityKeyCase {
 	mutable := []string{
 		"workflow_task_slots", "workflow_task_attempts", "workflow_task_failure_rounds",
-		"workflow_task_ci_failures", "workflow_task_waits", "workflow_people_waits",
+		"workflow_task_ci_failures", "workflow_task_waits", "workflow_people_waits", "workflow_task_attempt_keys",
 	}
 	inserted := []string{
+		"workflow_launch_task_texts",
 		"workflow_task_attempt_inputs", "workflow_task_take_requests", "workflow_task_defects",
 		"workflow_task_imports", "workflow_task_import_continuations", "workflow_run_report_refusals",
 	}
@@ -39,6 +40,9 @@ func taskWorkflowKeyCases() []rowSecurityKeyCase {
 		return func(t *testing.T, database *Store) {
 			dropRowConstraints(t, database)
 			for _, table := range tables {
+				if table == "workflow_task_attempt_keys" {
+					continue
+				}
 				contentExec(t, database, "delete from public."+table+" where issue_key = 'SEEDB-2'")
 				contentExec(t, database, "update public."+table+" set issue_key = 'SEEDB-2' where issue_key = 'SEEDA-1'")
 			}
@@ -193,6 +197,8 @@ func seedTaskWorkflowIssueRows(t *testing.T, database *Store) {
 			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
 		select key, md5('attempt ' || key)::uuid, 1, 'task', 'reviewer', 0, 1,
 			'worker', md5('binding ' || key)::uuid, jsonb_build_object('repository', 'acme/tasks', 'revision', repeat('a', 40)) from issues;
+		insert into workflow_launch_task_texts (issue_key, run_id, launch, text, plan_id, plan_version)
+		select issue_key, run_id, launch, 'the task', 'plan ' || issue_key, 1 from workflow_run_launches;
 		insert into workflow_run_reports
 			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
 		select md5('receipt ' || key)::uuid, key, md5('attempt ' || key)::uuid, 1,
@@ -303,6 +309,7 @@ func TestATaskRowNeedsItsParents(t *testing.T) {
 		}
 		dropRowConstraints(t, database)
 		for _, table := range []string{
+			"workflow_launch_task_texts", "workflow_task_attempt_keys",
 			"workflow_task_slots", "workflow_task_attempts", "workflow_task_attempt_inputs", "workflow_task_take_requests",
 			"workflow_task_failure_rounds", "workflow_task_ci_failures", "workflow_task_defects", "workflow_task_imports",
 			"workflow_task_import_continuations", "workflow_task_waits", "workflow_people_waits", "workflow_run_report_refusals",
@@ -340,7 +347,7 @@ func TestEveryTaskWorkflowKeyCanBeSelectedForAFill(t *testing.T) {
 	}
 	slices.Sort(keyed)
 	slices.Sort(ruled)
-	want := []string{"project_repository_ids", "repository_default_branches", "workflow_people_waits", "workflow_plan_cancellation_answers", "workflow_run_report_acceptances", "workflow_run_report_refusals", "workflow_task_attempt_inputs", "workflow_task_attempts", "workflow_task_carried_heads", "workflow_task_ci_failures", "workflow_task_defects", "workflow_task_failure_rounds", "workflow_task_import_continuations", "workflow_task_imports", "workflow_task_pull_requests", "workflow_task_readiness_repositories", "workflow_task_slots", "workflow_task_take_requests", "workflow_task_waits"}
+	want := []string{"project_repository_ids", "repository_default_branches", "workflow_launch_task_texts", "workflow_people_waits", "workflow_plan_cancellation_answers", "workflow_run_report_acceptances", "workflow_run_report_refusals", "workflow_task_attempt_inputs", "workflow_task_attempt_keys", "workflow_task_attempts", "workflow_task_carried_heads", "workflow_task_ci_failures", "workflow_task_defects", "workflow_task_failure_rounds", "workflow_task_import_continuations", "workflow_task_imports", "workflow_task_pull_requests", "workflow_task_readiness_repositories", "workflow_task_slots", "workflow_task_take_requests", "workflow_task_waits"}
 	if !slices.Equal(keyed, want) {
 		t.Errorf("fill-eligible tables %v, want %v", keyed, want)
 	}

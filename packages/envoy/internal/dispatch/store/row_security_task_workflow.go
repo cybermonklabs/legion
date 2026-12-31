@@ -9,21 +9,24 @@ import (
 )
 
 var taskWorkflowTables = []string{
-	"project_repository_ids", "repository_default_branches", "workflow_people_waits", "workflow_plan_cancellation_answers",
-	"workflow_run_report_acceptances", "workflow_run_report_refusals", "workflow_task_attempt_inputs", "workflow_task_attempts",
-	"workflow_task_carried_heads", "workflow_task_ci_failures", "workflow_task_defects", "workflow_task_failure_rounds",
+	"project_repository_ids", "repository_default_branches", "workflow_launch_task_texts", "workflow_people_waits", "workflow_plan_cancellation_answers",
+	"workflow_run_report_acceptances", "workflow_run_report_refusals", "workflow_task_attempt_inputs", "workflow_task_attempt_keys",
+	"workflow_task_attempts", "workflow_task_carried_heads", "workflow_task_ci_failures", "workflow_task_defects", "workflow_task_failure_rounds",
 	"workflow_task_import_continuations", "workflow_task_imports", "workflow_task_pull_requests", "workflow_task_readiness_repositories",
 	"workflow_task_slots", "workflow_task_take_requests", "workflow_task_waits",
 }
 
-func init() {
-	configureTaskWorkflow(RowSecurityClasses)
+func taskWorkflowRegistry() RowSecurityList {
+	classes := repositoryEventRegistry.withIssueListKeys()
+	configureTaskWorkflow(classes)
+	return classes
 }
 
 func configureTaskWorkflow(classes RowSecurityList) {
 	for _, name := range taskWorkflowTables {
 		table := classes[name]
 		table.Unkeyed, table.Activated = false, true
+		table.ClosedLater = policyLater
 		classes[name] = table
 	}
 	for _, name := range []string{"repository_default_branches", "workflow_task_readiness_repositories", "workflow_task_pull_requests", "workflow_task_carried_heads"} {
@@ -54,30 +57,31 @@ func hasRepositoryParent(table RowSecurityTable) bool {
 }
 
 var taskWorkflowColumns = tableStage{
-	Step: "task_workflow_columns", First: "20261229211501", Other: "20261229211500", Wait: "3s",
+	Step: "task_workflow_columns", First: "20261231100001", Other: "20261231100000", Wait: "3s",
 	About:      "A row of %s stores its parents' protection. Nullable columns let an earlier build write before the fill.",
 	AboutOther: "These rows store their parents' protection. Nullable columns let an earlier build write before the fill.",
 }
 
 const (
-	taskWorkflowFunctions = "20261229211600_task_workflow_functions"
-	taskWorkflowTriggers  = "20261229211601_task_workflow_triggers"
+	taskWorkflowFunctions = "20261231100100_task_workflow_functions"
+	taskWorkflowTriggers  = "20261231100101_task_workflow_triggers"
 )
 
 var taskWorkflowIndexes = []struct{ version, table, name, columns string }{
-	{"20261229211550", "workflow_task_pull_requests", "workflow_task_pull_requests_item", "((lower(repo)), number)"},
-	{"20261229211551", "workflow_task_carried_heads", "workflow_task_carried_heads_item", "((lower(repository)), pull_request)"},
+	{"20261231100050", "workflow_task_pull_requests", "workflow_task_pull_requests_item", "((lower(repo)), number)"},
+	{"20261231100051", "workflow_task_carried_heads", "workflow_task_carried_heads_item", "((lower(repository)), pull_request)"},
 }
 
 // RowSecurityTaskWorkflowMigrations renders the task workflow keys, lookup indexes, stamps and propagation, with their reverses.
 func RowSecurityTaskWorkflowMigrations() ([]RowSecurityMigration, error) {
+	classes := taskWorkflowRegistry()
 	up, down := map[string]string{}, map[string]string{}
 	for _, name := range taskWorkflowTables {
 		if name == "project_repository_ids" {
 			continue
 		}
 		var adds, drops, readable []string
-		for _, column := range rowSecurityStoredColumns(RowSecurityClasses, name) {
+		for _, column := range rowSecurityStoredColumns(classes, name) {
 			quoted := pgx.Identifier{column.Name}.Sanitize()
 			adds = append(adds, "add column "+quoted+" "+column.Type)
 			drops = append(drops, "drop column "+quoted)
@@ -88,7 +92,7 @@ func RowSecurityTaskWorkflowMigrations() ([]RowSecurityMigration, error) {
 			readerColumnGrantsSQL(fmt.Sprintf("    grant select (%s) on %s to dispatch_reader;\n", strings.Join(readable, ", "), relation))
 		down[name] = fmt.Sprintf("alter table %s %s;\n", relation, strings.Join(drops, ", "))
 	}
-	migrations, err := RowSecurityClasses.reversedTableMigrations(taskWorkflowColumns, up, down)
+	migrations, err := classes.reversedTableMigrations(taskWorkflowColumns, up, down)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +107,7 @@ func RowSecurityTaskWorkflowMigrations() ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	names, texts, err := registryObjects()
+	names, texts, err := joinedObjects(classes)
 	if err != nil {
 		return nil, err
 	}

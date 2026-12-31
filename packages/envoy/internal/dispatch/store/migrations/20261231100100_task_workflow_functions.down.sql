@@ -179,6 +179,11 @@ get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_pull_request_reviews', (coalesce(nullif(current_setting('dispatch.keys_passed_pull_request_reviews', true), ''), '0')::bigint + passed)::text, true);
 end if;
+update public.pull_request_window_check_first_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (lower(t.repo) = any(array[case when right(p.repo, 4) <> '.git' then p.repo end, p.repo || '.git']) and p.number = t.number and p.repo = regexp_replace(lower(t.repo), '\.git$', '')) and ('pull_request_window_check_first_reads' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_pull_request_window_check_first_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_pull_request_window_check_first_reads', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.pull_request_window_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (lower(t.repo) = any(array[case when right(p.repo, 4) <> '.git' then p.repo end, p.repo || '.git']) and p.number = t.number and p.repo = regexp_replace(lower(t.repo), '\.git$', '')) and ('pull_request_window_checks' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
@@ -198,7 +203,7 @@ else
   if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.number is distinct from old.number or new.repo is distinct from old.repo) then return null; end if;
   if old.target_project_keys is null and new.target_project_keys is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null and not (fill.table_name = 'events' and fill.done_at is not null and not exists (select from public.key_fills own where own.table_name = 'events_source_rule' and own.started_at is not null)));
-    if not (started && array['events', 'pull_request_item_heads', 'merge_window_merge_groups', 'merge_bot_stagings', 'delivery_runs', 'ci_merged_head_runs', 'delivery_changes', 'merge_bot_merges', 'merge_bot_outcomes', 'merge_bot_pull_request_claims', 'merge_bot_run_causes', 'merge_bot_staging_cancels', 'merge_bot_staging_left', 'merge_bot_staging_pushes', 'merge_bot_tells', 'merge_bot_tree_checks', 'merge_window_events', 'merge_window_label_writes', 'merge_window_stack_lending', 'pull_request_attribution_moves', 'pull_request_event_window_checks', 'pull_request_former_heads', 'pull_request_reads_owed', 'pull_request_reviews', 'pull_request_window_checks', 'pull_request_window_facts', 'pull_request_window_files']) then return null; end if;
+    if not (started && array['events', 'pull_request_item_heads', 'merge_window_merge_groups', 'merge_bot_stagings', 'delivery_runs', 'ci_merged_head_runs', 'delivery_changes', 'merge_bot_merges', 'merge_bot_outcomes', 'merge_bot_pull_request_claims', 'merge_bot_run_causes', 'merge_bot_staging_cancels', 'merge_bot_staging_left', 'merge_bot_staging_pushes', 'merge_bot_tells', 'merge_bot_tree_checks', 'merge_window_events', 'merge_window_label_writes', 'merge_window_stack_lending', 'pull_request_attribution_moves', 'pull_request_event_window_checks', 'pull_request_former_heads', 'pull_request_reads_owed', 'pull_request_reviews', 'pull_request_window_check_first_reads', 'pull_request_window_checks', 'pull_request_window_facts', 'pull_request_window_files']) then return null; end if;
   end if;
   perform 1 from public.pull_request_items held where held.ctid = new.ctid for update;
 if (started is null or 'events' = any(started)) then
@@ -597,6 +602,20 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_pull_request_reviews', (coalesce(nullif(current_setting('dispatch.keys_passed_pull_request_reviews', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
+if (started is null or 'pull_request_window_check_first_reads' = any(started)) then
+update public.pull_request_window_check_first_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where lower(t.repo) = any(array[case when right(p.repo, 4) <> '.git' then p.repo end, p.repo || '.git']) and p.number = t.number and p.repo = regexp_replace(lower(t.repo), '\.git$', '');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_pull_request_window_check_first_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_pull_request_window_check_first_reads', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_window_check_first_reads' = any(started)) then
+update public.pull_request_window_check_first_reads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where lower(t.repo) = any(array[case when right(p.repo, 4) <> '.git' then p.repo end, p.repo || '.git']) and p.number = t.number and p.repo = regexp_replace(lower(t.repo), '\.git$', '');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_pull_request_window_check_first_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_pull_request_window_check_first_reads', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
 if (started is null or 'pull_request_window_checks' = any(started)) then
 update public.pull_request_window_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where lower(t.repo) = any(array[case when right(p.repo, 4) <> '.git' then p.repo end, p.repo || '.git']) and p.number = t.number and p.repo = regexp_replace(lower(t.repo), '\.git$', '');
 get diagnostics passed = row_count;
@@ -656,9 +675,11 @@ drop function public.workflow_task_defects_row_security_stamp();
 drop function public.workflow_task_ci_failures_row_security_stamp();
 drop function public.workflow_task_carried_heads_row_security_stamp();
 drop function public.workflow_task_attempts_row_security_stamp();
+drop function public.workflow_task_attempt_keys_row_security_stamp();
 drop function public.workflow_task_attempt_inputs_row_security_stamp();
 drop function public.workflow_run_report_refusals_row_security_stamp();
 drop function public.workflow_run_report_acceptances_row_security_stamp();
 drop function public.workflow_plan_cancellation_answers_row_security_stamp();
 drop function public.workflow_people_waits_row_security_stamp();
+drop function public.workflow_launch_task_texts_row_security_stamp();
 drop function public.repository_default_branches_row_security_stamp();

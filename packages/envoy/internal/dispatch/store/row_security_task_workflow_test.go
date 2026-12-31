@@ -20,7 +20,7 @@ func TestTaskWorkflowRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) 
 	migrations := shippedMigrations(t)
 	ladder := newDownFileLadder(t, migrations)
 	for index, migration := range migrations {
-		if migration.Version < 20261229211500 || migration.Version > 20261229211601 || migration.DownName == "" {
+		if migration.Version < 20261231100000 || migration.Version > 20261231100101 || migration.DownName == "" {
 			continue
 		}
 		t.Run(fmt.Sprint(migration.Version), func(t *testing.T) {
