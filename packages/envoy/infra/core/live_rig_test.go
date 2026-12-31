@@ -207,7 +207,7 @@ func startRigServer(t *testing.T, name, clusterBlock, text string) *rigServer {
 func (s *rigServer) reload(t *testing.T, text string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(s.path, []byte(s.head+text), 0o600))
-	require.NoError(t, s.srv.Reload())
+	require.NoError(t, testnats.ReloadFile(t, s.srv, s.path))
 }
 
 func (s *rigServer) account(t *testing.T, conn *natsgo.Conn) string {
@@ -229,6 +229,7 @@ type rigServiceEntry struct {
 
 var rigServices = []rigServiceEntry{
 	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
+	{natsgrant.KindDispatchListener, "dispatch-listener/" + rigDispatch + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindIntakeReceiver, "intake-receiver/-/*", natscred.ServiceUser, bus.IntakeReceiverInbox},
