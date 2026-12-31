@@ -3,19 +3,20 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/me/asks/{id}/snooze",
-	Auth:        authAny,
-	Sight:       sightUntilPrivate,
+	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
+	Sight:       core.SightUntilPrivateForAPI,
 	Description: "Un-snooze an inbox row for the caller.",
-	Handler:     (*server).deleteAskSnooze,
-	Successor:   successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=ask"),
-	WriteClass:  scopeSession,
-	ID:          &idRoute{Kind: "ask", NoNotFound: true},
-	OAuthScopes: routeScopeSet{model.ScopePerson},
-	Shape:       routeShape{Status: http.StatusNoContent},
+	Handler:     askRoute((*askroutes.Routes).DeleteSnooze),
+	GoingExempt: core.GoingWriteNoToolYet,
+	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=ask"),
+	WriteClass:  core.ScopeSessionForAPI,
+	ID:          &core.IdRoute{Kind: "ask", NoNotFound: true},
+	Shape:       core.RouteShape{Status: http.StatusNoContent},
 })

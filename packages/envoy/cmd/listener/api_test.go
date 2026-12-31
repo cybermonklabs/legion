@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -39,7 +38,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+func requireNewAdmissionToken(t *testing.T, sessionID, before, after, what string) {
+	t.Helper()
+	parts := strings.Split(after, ":")
+	if len(parts) != 4 || parts[0] != "a1" || len(parts[1]) != 32 || strings.Trim(parts[1], "0123456789abcdef") != "" {
+		t.Fatalf("after %s the entry of %s holds admission token %q: want an authority-bound token with a 128-bit lower-hex nonce", what, sessionID, after)
+	}
+	for _, digest := range parts[2:] {
+		if len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
+			t.Fatalf("after %s the entry of %s holds malformed admission authority %q", what, sessionID, digest)
+		}
+	}
+	beforeNonce := before
+	if prior := strings.Split(before, ":"); len(prior) == 4 && prior[0] == "a1" {
+		beforeNonce = prior[1]
+	}
+	if parts[1] == beforeNonce {
+		t.Errorf("after %s the entry of %s reused its admission nonce", what, sessionID)
+	}
+}
 
 type fakeStreamInfo struct {
 	info           *nats.StreamInfo
@@ -93,7 +113,7 @@ func TestSendHandler_StampsSenderAndReturnsRecipient(t *testing.T) {
 		t.Fatalf("register source session: %v", err)
 	}
 
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 	message := strings.Repeat("a", 161) + "\n\nsecond paragraph\n\nthird paragraph"
 	requestBody, err := json.Marshal(map[string]interface{}{
 		"source_session": "ses_source",
@@ -152,63 +172,6 @@ func TestSendHandler_StampsSenderAndReturnsRecipient(t *testing.T) {
 	if got := strings.Join(response.Sender.Roles, ","); got != "maintainer,reviewer" {
 		t.Fatalf("sender roles = %q, want maintainer,reviewer", got)
 	}
-}
-
-func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
-	t.Parallel()
-	publisher := setupPublishTestClient(t)
-	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
-	if err := sessions.Put("ses_target", session.SessionEntry{
-		SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ses_target",
-		Title: "planner", Capabilities: []string{"btw"},
-	}); err != nil {
-		t.Fatalf("register target session: %v", err)
-	}
-	state := &listenerDeps{client: publisher, registry: registry, sessions: sessions}
-
-	var wire string
-	handler, tokenFile := dispatchsListener(t, state, sendHandler(state, logging.New("test")))
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Fatalf("capture Dispatch send: %v", err)
-		}
-		wire = string(body)
-		r.Body = io.NopCloser(strings.NewReader(wire))
-		handler.ServeHTTP(w, r)
-	}))
-	defer listener.Close()
-	payloadBytes, err := os.ReadFile("../../../contracts/fixtures/dispatch-targeted-delivery.json")
-	if err != nil {
-		t.Fatalf("read targeted delivery fixture: %v", err)
-	}
-	payload := string(payloadBytes)
-
-	result, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(context.Background(), dispatchenvoy.SendInput{
-		TargetSession:  "ses_target",
-		Message:        "Can this ship?",
-		Payload:        json.RawMessage(payload),
-		IdempotencyKey: "message-1:1",
-		ExpectsReply:   "required",
-	})
-	if err != nil {
-		t.Fatalf("Dispatch send through listener: %v", err)
-	}
-	if result.Recipient != "ses_target" || result.EnvelopeID == "" {
-		t.Fatalf("send result = %#v, want listener envelope for ses_target", result)
-	}
-	var request struct {
-		Payload      string  `json:"payload"`
-		Urgency      *string `json:"urgency"`
-		ExpectsReply string  `json:"expects_reply"`
-	}
-	if err := json.Unmarshal([]byte(wire), &request); err != nil {
-		t.Fatalf("decode captured Dispatch wire request: %v", err)
-	}
-	if request.Payload != payload || request.Urgency != nil || request.ExpectsReply != "required" {
-		t.Fatalf("captured Dispatch wire request = %s", wire)
-	}
-	t.Logf("targeted Dispatch send wire: %s", wire)
 }
 
 func TestSendHandlerRefusesTargetThatDoesNotAdvertiseFrameMode(t *testing.T) {
@@ -418,38 +381,6 @@ func TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload(t *testing.T) {
 	}
 }
 
-func TestDispatchClientSendFrameModeIsGuardedEndToEnd(t *testing.T) {
-	t.Parallel()
-	publisher := setupPublishTestClient(t)
-	registry, sessions := setupSessionsTest(t, nil, nil)
-	if err := sessions.Put("ses_target", session.SessionEntry{
-		SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ses_target",
-		Title: "planner", Capabilities: []string{"aside"},
-	}); err != nil {
-		t.Fatalf("register target session: %v", err)
-	}
-	state := &listenerDeps{client: publisher, registry: registry, sessions: sessions}
-	handler, tokenFile := dispatchsListener(t, state, sendHandler(state, logging.New("test")))
-	payloadBytes, err := os.ReadFile("../../../contracts/fixtures/dispatch-targeted-delivery.json")
-	if err != nil {
-		t.Fatalf("read targeted delivery fixture: %v", err)
-	}
-
-	listener := httptest.NewServer(handler)
-	defer listener.Close()
-	result, sendErr := dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(context.Background(), dispatchenvoy.SendInput{
-		TargetSession: "ses_target",
-		Message:       "Can this ship?",
-		Payload:       payloadBytes,
-	})
-	if sendErr == nil {
-		t.Fatalf("Dispatch send through listener = %#v, want a refusal: the fixture's mode is btw and ses_target only advertises aside", result)
-	}
-	if sendErr.Error() != "session ses_target (planner) does not advertise btw" {
-		t.Fatalf("send error = %q, want the standard does-not-advertise shape", sendErr.Error())
-	}
-}
-
 func mustJSONString(t *testing.T, value string) string {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -524,6 +455,64 @@ func TestMessageHandlersRejectInvalidEnums(t *testing.T) {
 				t.Fatalf("error response = %+v, want field %q", response, tc.field)
 			}
 		})
+	}
+}
+
+func TestMessageHandlersRefuseAFieldNoReaderTakes(t *testing.T) {
+	t.Parallel()
+	const caller = "ses_caller"
+	client := setupPublishTestClient(t)
+	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
+	stored := func() uint64 {
+		t.Helper()
+		info, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatalf("read the stream's last sequence: %v", err)
+		}
+		return info.State.LastSeq
+	}
+	for _, route := range []struct {
+		path    string
+		target  string
+		handler func(*listenerDeps, *logging.Logger) http.HandlerFunc
+	}{
+		{"/v1/messages/send", `"target_session":"ses_target"`, sendHandler},
+		{"/v1/messages/publish", `"topic":"notifications.team.example-team"`, publishHandler},
+	} {
+		for _, tc := range []struct {
+			field, value string
+			taken        bool
+		}{
+			{"expires_at", "9007199254740991", true},
+			{"expires_at", "9007199254740992", false},
+			{"source_session", `""`, true},
+			{"source_session", `"` + caller + `"`, true},
+			{"source_session", `" \t"`, false},
+		} {
+			limit := newSenderLimit(60, 1, func() time.Time { return senderLimitStart })
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit}
+			body := fmt.Sprintf(`{%s,"message":"hello","source":"agent","%s":%s}`, route.target, tc.field, tc.value)
+			request := httptest.NewRequest(http.MethodPost, route.path, strings.NewReader(body))
+			request = request.WithContext(withBrokerCaller(request.Context(), ciphertoken.Caller{Session: caller}))
+			before, recorder := stored(), httptest.NewRecorder()
+			route.handler(state, logging.New("test")).ServeHTTP(recorder, request)
+			want := http.StatusBadRequest
+			if tc.taken {
+				want = http.StatusOK
+			}
+			if recorder.Code != want {
+				t.Errorf("%s with %s %s answers %d, want %d: %s", route.path, tc.field, tc.value, recorder.Code, want, recorder.Body.String())
+			}
+			if !tc.taken && !strings.Contains(recorder.Body.String(), tc.field) {
+				t.Errorf("%s refuses %s %s with %s, want the field named", route.path, tc.field, tc.value, recorder.Body.String())
+			}
+			if published := stored() > before; published != tc.taken {
+				t.Errorf("%s with %s %s published %v, want %v", route.path, tc.field, tc.value, published, tc.taken)
+			}
+			if charged := limit.counts.WaitAt(caller, senderLimitStart) > 0; charged != tc.taken {
+				t.Errorf("%s with %s %s charged %v, want %v", route.path, tc.field, tc.value, charged, tc.taken)
+			}
+		}
 	}
 }
 
@@ -801,6 +790,8 @@ func roleClaimLiveWindow(d *listenerDeps) time.Duration {
 	return live
 }
 
+const registrationStampLead = time.Second
+
 func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration) {
 	t.Helper()
 	roles, err := d.client.JS().KeyValue(bus.RoleClaimBucket)
@@ -815,7 +806,7 @@ func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration)
 	if err != nil {
 		t.Fatalf("decode %s's claim: %v", role, err)
 	}
-	aged := min(time.Now().UnixMilli(), claim.LastAnsweredAt()) - age.Milliseconds()
+	aged := min(time.Now().UnixMilli(), claim.LastAnsweredAt()) - (age + registrationStampLead).Milliseconds()
 	claim.ClaimedAt, claim.RenewedAt = aged, aged
 	if d.registry.ClaimRenewedWithin(claim, age) {
 		t.Fatalf("%s's claim, aged to %d, still reads renewed within %s on its registry's clock: it was stamped ahead of that clock", role, aged, age)
@@ -1145,7 +1136,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		observer.clock = fake
 		answered := serveOnItsOwn(roleGetHandler(observer, logging.New("test")), httptest.NewRequest(http.MethodGet, "/v1/roles/unread", nil))
 		recorder := pastStalledRead(t, fake, began, "ses_holder", directGet, answered, "GET /v1/roles/unread")
-		const read = "read role holder session: read session ses_holder from the bucket: context deadline exceeded"
+		const read = "read the holder session of role unread"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("GET /v1/roles/unread while the holder's session cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
@@ -1166,7 +1157,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_resumer","role":"unread","soft":true}`)))
 		recorder := pastStalledRead(t, fake, began, "ses_holder", leaderRead, answered, "the soft claim of role unread")
-		const read = "read role holder liveness: read session ses_holder from the bucket: context deadline exceeded"
+		const read = "read the holder session of role unread"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("soft claim while the holder's session cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
@@ -1208,7 +1199,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		delivered := make(chan struct{})
 		go func() {
 			defer close(delivered)
-			coreNATSDeliveryHandler(cfg)(&nats.Msg{Data: data})
+			coreNATSDeliveryHandler(cfg)(&nats.Msg{Subject: item.Topic, Data: data})
 		}()
 		pastStalledRead(t, fake, began, "ses_holder", directGet, delivered, "the role lane's delivery to role unread")
 		cfg.roleForwards.settled(t)
@@ -1763,7 +1754,7 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_claimant","role":"unread-predecessor","soft":true,"previous_session_id":"ses_pred"}`)))
 		recorder := pastStalledRead(t, fake, began, "ses_pred", leaderRead, answered, "the soft claim naming ses_pred")
-		const read = "read role predecessor registration: read session ses_pred from the bucket: context deadline exceeded"
+		const read = "read the holder session of role unread-predecessor"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("soft claim whose predecessor cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
@@ -1958,9 +1949,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 		if err := json.Unmarshal(stored.Value(), &admitted); err != nil {
 			t.Fatalf("decode the admitted registration: %v", err)
 		}
-		if len(admitted.Token) != 32 || strings.Trim(admitted.Token, "0123456789abcdef") != "" {
-			t.Fatal("an admitted registration must store a random 128-bit lower-hex activity token")
-		}
+		requireNewAdmissionToken(t, "ses_steady", "", admitted.Token, "registration")
 		if seenAdmissions[admitted.Token] {
 			t.Fatal("a heartbeat reused an earlier admission's activity token")
 		}
@@ -2067,7 +2056,7 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 	}
 	for _, kind := range append(append([]string{}, contracts.GithubTopicKinds...), "*", ">") {
 		topic := "notifications.github.example-org.example-repo." + kind
-		if kind != ">" {
+		if kind != ">" && kind != contracts.GithubReadinessKind && kind != contracts.GithubBodyKind {
 			topic += ".>"
 		}
 		if got := warnings(t, topic); len(got) != 0 {
@@ -2078,6 +2067,8 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 		{"notifications.github.acme.site.io.pr.7.>", "notifications.github.acme.site_io.pr.7.>"},
 		{"notifications.github.acme.a.b.c.pr.>", "notifications.github.acme.a_b_c.pr.>"},
 		{"notifications.github.sjawhar..github.>", "notifications.github.sjawhar._github.>"},
+		{"notifications.github.acme.docs.body.pr.42", "notifications.github.acme.docs_body.pr.42"},
+		{"notifications.github.acme.docs.readiness.pr.>", "notifications.github.acme.docs_readiness.pr.>"},
 	} {
 		want := tc.topic + ` spells a repository name with a dot, and GitHub topics write each dot in a name as "_": subscribe to ` + tc.spelled
 		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
@@ -2092,6 +2083,15 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 		{"notifications.github.acme.a.b.c.>", "b", "acme/a"},
 	} {
 		want := tc.topic + `: "` + tc.token + `" after ` + tc.repository + ` is not a GitHub topic kind (` + kinds + `), and a dot in a repository name is written "_"`
+		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
+			t.Errorf("subscribe %s: warnings %q, want [%q]", tc.topic, got, want)
+		}
+	}
+	for _, tc := range []struct{ topic, kind, named string }{
+		{"notifications.github.acme.widgets.body.>", "body", "notifications.github.acme.widgets.body"},
+		{"notifications.github.acme.widgets.readiness.*", "readiness", "notifications.github.acme.widgets.readiness"},
+	} {
+		want := tc.topic + `: "` + tc.kind + `" is a kind only as a topic's last token, as in ` + tc.named + `, and a dot in a repository name is written "_"`
 		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
 			t.Errorf("subscribe %s: warnings %q, want [%q]", tc.topic, got, want)
 		}
@@ -2230,7 +2230,7 @@ func TestAnInterestWriteThatGivesUpIsRetryable(t *testing.T) {
 	t.Parallel()
 	recorder := httptest.NewRecorder()
 	status := writeNATSError(recorder, fmt.Errorf("merge topics into %s's interest record: %w after %d attempts",
-		"ses_raced", store.ErrInterestTopicsNotMerged, 3), http.StatusInternalServerError, "write the interest record")
+		"ses_raced", store.ErrInterestTopicsNotMerged, 3), http.StatusInternalServerError, "write the interest record", "")
 	if status != http.StatusServiceUnavailable || recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("writeNATSError answered %d (recorder %d), want 503: a write that gave up is retryable",
 			status, recorder.Code)
@@ -2326,7 +2326,7 @@ func TestSessionsHandlerFiltersAndReportsRoles(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions?dir=example&title=Release", nil)
-	sessionsHandler(registry, sessions, nil, nil).ServeHTTP(recorder, request)
+	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
@@ -2362,7 +2362,7 @@ func TestSessionsHandlerReportsHostWithFallbackToMachineID(t *testing.T) {
 	}
 
 	recorder := httptest.NewRecorder()
-	sessionsHandler(registry, sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
 	}
@@ -2400,7 +2400,7 @@ func TestSessionsHandlerReportsTheMachineLabelWhereARegistrationNamedOne(t *test
 	}
 
 	recorder := httptest.NewRecorder()
-	sessionsHandler(registry, sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
 	}
@@ -2450,7 +2450,7 @@ func TestSessionsHandlerAnswersTheTmuxPlaceAndOmitsItForASessionOutsideTmux(t *t
 	}
 
 	recorder := httptest.NewRecorder()
-	sessionsHandler(registry, sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
 	}
@@ -2496,7 +2496,7 @@ func TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace(t *testing
 	}`), &placed); err != nil {
 		t.Fatalf("decode the registration that names a pane: %v", err)
 	}
-	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(placed, "example-listener", sessionDeliveryOutcome{}, nil, false, session.SessionEntry{})); err != nil {
+	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(placed, "example-listener", sessionDeliveryOutcome{}, session.TokenProjects{}, false, session.SessionEntry{})); err != nil {
 		t.Fatalf("store the registration that names a pane: %v", err)
 	}
 
@@ -2504,7 +2504,7 @@ func TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace(t *testing
 	if err := json.Unmarshal([]byte(`{"session_id":"ses_moved"}`), &left); err != nil {
 		t.Fatalf("decode the registration that names none: %v", err)
 	}
-	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(left, "example-listener", sessionDeliveryOutcome{}, nil, false, session.SessionEntry{})); err != nil {
+	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(left, "example-listener", sessionDeliveryOutcome{}, session.TokenProjects{}, false, session.SessionEntry{})); err != nil {
 		t.Fatalf("store the registration that names none: %v", err)
 	}
 
@@ -2524,7 +2524,7 @@ func TestSendHandler_StampsInterestSenderWithoutSessionEntry(t *testing.T) {
 		"ses_source": nil,
 	}, []string{"ses_target"})
 	claimRoles(t, registry, "ses_source", "reviewer", "maintainer")
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(`{
@@ -2600,7 +2600,7 @@ func TestTheSenderStampReadsAnInterestTheCacheMissedThroughToTheBucket(t *testin
 					t.Fatalf("the listener's interest cache holds %s: the stamp could be read from the cache", sender)
 				}
 			}
-			state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 
 			recorder := httptest.NewRecorder()
 			route.handler(state).ServeHTTP(recorder, postJSON(route.path, sendBody(route.body)))
@@ -2675,7 +2675,7 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 					t.Fatalf("the listener's session cache answers %s with %v: the title could be read from the cache", registration.sessionID, err)
 				}
 			}
-			state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 
 			for _, want := range []struct {
 				sender string
@@ -3013,9 +3013,7 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 			if recorder.Code != tc.want {
 				t.Fatalf("status = %d, want %d; body = %.300s", recorder.Code, tc.want, recorder.Body.String())
 			}
-			flushCtx, cancel := clock.WithShownDeadline(testwait.Context(t))
-			defer cancel()
-			if err := client.Conn.FlushWithContext(flushCtx); err != nil || !client.Conn.IsConnected() {
+			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil || !client.Conn.IsConnected() {
 				t.Fatalf("the refusal left the connection %v (its round trip after the request: %v), want it connected", client.Conn.Status(), err)
 			}
 		})
@@ -3148,7 +3146,7 @@ func TestPublishHandlerRefusesAnUncapturedNotificationTopicByName(t *testing.T) 
 		publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"hello"}`)))
 		return recorder
 	}
-	for _, topic := range []string{"notifications.lxspec.probe.all", "notifications.teamx.deploy", bus.ExceptionTopicPrefix + "notifications.github.acme.widgets.pr.1"} {
+	for _, topic := range []string{"notifications.lxspec.probe.all", "notifications.teamx.deploy"} {
 		t.Run(topic, func(t *testing.T) {
 			probe, err := client.Conn.SubscribeSync(topic)
 			if err != nil {
@@ -3475,7 +3473,7 @@ func TestSubscribeHandlerStoresAndListsCapabilities(t *testing.T) {
 	}
 
 	list := httptest.NewRecorder()
-	sessionsHandler(registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("list sessions: status=%d body=%s", list.Code, list.Body.String())
 	}
@@ -3514,7 +3512,7 @@ func TestSubscribeHandlerStoresAndListsThePluginAndItsVersion(t *testing.T) {
 	}
 
 	list := httptest.NewRecorder()
-	sessionsHandler(registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("list sessions: status=%d body=%s", list.Code, list.Body.String())
 	}
@@ -3612,7 +3610,7 @@ func TestSessionRoutesReportEachSessionsDeliveryMode(t *testing.T) {
 	}
 
 	list := httptest.NewRecorder()
-	sessionsHandler(registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d %s, want 200", list.Code, list.Body.String())
 	}
@@ -3729,7 +3727,7 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	handler := subscribeHandler(onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now())), "test-machine", logging.New("test"))
 	private := func(topic, sessionID string) string {
-		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
+		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 			topic, contracts.LegacyAgentSubject(sessionID))
 	}
 	for index, topic := range []string{
@@ -3846,6 +3844,9 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 		bus.ExceptionTopicPrefix + own,
 		"notifications.legion.ACME.controller",
 		"notifications.envoy.>",
+		native.SessionListPrefix + interestSession,
+		native.SessionListPrefix + "*",
+		native.SessionListPrefix + ">",
 	}
 	answer := subscribeInterest(t, rig.mux, append([]string{githubTopic, teamTopic, own}, refused...))
 
@@ -4125,7 +4126,7 @@ func TestSessionEntryRouteAnswersTheSameBodyAsTheSessionsRow(t *testing.T) {
 	state := &listenerDeps{registry: registry, sessions: sessions}
 
 	list := httptest.NewRecorder()
-	sessionsHandler(registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d %s, want 200", list.Code, list.Body.String())
 	}
@@ -4596,7 +4597,7 @@ func TestSessionsListRowForASessionWithNoInterestRecordMatchesTheFixture(t *test
 	sessionID := seedNoInterestRecordSession(t, sessions, fixture.AfterThisChange)
 
 	list := httptest.NewRecorder()
-	sessionsHandler(registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d %s, want 200", list.Code, list.Body.String())
 	}

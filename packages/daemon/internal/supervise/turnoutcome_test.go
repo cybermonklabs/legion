@@ -204,7 +204,7 @@ func TestTheRefusedRunCarriesAcrossAGenerationThatResumesTheSameSession(t *testi
 	h.report(1, true, "refused in the resumed session too")
 
 	h.wantRefusedRun(3)
-	if c := h.claim(); c.State == StateFailed || c.LastRefusal() != "refused in the resumed session too" {
+	if c := h.claim(); IsGone(c.State) || c.LastRefusal() != "refused in the resumed session too" {
 		t.Fatalf("the claim is %s with newest refusal %q, want it live and the resumed generation's own refusal newest", c.State, c.LastRefusal())
 	}
 }
@@ -224,7 +224,7 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 			for range testLimits().LaunchFailures {
 				h.observe(runtime.Gone)
 			}
-			h.wantState(StateFailed)
+			h.wantState(StateExhausted)
 			h.wantRefusedRun(testLimits().LaunchFailures)
 			return h
 		}
@@ -245,7 +245,7 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 			for range testLimits().LaunchFailures {
 				h.observe(runtime.Gone)
 			}
-			h.wantState(StateFailed)
+			h.wantState(StateExhausted)
 			return h
 		}
 	}
@@ -254,7 +254,7 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 	}
 	byOperator := func(fresh bool) func(claim.Token) Event {
 		return func(token claim.Token) Event {
-			return RequestAskedRetry{Claim: token, FreshSession: fresh, By: SuspendedByOperator}
+			return RequestAskedRetry{Claim: token, FreshSession: fresh, By: AskedByOperator}
 		}
 	}
 
@@ -268,10 +268,10 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 		{"a run of 20 refused turns that ends in a report with no status resumes its session", refusedRun(0), byWorkflow(false), false},
 		{"a claim a prompt result's 400 failed resumes its session", failedByA400, byWorkflow(false), false},
 		{"a claim that died out, retried by the workflow, resumes its session", diedOut(queuedClaim()), byWorkflow(false), false},
-		{"a claim that died out, retried by an operator, resumes its session", diedOut(rootClaim()), byOperator(false), false},
+		{"a claim that died out, retried by an operator, resumes its session", diedOut(queuedClaim()), byOperator(false), false},
 		{"a run of 20 refused turns that ends in a 429, retried with --fresh-session, starts a new session", refusedRun(429), byWorkflow(true), true},
 		{"a claim that died out, retried by the workflow asking for a new session, starts one", diedOut(queuedClaim()), byWorkflow(true), true},
-		{"a claim that died out, retried by an operator asking for a new session, starts one", diedOut(rootClaim()), byOperator(true), true},
+		{"a claim that died out, retried by an operator asking for a new session, starts one", diedOut(queuedClaim()), byOperator(true), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.claim(t)

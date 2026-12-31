@@ -41,7 +41,7 @@ func (r Runner) BuildGo(ctx context.Context, models []manifest.Model) error {
 			if err != nil {
 				return err
 			}
-			out, built, binary, _, err := s.leanBuild(ctx, m, filepath.Join(tree, m.Dir))
+			out, built, binary, _, err := s.leanBuild(ctx, m, filepath.Join(tree, m.Dir), manifest.LeanBuildBound)
 			if err != nil {
 				return err
 			}
@@ -75,8 +75,12 @@ func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.G
 	if err := s.linkLeanBuild(ctx, m, exe, tree, mod, env); err != nil {
 		return err
 	}
+	stamp, err := s.stampFlags(ctx)
+	if err != nil {
+		return err
+	}
 	pkg := selection.GoPackage(test.Package)
-	out := s.Capture(ctx, checker.Command{Args: buildGoCommand(test, pkg), Dir: mod, Env: env})
+	out := s.Capture(ctx, checker.Command{Args: buildGoCommand(test, stamp, pkg), Dir: mod, Env: env})
 	if out.Problem != "" {
 		return fmt.Errorf("go test: %s", out.Problem)
 	}
@@ -91,8 +95,8 @@ func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.G
 	return err
 }
 
-func buildGoCommand(test manifest.GoTest, pkg string) []string {
-	return goTestCommand(test, "-run", "^$", pkg)
+func buildGoCommand(test manifest.GoTest, stamp []string, pkg string) []string {
+	return goTestCommand(test, stamp, "-run", "^$", pkg)
 }
 
 func tagsLabel(tags []string) string {

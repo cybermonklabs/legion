@@ -25,7 +25,9 @@ function license(text: string): boolean {
 function directive(raw: string, text: string): boolean {
   return (
     raw.startsWith("/*!") ||
+    raw.startsWith("//carry:part ") ||
     text.includes("kept for one release: ") ||
+    text.trimEnd() === "If this test fails because it is brittle, delete it." ||
     (raw.startsWith("///") &&
       hasPrefix(text, ["<reference ", "<amd-module ", "<amd-dependency "])) ||
     hasPrefix(text, [
@@ -327,9 +329,9 @@ export function stripJS(
     }
     if (ts.isJSDoc(node)) {
       if (
-        ts.isInternalDeclaration(node, tree) ||
         node.tags?.some((tag) => {
           if (
+            tag.tagName.text === "internal" ||
             ts.isJSDocDeprecatedTag(tag) ||
             ts.isJSDocOverloadTag(tag) ||
             ts.isJSDocImportTag(tag)

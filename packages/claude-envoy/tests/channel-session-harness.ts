@@ -1,5 +1,9 @@
+import { afterEach, test } from "bun:test"
 import { randomBytes } from "node:crypto"
+import { appendFile, mkdir } from "node:fs/promises"
+import { join } from "node:path"
 import type { DeliveryCapability } from "@legion/contracts"
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { RelayHeader } from "@legion/envoy-client/relay-frame"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
@@ -9,7 +13,8 @@ import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
+import { errors } from "@nats-io/nats-core"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -40,10 +45,7 @@ interface Queue {
 }
 
 export function connectionClosedError(): Error {
-  return Object.assign(new Error("CONNECTION_CLOSED"), {
-    name: "NatsError",
-    code: "CONNECTION_CLOSED",
-  })
+  return new errors.ClosedConnectionError()
 }
 
 export class FakeNats implements ChannelConnection {
@@ -127,6 +129,9 @@ export class FakeNats implements ChannelConnection {
     if (ended !== undefined) return Promise.resolve(ended)
     const waiter = Promise.withResolvers<string>()
     this.settledWaiters.push({ subject, resolve: waiter.resolve })
+    waitSettled(`the relay frame on ${subject} to end in done or nak`, waiter.promise).catch(
+      waiter.reject,
+    )
     return waiter.promise
   }
 
@@ -178,7 +183,7 @@ export class FakeNats implements ChannelConnection {
     if (this.closedForGood) return Promise.reject(connectionClosedError())
     if (this.failFlushes > 0) {
       this.failFlushes -= 1
-      return Promise.reject(new Error("DISCONNECT"))
+      return Promise.reject(new errors.RequestError("connection disconnected"))
     }
     if (this.stallFlush) return new Promise<void>(() => undefined)
     const refused = [...this.subscriptions.values()].filter((queue) => queue.refusal !== undefined)
@@ -370,6 +375,16 @@ export async function waitFor(
   }
 }
 
+export function settledWithState<T>(
+  what: string,
+  promise: Promise<T>,
+  state: () => string,
+): Promise<T> {
+  return waitSettled(what, promise).catch((error: unknown) => {
+    throw new Error(`${String(error)}; ${state()}`, { cause: error })
+  })
+}
+
 export function observedClient(client: FakeClient): {
   readonly client: FakeClient
   describe(): string
@@ -427,8 +442,36 @@ export function observedClient(client: FakeClient): {
   }
 }
 
+const hostWrites = new Set<Promise<void>>()
+
 export function useScratchState(): TemporaryDirectoryMaker {
+  afterEach(async () => {
+    await Promise.allSettled(hostWrites)
+  })
   return temporaryDirectories("claude-envoy-state")
+}
+
+export function storeCalls() {
+  let open = 0
+  const during = async <T>(call: Promise<T>): Promise<T> => {
+    open += 1
+    try {
+      return await call
+    } finally {
+      open -= 1
+    }
+  }
+  return {
+    areOver: () => open === 0,
+    during,
+    of<Records extends object>(records: Records): Records {
+      const watched = Object.entries(records).map(([name, member]) => [
+        name,
+        typeof member === "function" ? (...args: unknown[]) => during(member(...args)) : member,
+      ])
+      return { ...records, ...Object.fromEntries(watched) }
+    },
+  }
 }
 
 export function shellQuote(path: string): string {
@@ -476,15 +519,14 @@ export function recordingClient(calls: string[], overrides: Partial<FakeClient> 
   }
 }
 
-export function testCapabilities(): readonly DeliveryCapability[] {
+function testCapabilities(): readonly DeliveryCapability[] {
   return ["aside", "steer"]
 }
 
-export function sessionOptions(
-  identity: SessionIdentity,
-  stateDirectory: string,
-  extra: Partial<ChannelSessionOptions> = {},
-): ChannelSessionOptions {
+type RecordedOptions = Extract<ChannelSessionOptions, { readonly hostRecords: object }>
+type UnrecordedOptions = Exclude<ChannelSessionOptions, RecordedOptions>
+
+function baseOptions(identity: SessionIdentity, stateDirectory: string) {
   return {
     identity,
     connection: new FakeNats(),
@@ -497,8 +539,76 @@ export function sessionOptions(
     clientInstanceID: randomBytes(16).toString("hex"),
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
-    ...extra,
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   }
+}
+
+function writesRows(
+  notifier: ChannelNotifier,
+  identity: SessionIdentity,
+  configDir: string,
+): ChannelNotifier {
+  return {
+    async notification(notification, deliveryKey) {
+      const sessionId = identity.id
+      const outcome = (await notifier.notification(notification, deliveryKey)) ?? "taken"
+      if (outcome !== "taken" || notification.status === true) return outcome
+      const project = join(configDir, "projects", "workspace")
+      const row = {
+        type: "user",
+        sessionId,
+        uuid: notification.inputUuid ?? crypto.randomUUID(),
+        message: { role: "user", content: notification.content },
+      }
+      const write = (async () => {
+        await mkdir(project, { recursive: true })
+        await appendFile(join(project, `${sessionId}.jsonl`), `${JSON.stringify(row)}\n`)
+      })()
+      hostWrites.add(write)
+      try {
+        await write
+      } finally {
+        hostWrites.delete(write)
+      }
+      return outcome
+    },
+  }
+}
+
+export function optionsWithRecords(
+  identity: SessionIdentity,
+  stateDirectory: string,
+  extra: Partial<RecordedOptions> = {},
+): RecordedOptions {
+  const options = { ...baseOptions(identity, stateDirectory), ...extra }
+  if (options.hostRecords !== undefined) return { ...options, hostRecords: options.hostRecords }
+  return {
+    ...options,
+    notifier: writesRows(options.notifier, identity, stateDirectory),
+    hostRecords: { configDir: stateDirectory, requiresKeeper: false },
+  }
+}
+
+export function optionsWithoutRecords(
+  identity: SessionIdentity,
+  stateDirectory: string,
+  extra: Partial<UnrecordedOptions> = {},
+): UnrecordedOptions {
+  return { ...baseOptions(identity, stateDirectory), ...extra }
+}
+
+export function sessionOptions(...args: Parameters<typeof optionsWithRecords>): RecordedOptions {
+  return optionsWithRecords(...args)
+}
+
+export const PATHS = [
+  ["with records", optionsWithRecords],
+  ["without records", optionsWithoutRecords],
+] as const
+export type OptionsOn = (typeof PATHS)[number][1]
+
+export function testOnBothPaths(name: string, run: (optionsOn: OptionsOn) => Promise<void>): void {
+  for (const [path, optionsOn] of PATHS) test(`${name} (${path})`, () => run(optionsOn))
 }
 
 export const directSubject = "notifications.agent.ses_claude"

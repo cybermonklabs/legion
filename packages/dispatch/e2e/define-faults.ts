@@ -30,7 +30,7 @@ const WORDS = "audit";
 const MEANING = "The check that compares each ledger row with its mirror before the ledger moves.";
 const DEFINING = `Defining “${WORDS}”…`;
 const FAILED = "Dispatch could not define these words.";
-const DEFINITIONS_PATH = "/api/v1/definitions";
+const DEFINITIONS_PATH = "/api/v2/definitions";
 const BOUND_MS = 150_000;
 const WATCH_MS = 210_000;
 const RELEASE_BY_MS = WATCH_MS + 60_000;
@@ -572,11 +572,14 @@ async function defineCalls(): Promise<FakeModelRequest[]> {
   return (await modelRequests()).filter((call) => call.text.includes(DEFINE_PROMPT));
 }
 
-async function routedDefines(): Promise<ProxiedRequest[]> {
+export async function routedRequests(
+  method: "GET" | "POST",
+  path: string
+): Promise<ProxiedRequest[]> {
   const response = await fetch(`${baseUrl}/_proxy/requests`);
   expect(response.ok).toBe(true);
   return ((await response.json()) as ProxiedRequest[]).filter(
-    (request) => request.method === "POST" && request.path === DEFINITIONS_PATH
+    (request) => request.method === method && request.path === path
   );
 }
 
@@ -737,7 +740,7 @@ export async function checkDefineEnds(
         const firstSend = (await pageEvidence(page)).sends.find(
           (send) => send.method === "POST" && send.path === DEFINITIONS_PATH
         );
-        const routed = await routedDefines();
+        const routed = await routedRequests("POST", DEFINITIONS_PATH);
         expect(
           committedBeforeKill,
           "(g) A committed the definition before it was killed"
@@ -926,7 +929,7 @@ export async function checkDefineEnds(
       expect(ui.sends[0]?.status ?? 0, "(g) the original send got no successful answer").not.toBe(
         201
       );
-      const routed = await routedDefines();
+      const routed = await routedRequests("POST", DEFINITIONS_PATH);
       timeline.add("proxy-requests", routed);
       expect(
         routed.some((request) => request.upstream === "b"),

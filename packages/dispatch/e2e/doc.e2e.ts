@@ -325,6 +325,58 @@ test("named versions, the version picker, and the diff stay current across users
   }
 });
 
+// SLOW(>=2s): the issue is read once, and the reader goes back and forward with a dialog open.
+test("Back with Name this version open leaves nothing of it on the tab before, and Forward brings its field with the words, the caret and what Ctrl+Z takes back", async ({
+  browser,
+}) => {
+  await createProject({ key: "BACK", name: "Back and forward" });
+  const issue = await createIssue({ project: "BACK", spec: initialMarkdown, title: "Half a name" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/activity`);
+    await page.getByRole("tab", { name: "Spec" }).click();
+    const opener = page.getByRole("button", { name: "Name version" });
+    await opener.click();
+    const dialog = page.getByRole("dialog", { name: "Name this version" });
+    const summary = dialog.getByLabel("What changed?");
+    const save = dialog.getByRole("button", { name: "Save" });
+    await expect(summary).toBeFocused();
+    await save.click({ force: true });
+    await expect(save).toBeFocused();
+    for (const key of ["Tab", "Shift+Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      await expect(dialog.locator(":focus"), `${key} left the dialog`).toHaveCount(1);
+      await expect(save).not.toBeFocused();
+    }
+    await summary.pressSequentially("Half typed");
+    await page.keyboard.press("Home");
+    for (const _letter of "Half") await page.keyboard.press("ArrowRight");
+
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/activity$`));
+    await expect(dialog).toHaveCount(0);
+    const activity = page.getByRole("tab", { name: "Activity" });
+    await activity.focus();
+    await expect(activity).toBeFocused();
+    await page.keyboard.press("Escape");
+
+    await page.goForward();
+    await expect(summary).toHaveValue("Half typed");
+    await expect(summary).toBeFocused();
+    await page.keyboard.type("way");
+    await expect(summary).toHaveValue("Halfway typed");
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(summary).not.toHaveValue(/typed/);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator(":focus")).toHaveText("Current version");
+  } finally {
+    await alice.close();
+  }
+});
+
 test("an agent edit lands live in every open editor", async ({ browser }) => {
   await createProject({ key: "LIVE", name: "Live updates" });
   const issue = await createIssue({
@@ -426,13 +478,20 @@ test("tab round-trips keep one document connection, the typed text, and the Conv
     const scrollPosition = await page.evaluate(() => window.scrollY);
     expect(scrollPosition).toBeGreaterThan(0);
 
-    for (const from of ["Conversation", "Steps", "Plan", "Verification"]) {
-      await page.getByRole("tab", { name: from }).press("ArrowLeft");
+    const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
+    const names = await tabs.allTextContents();
+    const path = names.slice(names.indexOf("Spec"), names.indexOf("Conversation") + 1);
+    expect(path).toContain("Plan");
+    expect(path).not.toContain("Steps");
+    for (const name of path.slice(0, -1).reverse()) {
+      await page.keyboard.press("ArrowLeft");
+      await expect(page.getByRole("tab", { name, selected: true })).toBeFocused();
     }
     await expect(page.getByRole("tab", { name: "Spec" })).toBeFocused();
     await expect(editor).toContainText("stay mounted");
-    for (const from of ["Spec", "Verification", "Plan", "Steps"]) {
-      await page.getByRole("tab", { name: from }).press("ArrowRight");
+    for (const name of path.slice(1)) {
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByRole("tab", { name, selected: true })).toBeFocused();
     }
     await expect(page.getByRole("tab", { name: "Conversation" })).toBeFocused();
     await expect(page.getByText("Existing message 29")).toBeVisible();

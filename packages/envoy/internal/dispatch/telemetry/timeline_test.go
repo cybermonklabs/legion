@@ -38,16 +38,16 @@ func TestTheTimelineOfAFarmRunIssue(t *testing.T) {
 		t.Errorf("events.stage_visits of TL-1:\n got %s\nwant %s", got, wantVisits)
 	}
 	for _, control := range []struct {
-		what         string
+		what, view   string
 		replacements []string
 	}{
-		{"drops handoff.recorded", []string{"type IN ('comment.created', 'comment.deleted', 'handoff.recorded')", "type IN ('comment.created', 'comment.deleted')"}},
-		{"joins a hand-off to its stage's newest visit whatever its session", []string{"\n                        AND (x.session = '' OR h.session = '' OR x.session = h.session), record_list)", ", record_list)"}},
-		{"ignores a return's Record line", []string{"(x.record_comment != '' AND has(y.comment_ids, x.record_comment))\n            OR (x.record_handoff != '' AND has(y.handoff_ids, x.record_handoff))", "0"}},
+		{"drops handoff.recorded", "stage_visit_lists", []string{"type IN ('comment.created', 'comment.deleted', 'handoff.recorded')", "type IN ('comment.created', 'comment.deleted')"}},
+		{"joins a hand-off to its stage's newest visit whatever its session", "stage_visit_lists", []string{"\n                        AND (x.session = '' OR h.session = '' OR x.session = h.session), record_list)", ", record_list)"}},
+		{"ignores a return's Record line", "stage_visits", []string{"(x.record_comment != '' AND has(y.comment_ids, x.record_comment))\n            OR (x.record_handoff != '' AND has(y.handoff_ids, x.record_handoff))", "0"}},
 	} {
-		restore := changedView(t, store, "stage_visits", control.replacements...)
+		restore := changedView(t, store, control.view, control.replacements...)
 		if got := timelineRows(t, store, on(visitsQuery, "TL-1")); got == wantVisits {
-			t.Errorf("control: events.stage_visits that %s still gives TL-1's visits", control.what)
+			t.Errorf("control: events.%s that %s still gives TL-1's visits", control.view, control.what)
 		}
 		restore()
 	}
@@ -159,9 +159,9 @@ func TestTheTimelineOfALegionRunIssue(t *testing.T) {
 		{"reads no claim state", []string{"claim_row), field = 'claim'),", "claim_row), field = 'claim' AND 0),"}},
 		{"starts a phase's visit at its entry, not its slot", []string{"if(empty(slots), p.started_at,", "if(1, p.started_at,"}},
 	} {
-		restore := changedView(t, store, "stage_visits", control.replacements...)
+		restore := changedView(t, store, "stage_visit_lists", control.replacements...)
 		if got := timelineRows(t, store, on(visitsQuery, "TL-2")); got == wantVisits {
-			t.Errorf("control: events.stage_visits that %s still gives TL-2's visits", control.what)
+			t.Errorf("control: events.stage_visit_lists that %s still gives TL-2's visits", control.what)
 		}
 		restore()
 	}
@@ -216,18 +216,18 @@ func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 		t.Errorf("events.stage_visits of TL-3:\n got %s\nwant %s", got, wantVisits)
 	}
 	for _, control := range []struct {
-		what         string
+		what, view   string
 		replacements []string
 	}{
-		{"takes a record's oldest write", []string{"argMax(payload, event_id) AS record", "argMin(payload, event_id) AS record"}},
-		{"keeps a refused prompt", []string{"lane_kind = 'prompt' AND refused_sends < sends", "lane_kind = 'prompt'"}},
-		{"takes a claim state though it overlaps no visit", []string{"if(v.started_at IS NULL OR NOT arrayExists(c -> c.role = v.stage\n" +
-			"        AND c.started_at < ifNull(v.ended_at, as_of) AND ifNull(c.ended_at, as_of) > assumeNotNull(v.started_at), claims)",
-			"if(v.started_at IS NULL OR NOT arrayExists(c -> c.role = v.stage, claims)"}},
+		{"takes a record's oldest write", "stage_visit_lists", []string{"argMax(payload, event_id) AS record", "argMin(payload, event_id) AS record"}},
+		{"keeps a refused prompt", "stage_visit_lists", []string{"lane_kind = 'prompt' AND refused_sends < sends", "lane_kind = 'prompt'"}},
+		{"takes a claim state though it overlaps no visit", "stage_visits", []string{
+			"(y.stage, assumeNotNull(y.started_at), toUInt8(1),", "(y.stage, toDateTime64(0, 3, 'UTC'), toUInt8(1),",
+			"(y.stage, ifNull(y.ended_at, as_of), toUInt8(2),", "(y.stage, toDateTime64('2200-01-01 00:00:00', 3, 'UTC'), toUInt8(2),"}},
 	} {
-		restore := changedView(t, store, "stage_visits", control.replacements...)
+		restore := changedView(t, store, control.view, control.replacements...)
 		if got := timelineRows(t, store, on(visitsQuery, "TL-3")); got == wantVisits {
-			t.Errorf("control: events.stage_visits that %s still gives TL-3's visits", control.what)
+			t.Errorf("control: events.%s that %s still gives TL-3's visits", control.view, control.what)
 		}
 		restore()
 	}
@@ -274,6 +274,7 @@ func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 
 func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	store := fixtureStore(t)
+	admin := store.Client(telemetrytest.Admin)
 	const window = "issues = 'TL-%', since = '2026-12-10 00:00:00', until = '2026-12-13 00:00:00'"
 
 	finishedQuery := "SELECT issue_type, period, period_start, finished, round(p50_hours, 4), round(p90_hours, 4) FROM events.issues_finished(" + window + ") ORDER BY issue_type, period, period_start"
@@ -288,17 +289,31 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 		"unknown\tday\t2026-12-12\t1\t1\t1",
 		"unknown\tweek\t2026-12-07\t1\t1\t1",
 	}, "\n")
+	const markFigures = "INSERT INTO events.timeline_changes (project, issue_key) SELECT DISTINCT project, issue_key FROM events.issue_facts"
+	refreshFigures := func(phase string) {
+		t.Helper()
+		if err := admin.Exec(t.Context(), markFigures); err != nil {
+			t.Fatalf("mark finish times for %s: %v", phase, err)
+		}
+		// This fixture fits in one batch. Compare its rows instead of aging the marks.
+		refreshTimeline(t, store)
+		const stored = "SELECT issue_key, life.done_at FROM events.issue_timeline_rows FINAL WHERE project = 'TL' AND life.done_at IS NOT NULL ORDER BY issue_key"
+		const live = "SELECT issue_key, done_at FROM events.issue_lives WHERE project = 'TL' AND done_count > 0 AND done_at IS NOT NULL ORDER BY issue_key"
+		if got, want := timelineRows(t, store, stored), timelineRows(t, store, live); got != want {
+			t.Errorf("finish times differ after %s:\nstored %s\n  live %s", phase, got, want)
+		}
+	}
 	if got := timelineRows(t, store, finishedQuery); got != wantFinished {
 		t.Errorf("events.issues_finished:\n got %s\nwant %s", got, wantFinished)
 	}
 	restore := changedView(t, store, "issue_lives", "toNullable(status_at[-1]), first_closed) AS done_at",
 		"toNullable(status_at[indexOf(status_to, 'done')]), first_closed) AS done_at")
-	restoreAll(t, store)
+	refreshFigures("first completion")
 	if got := timelineRows(t, store, finishedQuery); got == wantFinished {
 		t.Errorf("control: events.issues_finished over a first move to done still gives %s", got)
 	}
 	restore()
-	restoreAll(t, store)
+	refreshFigures("restored completion")
 
 	statsQuery := "SELECT issue_type, kind, segment, ended, round(p50_minutes, 4), round(p90_minutes, 4), round(hours, 4), round(share, 4) " +
 		"FROM events.stage_stats(" + window + ") WHERE (issue_type, kind, segment) IN (('spec-change', 'stage', 'implementer'), " +
@@ -341,7 +356,7 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	if got := timelineRows(t, store, summaryQuery); got != wantSummary {
 		t.Errorf("events.issue_type_summaries:\n got %s\nwant %s", got, wantSummary)
 	}
-	restore = changedView(t, store, "issue_type_summaries", "AND v.open AND v.started_at IS NOT NULL AND NOT v.issue_done", "AND v.open AND v.started_at IS NOT NULL")
+	restore = changedView(t, store, "issue_type_summaries", "AND open AND started_at IS NOT NULL AND NOT issue_done", "AND open AND started_at IS NOT NULL")
 	if got := timelineRows(t, store, summaryQuery); got == wantSummary {
 		t.Errorf("control: events.issue_type_summaries that counts an open visit of a done issue as stuck still gives %s", got)
 	}

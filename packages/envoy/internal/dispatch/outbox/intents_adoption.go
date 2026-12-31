@@ -33,9 +33,10 @@ type owedAttempt struct {
 
 // intent is the delivery_intents row the attempt owes: its post, target and attempt, the
 // addressee and reason its target and kind name, and the dedupe id every send of it goes under
-// at the base - the mention's one key (model.CommentMentionIdempotencyKey) or the message's id
-// and the attempt's mode - so a send an older build already made is a repeat the recipient's
-// host drops (plan v9, D2).
+// - the attempt's key of a mention (model.CommentMentionIdempotencyKey) or the message's id and
+// the attempt's mode - so a send an older build already made of a mention's first attempt or of a
+// message is a repeat the recipient's host drops. That build keyed a later attempt of a mention as
+// its first, so such an attempt can reach the recipient twice.
 func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 	route, err := model.ParseRoute(a.target)
 	if err != nil {
@@ -62,7 +63,7 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 	switch a.postKind {
 	case model.IntentPostComment:
 		intent.Reason, intent.DedupeID = model.IntentReasonMention,
-			model.CommentMentionIdempotencyKey(a.postID, a.target, a.mode)
+			model.CommentMentionIdempotencyKey(a.postID, a.target, a.mode, a.attempt)
 	case model.IntentPostBroadcast:
 		intent.Reason = model.IntentReasonBroadcast
 	default:
@@ -73,11 +74,8 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 
 // adoptOldBuildAttempts gives an intent to each pending attempt a build before the delivery
 // intents left behind, so that the relay finishes it (dispatch://INFRA-7343, R3; plan v9, W6).
-// It is the first step of the passes that run it - the hold's first pass, and the pass the
-// adoption's own timer starts once an attempt has become one it can take (intentPasses,
-// nextAdoptableAttemptSQL) - and the attempts it adopts are read as due by that same pass. An
-// ordinary pass, one a notice or a batch woke, does not run it: it would find nothing, and its
-// read goes over the pending rows of both attempt tables.
+// It is the first step of the passes that run it (intentPasses), and the attempts it adopts are
+// read as due by that same pass.
 //
 // An attempt is adopted when the sweep of the build before this one would have sent it - owed
 // (model.OwedMentionAttemptSQL for a mention, owedMessageAttemptSQL for a message or a broadcast
@@ -94,22 +92,18 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 // (Decision 1), and does neither where the hold is no longer this process's. It reports
 // lost = true then, and the pass gives the hold up.
 //
-// It answers what it did (adoptionPass): the database's clock as it began, which the pass's own
-// timer counts from, and how many attempts it took.
-func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence) (done adoptionPass, lost bool, err error) {
-	if err := o.deps.intentStore().Pool.QueryRow(ctx, `select now()`).Scan(&done.at); err != nil {
-		return done, false, fmt.Errorf("read the database's clock for the adoption: %w", err)
-	}
+// It answers how many attempts it took.
+func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence) (took int, lost bool, err error) {
 	owed, err := o.readOwedAttempts(ctx)
 	if err != nil || len(owed) == 0 {
-		return done, false, err
+		return took, false, err
 	}
 	for _, attempt := range owed {
 		if ctx.Err() != nil {
-			return done, false, nil
+			return took, false, nil
 		}
 		if o.pastDeadline(hold) {
-			return done, true, nil
+			return took, true, nil
 		}
 		intent, err := attempt.intent()
 		if err != nil {
@@ -119,27 +113,18 @@ func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence) (done ad
 				"instance", o.instance, "post", attempt.postID, "attempt", attempt.attempt, "error", err)
 			continue
 		}
-		mine, took, err := o.adoptAttempt(ctx, intent)
+		mine, adopted, err := o.adoptAttempt(ctx, intent)
 		if err != nil {
-			return done, false, err
+			return took, false, err
 		}
 		if !mine {
-			return done, true, nil
+			return took, true, nil
 		}
-		if took {
-			done.took++
+		if adopted {
+			took++
 		}
 	}
-	return done, false, nil
-}
-
-// adoptionPass is what one pass's adoption did: at, the database's clock as it began, before it
-// read what an older build left, and took, how many attempts it adopted. A pass that did not run
-// the adoption leaves at zero, which nextIntentPass reads as "every attempt waiting for it is
-// still waiting".
-type adoptionPass struct {
-	at   time.Time
-	took int
+	return took, false, nil
 }
 
 // readOwedAttempts reads, oldest first, up to batchSize of the pending attempts an older build
@@ -165,6 +150,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 			) ev on true
 			where d.state = 'pending'
 			  and `+model.OwedMentionAttemptSQL("d")+`
+			  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
 			  and (
 			      c.issue_key is not null
 			      or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
@@ -193,6 +179,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 			) ev on true
 			where m.target is not null
 			  and `+owedMessageAttemptSQL+`
+			  and not `+model.LaterReleaseMessageAttemptSQL("d")+`
 			  and not exists (
 			      select 1 from delivery_intents i
 			      where i.post_kind in ('message', 'broadcast') and i.post_id = m.id and i.attempt = d.attempt
@@ -240,8 +227,10 @@ var owedMessageAttemptSQL = model.OwedMessageAttemptSQL("d", "$1")
 // this process's, which mine = false reports; took says whether this call wrote the intent.
 func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) (mine, took bool, err error) {
 	where, claimed := `d.comment_id = $4 and d.target = $5 and d.attempt = $6`, `comment_deliveries`
+	laterRelease := model.LaterReleaseCommentAttemptSQL("d")
 	if intent.PostKind != model.IntentPostComment {
 		where, claimed = `d.message_id = $4 and d.attempt = $6`, `message_deliveries`
+		laterRelease = model.LaterReleaseMessageAttemptSQL("d")
 	}
 	var adopted bool
 	err = o.deps.intentStore().Pool.QueryRow(ctx, `
@@ -256,6 +245,7 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 			where `+where+`
 			  and d.state = 'pending'
 			  and `+model.DeliveryClaimFreeRowSQL("d")+`
+			  and not `+laterRelease+`
 			  and (select mine from hold)
 			  and not exists (
 			      select 1 from delivery_intents i
@@ -288,56 +278,3 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 	}
 	return mine, adopted, nil
 }
-
-// adoptableAtSQL is when a pending attempt named d stops being its opener's and becomes one the
-// adoption can take: a lease after the later of its creation and its sender's claim, the moment
-// model.OwedMentionAttemptSQL and owedMessageAttemptSQL first hold of it.
-var adoptableAtSQL = `greatest(d.created_at, coalesce(d.claimed_at, d.created_at)) + ` +
-	model.DeliveryClaimLapseInterval
-
-// nextAdoptableAttemptSQL reads the earliest moment a pending attempt that holds no delivery
-// intent of its own becomes one the adoption can take (adoptableAtSQL). An attempt with no
-// intent is the one shape a build before the delivery intents leaves, since every writer of this
-// build commits an attempt and its intent in the one transaction (Decision 1), so this is a read
-// of what an older build left and of nothing else.
-//
-// It is the pass's own timer and no part of what the adoption judges: the adoption reads the
-// full rule when it runs (readOwedAttempts), so an attempt this read names that the rule passes
-// over - a mention its comment no longer holds, a message a later attempt stands for - costs
-// one pass of the adoption and no more.
-//
-// Its moment may be in the past, and $1 is what tells a moment worth arming for from one that is
-// not: the database's clock as the asking pass's own adoption began, or null where that pass ran
-// no adoption. An attempt owed before that clock is one the adoption has read and passed over
-// under its full rule, and arming for it would run the adoption again over a row it will never
-// take; one owed after it - an ordinary pass's find, or an attempt whose claim lapsed while the
-// adoption of this very pass was reading - is still waiting to be taken. Each table is read
-// through its partial index of the pending rows (comment_deliveries_pending and
-// message_deliveries_pending, migration 0138), so the read is over the deliveries in flight
-// rather than over either table, and each row is answered by one probe of
-// delivery_intents_attempt.
-var nextAdoptableAttemptSQL = `
-			select min(owed) from (
-				(
-					select ` + adoptableAtSQL + ` as owed
-					from comment_deliveries d
-					where d.state = 'pending'
-					  and not exists (
-					      select 1 from delivery_intents i
-					      where i.post_kind = 'comment' and i.post_id = d.comment_id
-					        and i.target = d.target and i.attempt = d.attempt
-					  )
-				)
-				union all
-				(
-					select ` + adoptableAtSQL + ` as owed
-					from message_deliveries d
-					where d.state = 'pending'
-					  and not exists (
-					      select 1 from delivery_intents i
-					      where i.post_kind in ('message', 'broadcast') and i.post_id = d.message_id
-					        and i.attempt = d.attempt
-					  )
-				)
-			) adoptable
-			where $1::timestamptz is null or owed > $1`

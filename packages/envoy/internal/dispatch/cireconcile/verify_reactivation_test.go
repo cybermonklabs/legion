@@ -11,13 +11,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const verifyReactivated = "ci reconcile reactivated a stopped head"
 
-func stoppedProofHarness(t *testing.T, ttlOld bool) (*harness, *nats.Subscription, *nats.Subscription, contracts.CIVerifyRequest, cistore.State) {
+func stoppedProofHarness(t *testing.T, ttlOld bool) (*harness, *nats.Subscription, *nats.Subscription, contracts.CIVerifyRequest, cirecord.State) {
 	t.Helper()
 	h, settlements, writes := runningSuiteHarness(t)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
@@ -227,10 +227,10 @@ func TestANewerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 			h.github.setPull(gitHubRepository, 7, "open", headSHA)
 			writer := h.interposeProofWriter()
 			h.reconciler.startRead = true
-			var newer cistore.State
+			var newer cirecord.State
 			var newerRevision uint64
 			var newerRequest contracts.CIVerifyRequest
-			writer.afterCarriage = func(carriage cistore.Carriage) {
+			writer.afterCarriage = func(carriage cirecord.Carriage) {
 				if !carriage.Stopped {
 					return
 				}
@@ -245,10 +245,10 @@ func TestANewerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 				}
 				newerRequest = h.waitForRequest(oldRequest.Revision)
 				outcome, _, err := writer.Writer.RetireVerify(h.ctx, newerRequest)
-				if err != nil || outcome != cistore.RetirementStopped {
+				if err != nil || outcome != cirecord.RetirementStopped {
 					t.Fatalf("write the newer real stop: %v, %v", outcome, err)
 				}
-				if err := writer.Writer.DoneVerifying(h.ctx, newerRequest.Head, newerRequest.Revision); err != nil {
+				if err := writer.Writer.DoneVerifying(h.ctx, newerRequest); err != nil {
 					t.Fatalf("delete the newer stopped request: %v", err)
 				}
 				newer, newerRevision, _ = h.record()
@@ -355,7 +355,7 @@ func TestAListenersGiveUpStopClearsOnlyAfterWholeAndCurrentReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := writer.DoneVerifying(h.ctx, request.Head, request.Revision); err != nil {
+			if err := writer.DoneVerifying(h.ctx, request); err != nil {
 				t.Fatalf("delete the request as a permanent verify failure does: %v", err)
 			}
 			h.advanceSummaryTo(h.ciClock.Now().Add(2 * time.Minute))
@@ -446,7 +446,7 @@ func TestARefusedClearIsReadAgainAtTheNextPass(t *testing.T) {
 	writer := h.interposeProofWriter()
 	h.reconciler.startRead = true
 	var raced uint64
-	writer.afterCarriage = func(carriage cistore.Carriage) {
+	writer.afterCarriage = func(carriage cirecord.Carriage) {
 		if !carriage.Stopped {
 			return
 		}
@@ -598,7 +598,7 @@ type clearFailure struct {
 	calls int
 }
 
-func (w *clearFailure) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
+func (w *clearFailure) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cirecord.VerifyStop, stream int64) (bool, error) {
 	w.calls++
 	if w.calls <= w.fail {
 		return false, w.err
@@ -641,4 +641,64 @@ func TestAClearThatFailsWithAWriteErrorKeepsTheUnrecordedWait(t *testing.T) {
 		t.Fatalf("the clear after the wait changed more than the three stop fields:\nwant %+v\n got %+v", want, restored)
 	}
 	h.noSettlement(settlements, "after the clear and before an answer of the new episode")
+}
+
+func TestWorkflowListingFailureKeepsStoppedHeadRecovery(t *testing.T) {
+	t.Parallel()
+	for _, raced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("raced=%t", raced), func(t *testing.T) {
+			t.Parallel()
+			h, _, _, _, stopped := stoppedProofHarness(t, false)
+			run := stopped.Checks["ci-ok"]
+			run.AppID = contracts.GithubActionsAppID
+			stopped.Checks["ci-ok"] = run
+			stopped.VerifyStopped = stopped.Hash()
+			h.putProofRecord(stopped)
+			h.reconciler.startRead = true
+			h.github.setPull(gitHubRepository, 7, "open", headSHA)
+			h.github.setCheckSuites(gitHubRepository, headSHA)
+			h.github.setCheckRuns(gitHubRepository, headSHA,
+				checkRun(1, "ci-ok", "completed", "success", githubActionsApp, "2026-11-22T00:05:00Z"))
+			h.github.answerStatus(workflowRunsPath, http.StatusForbidden)
+			h.askWholeRead(fakePull{number: 7, sha: headSHA})
+			if raced {
+				writer := h.interposeProofWriter()
+				writer.afterCarriage = func(carriage cirecord.Carriage) {
+					if carriage.Stopped {
+						writer.afterCarriage = nil
+						h.putProofRecord(stopped)
+					}
+				}
+			}
+
+			h.pass()
+			after, _, _ := h.record()
+			if raced {
+				if after.VerifyStopped == "" {
+					t.Fatal("the raced clear removed a stop from a newer revision")
+				}
+				h.advanceSummaryTo(h.ciClock.Now().Add(Interval))
+				h.pass()
+				after, _, _ = h.record()
+			}
+			if after.VerifyStopped != "" {
+				t.Fatalf("the workflow-only failure prevented guarded stopped-head recovery: %+v", after)
+			}
+			var request *string
+			if err := h.pool.QueryRow(h.ctx,
+				`select ci_read_whole_sha from pull_request_heads where repo = $1 and number = 7`,
+				gitHubRepository).Scan(&request); err != nil {
+				t.Fatal(err)
+			}
+			if request == nil || *request != headSHA {
+				t.Fatalf("the failed workflow listing cleared the pending whole-read request: %v", request)
+			}
+			before := h.github.count()
+			h.advanceSummaryTo(h.ciClock.Now().Add(Interval))
+			h.pass()
+			if calls := len(h.github.sincePath(before, checkRunsPath)); calls != 0 {
+				t.Fatalf("the recovered head was read %d times inside its workflow-listing wait", calls)
+			}
+		})
+	}
 }

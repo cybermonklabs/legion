@@ -1,6 +1,4 @@
-import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import {
-  createContext,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -11,19 +9,17 @@ import {
   useState,
 } from "react";
 
-import { WINDOW_OVERSCAN } from "../../components/DataTable";
 import { focusLost, focusOwnStop } from "../../components/focus-place";
+import {
+  type RowWindow,
+  useBoxWindow,
+  usePageWindow,
+  WINDOW_OVERSCAN,
+  WindowSlotContext,
+} from "../../components/list/ListFrame";
 import { whereTheReaderIs } from "../doc/readers-place";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
-
-interface WindowSlot {
-  readonly count: number;
-  readonly index: number;
-  readonly measure: (node: Element | null) => void;
-}
-
-export const WindowSlotContext = createContext<WindowSlot | undefined>(undefined);
 
 const DISMISSED_ROW_GAP = 12;
 
@@ -51,11 +47,11 @@ interface PendingFocus {
 
 interface DismissedWindowProps {
   readonly box: RefObject<HTMLElement | null> | undefined;
+  readonly children: (row: InboxListRow) => ReactNode;
   readonly hidden: boolean;
   readonly handle: RefObject<DismissedWindowHandle | null>;
   readonly nextCursor: string | undefined;
   readonly onNearEnd: (() => void) | undefined;
-  readonly renderRow: (row: InboxListRow) => ReactNode;
   readonly rowHeight: number;
   readonly rows: readonly InboxListRow[];
 }
@@ -93,7 +89,7 @@ function useDismissedWindowOptions(
 function DismissedPageWindow(props: DismissedWindowProps): ReactNode {
   const [margin, setMargin] = useState(0);
   const options = useDismissedWindowOptions(props, margin);
-  const virtualizer = useWindowVirtualizer(options);
+  const virtualizer = usePageWindow(options);
   return <DismissedRows {...props} onMargin={setMargin} virtualizer={virtualizer} />;
 }
 
@@ -102,26 +98,23 @@ function DismissedBoxWindow(
 ): ReactNode {
   const [margin, setMargin] = useState(0);
   const options = useDismissedWindowOptions(props, margin);
-  const virtualizer = useVirtualizer({
-    ...options,
-    getScrollElement: () => props.box.current,
-  });
+  const virtualizer = useBoxWindow({ ...options, scroller: props.box });
   return <DismissedRows {...props} onMargin={setMargin} virtualizer={virtualizer} />;
 }
 
 function DismissedRows({
   box,
+  children,
   handle,
   hidden,
   nextCursor,
   onMargin,
   onNearEnd,
-  renderRow,
   rows,
   virtualizer,
 }: DismissedWindowProps & {
   readonly onMargin: (margin: number) => void;
-  readonly virtualizer: Virtualizer<HTMLElement, Element> | Virtualizer<Window, Element>;
+  readonly virtualizer: RowWindow;
 }): ReactNode {
   const list = useRef<HTMLUListElement>(null);
   const pendingFocus = useRef<PendingFocus | null>(null);
@@ -326,7 +319,7 @@ function DismissedRows({
             key={rowId(row)}
             value={{ count: rows.length, index: item.index, measure: virtualizer.measureElement }}
           >
-            {renderRow(row)}
+            {children(row)}
           </WindowSlotContext>
         );
       })}

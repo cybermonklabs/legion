@@ -111,6 +111,12 @@
         "null"
       ]
     },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "replies": {
       "items": {
         "$ref": "#/components/schemas/CommentWithTrees"
@@ -164,6 +170,10 @@
           "type": "null"
         }
       ]
+    },
+    "suggestion_decision": {
+      "$ref": "#/components/schemas/SuggestionDecisionRead",
+      "description": "Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."
     },
     "turn": {
       "type": [

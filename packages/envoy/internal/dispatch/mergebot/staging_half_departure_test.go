@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -76,9 +77,14 @@ func recordBuiltGroup(t *testing.T, r *stagingRig, in mergebot.Input) bool {
 	in.Repo, in.ID, in.Now, in.Mode, in.Size = stagingRepo, uuid.Must(uuid.NewV7()), now, mergebot.ModeStage, 4
 	in.Evaluation.Judgement, in.Evaluation.PassAt = storetest.Judgement(t, r.p, now), now
 	r.recordWindowDecision(t, in.Repo, in.Evaluation.InputFingerprint, now, in.Evaluation.Judgement)
+	given := in.Results
 	in.Results = map[int]mergebot.IssueResults{}
 	for _, a := range in.Evaluation.Admissions {
-		in.Results[a.Number] = mergebot.IssueResults{Read: true}
+		results, held := given[a.Number]
+		if !held {
+			results = mergebot.IssueResults{Read: true}
+		}
+		in.Results[a.Number] = results
 	}
 	evidence, err := r.s.StagingEvidenceNumbers(t.Context(), stagingRepo)
 	if err != nil {
@@ -94,11 +100,11 @@ func recordBuiltGroup(t *testing.T, r *stagingRig, in mergebot.Input) bool {
 	return recorded
 }
 
-func omitTwo(r *stagingRig, kind mergewindow.VerdictKind, line string) mergebot.Input {
+func omitTwo(r *stagingRig, kind mergewindow.VerdictKind, line string, named ...int) mergebot.Input {
 	in := r.readiness
 	in.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(in.Evaluation.Admissions), func(a mergewindow.Admission) bool { return a.Number == 2 })
 	in.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-2", Conclusion: "failure",
-		PullRequests: []mergewindow.PullRequestVerdict{{Number: 2, Kind: kind, Line: line}}}}
+		PullRequests: []mergewindow.PullRequestVerdict{{Number: 2, Kind: kind, Line: line, Named: named}}}}
 	return in
 }
 
@@ -110,17 +116,19 @@ func TestStagingHalfTellsAMemberTheWindowDidNotAdmit(t *testing.T) {
 		name   string
 		kind   mergewindow.VerdictKind
 		line   string
+		named  []int
 		merged bool
 	}{
-		{"not judged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), false},
-		{"conflicts with main", mergewindow.ConflictsWithBase, "#2 conflicts with main: GitHub holds it until main is merged into it, and the window judges it then.", false},
-		{"merged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), true},
+		{"not judged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), nil, false},
+		{"conflicts with main", mergewindow.ConflictsWithBase, "#2 conflicts with main: GitHub holds it until main is merged into it, and the window judges it then.", nil, false},
+		{"waits for a layer", mergewindow.WaitsForLayer, "#2 waits for #11517, a layer below it.", []int{11517}, false},
+		{"merged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), nil, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStagingRig(t)
 			split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
-			if !recordBuiltGroup(t, r, omitTwo(r, row.kind, row.line)) {
+			if !recordBuiltGroup(t, r, omitTwo(r, row.kind, row.line, row.named...)) {
 				t.Fatal("the group without #2 was not recorded")
 			}
 			if row.merged {
@@ -139,6 +147,7 @@ func TestStagingHalfTellsAMemberTheWindowDidNotAdmit(t *testing.T) {
 				return
 			}
 			requireHalfDeparture(t, r, split.ID, 2, "head-2", row.line)
+			requireDeparturesName(t, r, map[int][]int{2: row.named})
 		})
 	}
 }
@@ -162,14 +171,55 @@ func TestStagingHalfTellsAMemberTurnedDraft(t *testing.T) {
 	}
 	r.step(t)
 	requireHalfDeparture(t, r, split.ID, 2, "head-2", "the merge window did not judge #2: it is a draft")
+	requireDeparturesName(t, r, map[int][]int{2: {}})
 }
 
 func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name, failed, cause           string
+		ci                            *mergebot.OwnCI
+		draft, unreadDefault, layered bool
+		named                         []int
+	}{
+		{"required ci", mergebot.CICheck, "check_not_passed: ci", nil, false, false, false, nil},
+		{"required ci-ok", mergebot.CIOKCheck, "ci_ok_not_passed", nil, false, false, false, nil},
+		{"required ci-ok in an unproven stack", mergebot.CIOKCheck, "stack_not_proven: ci-ok", nil, false, false, true, nil},
+		{"numbered required check", "Compatibility with PR #42", "check_not_passed: Compatibility with PR #42", nil, false, false, false, nil},
+		{"own ci", "", "check_not_passed: ci", &mergebot.OwnCI{State: mergebot.OwnCINotPassed}, false, false, false, []int{}},
+		{"own ci in an unproven stack", "", "stack_not_proven: ci", &mergebot.OwnCI{State: mergebot.OwnCINotPassed}, false, false, true, []int{}},
+		{"fixed draft reason", "", "draft", nil, true, false, false, []int{}},
+		{"fixed unread fact", "", "fact_not_read: default_branch", nil, false, true, false, []int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := readyPull(3, 3)
+			if tc.layered {
+				pr = stackBottom(pr)
+			}
+			in := botInput([]mergewindow.PullRequest{pr}, 4)
+			if tc.layered {
+				in.Mode = mergebot.ModeLand
+			}
+			if tc.failed != "" {
+				in.Snapshot.RequiredChecks = []string{tc.failed}
+				in.Snapshot.PullRequests[0].FailedChecks = []string{tc.failed}
+			}
+			in.Snapshot.PullRequests[0].Draft = tc.draft
+			if tc.unreadDefault {
+				in.Snapshot.DefaultBranch = ""
+			}
+			in.Results[3] = mergebot.IssueResults{Read: true, CI: tc.ci}
+			g := mergebot.Build(in)
+			selected := mergebot.SelectStagingCandidates([]mergebot.Member{{Number: 3, Head: pr.Head}}, g, nil, nil)
+			if len(selected.Drops) != 1 || selected.Drops[0].Member.Number != 3 || selected.Drops[0].Cause != tc.cause || !reflect.DeepEqual(selected.Drops[0].Named, tc.named) {
+				t.Fatalf("drops = %+v from left-out members %+v; want #3 with %q and names %#v", selected.Drops, g.LeftOut, tc.cause, tc.named)
+			}
+		})
+	}
 	r := newStagingRig(t)
 	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
 	r.group.Members = []mergebot.Member{{Number: 2, Head: "head-2"}, {Number: 4, Head: "head-4"}}
-	r.group.LeftOut = []mergebot.LeftOut{{Number: 3, Head: "head-3", Reason: mergebot.LeftOutCIOKNotPassed}}
+	r.group.LeftOut = []mergebot.LeftOut{{Number: 3, Head: "head-3", Reason: mergebot.LeftOutCheckNotPassed, Check: "Compatibility with PR #42"}}
 	r.recordGroup(t)
 	seedSelectionEnding(t, r, []mergebot.Member{{Number: 2, Head: "head-2"}}, r.group.BaseSHA, mergebot.StagingUnknown, nil)
 	r.step(t)
@@ -183,7 +233,63 @@ func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 	r.step(t)
 	requireHalfDeparture(t, r, split.ID, 1, "head-1", fmt.Sprintf("the merge window's read behind group %s did not include #1", r.group.ID))
 	requireHalfDeparture(t, r, split.ID, 2, "head-2", "held: 1 unknown result(s) of these exact heads, the last on base base")
-	requireHalfDeparture(t, r, split.ID, 3, "head-3", string(mergebot.LeftOutCIOKNotPassed))
+	requireHalfDeparture(t, r, split.ID, 3, "head-3", "check_not_passed: Compatibility with PR #42")
+	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: nil})
+}
+
+func TestStagingHalfTellsWhetherALeftOutRowsNamesWereKnown(t *testing.T) {
+	t.Parallel()
+	notPassed := &mergebot.OwnCI{State: mergebot.OwnCINotPassed}
+	for _, row := range []struct {
+		name     string
+		required bool
+		ci       *mergebot.OwnCI
+		older    bool
+		named    []int
+	}{
+		{"its own ci", false, notPassed, false, []int{}},
+		{"a required check named ci", true, nil, false, nil},
+		{"its own ci, recorded by an older build", false, notPassed, true, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+			in := r.readiness
+			in.Results = map[int]mergebot.IssueResults{2: {Read: true, CI: row.ci}}
+			if row.required {
+				in.Snapshot.RequiredChecks = append(slices.Clone(in.Snapshot.RequiredChecks), mergebot.CICheck)
+				in.Snapshot.PullRequests = slices.Clone(in.Snapshot.PullRequests)
+				for i := range in.Snapshot.PullRequests {
+					pr := &in.Snapshot.PullRequests[i]
+					if pr.Number == 2 {
+						pr.FailedChecks = []string{mergebot.CICheck}
+						continue
+					}
+					pr.PassedChecks = append(slices.Clone(pr.PassedChecks), mergebot.CICheck)
+					pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), mergebot.CICheck)
+				}
+			}
+			if !recordBuiltGroup(t, r, in) {
+				t.Fatal("the group without #2 was not recorded")
+			}
+			if row.older {
+				tag, err := r.p.Exec(t.Context(), `update merge_bot_groups set left_out=(select jsonb_agg(l - 'names_known') from jsonb_array_elements(left_out) l)
+					where repo=$1 and id=$2 and left_out @> '[{"number": 2, "names_known": true}]'`, stagingRepo, r.group.ID)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("take the key out of the stored row: %v, %d groups, want one", err, tag.RowsAffected())
+				}
+			}
+			r.step(t)
+			child := halfChild(t, r, split.ID)
+			if got := stagingNumbers(child.Members); !slices.Equal(got, []int{1}) {
+				t.Fatalf("the half started with %v, want [1]; %s", got, r.logs.String())
+			}
+			r.step(t)
+			requireHalfDeparture(t, r, split.ID, 2, "head-2", "check_not_passed: ci")
+			requireDeparturesName(t, r, map[int][]int{2: row.named})
+		})
+	}
 }
 
 func TestStagingRetiredObsoleteHalfTellsTheMovedMember(t *testing.T) {
@@ -217,7 +323,7 @@ func TestStagingHalfFreshReadFailureTellsItsCause(t *testing.T) {
 		t.Fatalf("the half started with %v, want [1]; %s", got, r.logs.String())
 	}
 	r.step(t)
-	requireHalfDeparture(t, r, split.ID, 2, "head-2", "the merge bot could not read #2 from GitHub")
+	requireHalfDeparture(t, r, split.ID, 2, "head-2", "the merge bot could not read #2")
 	if !strings.Contains(r.logs.String(), "GitHub answered 502") {
 		t.Fatalf("the log does not name the failed read's error: %s", r.logs.String())
 	}
@@ -353,15 +459,15 @@ func TestStagingHalfMemberOnAnotherTrunkNamesBothBranches(t *testing.T) {
 	t.Parallel()
 	in := botInput(readyPulls(2), 4)
 	other := &in.Snapshot.PullRequests[1]
-	other.BaseRef, other.StackKnown = "release", true
+	other.BaseRef, other.StackKnown = "release/#42", true
 	in.EvidenceFor = []int{other.Number}
 	in.Evaluation.Admissions = in.Evaluation.Admissions[:1]
 	in.Evaluation.Heads = nil
 	g := mergebot.Build(in)
 	selected := mergebot.SelectStagingCandidates([]mergebot.Member{{Number: other.Number, Head: other.Head}}, g, nil, nil)
-	want := fmt.Sprintf("the merge window did not judge #%d: it lands on release, not %s", other.Number, in.Snapshot.DefaultBranch)
-	if len(selected.Drops) != 1 || selected.Drops[0].Cause != want {
-		t.Fatalf("drops = %+v from evidence %+v; want #%d with %q", selected.Drops, g.Verdicts, other.Number, want)
+	want := fmt.Sprintf("the merge window did not judge #%d: it lands on release/#42, not %s", other.Number, in.Snapshot.DefaultBranch)
+	if len(selected.Drops) != 1 || selected.Drops[0].Cause != want || selected.Drops[0].Named != nil {
+		t.Fatalf("drops = %+v from evidence %+v; want #%d with %q and names that are not known", selected.Drops, g.Verdicts, other.Number, want)
 	}
 }
 

@@ -19,12 +19,14 @@ import (
 // of the CI rollups (readRollups) in a minute on average. Each query after the first waits five
 // times the duration of the query before it (githubapp.GraphQLWait). The last query adds no
 // pause. A slot wait is not counted as time at GitHub for this pace.
+// The ordinary merge-window pass and its readiness sweep and event repair pace their own reads.
+// These rates are averages, not ceilings; a GitHub rate limit still stops affected calls.
 const RollupGraphQLTimePerMinute = 10 * time.Second
 
 // RollupShare is the share of the pass's period (Reconciler.PassTimeout, else Interval) a process's
 // first read of the CI rollups (readRollups) has, one part in RollupShare from the read's beginning
-// on the pass's clock: a minute of a 5-minute pass, so the heads keep the rest of their share of the
-// bound (CIResultsShare). The read ends at the first of these:
+// on the pass's clock: a minute of a 5-minute pass, so the heads keep the rest of the bound. The
+// read ends at the first of these:
 //
 //   - its share: at or past the share's end it begins no token lookup and no query, and it sleeps
 //     no wait between two queries that would end past it;
@@ -528,22 +530,32 @@ func (entry rollupError) failure() error {
 	return errors.New("CI rollup query: " + githubapp.ShownBody(reason))
 }
 
+type rollupVariables struct {
+	heads []rollupHead
+}
+
+func (v rollupVariables) MarshalJSON() ([]byte, error) {
+	values := make(map[string]string, 3*len(v.heads))
+	for i, head := range v.heads {
+		index := strconv.Itoa(i)
+		values["o"+index], values["n"+index], values["s"+index] = head.owner, head.name, head.sha
+	}
+	return json.Marshal(values)
+}
+
 // rollupQuery is the query of the CI rollups of heads and its variables: for each head a field
 // h<i>, from h0 on, that names its repository's owner, its repository's name and its commit in the
 // variables o<i>, n<i> and s<i>, and asks for the state of that commit's statusCheckRollup.
-func rollupQuery(heads []rollupHead) (string, map[string]any) {
+func rollupQuery(heads []rollupHead) (string, rollupVariables) {
 	var parameters, fields strings.Builder
-	variables := make(map[string]any, 3*len(heads))
-	for i, head := range heads {
+	for i := range heads {
 		if i > 0 {
 			parameters.WriteString(", ")
 		}
 		fmt.Fprintf(&parameters, "$o%[1]d: String!, $n%[1]d: String!, $s%[1]d: GitObjectID!", i)
 		fmt.Fprintf(&fields, " h%[1]d: repository(owner: $o%[1]d, name: $n%[1]d) { object(oid: $s%[1]d) { ... on Commit { statusCheckRollup { state } } } }", i)
-		index := strconv.Itoa(i)
-		variables["o"+index], variables["n"+index], variables["s"+index] = head.owner, head.name, head.sha
 	}
-	return "query(" + parameters.String() + ") {" + fields.String() + " }", variables
+	return "query(" + parameters.String() + ") {" + fields.String() + " }", rollupVariables{heads: heads}
 }
 
 // rollupField is one field h<i> of the answer to a query of CI rollups (rollupQuery).

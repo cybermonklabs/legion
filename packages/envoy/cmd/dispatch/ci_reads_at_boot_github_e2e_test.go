@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const bootReadsOwner = "cybermonklabs"
@@ -135,7 +136,7 @@ func (g *bootReadsGitHub) set(path string, value any) {
 
 func (g *bootReadsGitHub) awaitStatusRead(n int) {
 	g.t.Helper()
-	bootReadsAwait(g.t, fmt.Sprintf("GraphQL read %d of %s at H1", n, bootReadsMarked), func() (string, bool) {
+	testwait.Until(g.t, fmt.Sprintf("GraphQL read %d of %s at H1", n, bootReadsMarked), func() (string, bool) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		return fmt.Sprintf("%d reads", g.statusReads), g.statusReads >= n
@@ -709,7 +710,7 @@ func (r bootReadsRerun) run(id int64) map[string]any {
 }
 
 func (r bootReadsRerun) listingPath() string {
-	return fmt.Sprintf("%s/check-suites/%d/check-runs?filter=latest&per_page=100&page=1", bootReadsRepoPath, r.suite)
+	return fmt.Sprintf("%s/check-suites/%d/check-runs?filter=latest&page=1&per_page=100", bootReadsRepoPath, r.suite)
 }
 
 func (s *bootReadsServer) owe() {

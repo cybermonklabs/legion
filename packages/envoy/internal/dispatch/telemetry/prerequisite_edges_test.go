@@ -7,8 +7,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -44,33 +42,33 @@ func prerequisiteEdgesFixture(t *testing.T) *timelineFixture {
 		f.dispatchOn(issue.project, issue.key, "issue.pull_request_attribution_changed", d("08:30"), daemon,
 			map[string]any{"repo": "acme/widgets", "number": issue.number, "from": "", "to": issue.key})
 	}
-	group := func(judgement int64, hm string, waits []mergebotstore.GroupRecordedWait) {
-		payload := mergebotstore.GroupRecordedPayload{Repo: "acme/widgets", Group: uuid.New(), Judgement: judgement, PassAt: f.at(d(hm)),
-			Mode: "print", Members: []mergebotstore.GroupRecordedMember{{Number: 40}}, Waits: waits}
+	group := func(judgement int64, hm string, waits []model.GroupRecordedWait) {
+		payload := model.GroupRecordedPayload{Repo: "acme/widgets", Group: uuid.New(), Judgement: judgement, PassAt: f.at(d(hm)),
+			Mode: "print", Members: []model.GroupRecordedMember{{Number: 40}}, Waits: waits}
 		for _, project := range []string{"TL", "PV"} {
-			f.dispatchOn(project, "", mergebotstore.GroupRecordedEventType, d(hm), bot, payload)
+			f.dispatchOn(project, "", model.GroupRecordedEventType, d(hm), bot, payload)
 		}
 	}
-	none := []mergebotstore.GroupRecordedWait{}
-	waiting := []mergebotstore.GroupRecordedWait{{Number: 41, Behind: 40}}
+	none := []model.GroupRecordedWait{}
+	waiting := []model.GroupRecordedWait{{Number: 41, Behind: 40}}
 	group(1, "10:00", waiting)
 	group(2, "10:30", waiting)
 	group(3, "11:00", none)
-	group(4, "13:00", []mergebotstore.GroupRecordedWait{{Number: 43, Behind: 42}})
+	group(4, "13:00", []model.GroupRecordedWait{{Number: 43, Behind: 42}})
 	group(5, "12:30", none)
-	group(6, "14:00", []mergebotstore.GroupRecordedWait{{Number: 44, Behind: 43}})
+	group(6, "14:00", []model.GroupRecordedWait{{Number: 44, Behind: 43}})
 	group(7, "14:00", none)
-	group(8, "16:00", []mergebotstore.GroupRecordedWait{{Number: 45, Behind: 44}})
-	group(9, "15:00", []mergebotstore.GroupRecordedWait{{Number: 45, Behind: 44}})
+	group(8, "16:00", []model.GroupRecordedWait{{Number: 45, Behind: 44}})
+	group(9, "15:00", []model.GroupRecordedWait{{Number: 45, Behind: 44}})
 	group(10, "14:30", none)
-	group(11, "18:00", []mergebotstore.GroupRecordedWait{{Number: 46, Behind: 45}})
-	group(12, "17:30", []mergebotstore.GroupRecordedWait{{Number: 46, Behind: 45}})
-	group(13, "17:00", []mergebotstore.GroupRecordedWait{{Number: 46, Behind: 45}})
+	group(11, "18:00", []model.GroupRecordedWait{{Number: 46, Behind: 45}})
+	group(12, "17:30", []model.GroupRecordedWait{{Number: 46, Behind: 45}})
+	group(13, "17:00", []model.GroupRecordedWait{{Number: 46, Behind: 45}})
 	group(14, "16:30", none)
-	lending := mergewindow.StackLendingChangedPayload{Repo: "acme/widgets", Pass: 20, PassAt: f.at(d("12:00")),
-		Lending: []mergewindow.StackLendingEdge{{Lower: 40, Lender: 42, Stack: 4, Trunk: "main"}, {Lower: 50, Lender: 41, Stack: 5, Trunk: "main"}}}
+	lending := model.StackLendingChangedPayload{Repo: "acme/widgets", Pass: 20, PassAt: f.at(d("12:00")),
+		Lending: []model.StackLendingEdge{{Lower: 40, Lender: 42, Stack: 4, Trunk: "main"}, {Lower: 50, Lender: 41, Stack: 5, Trunk: "main"}}}
 	for _, project := range []string{"TL", "PV"} {
-		f.dispatchOn(project, "", mergewindow.StackLendingChangedEventType, d("12:00"), window, lending)
+		f.dispatchOn(project, "", model.StackLendingChangedEventType, d("12:00"), window, lending)
 	}
 	return f
 }

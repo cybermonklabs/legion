@@ -8,7 +8,7 @@ import (
 
 // TestRESTRouteNamesItsTemplate: each part of a REST path that names one object is a placeholder:
 // the owner and repository after /repos/, an owner after /orgs/ and /users/, every all-digit
-// segment, every 40-hex commit, and everything after /contents/, /git/refs/, /git/ref/,
+// segment, every whole commit id, and everything after /contents/, /git/refs/, /git/ref/,
 // /git/matching-refs/, /releases/tags/, /compare/ and /branches/, which is a path, a ref or a tag
 // of its own that may hold slashes, but never after an owner or a repository that bears one of
 // those words as its name. Other segments, the words of GitHub's API, stay as written, a trailing
@@ -18,6 +18,12 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 		{http.MethodGet, "/repos/acme/a/actions/runs/9/jobs", "/repos/{owner}/{repo}/actions/runs/{id}/jobs"},
 		{http.MethodGet, "/repos/Acme/a.b/pulls/550/reviews", "/repos/{owner}/{repo}/pulls/{id}/reviews"},
 		{http.MethodGet, "/repos/acme/a/commits/0123456789abcdef0123456789abcdef01234567/check-runs", "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/0123456789ABCDEF0123456789ABCDEF01234567/check-runs", "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/" + strings.Repeat("a", 64) + "/check-runs", "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/" + strings.Repeat("A", 64) + "/check-runs", "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/" + strings.Repeat("a", 63) + "/check-runs", "/repos/{owner}/{repo}/commits/" + strings.Repeat("a", 63) + "/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/" + strings.Repeat("a", 65) + "/check-runs", "/repos/{owner}/{repo}/commits/" + strings.Repeat("a", 65) + "/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/" + strings.Repeat("g", 64) + "/check-runs", "/repos/{owner}/{repo}/commits/" + strings.Repeat("g", 64) + "/check-runs"},
 		{http.MethodGet, "/repos/acme/a/contents/docs/a/b.md", "/repos/{owner}/{repo}/contents/{path}"},
 		{http.MethodGet, "/repos/acme/a/git/refs/heads/feature/x", "/repos/{owner}/{repo}/git/refs/{path}"},
 		{http.MethodGet, "/repos/acme/a/compare/main...feature/x", "/repos/{owner}/{repo}/compare/{path}"},
@@ -39,7 +45,7 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 		{http.MethodGet, "/repos/acme/a/pulls/550/", "/repos/{owner}/{repo}/pulls/{id}/"},
 		{http.MethodGet, "/", "/"},
 	} {
-		if got := githubRoute(row.method, row.path, githubGraphQL{}); got != row.want {
+		if got := githubRoute(row.method, row.path, graphQLCall{}); got != row.want {
 			t.Errorf("githubRoute(%s, %s) = %q; want %q", row.method, row.path, got, row.want)
 		}
 	}
@@ -92,11 +98,11 @@ func TestGraphQLRouteNamesOperationAndField(t *testing.T) {
 		{`{"query":"query Q(` + strings.Repeat("(", 100000) + `) { x }"}`, "graphql query"},
 		{`{"query":"` + strings.Repeat("fragment F on X { a } ", 1000) + `{ y }"}`, "graphql query y"},
 	} {
-		if got := githubRoute(http.MethodPost, "/graphql", parseGitHubGraphQL([]byte(row.body))); got != row.want {
+		if got := githubRoute(http.MethodPost, "/graphql", graphQLCall{githubGraphQL: parseGitHubGraphQL([]byte(row.body))}); got != row.want {
 			t.Errorf("githubRoute(POST, /graphql, %s) = %q; want %q", row.body, got, row.want)
 		}
 	}
-	if got := githubRoute(http.MethodPost, "/graphql", githubGraphQL{}); got != "graphql" {
+	if got := githubRoute(http.MethodPost, "/graphql", graphQLCall{}); got != "graphql" {
 		t.Errorf("githubRoute(POST, /graphql, no body read) = %q; want graphql", got)
 	}
 }

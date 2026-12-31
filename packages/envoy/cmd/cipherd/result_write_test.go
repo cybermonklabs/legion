@@ -106,7 +106,8 @@ type resultsBroker struct {
 
 func (e *resultsEnvironment) start(t *testing.T) *resultsBroker {
 	t.Helper()
-	broker := startBroker(t, brokerOptions{Env: e.env})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(append([]string{}, e.env...), giveUp)})
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "github": true, "result_workflows": 1})
 	thumbprint, _ := broker.AwaitRecord(t, dpopKeyLine, nil)["thumbprint"].(string)
 	if thumbprint == "" {
@@ -400,7 +401,7 @@ func TestTheResultsTokenIntrospectsAsResultsAlone(t *testing.T) {
 		t.Fatalf("introspection answered the run %+v, want %+v", got.CI, run)
 	}
 	got.CI = nil
-	want := oauthwire.Introspection{Active: true, Scope: "results", ClientID: oauthwire.ExchangeClientID, Thumbprint: b.thumbprint, Session: resultsSession, Person: person, ProjectScope: "results", Projects: []string{project}, ExpiresAt: got.ExpiresAt, ValidFor: got.ValidFor}
+	want := oauthwire.Introspection{Active: true, Scope: "results", ClientID: oauthwire.ExchangeClientID, Thumbprint: b.thumbprint, Session: resultsSession, Person: person, ProjectScope: "results", Projects: []string{project}, ExpiresAt: got.ExpiresAt, ValidFor: got.ValidFor, Authority: got.Authority}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("introspection answered %+v, want %+v: a minted results token holds the scope results and the project scope results, names the entry's person, its project and the workflow's session, and is bound to the pod's key", got, want)
 	}

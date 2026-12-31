@@ -5,8 +5,7 @@ import type {
   Node as ProseMirrorNode,
 } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import type { ParserState } from "@milkdown/kit/transformer";
-import { $markAttr, $markSchema } from "@milkdown/kit/utils";
+import type { MarkSchema, ParserState } from "@milkdown/kit/transformer";
 import type { Info, State } from "mdast-util-to-markdown";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
@@ -15,7 +14,6 @@ import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-ma
 import { spanMarkPeek, writeSpanMark } from "./proof-mark-writer";
 
 export type SelectionBarActionKind = "comment" | "ask" | "suggest";
-export type PopoverActionKind = "reply" | "resolve" | "unresolve" | "accept" | "reject" | "delete";
 
 export interface RecordMarkPlacement {
   readonly blockId: string | null;
@@ -33,9 +31,7 @@ export type MarkAction =
       to: number;
       placement: RecordMarkPlacement | null;
     }
-  | { kind: "quote-comment"; from: number; to: number }
-  | { kind: "reply"; markId: string; text: string }
-  | { kind: Exclude<PopoverActionKind, "reply">; markId: string };
+  | { kind: "quote-comment"; from: number; to: number };
 
 function parseCommonAttrs(dom: HTMLElement): { id: string | null; by: string } {
   return {
@@ -50,8 +46,6 @@ type DispatchMarkNode = {
   attrs?: Record<string, string | null | undefined>;
   children?: unknown[];
 };
-
-export const dispatchAskAttr = $markAttr("dispatchAsk", () => ({}));
 
 interface OpenAsks {
   readonly distinct: Attrs[];
@@ -88,7 +82,7 @@ function openAsksOf(state: ParserState, markType: MarkType): OpenAsks {
   return asks;
 }
 
-export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
+export const dispatchAskSpec: MarkSchema = {
   attrs: {
     id: { default: null },
     by: { default: "unknown" },
@@ -103,10 +97,8 @@ export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
     },
   ],
   toDOM: (mark) => {
-    const extra = ctx.get(dispatchAskAttr.key)(mark);
     const domAttrs: Record<string, string> = {
       "data-dispatch": "ask",
-      ...extra,
     };
     if (mark.attrs.id) domAttrs["data-id"] = String(mark.attrs.id);
     if (mark.attrs.by) domAttrs["data-by"] = String(mark.attrs.by);
@@ -158,9 +150,7 @@ export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
       });
     },
   },
-}));
-
-export const dispatchMarkPlugins = [dispatchAskAttr, dispatchAskSchema];
+};
 
 type MdastNode = {
   type: string;

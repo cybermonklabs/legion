@@ -1,0 +1,56 @@
+{
+  "type": "step.recorded",
+  "payload": {
+    "plan_document": null,
+    "id": "80000000-0000-4000-8000-000000000001",
+    "issue": "ACME-1",
+    "task": "build",
+    "step": 1,
+    "kind": "step",
+    "role": "implementer",
+    "type": "fix",
+    "agent": "omp",
+    "session": "example-session-1",
+    "model": "example/model-b",
+    "set_model": "example/model-a",
+    "answers": [
+      {
+        "model": "example/model-a",
+        "calls": 2
+      },
+      {
+        "model": "example/model-b",
+        "calls": 1
+      }
+    ],
+    "profile": "rebuilt",
+    "generation": 1,
+    "attempt": 2,
+    "started_at": "2026-12-29T12:00:00Z",
+    "ended_at": "2026-12-29T12:05:00Z",
+    "result": "failed",
+    "returned_to": 1,
+    "report": "50000000-0000-4000-8000-000000000001",
+    "rating": null,
+    "rating_reason": null,
+    "experiment": "plan-example",
+    "variant": "owner",
+    "start_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "end_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "fix_check": "b-unit",
+    "repo": "acme/widgets",
+    "pull_request": 42,
+    "changed": [
+      "model",
+      "set_model",
+      "profile",
+      "answers",
+      "result",
+      "ended_at",
+      "returned_to",
+      "report",
+      "end_commit",
+      "fix_check"
+    ]
+  }
+}

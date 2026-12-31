@@ -29,19 +29,26 @@ var (
 	ErrNoModelTotals = errors.New("the shim's hello did not offer its launch's model totals")
 )
 
+// RefusedError is the far side's refusal of a command. Frame is the type of the frame that carried
+// it, and is empty where the daemon itself judged the answer a refusal.
 type RefusedError struct {
 	Claim   claim.Token
 	Command string
+	Frame   string
 	Reason  string
 	Outcome runtime.Outcome
 }
 
 func (c *Conn) refusal(command, reason, code string) *RefusedError {
-	refused := &RefusedError{Claim: c.claim, Command: command, Reason: paneuser.CutText(reason)}
+	refused := &RefusedError{Claim: c.claim, Command: command, Frame: shimwire.TypeResponse, Reason: paneuser.CutText(reason)}
 	if command == shimwire.TypePrompt {
 		refused.Outcome = c.promptRefusal(refused.Reason, code)
 	}
 	return refused
+}
+
+func (c *Conn) resultRefusal(result shimwire.Frame, command, reason string) *RefusedError {
+	return &RefusedError{Claim: c.claim, Command: command, Frame: result.FrameType(), Reason: paneuser.CutText(reason)}
 }
 
 func (e *RefusedError) Error() string {
@@ -52,6 +59,8 @@ func (e *RefusedError) Error() string {
 }
 
 func (e *RefusedError) RefusalReason() string { return e.Reason }
+
+func (e *RefusedError) RefusalFrame() string { return e.Frame }
 
 func (e *RefusedError) RefusalOutcome() runtime.Outcome { return e.Outcome }
 
@@ -95,9 +104,9 @@ func (c *Conn) logCodeless(reason string) {
 	unlogged := c.codelessUnlogged
 	c.codelessAt, c.codelessUnlogged = now, 0
 	c.mu.Unlock()
-	c.log.Warn("worker-stream: the agent refused a prompt with no machine-readable code, so it is charged unless "+
-		"the daemon's record or the agent's get_state shows it in a turn: Legion reads a busy answer from code "+
-		"session_busy and never from a refusal's words (dispatch://INFRA-3538)",
+	c.log.Warn("worker-stream: the agent refused a prompt with no machine-readable code, so it is an answered failure, "+
+		"charged nothing, unless the daemon's record or the agent's get_state shows it in a turn, which makes it busy: "+
+		"Legion reads a busy answer from code session_busy and never from a refusal's words (dispatch://INFRA-3538)",
 		"claim", c.claim, "error", reason, "agent", fmt.Sprintf("RPC protocol v%d, release not named by the hello", protocolVersion),
 		"unloggedSinceLast", unlogged)
 }
@@ -105,15 +114,18 @@ func (c *Conn) logCodeless(reason string) {
 const protocolVersion = 2
 
 type Conn struct {
-	seq         uint64
-	generation  uint64
-	modelTotals bool
-	claim       claim.Token
-	nc          net.Conn
-	writer      *shimwire.Writer
-	rpcTimeout  time.Duration
-	log         *slog.Logger
-	events      *eventQueue
+	seq            uint64
+	generation     uint64
+	modelTotals    bool
+	taskScopeEnded bool
+	claim          claim.Token
+	nc             net.Conn
+	writer         *shimwire.Writer
+	rpcTimeout     time.Duration
+	log            *slog.Logger
+	events         *eventQueue
+
+	recordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
 
 	mu                sync.Mutex
 	pending           map[string]pendingRequest
@@ -187,7 +199,7 @@ func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) er
 	if err := c.Negotiate(ctx); err != nil {
 		return err
 	}
-	_, err := c.call(ctx, shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message}, send.ID, send.Delivery)
+	_, err := c.call(ctx, shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message, TaskLaunch: send.TaskLaunch}, send.ID, send.Delivery)
 	var written *writtenError
 	if errors.As(err, &written) {
 		if unansweredWait(err) {
@@ -200,7 +212,45 @@ func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) er
 	return err
 }
 
+func (c *Conn) TaskScopeEnded(ctx context.Context) bool {
+	select {
+	case <-c.done:
+	case <-ctx.Done():
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.taskScopeEnded
+}
+
+func (c *Conn) recordScopeEnd() {
+	peer, ok := any(c).(runtime.TaskScopeConn)
+	if !ok || c.recordTaskScopeEnd == nil {
+		_ = c.nc.Close()
+		return
+	}
+	pid, generation, err := peer.TaskScopePeer()
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), c.rpcTimeout)
+		defer cancel()
+		err = c.recordTaskScopeEnd(ctx, c.claim, generation, pid)
+	}
+	if err != nil {
+		c.log.Warn("worker-stream: could not record the task process scope ending", "claim", c.claim, "error", err)
+		_ = c.nc.Close()
+		return
+	}
+	c.mu.Lock()
+	c.taskScopeEnded = true
+	c.mu.Unlock()
+	if err := c.writer.WriteLine([]byte(shimwire.TaskScopeRecordedJSON)); err != nil {
+		_ = c.nc.Close()
+	}
+}
+
 func (c *Conn) Sequence() uint64 { return c.seq }
+
+// Generation is the run of the claim whose shim opened this connection.
+func (c *Conn) Generation() uint64 { return c.generation }
 
 func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	if err := c.Negotiate(ctx); err != nil {
@@ -297,7 +347,7 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 		case err != nil:
 			return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		case refused != "":
-			return runtime.WorkspaceWork{}, c.refusal(shimwire.TypeWorkspaceWork, refused, "")
+			return runtime.WorkspaceWork{}, c.resultRefusal(answer, shimwire.TypeWorkspaceWork, refused)
 		}
 		return work, nil
 	case shimwire.Response:
@@ -355,7 +405,7 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 		if answer.OK {
 			return nil
 		}
-		return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, "")
+		return c.resultRefusal(answer, shimwire.TypeAgentSecretsEnrollment, answer.Error)
 	case shimwire.Response:
 		if !answer.Success {
 			return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, answer.Code)
@@ -375,7 +425,7 @@ func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 		if answer.OK {
 			return answer.PodToken, nil
 		}
-		return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, "")
+		return "", c.resultRefusal(answer, shimwire.TypeAgentSecretsToken, answer.Error)
 	case shimwire.Response:
 		if !answer.Success {
 			return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, answer.Code)
@@ -399,12 +449,12 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
 		if !answer.OK {
-			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
+			return runtime.LaunchTotals{Generation: c.generation}, c.resultRefusal(answer, shimwire.TypeModelTotals, answer.Error)
 		}
 		return runtime.LaunchTotals{Generation: c.generation, Totals: cutTotals(*answer.Totals)}, nil
 	case shimwire.Response:
 		if !answer.Success {
-			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, answer.Code)
+			return runtime.LaunchTotals{Generation: c.generation}, c.refusal(shimwire.TypeModelTotals, answer.Error, answer.Code)
 		}
 	}
 	return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeModelTotals, answer.FrameType())
@@ -515,6 +565,12 @@ func (c *Conn) writeWithin(ctx context.Context, frame shimwire.Frame) error {
 	return nil
 }
 
+// AckTurnEnd tells the shim that the daemon has recorded its turn ends numbered up to turnEnd,
+// so it holds them no longer to send again after a reconnect.
+func (c *Conn) AckTurnEnd(ctx context.Context, turnEnd uint64) error {
+	return c.writeWithin(ctx, shimwire.TurnEndAck{TurnEnd: turnEnd})
+}
+
 func (c *Conn) read(src io.Reader) {
 	reader := shimwire.NewReader(src)
 	var chunks shimwire.Reassembler
@@ -544,6 +600,9 @@ func (c *Conn) read(src io.Reader) {
 				c.logNotAFrame(whole, err)
 				continue
 			}
+			if frame.FrameType() == shimwire.TaskScopeEndedFrame {
+				continue
+			}
 		} else if err := chunks.Interrupt(); err != nil {
 			c.log.Warn("worker-stream: dropped an rpc_chunk sequence", "claim", c.claim, "error", err)
 		}
@@ -567,7 +626,7 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		c.mu.Lock()
 		c.acked = nil
 		c.mu.Unlock()
-		c.events.push(TurnEnd{Claim: c.claim})
+		c.events.push(TurnEnd{Claim: c.claim, Number: frame.TurnEnd, Generation: c.generation})
 	case shimwire.ToolExecutionStart:
 		c.events.push(ToolStep{Claim: c.claim, Tool: paneuser.CutText(frame.ToolName), CallID: paneuser.CutText(frame.ToolCallID),
 			ArgsBytes: len(frame.Args), ArgsHash: stepArgsHash(frame.Args), ConnSequence: c.seq})
@@ -602,6 +661,10 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		c.answer(frame)
 	case shimwire.Raw:
 		switch frame.Type {
+		case shimwire.TaskScopeEndedFrame:
+			if string(frame.JSON) == shimwire.TaskScopeEndedJSON {
+				c.recordScopeEnd()
+			}
 		case "extension_error":
 			var event struct {
 				ExtensionPath string `json:"extensionPath"`
@@ -665,7 +728,7 @@ func (c *Conn) answeredBy(raw json.RawMessage) (Answered, bool) {
 	if strings.ContainsRune(m.Model, 0) {
 		unstorable = append(unstorable, "message.model")
 	}
-	answered := Answered{Claim: c.claim, Generation: c.generation}
+	answered := Answered{Claim: c.claim, Generation: c.generation, ConnSequence: c.seq}
 	if len(unstorable) > 0 {
 		c.log.Warn("worker-stream: dropped the model a message_end named: it holds U+0000, which no store can keep",
 			"claim", c.claim, "field", strings.Join(unstorable, " and "))

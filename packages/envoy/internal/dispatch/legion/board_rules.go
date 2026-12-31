@@ -4,7 +4,7 @@ package legion
 // carries beside the facts the daemon reports — what the slot an issue holds is used for, and why
 // the issue waits — which read that table. Three readers place an issue by phase: the board
 // route, which draws its cards in the columns and writes the reason on a card
-// (internal/dispatch/api/legion_board.go), the metrics, which key each issue's hours by the same
+// (internal/dispatch/api/legion/legion_board.go), the metrics, which key each issue's hours by the same
 // columns (internal/dispatch/legion/metrics), and the per-issue facts, which compute the reason
 // for an issue with no card at all (internal/dispatch/legionfacts/facts.go). Each reads the table
 // here (Columns, and PhaseColumns, which is read off it) and the rules beside it: a table or a
@@ -279,32 +279,21 @@ const (
 	WaitingPerson  = "person"
 )
 
-// Wait is the daemon's record of what a root waits on, as the Legion state intake wrote it: the
-// kind of wait (`ask`, `gate`, or whatever a later daemon names), when it began, and when a person
-// answered it. An answered root waits for a slot at the front of the queue rather than for a
-// person.
-type Wait struct {
-	Kind       string
-	Since      *time.Time
-	AnsweredAt *time.Time
-}
-
-// ParseWait is the wait one `waiting_on` observation records (FieldWaitingOn). The second answer
-// is whether the value was read: it is false for a value of another shape than this one, and for
-// a wait that names no kind, because the daemon owns the wire shape and a reader of one names
-// what it expects rather than trusting it. A reader then does what it does with a value it
-// cannot read — a board card, which decodes the wait the issue's state holds (IssueState), shows
-// no wait, and the stored facts read no wait at all.
+// ParseWait is the wait one `waiting_on` observation records (FieldWaitingOn), as far as a board
+// card and the stored facts read it: the kind of wait (`ask`, `gate`, or whatever a later daemon
+// names), when it began, and when a person answered it. An answered root waits for a slot at the
+// front of the queue rather than for a person. The second answer is whether the value was read: it
+// is false where one of those three fields has another shape, and for a wait that names no kind,
+// because the daemon owns the wire shape and a reader of one names what it expects rather than
+// trusting it. A reader then does what it does with a value it cannot read: a board card, which
+// decodes the wait the issue's state holds (IssueState), shows no wait, and the stored facts read
+// no wait at all.
 func ParseWait(value []byte) (*Wait, bool) {
-	var wait struct {
-		Kind       string     `json:"kind"`
-		Since      *time.Time `json:"since"`
-		AnsweredAt *time.Time `json:"answeredAt"`
-	}
+	var wait Wait
 	if err := json.Unmarshal(value, &wait); err != nil || wait.Kind == "" {
 		return nil, false
 	}
-	return &Wait{Kind: wait.Kind, Since: wait.Since, AnsweredAt: wait.AnsweredAt}, true
+	return &wait, true
 }
 
 // ParseSlot is the slot one `slot` observation records (FieldSlot), nil where the issue holds
@@ -331,14 +320,16 @@ type Waiting struct {
 // WaitingInput is what CardWaiting reads of one issue: the daemon's phase, the column the issue
 // is on, its place in the daemon's waiting line from 1 (nil for an issue the line does not name),
 // the issues that hold it, which both readers take from the admission block's blocked list
-// (WaitingLine.BlockedBy), when it entered its phase, and the wait the daemon recorded of it.
+// (WaitingLine.BlockedBy), whether that list lacks one the reader may not see, when it entered
+// its phase, and the wait the daemon recorded of it.
 type WaitingInput struct {
-	Phase        string
-	Column       string
-	WaitingPlace *int
-	BlockedBy    []string
-	PhaseSince   *time.Time
-	WaitingOn    *Wait
+	Phase           string
+	Column          string
+	WaitingPlace    *int
+	BlockedBy       []string
+	BlockerWithheld bool
+	PhaseSince      *time.Time
+	WaitingOn       *Wait
 }
 
 // CardWaiting is why the issue waits, and nil for an issue that waits for nothing. It is the one
@@ -349,7 +340,8 @@ type WaitingInput struct {
 // parent waits on its children and on no slot, so it is blocked, since it entered the phase, on
 // the open children the daemon lists it as blocked on (dispatch://INFRA-3320, R11); after its
 // last child closed no list names it, and it is blocked on none until the pass that returns it.
-// Of the others, a blocker link holds the ones it names; an issue the line names that is on a
+// Of the others, a blocker link holds the ones it names, also where the reader may not see the
+// blocker; an issue the line names that is on a
 // column of its own has started its work and waits for a slot to come back; an issue whose wait
 // on a person no answer has ended waits for the person; and the rest are ready for the daemon to
 // start them.
@@ -367,7 +359,7 @@ func CardWaiting(in WaitingInput) *Waiting {
 	onPerson := !placed || (in.WaitingOn != nil && in.WaitingOn.AnsweredAt == nil)
 	waiting := Waiting{Reason: WaitingReady, BlockedBy: in.BlockedBy}
 	switch {
-	case placed && len(in.BlockedBy) > 0:
+	case placed && (len(in.BlockedBy) > 0 || in.BlockerWithheld):
 		waiting.Reason = WaitingBlocked
 	case placed && in.Column != ColumnQueue && in.Phase != PhaseAwaitingPerson:
 		waiting.Reason = WaitingSlot

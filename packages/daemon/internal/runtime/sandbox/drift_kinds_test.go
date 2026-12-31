@@ -214,7 +214,7 @@ func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 			if started.Sandbox.PodUID != loc.Sandbox.PodUID {
 				t.Fatalf("the %s started in pod %s, want the tester's pod %s kept", spec.Role, started.Sandbox.PodUID, loc.Sandbox.PodUID)
 			}
-			if state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
+			if state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
 				state.Child.Generation != loc.Sandbox.Generation {
 				t.Errorf("the tester's launcher reports %+v (connected %t), want its generation %d still running", state, connected, loc.Sandbox.Generation)
 			}
@@ -248,7 +248,7 @@ func TestSessionEvidenceDrainsOldPodsButWaitsForAKeptPodWithoutExchangeIdentity(
 		!strings.Contains(err.Error(), "capture_session_evidence") {
 		t.Fatalf("the %s's start = %v, want an evidence wait naming the tester's kept pod %s", spec.Role, err, loc.Sandbox.PodUID)
 	}
-	if state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
+	if state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
 		state.Child.Generation != loc.Sandbox.Generation {
 		t.Errorf("the tester's launcher reports %+v (connected %t), want its generation %d still running", state, connected, loc.Sandbox.Generation)
 	}
@@ -280,8 +280,8 @@ func TestTheNextPodAfterAReleaseTakesTheConfiguredShape(t *testing.T) {
 			if kinds := driftReasonsOf(t, g, r2, loc).Kinds(); !slices.Contains(kinds, runtime.DriftImage) || !slices.Contains(kinds, runtime.DriftVolumes) {
 				t.Fatalf("PodDrift names kinds %v, want the image and the volumes, or this case proves nothing", kinds)
 			}
-			if released, err := r2.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil); err != nil || !released {
-				t.Fatalf("ReleaseIssue = %t, %v; want the pod released", released, err)
+			if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
+				t.Fatalf("ReplacePod: %v", err)
 			}
 			next := g.relaunchOnNewPod(loc, &spec)
 			if shape, want := g.sandbox(next.Sandbox.Name).Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation], r2.podShapes[tc.key]; shape != want {

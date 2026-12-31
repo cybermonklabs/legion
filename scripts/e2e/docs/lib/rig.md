@@ -19,7 +19,6 @@ Each item below names a function, then what it does.
 
   runs CMD every half second until it succeeds.
   After SECONDS of wall time, each poll's own run included, it runs `timeout_hook` and fails naming WHAT.
-  A caller that sets `until_true_deadline`, a value of `$SECONDS`, bounds every wait by the time left until it instead of by SECONDS, and still polls once at that bound: a test row's shell sets it 20 s before the row's own bound ([`lib/row-waits.ts`](./row-waits.md#librow-waitsts)), since how soon the kernel delivers an exit or a zombie is a loaded host's; no proof sets it.
   It says what it waits for on entry and every 60 s.
   A poll that never returns would hold the wait, so callers bound their remote calls.
   A guard that writes `$evidence/pane-endpoint-violation.txt` makes the next wait abort, naming the violation
@@ -42,6 +41,13 @@ Each item below names a function, then what it does.
 
   sources `exec-env.sh` once.
   The starts above call it; a script that starts one of its own through `exec_with_env`, as `envoy-session-states.sh` does for its `dispatch` command and for Claude Code, calls it first
+
+- `read_entry_fields`
+
+  sets `entry_fields`, the jq definitions of Dispatch's lines in `packages/dispatch/e2e/acceptance/dispatch-lines.jq`, once: `line_fields` reads a line in any form a build writes, and `json_line_fields` reads the one JSON form this tree's own server writes, with a `message` and a `severity` for each.
+  It reads that file, and sources nothing of the acceptance drivers.
+  The readers below call it at their first read, not when the rig is sourced, so a caller from a tree of scripts/e2e alone still has every other helper.
+  A caller whose first read is a poll calls it first, as `plan-pointer-drive.sh` does: `await_start` and `until_true` discard a poll's output, the failure that names `dispatch-lines.jq` among it
 
 - `setting_flags NAME=value…`
 
@@ -77,6 +83,16 @@ Each item below names a function, then what it does.
   prints the port a process that bound port 0 itself reported:
   the digits right after the first match of the extended regex PATTERN in LOG (`'Listening for client connections on [^ ]*:'` for `nats-server -p -1`).
   It fails while no line matches, so it is also the poll that waits for one
+
+- `dispatch_listening_port LOG`
+
+  prints the port of Dispatch's listening line in LOG, whose `addr` is `127.0.0.1:<port>`, read through `line_fields` in any form a Dispatch server writes it: the JSON object this tree's server writes, or slog's text line or JSON object of an older build that `DISPATCH_E2E_SERVER_BIN` or another checkout runs.
+  It fails while no line matches, so it is also the poll that waits for one; a JSON line still being written gives no fields
+
+- `dispatch_log_lines LOG MESSAGE [KEY=VALUE]…` and `dispatch_log_level_lines LOG LEVEL [KEY=VALUE]…`
+
+  print each line of Dispatch's log LOG whose `message` is MESSAGE, or whose `severity` is LEVEL (DEBUG, INFO, WARNING or ERROR), and whose field KEY holds VALUE for each KEY=VALUE, a string field as its text and any other as its JSON.
+  A drive that reads them runs this checkout's own Dispatch, so they read its lines through `json_line_fields` and pass any other line over, a line of slog's text or JSON among them
 
 - `report_address LOG PATTERN`
 

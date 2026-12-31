@@ -86,7 +86,7 @@ func TestAPageItsCallerRefusesMintsNoToken(t *testing.T) {
 	bound := errors.New("the pass is at its bound")
 	pages := 0
 	err := ListWorkflowRuns(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", "deploy.yml",
-		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), githubResultCap,
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), githubResultCap, githubapp.WorkflowRunsPageSize,
 		func() error {
 			pages++
 			if pages > 1 {
@@ -489,16 +489,20 @@ func repeatJobItems(n int) []map[string]any {
 }
 
 // TestTheLatestAttemptsJobsListingIsWholeOnlyWhereItsJobsReachOneTotal: the listing of a run's
-// latest attempt is whole where its two pages hold every job GitHub counts, and not whole where
-// the second page repeats the first page's jobs, though the jobs listed then outnumber the total,
-// where the second page comes back empty, or where GitHub counts one job more on the second page
-// than on the first, though the jobs listed reach the first page's count.
+// latest attempt is whole where its two pages hold every job GitHub counts, two of one name among
+// them, and not whole where the second page repeats the first page's jobs, though the jobs listed
+// then outnumber the total, where the second page comes back empty, or where GitHub counts one job
+// more on the second page than on the first, though the jobs listed reach the first page's count.
 func TestTheLatestAttemptsJobsListingIsWholeOnlyWhereItsJobsReachOneTotal(t *testing.T) {
 	t.Parallel()
+	job := func(checkRun int, name string) map[string]any {
+		return map[string]any{"name": name, "check_run_url": fmt.Sprintf("https://api.github.com/repos/acme/widgets/check-runs/%d", checkRun),
+			"conclusion": "success", "started_at": "2024-01-01T00:00:00Z", "completed_at": "2024-01-01T00:01:00Z"}
+	}
 	named := func(from, n int) []map[string]any {
 		items := make([]map[string]any, n)
 		for i := range n {
-			items[i] = map[string]any{"name": fmt.Sprintf("job-%d", from+i), "conclusion": "success", "started_at": "2024-01-01T00:00:00Z", "completed_at": "2024-01-01T00:01:00Z"}
+			items[i] = job(from+i+1, fmt.Sprintf("job-%d", from+i))
 		}
 		return items
 	}
@@ -511,6 +515,7 @@ func TestTheLatestAttemptsJobsListingIsWholeOnlyWhereItsJobsReachOneTotal(t *tes
 		whole       bool
 	}{
 		{"two pages that hold every job", held, named(runJobsPageSize, 1), held, true},
+		{"two jobs of one name", held, []map[string]any{job(held, "job-0")}, held, true},
 		{"a second page that repeats the first", held, named(0, runJobsPageSize), 2 * runJobsPageSize, false},
 		{"a second page that comes back empty", held, nil, runJobsPageSize, false},
 		{"a total that grows between the pages", held + 1, named(runJobsPageSize, 1), held, false},
@@ -777,12 +782,13 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 	if len(artifacts) != artifactsPageSize+1 || pages.Load() != 2 {
 		t.Fatalf("listed %d artifacts over %d pages, want %d over 2", len(artifacts), pages.Load(), artifactsPageSize+1)
 	}
-	first := FetchedArtifact{ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7}
+	first := FetchedArtifact{ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7,
+		HeadSHA: "480dd5d418bb723d963c83e62504b328cfb96d18", CreatedAt: time.Date(2026, 11, 27, 13, 39, 5, 0, time.UTC)}
 	if artifacts[0] != first {
 		t.Fatalf("artifacts[0] = %+v, want %+v", artifacts[0], first)
 	}
 	last := artifacts[artifactsPageSize]
-	if last.ID != 15201889647+artifactsPageSize || !last.Expired || last.Digest != "" || last.RunID != 0 {
+	if last.ID != 15201889647+artifactsPageSize || !last.Expired || last.Digest != "" || last.RunID != 0 || last.HeadSHA != "" {
 		t.Fatalf("the last artifact = %+v, want it expired with no digest and no run", last)
 	}
 }
@@ -1160,7 +1166,7 @@ func TestReadArtifactFileTellsGoneAndRefusedApart(t *testing.T) {
 
 func collectWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time) ([]FetchedRun, error) {
 	var runs []FetchedRun
-	err := ListWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, githubResultCap, nil, func(_ time.Time, window []FetchedRun) error {
+	err := ListWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, githubResultCap, githubapp.WorkflowRunsPageSize, nil, func(_ time.Time, window []FetchedRun) error {
 		runs = append(runs, window...)
 		return nil
 	})

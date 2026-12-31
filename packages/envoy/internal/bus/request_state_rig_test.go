@@ -14,6 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const (
+	stateBucket      = "envoy_state_table"
+	stateKey         = "key"
+	stateValue       = "the stored value"
+	stateSubject     = "$JS.API.DIRECT.GET.KV_" + stateBucket + ".$KV." + stateBucket + "." + stateKey
+	roomStateSubject = RoomSubjectPrefix + "state-table.query"
+)
+
 type stateRig struct {
 	client *Client
 	hold   *testnats.ReplyHold
@@ -85,7 +93,7 @@ func respondToRooms(t *testing.T, url string, rooms *Rooms) *roomResponder {
 	}); err != nil {
 		t.Fatalf("subscribe the responder to %s: %v", roomStateSubject, err)
 	}
-	if err := responder.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := responder.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the responder's subscription: %v", err)
 	}
 	return responder
@@ -97,7 +105,7 @@ func (r *roomResponder) again(t *testing.T) {
 	if err := r.conn.Publish(query.Reply, SealRoomForTest(r.rooms, query.Reply, []byte(stateValue))); err != nil {
 		t.Fatalf("send the reply again: %v", err)
 	}
-	if err := r.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := r.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reply sent again: %v", err)
 	}
 }
@@ -210,4 +218,14 @@ func (c *stateCell) heldAttempts(t *testing.T) {
 	t.Helper()
 	testnats.OwnConnectTimeout(t, c.rig.at.conn)
 	c.rig.proxy.Freeze()
+}
+
+type requestForm struct {
+	name     string
+	flush    flushes
+	onHandle bool
+	unowned  bool
+	rooms    bool
+	ask      func(ctx context.Context, client *Client, on stateHandle) ([]byte, error)
+	call     func(ctx context.Context, client *Client, subject string) (*nats.Msg, error)
 }

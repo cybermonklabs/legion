@@ -1,13 +1,13 @@
 import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import type { DisplayTree, SearchAsk } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { badgeLow, textMutedOnSelectedCard, textPrimaryOnSurface } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AskResolutionLine } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { drawWithEngine, loadedEngine } from "../refs/markdown-engine";
-import { Timestamp } from "../refs/Timestamp";
 import {
   commentCount,
   cutScope,
@@ -52,10 +52,12 @@ function useAnswerHeadScope(
 
 export function AskHitStatus({
   ask,
+  linkLook,
   muted,
   source,
 }: {
   ask: SearchAsk;
+  linkLook?: "text";
   muted: boolean;
   source?: TextSource;
 }): ReactNode {
@@ -71,8 +73,10 @@ export function AskHitStatus({
     <div
       className={`mt-1 min-w-0 text-xs ${muted ? textMutedOnSelectedCard : textSecondaryOnSurface}`}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <span
+          className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
+        >
           {askStateLabel(ask)}
         </span>
         {ask.state === "resolved" && resolution !== undefined ? (
@@ -115,6 +119,7 @@ export function AskHitStatus({
         <MarkdownPreview
           className={`mt-1 ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
           lines={3}
+          linkLook={linkLook}
           markdown={textHead(answer.text, ANSWER_PREVIEW_CHARS)}
           source={source}
           surface="search-ask-status"

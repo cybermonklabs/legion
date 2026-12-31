@@ -6,9 +6,8 @@ import { createServer, type Server, type Socket } from "node:net"
 import { basename, dirname, join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { realTimeDeadline } from "@legion/test-fixtures/deadline"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import { settled, timeLeft } from "@legion/test-fixtures/wait"
+import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settled, timeLeft, until } from "@legion/test-fixtures/wait"
 import {
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
@@ -27,13 +26,18 @@ import {
 import {
   MOD_POLL_HOLD_VARIABLE,
   type ModLink,
+  ModRequestLateError,
   ModRequestNotSentError,
+  ModRequestUnansweredError,
   startModLink,
 } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
+import { writeSessionHandoff } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
+import { NO_TRANSCRIPT } from "./no-transcript"
+import { comesWithinAMinute, heldClock, holdsRequest, losesOnePost, startMod } from "./started-mod"
 
 const scratch: string[] = []
 const links: ModLink[] = []
@@ -118,7 +122,10 @@ function polled(answer: Answer): readonly ModRequest[] {
 async function readEvents(link: ModLink, count: number): Promise<ModEvent[]> {
   const read: ModEvent[] = []
   while (read.length < count) {
-    const next = await link.events.next()
+    const next = await settled(
+      `event ${read.length + 1} of ${count} from the mod`,
+      link.events.next(),
+    )
     if (next.done === true) break
     read.push(next.value)
   }
@@ -126,7 +133,7 @@ async function readEvents(link: ModLink, count: number): Promise<ModEvent[]> {
 }
 
 async function untilPolled(link: ModLink): Promise<void> {
-  while (!link.connected()) await Bun.sleep(5)
+  await until("the link to hold the mod's poll", () => link.connected())
 }
 
 async function staleSocket(path: string): Promise<void> {
@@ -194,20 +201,8 @@ function unwrap<T>(result: Outcome<T>): T {
   return result.value
 }
 
-async function beforeTheRowsDeadline<T>(
-  what: string,
-  link: ModLink,
-  pending: Promise<T>,
-): Promise<T> {
-  const deadline = realTimeDeadline(what)
-  const came = await Promise.race([
-    pending.then((value) => ({ value })),
-    deadline.reached.then(() => undefined),
-  ])
-  if (came !== undefined) return came.value
-  throw new Error(
-    `${what} had not happened by the row's deadline, ${deadline.source}, with the fake clock held; the link's connected() is ${link.connected()}`,
-  )
+function connection(link: ModLink): () => string {
+  return () => `the link's connected() is ${link.connected()}`
 }
 
 async function onHeldPoll<T>(
@@ -223,10 +218,10 @@ async function onHeldPoll<T>(
   jest.useFakeTimers({ now: epoch })
   try {
     const poll = outcome(call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
-    const early = await beforeTheRowsDeadline(
+    const early = await settledInRealTime(
       "the link to hear the mod's first poll",
-      link,
       Promise.race([heard.promise.then(() => undefined), poll]),
+      connection(link),
     )
     if (early !== undefined)
       throw new Error(
@@ -363,6 +358,24 @@ test("refuses a socket a live link already answers, and leaves that link serving
   })
 })
 
+test("the liveness answer names the session of the handoff file at each probe, and none where that file is not there or can't be read", async () => {
+  const dir = await directory()
+  const handoffFile = join(dir, "session-id")
+  const env = { XDG_RUNTIME_DIR: dir }
+  const link = await startModLink({ sessionId: "s16", env, handoffFile })
+  links.push(link)
+  const probed = () => call(link.socketPath, "GET", MOD_ROUTE_HEALTH)
+  const unnamed = { status: 200, body: { link: MOD_HEALTH_MARKER } }
+  expect(await probed()).toEqual(unnamed)
+  for (const sessionId of ["s16", "s17"]) {
+    await writeSessionHandoff(handoffFile, sessionId)
+    expect(await probed()).toEqual({ status: 200, body: { link: MOD_HEALTH_MARKER, sessionId } })
+  }
+  await rm(handoffFile)
+  await mkdir(handoffFile)
+  expect(await probed()).toEqual(unnamed)
+})
+
 test("a request is handed to the next poll and resolves with the value the mod answers", async () => {
   const dir = await directory()
   const link = await start(dir, "s4")
@@ -408,7 +421,7 @@ test("a poll with nothing to do answers an empty list once the hold is up, rathe
   const link = await start(dir, "s7")
   await onHeldPoll(link, async (poll) => {
     jest.advanceTimersByTime(MOD_POLL_HOLD_MS)
-    const answer = unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    const answer = unwrap(await settledInRealTime("the held poll's answer", poll, connection(link)))
     expect(answer).toEqual({ status: 200, body: { requests: [] } })
   })
 })
@@ -423,7 +436,7 @@ test("a link whose environment names a shorter hold answers an empty poll once t
   links.push(link)
   await onHeldPoll(link, async (poll) => {
     jest.advanceTimersByTime(250)
-    const answer = unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    const answer = unwrap(await settledInRealTime("the held poll's answer", poll, connection(link)))
     expect(answer).toEqual({ status: 200, body: { requests: [] } })
   })
 })
@@ -439,12 +452,29 @@ test("a link whose environment names a shorter hold still counts the mod as conn
   const window = MOD_POLL_HOLD_MS * 2
   await onHeldPoll(link, async (poll) => {
     jest.advanceTimersByTime(250)
-    unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    unwrap(await settledInRealTime("the held poll's answer", poll, connection(link)))
     jest.advanceTimersByTime(window - 100 - 250)
     expect(link.connected(), `${window - 100} ms after the mod's last poll`).toBe(true)
     jest.advanceTimersByTime(200)
     expect(link.connected(), `${window + 100} ms after the mod's last poll`).toBe(false)
   })
+})
+
+test("a turn's end answers the held poll at once and keeps the polls of the next second short, so a queued turn starts", async () => {
+  const dir = await directory()
+  const link = await start(dir, "s7")
+  const none = { status: 200, body: { requests: [] } }
+  await onHeldPoll(link, async (poll) => {
+    await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, {
+      events: [{ kind: "turn-complete", turnId: "t1", stopReason: "answer" }],
+    })
+    expect(
+      unwrap(await settledInRealTime("the held poll's answer", poll, connection(link))),
+    ).toEqual(none)
+  })
+  const askedAt = Date.now()
+  expect(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})).toEqual(none)
+  expect(Date.now() - askedAt).toBeLessThan(MOD_POLL_HOLD_MS)
 })
 
 test("a request made while a poll is held is answered at once, not after the hold", async () => {
@@ -508,6 +538,54 @@ test("events reach the owner in the order the mod posted them", async () => {
   })
   await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, { events: second })
   expect(await readEvents(link, 4)).toEqual([...first, ...second])
+})
+
+test("a server that reads its events late reads the oldest one that a mod kept for it", async () => {
+  const link = await start(await directory(), "s12")
+  const named: ModEvent = { kind: "session-id", sessionId: "s12" }
+  const kept = Array.from(
+    { length: 2_048 },
+    (_, turn): ModEvent => ({ kind: "turn-start", turnId: `turn-${turn}` }),
+  )
+  for (const events of [[named], kept]) {
+    await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, { events })
+  }
+  expect(await readEvents(link, 1)).toEqual([named])
+})
+
+test("a request that a server makes while the mod posts what it kept is answered after it", async () => {
+  const { clock, passes } = heldClock()
+  const { directory: cwd, engine, events, run, server } = await startMod({ clock })
+  await run("session.start", { cwd, isInteractive: true })
+  await until("the start of the session", () => events.some(({ kind }) => kind === "hello"))
+  losesOnePost(engine)
+  const look = holdsRequest(engine, MOD_ROUTE_HEALTH, server.socketPath)
+  await run("turn.start", { text: "go", turnId: "lost" })
+  await until("the look after the lost post", look.isHeld)
+  const post = holdsRequest(engine, MOD_ROUTE_EVENTS, server.socketPath, "kept")
+  await run("turn.start", { text: "go", turnId: "kept" })
+  look.goesOn()
+  await until("the post of what the mod kept", post.isHeld)
+  let isAnswered = false
+  const answer = server.request("session.state", undefined).finally(() => {
+    isAnswered = true
+  })
+  const isEarly = await comesWithinAMinute(passes, () => isAnswered)
+  post.goesOn()
+  const { turnId } = await settled("the mod's state", answer)
+  expect({ isEarly, turnId }).toEqual({ isEarly: false, turnId: "kept" })
+})
+
+test("a mod whose session ends while it asks for a server posts nothing there", async () => {
+  const { clock, passes } = heldClock()
+  const { directory: cwd, engine, run, server } = await startMod({ clock })
+  const look = holdsRequest(engine, MOD_ROUTE_HEALTH, server.socketPath)
+  await run("session.start", { cwd, isInteractive: true })
+  await until("the look for the server", look.isHeld)
+  await run("session.end", { reason: "logout" })
+  look.goesOn()
+  const isTold = await comesWithinAMinute(passes, () => server.sessionId() !== undefined)
+  expect(isTold).toBe(false)
 })
 
 test("the owner reads the session id the mod reports and is told when a clear moves it", async () => {
@@ -642,6 +720,25 @@ test("the link reports the first poll of a mod that never said hello, and only t
   expect(rises).toBe(1)
 })
 
+test("a request that the mod took is late only where its limit passed, not where the link closed", async () => {
+  const link = await start(await directory(), "s23")
+  const failed = (limit: { readonly timeoutMs?: number }): Promise<unknown> =>
+    link.request("model.fork", { prompt: "which file?" }, limit).catch((error: unknown) => error)
+  const taken = async () => polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
+  const first = taken()
+  await untilPolled(link)
+  const late = failed({ timeoutMs: 20 })
+  expect(await first).toHaveLength(1)
+  expect(await late).toBeInstanceOf(ModRequestLateError)
+
+  const cut = failed({})
+  expect(await taken()).toHaveLength(1)
+  await link.close()
+  const error = await cut
+  expect(error).toBeInstanceOf(ModRequestUnansweredError)
+  expect(error).not.toBeInstanceOf(ModRequestLateError)
+})
+
 test("the queue goes with the link, so nothing of it waits for a later mod", async () => {
   const dir = await directory()
   const link = await start(dir, "s22")
@@ -745,6 +842,7 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
   const session = modSession({ link, warn: () => undefined })
   const mode = "steer"
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     taken: async () => undefined,
     session: staleConnection ? { ...session, connected: () => true } : session,
     sessionId: () => liveSessionId,

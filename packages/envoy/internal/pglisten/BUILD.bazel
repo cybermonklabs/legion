@@ -1,10 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "pglisten",
     srcs = [
         "hub.go",
         "listener.go",
+        "nohooks.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pglisten",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -18,6 +22,7 @@ go_test(
     name = "pglisten_test",
     size = "small",
     srcs = [
+        "hub_hooks_test.go",
         "hub_test.go",
         "listener_test.go",
     ],
@@ -25,9 +30,10 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

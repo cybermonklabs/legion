@@ -20,6 +20,15 @@ export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-line";
 export const borderStrong = "border-line-strong";
 export const focusVisibleRing = "focus-visible:ring-focus";
+export const pressClearance = "xl:any-pointer-coarse:gap-y-6";
+export const pressClearanceAbove = "xl:any-pointer-coarse:pt-3";
+export const pressClearanceAround = "xl:any-pointer-coarse:py-2.5";
+export const pressClearanceRow = "xl:any-pointer-coarse:py-3 xl:any-pointer-coarse:*:last:gap-y-6";
+export const pressClearanceStack = "xl:any-pointer-coarse:space-y-6";
+export const pressClearanceAcross = "xl:any-pointer-coarse:gap-x-6";
+export const pressClearanceAroundAnyWidth = "any-pointer-coarse:py-2.5";
+export const listFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+export const pressClearanceCompact = "xl:any-pointer-coarse:gap-y-3";
 export const workspaceDropTarget = {
   border: "border-focus",
   ring: "ring-focus",
@@ -61,7 +70,6 @@ export function inputClasses(recessed: boolean): string {
 const secondaryButtonCompactShape =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2";
 export const secondaryButtonCompact = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
-export const secondaryButtonCompactDanger = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${dangerText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 
 export const secondaryButton = `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 
@@ -90,6 +98,7 @@ export const pageInkFill = "bg-page-ink text-page-paper";
 export const pageSegmentDoneBg = "bg-page-passed";
 export const backdrop50 = "bg-backdrop/50";
 export const borderTransparent = "border-transparent";
+export const textareaBorderTransparent = "[&_textarea]:border-transparent";
 export const textTransparent = "text-transparent";
 export const card = "border-line bg-surface";
 export const canvasText = "bg-canvas text-ink-primary";

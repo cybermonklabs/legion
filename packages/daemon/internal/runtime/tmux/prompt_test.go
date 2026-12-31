@@ -69,17 +69,19 @@ func TestShimShellCommand(t *testing.T) {
 		streamAddress:  "unix:///state/worker-stream.sock",
 		bootTokenFile:  "/state/secrets/legion-omp-LEGION-42-architect",
 		providerEnvDir: "/state dir/secrets/provider-env",
+		resumedSession: "an id",
+		taskScope:      true,
 		inner:          "omp --mode rpc",
 	})
 	want := "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && export PATH='/state dir/bin:/usr/bin' && exec /opt/legion/legion worker-shim" +
 		" --path '/state dir/bin:/usr/bin' --dir /state/workspaces/LEGION-42" +
 		" --connect unix:///state/worker-stream.sock --boot-token-file /state/secrets/legion-omp-LEGION-42-architect" +
-		" --provider-env-dir '/state dir/secrets/provider-env' -- omp --mode rpc"
+		" --provider-env-dir '/state dir/secrets/provider-env' --resumed-session 'an id' --task-process-scope --freeze-writers -- omp --mode rpc"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 	bare := shimCommand{tmux: "/usr/bin/tmux", socket: "legion-omp", workspace: "/w", legion: "/l", streamAddress: "unix:///s", bootTokenFile: "/t", inner: "omp"}
-	if got := shimShellCommand(bare); got != "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && exec /l worker-shim --dir /w --connect unix:///s --boot-token-file /t -- omp" {
+	if got := shimShellCommand(bare); got != "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && exec /l worker-shim --dir /w --connect unix:///s --boot-token-file /t --freeze-writers -- omp" {
 		t.Errorf("no PATH, no provider keys: got %q", got)
 	}
 	for _, tc := range []struct {

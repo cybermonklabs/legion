@@ -14,6 +14,14 @@ func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromPar
 	return claim.NewToken(project, OwningIssue(project, tree, issue, fromParent, runs), claim.RoleArchitect)
 }
 
+func OwningAncestorArchitect(project string, tree map[string]Issue, issue Issue, runs func(claim.Token) bool) (claim.Token, error) {
+	key := owningIssue(project, tree, issue, true, "", runs)
+	if key == "" {
+		return "", nil
+	}
+	return claim.NewToken(project, key, claim.RoleArchitect)
+}
+
 func OwnerClaim(issue Issue) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -32,26 +40,44 @@ func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	return aboutItsArchitect || kind == "child-closed" || kind == "child-status"
 }
 
+// ArchitectLaunchesFailing is the failure detail of the notice the daemon queues each time an architect's
+// failed launches reach a multiple of the limit. It marks the notice in a field every released daemon decodes.
+const ArchitectLaunchesFailing = "the architect's launches keep failing"
+
+// LaunchesFailing reports whether notice is that notice. A child's goes to its parent alone, and it is
+// dropped once the child runs again, since only the failing launches needed the parent's action.
+func LaunchesFailing(notice Notice) bool {
+	return notice.Kind == "worker-died" && notice.Role == claim.RoleArchitect && notice.Failure != nil &&
+		notice.Failure.Detail == ArchitectLaunchesFailing
+}
+
 func OwningIssue(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) string {
+	return owningIssue(project, tree, issue, fromParent, issue.Tree, runs)
+}
+
+func owningIssue(project string, tree map[string]Issue, issue Issue, fromParent bool, fallback string, runs func(claim.Token) bool) string {
 	if !claim.IsIssueKey(issue.Key) {
-		return issue.Tree
+		return fallback
 	}
 	current := issue
 	seen := map[string]bool{}
 	if fromParent {
 		if issue.Parent == nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
-			return issue.Tree
+			return fallback
 		}
 		parent, ok := tree[*issue.Parent]
 		if !ok {
-			return issue.Tree
+			return fallback
 		}
 		seen[issue.Key] = true
 		current = parent
 	}
 	for {
 		if claim.IsTreeRoot(current.Key, current.Tree) {
-			return issue.Tree
+			if current.Key == issue.Tree {
+				return current.Key
+			}
+			return fallback
 		}
 		token, err := claim.NewToken(project, current.Key, claim.RoleArchitect)
 		if err != nil || runs(token) {
@@ -59,11 +85,11 @@ func OwningIssue(project string, tree map[string]Issue, issue Issue, fromParent 
 		}
 		seen[current.Key] = true
 		if current.Parent == nil || seen[*current.Parent] {
-			return issue.Tree
+			return fallback
 		}
 		parent, ok := tree[*current.Parent]
 		if !ok {
-			return issue.Tree
+			return fallback
 		}
 		current = parent
 	}
@@ -80,7 +106,39 @@ func TreeByKey(members []Issue) map[string]Issue {
 }
 
 func ClaimEnded(state supervise.ClaimState) bool {
-	return state == "" || supervise.FailedOrRetired(state)
+	return state == "" || supervise.IsGone(state)
+}
+
+func SessionEnded(state supervise.ClaimState, session string) bool {
+	return supervise.RunsNothingState(state) && session != ""
+}
+
+func WalkHolds(holds bool, state supervise.ClaimState, session string, coming bool) bool {
+	return holds && (!SessionEnded(state, session) || coming)
+}
+
+func StartsComing(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue,
+	ended func(claim.Token) bool) (map[claim.Token]bool, error) {
+	var keys []RoleRunKey
+	for _, issue := range tree {
+		token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+		if err != nil || !ended(token) {
+			continue
+		}
+		keys = append(keys, RunKey(token, issue, claim.RoleArchitect))
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	runs, err := store.RoleRuns(ctx, tx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the queued starts of %d architects whose sessions ended: %w", len(keys), err)
+	}
+	coming := make(map[claim.Token]bool, len(keys))
+	for _, key := range keys {
+		coming[key.Token()] = runs[key.Token()].StartQueued()
+	}
+	return coming, nil
 }
 
 func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error) {
@@ -94,9 +152,19 @@ func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, 
 	if err != nil {
 		return nil, err
 	}
+	holds := func(token claim.Token) bool {
+		c := held[token]
+		return c != nil && supervise.HoldsRole(c.State)
+	}
+	coming, err := StartsComing(ctx, store, tx, project, tree, func(token claim.Token) bool {
+		return holds(token) && SessionEnded(held[token].State, held[token].Session) && !held[token].ProjectReleased()
+	})
+	if err != nil {
+		return nil, err
+	}
 	return func(token claim.Token) bool {
 		c := held[token]
-		return c != nil && supervise.HoldsRole(c.State, c.SuspendedBy)
+		return c != nil && WalkHolds(holds(token), c.State, c.Session, coming[token] || c.ProjectReleased())
 	}, nil
 }
 

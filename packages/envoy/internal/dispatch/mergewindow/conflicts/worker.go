@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 const MethodVersion = 1
@@ -192,6 +194,7 @@ type handler struct {
 	unchanged      bool
 	mux            *http.ServeMux
 	slots          chan struct{}
+	reviewSlots    chan struct{}
 	reposMu        sync.Mutex
 	repos          map[string]*repository
 	cacheMu        sync.Mutex
@@ -201,6 +204,8 @@ type handler struct {
 	clock          deadlineClock
 	observePut     func(k int, kept bool)
 	stall          time.Duration
+	relay          string
+	pause          func(req Request)
 }
 
 type deadlineClock interface {
@@ -208,6 +213,14 @@ type deadlineClock interface {
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
 }
 
+// NewHandler serves the conflict worker's API over git repositories that it keeps in gitDir and
+// fetches from origin. A parallel of 0 is GOMAXPROCS.
+//
+// Questions that need one result at one time share its computation, by a flight of its own and not by
+// singleflight: the leader computes under the locks and the slot that its own goroutine holds, and a
+// waiter leaves on its own context, or computes for itself once the leader's context ended.
+// singleflight's Do would keep each waiter until the end, and its DoChan computes on a goroutine that
+// can outlive what the leader holds.
 func NewHandler(gitDir, origin string, parallel int) http.Handler {
 	return newHandler(gitDir, origin, parallel, false)
 }
@@ -231,19 +244,22 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 		dir = gitDir
 	}
 	h := &handler{
-		gitDir:    dir,
-		origin:    strings.TrimRight(origin, "/"),
-		parallel:  parallel,
-		unchanged: unchanged,
-		slots:     make(chan struct{}, parallel),
-		repos:     make(map[string]*repository),
-		cache:     make(map[cacheKey]*list.Element),
-		stall:     defaultStall,
+		gitDir:      dir,
+		origin:      strings.TrimRight(origin, "/"),
+		parallel:    parallel,
+		unchanged:   unchanged,
+		slots:       make(chan struct{}, parallel),
+		reviewSlots: make(chan struct{}, parallel),
+		repos:       make(map[string]*repository),
+		cache:       make(map[cacheKey]*list.Element),
+		stall:       defaultStall,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)
 	mux.HandleFunc("POST /v1/forward-merges", h.forwardMerges)
+	mux.HandleFunc("POST /v1/file-list-bases", h.fileListBases)
+	mux.HandleFunc("POST /v1/review-comparison", h.reviewComparison)
 	mux.HandleFunc("POST /v1/staging", h.stage)
 	mux.HandleFunc("POST /v1/staging-refs/delete", h.deleteStagingRefs)
 	h.mux = mux
@@ -254,25 +270,23 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mux.ServeHTTP(w, r)
 }
 
-var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
-
-var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+const repoPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`
 
 func CheckRepo(repo string) error {
-	_, err := parseRepo(repo)
+	_, err := ParseRepo(repo)
 	return err
 }
 
-func parseRepo(repo string) (string, error) {
-	if !repoRule.MatchString(repo) {
+func ParseRepo(repo string) (string, error) {
+	if !regexp.MustCompile(repoPattern).MatchString(repo) {
 		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
 	}
 	return repo, nil
 }
 
 func parseCommit(field, sha string) (string, error) {
-	if !shaRule.MatchString(sha) {
-		return "", fmt.Errorf("%s is not a whole commit id (40 lowercase hex digits, or 64 for a SHA-256 repository)", field)
+	if !commitid.Valid(sha) {
+		return "", fmt.Errorf("%s is not a whole commit id (%s)", field, commitid.Words)
 	}
 	return sha, nil
 }
@@ -281,7 +295,7 @@ func parseConflicts(req Request) (Request, error) {
 	if len(req.Questions) > maxQuestions {
 		return Request{}, fmt.Errorf("a request carries at most %d questions, and this one carries %d", maxQuestions, len(req.Questions))
 	}
-	repo, err := parseRepo(req.Repo)
+	repo, err := ParseRepo(req.Repo)
 	if err != nil {
 		return Request{}, err
 	}
@@ -312,7 +326,7 @@ func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
 	if len(req.Pairs) > maxQuestions {
 		return ForwardMergeRequest{}, fmt.Errorf("a request carries at most %d pairs, and this one carries %d", maxQuestions, len(req.Pairs))
 	}
-	repo, err := parseRepo(req.Repo)
+	repo, err := ParseRepo(req.Repo)
 	if err != nil {
 		return ForwardMergeRequest{}, err
 	}
@@ -453,6 +467,9 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 	}
 	if len(prepared) == 0 {
 		return
+	}
+	if pause := h.pause; pause != nil {
+		pause(req)
 	}
 	repo.enterBase(ctx, req.Base)
 	h.landAll(ctx, repo, req, prepared)

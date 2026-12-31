@@ -1,4 +1,5 @@
 import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { Page } from "@playwright/test";
 
 import { recordedOrigin } from "./origin";
 
@@ -12,7 +13,7 @@ export interface HarEntry {
     method: string;
     url: string;
     headers: HarHeader[];
-    postData?: { mimeType?: string; text?: string };
+    postData?: { encoding?: string; mimeType?: string; text?: string };
     [key: string]: unknown;
   };
   response: {
@@ -76,6 +77,83 @@ const secretHeaders: Record<string, true> = {
   "set-cookie": true,
 };
 
+// The answers that carry a credential in plaintext: a minted personal token's. A recording run
+// never captures one (`capturable`), the normaliser refuses one, and the contract test refuses a
+// recorded answer whose declared schema holds a minted token and holds this list to those routes.
+const CREDENTIAL_ANSWERS = /^\/api\/v[12]\/me\/agent-tokens$/;
+
+/** The URLs a row records and replays: every `/api/v1`, `/api/v2`, `/api/github` and
+ *  `/auth/whoami` request. Playwright routes by URL alone, so `recordable` and `capturable`
+ *  decide by method within them. */
+export const REPLAYED_ROUTES = /\/(api\/v1\/|api\/v2\/|api\/github\/|auth\/whoami)/;
+
+/** Whether a row records and replays this request: every request to the routes above but a write
+ *  under `/api/v2`. */
+export function recordable(method: string, url: string): boolean {
+  return method === "GET" || !new URL(url).pathname.startsWith("/api/v2/");
+}
+
+/** Whether a recording run captures this request: what `recordable` takes but a token's mint,
+ *  which shares its URL with the read of the token list. */
+export function capturable(method: string, url: string): boolean {
+  return (
+    recordable(method, url) &&
+    !(method === "POST" && CREDENTIAL_ANSWERS.test(new URL(url).pathname))
+  );
+}
+
+const TEXTUAL = /json|text|javascript|xml/;
+
+function harContent(body: Buffer, mimeType: string) {
+  return TEXTUAL.test(mimeType)
+    ? { mimeType, size: body.length, text: body.toString("utf8") }
+    : { encoding: "base64", mimeType, size: body.length, text: body.toString("base64") };
+}
+
+/**
+ * Records a row's answers while it runs against the real harness. A request `capturable` takes is
+ * sent on, its answer kept in memory, and the page answered with it; every other request goes to
+ * the server and is kept nowhere, so a token's mint and a `/api/v2` write reach no file, raw or
+ * written. Playwright's own HAR recording filters on the URL alone and writes each request it
+ * takes to a raw file before `normalise` reads it.
+ */
+export async function captureReads(
+  page: Pick<Page, "route">,
+  har: Har = { log: { entries: [], version: "1.2" } }
+): Promise<Har> {
+  await page.route(REPLAYED_ROUTES, async (route) => {
+    const request = route.request();
+    if (!capturable(request.method(), request.url())) {
+      return route.continue().catch(() => undefined);
+    }
+    try {
+      const response = await route.fetch();
+      const body = await response.body();
+      const posted = request.postDataBuffer();
+      const postType = (await request.headerValue("content-type")) ?? "";
+      har.log.entries.push({
+        request: {
+          headers: await request.headersArray(),
+          method: request.method(),
+          url: request.url(),
+          ...(posted === null ? {} : { postData: harContent(posted, postType) }),
+        },
+        response: {
+          content: harContent(body, response.headers()["content-type"] ?? ""),
+          headers: response.headersArray(),
+          status: response.status(),
+          statusText: response.statusText(),
+        },
+      });
+      await route.fulfill({ body, response });
+    } catch {
+      // The row ended, or the server dropped the request: the page sees it fail.
+      await route.abort().catch(() => undefined);
+    }
+  });
+  return har;
+}
+
 function withoutFields<T extends Record<string, unknown>>(
   value: T,
   fields: readonly string[]
@@ -91,7 +169,9 @@ export function bodyUnread({ response }: HarEntry): boolean {
   return response.status > 0 && response.content.size === -1 && response.content.text === undefined;
 }
 export function normalise(har: Har, from: string): Har {
-  const entries = har.log.entries.map((entry, index) => ({ entry, index }));
+  const entries = har.log.entries
+    .filter(({ request }) => recordable(request.method, request.url))
+    .map((entry, index) => ({ entry, index }));
   entries.sort((a, b) => {
     const method = a.entry.request.method.localeCompare(b.entry.request.method);
     if (method !== 0) return method;
@@ -171,52 +251,45 @@ function refuseACredential(har: Har): void {
         }
       }
     }
-  }
-}
-
-const uuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-
-function statusesByRoute(har: Har): Map<string, string> {
-  const statuses = new Map<string, Set<number>>();
-  for (const entry of har.log.entries) {
-    if (entry.response.status <= 0) continue;
-    const route = new URL(entry.request.url).pathname.replace(uuidPattern, "<uuid>");
-    const asked = `${entry.request.method} ${route}`;
-    const answered = statuses.get(asked) ?? new Set<number>();
-    answered.add(entry.response.status);
-    statuses.set(asked, answered);
-  }
-  const byRoute = new Map<string, string>();
-  for (const [asked, answered] of statuses) {
-    byRoute.set(asked, [...answered].sort().join(", "));
-  }
-  return byRoute;
-}
-
-export function statusDrift(committed: Har, fresh: Har): string[] {
-  const before = statusesByRoute(committed);
-  const after = statusesByRoute(fresh);
-  const moved: string[] = [];
-  for (const [asked, answered] of before) {
-    const now = after.get(asked);
-    if (now !== undefined && now !== answered) {
-      moved.push(`${asked}: the recording holds ${answered}, the server now answers ${now}`);
+    const { pathname } = new URL(entry.request.url);
+    if (
+      entry.request.method === "POST" &&
+      CREDENTIAL_ANSWERS.test(pathname) &&
+      entry.response.status >= 200 &&
+      entry.response.status < 300
+    ) {
+      throw new Error(
+        `This recording holds the answer to POST ${pathname}, which carries a minted token in ` +
+          "plaintext. A recording is committed to a public repository, so the normaliser " +
+          "refuses it: keep the row that mints a token on the real stack."
+      );
     }
   }
-  return moved.sort();
 }
 
-export function retargeted(text: string, origin: string): string {
-  return text.replaceAll(recordedOrigin, origin);
+export function retargeted(text: string, origin: string): Har {
+  const har = JSON.parse(text) as Har;
+  for (const { request } of har.log.entries) {
+    if (!request.url.startsWith(recordedOrigin)) continue;
+    const suffix = request.url.slice(recordedOrigin.length);
+    if (suffix === "" || /^[/?#]/.test(suffix)) request.url = `${origin}${suffix}`;
+  }
+  return har;
 }
 
 export const READS_ROUTE = "/api/v1/reference-reads";
+
+export interface ReplayedAnswer {
+  readonly body: string;
+  readonly headers: readonly HarHeader[];
+  readonly status: number;
+}
 
 export function readsBatchedAnotherWay(
   har: Har,
   method: string,
   url: string
-): { readonly body: string; readonly headers: HarHeader[]; readonly status: number } | undefined {
+): ReplayedAnswer | undefined {
   const asked = new URL(url);
   if (method !== "GET" || asked.pathname !== READS_ROUTE) return undefined;
   if ([...asked.searchParams.keys()].some((name) => name !== "read")) return undefined;
@@ -225,12 +298,8 @@ export function readsBatchedAnotherWay(
   if (reads.length > REFERENCE_TARGETS_MAX) return undefined;
   const answered = new Map<string, Set<string>>();
   let page: { readonly entry: HarEntry; readonly limit: unknown } | undefined;
-  for (const entry of har.log.entries) {
-    const address = new URL(entry.request.url);
-    if (entry.request.method !== "GET" || address.origin !== asked.origin) continue;
-    if (address.pathname !== READS_ROUTE) continue;
-    if ([...address.searchParams.keys()].some((name) => name !== "read")) continue;
-    const held = address.searchParams.getAll("read");
+  for (const { entry, held, readsOnly } of batchedReads(har, asked.origin)) {
+    if (!readsOnly) continue;
     if (held.join("\n") === reads.join("\n")) return undefined;
     const answer = wholeReadsPage(entry, held);
     if (answer === undefined) continue;
@@ -250,10 +319,81 @@ export function readsBatchedAnotherWay(
       offset: 0,
       total: reads.length,
     }),
-    headers: page.entry.response.headers.filter(
+    headers: headersWithout(page.entry, ["content-encoding", "content-length"]),
+    status: page.entry.response.status,
+  };
+}
+
+export function readAloneFromItsBatch(
+  har: Har,
+  method: string,
+  url: string
+): ReplayedAnswer | undefined {
+  if (method !== "GET") return undefined;
+  const asked = new URL(url);
+  asked.hash = "";
+  const read = asked.href.slice(asked.origin.length);
+  const answers = new Map<string, HarEntry>();
+  for (const { entry, held, readsOnly } of batchedReads(har, asked.origin)) {
+    if (!held.includes(read)) continue;
+    const page = readsOnly ? wholeReadsPage(entry, held) : undefined;
+    const inOrder = page?.items.every((item, index) => item.read === held[index]);
+    const member = inOrder ? page?.items[held.indexOf(read)] : undefined;
+    if (member?.status !== 200 || !("body" in member)) return undefined;
+    answers.set(JSON.stringify(member.body), entry);
+  }
+  const [answer, ...others] = answers;
+  if (answer === undefined || others.length > 0) return undefined;
+  const [body, entry] = answer;
+  return {
+    body,
+    headers: headersWithout(entry, ["content-encoding", "content-length", "link"]),
+    status: 200,
+  };
+}
+
+interface BatchedReads {
+  readonly entry: HarEntry;
+  readonly held: string[];
+  readonly readsOnly: boolean;
+}
+
+function* batchedReads(har: Har, origin: string): Generator<BatchedReads> {
+  for (const entry of har.log.entries) {
+    const address = new URL(entry.request.url);
+    if (entry.request.method !== "GET" || address.origin !== origin) continue;
+    if (address.pathname !== READS_ROUTE) continue;
+    const readsOnly = [...address.searchParams.keys()].every((name) => name === "read");
+    yield { entry, held: address.searchParams.getAll("read"), readsOnly };
+  }
+}
+
+function headersWithout(entry: HarEntry, names: readonly string[]): HarHeader[] {
+  return entry.response.headers.filter(({ name }) => !names.includes(name.toLowerCase()));
+}
+
+function bytesOf(content: { readonly encoding?: unknown; readonly text?: string } | undefined) {
+  return Buffer.from(content?.text ?? "", content?.encoding === "base64" ? "base64" : "utf8");
+}
+
+export function recordedWrite(
+  har: Har,
+  method: string,
+  url: string,
+  body: Buffer | null
+): { readonly body: Buffer; readonly headers: HarHeader[]; readonly status: number } | undefined {
+  const sent = body ?? Buffer.alloc(0);
+  const entry = har.log.entries.find(
+    ({ request }) =>
+      request.method === method && request.url === url && bytesOf(request.postData).equals(sent)
+  );
+  if (entry === undefined) return undefined;
+  return {
+    body: bytesOf(entry.response.content),
+    headers: entry.response.headers.filter(
       ({ name }) => !["content-encoding", "content-length"].includes(name.toLowerCase())
     ),
-    status: page.entry.response.status,
+    status: entry.response.status,
   };
 }
 

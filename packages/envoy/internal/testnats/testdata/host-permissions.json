@@ -65,6 +65,8 @@
       "$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>",
       "$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>",
       "$JS.FC.KV_envoy_dpop_proofs.>",
+      "$JS.API.STREAM.INFO.KV_envoy_privacy_answer",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer",
       "$JS.API.STREAM.INFO.KV_envoy_listener",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-__MACHINE_ID__",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-__MACHINE_ID__.*",
@@ -86,7 +88,11 @@
     "deny": [
       "notifications.dispatch.>",
       "notifications.github.>",
-      "notifications.ci.>"
+      "notifications.ci.>",
+      "notifications.envoy.hold.barrier",
+      "notifications.envoy.mailbox.hold.barrier",
+      "notifications.legion.*.wake",
+      "private.*.notifications.legion.*.wake"
     ]
   },
   "subscribe": {

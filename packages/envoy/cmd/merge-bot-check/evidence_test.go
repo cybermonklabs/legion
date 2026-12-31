@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
@@ -65,7 +67,7 @@ func TestGoalEvidenceReadsTheAttemptTheBotJudged(t *testing.T) {
 			}))
 			defer server.Close()
 			client := apiClient{http: server.Client(), github: server.URL}
-			e, err := client.evidence(t.Context(), "acme/widgets", 201)
+			e, err := client.evidence(t.Context(), "acme/widgets", 201, stagingRead{})
 			switch {
 			case tc.err != "":
 				if err == nil || err.Error() != tc.err || slices.ContainsFunc(paths, func(p string) bool { return strings.Contains(p, "/attempts/") }) {
@@ -94,7 +96,7 @@ func TestGoalEvidenceRefusesARunWithNoAttempt(t *testing.T) {
 	}))
 	defer server.Close()
 	client := apiClient{http: server.Client(), github: server.URL}
-	if _, err := client.evidence(t.Context(), "acme/widgets", 201); err == nil || err.Error() != "evidence run 201 gives no run_attempt" {
+	if _, err := client.evidence(t.Context(), "acme/widgets", 201, stagingRead{}); err == nil || err.Error() != "evidence run 201 gives no run_attempt" {
 		t.Fatalf("evidence of a run with no run_attempt: %v; want an error naming it", err)
 	}
 }
@@ -109,29 +111,53 @@ func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
 	}
 }
 
-// A landing's failed target that failed to build for a cause of infrastructure, or with no log
-// line, shows no failure main's record can hold, as FindCause names no member from it: the goal
-// reads it as unread, whatever input keys main's record holds. The same target failing on its
-// action's own error, with its log line, reads as the known failure it is.
+// A landing's failed target that failed to build for a cause of infrastructure an action's own work
+// can cause, or with no log line, shows no failure main's record can hold, as FindCause names no
+// member from it: the goal reads it as unread, whatever input keys main's record holds. A fault of
+// the build service, a remote cache's eviction, names no member only where no member's change
+// reaches its target, and the landed record holds no member change, so the goal reads it as unread
+// too, also where the target's rule can read a state no input shows and the file is complete for
+// every other target. A file marked for another fault, such as an out-of-memory kill, is unread
+// beside it, as the bot reads that mark as an unknown cause. So is a file that names no packages or
+// global files, whatever its targets, as the bot reads no target of it. The same target failing on
+// its action's own error, with its log line, reads as the known failure it is.
 func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
+	const kill = "the kernel's out-of-memory killer ended 1 process while the run lasted (/proc/vmstat oom_kill 3 to 4)"
 	for _, tc := range []struct {
 		name, class, log string
 		infrastructure   bool
+		defects          []string
+		mark             string
+		graphless        bool
 		unknown          bool
 	}{
-		{"an infrastructure class", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, true},
-		{"no log line", "spawn.NON_ZERO_EXIT", "", false, true},
-		{"control: the action's own error", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, false},
+		{"a fault of the build service", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, nil, "", false, true},
+		{"a fault of the build service on a target that can read the network", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, []string{"requires-network"}, "", false, true},
+		{"a fault of the build service on a target that can read the network, in a file with no build graph", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, []string{"requires-network"}, "", true, true},
+		{"a fault of the build service beside an out-of-memory kill", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, nil, kill, false, true},
+		{"an infrastructure class an action can cause", "worker.BORROW_FAILURE", "pkg/a.go:1: missing flagfile", true, nil, "", false, true},
+		{"no log line", "spawn.NON_ZERO_EXIT", "", false, nil, "", false, true},
+		{"control: the action's own error", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, nil, "", false, false},
+		{"the action's own error in a file with no build graph", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, nil, "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := goalWeekRecord(t)
 			goalKnownFailure(r)
-			target := &r.Landed[0].Evidence.FailedTargets["31"].Targets[0]
-			target.Status, target.Class, target.Log, target.Infrastructure = "FAILED_TO_BUILD", tc.class, tc.log, tc.infrastructure
+			file := r.Landed[0].Evidence.FailedTargets["31"]
+			target := &file.Targets[0]
+			target.Status, target.Class, target.Log, target.Infrastructure, target.Defects = "FAILED_TO_BUILD", tc.class, tc.log, tc.infrastructure, tc.defects
+			if len(tc.defects) > 0 {
+				file.Complete, file.LegDefects = false, &[]string{}
+			}
+			if tc.graphless {
+				file.GlobalNames = []string{}
+			}
+			file.Infrastructure = tc.mark
 			out := checkGoal(r, options{})
 			named := false
 			for _, line := range out.unknown {
-				named = named || strings.Contains(line, "evidence target //tests:new failed to build")
+				named = named || strings.Contains(line, "evidence target //tests:new failed to build") || tc.mark != "" && strings.Contains(line, tc.mark) ||
+					tc.graphless && strings.Contains(line, "evidence job test-x86_64 (2) has a failed-target file that names no packages or global files")
 			}
 			if named != tc.unknown {
 				t.Fatalf("unknown %q; want the build failure unread: %t", out.unknown, tc.unknown)
@@ -162,6 +188,8 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
+				case r.URL.Path == "/repos/acme/widgets":
+					_, _ = fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
 				case strings.Contains(r.URL.Path, "/rulesets/"):
 					_, _ = fmt.Fprint(w, `{}`)
 				case strings.Contains(r.URL.Path, "/contents/"):
@@ -172,7 +200,7 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 					w.WriteHeader(http.StatusNotFound)
 					_, _ = fmt.Fprint(w, `{"message":"Branch not protected","status":"404"}`)
 				case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
-					_, _ = fmt.Fprint(w, `{"jobs":[]}`)
+					_, _ = fmt.Fprint(w, `{"total_count":0,"jobs":[]}`)
 				case strings.HasSuffix(r.URL.Path, "/attempts/1"), r.URL.Path == "/repos/acme/widgets/actions/runs/101":
 					_ = json.NewEncoder(w).Encode(fixture.Run)
 				default:
@@ -183,8 +211,12 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			defer server.Close()
 			t.Setenv("DISPATCH_URL", server.URL)
 			args := []string{sub, "--repo", "acme/widgets", "--github-api", server.URL}
-			if sub == "staging" {
+			switch sub {
+			case "staging":
 				args = append(args, "--run", "101", "--sha", fixture.ExpectedSHA)
+			case "required-set":
+				args = append(args, "--profile", "cutover", "--before", filepath.Join("testdata", "required-set", "profile-cutover.json"))
+				args = append(args, legionRequiredSetFlags()...)
 			}
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), args, &stdout, &stderr); code != 3 || strings.Contains(stdout.String(), "PASS") {
@@ -202,14 +234,14 @@ func TestGoalPassesOverTheVerdictJob(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []any{
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{
 				map[string]any{"id": 10, "name": "ci-ok", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/10"},
 				map[string]any{"id": 20, "name": "test-arm64 (1)", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/20"},
 			}})
 		case strings.HasSuffix(r.URL.Path, "/actions/runs/1"), strings.HasSuffix(r.URL.Path, "/attempts/1"):
 			_, _ = fmt.Fprint(w, `{"id":1,"run_attempt":1}`)
 		case strings.HasSuffix(r.URL.Path, "/artifacts"):
-			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":10,"name":"bazel-failed-10"},{"id":20,"name":"bazel-failed-20"}]}`)
+			_, _ = fmt.Fprint(w, `{"total_count":2,"artifacts":[{"id":10,"name":"bazel-failed-10"},{"id":20,"name":"bazel-failed-20"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/zip"):
 			downloaded = append(downloaded, r.URL.Path)
 			z := zip.NewWriter(w)
@@ -223,7 +255,7 @@ func TestGoalPassesOverTheVerdictJob(t *testing.T) {
 	}))
 	defer server.Close()
 	c := apiClient{http: server.Client(), github: server.URL}
-	evidence, err := c.evidence(t.Context(), "acme/widgets", 1)
+	evidence, err := c.evidence(t.Context(), "acme/widgets", 1, stagingRead{})
 	if err != nil || len(evidence.FailedTargets) != 1 || evidence.FailedTargets["20"] == nil ||
 		len(downloaded) != 1 || !strings.Contains(downloaded[0], "/20/zip") {
 		t.Fatalf("evidence=%+v downloads=%v err=%v; want only leg 20", evidence, downloaded, err)
@@ -365,7 +397,7 @@ func TestStagingSingleJobSharesBazelBEPValidation(t *testing.T) {
 		{"aborted build", oneJobAbortedBEP, "incomplete Bazel invocation evidence", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			invocation, err := runner.ReadBazelBEP(strings.NewReader(tc.stream))
+			invocation, err := mergebot.ReadBazelFailureStream(strings.NewReader(tc.stream))
 			if tc.code == 0 {
 				if err != nil || invocation.Command != "test" || invocation.ExitCode != 0 {
 					t.Fatalf("complete Bazel invocation = %+v, error = %v", invocation, err)
@@ -439,7 +471,7 @@ func TestGoalReadsOneJobBazelEvidence(t *testing.T) {
 			server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", tc.jobs, tc.artifacts, tc.entries...)
 			defer server.Close()
 			c := &apiClient{http: server.Client(), github: server.URL}
-			e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511)
+			e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, stagingRead{})
 			if err == nil || !strings.Contains(err.Error(), "job ci") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("evidence = %+v, error = %v; want job ci and %q", e, err, tc.want)
 			}
@@ -507,7 +539,7 @@ func TestGoalAttributesOneJobFailedTargetWithoutInventingAnInputKey(t *testing.T
 	server := oneJobFailedTestServer(t)
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
-	e, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun)
+	e, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, stagingRead{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +577,7 @@ func TestGoalRejectsOneJobEvidenceReplacedDuringRead(t *testing.T) {
 	}))
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
-	got, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun)
+	got, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, stagingRead{})
 	if err == nil || !strings.Contains(err.Error(), "attempt 2") || len(got.FailedTargets) != 0 {
 		t.Fatalf("evidence = %+v, error = %v; want a refusal to attribute a replaced artifact", got, err)
 	}
@@ -571,7 +603,7 @@ func TestGoalDoesNotReadAnAmbiguousCIJobLayout(t *testing.T) {
 	server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", jobs, "")
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
-	e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511)
+	e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, stagingRead{})
 	if err == nil || !strings.Contains(err.Error(), "not the only job") || len(e.Jobs) != 2 {
 		t.Fatalf("evidence = %+v, error = %v; want an ambiguous ci layout error", e, err)
 	}

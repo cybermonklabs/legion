@@ -318,16 +318,16 @@ func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 	if reads := conn.WorkspaceWorkReads(); len(reads) != 1 || !slices.Equal(reads[0].MergedHeads, heads) {
 		t.Fatalf("the tester's shim was asked %+v, want one read that carries the merged heads %q", reads, heads)
 	}
-	if reads := launcherReads(g, workerToken); len(reads) != 1 || reads[0].Issue != testTree || reads[0].AllHeads || !slices.Equal(reads[0].MergedHeads, heads) {
-		t.Fatalf("the pod's launcher was sent %+v, want one read of %s with the ordinary scope and the merged heads %q", reads, testTree, heads)
+	if reads := launcherReads(g, workerToken); len(reads) != 1 || reads[0].Issue != testTree || !slices.Equal(reads[0].MergedHeads, heads) {
+		t.Fatalf("the pod's launcher was sent %+v, want one read of %s with the merged heads %q", reads, testTree, heads)
 	}
 }
 
-func TestALegacyShimFallsBackToItsPodsAllHeadRead(t *testing.T) {
+func TestALegacyShimFallsBackToItsPodsLauncherRead(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("e", 40)
 	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{
-		OK: true, Head: head, Count: 1, Commits: []string{head}, AllHeads: true,
+		OK: true, Head: head, Count: 1, Commits: []string{head},
 	}))
 	loc := g.spawn(workerSpec(t))
 	recordClaims(t, g, loc)
@@ -340,12 +340,12 @@ func TestALegacyShimFallsBackToItsPodsAllHeadRead(t *testing.T) {
 		t.Fatalf("legacy shim fallback = %+v, %v; want the launcher's work in the same pod", work, err)
 	}
 	reads := launcherReads(g, workerToken)
-	if len(reads) != 1 || !reads[0].AllHeads || !slices.Equal(reads[0].MergedHeads, heads) {
-		t.Fatalf("launcher reads = %+v; want one all-head read with %q", reads, heads)
+	if len(reads) != 1 || !slices.Equal(reads[0].MergedHeads, heads) {
+		t.Fatalf("launcher reads = %+v; want one read with %q", reads, heads)
 	}
 }
 
-func TestALegacyShimWithoutAnAllHeadReaderIsNotANoReaderDecline(t *testing.T) {
+func TestALegacyShimWithoutALauncherReaderIsNotANoReaderDecline(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
@@ -446,7 +446,7 @@ func TestAnUnknownLauncherStateIsAnOrdinaryFailedRead(t *testing.T) {
 	}
 
 	conn.FailWorkspaceWork(cannotRead{unknownCommand})
-	launcherSessionOf(g, workerToken).close()
+	launcherSessionOf(g, workerToken).Close()
 	work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 	if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) || !strings.Contains(err.Error(), "cannot tell yet") ||
 		!strings.Contains(err.Error(), unknownCommand) || work.HoldsWork() || work.PodUID != tester.Sandbox.PodUID {
@@ -475,7 +475,7 @@ func TestAFallbackReadCannotUseAnotherPodsLauncher(t *testing.T) {
 		t.Fatalf("the read = %v, which names the launcher of another pod", err)
 	}
 
-	launcherSessionOf(g, workerToken).close()
+	launcherSessionOf(g, workerToken).Close()
 	_, err = g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 	if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) || !strings.Contains(err.Error(), "cannot tell yet") {
 		t.Fatalf("the read with no launcher of pod %s connected = %v, want an ordinary error", pod, err)
@@ -677,8 +677,8 @@ func TestAStaleReviewerCannotHideIssueWorkspaceWork(t *testing.T) {
 		if reads := shim.WorkspaceWorkReads(); len(reads) != 1 || !slices.Equal(reads[0].MergedHeads, heads) {
 			t.Fatalf("the reviewer's shim was asked %+v, want one read carrying %q", reads, heads)
 		}
-		if sent := g.workspaceReadsSent(); len(sent) != 1 || sent[0].AllHeads || !slices.Equal(sent[0].MergedHeads, heads) {
-			t.Fatalf("the launcher was sent %+v, want one ordinary read carrying %q", sent, heads)
+		if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, heads) {
+			t.Fatalf("the launcher was sent %+v, want one read carrying %q", sent, heads)
 		}
 	})
 

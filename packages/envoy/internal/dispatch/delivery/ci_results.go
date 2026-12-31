@@ -11,9 +11,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -267,7 +267,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 	}
 	judged := &judgedRun{
 		ci: c, reader: reader, owner: owner, name: name, project: project, tree: files.Tree(), files: files,
-		base: oauthwire.Run{
+		base: cipheroauth.Run{
 			Repository: run.Repository, WorkflowRef: run.Repository + "/" + contracts.CIResultsPath + "@" + ciResultsRef,
 			JobWorkflowSHA: jobsAt, Ref: ref, SHA: run.HeadSHA, EventName: event, Workflow: contracts.CIResultsPath,
 			ID: key.RunID, Attempt: key.Attempt,
@@ -501,7 +501,7 @@ type judgedRun struct {
 	owner, name, project string
 	tree                 specgraph.Tree
 	files                specresults.Files
-	base                 oauthwire.Run
+	base                 cipheroauth.Run
 }
 
 func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) ([]specresults.Row, *ciRunRefusal, error) {

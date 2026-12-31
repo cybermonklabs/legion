@@ -98,7 +98,7 @@ func newStandIn(t *testing.T, answer func(w http.ResponseWriter, r request)) *st
 	s := &standIn{}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		req := request{Method: r.Method, Path: r.URL.Path}
+		req := request{Method: r.Method, Path: r.URL.RequestURI()}
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &req.Body); err != nil {
 				t.Errorf("%s %s body: %v", r.Method, r.URL.Path, err)
@@ -287,6 +287,8 @@ type rig struct {
 	unreadable map[string]bool
 	noRoute    map[string]int
 	held       bool
+	refused    map[string]bool
+	busDown    bool
 	holder     string
 	unknown    map[string]bool
 	waits      []time.Duration
@@ -319,8 +321,8 @@ func newRig(t *testing.T) *rig {
 	r.answer = func(req answer.Request) (answer.Reply, error) {
 		return answered(req, "Plum, from "+req.Question.Text), nil
 	}
-	r.ask = map[string]any{"ask": map[string]any{"id": askID, "issue_key": "LEGION-9", "author": map[string]any{"kind": "session", "id": "ses_tester"}}, "replies": []any{}}
-	r.thread = map[string]any{"comment": map[string]any{"id": threadRoot, "author": map[string]any{"kind": "session", "id": "ses_tester"}, "body": "Tested: plum."},
+	r.ask = map[string]any{"id": askID, "issue_key": "LEGION-9", "author": map[string]any{"kind": "session", "id": "ses_tester"}, "thread": map[string]any{"replies": []any{}}}
+	r.thread = map[string]any{"id": threadRoot, "author": map[string]any{"kind": "session", "id": "ses_tester"}, "body": "Tested: plum.",
 		"replies": []any{map[string]any{"id": "c-3", "author": map[string]any{"kind": "user", "id": person.ID}, "body": "Why B?"}}}
 	r.dispatch = newStandIn(t, func(w http.ResponseWriter, req request) {
 		var read map[string]any
@@ -345,9 +347,9 @@ func newRig(t *testing.T) *rig {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":"unavailable"}`))
 			return
-		case req.Method == http.MethodGet && strings.HasPrefix(req.Path, "/api/v1/asks/"):
+		case req.Method == http.MethodGet && strings.HasPrefix(req.Path, "/api/v2/asks/") && strings.HasSuffix(req.Path, "?include=thread"):
 			read = r.ask
-		case req.Method == http.MethodGet && strings.HasPrefix(req.Path, "/api/v1/comments/"):
+		case req.Method == http.MethodGet && strings.HasPrefix(req.Path, "/api/v2/comments/"):
 			read = r.thread
 		}
 		if read != nil {
@@ -363,15 +365,26 @@ func newRig(t *testing.T) *rig {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"reply"}`))
 	})
+	r.refused = map[string]bool{}
 	r.listener = newStandIn(t, func(w http.ResponseWriter, req request) {
 		r.mu.Lock()
-		held, holder := r.held, r.holder
+		key, _ := req.Body["dedupe_key"].(string)
+		refused := req.Path == "/v1/messages/publish" && (r.held || r.refused[key])
+		if refused {
+			r.refused[key] = true
+		}
+		down := req.Path == "/v1/messages/publish" && r.busDown
+		holder := r.holder
 		unknown := req.Path == "/v1/messages/send" && r.unknown[fmt.Sprint(req.Body["target_session"])]
 		r.mu.Unlock()
 		switch {
-		case req.Path == "/v1/messages/publish" && held:
+		case refused:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"no holder","reason":"unclaimed"}`))
+			return
+		case down:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"envoy: the message bus did not answer"}`))
 			return
 		case unknown:
 			w.WriteHeader(http.StatusNotFound)

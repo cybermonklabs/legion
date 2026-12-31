@@ -19,16 +19,22 @@ import {
   DispatchTargetedCommentPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   dedupeKeyNamesItsEvent,
-  EnvelopeSchema,
+  dispatchRecordSubjectParts,
+  ENVELOPE_SOURCES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
   IssueEventPayloadSchema as IssuePayloadSchema,
   isCommentTargetedDelivery,
+  isLegionDaemonSession,
   legacyAgentSubject,
   MessageDeliveryEventPayloadSchema as MessageDeliveryPayloadSchema,
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
+  PRIVATE_PREFIX,
+  perSessionForm,
+  publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -36,58 +42,80 @@ import {
   ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
   topicForms,
 } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { encode, encodeLines, escapeString } from "@toon-format/toon";
 import { z } from "zod";
 import { deletedMark, editedMark } from "./actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "./ask-answer";
 import { commandLine } from "./dispatch-command";
 import type { ActiveDispatchConfig } from "./dispatch-config";
-import { type AsOfRead, DISPATCH_IN_PROCESS_DEADLINE_MS, DispatchClient } from "./dispatch-http";
+import {
+  type AsOfRead,
+  DISPATCH_IN_PROCESS_DEADLINE_MS,
+  DispatchClient,
+  type DispatchClientOptions,
+} from "./dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "./dispatch-owner";
 import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
+import { isDirectPost } from "./inbound-card";
+import { nodeChangeLines } from "./node-change";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
-const KNOWN_SOURCES: Readonly<Record<string, unknown>> = EnvelopeSchema.shape.source.enum;
+const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
+const PUBLISHER_NAME = new RegExp(
+  `^[\\s\\u0085]*(?:${ENVELOPE_SOURCES.join("|")})[\\s\\u0085]*$`,
+  "iu"
+);
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
-const AskAuthorPayloadSchema = z.object({
-  author: z.object({ kind: z.string(), id: z.string() }).passthrough(),
-});
-
-const InboundSenderSchema = z.object({
-  session_id: z.string().optional(),
-  machine: z.string().optional(),
-  cwd: z.string().optional(),
-  title: z.string().optional(),
-  roles: z.array(z.string()).optional(),
-});
-
-export const InboundExpectsReplySchema = z
-  .literal([...EXPECTS_REPLY_VALUES, "none"] as const)
-  .transform((value): ExpectsReply => (value === "none" ? false : value));
-
-const InboundEnvelopeSchema = z
-  .object({
-    event_id: z.string().optional(),
-    source: z.string(),
-    source_event_id: z.string().optional(),
-    source_session: z.string().optional(),
-    topic: z.string().optional(),
-    dedupe_key: z.string().optional(),
-    issued_at: z.number().int().optional(),
-    expires_at: z.number().int().optional(),
-    kept_at: z.number().int().optional(),
-    payload_summary: z.string().optional(),
-    payload: z.string().optional(),
-    sender: InboundSenderSchema.optional(),
-    in_reply_to: z.string().optional(),
-    supersedes: z.string().optional(),
-    urgency: z.string().optional(),
-    expects_reply: InboundExpectsReplySchema.optional(),
+const AskAuthorPayloadSchema = /* @__PURE__ */ lazySchema("AskAuthorPayloadSchema", () =>
+  z.object({
+    author: z.object({ kind: z.string(), id: z.string() }).passthrough(),
   })
-  .passthrough();
+);
+
+const InboundSenderSchema = /* @__PURE__ */ lazySchema("InboundSenderSchema", () =>
+  z.object({
+    session_id: z.string().optional(),
+    machine: z.string().optional(),
+    cwd: z.string().optional(),
+    title: z.string().optional(),
+    roles: z.array(z.string()).optional(),
+  })
+);
+
+export const InboundExpectsReplySchema = /* @__PURE__ */ lazySchema(
+  "InboundExpectsReplySchema",
+  () =>
+    z
+      .literal([...EXPECTS_REPLY_VALUES, "none"] as const)
+      .transform((value): ExpectsReply => (value === "none" ? false : value))
+);
+
+const InboundEnvelopeSchema = /* @__PURE__ */ lazySchema("InboundEnvelopeSchema", () =>
+  z
+    .object({
+      event_id: z.string().optional(),
+      source: z.string(),
+      source_event_id: z.string().optional(),
+      source_session: z.string().optional(),
+      topic: z.string().optional(),
+      dedupe_key: z.string().optional(),
+      issued_at: z.number().int().optional(),
+      expires_at: z.number().int().optional(),
+      kept_at: z.number().int().optional(),
+      payload_summary: z.string().optional(),
+      payload: z.string().optional(),
+      sender: InboundSenderSchema.optional(),
+      in_reply_to: z.string().optional(),
+      supersedes: z.string().optional(),
+      urgency: z.string().optional(),
+      expects_reply: InboundExpectsReplySchema.optional(),
+    })
+    .passthrough()
+);
 
 function tolerantShape(shape: z.ZodRawShape): z.ZodRawShape {
   return Object.fromEntries(
@@ -95,13 +123,17 @@ function tolerantShape(shape: z.ZodRawShape): z.ZodRawShape {
   );
 }
 
-const TolerantInboundEnvelopeSchema = z
-  .object({
-    ...tolerantShape(InboundEnvelopeSchema.shape),
-    source: InboundEnvelopeSchema.shape.source.optional().catch(undefined),
-    sender: z.object(tolerantShape(InboundSenderSchema.shape)).optional().catch(undefined),
-  })
-  .passthrough();
+const TolerantInboundEnvelopeSchema = /* @__PURE__ */ lazySchema(
+  "TolerantInboundEnvelopeSchema",
+  () =>
+    z
+      .object({
+        ...tolerantShape(InboundEnvelopeSchema.shape),
+        source: InboundEnvelopeSchema.shape.source.optional().catch(undefined),
+        sender: z.object(tolerantShape(InboundSenderSchema.shape)).optional().catch(undefined),
+      })
+      .passthrough()
+);
 
 export type InboundEnvelope = z.infer<typeof InboundEnvelopeSchema>;
 
@@ -110,23 +142,19 @@ export type DispatchDelivery = {
   readonly id: string;
   readonly attempt: number;
   readonly mode: DeliveryCapability;
-  readonly replyPath: string;
   readonly replyFields: Readonly<Record<string, string>>;
   readonly issueKey: string | null;
   readonly body: string;
   readonly bodyTruncated?: boolean;
   readonly broadcastId?: string;
+  readonly direct?: true;
 };
-
-function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): string {
-  const collection = resource === "message" ? "messages" : "comments";
-  return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
-}
 
 export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
   readonly body?: string;
   readonly error?: string;
   readonly followUp?: boolean;
+  readonly key?: string;
 };
 
 export async function postDeliveryReply(
@@ -134,12 +162,14 @@ export async function postDeliveryReply(
   sessionId: string,
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
-  userAgent?: string
+  userAgent?: string,
+  options: DispatchClientOptions = {}
 ): Promise<void> {
-  const { followUp, ...reply } = result;
+  const { followUp, key, ...reply } = result;
   const client = new DispatchClient(config.url, config.credential, fetch, {
     deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
     userAgent,
+    ...options,
   });
   await client.deliveryReply(
     delivery.resource,
@@ -147,10 +177,14 @@ export async function postDeliveryReply(
     {
       actor: { kind: "session", id: sessionId },
       attempt: delivery.attempt,
-      ...delivery.replyFields,
+      ...(delivery.direct === true ? {} : delivery.replyFields),
       ...reply,
     },
-    followUp === undefined ? {} : { followUp }
+    {
+      ...(followUp === undefined ? {} : { followUp }),
+      ...(key === undefined ? {} : { key }),
+      ...(delivery.direct === true ? { direct: true } : {}),
+    }
   );
 }
 
@@ -207,12 +241,14 @@ export async function* readArrivals<Message>(
   }
 }
 
-export const DedupeIdentitySchema = z.object({
-  event_id: z.string().min(1).optional(),
-  dedupe_key: z.string().min(1).optional(),
-  source: z.string().optional(),
-  source_event_id: z.string().optional(),
-});
+export const DedupeIdentitySchema = /* @__PURE__ */ lazySchema("DedupeIdentitySchema", () =>
+  z.object({
+    event_id: z.string().min(1).optional(),
+    dedupe_key: z.string().min(1).optional(),
+    source: z.string().optional(),
+    source_event_id: z.string().optional(),
+  })
+);
 
 export type DedupeIdentity = z.infer<typeof DedupeIdentitySchema>;
 
@@ -324,7 +360,32 @@ export type RenderInboundResult = {
   readonly payloadShownAsText?: string;
 };
 
-function eventPictures(event: DispatchEvent): string[] {
+export function isUserTurnCandidate(
+  rendered: RenderInboundResult
+): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
+  const { delivery } = rendered;
+  if (delivery === undefined) return false;
+  const { target } = delivery.replyFields;
+  return (
+    rendered.envelope?.source === "dispatch" &&
+    (delivery.resource === "message" ||
+      (delivery.direct === true && target?.startsWith("session:") === true)) &&
+    delivery.issueKey === null &&
+    delivery.broadcastId === undefined &&
+    rendered.dispatchActor?.kind === "user" &&
+    (delivery.mode === "aside" || delivery.mode === "steer")
+  );
+}
+
+export function isPersonsTurn(
+  rendered: RenderInboundResult
+): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
+  const isSideQuestion =
+    rendered.envelope?.source === "dispatch" && rendered.delivery?.mode === "btw";
+  return isSideQuestion || isUserTurnCandidate(rendered);
+}
+
+export function eventPictures(event: DispatchEvent): string[] {
   let text: string | null | undefined;
   if (event.type.startsWith("message.")) {
     const parsed = MessagePayloadSchema.safeParse(event.payload);
@@ -402,6 +463,7 @@ function carriedBodyNote(event: DispatchEvent): string | undefined {
 
 export interface WholeBody {
   readonly body: string;
+  readonly editedAt?: string;
   readonly mark?: string;
 }
 
@@ -414,7 +476,12 @@ export async function wholeCarriedBody(
   try {
     let posts: readonly (CommentRead["comment"] | MessageRead["message"])[];
     if (item.resource === "comment") {
-      const answer = await client.getComment(item.id, read);
+      const answer = await client.getComment(
+        item.id,
+        read,
+        undefined,
+        item.issueKey === null ? session : undefined
+      );
       posts = [answer.comment, ...(answer.replies ?? [])];
     } else {
       if (item.issueKey === null && session === undefined) return undefined;
@@ -431,7 +498,8 @@ export async function wholeCarriedBody(
     }
     const body: string | undefined = post.body;
     if (body === undefined) return undefined;
-    return post.edited_at == null ? { body } : { body, mark: editedMark(post.edited_at) };
+    const { edited_at: editedAt } = post;
+    return editedAt == null ? { body } : { body, editedAt, mark: editedMark(editedAt) };
   } catch {
     return undefined;
   }
@@ -452,8 +520,24 @@ export async function renderWithWholeBody(
   return whole === undefined ? rendered : render(whole);
 }
 
+export function senderSession(
+  envelope: Pick<DeliveryEnvelope, "source_session" | "sender">
+): string | undefined {
+  const stamped = envelope.sender?.session_id;
+  return (
+    envelope.source_session ??
+    (stamped !== undefined && isLegionDaemonSession(stamped) ? stamped : undefined)
+  );
+}
+
+export function senderName(
+  envelope: Pick<DeliveryEnvelope, "source" | "source_session" | "sender">
+): string {
+  return senderSession(envelope) ?? (envelope.source || "agent");
+}
+
 export function senderLabel(envelope: DeliveryEnvelope): string {
-  const sender = envelope.source_session ?? envelope.source ?? "unknown";
+  const sender = senderName(envelope);
   return envelope.sender?.title === undefined ? sender : `${sender} (${envelope.sender.title})`;
 }
 
@@ -463,6 +547,7 @@ export type ReplyHint =
 
 export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
   if (envelope.source !== "agent" || envelope.source_session === undefined) return undefined;
+  if (isLegionDaemonSession(envelope.source_session)) return undefined;
   return {
     tool: "envoy_send",
     args: {
@@ -471,6 +556,18 @@ export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
       message: "...",
     },
   };
+}
+
+export function directReplyCommand(commentId: string): string {
+  return commandLine("dispatch_comment", { reply_to: commentId, body: "..." });
+}
+
+export function messageReplyCommand(messageId: string, issueKey: string | null): string {
+  return commandLine("dispatch_message", {
+    ...(issueKey === null ? {} : { issue: issueKey }),
+    in_reply_to: messageId,
+    body: "...",
+  });
 }
 
 const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
@@ -501,6 +598,7 @@ const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   "message.edited": MessagePayloadSchema,
   "message.deleted": MessagePayloadSchema,
   "child.status": ChildStatusPayloadSchema,
+  "node.changed": NodeChangedPayloadSchema,
 };
 function topicDocument(
   topic: string | undefined
@@ -654,6 +752,12 @@ function askResolutionText(
   return words === undefined ? closed : `${closed} · ${words}`;
 }
 
+function editTime(payload: unknown): { readonly edited_at?: string } {
+  if (!isObject(payload)) return {};
+  const { edited_at } = payload;
+  return typeof edited_at === "string" ? { edited_at } : {};
+}
+
 function dispatchCompact(
   event: DispatchEvent,
   comment: CommentPayload | undefined,
@@ -670,6 +774,8 @@ function dispatchCompact(
     return {
       askId: comment.ask_id,
       record: {
+        ...(comment.id === undefined ? {} : { comment: comment.id }),
+        ...editTime(comment),
         ...(question === undefined ? {} : { question }),
         reply: comment.body ?? "",
         ...(comment.ask_state === undefined ? {} : { state: comment.ask_state }),
@@ -701,12 +807,14 @@ function dispatchCompact(
         "previous" in ask.data && ask.data.previous !== undefined
           ? textHead(ask.data.previous.question)
           : undefined;
+      const under = event.type === "ask.opened" ? ask.data.under : undefined;
       record = {
         ...record,
         ...(options.length === 0 ? {} : { options }),
         ...(quote === undefined || quote === "" ? {} : { quote: textHead(quote) }),
         ...(document === undefined ? {} : { document }),
         ...(previous === undefined ? {} : { previous }),
+        ...(under === undefined || under === "" ? {} : { under }),
       };
       break;
     }
@@ -900,11 +1008,19 @@ function dispatchReplyRef(
   return dispatchChildRef(dispatchDocumentRef(document.project, document.slug), kind, inReplyTo);
 }
 
-type DispatchFrame =
+function followedThreadReason(payload: unknown): string | undefined {
+  if (!isObject(payload)) return undefined;
+  const { reply_to: thread } = payload;
+  if (typeof thread !== "string") return undefined;
+  return `you follow this thread; ${commandLine("dispatch_unfollow", { comment: thread })} leaves it`;
+}
+
+export type DispatchFrame =
   | {
       readonly event: DispatchEvent;
       readonly notify: unknown;
       readonly quiet: unknown;
+      readonly followsThread: unknown;
       readonly delivery: Extract<DispatchPayloadReading, { readonly kind: "event" }>["delivery"];
     }
   | {
@@ -912,17 +1028,29 @@ type DispatchFrame =
       readonly malformedDelivery?: true;
     };
 
+export type DispatchEventFrame = Extract<DispatchFrame, { readonly event: DispatchEvent }>;
+
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null;
 }
 
-function withWholeBody(event: DispatchEvent, body: string | undefined): DispatchEvent {
-  if (body === undefined || !isObject(event.payload)) return event;
-  const { body_truncated: _cut, payload_omitted: _omitted, ...carried } = event.payload;
-  return { ...event, payload: { ...carried, body } };
+function withoutAttributionInputs(payload: unknown): unknown {
+  if (!isObject(payload) || !("body_inputs" in payload)) return payload;
+  const { body_inputs: _inputs, ...shown } = payload;
+  return shown;
 }
 
-function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): DispatchFrame {
+function withWholeBody(event: DispatchEvent, whole: WholeBody | undefined): DispatchEvent {
+  if (whole === undefined || !isObject(event.payload)) return event;
+  const { body_truncated: _cut, payload_omitted: _omitted, ...carried } = event.payload;
+  const { body, editedAt } = whole;
+  return {
+    ...event,
+    payload: { ...carried, body, ...(editedAt === undefined ? {} : { edited_at: editedAt }) },
+  };
+}
+
+export function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): DispatchFrame {
   let value: unknown;
   try {
     value = parseFrameJSON(rawPayload);
@@ -932,11 +1060,12 @@ function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): Dispatch
   const reading = readDispatchPayload(value);
   switch (reading.kind) {
     case "event": {
-      const { notify, quiet } = reading.wireEvent;
+      const { notify, quiet, follows_thread: followsThread } = reading.wireEvent;
       return {
-        event: withWholeBody(reading.event, wholeBody?.body),
+        event: withWholeBody(reading.event, wholeBody),
         notify,
         quiet,
+        followsThread,
         delivery: reading.delivery,
       };
     }
@@ -951,7 +1080,6 @@ function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): Dispatch
           id,
           attempt: delivery.attempt,
           mode: delivery.mode,
-          replyPath: dispatchReplyPath(resource, id),
           replyFields: commentDelivery ? { target: delivery.target } : {},
           issueKey: event.issue_key,
           body: event.payload.body ?? "",
@@ -962,6 +1090,64 @@ function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): Dispatch
     case "raw":
       return reading.targeted ? { malformedDelivery: true } : {};
   }
+}
+
+function privateRecordMatches(
+  subject: string,
+  envelope: Pick<InboundEnvelope, "source" | "topic">,
+  frame: DispatchFrame
+): boolean {
+  const record = dispatchRecordSubjectParts(subject);
+  return (
+    record !== undefined &&
+    envelope.source === "dispatch" &&
+    (envelope.topic === subject || envelope.topic === publicForm(subject)) &&
+    "event" in frame &&
+    frame.delivery === undefined &&
+    frame.event.project === record.project &&
+    frame.event.issue_key === record.issueKey &&
+    frame.event.type === record.eventType
+  );
+}
+
+function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope): boolean {
+  if (
+    dispatchRecordSubjectParts(subject) === undefined ||
+    envelope.source !== "envoy" ||
+    envelope.payload === undefined ||
+    envelope.dedupe_key?.startsWith("envoy.too_large.") !== true
+  ) {
+    return false;
+  }
+  const names = (topic: unknown) => topic === subject || topic === publicForm(subject);
+  const payload = parseFrameJSON(envelope.payload);
+  if (!names(envelope.topic) || !isObject(payload)) return false;
+  const { reason, original_topic: originalTopic } = payload;
+  return reason === "too_large" && names(originalTopic);
+}
+
+export function inboundInterestSubject(raw: string, subject: string): string | undefined {
+  if (!subject.startsWith(PRIVATE_PREFIX)) return subject;
+  try {
+    const envelope = InboundEnvelopeSchema.safeParse(parseFrameJSON(raw));
+    if (!envelope.success || envelope.data.payload === undefined) return undefined;
+    return tooLargeRecordNoticeMatches(subject, envelope.data) ||
+      privateRecordMatches(subject, envelope.data, parseDispatchFrame(envelope.data.payload))
+      ? publicForm(subject)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function privateRecordRefused(envelope: InboundEnvelope, subject: string | undefined): boolean {
+  const topic = subject ?? envelope.topic;
+  return (
+    envelope.source === "dispatch" &&
+    topic?.startsWith(PRIVATE_PREFIX) === true &&
+    (envelope.payload === undefined ||
+      !privateRecordMatches(topic, envelope, parseDispatchFrame(envelope.payload)))
+  );
 }
 
 export const INBOUND_CARD_MAX_BYTES = 1 << 20;
@@ -977,9 +1163,10 @@ function encodeWithin(value: unknown, maxBytes: number): string | undefined {
   return lines.join("\n");
 }
 
-type DispatchCardEvent = {
+export type DispatchCardEvent = {
   readonly owner?: string;
   readonly type: string;
+  readonly attempt?: number;
   readonly actor: DispatchEvent["actor"];
   readonly relation?: string;
   readonly payload?: unknown;
@@ -999,8 +1186,9 @@ function headerActor(actor: DispatchEvent["actor"]): Readonly<Record<string, unk
 }
 
 function dispatchCardAsText(
-  rendered: Readonly<Record<string, unknown>>,
+  record: InboundCardRecord,
   event: DispatchCardEvent,
+  targetedPost: Readonly<Record<string, unknown>>,
   reason: string,
   bound: number
 ): string {
@@ -1009,15 +1197,18 @@ function dispatchCardAsText(
     text = JSON.stringify(event);
   } catch {}
   const asText =
-    text === undefined
-      ? undefined
-      : encodeWithin({ envoy: { ...rendered, dispatch: text } }, bound);
+    text === undefined ? undefined : encodeWithin({ envoy: { ...record, dispatch: text } }, bound);
   if (asText !== undefined) return asText;
   const notShown = `not shown: ${reason}`;
   const owner = event.owner === undefined ? {} : { owner: event.owner };
-  const header = { type: event.type, actor: headerActor(event.actor), payload: notShown };
+  const header = {
+    type: event.type,
+    ...targetedPost,
+    actor: headerActor(event.actor),
+    payload: notShown,
+  };
   return (
-    encodeWithin({ envoy: { ...rendered, dispatch: { ...owner, ...header } } }, bound) ??
+    encodeWithin({ envoy: { ...record, dispatch: { ...owner, ...header } } }, bound) ??
     encodeWithin({ envoy: { dispatch: { ...owner, ...header } } }, bound) ??
     encodeWithin({ envoy: { dispatch: header } }, bound) ??
     encode({ envoy: { dispatch: { payload: notShown } } })
@@ -1032,21 +1223,34 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
 
 export interface RenderInboundOptions {
   readonly skipNothing?: boolean;
+  readonly late?: boolean;
 }
 
-export function renderInbound(
+export type InboundEnvelopeReading =
+  | {
+      readonly kind: "envelope";
+      readonly envelope: InboundEnvelope;
+      readonly parseIssues: readonly string[];
+    }
+  | { readonly kind: "unrecognised"; readonly content: string };
+
+function withoutPublisherAsSession(envelope: Partial<InboundEnvelope>): InboundEnvelope {
+  return PUBLISHER_NAME.test(envelope.source_session ?? "")
+    ? { ...envelope, source: envelope.source ?? "", source_session: undefined }
+    : { ...envelope, source: envelope.source ?? "unknown" };
+}
+
+export function readInboundEnvelope(
   raw: string,
-  sessionID: string,
   subject?: string,
-  wholeBody?: WholeBody,
   { skipNothing = false }: RenderInboundOptions = {}
-): RenderInboundResult {
+): InboundEnvelopeReading {
   let value: unknown;
   try {
     value = parseFrameJSON(raw);
   } catch {
     return {
-      skip: false,
+      kind: "unrecognised",
       content: encode({
         envoy: {
           topic: subject ?? "unknown",
@@ -1056,258 +1260,409 @@ export function renderInbound(
       }),
     };
   }
-
   const parsed = InboundEnvelopeSchema.safeParse(value);
-  const parseIssues = parsed.success
-    ? []
-    : parsed.error.issues.map((issue) => issue.path.join(".") || "envelope");
-  let envelope: InboundEnvelope;
   if (parsed.success) {
-    envelope = parsed.data;
-  } else {
-    const tolerant = TolerantInboundEnvelopeSchema.safeParse(value);
-    if (!tolerant.success) {
-      const unrecognised = parseIssues.join(", ") || "envelope";
+    return { kind: "envelope", envelope: withoutPublisherAsSession(parsed.data), parseIssues: [] };
+  }
+  const parseIssues = parsed.error.issues.map((issue) => issue.path.join(".") || "envelope");
+  const tolerant = TolerantInboundEnvelopeSchema.safeParse(value);
+  if (!tolerant.success) {
+    const unrecognised = parseIssues.join(", ") || "envelope";
+    return {
+      kind: "unrecognised",
+      content: encode({
+        envoy: skipNothing
+          ? { topic: subject ?? "unknown", unrecognised, text: raw }
+          : { unrecognised },
+      }),
+    };
+  }
+  return {
+    kind: "envelope",
+    envelope: withoutPublisherAsSession(tolerant.data as Partial<InboundEnvelope>),
+    parseIssues,
+  };
+}
+
+export function topicNamesReader(topic: string | undefined, sessionID: string): boolean {
+  return topic !== undefined && topicForms(topic).includes(legacyAgentSubject(sessionID));
+}
+
+export function dispatchFrameDropped(
+  frame: DispatchEventFrame,
+  sessionID: string,
+  topic: string | undefined
+): boolean {
+  const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
+  if (
+    quiet &&
+    topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true &&
+    perSessionForm(topic)?.session !== sessionID
+  ) {
+    return true;
+  }
+  return frame.event.actor.kind === "session" && frame.event.actor.id === sessionID;
+}
+
+export type DispatchNotice =
+  | { readonly kind: "skip" }
+  | { readonly kind: "notice"; readonly content: string };
+
+export function dispatchNotice(
+  event: DispatchEvent,
+  sessionID: string,
+  topic: string | undefined
+): DispatchNotice | undefined {
+  if (event.type === "subscription.removed") {
+    const removed = SubscriptionRemovedPayloadSchema.safeParse(event.payload);
+    if (!removed.success || removed.data.session_id !== sessionID) return { kind: "skip" };
+    const who = removed.data.by?.id ?? "someone";
+    return {
+      kind: "notice",
+      content: `Unsubscribed from ${dispatchOwner(event, topic)} by ${who}`,
+    };
+  }
+  if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
+    const follower = AskFollowerPayloadSchema.safeParse(event.payload);
+    if (!follower.success || follower.data.session_id !== sessionID) return { kind: "skip" };
+    const who = follower.data.by?.id ?? "someone";
+    const owner = dispatchOwner(event, topic);
+    const ask = follower.data.ask_id ?? "?";
+    return {
+      kind: "notice",
+      content:
+        event.type === "ask.follower_added"
+          ? `Now following ask ${ask} on ${owner} (added by ${who}): its answer and replies reach you directly; ${commandLine("dispatch_unfollow", { ask })} to stop following it.`
+          : `No longer following ask ${ask} on ${owner} (removed by ${who}).`,
+    };
+  }
+  if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
+    const follower = ThreadFollowerPayloadSchema.safeParse(event.payload);
+    if (!follower.success || follower.data.session_id !== sessionID) return { kind: "skip" };
+    const who = follower.data.by?.id ?? "someone";
+    const owner = dispatchOwner(event, topic);
+    const comment = follower.data.comment_id ?? "?";
+    return {
+      kind: "notice",
+      content:
+        event.type === "thread.follower_added"
+          ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
+          : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
+    };
+  }
+  if (event.type === "node.changed") {
+    const changed = NodeChangedPayloadSchema.safeParse(event.payload);
+    const nodes = changed.success ? (changed.data.nodes ?? []) : [];
+    if (nodes.length > 0) {
+      const issue = event.issue_key ?? dispatchOwner(event, topic);
+      const actor = event.actor.id ?? "someone";
       return {
-        skip: false,
-        content: encode({
-          envoy: skipNothing
-            ? { topic: subject ?? "unknown", unrecognised, text: raw }
-            : { unrecognised },
-        }),
+        kind: "notice",
+        content: nodes
+          .map((node) => nodeChangeLines(issue, actor, node, sessionID).join("\n"))
+          .join("\n\n"),
       };
     }
-    const data = tolerant.data as Partial<InboundEnvelope>;
-    envelope = { ...data, source: data.source ?? "unknown" };
   }
-  let dispatchEvent: DispatchCardEvent | undefined;
-  let dispatchActor: DispatchEvent["actor"] | undefined;
-  let dispatchIssue: string | undefined;
-  let dispatchReply: ReplyHint | undefined;
-  let delivery: DispatchDelivery | undefined;
-  let rejectedDelivery: DispatchDelivery | undefined;
-  let malformedDelivery = false;
-  let pictures: string[] = [];
-  let bodyNote: string | undefined;
-  let cutItem: CarriedItem | undefined;
-  let inReplyTo = envelope.in_reply_to;
-  let payloadSessions: readonly string[] = [];
-  let trailer = "";
-  const at = inboundTimestamp(envelope.issued_at);
-  const toReader =
-    envelope.topic !== undefined &&
-    topicForms(envelope.topic).includes(legacyAgentSubject(sessionID));
-  const dispatchRendered = envelope.source === "dispatch" && envelope.payload !== undefined;
-  if (envelope.source === "dispatch") {
-    const topic = subject ?? envelope.topic;
-    if (envelope.payload === undefined) {
-      dispatchIssue = "payload";
-    } else {
-      const frame = parseDispatchFrame(envelope.payload, wholeBody);
-      if ("event" in frame) {
-        const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
-        if (!skipNothing && quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
-          return { skip: true, content: "", envelope };
-        }
-        if (
-          !skipNothing &&
-          frame.event.actor.kind === "session" &&
-          frame.event.actor.id === sessionID
-        ) {
-          return { skip: true, content: "", envelope };
-        }
-        if (frame.event.type === "subscription.removed") {
-          const removed = SubscriptionRemovedPayloadSchema.safeParse(frame.event.payload);
-          if (removed.success && removed.data.session_id === sessionID) {
-            const who = removed.data.by?.id ?? "someone";
-            return {
-              skip: false,
-              content: `Unsubscribed from ${dispatchOwner(frame.event, topic)} by ${who}`,
-              envelope,
-            };
-          }
-          if (!skipNothing) return { skip: true, content: "", envelope };
-        }
-        if (
-          frame.event.type === "ask.follower_added" ||
-          frame.event.type === "ask.follower_removed"
-        ) {
-          const follower = AskFollowerPayloadSchema.safeParse(frame.event.payload);
-          if (follower.success && follower.data.session_id === sessionID) {
-            const who = follower.data.by?.id ?? "someone";
-            const owner = dispatchOwner(frame.event, topic);
-            const ask = follower.data.ask_id ?? "?";
-            return {
-              skip: false,
-              content:
-                frame.event.type === "ask.follower_added"
-                  ? `Now following ask ${ask} on ${owner} (added by ${who}): its answer and replies reach you directly; ${commandLine("dispatch_unfollow", { ask })} to stop following it.`
-                  : `No longer following ask ${ask} on ${owner} (removed by ${who}).`,
-              envelope,
-            };
-          }
-          if (!skipNothing) return { skip: true, content: "", envelope };
-        }
-        if (
-          frame.event.type === "thread.follower_added" ||
-          frame.event.type === "thread.follower_removed"
-        ) {
-          const follower = ThreadFollowerPayloadSchema.safeParse(frame.event.payload);
-          if (follower.success && follower.data.session_id === sessionID) {
-            const who = follower.data.by?.id ?? "someone";
-            const owner = dispatchOwner(frame.event, topic);
-            const comment = follower.data.comment_id ?? "?";
-            return {
-              skip: false,
-              content:
-                frame.event.type === "thread.follower_added"
-                  ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
-                  : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
-              envelope,
-            };
-          }
-          if (!skipNothing) return { skip: true, content: "", envelope };
-        }
-        const comment =
-          frame.event.type === "comment.created"
-            ? CommentPayloadSchema.safeParse(frame.event.payload)
-            : undefined;
-        const commentPayload = comment?.success === true ? comment.data : undefined;
-        const ownsAsk = ownsRepliedAsk(commentPayload, sessionID);
-        const compact = dispatchCompact(frame.event, commentPayload, ownsAsk);
-        payloadSessions = commentPayload?.ask_sessions ?? [];
-        if (frame.event.type.startsWith("ask.")) {
-          const asked = AskAuthorPayloadSchema.safeParse(frame.event.payload);
-          if (asked.success && asked.data.author.kind === "session") {
-            payloadSessions = [asked.data.author.id];
-          }
-        }
-        if (inReplyTo !== undefined) {
-          inReplyTo = dispatchReplyRef(frame.event, topic, inReplyTo, commentPayload);
-        }
-        dispatchReply = dispatchCommentReplyWith(frame.event, topic, commentPayload);
-        if (frame.event.type === "message.created") {
-          const message = DispatchTargetedMessagePayloadSchema.safeParse(frame.event.payload);
-          const requested = frame.delivery;
-          if (message.success && requested !== undefined && !isCommentTargetedDelivery(requested)) {
-            delivery = {
-              resource: "message",
-              id: message.data.id,
-              attempt: requested.attempt,
-              mode: requested.mode,
-              replyPath: dispatchReplyPath("message", message.data.id),
-              replyFields: {},
-              issueKey: frame.event.issue_key,
-              body: message.data.body,
-              ...(message.data.body_truncated === true ? { bodyTruncated: true } : {}),
-              ...(typeof message.data.broadcast_id === "string"
-                ? { broadcastId: message.data.broadcast_id }
-                : {}),
-            };
-            dispatchReply = {
-              command: commandLine("dispatch_message", {
-                ...(frame.event.issue_key === null ? {} : { issue: frame.event.issue_key }),
-                in_reply_to: message.data.id,
-                body: "...",
-              }),
-            };
-          }
-        } else if (frame.event.type === "comment.created") {
-          const comment = DispatchTargetedCommentPayloadSchema.safeParse(frame.event.payload);
-          const requested = frame.delivery;
-          if (comment.success && requested !== undefined && isCommentTargetedDelivery(requested)) {
-            delivery = {
-              resource: "comment",
-              id: requested.comment_id,
-              attempt: requested.attempt,
-              mode: requested.mode,
-              replyPath: dispatchReplyPath("comment", requested.comment_id),
-              replyFields: { target: requested.target },
-              issueKey: frame.event.issue_key,
-              body: comment.data.body,
-              ...(comment.data.body_truncated === true ? { bodyTruncated: true } : {}),
-            };
-          }
-        }
-        const mentioned = delivery !== undefined;
-        const relation =
-          ownsAsk === undefined || commentPayload === undefined
-            ? undefined
-            : sessionAnswerRelationPhrase(
-                repliedAskRelation(frame.event, commentPayload, ownsAsk, mentioned)
-              );
-        if (ownsAsk === false && !mentioned) dispatchReply = undefined;
-        const naming = answerNaming(frame.event, sessionID, envelope.topic, topic);
-        if (naming !== undefined) dispatchReply = naming.reply;
-        const compactRecord =
-          compact === undefined
-            ? undefined
-            : inReplyTo !== undefined || compact.askId === undefined
-              ? compact.record
-              : {
-                  ask: dispatchReplyRef(frame.event, topic, compact.askId, commentPayload),
-                  ...compact.record,
-                };
-        const payload =
-          compactRecord === undefined
-            ? dispatchPayloadForReader(frame.event, sessionID, envelope.issued_at, toReader)
-            : undefined;
-        let actor: DispatchEvent["actor"] = frame.event.actor;
-        if ("origin" in frame.event.actor) {
-          const { origin, ...rest } = frame.event.actor;
-          let title: unknown;
-          if (isObject(origin)) ({ session_title: title } = origin);
-          actor =
-            typeof title === "string" && title !== ""
-              ? { ...rest, origin: { session_title: title } }
-              : rest;
-        }
-        const owner = dispatchOwner(frame.event, topic);
-        dispatchEvent = {
-          ...(owner === "unknown" ? {} : { owner }),
-          type: frame.event.type,
-          actor,
-          ...(relation === undefined ? {} : { relation }),
-          ...(naming === undefined ? {} : { named: `the answer names you (${naming.party})` }),
-          ...(compactRecord ??
-            (isObject(payload) && Object.keys(payload).length === 0 ? {} : { payload })),
-        };
-        dispatchActor = frame.event.actor;
-        bodyNote = carriedBodyNote(frame.event) ?? wholeBody?.mark;
-        if (bodyWasCut(frame.event.payload)) cutItem = carriedItem(frame.event);
-        pictures = eventPictures(frame.event);
-        if (frame.event.type === "artifact.human_edited") {
-          const edit = ArtifactHumanEditedPayloadSchema.safeParse(frame.event.payload);
-          if (edit.success) trailer = humanEditDiffBlock(edit.data.diff, edit.data.diff_truncated);
-        }
-      } else {
-        dispatchIssue = "payload";
-        rejectedDelivery = frame.rejectedDelivery;
-        malformedDelivery = frame.malformedDelivery === true;
-      }
-    }
-  }
+  return undefined;
+}
 
-  let parsedPayload: unknown;
-  if (
-    !dispatchRendered &&
-    envelope.payload !== undefined &&
-    (envelope.source === "github" || envelope.payload !== envelope.payload_summary)
-  ) {
+export type DispatchEventReading = {
+  readonly event: DispatchEvent;
+  readonly sessionID: string;
+  readonly topic: string | undefined;
+  readonly comment: CommentPayload | undefined;
+  readonly ownsAsk: boolean | undefined;
+};
+
+export function readDispatchEvent(
+  event: DispatchEvent,
+  sessionID: string,
+  topic: string | undefined
+): DispatchEventReading {
+  const parsed =
+    event.type === "comment.created" ? CommentPayloadSchema.safeParse(event.payload) : undefined;
+  const comment = parsed?.success === true ? parsed.data : undefined;
+  return { event, sessionID, topic, comment, ownsAsk: ownsRepliedAsk(comment, sessionID) };
+}
+
+export type TargetedDelivery = {
+  readonly delivery: DispatchDelivery;
+  readonly reply?: ReplyHint;
+};
+
+export function targetedDelivery(
+  event: DispatchEvent,
+  requested: DispatchEventFrame["delivery"]
+): TargetedDelivery | undefined {
+  if (requested === undefined) return undefined;
+  if (event.type === "message.created") {
+    const message = DispatchTargetedMessagePayloadSchema.safeParse(event.payload);
+    if (!message.success || isCommentTargetedDelivery(requested)) return undefined;
+    return {
+      delivery: {
+        resource: "message",
+        id: message.data.id,
+        attempt: requested.attempt,
+        mode: requested.mode,
+        replyFields: {},
+        issueKey: event.issue_key,
+        body: message.data.body,
+        ...(message.data.body_truncated === true ? { bodyTruncated: true } : {}),
+        ...(typeof message.data.broadcast_id === "string"
+          ? { broadcastId: message.data.broadcast_id }
+          : {}),
+      },
+      reply: {
+        command: messageReplyCommand(message.data.id, event.issue_key),
+      },
+    };
+  }
+  if (event.type === "comment.created") {
+    const comment = DispatchTargetedCommentPayloadSchema.safeParse(event.payload);
+    if (!comment.success || !isCommentTargetedDelivery(requested)) return undefined;
+    const { broadcast_id: broadcastId } = comment.data;
+    const direct = isDirectPost(comment.data);
+    return {
+      delivery: {
+        resource: "comment",
+        id: requested.comment_id,
+        attempt: requested.attempt,
+        mode: requested.mode,
+        replyFields: { target: requested.target },
+        issueKey: event.issue_key,
+        body: comment.data.body,
+        ...(comment.data.body_truncated === true ? { bodyTruncated: true } : {}),
+        ...(direct ? { direct: true as const } : {}),
+        ...(typeof broadcastId === "string" ? { broadcastId } : {}),
+      },
+      ...(direct
+        ? {
+            reply: { command: directReplyCommand(requested.comment_id) },
+          }
+        : {}),
+    };
+  }
+  return undefined;
+}
+
+export type DispatchReaderStanding = {
+  readonly reply: ReplyHint | undefined;
+  readonly relation: string | undefined;
+  readonly namedAs: string | undefined;
+};
+
+export function dispatchReaderStanding(
+  reading: DispatchEventReading,
+  envelopeTopic: string | undefined,
+  targeted: TargetedDelivery | undefined
+): DispatchReaderStanding {
+  const { event, sessionID, topic, comment, ownsAsk } = reading;
+  let reply = targeted?.reply ?? dispatchCommentReplyWith(event, topic, comment);
+  const mentioned = targeted !== undefined;
+  const relation =
+    ownsAsk === undefined || comment === undefined
+      ? undefined
+      : sessionAnswerRelationPhrase(repliedAskRelation(event, comment, ownsAsk, mentioned));
+  if (ownsAsk === false && !mentioned) reply = undefined;
+  const naming = answerNaming(event, sessionID, envelopeTopic, topic);
+  if (naming !== undefined) reply = naming.reply;
+  return { reply, relation, namedAs: naming?.party };
+}
+
+export function dispatchCardPayload(
+  reading: DispatchEventReading,
+  {
+    correlated,
+    issuedAt,
+    toReader,
+  }: {
+    readonly correlated: boolean;
+    readonly issuedAt: number | undefined;
+    readonly toReader: boolean;
+  }
+): Readonly<Record<string, unknown>> {
+  const { event, sessionID, topic, comment, ownsAsk } = reading;
+  const compact = dispatchCompact(event, comment, ownsAsk);
+  if (compact !== undefined) {
+    return correlated || compact.askId === undefined
+      ? compact.record
+      : { ask: dispatchReplyRef(event, topic, compact.askId, comment), ...compact.record };
+  }
+  const payload = dispatchPayloadForReader(event, sessionID, issuedAt, toReader);
+  return isObject(payload) && Object.keys(payload).length === 0 ? {} : { payload };
+}
+
+export function dispatchCardActor(actor: DispatchEvent["actor"]): DispatchEvent["actor"] {
+  if (!("origin" in actor)) return actor;
+  const { origin, ...rest } = actor;
+  let title: unknown;
+  if (isObject(origin)) ({ session_title: title } = origin);
+  return typeof title === "string" && title !== ""
+    ? { ...rest, origin: { session_title: title } }
+    : rest;
+}
+
+export function dispatchPayloadSessions(reading: DispatchEventReading): readonly string[] {
+  const { event, comment } = reading;
+  if (event.type.startsWith("ask.")) {
+    const asked = AskAuthorPayloadSchema.safeParse(event.payload);
+    if (asked.success && asked.data.author.kind === "session") return [asked.data.author.id];
+  }
+  return comment?.ask_sessions ?? [];
+}
+
+export function dispatchCutBody(
+  event: DispatchEvent,
+  mark?: string
+): {
+  readonly bodyNote?: string;
+  readonly cutItem?: CarriedItem;
+} {
+  const bodyNote = carriedBodyNote(event);
+  if (bodyNote === undefined) return mark === undefined ? {} : { bodyNote: mark };
+  const cutItem = carriedItem(event);
+  return cutItem === undefined ? { bodyNote } : { bodyNote, cutItem };
+}
+
+export function humanEditTrailer(event: DispatchEvent): string {
+  if (event.type !== "artifact.human_edited") return "";
+  const edit = ArtifactHumanEditedPayloadSchema.safeParse(event.payload);
+  return edit.success ? humanEditDiffBlock(edit.data.diff, edit.data.diff_truncated) : "";
+}
+
+export type DispatchCardContext = {
+  readonly envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">;
+  readonly sessionID: string;
+  readonly topic: string | undefined;
+  readonly toReader: boolean;
+  readonly skipNothing: boolean;
+  readonly late: boolean;
+};
+
+export function dispatchCardContext(
+  envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">,
+  sessionID: string,
+  subject: string | undefined,
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
+): DispatchCardContext {
+  const topic = subject ?? envelope.topic;
+  return {
+    envelope,
+    sessionID,
+    topic: topic === undefined ? undefined : publicForm(topic),
+    toReader: topicNamesReader(envelope.topic, sessionID),
+    skipNothing,
+    late,
+  };
+}
+
+export type DispatchEventCard = {
+  readonly kind: "event";
+  readonly card: DispatchCardEvent;
+  readonly actor: DispatchEvent["actor"];
+  readonly inReplyTo: string | undefined;
+  readonly reply: ReplyHint | undefined;
+  readonly delivery: DispatchDelivery | undefined;
+  readonly targetedPost: Readonly<Record<string, unknown>>;
+  readonly payloadSessions: readonly string[];
+  readonly pictures: readonly string[];
+  readonly bodyNote?: string;
+  readonly cutItem?: CarriedItem;
+  readonly trailer: string;
+};
+
+export function dispatchEventCard(
+  frame: DispatchEventFrame,
+  context: DispatchCardContext,
+  bodyMark?: string
+): DispatchEventCard {
+  const { envelope, sessionID, topic } = context;
+  const reading = readDispatchEvent(frame.event, sessionID, topic);
+  const { event, comment } = reading;
+  const targeted = targetedDelivery(event, frame.delivery);
+  const standing = dispatchReaderStanding(reading, envelope.topic, targeted);
+  const owner = dispatchOwner(event, topic);
+  const why = frame.followsThread === true ? followedThreadReason(event.payload) : undefined;
+  return {
+    kind: "event",
+    card: {
+      ...(owner === "unknown" ? {} : { owner }),
+      type: event.type,
+      ...(targeted === undefined ? {} : { attempt: targeted.delivery.attempt }),
+      actor: dispatchCardActor(event.actor),
+      ...(why === undefined ? {} : { why }),
+      ...(standing.relation === undefined ? {} : { relation: standing.relation }),
+      ...(standing.namedAs === undefined
+        ? {}
+        : { named: `the answer names you (${standing.namedAs})` }),
+      ...dispatchCardPayload(reading, {
+        correlated: envelope.in_reply_to !== undefined,
+        issuedAt: envelope.issued_at,
+        toReader: context.toReader,
+      }),
+    },
+    actor: event.actor,
+    inReplyTo:
+      envelope.in_reply_to === undefined
+        ? undefined
+        : dispatchReplyRef(event, topic, envelope.in_reply_to, comment),
+    reply: standing.reply,
+    delivery: targeted?.delivery,
+    targetedPost:
+      targeted === undefined
+        ? {}
+        : {
+            attempt: targeted.delivery.attempt,
+            [targeted.delivery.resource]: targeted.delivery.id,
+            ...editTime(event.payload),
+          },
+    payloadSessions: dispatchPayloadSessions(reading),
+    pictures: eventPictures(event),
+    ...dispatchCutBody(event, bodyMark),
+    trailer: humanEditTrailer(event),
+  };
+}
+
+export type DispatchRendering =
+  | DispatchNotice
+  | {
+      readonly kind: "unrecognised";
+      readonly rejectedDelivery?: DispatchDelivery;
+      readonly malformedDelivery?: true;
+    }
+  | DispatchEventCard;
+
+export function renderDispatchPayload(
+  payload: string,
+  context: DispatchCardContext,
+  wholeBody?: WholeBody
+): DispatchRendering {
+  const frame = parseDispatchFrame(payload, wholeBody);
+  if (!("event" in frame)) return { kind: "unrecognised", ...frame };
+  const { sessionID, topic, skipNothing } = context;
+  if (!skipNothing && dispatchFrameDropped(frame, sessionID, topic)) return { kind: "skip" };
+  const notice = dispatchNotice(frame.event, sessionID, topic);
+  if (notice?.kind === "notice" || (notice?.kind === "skip" && !skipNothing)) return notice;
+  return dispatchEventCard(frame, context, wholeBody?.mark);
+}
+
+export function envelopeMessage(
+  envelope: Pick<InboundEnvelope, "payload" | "payload_summary"> &
+    Partial<Pick<InboundEnvelope, "source">>
+): {
+  readonly summary?: string;
+  readonly message?: unknown;
+} {
+  let message: unknown;
+  if (envelope.payload !== undefined && envelope.payload !== envelope.payload_summary) {
     try {
-      parsedPayload = parseFrameJSON(envelope.payload);
+      message = parseFrameJSON(envelope.payload);
     } catch {
-      parsedPayload = envelope.payload;
+      message = envelope.payload;
     }
+    if (envelope.source === "github") message = withoutAttributionInputs(message);
   }
-
-  const payloadSummary = envelope.payload_summary ?? "unknown";
-  const message =
-    !dispatchRendered &&
-    envelope.payload !== undefined &&
-    envelope.payload !== envelope.payload_summary
-      ? parsedPayload
-      : undefined;
   const summaryIsHead =
     typeof message === "string" &&
     envelope.payload_summary !== undefined &&
@@ -1316,42 +1671,111 @@ export function renderInbound(
         ? envelope.payload_summary.slice(0, -1)
         : envelope.payload_summary
     );
-  let foreignSession: string | undefined;
-  for (const part of [envelope.payload_summary ?? "", envelope.payload ?? ""]) {
+  return {
+    ...(summaryIsHead ? {} : { summary: envelope.payload_summary ?? "unknown" }),
+    ...(message === undefined ? {} : { message }),
+  };
+}
+
+export function foreignSessionNamed(
+  envelope: Pick<InboundEnvelope, "payload" | "payload_summary" | "source_session"> &
+    Partial<Pick<InboundEnvelope, "source">>,
+  sessionID: string,
+  payloadSessions: readonly string[],
+  message?: unknown
+): string | undefined {
+  let scannedPayload = envelope.payload ?? "";
+  if (envelope.source === "github" && envelope.payload !== undefined) {
+    let parsed = message;
+    if (parsed === undefined) {
+      try {
+        parsed = parseFrameJSON(envelope.payload);
+      } catch {
+        parsed = envelope.payload;
+      }
+    }
+    scannedPayload = JSON.stringify(withoutAttributionInputs(parsed ?? envelope.payload));
+  }
+  for (const part of [envelope.payload_summary ?? "", scannedPayload]) {
     for (const match of part.matchAll(FOREIGN_SESSION_ID)) {
       if (
         match[0] !== envelope.source_session &&
         match[0] !== sessionID &&
         !payloadSessions.includes(match[0])
       ) {
-        foreignSession = match[0];
-        break;
+        return match[0];
       }
     }
-    if (foreignSession !== undefined) break;
   }
-  const role = envelope.sender?.roles?.[0];
-  const wantsNoReply = envelope.expects_reply === false;
-  const reply = wantsNoReply ? undefined : (dispatchReply ?? replyWith(envelope));
+  return undefined;
+}
+
+export type InboundCardRecord = {
+  readonly to?: string;
+  readonly from: string;
+  readonly at: string;
+  readonly id: string;
+  readonly kept_at?: string;
+  readonly by?: string;
+  readonly urgency?: string;
+  readonly expects_reply?: ExpectsReply;
+  readonly re?: string;
+  readonly supersedes?: string;
+  readonly reply_with?: ReplyHint;
+  readonly reply_role?: ReplyHint;
+  readonly dispatch?: DispatchCardEvent;
+  readonly topic?: string;
+  readonly summary?: string;
+  readonly message?: unknown;
+  readonly text?: string;
+  readonly body_note?: string;
+  readonly note?: string;
+  readonly unrecognised?: string;
+};
+
+export function inboundCardRecord(
+  envelope: InboundEnvelope,
+  context: DispatchCardContext,
+  parseIssues: readonly string[],
+  dispatch: Exclude<DispatchRendering, DispatchNotice> | undefined
+): InboundCardRecord {
+  const { sessionID } = context;
+  const event = dispatch?.kind === "event" ? dispatch : undefined;
+  const inReplyTo = event === undefined ? envelope.in_reply_to : event.inReplyTo;
+  const message = dispatch === undefined ? envelopeMessage(envelope) : undefined;
+  const foreignSession = foreignSessionNamed(
+    envelope,
+    sessionID,
+    event?.payloadSessions ?? [],
+    message?.message
+  );
+  const role = isLegionDaemonSession(envelope.source_session ?? "")
+    ? undefined
+    : envelope.sender?.roles?.[0];
+  const isLateSideQuestion = context.late && event?.delivery?.mode === "btw";
+  const wantsNoReply = isLateSideQuestion || envelope.expects_reply === false;
+  const reply = wantsNoReply ? undefined : (event?.reply ?? replyWith(envelope));
   const sourceIssue =
-    parseIssues.includes("source") || KNOWN_SOURCES[envelope.source] !== undefined
+    parseIssues.includes("source") || KNOWN_SOURCES.has(envelope.source)
       ? undefined
       : `source=${envelope.source}`;
   const unrecognised =
     [
       ...parseIssues,
       ...(sourceIssue === undefined ? [] : [sourceIssue]),
-      ...(dispatchIssue === undefined ? [] : [dispatchIssue]),
+      ...(envelope.source === "dispatch" && event === undefined ? ["payload"] : []),
     ].join(", ") || undefined;
-  const rendered = {
-    ...(toReader ? { to: `you (${sessionID})` } : {}),
+  return {
+    ...(context.toReader ? { to: `you (${sessionID})` } : {}),
     from: senderLabel(envelope),
-    at,
+    at: inboundTimestamp(envelope.issued_at),
     id: envelope.event_id ?? "unknown",
     ...(envelope.kept_at === undefined ? {} : { kept_at: inboundTimestamp(envelope.kept_at) }),
     ...(envelope.expires_at === undefined ? {} : { by: inboundTimestamp(envelope.expires_at) }),
     ...(envelope.urgency === undefined ? {} : { urgency: envelope.urgency }),
-    ...(envelope.expects_reply === undefined ? {} : { expects_reply: envelope.expects_reply }),
+    ...(envelope.expects_reply === undefined || isLateSideQuestion
+      ? {}
+      : { expects_reply: envelope.expects_reply }),
     ...(inReplyTo === undefined ? {} : { re: inReplyTo }),
     ...(envelope.supersedes === undefined ? {} : { supersedes: envelope.supersedes }),
     ...(reply === undefined ? {} : { reply_with: reply }),
@@ -1363,65 +1787,105 @@ export function renderInbound(
             args: { topic: `notifications.role.${role}`, message: "..." },
           },
         }),
-    ...(dispatchRendered
-      ? dispatchEvent !== undefined
-        ? { dispatch: dispatchEvent }
-        : skipNothing
+    ...(dispatch === undefined
+      ? message
+      : event !== undefined
+        ? { dispatch: event.card }
+        : context.skipNothing
           ? {
-              topic: subject ?? envelope.topic ?? "unknown",
-              summary: payloadSummary,
-              text: envelope.payload,
+              topic: context.topic ?? "unknown",
+              summary: envelope.payload_summary ?? "unknown",
+              ...(envelope.payload === undefined ? {} : { text: envelope.payload }),
             }
-          : {}
-      : {
-          ...(summaryIsHead ? {} : { summary: payloadSummary }),
-          ...(message === undefined ? {} : { message }),
-        }),
-    ...(bodyNote === undefined ? {} : { body_note: bodyNote }),
+          : {}),
+    ...(event?.bodyNote === undefined ? {} : { body_note: event.bodyNote }),
     ...(foreignSession === undefined
       ? {}
       : {
-          note: `body names session ${foreignSession}; the sender is ${envelope.source_session ?? "unknown"}`,
+          note: `body names session ${foreignSession}; the sender is ${senderName(envelope)}`,
         }),
     ...(unrecognised === undefined ? {} : { unrecognised }),
   };
+}
 
-  const payloadValue = dispatchRendered ? dispatchEvent : message;
-  const cardBound = Math.max(
+export function inboundCardBound(raw: string, wholeBody: string | undefined): number {
+  return Math.max(
     INBOUND_CARD_MAX_BYTES,
     2 *
       (Buffer.byteLength(raw) +
-        (wholeBody === undefined ? 0 : Buffer.byteLength(escapeString(wholeBody.body))))
+        (wholeBody === undefined ? 0 : Buffer.byteLength(escapeString(wholeBody))))
   );
+}
+
+export type InboundCardText = { readonly card: string; readonly payloadShownAsText?: string };
+
+export function encodeInboundCard(
+  record: InboundCardRecord,
+  payload: string | undefined,
+  bound: number,
+  targetedPost: DispatchEventCard["targetedPost"] = {}
+): InboundCardText {
+  const payloadValue = record.dispatch ?? record.message;
   let card: string | undefined;
   let payloadShownAsText: string | undefined;
   try {
     card =
       typeof payloadValue === "object" && payloadValue !== null
-        ? encodeWithin({ envoy: rendered }, cardBound)
-        : encode({ envoy: rendered });
+        ? encodeWithin({ envoy: record }, bound)
+        : encode({ envoy: record });
   } catch (error) {
-    if (envelope.payload === undefined || payloadValue === undefined) throw error;
+    if (payload === undefined || payloadValue === undefined) throw error;
     payloadShownAsText = messageFor(error);
   }
   if (card === undefined) {
-    payloadShownAsText ??= `its layout is larger than the ${cardBound} bytes a card holds`;
+    payloadShownAsText ??= `its layout is larger than the ${bound} bytes a card holds`;
     card =
-      dispatchEvent === undefined
-        ? encode({ envoy: { ...rendered, message: envelope.payload } })
-        : dispatchCardAsText(rendered, dispatchEvent, payloadShownAsText, cardBound);
+      record.dispatch === undefined
+        ? encode({ envoy: { ...record, message: payload } })
+        : dispatchCardAsText(record, record.dispatch, targetedPost, payloadShownAsText, bound);
   }
+  return payloadShownAsText === undefined ? { card } : { card, payloadShownAsText };
+}
+
+export function renderInbound(
+  raw: string,
+  sessionID: string,
+  subject?: string,
+  wholeBody?: WholeBody,
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
+): RenderInboundResult {
+  const reading = readInboundEnvelope(raw, subject, { skipNothing });
+  if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
+  const { envelope, parseIssues } = reading;
+  if (privateRecordRefused(envelope, subject)) return { skip: true, content: "", envelope };
+  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing, late });
+  const dispatch =
+    envelope.source === "dispatch" && envelope.payload !== undefined
+      ? renderDispatchPayload(envelope.payload, context, wholeBody)
+      : undefined;
+  if (dispatch?.kind === "skip") return { skip: true, content: "", envelope };
+  if (dispatch?.kind === "notice") return { skip: false, content: dispatch.content, envelope };
+  const event = dispatch?.kind === "event" ? dispatch : undefined;
+  const unread = dispatch?.kind === "unrecognised" ? dispatch : undefined;
+  const { card, payloadShownAsText } = encodeInboundCard(
+    inboundCardRecord(envelope, context, parseIssues, dispatch),
+    envelope.payload,
+    inboundCardBound(raw, wholeBody?.body),
+    event?.targetedPost
+  );
 
   return {
     skip: false,
-    content: trailer === "" ? card : `${card}\n\n${trailer}`,
+    content: event === undefined || event.trailer === "" ? card : `${card}\n\n${event.trailer}`,
     envelope,
-    ...(dispatchActor === undefined ? {} : { dispatchActor }),
-    ...(delivery === undefined ? {} : { delivery }),
-    ...(rejectedDelivery === undefined ? {} : { rejectedDelivery }),
-    ...(malformedDelivery ? { malformedDelivery: true as const } : {}),
-    ...(pictures.length === 0 ? {} : { pictures }),
-    ...(cutItem === undefined ? {} : { cutItem }),
+    ...(event === undefined ? {} : { dispatchActor: event.actor }),
+    ...(event?.delivery === undefined ? {} : { delivery: event.delivery }),
+    ...(unread?.rejectedDelivery === undefined
+      ? {}
+      : { rejectedDelivery: unread.rejectedDelivery }),
+    ...(unread?.malformedDelivery === true ? { malformedDelivery: true as const } : {}),
+    ...(event === undefined || event.pictures.length === 0 ? {} : { pictures: event.pictures }),
+    ...(event?.cutItem === undefined ? {} : { cutItem: event.cutItem }),
     ...(payloadShownAsText === undefined ? {} : { payloadShownAsText }),
   };
 }

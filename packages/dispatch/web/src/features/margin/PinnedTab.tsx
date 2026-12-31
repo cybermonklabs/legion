@@ -1,17 +1,20 @@
 import type { ReactNode } from "react";
 import type { DispatchEvent } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
+import { QueryError } from "../../components/QueryError";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { EventBody, EventEditedMark, isAskEvent } from "../activity/EventBody";
 import { AgentName } from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
+import type { PinnedAsksStatus } from "./useAnsweredAsks";
 import type { PinnedConversationCard } from "./useMarginItems";
 
 interface PinnedTabProps {
+  asksStatus?: PinnedAsksStatus | undefined;
   conversations: PinnedConversationCard[];
   events: DispatchEvent[];
   onUnpin(eventId: number): void;
@@ -20,14 +23,27 @@ interface PinnedTabProps {
 }
 
 export function PinnedTab({
+  asksStatus,
   conversations,
   events,
   onUnpin,
   onUnpinConversation,
   pinnedIds,
 }: PinnedTabProps): ReactNode {
+  const retryAsks = asksStatus?.retry;
   return (
     <div className="pt-3">
+      {retryAsks !== undefined ? (
+        <QueryError
+          message="Could not load this issue's asks."
+          onRetry={retryAsks}
+          retrying={asksStatus?.retrying === true}
+        />
+      ) : asksStatus?.pending ? (
+        <p className={`text-sm ${textMutedOnSurface}`} role="status">
+          Loading pinned asks…
+        </p>
+      ) : null}
       {conversations.map((conversation) => (
         <article className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={conversation.id}>
           <div className="flex items-start justify-between gap-2">
@@ -40,7 +56,9 @@ export function PinnedTab({
                 source={textSourceOf(
                   textSourceKind(conversation.kind),
                   conversation.recordId,
-                  conversation.issue
+                  conversation.issue,
+                  conversation.questionDocument,
+                  conversation.author.kind
                 )}
                 surface="margin-pinned-conversation"
                 tree={conversation.tree}
@@ -77,7 +95,10 @@ export function PinnedTab({
           </div>
         </article>
       ))}
-      {pinnedIds.length === 0 && conversations.length === 0 ? (
+      {retryAsks === undefined &&
+      !asksStatus?.pending &&
+      pinnedIds.length === 0 &&
+      conversations.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`}>No pinned items.</p>
       ) : null}
     </div>

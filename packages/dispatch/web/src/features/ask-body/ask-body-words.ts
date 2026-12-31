@@ -1,4 +1,4 @@
-import { URGENCY_LABELS } from "../inbox/ask-urgency";
+import { URGENCY_LABELS } from "../../components/list/urgency-words";
 import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
 import { stillSendingText } from "../writes/write-words";
@@ -33,11 +33,22 @@ export const ASK_LINE_WORDS = Object.freeze({
 } as const);
 
 export const ASK_APPROVAL_WORDS = Object.freeze({
+  and: "and",
   approved: Object.freeze({ at_version: "Approved at version", by: "by", on: "on" } as const),
   diff_failed: "Could not load versions to compare.",
   diff_loading: "Loading versions to compare…",
   hide_diff: "Hide diff",
+  refused: Object.freeze({
+    question_back:
+      "Your reply was not sent, or Dispatch has not confirmed it. Retry it, or change the words before you send them.",
+    question_back_no_retry:
+      "Your reply may not have been sent. Reply to send it again, or change the words before you send them.",
+  } as const),
+  reply: "Reply",
+  replying: "Replying…",
+  request_changes: "Request changes",
   requested: "Approval requested",
+  send_changes: "Send request for changes",
   show_diff: "Show diff",
   version: "version",
 } as const);

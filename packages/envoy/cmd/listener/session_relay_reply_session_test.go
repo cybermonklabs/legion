@@ -93,7 +93,7 @@ func (s *sessionUser) refusals() []string {
 	return slices.Clone(s.refused)
 }
 
-func startSessionGrantHub(t *testing.T, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
+func startSessionGrantHub(t *testing.T, binary, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
 	t.Helper()
 	entries := make([]string, len(sessions))
 	for i, user := range sessions {
@@ -109,7 +109,7 @@ authorization {
 `, strings.Join(entries, "\n    "))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	listenerURI := asListenerUser(t, uri)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), listenerURI, machineID)
+	listener := startListenerProcess(t, binary, listenerURI, machineID)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
@@ -134,7 +134,7 @@ func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionI
 func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T) {
 	t.Parallel()
 	s1, s2 := newSessionUser(t, "ses_one_"), newSessionUser(t, "ses_two_")
-	uri, listenerURI, listener := startSessionGrantHub(t, "relay-reply-sessions", s1, s2)
+	uri, listenerURI, listener := startSessionGrantHub(t, secondListenerBinary(t), "relay-reply-sessions", s1, s2)
 	consumers := observeConsumers(t, listenerURI)
 	publisher := connectPublisher(t, listenerURI)
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
@@ -201,6 +201,7 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		return output, false
 	})
 	requireStillPending(t, consumers, s2.id, heldFrame.seq)
+	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 
 	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
@@ -221,7 +222,7 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T) {
 	t.Parallel()
 	s1 := newSessionUser(t, "ses_own_grant_")
-	uri, listenerURI, listener := startSessionGrantHub(t, "relay-own-grant", s1)
+	uri, listenerURI, listener := startSessionGrantHub(t, cmdtest.Build(t, "envoy-listener"), "relay-own-grant", s1)
 	consumers := observeConsumers(t, listenerURI)
 	publisher := connectPublisher(t, listenerURI)
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
@@ -466,8 +467,8 @@ func TestTheRelayHoldsANotAdmittedFrameRatherThanAcknowledgingIt(t *testing.T) {
 	t.Parallel()
 	m := &sessionRelays{repositories: &edgeRepositories{}, delivery: &sessionDelivery{}}
 	msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject("ses_unadmitted"), Data: []byte(`{"topic":"notifications.agent.ses_unadmitted"}`)}
-	if verdict := m.edgeWithholds("ses_unadmitted", msg); verdict.action != frameHold {
-		t.Fatalf("edgeWithholds for a session this replica admitted no registration of = action %d, reason %q; want it held (frameHold, unacknowledged), not acknowledged away",
+	if verdict := m.edgeCheckedWithholds("ses_unadmitted", msg, checkedStoredFrame(t, msg.Subject, msg.Data)); verdict.action != frameHold {
+		t.Fatalf("edgeCheckedWithholds for a session this replica admitted no registration of = action %d, reason %q; want it held (frameHold, unacknowledged), not acknowledged away",
 			verdict.action, verdict.reason)
 	}
 }
@@ -489,7 +490,8 @@ func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
 	rig.requireConsumer(t, sessionID)
 	_, seq := rig.storeEvent(t, agent)
 
-	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
+	rig.storeProjects(t, sessionID, "PRIV")
+	rig.deps.consumers.admissions.admitUnstored(sessionID, []string{"PRIV"})()
 	var once sync.Once
 	rig.deps.consumers.afterStoredRowRead = func() {
 		once.Do(func() {

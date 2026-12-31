@@ -11,13 +11,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/envoy/procchildren"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -48,7 +50,7 @@ const (
 	ompProofReport = 2 * time.Second
 )
 
-func runOwnedOmpProof(t *testing.T, childEnv func(*testing.T) []string, proof func(string)) {
+func runOwnedOmpProof(t *testing.T, proof func(string), env ...string) {
 	t.Helper()
 	if ompProofHome != "" {
 		proof(ompProofHome)
@@ -57,10 +59,6 @@ func runOwnedOmpProof(t *testing.T, childEnv func(*testing.T) []string, proof fu
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
-	}
-	var env []string
-	if childEnv != nil {
-		env = childEnv(t)
 	}
 	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.v"}
 	remaining := testwait.Bounded(t, ompProofSpan, ompProofDrain+ompProofReport)
@@ -100,66 +98,57 @@ func superviseOmpProof() error {
 }
 
 func drainOmpProofChildren(deadline time.Time) error {
-	for {
-		pid, err := unix.Wait4(-1, nil, unix.WNOHANG|unix.WALL, nil)
-		switch {
-		case errors.Is(err, unix.ECHILD):
-			return nil
-		case errors.Is(err, unix.EINTR):
-			continue
-		case err != nil:
-			return err
+	var failed error
+	if !testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
+		for {
+			pid, err := unix.Wait4(-1, nil, unix.WNOHANG|unix.WALL, nil)
+			switch {
+			case errors.Is(err, unix.ECHILD):
+				return true
+			case errors.Is(err, unix.EINTR):
+				continue
+			case err != nil:
+				failed = err
+				return true
+			}
+			if !time.Now().Before(deadline) {
+				return false
+			}
+			if pid != 0 {
+				continue
+			}
+			failed = killOmpProofChildren()
+			return failed != nil
 		}
-		if !time.Now().Before(deadline) {
-			return errors.New("the proof still owns children after shutdown")
-		}
-		if pid != 0 {
-			continue
-		}
-		if err := killOmpProofChildren(); err != nil {
-			return err
-		}
-		time.Sleep(10 * time.Millisecond)
+	}) {
+		return errors.New("the proof still owns children after shutdown")
 	}
+	return failed
 }
 
 func killOmpProofChildren() error {
-	const tasks = "/proc/self/task"
-	threads, err := os.ReadDir(tasks)
+	children, err := procchildren.Of(os.Getpid())
 	if err != nil {
 		return err
 	}
-	for _, thread := range threads {
-		children, err := os.ReadFile(filepath.Join(tasks, thread.Name(), "children"))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
+	for _, pid := range children {
+		fd, err := unix.PidfdOpen(pid, 0)
 		if err != nil {
-			return err
+			return fmt.Errorf("hold proof child %d: %w", pid, err)
 		}
-		for child := range strings.FieldsSeq(string(children)) {
-			pid, err := strconv.Atoi(child)
-			if err != nil || pid <= 0 {
-				return fmt.Errorf("invalid child PID %q", child)
-			}
-			fd, err := unix.PidfdOpen(pid, 0)
-			if err != nil {
-				return fmt.Errorf("hold proof child %d: %w", pid, err)
-			}
-			var info unix.Siginfo
-			err = unix.Waitid(unix.P_PIDFD, fd, &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
-			if err != nil {
-				_ = unix.Close(fd)
-				if errors.Is(err, unix.ECHILD) {
-					continue
-				}
-				return fmt.Errorf("confirm ownership of proof child %d: %w", pid, err)
-			}
-			err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+		var info unix.Siginfo
+		err = unix.Waitid(unix.P_PIDFD, fd, &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
+		if err != nil {
 			_ = unix.Close(fd)
-			if err != nil && !errors.Is(err, unix.ESRCH) {
-				return fmt.Errorf("stop proof child %d: %w", pid, err)
+			if errors.Is(err, unix.ECHILD) {
+				continue
 			}
+			return fmt.Errorf("confirm ownership of proof child %d: %w", pid, err)
+		}
+		err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+		_ = unix.Close(fd)
+		if err != nil && !errors.Is(err, unix.ESRCH) {
+			return fmt.Errorf("stop proof child %d: %w", pid, err)
 		}
 	}
 	return nil
@@ -172,7 +161,7 @@ func TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome(t *testing.T) {
 		lock = filepath.Join(t.TempDir(), "writer.lock")
 		t.Setenv(ompProofControlLock, lock)
 	}
-	runOwnedOmpProof(t, nil, func(root string) {
+	runOwnedOmpProof(t, func(root string) {
 		ready, childOut, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
@@ -266,6 +255,7 @@ func holdProcessesUnderHome(home string) ([]heldProcess, error) {
 	if err != nil {
 		return nil, err
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	want := []byte("HOME=" + home)
 	var held []heldProcess
 	for _, entry := range entries {
@@ -297,18 +287,12 @@ func hasEnvPair(environ, want []byte) bool {
 }
 
 func pidfdExitedBy(fd int, deadline time.Time) bool {
-	for {
+	exited := false
+	testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
 		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 		n, err := unix.Poll(fds, 0)
-		if err == nil && n > 0 && fds[0].Revents&unix.POLLIN != 0 {
-			return true
-		}
-		if err != nil && !errors.Is(err, unix.EINTR) {
-			return false
-		}
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		exited = err == nil && n > 0 && fds[0].Revents&unix.POLLIN != 0
+		return exited || err != nil && !errors.Is(err, unix.EINTR)
+	})
+	return exited
 }

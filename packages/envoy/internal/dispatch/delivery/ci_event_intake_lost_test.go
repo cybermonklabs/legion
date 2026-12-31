@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"runtime/pprof"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,16 +17,19 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func failingCommits(r *ciRig) {
 	outage := func() error { return errors.New("the injected outage") }
-	r.tuning.beforeCommit.Store(&outage)
+	setBeforeCommit(r.t, r.tuning, &outage)
 }
 
 func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
@@ -91,7 +97,7 @@ func TestTheIntakeExportsWhetherItHoldsABoundDurable(t *testing.T) {
 		}
 		return nil
 	}
-	r.tuning.beforeCreate.Store(&refuse)
+	setBeforeCreate(t, r.tuning, &refuse)
 	r.startWith(r.registry, holder)
 	testwait.Until(t, "three refused creates", func() (int32, bool) { n := tries.Load(); return n, n >= 3 })
 	atCreate.Range(func(try, got any) bool {
@@ -145,7 +151,7 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 				failingCommits(r)
 			}
 			seq := r.publishDelivery(ciTestKind, "unworked", `{}`)
-			stored, err := r.js.GetMsg(bus.Stream, seq)
+			stored, err := r.js.GetMsg(testnatsstream.NotificationsStream, seq)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,7 +219,7 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		check := func(at time.Time, quiet bool, created int64) []ciGap {
 			t.Helper()
 			reading.now, reading.quiet, reading.consumerCreated = at, quiet, created
-			_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
+			_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context, ciPosition) (ciStreamReading, error) {
 				return reading, nil
 			}, at)
 			if err != nil {
@@ -275,7 +281,7 @@ func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 	check := func(at time.Time, quiet bool) {
 		t.Helper()
 		reading.now, reading.quiet = at, quiet
-		if _, _, err := watchCIPosition(ctx, pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
+		if _, _, err := watchCIPosition(ctx, pool, "dispatch-ci", func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at); err != nil {
 			t.Fatal(err)
@@ -366,13 +372,14 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 	_, stop := r.start()
 	r.awaitBound()
 	stop()
+	r.awaitNoPull(testnatsstream.NotificationsStream, ciRigDurable)
 	const otherCI = "notifications.github.*.*.ci.merge_group.>"
-	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	if _, err := r.js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		Durable: "other-ci", AckPolicy: natsgo.AckExplicitPolicy, FilterSubject: otherCI,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sub, err := r.js.PullSubscribe(otherCI, "other-ci", natsgo.Bind(bus.Stream, "other-ci"))
+	sub, err := r.js.PullSubscribe(otherCI, "other-ci", natsgo.Bind(testnatsstream.NotificationsStream, "other-ci"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,14 +397,14 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 		if err := msg.AckSync(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.js.GetMsg(bus.Stream, meta.Sequence.Stream); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, meta.Sequence.Stream); !errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Fatalf("acknowledged CI message %d is retained: %v", meta.Sequence.Stream, err)
 		}
 	}
 	kept := ciEnvelope("check_run", "kept-non-ci", `{}`)
 	kept.Topic = "notifications.github.octo-org.octo-repo.pr.7.opened"
 	keptSeq := r.publish(kept)
-	if _, err := r.js.GetMsg(bus.Stream, keptSeq); err != nil {
+	if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, keptSeq); err != nil {
 		t.Fatalf("retention keeper did not retain a non-CI message: %v", err)
 	}
 	r.start()
@@ -411,14 +418,25 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
-	r.start()
+	const label = "test"
+	pprof.Do(t.Context(), pprof.Labels(label, t.Name()), func(context.Context) { r.start() })
 	r.awaitBound()
 	release, reached := r.blockCommits(nil)
 	t.Cleanup(release)
-	r.publishDelivery(ciTestKind, "blocked", `{}`)
+	blocked := r.publishDelivery(ciTestKind, "blocked", `{}`)
 	testwait.Until(t, "blocked commit", func() (int64, bool) { return reached(), reached() > 0 })
 	watched := r.watches.Load()
-	testwait.Span(t, 2*time.Second, "expiration with no fetch")
+	testwait.Until(t, "the blocked message to expire", func() (error, bool) {
+		_, err := r.js.GetMsg(testnatsstream.NotificationsStream, blocked)
+		return err, errors.Is(err, natsgo.ErrMsgNotFound)
+	})
+	running := goroutinetest.Labelled(label, t.Name(), "delivery.(*CIIntake).")
+	held := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).commit(") })
+	watching := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).deliver.func") })
+	if len(running) != 2 || !held || !watching {
+		t.Fatalf("while its commit is held the intake runs %d goroutines, want two, its delivery loop in the commit and the watch on its hold: a gap check on a timer would be one more\n%s",
+			len(running), strings.Join(running, "\n\n"))
+	}
 	if gaps := r.gapRows(); len(gaps) != 0 || r.watches.Load() != watched {
 		t.Fatalf("checks while blocked: %d; gaps %+v", r.watches.Load()-watched, gaps)
 	}
@@ -442,7 +460,7 @@ func TestALostCIDurableIsCreatedAgainAtItsPositionAndRecordsAGap(t *testing.T) {
 			for i := range 2 {
 				r.publishDelivery(ciTestKind, fmt.Sprintf("before-loss-%d", i), `{}`)
 			}
-			if err := r.js.DeleteConsumer(bus.Stream, ciRigDurable); err != nil {
+			if err := r.js.DeleteConsumer(testnatsstream.NotificationsStream, ciRigDurable); err != nil {
 				t.Fatal(err)
 			}
 			var last uint64
@@ -492,7 +510,7 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 			})
 			r.awaitBound()
 			seq := r.publishDelivery(ciTestKind, "pending", `{}`)
-			sub, err := r.js.PullSubscribe(standInFilter, "stand-in", natsgo.Bind(bus.Stream, "stand-in"))
+			sub, err := r.js.PullSubscribe(standInFilter, "stand-in", natsgo.Bind(testnatsstream.NotificationsStream, "stand-in"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -509,10 +527,10 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 			close(release)
 			stop()
 			if mutant {
-				if err := r.js.DeleteConsumer(bus.Stream, ciRigDurable); err != nil {
+				if err := r.js.DeleteConsumer(testnatsstream.NotificationsStream, ciRigDurable); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+				if _, err := r.js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 					Durable: ciRigDurable, AckPolicy: natsgo.AckExplicitPolicy,
 					DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: floor + 1,
 					FilterSubjects: ciDurableFilters, MaxDeliver: -1,
@@ -542,4 +560,107 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The receipts lane binds the durable the hub provisions and never creates or changes it. A change
+// of holder binds that durable: the next holder applies what it kept while no process held the
+// lane, and it keeps its creation and its configuration.
+func TestAChangeOfHolderBindsTheReceiptsDurableAndNeverDeletesIt(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
+	if _, err := r.js.AddConsumer(cievidence.ReceiptsStream, &natsgo.ConsumerConfig{
+		Durable: cievidence.ReceiptsDurable, FilterSubject: cievidence.ReceiptsSubjects, AckPolicy: natsgo.AckExplicitPolicy,
+		DeliverPolicy: natsgo.DeliverAllPolicy, ReplayPolicy: natsgo.ReplayInstantPolicy, MaxDeliver: -1, MaxAckPending: 1000,
+		AckWait: 2 * time.Minute,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	provisioned, err := r.js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, stop := r.startLane(cievidence.ReceiptsDurable)
+	before := r.publish(laneReceipt("receipt-before-handover", 3421, 42))
+	r.awaitLane(first, before, provisioned.Created)
+	stop()
+	r.awaitNoPull(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	after := r.publish(laneReceipt("receipt-after-handover", 3422, 43))
+	second, _ := r.startLane(cievidence.ReceiptsDurable)
+	r.awaitLane(second, after, provisioned.Created)
+	r.requireHeldBy(second)
+	info, err := r.js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(info.Config, provisioned.Config) {
+		t.Errorf("after the change of holder %s is configured %+v, want as provisioned %+v", cievidence.ReceiptsDurable, info.Config, provisioned.Config)
+	}
+	rows, err := r.pool.Query(t.Context(), `select delivery_guid || '@' || receipt_seq from ci_receipt_debts order by receipt_seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	debts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if want := []string{fmt.Sprintf("receipt-before-handover@%d", before), fmt.Sprintf("receipt-after-handover@%d", after)}; err != nil || !slices.Equal(debts, want) {
+		t.Errorf("receipt debts %v (%v), want %v: each receipt applied once, from the sequence it was published at", debts, err, want)
+	}
+}
+
+// The notifications lane creates its durable with its own configuration, the repair filter from the
+// stream's start, where the hub holds none, and binds the one the hub holds as it stands. A change
+// of holder binds the durable the first holder created: the next holder applies what it kept while
+// no process held the lane, and it keeps its creation and its configuration.
+func TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt(t *testing.T) {
+	t.Parallel()
+	calls := &recordingCI{}
+	r := newCIRig(t, recordingRegistry(calls), ciRigOptions{noDurable: true})
+	r.standIn()
+	const repair = `{"repair":true,"kind":"check_run","repo":"octo-org/octo-repo","reason":"read_failed","status":502}`
+	before := r.publishDelivery(contracts.GithubCIRepair, "repair-before-handover", repair)
+	first, stop := r.startLane(cievidence.NotificationsDurable)
+	created := testwait.Until(t, "the first holder to create "+cievidence.NotificationsDurable, func() (*natsgo.ConsumerInfo, bool) {
+		info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
+		if errors.Is(err, natsgo.ErrConsumerNotFound) {
+			return nil, false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info, true
+	})
+	if got := created.Config; got.FilterSubject != "notifications.github.*.*.ci.repair" || len(got.FilterSubjects) != 0 || got.DeliverPolicy != natsgo.DeliverAllPolicy {
+		t.Fatalf("the first holder created %s filtering %q and %v by deliver policy %d; want only notifications.github.*.*.ci.repair by %d, from the stream's start",
+			cievidence.NotificationsDurable, got.FilterSubject, got.FilterSubjects, got.DeliverPolicy, natsgo.DeliverAllPolicy)
+	}
+	r.awaitLane(first, before, created.Created)
+	stop()
+	r.awaitNoPull(testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
+	after := r.publishDelivery(contracts.GithubCIRepair, "repair-after-handover", repair)
+	second, _ := r.startLane(cievidence.NotificationsDurable)
+	r.awaitLane(second, after, created.Created)
+	r.requireHeldBy(second)
+	info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(info.Config, created.Config) {
+		t.Errorf("after the change of holder %s is configured %+v, want as the first holder created it %+v", cievidence.NotificationsDurable, info.Config, created.Config)
+	}
+	var applied []string
+	for _, msg := range calls.all() {
+		applied = append(applied, fmt.Sprintf("%s@%d", msg.ID, msg.StreamSeq))
+	}
+	if want := []string{fmt.Sprintf("repair-before-handover@%d", before), fmt.Sprintf("repair-after-handover@%d", after)}; !slices.Equal(applied, want) {
+		t.Errorf("applied %v, want %v: each repair applied once, from the sequence it was published at", applied, want)
+	}
+}
+
+func laneReceipt(delivery string, object, rawSeq int) contracts.Envelope {
+	receipt := ciEnvelope(contracts.GitHubCIReceiptKind, delivery, fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},`+
+		`"head_sha":"%s","kind":"check_run","object_id":%d,"raw_stream":"ENVOY_CI_COPIES","raw_epoch":123456,"raw_sequence":%d}`,
+		strings.Repeat("a", 40), object, rawSeq))
+	receipt.Source = "envoy"
+	receipt.DedupeKey = contracts.GitHubCIReceiptDedupeKey(delivery)
+	receipt.Topic = cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.check_run.completed"
+	return receipt
 }

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -18,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -45,7 +45,10 @@ type idleRigPods struct {
 	dirRoot string
 	dirNext int
 
-	workspace string
+	workspace     string
+	workspaces    map[string]string
+	workspaceRoot string
+	jj            fixturegit.Runner
 }
 
 type idleRigPodProcesses struct {
@@ -67,7 +70,8 @@ func (processes *idleRigPodProcesses) run(f func(ctx context.Context)) {
 func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect string, microVM, ok bool), session ompsessions.Database, dial func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)) *idleRigPods {
 	t.Helper()
 	root := testtmp.Dir(t, filepath.Join("999", shimwire.GenerationDir(999), ompsessions.SocketName))
-	located, err := workspace.Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "legion-208")
+	workspaceRoot := t.TempDir()
+	located, err := workspace.Location(workspaceRoot, ghrepo.MustParse("acme/widgets"), "legion-208")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,12 +82,12 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	}
 	jj := fixturegit.Isolated(t, t.TempDir())
 	jj.Ctx = testwait.Context(t)
-	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
+	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, true)...)
 	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
 		running: map[string]*idleRigPodProcesses{}, stopping: map[string]bool{}, logs: &syncBuffer{}, started: map[string]int{},
 		ghDirs:  map[string]map[string]string{},
-		dirRoot: root, workspace: located.Dir}
+		dirRoot: root, workspace: located.Dir, workspaces: map[string]string{}, workspaceRoot: workspaceRoot, jj: jj}
 	p.stopped = map[string]int{}
 	t.Cleanup(p.stopAll)
 	return p
@@ -91,7 +95,22 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 
 func idleRigPodKey(cluster, pod string) string { return cluster + "/" + pod }
 
-func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]string, prepare func(context.Context) error,
+func (p *idleRigPods) addIssueWorkspace(issue string) {
+	p.t.Helper()
+	located, err := workspace.Location(p.workspaceRoot, ghrepo.MustParse("acme/widgets"), issue)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(located.Dir), 0o755); err != nil {
+		p.t.Fatal(err)
+	}
+	p.jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", strings.ToLower(issue), "-R", located.Clone)
+	p.mu.Lock()
+	p.workspaces[issue] = located.Dir
+	p.mu.Unlock()
+}
+
+func (p *idleRigPods) podReady(cluster, pod, podUID, issue string, roles map[string]string, prepare func(context.Context) error,
 	record func(role, dir string, processes *idleRigPodProcesses),
 ) {
 	connect, microVM, ok := p.launch(pod, podUID)
@@ -108,6 +127,10 @@ func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]str
 	processes := &idleRigPodProcesses{connect: connect, ctx: ctx, cancel: cancel}
 	p.running[key] = processes
 	p.started[pod]++
+	read := p.workspace
+	if own, ok := p.workspaces[issue]; ok {
+		read = own
+	}
 	processes.run(func(ctx context.Context) {
 		if prepare != nil {
 			if err := prepare(ctx); err != nil {
@@ -133,7 +156,7 @@ func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]str
 			cfg := launcher.Config{
 				Connect: connect, MicroVM: microVM, Token: token, Sandbox: pod, Role: role, PodUID: podUID, PrivateDir: dir,
 				Stdout: p.logs, Stderr: p.logs, StopGrace: 10 * time.Second,
-				SessionDatabase: p.session, SessionDialer: p.dial, Workspace: p.workspace, GHDir: gh,
+				SessionDatabase: p.session, SessionDialer: p.dial, Workspace: read, GHDir: gh,
 			}
 			processes.run(func(ctx context.Context) {
 				if err := launcher.Run(ctx, cfg); err != nil && ctx.Err() == nil {
@@ -172,12 +195,42 @@ func (p *idleRigPods) project(pod, slot string, data map[string][]byte) {
 		if !ok {
 			continue
 		}
-		rendered := ghconfig.Rendered{Hosts: string(hosts), Config: string(data[sandbox.GitHubConfigKey(dir)])}
-		if _, err := ghconfig.Write(filepath.Join(root, filepath.FromSlash(dir)), rendered, paneuser.Modes{}); err != nil {
+		if err := projectGitHubFiles(filepath.Join(root, filepath.FromSlash(dir)), data[sandbox.GitHubConfigKey(dir)], hosts); err != nil {
 			p.t.Errorf("project the gh files of %s/%s: %v", pod, slot, err)
 			return
 		}
 	}
+}
+
+func projectGitHubFiles(dir string, config, hosts []byte) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := projectFile(filepath.Join(dir, ghconfig.ConfigFile), config); err != nil {
+		return err
+	}
+	return projectFile(filepath.Join(dir, ghconfig.HostsFile), hosts)
+}
+
+func projectFile(path string, content []byte) error {
+	if held, err := os.ReadFile(path); err == nil && bytes.Equal(held, content) {
+		return nil
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(content)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(file.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+	}
+	return err
 }
 
 func (p *idleRigPods) privateDir() (string, error) {
@@ -292,11 +345,16 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 		t.Fatalf("make the rig's scratch directory: %v", err)
 	}
 	script += "export TMPDIR=" + shellQuote(scratch) + "\n"
+	script += "unset TEST_TIMEOUT\n"
+	left := "left=" + strconv.Itoa(int((testwait.DefaultSpan+testwait.Margin())/time.Second)) + "\n"
 	if deadline, bounded := t.Deadline(); bounded {
-		script += idleRigDeadlineVariable + "=" + shellQuote(deadline.Add(-replySpare).UTC().Format(time.RFC3339Nano)) +
+		end := deadline.Add(-replySpare())
+		script += idleRigDeadlineVariable + "=" + shellQuote(end.UTC().Format(time.RFC3339Nano)) +
 			"\nexport " + idleRigDeadlineVariable + "\n"
+		left = "left=$((" + strconv.FormatInt(end.Unix(), 10) + " - $(date +%s)))\n"
 	}
-	script += "exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=0 -test.count=1 \"$@\"\n"
+	script += left + "[ \"$left\" -ge 1 ] || left=1\n"
+	script += "exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=${left}s -test.count=1 \"$@\"\n"
 	if err := execfile.Write(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write the rig's legion stand-in: %v", err)
 	}

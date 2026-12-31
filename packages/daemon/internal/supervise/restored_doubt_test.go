@@ -110,6 +110,15 @@ func restartInTheTurn(h *harness) {
 	h.conn.SetStreaming(false)
 }
 
+func (h *harness) workingOnATask(task string) string {
+	h.t.Helper()
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: task})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	return h.wantPrompts(1)[0].DeliveryID
+}
+
 func wantWindowAnswer(t *testing.T, what string, err error) {
 	t.Helper()
 	if err != nil && !errors.Is(err, errWritesWait) {
@@ -551,9 +560,10 @@ func TestARestoredDoubtEndsAtItsOwnResult(t *testing.T) {
 		restartWithNoShim(h)
 
 		h.connect()
-		h.wantState(StateIdle)
+		h.wantState(StateWorking)
 		wantStillInDoubt(h, doubt, "the hello")
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		h.wantState(StateIdle)
 		h.mustQuiet(StreamPromptResult{Claim: h.token, DeliveryID: doubt, AgentInvoked: true})
 		h.advance(pastARestartsBound)
 
@@ -898,29 +908,12 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			})
 			return h, doubt
 		}},
-		{name: "suspendAtTimeout", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, queuedClaim())
-			doubt := h.workingOnATask(deliver.Task)
-			holdsTheSuspension(h)
-			refuseTheTakeBack(h, s, doubt, func() error {
-				h.advance(testStop)
-				return nil
-			})
-			return h, doubt
-		}},
 		{name: "replaceNow: a stale address", drive: func(t *testing.T) (*harness, string) {
 			h, s := refusingHarness(t, queuedClaim())
 			doubt := h.workingOnATask(deliver.Task)
 			refuseTheTakeBack(h, s, doubt, func() error {
 				return h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.StaleAddress, At: h.clock.Now()}})
 			})
-			return h, doubt
-		}},
-		{name: "replaceNow: the controller's stale plugin", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, controllerClaim())
-			doubt := h.workingOnATask(controllerStart)
-			h.m.deps.PluginContract = 25
-			refuseTheTakeBack(h, s, doubt, func() error { return h.handle(StalePlugin{Claim: h.token}) })
 			return h, doubt
 		}},
 		{name: "replaceNow: a stale re-registration", drive: func(t *testing.T) (*harness, string) {
@@ -934,23 +927,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 		}, after: func(h *harness) {
 			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 			h.relaunched()
-		}},
-		{name: "replaceNow: the stall backstop", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, queuedClaim())
-			last := stalledFor(h)
-			doubt := h.wantPrompts(1)[0].DeliveryID
-			refuseTheTakeBack(h, s, doubt, func() error { return h.handle(h.backstop(last)) })
-			return h, doubt
-		}},
-		{name: "replaceNow: a controller turn past its bound", drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, controllerClaim())
-			doubt := h.workingOnATask(controllerStart)
-			start := h.claim().LastTurnStart
-			h.advance(turnBound + time.Minute)
-			refuseTheTakeBack(h, s, doubt, func() error {
-				return h.handle(TurnPastBound{Claim: h.token, Bound: turnBound, TurnStart: start})
-			})
-			return h, doubt
 		}},
 		{name: "runWake", drive: func(t *testing.T) (*harness, string) {
 			h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
@@ -1003,23 +979,27 @@ func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
-	t.Run("operator suspension, then resume", func(t *testing.T) {
+	t.Run("the daemon's end, then a start", func(t *testing.T) {
 		h := newHarness(t)
 		doubt := workingInDoubt(h, deliver)
-		holdsTheSuspension(h)
+		end := RequestEnd{Claim: h.token, Reason: "the tree lingers"}
+		if err := h.handle(end); !errors.Is(err, ErrInTurn) {
+			t.Fatalf("the end of a claim in a turn answered %v, want ErrInTurn", err)
+		}
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
-		h.wantState(StateSuspended)
+		h.must(end)
+		h.wantState(StateQueued)
 
 		stored, ok := h.store.delivery(h.token)
 		if p := h.claim().Pending; !ok || p == nil || p.ID != stored.ID || deliveryRetired(h, doubt) {
-			t.Fatalf("after the suspension the claim holds %+v and the store %+v (held %t, delivery writes %v), want the task kept for the resume: the let-go takes a confirmation in doubt back rather than leave it to be retired as served",
+			t.Fatalf("after the end the claim holds %+v and the store %+v (held %t, delivery writes %v), want the task kept for the start: the let-go takes a confirmation in doubt back rather than leave it to be retired as served",
 				p, stored, ok, h.store.deliveryLog())
 		}
 		if !stored.ConfirmedAt.IsZero() {
-			t.Fatalf("after the suspension the store holds %+v, want the task unconfirmed: the let-go took the confirmation back", stored)
+			t.Fatalf("after the end the store holds %+v, want the task unconfirmed: the let-go took the confirmation back", stored)
 		}
 		before := len(h.prompts())
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestSpawn{Claim: h.token, Exempt: true})
 		h.relaunched()
 
 		wantTaskSentToTheNextProcess(h, doubt, deliver.Task, before)
@@ -1333,7 +1313,7 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart)
 	})
 
-	t.Run("I/hello, the agent streaming (askTurnOver)", func(t *testing.T) {
+	t.Run("I/hello, the agent streaming", func(t *testing.T) {
 		h := newHarness(t)
 		doubt := workingInDoubt(h, deliver)
 		before := len(h.prompts())
@@ -1351,7 +1331,7 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		wantResentInDoubt(h, doubt, before, doubtByRestart)
 	})
 
-	t.Run("I/hello, the agent not streaming, no result", func(t *testing.T) {
+	t.Run("I/hello, then the replayed agent_end, no result", func(t *testing.T) {
 		h := newHarness(t)
 		doubt := h.workingOnATask(deliver.Task)
 		wantStoredConfirmed(h, doubt)
@@ -1359,8 +1339,10 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		before := len(h.prompts())
 
 		h.connect()
+		h.wantState(StateWorking)
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		h.wantState(StateIdle)
-		wantStillInDoubt(h, doubt, "the hello")
+		wantStillInDoubt(h, doubt, "the replayed agent_end")
 		h.advance(pastARestartsBound)
 
 		wantResentInDoubt(h, doubt, before, doubtByRestart)
@@ -1475,20 +1457,19 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
 	})
 
-	t.Run("I/the bound under a project pause's held suspension", func(t *testing.T) {
-		h, flag, stops := pauseHarness(t, queuedClaim())
+	t.Run("I/the bound under a project pause", func(t *testing.T) {
+		h, flag := pauseHarness(t, queuedClaim())
 		doubt := workingInDoubt(h, deliver)
 		flag.set(7)
-		if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("fixture: the pause's stop of a claim in a turn answered %v, want it held", err)
+		if err := h.handle(pauseEnd(h.token, 7)); !errors.Is(err, ErrInTurn) {
+			t.Fatalf("fixture: the pause's end of a claim in a turn answered %v, want ErrInTurn", err)
 		}
 		before := len(h.prompts())
 
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		h.wantState(StateIdle)
-		stops.wantStops(t)
-		h.wantCalls("Suspend", 0)
-		wantStillInDoubt(h, doubt, "the turn's end under the pause's hold")
+		h.wantCalls("Stop", 0)
+		wantStillInDoubt(h, doubt, "the turn's end under the pause")
 
 		h.advance(pastARestartsBound)
 		stored, ok := h.store.delivery(h.token)
@@ -1500,13 +1481,12 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		h.wantPrompts(before)
 		h.wantState(StateIdle)
 
-		h.must(pauseStop(h.token, 7))
-		h.wantState(StateSuspended)
-		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
+		h.must(pauseEnd(h.token, 7))
+		h.wantSessionEnded(session)
 
 		flag.set(0)
 		h.must(ResumePause{Claim: h.token, Pause: 7})
-		h.must(RequestRuleResume{Claim: h.token, Reason: "the pause ended"})
+		h.must(RequestSpawn{Claim: h.token})
 		h.relaunched()
 
 		if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != stored.ID || !strings.HasSuffix(sent.Message, deliver.Task) {
@@ -1540,7 +1520,7 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 	})
 
 	t.Run("I/the bound during an answered update round", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		h.reach(StateReady)
 		doubt := restartedInDoubt(h, deliver)
 		h.openUpdate(testRound, testReasons)
@@ -1902,16 +1882,18 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 		wantNoLine(h, ResentInDoubtLine)
 	})
 
-	t.Run("daemon suspension at the end of a doubtful turn", func(t *testing.T) {
+	t.Run("daemon's end at the end of a doubtful turn", func(t *testing.T) {
 		h := newHarness(t)
 		doubt, ended := toldWhileTheSendWaits(h, stopped)
 		h.reportActivity()
-		if err := h.handle(RequestSuspend{Claim: h.token, Reason: "LEGION-209 left implementing", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("fixture: the daemon's suspension of a claim in a turn answered %v, want it held for the turn's end", err)
+		end := RequestEnd{Claim: h.token, Reason: "LEGION-209 left implementing"}
+		if err := h.handle(end); !errors.Is(err, ErrInTurn) {
+			t.Fatalf("fixture: the daemon's end of a claim in a turn answered %v, want ErrInTurn", err)
 		}
 
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
-		h.wantState(StateSuspended)
+		h.must(end)
+		h.wantState(StateQueued)
 		if !deliveryRetired(h, doubt) {
 			t.Fatalf("after the daemon's suspension the store has not retired %s (delivery writes %v), want the phase's task retired with its phase (settle)",
 				doubt, h.store.deliveryLog())
@@ -1920,6 +1902,7 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 		before := len(h.prompts())
 		next := RequestDeliver{Claim: testToken, Task: "carry the implementation on", Phase: phase.Implementing, Generation: run + 1}
 		h.must(next)
+		h.must(RequestSpawn{Claim: testToken})
 		h.relaunched()
 
 		if sent, want := h.wantPrompts(before + 1)[before], relaunchSentence(ended.inFrontOf(Delivery{}), true)+"\n\n"+next.Task; sent.Message != want {
@@ -1942,14 +1925,14 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		t.Helper()
 		h := newBareHarness(t)
 		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
 		h.reach(StateReady)
 		doubt := workingInDoubt(h, phaseTask)
-		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-		h.wantState(StateRetired)
+		h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+		h.wantState(StateQueued)
 		stored, ok := h.store.delivery(h.token)
 		if p := h.claim().Pending; !ok || p == nil || p.ID != doubt || !stored.ConfirmedAt.IsZero() {
 			t.Fatalf("after RequestStop the claim holds %+v and store %+v (held %t), want %s kept unconfirmed", p, stored, ok, doubt)
@@ -1998,7 +1981,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		holds.Store(true)
 		h := newBareHarness(t)
 		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())

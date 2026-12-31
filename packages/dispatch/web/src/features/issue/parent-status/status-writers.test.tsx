@@ -17,6 +17,7 @@ import { MemoryRouter } from "react-router-dom";
 import { answerBoardReads, installBoardViewport } from "../../../__tests__/board-reads";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { pressHeld } from "../../../__tests__/held-press";
+import { pickIn } from "../../../__tests__/issue-picks";
 import { pick, pickNamed } from "../../../__tests__/list-picks";
 import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
@@ -89,7 +90,7 @@ const issue: IssueDetails = {
   primary_artifact_id: "",
   verification_artifact_id: "",
   project: "CORE",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -157,6 +158,7 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
   return (
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={shown.closed_at !== null}
       issue={shown}
       priorityWrite={priorityWrite}
@@ -252,7 +254,7 @@ function card(overrides: Partial<IssueSummary>): IssueSummary {
 }
 
 function renderBoard(list: IssueSummary[], options: { lanes?: boolean; showEdges?: boolean } = {}) {
-  const restoreViewport = installBoardViewport();
+  const restoreViewport = installBoardViewport().restore;
   const reads = [answerBoardReads(list).list, spyOn(api, "getMyState").mockResolvedValue({})];
   const view = render(
     <MemoryRouter>
@@ -397,7 +399,7 @@ describe("every close of the page sends the rule's dry run first", () => {
     const cleanup = renderOutlineHeader(issue);
     try {
       await user.click(await screen.findByRole("button", { name: "Issue actions" }));
-      await user.click(screen.getByRole("button", { name: "Close issue" }));
+      await user.click(screen.getByRole("menuitem", { name: "Close issue" }));
       await expectDryRunFirst(writes, "CORE-1", "done");
     } finally {
       cleanup();
@@ -543,7 +545,8 @@ describe("every other status write of the page sends its write with no dry run",
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
-      await user.selectOptions(await screen.findByRole("combobox", { name: "Status" }), "backlog");
+      await screen.findByRole("combobox", { name: "Status" });
+      await pickIn(user, () => screen.getByRole("combobox", { name: "Status" }), "Backlog");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();
@@ -556,7 +559,7 @@ describe("every other status write of the page sends its write with no dry run",
     const cleanup = renderOutlineHeader(closedChild);
     try {
       await user.click(await screen.findByRole("button", { name: "Issue actions" }));
-      await user.click(screen.getByRole("button", { name: "Reopen into Backlog" }));
+      await user.click(screen.getByRole("menuitem", { name: "Reopen into Backlog" }));
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();
@@ -641,7 +644,7 @@ describe("every other status write of the page sends its write with no dry run",
     try {
       const heading = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
       if (heading === null) throw new Error("The source epic has no heading row");
-      await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
+      await user.click(within(heading).getByRole("button", { name: "Epic actions" }));
       await pick(user, "Merge into another epic", "Target");
       await user.click(screen.getByRole("button", { name: "Merge…" }));
       await screen.findByRole("dialog", { name: "Merge this epic?" });

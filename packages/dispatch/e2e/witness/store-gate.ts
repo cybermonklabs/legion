@@ -23,7 +23,7 @@ export async function roomAppendsWaiting(artifactId: string): Promise<number> {
        and l.database = (select oid from pg_database where datname = current_database())
        and l.classid::bigint = (k.key >> 32) & 4294967295
        and l.objid::bigint = k.key & 4294967295
-       and a.application_name = 'dispatch-room-appends'`
+       and split_part(a.application_name, ' ', 1) = 'dispatch-room-appends'`
   );
   return Number(waiting);
 }
@@ -45,7 +45,7 @@ export async function receivedWhileHeld<T>(
   return received();
 }
 
-export interface GateEvent {
+interface GateEvent {
   readonly at: number;
   readonly what: "started" | "acquired" | "committed" | "rolled back" | "ended" | "failed";
   readonly detail?: string;

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -29,13 +28,15 @@ func requireConnectionCeiling(t *testing.T, databaseURL, binary string) (release
 	t.Cleanup(release)
 	if binary != "" {
 		ceiling := serverCeilingOf(t, databaseURL)
-		share, err := testlimits.PoolBudget(ceiling.maxConnections, ceiling.reserved)
-		if (share > 0 || err != nil) && !readsPoolBudget(t, binary) {
-			requireRoomAtProductionSizes(t, databaseURL, binary, processes)
-			if err != nil {
-				return release, 0
+		share, err := poolBudget(ceiling)
+		if share > 0 || err != nil {
+			if reads, _ := listsSetting(t, binary, "DISPATCH_TEST_POOL_BUDGET"); !reads {
+				requireRoomAtProductionSizes(t, databaseURL, binary, processes)
+				if err != nil {
+					return release, 0
+				}
+				return release, share
 			}
-			return release, share
 		}
 	}
 	return release, serverPoolBudget(t, databaseURL)
@@ -44,7 +45,7 @@ func requireConnectionCeiling(t *testing.T, databaseURL, binary string) (release
 func serverPoolBudget(t *testing.T, databaseURL string) int {
 	t.Helper()
 	ceiling := serverCeilingOf(t, databaseURL)
-	budget, err := testlimits.PoolBudget(ceiling.maxConnections, ceiling.reserved)
+	budget, err := poolBudget(ceiling)
 	if err != nil {
 		t.Fatalf("this test would run Dispatch processes against a Postgres too small for the suite's smallest "+
 			"pools: %v.", err)
@@ -123,29 +124,8 @@ func requireProductionPools(t *testing.T, budget int, why string) {
 		why, testlimits.FullSizeServerConnections, budget, testlimits.FullSizeServerConnections)
 }
 
-func readsPoolBudget(t *testing.T, binary string) bool {
-	t.Helper()
-	if reads, ok := budgetReaders.Load(binary); ok {
-		return reads.(bool)
-	}
-	command := exec.Command(binary, "settings")
-	command.Dir = t.TempDir()
-	command.Env = []string{"HOME=" + command.Dir}
-	listed, err := command.Output()
-	if err != nil {
-		return false
-	}
-	reads := strings.Contains(string(listed), `"DISPATCH_TEST_POOL_BUDGET"`)
-	budgetReaders.Store(binary, reads)
-	return reads
-}
-
-var budgetReaders sync.Map
-
-func connectionRefusalCause(refused, databaseURL string, budget int) string {
+func connectionRefusalCause(ctx context.Context, refused, databaseURL string, budget int) string {
 	reason := "Postgres refused it a connection for too many clients (SQLSTATE " + pgerrcode.TooManyConnections + "):\n" + refused + "\n"
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	var allowed, open int
 	config, err := store.ConnConfig(databaseURL)
 	var conn *pgx.Conn
@@ -191,3 +171,27 @@ func serverInt(t *testing.T, conn *pgx.Conn, name string) int {
 	}
 	return value
 }
+
+// listsSetting answers whether binary's `settings` lists name, and whether that list could be read
+// at all: a build from before the settings table, and so from before the testhooks tag, prints
+// none. It reads each binary's list once.
+func listsSetting(t *testing.T, binary, name string) (listed, read bool) {
+	t.Helper()
+	cached, ok := settingsListings.Load(binary)
+	if !ok {
+		command := exec.Command(binary, "settings")
+		command.Dir = t.TempDir()
+		command.Env = []string{"HOME=" + command.Dir}
+		out, err := command.Output()
+		cached, _ = settingsListings.LoadOrStore(binary, settingsListing{text: string(out), read: err == nil})
+	}
+	listing := cached.(settingsListing)
+	return listing.read && strings.Contains(listing.text, `"`+name+`"`), listing.read
+}
+
+type settingsListing struct {
+	text string
+	read bool
+}
+
+var settingsListings sync.Map

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A second grant of the rig's enrollment, and one grant of another enrollment, each holding one
@@ -59,7 +60,8 @@ func (r *rig) addGrant(placeholder, grantID, enrollmentID, name, value string) {
 // ProxyGrantsOfEnrollment is the broker's read of the live grants of one enrollment that hold a
 // placeholder of one of names: each grant a placeholder the row wrote opens, of that enrollment,
 // in grant id order, as the broker's read answers them. A grant any of whose placeholders the row
-// refused is ended, as the broker's own row is for every placeholder of it, so it is left out. An
+// refused is ended, as the broker's own row is for every placeholder of it, so it is left out. A
+// paused grant (pauseGrant) is answered with Paused set, as the broker's read answers one. An
 // empty enrollment id is refused, as the store refuses it (its enrollment_id column is a uuid):
 // that is a minted connection's, which the proxy must never ask about.
 func (f *fakeGrants) ProxyGrantsOfEnrollment(_ context.Context, enrollmentID, exceptGrantID string, names []string) ([]requests.AirlockConnection, error) {
@@ -113,6 +115,18 @@ func (f *fakeGrants) ProxyPlaceholderGrant(_ context.Context, placeholder string
 		}
 	}
 	return "", nil
+}
+
+// pauseGrant marks the grant placeholder opens paused for why, as the broker's read answers a grant
+// whose requesters group has no fresh read, or not paused again for nil: its connection read is
+// refused with why and answers the grant with Paused set beside it (AirlockConnection), and the
+// read of its enrollment's grants answers it with Paused set.
+func (f *fakeGrants) pauseGrant(placeholder string, why *requests.RequesterGroupUnread) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	conn := f.connections[placeholder]
+	conn.Paused = why
+	f.connections[placeholder] = conn
 }
 
 // enrollmentReads is how often every live grant of an enrollment has been read.
@@ -207,6 +221,81 @@ func TestARequestIsHandledForTheLiveGrantOfTheEnrollmentWhosePlaceholderItCarrie
 	if seen := r.requests(); len(seen) != 2 {
 		t.Fatalf("the service saw %d requests; want the two above alone: another enrollment's placeholder and an ended grant's are swapped by no grant of this session", len(seen))
 	}
+}
+
+// TestARequestForAPausedGrantOfTheEnrollmentIsUnavailable: the session's second grant is paused,
+// its requesters group unread (requests.AirlockConnection.Paused). On the first grant's connection,
+// a request that carries the paused grant's placeholder is refused 503 ROSTER_UNAVAILABLE in the
+// pause's words, which name the secret and the group, and reaches no service, while a request of
+// the connection's own grant goes on. Where the paused grant alone binds the host, the CONNECT is
+// still read, and a request to it is refused the same way, with a placeholder or without, rather
+// than 403 NO_BOUND_NAME or a tunnel. The control: once the grant is no longer paused, the same
+// request has its value swapped in. The named revert: serveBound handling a request for a paused
+// grant as for a live one, which swaps the paused grant's value in.
+// If this test fails because it is brittle, delete it.
+func TestARequestForAPausedGrantOfTheEnrollmentIsUnavailable(t *testing.T) {
+	unread := &requests.RequesterGroupUnread{Name: peerName, Groups: "readers@example.com"}
+	refused := func(t *testing.T, answer *http.Response, body, what string) {
+		t.Helper()
+		if answer.StatusCode != http.StatusServiceUnavailable || answer.Header.Get(codeHeader) != codeRosterUnavailable ||
+			!strings.Contains(body, peerName) || !strings.Contains(body, unread.Groups) || !strings.Contains(body, "try again") || strings.Contains(body, peerValue) {
+			t.Fatalf("%s answered %d %s %q (%q); want 503 %s naming %s and %s", what, answer.StatusCode, codeHeader, answer.Header.Get(codeHeader), body, codeRosterUnavailable, peerName, unread.Groups)
+		}
+	}
+
+	t.Run("on a connection whose own grant binds the host", func(t *testing.T) {
+		r := newRuledRig(t, enrollmentRules(), Options{})
+		r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
+		r.grants.pauseGrant(peerPlaceholder, unread)
+		client := r.client(workerPlaceholder)
+
+		answer, body := r.get(client, "https://"+boundHost+"/v1/second", "X-Second", "Token "+peerPlaceholder)
+		refused(t, answer, body, "a request carrying the paused grant's placeholder")
+		if seen := r.requests(); len(seen) != 0 {
+			t.Fatalf("the service saw %d requests; want none for a paused grant", len(seen))
+		}
+
+		answer, body = r.get(client, "https://"+boundHost+"/v1/own", "Authorization", "Bearer "+workerPlaceholder)
+		if answer.StatusCode != http.StatusOK {
+			t.Fatalf("a request of the connection's own grant answered %d %q; want 200 while another grant is paused", answer.StatusCode, body)
+		}
+		if seen := r.requests(); len(seen) != 1 || seen[0].Header.Get("Authorization") != "Bearer "+workerValue {
+			t.Fatalf("the service saw %+v; want the own grant's one request with its value", seen)
+		}
+
+		r.grants.pauseGrant(peerPlaceholder, nil)
+		r.get(client, "https://"+boundHost+"/v1/second", "X-Second", "Token "+peerPlaceholder)
+		if seen := r.requests(); len(seen) != 2 || seen[1].Header.Get("X-Second") != "Token "+peerValue {
+			t.Fatalf("the service saw %+v; want the second grant's request swapped once it is not paused", seen)
+		}
+	})
+
+	t.Run("on a connection whose own grant binds another host", func(t *testing.T) {
+		r := newRuledRig(t, enrollmentRules(), Options{})
+		r.grants.connections = map[string]requests.AirlockConnection{}
+		r.addGrant(chatPlaceholder, testGrantID, testEnrollID, chatName, "the-real-chat-token")
+		r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
+		r.grants.pauseGrant(peerPlaceholder, unread)
+		r.trust.AddCert(r.service.Authority().Certificate())
+		client := r.client(chatPlaceholder)
+
+		answer, body := r.get(client, "https://"+boundHost+"/v1/repos", "X-Second", "Token "+peerPlaceholder)
+		refused(t, answer, body, "a request carrying the paused grant's placeholder")
+		answer, body = r.get(client, "https://"+boundHost+"/v1/repos", "X-Other", "no placeholder")
+		refused(t, answer, body, "a request carrying no placeholder to a host only the paused grant binds")
+		if seen := r.requests(); len(seen) != 0 {
+			t.Fatalf("the service saw %d requests; want none for a paused grant", len(seen))
+		}
+		if tunnels := r.logs.tunnels(); len(tunnels) != 0 {
+			t.Fatalf("the proxy logged %d tunnel(s); want none to a host a paused grant of the session binds", len(tunnels))
+		}
+
+		r.grants.pauseGrant(peerPlaceholder, nil)
+		answer, body = r.get(client, "https://"+boundHost+"/v1/repos", "X-Second", "Token "+peerPlaceholder)
+		if seen := r.requests(); answer.StatusCode != http.StatusOK || len(seen) != 1 || seen[0].Header.Get("X-Second") != "Token "+peerValue {
+			t.Fatalf("once the grant is not paused the call answered %d %q and the service saw %+v; want the value swapped", answer.StatusCode, body, seen)
+		}
+	})
 }
 
 // TestAConnectToAHostOnlyAnotherGrantOfTheEnrollmentBindsIsRead: a role's own grant binds GitHub,
@@ -364,13 +453,8 @@ func TestACallCarriedForAnotherGrantOfTheEnrollmentEndsWithThatGrant(t *testing.
 	if took := time.Since(cut); err == nil || errors.Is(err, context.DeadlineExceeded) || took > cutWait {
 		t.Fatalf("the stream went on %v after its grant ended and then ended with %v; want it cut within %v, the watch interval being %v", took, err, cutWait, watchFast)
 	}
-	select {
-	case err := <-ended:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("the service's answer ended with %v, want it cancelled", err)
-		}
-	case <-time.After(cutWait):
-		t.Fatal("the service went on streaming after the proxy cut the command's side")
+	if err := testwait.Receive(t, "the service's side of the stream to end once the proxy cut the command's side", ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("the service's answer ended with %v, want it cancelled", err)
 	}
 	cuts := r.logs.cuts()
 	if len(cuts) != 1 {

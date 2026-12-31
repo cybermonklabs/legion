@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,9 @@ import (
 )
 
 func freeForAnOperatorTask(c api.OperatorClaim) bool {
-	betweenTurns := c.State == string(supervise.StateIdle) || c.State == string(supervise.StateReady)
+	betweenTurns := slices.ContainsFunc([]supervise.ClaimState{supervise.StateIdle, supervise.StateReady}, func(state supervise.ClaimState) bool {
+		return claimHeldIn(c, state, nil) || c.State == string(state)
+	})
 	return betweenTurns && (c.Pending == nil || c.Pending.ConfirmedAt != nil)
 }
 
@@ -35,7 +38,7 @@ func TestTheProofsWaitMatchesTheDeliverRoutesRefusal(t *testing.T) {
 
 	sh := dialShim(t, record.address, launch.BootToken)
 	testwait.Eventually(t, "the architect's hello to reach its machine", func() bool {
-		return d.claim(token).State == string(supervise.StateShimConnected)
+		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
 	})
 	readyClaim(t, d, rt, token)
 	own := sh.prompt()
@@ -43,7 +46,7 @@ func TestTheProofsWaitMatchesTheDeliverRoutesRefusal(t *testing.T) {
 		t.Fatalf("the daemon prompted the registered architect with %+v, want its own start task with its delivery id", own)
 	}
 	held := d.claim(token)
-	if (held.State != string(supervise.StateReady) && held.State != string(supervise.StateIdle)) ||
+	if !(claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)) ||
 		held.Pending == nil || held.Pending.ID != own.DeliveryID || held.Pending.ConfirmedAt != nil {
 		view, _ := json.Marshal(held)
 		t.Fatalf("the architect does not stand between turns holding its start task %s untaken, the premise of this test: %s", own.DeliveryID, view)
@@ -66,7 +69,7 @@ func TestTheProofsWaitMatchesTheDeliverRoutesRefusal(t *testing.T) {
 	sh.send(shimwire.Response{ID: own.ID, Command: shimwire.TypePrompt, Success: true})
 	sh.send(shimwire.AgentStart{})
 	testwait.Eventually(t, "the architect's turn on its start task to start", func() bool {
-		return d.claim(token).State == string(supervise.StateWorking)
+		return claimHeldIn(d.claim(token), supervise.StateWorking, nil)
 	})
 	sh.send(shimwire.AgentEnd{})
 	sh.send(shimwire.PromptResult{ID: own.ID, AgentInvoked: true})

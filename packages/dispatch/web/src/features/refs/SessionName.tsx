@@ -4,9 +4,11 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
+import { Icon } from "@legion/design/ui";
 import type { MouseEventHandler, ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import {
   focusVisibleRing,
@@ -21,7 +23,6 @@ import {
 } from "../../theme/shell-classes";
 import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
 import { buildAgentLivePath } from "./page-routes";
-import { relativeTimeLabel } from "./relative-time";
 import { WorkspaceLink } from "./WorkspaceLink";
 
 type SessionActor = Actor & { kind: "session" };
@@ -201,7 +202,9 @@ export function SessionAgentName({
         title={tooltips ? openLabel : undefined}
         to={to}
       >
-        <span aria-hidden="true">↗</span>
+        <span className="inline-flex align-text-bottom">
+          <Icon name="arrow-up-right" />
+        </span>
       </WorkspaceLink>
     );
   } else if (variant.kind === "static") {
@@ -229,17 +232,13 @@ export function SessionAgentName({
     >
       <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
       {named}
-      {variant.kind === "control" && attribution !== "" ? (
+      {attribution === "" ? null : (
         <span
           data-agent-attribution=""
           {...(fallbackMark === undefined ? undefined : page?.authorText)}
         >
           {attribution}
         </span>
-      ) : fallbackMark === undefined || attribution === "" ? (
-        attribution
-      ) : (
-        <span {...page?.authorText}>{attribution}</span>
       )}
       {liveLink}
     </span>

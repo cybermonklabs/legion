@@ -1,12 +1,9 @@
-/**
- */
-
 import { expect, jest, test } from "bun:test";
 import * as Y from "yjs";
 
 import { DOCUMENT_SETTLE_MS, keptEntries, watchDocument } from "../src/kept-text";
 import { type KeptRow, newFormKey } from "../src/pending-rows";
-import { paragraphText, serverWith, typeInto } from "./pending-fixture";
+import { browserDoc, paragraphText, serverWith, typeInto } from "./pending-fixture";
 
 const ARTIFACT = "kept-text-document";
 
@@ -37,12 +34,23 @@ function rowsOf(
       deletes: undefined,
       document: undefined,
       key: newFormKey(ARTIFACT, clientId, seq),
+      kind: undefined,
       login: undefined,
       parked: false,
       seq,
+      tabOnly: false,
       update,
     };
   });
+}
+
+function wholeCopyOf(server: Y.Doc, row: KeptRow | undefined): KeptRow {
+  if (row === undefined) throw new Error("a row to copy the document with");
+  return {
+    ...row,
+    kind: "recovery",
+    update: Y.mergeUpdates([Y.encodeStateAsUpdate(server), row.update]),
+  };
 }
 
 test("one client's consecutive rows are one entry, with its time range and the text they typed", () => {
@@ -65,7 +73,9 @@ test("one client's consecutive rows are one entry, with its time range and the t
         insertedText: " check the floor first",
         insertsText: true,
       },
+      tabOnly: false,
       to: 2_000,
+      wholeCopy: false,
     },
   ]);
 });
@@ -201,9 +211,11 @@ test("an entry of a million rows reads its time range without overflowing the ca
     deletes: undefined,
     document: undefined,
     key: newFormKey(ARTIFACT, 7, index + 1),
+    kind: undefined,
     login: undefined,
     parked: false,
     seq: index + 1,
+    tabOnly: false,
     update: empty,
   }));
 
@@ -258,6 +270,67 @@ test("an entry applies to a document that holds what its rows were typed against
   expect(paragraphText(current).toString()).toBe("shared");
 });
 
+test("a whole copy of another history does not apply and may hold the whole text, and an ordinary row whose client the document lacks still applies", () => {
+  const server = serverWith("shared", 100);
+  const [typed] = rowsOf(server, 7, [(browser) => typeInto(browser, " typed")]);
+  const copy = wholeCopyOf(server, typed);
+  if (typed === undefined) throw new Error("one row");
+  const open = browserDoc(9, server);
+  const rebuilt = browserDoc(9, serverWith("shared", 200));
+  const read = (rows: KeptRow[], current?: Y.Doc) =>
+    keptEntries(rows, current).map((entry) => [
+      entry.applies,
+      entry.wholeCopy,
+      entry.summary.insertedText,
+    ]);
+
+  expect(read([copy], rebuilt), "a rebuilt document").toEqual([[false, true, "shared typed"]]);
+  expect(read([copy]), "no document open").toEqual([[false, true, "shared typed"]]);
+  expect(read([copy], open), "the copy's own document").toEqual([[true, false, " typed"]]);
+  expect(read([typed], open), "an ordinary row").toEqual([[true, false, " typed"]]);
+});
+
+test("a refused edit and a whole copy that follow each other in one client are two entries", () => {
+  const server = serverWith("shared", 100);
+  const [refused, copied, later] = rowsOf(server, 7, [
+    (browser) => typeInto(browser, " refused"),
+    (browser) => typeInto(browser, " kept"),
+    (browser) => typeInto(browser, " later"),
+  ]);
+  if (refused === undefined || later === undefined) throw new Error("three rows");
+  const copy = wholeCopyOf(server, copied);
+
+  expect(keptEntries([refused, copy, later]).map((entry) => [entry.keys, entry.wholeCopy])).toEqual(
+    [
+      [[refused.key], false],
+      [[copy.key], true],
+      [[later.key], false],
+    ]
+  );
+});
+
+test("a stored row and a row of only this tab that builds on it are two entries, and the second applies once the document holds the first", () => {
+  const server = serverWith("shared", 100);
+  const [stored, ...unsaved] = rowsOf(server, 7, [
+    (browser) => typeInto(browser, " one"),
+    (browser) => typeInto(browser, " two"),
+    (browser) => typeInto(browser, " three"),
+  ]);
+  if (stored === undefined) throw new Error("three rows");
+  const rows = [stored, ...unsaved.map((row) => ({ ...row, tabOnly: true }))];
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+
+  expect(
+    keptEntries(rows, current).map((entry) => [entry.keys.length, entry.tabOnly, entry.applies])
+  ).toEqual([
+    [1, false, true],
+    [2, true, false],
+  ]);
+  Y.applyUpdate(current, stored.update);
+  expect(keptEntries(rows, current).map((entry) => entry.applies)).toEqual([false, true]);
+});
+
 test("an entry that applies past the diff's size limit is read from its saved edits alone", () => {
   const server = serverWith("a".repeat(12_000), 100);
   const rows = rowsOf(server, 7, [
@@ -277,6 +350,24 @@ test("an entry that applies past the diff's size limit is read from its saved ed
       entry.summary.deletesText,
     ])
   ).toEqual([[true, false, true]]);
+});
+
+test("a whole copy that applies past the diff's size limit still may hold the whole text", () => {
+  const server = serverWith("a".repeat(12_000), 100);
+  const [replaced] = rowsOf(server, 7, [
+    (browser) =>
+      browser.transact(() => {
+        paragraphText(browser).delete(0, 12_000);
+        paragraphText(browser).insert(0, "b".repeat(12_000));
+      }),
+  ]);
+
+  expect(
+    keptEntries([wholeCopyOf(server, replaced)], browserDoc(9, server)).map((entry) => [
+      entry.applies,
+      entry.wholeCopy,
+    ])
+  ).toEqual([[true, true]]);
 });
 
 test("an entry whose rows need an earlier entry's rows does not apply alone", () => {

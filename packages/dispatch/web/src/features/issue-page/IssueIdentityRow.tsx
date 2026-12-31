@@ -1,13 +1,14 @@
+import { CONTROL_CLEARANCE, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { pageHeaderControl } from "../../theme/classes";
 import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -24,10 +25,14 @@ export function IssueIdentityRow({
 }): ReactNode {
   const details = useMarginDrawer();
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-      <ShellNavigationButton className={pageHeaderControl} />
+    <div
+      className={`flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2 gap-y-1 ${CONTROL_CLEARANCE}`}
+    >
+      <PaletteScope name="page">
+        <ShellNavigationButton variant="secondary-small" />
+      </PaletteScope>
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-1 text-xs font-medium ${pageQuietText}`}
       >
         <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
           {project}
@@ -63,9 +68,8 @@ export function IssueIdentityRow({
       <IssueActionsMenu actions={actions} />
       <span className="flex-1" />
       {details === undefined ? null : (
-        <button
+        <PageButton
           aria-expanded={details.open}
-          className={pageHeaderControl}
           data-dd-action-name="Issue details"
           data-testid="issue-details-control"
           {...{ [DETAILS_ATTRIBUTE]: "" }}
@@ -75,11 +79,9 @@ export function IssueIdentityRow({
             details.setOpen(opening, "reader");
           }}
           onMouseDown={(event) => event.preventDefault()}
-          type="button"
-          {...pageChrome}
         >
           {CONTROL_LABELS.details}
-        </button>
+        </PageButton>
       )}
     </div>
   );

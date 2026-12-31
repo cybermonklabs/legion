@@ -77,7 +77,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	t.Cleanup(sup.stop)
 	token := mustClaimToken(t, issue, claim.RoleImplementer)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -87,8 +87,8 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err == nil {
 		t.Fatalf("the starts the leak check refused answered no error")
 	}
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("%s is %s, want it failed: its launch budget ran out on the refusals", token, got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("%s is %s, want it exhausted: its launch budget ran out on the refusals", token, got)
 	}
 
 	var leakCheckCause, lastStartFailure, failure, row string
@@ -130,7 +130,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	}
 
 	logged := logs.String()
-	for _, line := range []string{`"msg":"supervise: launch failed"`, `"msg":"supervise: claim failed"`, "the daemon could not read " + leakCheckSetting.Repository.String()} {
+	for _, line := range []string{`"msg":"supervise: launch failed"`, `"msg":"supervise: claim exhausted"`, "the daemon could not read " + leakCheckSetting.Repository.String()} {
 		if !strings.Contains(logged, line) {
 			t.Errorf("the log holds no %s; want the failure's lines with the read's cause:\n%s", line, logged)
 		}

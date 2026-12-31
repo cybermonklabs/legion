@@ -23,9 +23,15 @@ import (
 
 func readFixture[T any](t *testing.T, sub, name string) T {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", sub, name+".json"))
-	if err != nil {
-		t.Fatal(err)
+	var b []byte
+	if sub == "verdict-time" {
+		b = verdictFixtureData(t, name)
+	} else {
+		var err error
+		b, err = os.ReadFile(filepath.Join("testdata", sub, name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	var value T
 	if err := json.Unmarshal(b, &value); err != nil {
@@ -74,9 +80,9 @@ func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 		case "/repos/acme/widgets/actions/runs/101":
 			_ = json.NewEncoder(w).Encode(latest)
 		case "/repos/acme/widgets/actions/runs/101/attempts/1/jobs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": fixture.Jobs})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(fixture.Jobs), "jobs": fixture.Jobs})
 		case "/repos/acme/widgets/actions/runs/101/artifacts":
-			_ = json.NewEncoder(w).Encode(map[string]any{"artifacts": artifacts})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
 		default:
 			for i, name := range names {
 				if r.URL.Path == fmt.Sprintf("/repos/acme/widgets/actions/artifacts/%d/zip", 601+i) {
@@ -275,7 +281,9 @@ func TestLiveReadFailureIsUnknownAndItsRecordingReplaysUnknown(t *testing.T) {
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "failed.json")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"required-set", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
+	before := filepath.Join("testdata", "required-set", "profile-cutover.json")
+	args := []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--profile", "cutover", "--before", before, "--record", record}
+	if code := run(t.Context(), append(args, legionRequiredSetFlags()...), &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 	if _, err := os.Stat(record); err != nil {
@@ -290,6 +298,11 @@ func TestLiveReadFailureIsUnknownAndItsRecordingReplaysUnknown(t *testing.T) {
 
 func writerRepo(t *testing.T, times ...string) (string, []string) {
 	t.Helper()
+	return writerRepoFormat(t, "sha1", times...)
+}
+
+func writerRepoFormat(t *testing.T, format string, times ...string) (string, []string) {
+	t.Helper()
 	dir := t.TempDir()
 	git := func(at string, args ...string) string {
 		t.Helper()
@@ -301,7 +314,7 @@ func writerRepo(t *testing.T, times ...string) (string, []string) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	git("", "init", "-q", "-b", "main")
+	git("", "init", "-q", "-b", "main", "--object-format="+format)
 	var commits []string
 	for _, at := range times {
 		git(at, "commit", "-q", "--allow-empty", "-m", "merge at "+at)
@@ -311,7 +324,17 @@ func writerRepo(t *testing.T, times ...string) (string, []string) {
 }
 
 func TestWriterLiveRecordsWhatItReads(t *testing.T) {
-	dir, commits := writerRepo(t, "2026-12-07T10:00:00Z", "2026-12-08T22:00:00Z", "2026-12-08T23:30:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
+	writerLiveRecordsWhatItReads(t, "sha1", 40)
+}
+
+func TestWriterLiveRecordsWhatItReadsOfASHA256Repository(t *testing.T) {
+	writerLiveRecordsWhatItReads(t, "sha256", 64)
+}
+
+func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
+	t.Helper()
+	sha := func(prefix string) string { return strings.Repeat(prefix, digits/len(prefix)) }
+	dir, commits := writerRepoFormat(t, format, "2026-12-07T10:00:00Z", "2026-12-08T22:00:00Z", "2026-12-08T23:30:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
 	older, boundary, queued, merge, tip := commits[0], commits[1], commits[2], commits[3], commits[4]
 	head6, head7, head8, head10 := sha("a006"), sha("a007"), sha("a008"), sha("a010")
 	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
@@ -351,7 +374,11 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 				reads = append(reads, r.URL.Path)
 				mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
-				next := func() { w.Header().Set("Link", fmt.Sprintf(`<%s%s?page=2>; rel="next"`, "http://"+r.Host, r.URL.Path)) }
+				next := func() {
+					q := r.URL.Query()
+					q.Set("page", "2")
+					w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.Path, q.Encode()))
+				}
 				page := r.URL.Query().Get("page")
 				if strings.HasSuffix(r.URL.Path, "/check-runs") {
 					if q := r.URL.Query(); q.Get("check_name") != "merge-bot" || q.Get("app_id") != "5341240" || q.Get("filter") != "all" {
@@ -421,7 +448,7 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 						w.Header().Set("Link", link)
 						second := map[string]any{"id": 2, "before": older, "after": boundary, "timestamp": "2026-12-08T23:00:00Z", "activity_type": "pr_merge", "actor": bot}
 						if tc.name == "main-created" {
-							second = map[string]any{"id": 2, "before": strings.Repeat("0", 40), "after": boundary, "timestamp": "2026-12-08T23:00:00Z", "activity_type": "branch_creation", "actor": bot}
+							second = map[string]any{"id": 2, "before": sha("0"), "after": boundary, "timestamp": "2026-12-08T23:00:00Z", "activity_type": "branch_creation", "actor": bot}
 						}
 						_ = json.NewEncoder(w).Encode([]any{
 							map[string]any{"id": 3, "before": boundary, "after": queued, "timestamp": "2026-12-09T00:30:00Z", "activity_type": "pr_merge", "actor": bot},
@@ -446,22 +473,23 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 				case path == "/repos/acme/widgets/pulls" && page == "2":
 					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 10, "head": map[string]any{"sha": head10}}})
 				case path == "/repos/acme/widgets/commits/"+head6+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(60, "success", "2026-12-09T00:29:59Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(60, "success", "2026-12-09T00:29:59Z")}})
 				case path == "/repos/acme/widgets/commits/"+head7+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(70, "success", "2026-12-09T01:00:01Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(70, "success", "2026-12-09T01:00:01Z")}})
 				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "1":
 					next()
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(80, "failure", "2026-12-09T02:00:00Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(80, "failure", "2026-12-09T02:00:00Z")}})
 				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "2":
 					if tc.secondPage == "unreadable" {
 						http.Error(w, "unavailable", http.StatusServiceUnavailable)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(81, tc.secondPage, "2026-12-09T03:00:00Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(81, tc.secondPage, "2026-12-09T03:00:00Z")}})
 				case path == "/repos/acme/widgets/commits/"+head10+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 0, "check_runs": []any{}})
 				case path == "/repos/acme/widgets/rulesets/12331919":
-					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
+					admin := map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{admin}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
 				default:
 					t.Errorf("unexpected read %s", r.URL)
 					http.NotFound(w, r)

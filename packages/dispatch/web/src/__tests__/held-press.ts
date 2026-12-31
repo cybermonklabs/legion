@@ -1,8 +1,10 @@
 import { expect } from "bun:test";
+import { onlineManager } from "@tanstack/react-query";
 import { act, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { afterFrameAndTasks } from "./frames";
 
 export function focusedName(control: Element, name: string): string | undefined {
   return document.activeElement === control ? name : document.activeElement?.tagName;
@@ -38,10 +40,78 @@ export async function pressHeld(
   }
 }
 
+export async function pressWithoutConnection(
+  user: UserEvent,
+  pressed: HTMLElement,
+  name: string,
+  presses = 1
+): Promise<void> {
+  const online = onlineManager.isOnline();
+  try {
+    act(() => {
+      pressed.focus();
+      onlineManager.setOnline(false);
+    });
+    for (let press = 1; press <= presses; press += 1) {
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(focusedName(pressed, name) ?? "nothing").toBe(name);
+    }
+  } finally {
+    await act(async () => onlineManager.setOnline(online));
+  }
+}
+
+export async function tabComesBackTo(user: UserEvent, control: HTMLElement): Promise<boolean> {
+  act(() => control.focus());
+  if (document.activeElement !== control) throw new Error("The control did not take the focus");
+  await user.tab();
+  if (document.activeElement === control) throw new Error("Tab did not leave the control");
+  await user.tab({ shift: true });
+  return document.activeElement === control;
+}
+
 export function heldNotDisabled(
   control: Element & { readonly disabled: boolean },
   name: string
 ): boolean {
   if (control.disabled) throw new Error(`${name} is disabled, not held`);
   return control.getAttribute("aria-disabled") === "true";
+}
+
+export const SECOND_PRESSES = [
+  "in the same tick",
+  "while the first is out",
+  "as a key repeat",
+] as const;
+
+export async function pressSendTwice(
+  user: UserEvent,
+  target: HTMLElement,
+  second: (typeof SECOND_PRESSES)[number],
+  sent: () => number
+): Promise<void> {
+  const send = { bubbles: true, cancelable: true, code: "Enter", ctrlKey: true, key: "Enter" };
+  if (second === "in the same tick") {
+    act(() => {
+      target.dispatchEvent(new KeyboardEvent("keydown", send));
+      target.dispatchEvent(new KeyboardEvent("keydown", send));
+    });
+  } else if (second === "while the first is out") {
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(sent()).toBe(1));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+  } else {
+    await user.keyboard("{Control>}{Enter>}");
+    await waitFor(() => expect(sent()).toBe(1));
+    act(() => {
+      (document.activeElement ?? target).dispatchEvent(
+        new KeyboardEvent("keydown", { ...send, repeat: true })
+      );
+    });
+    await user.keyboard("{/Enter}{/Control}");
+  }
+  await act(async () => {
+    await new Promise((settle) => setTimeout(settle, 50));
+  });
 }

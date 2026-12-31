@@ -169,7 +169,7 @@ function renderControl(
     design_gates: [],
     open_asks: [],
     progress: { tasks: null, children: null },
-    referenced_by_count: 0,
+    referenced_by_count: null,
   });
   queryClient.setQueryData(listKey, [
     { ...summary, repo: own.repo, resolved_repo: own.resolvedRepo },

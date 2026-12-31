@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // graphWriter is who the node and tuple store records as the writer of what a batch delivered.
@@ -18,10 +18,13 @@ import (
 // nobody's act, as the schema seed's writer is the seed (migration 20261109051232).
 var graphWriter = model.Actor{Kind: "system", ID: "dispatch-outbox"}
 
+// graphWrite is what a record states about the store. batched are the deliveries that rest on a fast
+// batch's answer, which the record states only as it takes that answer (recordBatch).
 type graphWrite struct {
-	nodes  []graphstore.Node
-	tuples []graphstore.Tuple
-	claims []graphstore.Claim
+	nodes   []graphstore.Node
+	tuples  []graphstore.Tuple
+	batched []graphstore.Tuple
+	claims  []graphstore.Claim
 }
 
 // resolvedRole is a role of a batch as its resolution left it: the event that first routed to it
@@ -121,12 +124,16 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 			if dest.role == "" || dest.forward == nil {
 				continue
 			}
-			if _, held := roles[dest.role]; held {
-				continue
+			holder, at, resolved := resolvedHolder(dest.forward)
+			known, held := roles[dest.role]
+			switch {
+			case !held:
+				roles[dest.role] = resolvedRole{event: cause, holder: holder, resolved: resolved, resolvedAt: at}
+				roleOrder = append(roleOrder, dest.role)
+			case resolved && at.After(known.resolvedAt):
+				known.holder, known.resolved, known.resolvedAt = holder, true, at
+				roles[dest.role] = known
 			}
-			holder, resolved := resolvedHolder(dest.forward)
-			roles[dest.role] = resolvedRole{event: cause, holder: holder, resolved: resolved, resolvedAt: dest.forward.resolvedAt}
-			roleOrder = append(roleOrder, dest.role)
 		}
 		kind, id, delivers := deliveredItem(event.event)
 		for _, subject := range event.outcome.reached {
@@ -137,8 +144,13 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 			// The tuple alone: this destination was reached over the bus, so no projected table
 			// holds it and the node is not this writer's to make (R19). The far end is an
 			// address, which R1 lets a tuple point at whether a node stands there yet or not.
-			if delivers {
-				write.tuples = append(write.tuples, deliveredTo(kind, id, toKind, toID, at, cause))
+			if !delivers {
+				continue
+			}
+			if tuple := deliveredTo(kind, id, toKind, toID, at, cause); slices.Contains(event.outcome.batched, subject) {
+				write.batched = append(write.batched, tuple)
+			} else {
+				write.tuples = append(write.tuples, tuple)
 			}
 		}
 		if comment, session, sent := mentionReached(event.event); sent {
@@ -214,25 +226,33 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 	write.nodes = slices.DeleteFunc(write.nodes, func(n graphstore.Node) bool {
 		return !graphstore.AddressFits(n.ID)
 	})
-	write.tuples = slices.DeleteFunc(write.tuples, func(t graphstore.Tuple) bool {
+	unfit := func(t graphstore.Tuple) bool {
 		return !graphstore.AddressFits(t.FromID) ||
 			(t.ToKind != graphstore.KindValue && !graphstore.AddressFits(t.ToID))
-	})
+	}
+	write.tuples, write.batched = slices.DeleteFunc(write.tuples, unfit), slices.DeleteFunc(write.batched, unfit)
 	write.claims = slices.DeleteFunc(write.claims, func(c graphstore.Claim) bool {
 		return !graphstore.AddressFits(c.FromID) || (c.ToID != "" && !graphstore.AddressFits(c.ToID))
 	})
 	return write
 }
 
-// resolvedHolder is the session a role's forward says holds it now, and whether the resolution
-// reached the claim at all. A read that failed (heldStateUnresolved) reached none, and the store
-// is told nothing rather than that the role is unclaimed; a holder that is not answering holds
-// its claim still, which is the holder the forward carries.
-func resolvedHolder(forward *roleForward) (string, bool) {
+// resolvedHolder is the session a role's forward says holds it now, when that was read, and whether
+// the resolution reached the claim at all. The role service's answer names the session that has the
+// copy, which outranks the earlier read; an answer that names none says nothing about the holder. A
+// read that failed (heldStateUnresolved) reached none, and the store is told nothing rather than that
+// the role is unclaimed; a holder that is not answering holds its claim still, which is the holder the
+// forward carries.
+func resolvedHolder(forward *roleForward) (string, time.Time, bool) {
 	if forward.heldState == heldStateUnresolved {
-		return "", false
+		return "", forward.resolvedAt, false
 	}
-	return forward.holder, true
+	if forward.service != nil {
+		if answered := forward.service.answered.Load(); answered != nil && answered.Holder != "" {
+			return answered.Holder, answered.at, true
+		}
+	}
+	return forward.holder, forward.resolvedAt, true
 }
 
 // addressedRoles are the roles an event addresses by its payload, whether or not the batch routes
@@ -251,17 +271,18 @@ func addressedRoles(event model.Event) []string {
 	}
 	switch event.Type {
 	case "issue.created", "issue.updated", "issue.closed":
-		add(payloadString(event.Payload, "route"))
+		issue, _ := issueOf(event)
+		add(textOf(issue.Route))
 	case "message.created", "message.answered":
-		add(payloadString(event.Payload, "target"))
+		message, _ := messageOf(event)
+		add(textOf(message.Target))
 	case "comment.created", "comment.edited":
-		values, _ := event.Payload.(map[string]any)
-		mentions, _ := values["mentions"].([]any)
-		for _, mention := range mentions {
-			add(payloadString(mention, "target"))
+		comment, _ := commentOf(event)
+		for _, mention := range comment.Mentions {
+			add(mention.Target)
 		}
 	case "ask.answered":
-		for _, target := range payloadStrings(event.Payload, "named_targets") {
+		for _, target := range namedTargets(event) {
 			add(target)
 		}
 	}
@@ -288,15 +309,12 @@ func partOf(fromKind, fromID, toKind, toID string, at time.Time, event int64) gr
 	}
 }
 
-// nodeOfSubject is the node of the store a destination's subject reaches: the session an agent
-// subject names, or the role a role topic names. An owner's topic family reaches whoever
-// subscribed to it, whom nothing records, so it reaches no node.
 func nodeOfSubject(subject string) (kind, id string, ok bool) {
-	if session, found := strings.CutPrefix(subject, contracts.AgentTopicPrefix); found {
-		return graphstore.KindSession, session, session != ""
+	if session, found := subjectnames.AgentSession(subject); found {
+		return graphstore.KindSession, session, true
 	}
-	if role, found := strings.CutPrefix(subject, contracts.RoleTopicPrefix); found {
-		return graphstore.KindRole, role, role != ""
+	if role, found := subjectnames.RoleClaim(subject); found {
+		return graphstore.KindRole, role, true
 	}
 	return "", "", false
 }
@@ -310,8 +328,8 @@ func deliveredItem(event model.Event) (kind, id string, ok bool) {
 	if !strings.HasPrefix(event.Type, "comment.") {
 		return "", "", false
 	}
-	id = payloadString(event.Payload, "id")
-	return graphstore.KindComment, id, id != ""
+	about, _ := commentOf(event)
+	return graphstore.KindComment, about.ID, about.ID != ""
 }
 
 // mentionReached is the delivery a comment.delivery receipt states: the comment its attempt
@@ -324,12 +342,12 @@ func deliveredItem(event model.Event) (kind, id string, ok bool) {
 // attempt to answered states nothing new. The session is trimmed as graphstore.QueueReached
 // trims it, so the tuple points at the node that settle made.
 func mentionReached(event model.Event) (comment, session string, ok bool) {
-	if event.Type != "comment.delivery" || !model.DeliveryTaken(payloadString(event.Payload, "state")) {
+	receipt, err := model.CommentDeliveryEvent.Payload(event)
+	if err != nil || !model.DeliveryTaken(receipt.State) {
 		return "", "", false
 	}
-	comment = payloadString(event.Payload, "comment_id")
-	session = strings.TrimSpace(payloadString(event.Payload, "session_id"))
-	return comment, session, comment != "" && session != ""
+	session = strings.TrimSpace(textOf(receipt.SessionID))
+	return receipt.CommentID, session, receipt.CommentID != "" && session != ""
 }
 
 // sessionsInARole are the sessions the mention receipts among events reached, the attempts the

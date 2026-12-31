@@ -10,6 +10,7 @@ import {
 import { bootLegionClaim, claimStepRecord } from "@legion/pi-shared/legion-claim-core";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { registerRetryBudgetMs } from "@legion/pi-shared/register-retry-budget";
 import { claimEnvoyRole, onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
 import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
@@ -24,6 +25,7 @@ const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 export interface ClaimSession {
   readonly bootstrap: (context: SessionContext) => Promise<void>;
   readonly capability: (sessionID: string) => ClaimCapability | undefined;
+  readonly registered: () => Pick<ClaimCapability, "issue" | "sessionID"> | undefined;
   readonly firstTurnStarted: () => void;
   readonly stop: () => void;
 }
@@ -46,6 +48,7 @@ export function createClaimSession(
   deps: HostStopExit & {
     readonly daemon: () => LegionDaemonClient;
     readonly startShutdown?: () => Promise<void> | undefined;
+    readonly replayTaskReports?: (sessionID: string, signal: AbortSignal) => void;
     readonly persistedTranscript: (
       context: SessionContext
     ) => Promise<{ readonly sessionFile: string; readonly agentId: string }>;
@@ -63,9 +66,13 @@ export function createClaimSession(
     bootToken: string,
     daemon: LegionDaemonClient
   ): Promise<void> => {
+    const replayTaskReports = (): void => {
+      if (!stopped.signal.aborted && context.sessionManager.getSessionId() === sessionID) {
+        deps.replayTaskReports?.(sessionID, stopped.signal);
+      }
+    };
     const { sessionFile, agentId } = await deps.persistedTranscript(context);
     recordBootstrappedSession(sessionFile);
-    const retryState = { conditioned: false, legacy: false };
     await bootLegionClaim({
       daemon,
       registration: {
@@ -82,7 +89,7 @@ export function createClaimSession(
       setCapability: (registered) => {
         capability = registered;
       },
-      claimRole: async (role, replaces) => {
+      claimRole: async (role, replaces, retryState) => {
         try {
           await claimEnvoyRole(sessionID, role, context, replaces, retryState);
         } catch (error) {
@@ -96,8 +103,15 @@ export function createClaimSession(
       },
       firstTurnBoundMs: claimFirstTurnBoundMs(process.env, logger),
       roleClaimRetryFirstDelayMs: roleClaimRetryFirstDelayMs(process.env, logger),
+      registerRetryBudgetMs: registerRetryBudgetMs(process.env, logger),
       recordClaimStep: claimStepRecord(process.env),
-      onRoleRegained: onEnvoyRoleRegained,
+      onRoleRegained: (listener) => {
+        onEnvoyRoleRegained(async (role, reason) => {
+          await listener(role, reason);
+          if (role === capability?.claimToken) replayTaskReports();
+        });
+        replayTaskReports();
+      },
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
       stopping: "exiting so the daemon launches it again",
@@ -134,6 +148,10 @@ export function createClaimSession(
   return {
     bootstrap,
     capability: (sessionID) => (capability?.sessionID === sessionID ? capability : undefined),
+    registered: () => {
+      if (capability === undefined) return undefined;
+      return { issue: capability.issue, sessionID: capability.sessionID };
+    },
     firstTurnStarted: () => {
       turnStarted = true;
       reportFirstTurn?.();

@@ -52,6 +52,7 @@ type FetchRequest struct {
 	Log           func(line string)
 	Clock         Clock
 	Bound         time.Duration
+	Resumed       func(tip string)
 }
 
 type CacheStream struct {
@@ -125,6 +126,7 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 	}
 	var report StreamReport
 	if err := report.fromCache(ctx, run, stream, gitDir); err != nil {
+		err = withoutToken{err, stream.Token}
 		if report.Source == "" {
 			return StreamReport{}, err
 		}
@@ -146,7 +148,7 @@ func (r *StreamReport) fromCache(ctx context.Context, run Runner, stream CacheSt
 	if ctx.Err() != nil {
 		return fmt.Errorf("the fill ended as it filled the clone from the repository cache %s's bucket (%s): %w", stream.URL, failure.Error(), ctx.Err())
 	}
-	r.Source, r.TarReason = SourceTar, failure.Error()
+	r.Source, r.TarReason = SourceTar, scrubToken(failure.Error(), stream.Token)
 	stream.Steps.Begin("cache-transfer")
 	if err := held.restore(); err != nil {
 		return fmt.Errorf("remove what the repository cache's bucket filled %s with: %w", gitDir, err)
@@ -157,7 +159,7 @@ func (r *StreamReport) fromCache(ctx context.Context, run Runner, stream CacheSt
 	if err == nil {
 		r.VouchedHistory, r.VouchMissed, err = verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, verifying.Add(stream.bound()), "cache stream's", stream.bound(), true, vouched)
 		if r.VouchMissed != "" {
-			r.VouchMissed = vouched + " vouched for, the clone holds " + r.VouchMissed
+			r.VouchMissed = scrubToken(vouched+" vouched for, the clone holds "+r.VouchMissed, stream.Token)
 		}
 	}
 	if err != nil {
@@ -245,6 +247,14 @@ type outsideVolume struct{ err error }
 func (e outsideVolume) Error() string   { return e.err.Error() }
 func (e outsideVolume) Unwrap() []error { return []error{e.err, ErrOutsideVolume} }
 
+type withoutToken struct {
+	err   error
+	token string
+}
+
+func (e withoutToken) Error() string { return scrubToken(e.err.Error(), e.token) }
+func (e withoutToken) Unwrap() error { return e.err }
+
 func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	cache, err := CacheRepository(request.Root, request.Repo)
 	if err != nil {
@@ -295,14 +305,7 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 			return err
 		}
 		if present {
-			if _, err := fetchDefaultBranch(ctx, run, request, cache, listed, held, deadline, false); err != nil {
-				return err
-			}
-			fetched, err := repositoryRefs(ctx, run, cache)
-			if err != nil {
-				return err
-			}
-			if err := followHead(ctx, run, request, cache, fetched, held, deadline); err != nil {
+			if err := refreshCache(ctx, run, request, cache, listed, held, deadline); err != nil {
 				return err
 			}
 			return credential.remove()
@@ -313,7 +316,13 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	if err != nil {
 		return err
 	}
+	keep := false
 	defer func() {
+		if keep {
+			if err := keepDownload(staging, cache, request.Log); err != nil {
+				request.Log(fmt.Sprintf("could not keep the download in %s: %s", staging, flatLine(err)))
+			}
+		}
 		_ = rolefile.RemoveTree(staging)
 	}()
 	deadline := request.Clock.Now().Add(request.bound())
@@ -330,17 +339,49 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	if err := cacheConfiguration(ctx, run, staging); err != nil {
 		return err
 	}
+	resumed, err := fillFromKeptDownload(ctx, run, request, staging, cache, *listing)
+	if err != nil {
+		keep = errors.Is(err, errCutByBound) || ctx.Err() != nil
+		return err
+	}
+	if resumed != "" {
+		if err := landClone(staging, cache); err != nil {
+			return err
+		}
+		if request.Resumed != nil {
+			request.Resumed(resumed)
+		}
+		if err := refreshCache(ctx, run, request, cache, *listing, held, request.Clock.Now().Add(request.bound())); err != nil {
+			return err
+		}
+		return credential.remove()
+	}
+	if err := recordDownloadTip(staging, listing.Head, listing.HeadID); err != nil {
+		return err
+	}
 	target, err := fetchDefaultBranch(ctx, run, request, staging, *listing, held, deadline, true)
 	if err != nil {
+		keep = errors.Is(err, errCutByBound) || ctx.Err() != nil
 		return err
 	}
 	if _, err := CacheGit(ctx, run, staging, "symbolic-ref", "HEAD", target); err != nil {
 		return err
 	}
-	if err := os.Rename(staging, cache); err != nil {
-		return fmt.Errorf("move the fetched repository into the cache at %s: %w", cache, err)
+	if err := landClone(staging, cache); err != nil {
+		return err
 	}
 	return credential.remove()
+}
+
+func refreshCache(ctx context.Context, run Runner, request FetchRequest, cache string, listed remoteListing, held *fetchCredential, deadline time.Time) error {
+	if _, err := fetchDefaultBranch(ctx, run, request, cache, listed, held, deadline, false); err != nil {
+		return err
+	}
+	fetched, err := repositoryRefs(ctx, run, cache)
+	if err != nil {
+		return err
+	}
+	return followHead(ctx, run, request, cache, fetched, held, deadline)
 }
 
 func cacheInListedFormat(ctx context.Context, run Runner, request FetchRequest, gitDir string, listing remoteListing) (bool, error) {
@@ -441,17 +482,8 @@ func (l remoteListing) Format() (string, bool) {
 		}
 		id = ref
 	}
-	return objectFormatOf(id)
-}
-
-func objectFormatOf(id string) (string, bool) {
-	switch len(id) {
-	case 40:
-		return "sha1", true
-	case 64:
-		return "sha256", true
-	}
-	return "", false
+	format := commitid.FormatName(id)
+	return format, format != ""
 }
 
 func (l remoteListing) objectFormatArgs() []string {
@@ -910,6 +942,9 @@ func stageBeside(destination string, log func(string)) (string, error) {
 			continue
 		}
 		left := filepath.Join(parent, name)
+		if err := keepDownload(left, destination, log); err != nil {
+			log(fmt.Sprintf("could not keep the download in %s: %s", left, flatLine(err)))
+		}
 		if err := rolefile.RemoveTree(left); err != nil {
 			return "", fmt.Errorf("remove the clone an earlier fetch left at %s: %w", left, err)
 		}
@@ -953,7 +988,7 @@ func transferWithRetries(ctx context.Context, run Runner, request FetchRequest, 
 			return Result{}, fmt.Errorf("%s attempt %d: %w", transfer.verb, attempt, err)
 		}
 		result, runErr := runCommandTimeout(ctx, run, transfer.argv, held.env, transfer.dir, deadline.Sub(now))
-		result.Stderr = held.scrub(result.Stderr)
+		result.Stdout, result.Stderr = held.scrub(result.Stdout), held.scrub(result.Stderr)
 		_, failed := checkedResult(transfer.argv, result, runErr)
 		if failed == nil {
 			return result, nil
@@ -962,6 +997,9 @@ func transferWithRetries(ctx context.Context, run Runner, request FetchRequest, 
 			failed = OutsideVolume(failed)
 		}
 		if runErr != nil || !transientCloneFailure(result) {
+			if runErr == nil && result.TimedOut {
+				return Result{}, cutByBound{failed}
+			}
 			return Result{}, failed
 		}
 		if attempt > len(fetchBackoff) {
@@ -983,6 +1021,37 @@ func transferWithRetries(ctx context.Context, run Runner, request FetchRequest, 
 		}
 		if now = request.Clock.Now(); !now.Before(deadline) {
 			return Result{}, fmt.Errorf("%w\n%s attempt %d failed, and its retry after the %s wait would start past the fetch's %s bound", failed, transfer.verb, attempt, wait, request.bound())
+		}
+	}
+}
+
+type transientRetries struct {
+	verb     string
+	clock    Clock
+	log      func(string)
+	deadline time.Time
+}
+
+func (r transientRetries) run(ctx context.Context, attempt func() (Result, error)) error {
+	for n := 1; ; n++ {
+		result, failed := attempt()
+		if failed == nil || !transientCloneFailure(result) {
+			return failed
+		}
+		if n > len(fetchBackoff) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and a %s is retried at most %d times", failed, r.verb, n, r.verb, len(fetchBackoff))
+		}
+		wait := fetchBackoff[n-1]
+		if !r.clock.Now().Add(wait).Before(r.deadline) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and a retry in %s would start past its deadline, %s", failed, r.verb, n, wait, r.deadline.Format(time.RFC3339))
+		}
+		r.log(fmt.Sprintf("%s attempt %d failed; retrying in %s: %s", r.verb, n, wait,
+			strings.ReplaceAll(strings.TrimSpace(result.Stderr), "\n", " | ")))
+		if err := r.clock.Sleep(ctx, wait); err != nil {
+			return fmt.Errorf("%w\nthe wait before %s attempt %d ended: %w", failed, r.verb, n+1, err)
+		}
+		if !r.clock.Now().Before(r.deadline) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and its retry after the %s wait would start past its deadline, %s", failed, r.verb, n, wait, r.deadline.Format(time.RFC3339))
 		}
 	}
 }
@@ -1014,7 +1083,7 @@ func (c *fetchCredential) renew() error {
 
 func (c *fetchCredential) scrub(text string) string {
 	for _, token := range c.held {
-		text = strings.ReplaceAll(text, token, "***")
+		text = scrubToken(text, token)
 	}
 	return text
 }
@@ -1056,6 +1125,7 @@ var streamCuts = []string{
 	"early EOF",
 	"unexpected disconnect while reading sideband packet",
 	"the remote end hung up unexpectedly",
+	"protocol error: bad pack header",
 }
 
 func transientCloneFailure(result Result) bool {
@@ -1080,18 +1150,16 @@ func transientStatus(status string) bool {
 var gitHubRefusals = []string{"Authentication failed", "Repository not found"}
 
 func outsideVolumeFailure(result Result) bool {
-	if result.TimedOut {
+	return result.TimedOut || result.ExitCode == gitFatalExit && gitOriginFailure(result.Stderr)
+}
+
+func gitOriginFailure(stderr string) bool {
+	if containsAny(stderr, gitHubRefusals) {
 		return true
 	}
-	if result.ExitCode != gitFatalExit {
-		return false
-	}
-	if containsAny(result.Stderr, gitHubRefusals) {
-		return true
-	}
-	cause := causeLine.FindStringSubmatch(result.Stderr)
+	cause := causeLine.FindStringSubmatch(stderr)
 	if cause == nil {
-		return containsAny(result.Stderr, streamCuts)
+		return containsAny(stderr, streamCuts)
 	}
 	return statusFailure.MatchString(cause[1]) || containsAny(cause[1], curlNetworkFailures)
 }

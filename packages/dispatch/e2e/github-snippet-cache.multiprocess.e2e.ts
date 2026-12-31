@@ -40,7 +40,7 @@ import {
   authorizationRevoked,
   failApplicationUntilReleased,
   installationEvent,
-  intakeConsumers,
+  intakeConsumer,
   notificationBlackout,
   postDelivery,
   reconnectListeners,
@@ -460,7 +460,10 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
   const query = { blob: blobOf("main", source.paths[0]), from: 10, to: 12 };
   const claimed = await holdFakeGithub({ kind: "repository", limit: 1, repo: source.repo });
   try {
-    const held = readSnippet(page.context(), source.repo, query, { process: "a" });
+    const held = readSnippet(page.context(), source.repo, query, {
+      process: "a",
+      version: 1,
+    });
     await expect.poll(() => claimed.arrived(), "Dispatch A's claimed read at GitHub").toBe(1);
     await ageGithubState({ kind: "read_claim", repository: source.repo });
     const moved = { ".dispatch/architecture/moved.md": "main moved on" };
@@ -501,15 +504,12 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
   }
 });
 
-async function validityAcrossHits(
-  context: BrowserContext,
-  source: Source,
-  version: 1 | 2,
-  apart: number
-) {
+const pastTheSameMillisecond = 10;
+
+async function validityAcrossHits(context: BrowserContext, source: Source, version: 1 | 2) {
   const query = { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 };
   const first = await readThroughBoth(context, source.repo, query, version);
-  await sleep(apart);
+  await sleep(pastTheSameMillisecond);
   const second = await readThroughBoth(context, source.repo, query, version);
   return {
     first: first.map((read) => read.validityMs ?? -1),
@@ -548,7 +548,7 @@ test("visibility expires at twenty-four hours with and without event coverage", 
     });
     const decided = await githubAuthority({ kind: "visibility", repository: source.repo });
     const before = await previewCounter(source.repo);
-    const hits = await validityAcrossHits(page.context(), source, version, 1_500);
+    const hits = await validityAcrossHits(page.context(), source, version);
     for (const validity of [...hits.first, ...hits.second]) {
       expect(
         validity,
@@ -627,7 +627,7 @@ test("private proof expires at one hour or earlier token expiry", async ({ page 
       repository: source.repo,
     });
     const before = await previewCounter(source.repo);
-    const hits = await validityAcrossHits(page.context(), source, version, 1_500);
+    const hits = await validityAcrossHits(page.context(), source, version);
     expect(
       Math.max(...hits.second),
       "the proof's validity after a second hit, which counts down"
@@ -838,12 +838,12 @@ test("browser gets only remaining lifetime", async ({ page }) => {
 
 function answerThrough(route: Route, version: 1 | 2) {
   const url = new URL(route.request().url());
-  if (version === 2) url.pathname = url.pathname.replace(/^\/api\/v1\//, "/api/v2/");
+  if (version === 1) url.pathname = url.pathname.replace(/^\/api\/v2\//, "/api/v1/");
   return route.fetch({ url: url.href });
 }
 
 async function readThrough(page: Page, repo: string, version: 1 | 2): Promise<void> {
-  if (version === 2) {
+  if (version === 1) {
     await page.route(
       (url) => url.pathname.endsWith(`/repositories/${repo}/snippet`),
       async (route) => route.fulfill({ response: await answerThrough(route, version) })
@@ -1232,7 +1232,7 @@ async function disconnectListener(
     locked = true;
     await sql(
       `create function ${gate}() returns event_trigger language plpgsql as $$ begin ` +
-        "if current_setting('application_name') not like 'dispatch-%' then " +
+        "if current_setting('application_name') !~ '^dispatch-|-github-graphql-' then " +
         "perform set_config('lock_timeout', '30s', true); " +
         `perform pg_advisory_lock_shared(${key}); perform pg_advisory_unlock_shared(${key}); ` +
         "end if; end $$",
@@ -1316,7 +1316,7 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
       const bobCounter = await previewCounter(bobSource.repo);
       const appCounter = await previewCounter(publicSource.repo);
       const before = await fakeGithubOAuth();
-      const lines = await bothLines(page.context(), aliceSource, 1);
+      const lines = await bothLines(page.context(), aliceSource, 2);
       const aliceArrivals = (await counter.reads()).filter((read) => read.user_id === alice.id);
       expect(aliceArrivals.length, "requests made for Alice's proof").toBeGreaterThan(0);
       const answered = aliceArrivals.some((read) => read.outcome === "answered");
@@ -2006,7 +2006,7 @@ test("missed notification and reconnect use durable invalidation", async ({ page
       .toBe(true);
     const [connected, target] = listeners;
     if (connected === undefined || target === undefined) throw new Error("two listeners");
-    await Promise.all(Array.from({ length: 4 }, () => bothLines(page.context(), source, 1)));
+    await Promise.all(Array.from({ length: 4 }, () => bothLines(page.context(), source, 2)));
     const generation = await githubAuthority({ kind: "generation", repository: source.repo });
     const outage = await disconnectListener(target, connected);
     try {
@@ -2274,17 +2274,17 @@ test("failed durable application is retried before acknowledgement", async ({ pa
         timeout: 60_000,
       })
       .toBeGreaterThan(0);
-    for (const info of await intakeConsumers(nc, stored.stream, subject)) {
-      expect(
-        info.ack_floor.stream_seq,
-        `${info.name}'s acknowledgment while the write fails`
-      ).toBeLessThan(stored.seq);
-    }
+    const failing = await intakeConsumer(nc, stored.stream, subject);
+    expect(
+      failing.ack_floor.stream_seq,
+      `${failing.name}'s acknowledgment while the write fails`
+    ).toBeLessThan(stored.seq);
     expect(await appliedEffects(delivery), "effects of the delivery while its write fails").toBe(0);
 
-    const beforeRestart = await failure.attempts();
+    let attemptsAtLastStop = 0;
     for (const target of ["a", "b"] as const) {
       await stopProcess(target);
+      attemptsAtLastStop = await failure.attempts();
       await startProcess(target);
     }
     await expect
@@ -2292,13 +2292,12 @@ test("failed durable application is retried before acknowledgement", async ({ pa
         message: "durable writes the redelivery reached after both restarts",
         timeout: 120_000,
       })
-      .toBeGreaterThan(beforeRestart);
-    for (const info of await intakeConsumers(nc, stored.stream, subject)) {
-      expect(
-        info.ack_floor.stream_seq,
-        `${info.name}'s acknowledgment after the restarts`
-      ).toBeLessThan(stored.seq);
-    }
+      .toBeGreaterThan(attemptsAtLastStop);
+    const restarted = await intakeConsumer(nc, stored.stream, subject);
+    expect(
+      restarted.ack_floor.stream_seq,
+      `${restarted.name}'s acknowledgment after the restarts`
+    ).toBeLessThan(stored.seq);
     expect(
       await appliedEffects(delivery),
       "effects of the delivery while its write still fails"

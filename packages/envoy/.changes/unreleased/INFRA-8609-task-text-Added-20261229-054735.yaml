@@ -1,0 +1,10 @@
+kind: Added
+body: >-
+  Dispatch can keep the text of a task with its launch. The executing daemon sends it in `task_text`
+  of a launch confirmation, with the plan and the review inputs that it was written from. The bound
+  worker reads it with `POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text`, and
+  Dispatch records the time of the first read. A saved text never changes, and each later
+  confirmation answers it. A launch with no saved text answers 404 `TASK_TEXT_NOT_FOUND`.
+time: 2026-12-29T05:47:35Z
+custom:
+  Issue: INFRA-8609

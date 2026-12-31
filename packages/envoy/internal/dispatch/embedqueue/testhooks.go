@@ -1,10 +1,45 @@
+//go:build testhooks
+
 package embedqueue
 
 import (
+	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+type depsHooks struct {
+	beforeCoverageWait func(awaitingAnswer bool)
+	beforeScanWait     func(at time.Time, ok bool)
+	beforeScanRest     func()
+}
+
+func (h depsHooks) runBeforeCoverageWait(err error, answered <-chan struct{}) {
+	if h.beforeCoverageWait == nil || err != nil {
+		return
+	}
+	select {
+	case <-answered:
+	default:
+		h.beforeCoverageWait(answered != nil)
+	}
+}
+
+func (h depsHooks) wokenHooks() duty.WokenHooks {
+	return duty.WokenHooks{Waiting: h.beforeScanWait, Idle: h.beforeScanRest}
+}
+
+type countsHooks struct {
+	afterRecountInputsLocked func()
+}
+
+func (h countsHooks) runAfterRecountInputsLocked() {
+	if h.afterRecountInputsLocked != nil {
+		h.afterRecountInputsLocked()
+	}
+}
 
 func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	healthy := coverageStatementTimeout
@@ -12,21 +47,33 @@ func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	return func() { coverageStatementTimeout = healthy }
 }
 
-func ShortenCoverageFillTimeoutForTest(timeout time.Duration) {
-	coverageFillTimeout = timeout
-}
-
-func ShortenCoverageBackoffForTest(d time.Duration) {
-	coverageFirstBackoff = d
-}
-
-func FailCoverageFillsForTest(failures int) {
-	coverageFillFailures.Store(int64(failures))
-}
-
 func (d Deps) PaceIntervalForTest() time.Duration {
 	if d.pace == nil {
 		return 0
 	}
 	return d.pace.Interval()
+}
+
+func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocked, throttled bool, err error) {
+	if ready, err := deps.batchReady(ctx); err != nil || !ready {
+		return 0, 0, false, false, err
+	}
+	rows, _, err := scanPending(ctx, deps, nil, scanStart)
+	if err == nil {
+		rows, err = withoutHeldOwners(ctx, deps, rows)
+	}
+	if err != nil {
+		return 0, 0, false, false, err
+	}
+	rows, settled, err := settleStored(ctx, deps, rows)
+	if err != nil {
+		return 0, 0, false, false, err
+	}
+	succeeded, failed, blocked, throttled, err = processRows(ctx, deps, rows)
+	return settled + succeeded, failed, blocked, throttled, err
+}
+
+func Cover(ctx context.Context, deps Deps) error {
+	_, err := coverPass(ctx, deps)
+	return err
 }

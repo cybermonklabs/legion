@@ -11,6 +11,7 @@ job_ttl=3600
 workload_wait=600
 pod_wait=600
 verdict_wait=1800
+log_reads=6
 follow_tries=20
 
 namespace_file=/var/run/secrets/kubernetes.io/serviceaccount/namespace
@@ -19,6 +20,7 @@ image=""
 control=""
 namespace=""
 node_selector=${LEAK_GUARD_NODE_SELECTOR:-}
+log_project=${LEAK_GUARD_LOG_PROJECT:-}
 prefix=infra-1527-leak-guard-
 dry_run=0
 positional=0
@@ -29,7 +31,7 @@ usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex>
                                            [--control <ref>@sha256:<64 hex>]
                                            [--node-selector <key=value>[,<key=value>…]]
                                            [--namespace <namespace>] [--prefix <name->]
-                                           [--dry-run]
+                                           [--log-project <project>] [--dry-run]
 
   --image         the worker image to prove, by digest; the first positional argument too.
   --control       main's image of the base the change merges onto, by digest: the image of the
@@ -47,11 +49,15 @@ usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex>
                   value of it. LEAK_GUARD_NODE_SELECTOR sets it too.
   --namespace     the namespace to run in; the default is the one the pod's credential names.
   --prefix        the Job's metadata.generateName, ending in a hyphen.
+  --log-project   the Google Cloud project whose Cloud Logging holds the workers' logs, for a Job
+                  on a worker that no context names. LEAK_GUARD_LOG_PROJECT sets it too.
   --dry-run       render the manifest, validate it with kubectl, create nothing, and exit.
 
 The Job is created, read and deleted in kubectl's current context. Where that is a MultiKueue
 manager, KUBECONFIG names after the manager's kubeconfig one that holds a context for each worker,
-named for the worker or ending in _<worker>, and the Job's pod and log are read there.
+named for the worker or ending in _<worker>, and the Job's pod and log are read there. With
+--log-project, a worker without a context is not read: the Job's end comes from the manager, and
+its log from Cloud Logging. A log without its JOB-RESULT line decides nothing.
 
 exit statuses: 0 every check held; 1 the Job ran and a check did not hold; 2 the harness could not
 run and nothing is proved, or a Job's delete failed; 3 the Job's container did not end inside its
@@ -76,6 +82,8 @@ while [ $# -gt 0 ]; do
     --namespace=*) namespace=${1#--namespace=}; shift ;;
     --node-selector) [ $# -ge 2 ] || refuse "--node-selector takes a value"; node_selector=$2; shift 2 ;;
     --node-selector=*) node_selector=${1#--node-selector=}; shift ;;
+    --log-project) [ $# -ge 2 ] || refuse "--log-project takes a value"; log_project=$2; shift 2 ;;
+    --log-project=*) log_project=${1#--log-project=}; shift ;;
     --prefix) [ $# -ge 2 ] || refuse "--prefix takes a value"; prefix=$2; shift 2 ;;
     --prefix=*) prefix=${1#--prefix=}; shift ;;
     --dry-run) dry_run=1; shift ;;
@@ -331,10 +339,16 @@ place_arm() {
   fi
   worker_cluster=$placed
   contexts=$(kubectl config get-contexts -o name |
-    awk -v c="$worker_cluster" '$0 == c || substr($0, length($0) - length(c)) == "_" c') || contexts=""
+    awk -v c="$worker_cluster" '$0 == c { exact = $0; next }
+      substr($0, length($0) - length(c)) == "_" c { suffix = suffix $0 "\n" }
+      END { if (exact != "") print exact; else printf "%s", suffix }') || contexts=""
   case "$contexts" in
     "")
-      echo "the manager placed $workload on the worker $worker_cluster, and no context of KUBECONFIG is named $worker_cluster or ends in _$worker_cluster, so none of its pods is read: name a kubeconfig that holds one in KUBECONFIG, after the manager's"
+      if [ -n "$log_project" ]; then
+        echo "worker: $worker_cluster, which no context of KUBECONFIG names: the Job's end comes from the manager, and its log from Cloud Logging"
+        return 0
+      fi
+      echo "the manager placed $workload on the worker $worker_cluster, and no context of KUBECONFIG is named $worker_cluster or ends in _$worker_cluster, so none of its pods is read: name a kubeconfig that holds one in KUBECONFIG, after the manager's, or give --log-project"
       return 1
       ;;
     *$'\n'*)
@@ -360,10 +374,63 @@ start_follow() {
   follow_pid=$!
 }
 
+log_verdict() {
+  if grep -q '^JOB-RESULT pass$' "$1"; then
+    arm_verdict=pass
+  elif grep -q '^JOB-RESULT fail$' "$1"; then
+    arm_verdict=fail
+  else
+    echo
+    echo "the Job's log carries no JOB-RESULT line, so it decided nothing"
+  fi
+}
+
+logging() {
+  waited gcloud logging read "resource.type=\"k8s_container\" resource.labels.namespace_name=\"$namespace\" resource.labels.container_name=\"probe\" $1" \
+    --project="$log_project" "${@:2}"
+}
+
+read_from_manager() {
+  local arm=$1 since=$2 named conditions="" deadline=$((SECONDS + pod_wait + verdict_wait)) pod="" log=$work/$1.cloud-log n
+  while :; do
+    conditions=$(kubectl -n "$namespace" get job "$workload" \
+      -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}') || conditions=""
+    case " $conditions" in *" Complete "* | *" Failed "*) break ;; esac
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "the Job did not end inside $((pod_wait + verdict_wait))s"
+      arm_verdict=timeout
+      return 0
+    fi
+    waited sleep 15
+  done
+  echo "  job conditions: [$conditions]"
+  : > "$log"
+  for ((n = 1; n <= log_reads; n++)); do
+    [ "$n" -eq 1 ] || waited sleep 20
+    logging "labels.\"k8s-pod/job-name\"=\"$workload\"" --freshness=1d --limit=1 \
+      --format='value(resource.labels.pod_name)' > "$work/$arm.cloud-pod" || true
+    named=$(< "$work/$arm.cloud-pod")
+    pod=${named:-$pod}
+    [ -n "$pod" ] || continue
+    logging "resource.labels.pod_name=\"$pod\" timestamp>=\"$since\"" --order=asc --format='value(textPayload)' > "$log" || continue
+    ! grep -qE '^JOB-RESULT (pass|fail)$' "$log" || break
+  done
+  echo
+  echo "== the Job's log, from Cloud Logging"
+  cat "$log"
+  log_verdict "$log"
+  case "$arm_verdict $conditions" in
+    "pass "*Failed*)
+      echo "the Job failed, so its log's pass decides nothing"
+      arm_verdict=broken
+      ;;
+  esac
+}
+
 arm_verdict=""
 run_arm() {
   local arm=$1 image=$2
-  local manifest=$work/job-$arm.yaml created uid managed_by pod conditions ran="" digest
+  local manifest=$work/job-$arm.yaml since created uid managed_by pod conditions ran="" digest
   local events=$work/$arm.events event_fd deadline left line type phase started exit_code id n rc
   local ended="" gone="" log="" follows=0
   local -a on
@@ -379,6 +446,7 @@ run_arm() {
   echo
   echo "======== the $arm arm, on $image"
   echo "run: leak-guard-run=$run_label"
+  since=$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)
   created=$(kubectl -n "$namespace" create -o jsonpath='{.metadata.name} {.metadata.uid} {.spec.managedBy}' -f "$manifest") || {
     echo "the create was refused; nothing of this arm is left"
     return 0
@@ -391,6 +459,10 @@ run_arm() {
     "" | kubernetes.io/job-controller) ;;
     kueue.x-k8s.io/multikueue)
       place_arm "$uid" || return 0
+      if [ -z "$worker_context" ]; then
+        read_from_manager "$arm" "$since"
+        return 0
+      fi
       on=(kubectl --context "$worker_context" -n "$namespace")
       ;;
     *)
@@ -512,15 +584,7 @@ run_arm() {
       ;;
   esac
 
-  if grep -q '^JOB-RESULT pass$' "$log"; then
-    arm_verdict=pass
-  elif grep -q '^JOB-RESULT fail$' "$log"; then
-    arm_verdict=fail
-  else
-    echo
-    echo "the Job's log carries no JOB-RESULT line, so it decided nothing"
-  fi
-  return 0
+  log_verdict "$log"
 }
 
 delete_arm() {
@@ -533,7 +597,7 @@ delete_arm() {
     if [ "${#pods_on[@]}" -gt 0 ]; then
       setsid -w "${pods_on[@]}" get pods -l "job-name=$workload" --ignore-not-found || true
     else
-      echo "its pods were not found, so they are not listed"
+      echo "its pods were not read, so they are not listed"
     fi
   elif [ -n "$run_label" ]; then
     echo

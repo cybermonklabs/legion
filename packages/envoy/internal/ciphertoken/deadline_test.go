@@ -256,6 +256,7 @@ func callersWait(t *testing.T, what string, callers ...uint64) {
 // costs the uncached row a second introspection; Recheck asking again where Verify did costs the
 // step after it a third introspection.
 func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
+	t.Parallel()
 	t.Run("the initial caller and a cached caller", func(t *testing.T) {
 		r := newDeadlineRig(t)
 		caller := newSigner(t)
@@ -718,6 +719,7 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 // leaves one introspection on its way at a time, and one keyed on the request costs one
 // introspection each; either fails the counts.
 func TestOneIntrospectionIsInFlightForEachToken(t *testing.T) {
+	t.Parallel()
 	const perToken = 4
 	r := newDeadlineRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Nanosecond, Burst: 100}
@@ -821,6 +823,7 @@ func (l liveForEveryToken) RoundTrip(request *http.Request) (*http.Response, err
 // Control: a capacity of 4,096 retains that many, and the second pass costs an introspection for
 // each token past it.
 func TestTheCacheHoldsFortyFourThousandAnswers(t *testing.T) {
+	t.Parallel()
 	if ciphertoken.CacheCapacity != 44_000 {
 		t.Fatalf("CacheCapacity = %d, want 44,000", ciphertoken.CacheCapacity)
 	}
@@ -869,6 +872,7 @@ func TestTheCacheHoldsFortyFourThousandAnswers(t *testing.T) {
 //
 // Control: the peak read as the cache's retained occupancy is two, and the test fails naming it.
 func TestTheVerifierExportsItsPeakOfLiveTokens(t *testing.T) {
+	t.Parallel()
 	r := newDeadlineRig(t)
 	ciphertoken.SetCacheCapacity(r.verifier, 2)
 	caller := newSigner(t)
@@ -930,6 +934,7 @@ func TestTheVerifierExportsItsPeakOfLiveTokens(t *testing.T) {
 // Control: a verifier that admits an answer naming no validity once, or keeps it for any time,
 // admits the old broker's first request, and the test fails naming it.
 func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
+	t.Parallel()
 	old := func(jkt string) ciphertoken.Introspection {
 		answer := liveToken(jkt, time.Hour)
 		answer.ValidFor = nil
@@ -939,7 +944,7 @@ func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
 		r := newDeadlineRig(t)
 		caller := newSigner(t)
 		const token = "a-token-the-new-broker-answers"
-		answer := answerFor(caller.jkt, 8)
+		answer := answerFor(caller.jkt, int64(oauthwire.MaxValidFor/time.Second))
 		r.broker.Says(token, answer)
 		if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
 			t.Fatalf("Verify of the new broker's answer: %v", err)
@@ -986,6 +991,39 @@ func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
 			}
 		}
 	})
+	for _, row := range []struct {
+		name     string
+		validity int64
+		rollback bool
+	}{
+		{"old8-new-reader", 8, false},
+		{"new6-old-reader", 6, false},
+		{"broker-rollback-to8", 6, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newDeadlineRig(t)
+			caller := newSigner(t)
+			const token = "a-token-during-the-six-second-rollout"
+			answer := answerFor(caller.jkt, row.validity)
+			r.broker.Says(token, answer)
+			if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
+				t.Fatalf("initial admission with valid_for %d: %v", row.validity, err)
+			}
+			if row.rollback {
+				r.broker.Says(token, answerFor(caller.jkt, 8))
+			}
+			for cycle := range 2 {
+				r.mono.advance(6*time.Second - time.Nanosecond)
+				if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil || r.broker.Count() != int64(cycle+1) {
+					t.Fatalf("cached admission just before six seconds = %v after %d introspections, want %d", err, r.broker.Count(), cycle+1)
+				}
+				r.mono.advance(time.Nanosecond)
+				if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil || r.broker.Count() != int64(cycle+2) {
+					t.Fatalf("admission at six seconds = %v after %d introspections, want a fresh introspection (%d)", err, r.broker.Count(), cycle+2)
+				}
+			}
+		})
+	}
 }
 
 func assertFlightExpiredCacheHitIntrospects(t *testing.T, r *deadlineRig) {

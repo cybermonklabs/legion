@@ -23,7 +23,7 @@ import (
 
 const requestTimeout = 10 * time.Second
 
-const listenerServer = "the Envoy listener"
+const listenerServer = string(Listener)
 
 const refusalBodyLimit = 4096
 
@@ -31,16 +31,75 @@ var ErrNoHolder = errors.New("no live session holds the role")
 
 var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 
+var ErrPublishRefused = errors.New("the listener refused the publish")
+
 const (
 	ReasonHolderLapsed = roleholder.HolderLapsed
 	StateLive          = "live"
 	StateUnresponsive  = fault.EnvoyUnresponsive
 )
 
+const ReasonDeliveryFailed = fault.EnvoyDeliveryFailed
+
+// EndedError is the answer to a send whose first attempt the side kept, and which ended before a session read it.
+// The send is over: it goes out again under no key.
+type EndedError struct {
+	Reason string
+}
+
+func (e *EndedError) Error() string {
+	return "the message was kept for the role and ended unread (" + e.Reason + ")"
+}
+
 const (
-	ReasonReceiptTimeout = fault.EnvoyReceiptTimeout
-	ReasonDeliveryFailed = fault.EnvoyDeliveryFailed
+	// FaultCaller is a role service that has no row for this daemon, or another one than the daemon states.
+	// With the right row, the releases of the two do not fit.
+	FaultCaller = "forbidden_caller"
+	// FaultProject is a listener that refuses the role's project, which is this daemon's own, so the releases do not fit.
+	// The daemon's row cannot cause it, and a row with a second project keeps the role service from starting.
+	FaultProject = "topic_not_in_project"
+	// FaultRequest is a role service or a listener that cannot read a message of this daemon, so the releases do not fit.
+	FaultRequest = "unreadable_request"
 )
+
+// SetupFaults is each Fault of a SetupError.
+var SetupFaults = []string{FaultCaller, FaultProject, FaultRequest}
+
+// SetupError is a refusal that a wrong setup causes and that says nothing about the message. Fault is one word, the
+// same for each message that waits for it, and Fix says what an operator has to put right.
+type SetupError struct {
+	Fault string
+	Role  string
+	Fix   string
+}
+
+func (e *SetupError) Error() string { return e.Fault + ": " + e.Fix }
+
+const (
+	AnswerNone       = "no_answer"
+	AnswerUnreadable = "unreadable"
+)
+
+// UndecidedError is an outcome that decides nothing: no answer, one that cannot be read, the role service's
+// `unavailable`, or a status of the listener that is no refusal. A send has it from either side, the question who holds
+// a role from the role service alone. Answer is one word for what came: AnswerNone, AnswerUnreadable, the side's own
+// word, or its error. AfterMS is the wait in milliseconds that the answer asks of its caller, as the contract carries
+// it, since a time.Duration does not hold the longest one. It is 0 where the answer asks none.
+type UndecidedError struct {
+	Role    string
+	Answer  string
+	AfterMS uint64
+	Err     error
+}
+
+func (e *UndecidedError) Error() string { return e.Err.Error() }
+
+func (e *UndecidedError) Unwrap() error { return e.Err }
+
+// NotBefore is the earliest time of another attempt after one that got this answer at now.
+func (e *UndecidedError) NotBefore(now time.Time) time.Time {
+	return time.Unix(now.Unix()+int64(e.AfterMS/1000), int64(now.Nanosecond())+int64(e.AfterMS%1000)*int64(time.Millisecond)).UTC()
+}
 
 type ErrNotDelivered struct {
 	Reason  string
@@ -74,88 +133,145 @@ func WorkerTopic(token string) string {
 	return "notifications.legion." + token + ".worker"
 }
 
-type Publisher interface {
-	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (holder string, err error)
-	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (kept bool, holder string, err error)
+// Published is a side's answer to a send it took. Kept says that no session has the send yet: the side delivers it to
+// the role's next holder. Otherwise Holder is the session it reached, or empty where the side names none. Epoch orders
+// the holders of the role, and is 0 where the side names none.
+type Published struct {
+	Holder string
+	Epoch  uint64
+	Kept   bool
+}
+
+// Holder is a side's answer to the question who holds a role. Session is empty where nobody does. Gone says that the
+// side has given up the holder that it still names, which no answer of the listener says, since the listener frees such
+// a role itself. Epoch orders the holders of the role, and is 0 where the side names none.
+type Holder struct {
+	Session string
+	State   string
+	Gone    bool
+	Epoch   uint64
+	Side    Side
+}
+
+// Side is the service that answers for roles.
+type Side string
+
+const (
+	// Listener serves the roles of a stack that has not turned its daemon to the role service.
+	Listener Side = "the Envoy listener"
+	// RoleService serves the roles of a stack that has.
+	RoleService Side = "the role service"
+)
+
+// Freed says, for a person who waits for role, when a silent holder no longer holds it.
+func (s Side) Freed(role string) string {
+	if s == RoleService {
+		return "the role service names another session as the holder of " + role + ", or nobody, or has given that process up, which it does an hour after its last sign of life"
+	}
+	return "GET /v1/roles/" + role + " answers 404 with no holder (reason unclaimed) or names another session, at most " +
+		"max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZON), ENVOY_SESSION_LIVE_WINDOW) + ENVOY_ROLE_CLAIM_REAP_INTERVAL" +
+		" after that process's last registration (ten minutes with the defaults, about 65 minutes where the session bucket keeps records past the gone horizon), longer across a listener restart or a reaper read that fails"
+}
+
+// Roles sends messages to roles and asks who holds one. Where WaitsForAnswer is true, the daemon keeps for every role
+// message what it waits for, and opens an alert where that takes long. Where it is false, the daemon does so only for
+// a message past its hour.
+type Roles interface {
+	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error)
+	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error)
+	RoleHolder(ctx context.Context, role string) (Holder, error)
+	WaitsForAnswer() bool
 }
 
 type HTTPPublisher struct {
-	baseURL string
-	token   string
-	client  *http.Client
+	baseURL       string
+	token         string
+	sourceSession string
+	client        *http.Client
 }
 
 func New(baseURL, token string) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
 }
 
-func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
+func NewWithTransport(baseURL string, transport http.RoundTripper, sourceSession string) *HTTPPublisher {
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), sourceSession: sourceSession, client: &http.Client{
 		Timeout: requestTimeout, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
 
-func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
-	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false)
-	return answer.holder, err
+func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error) {
+	return p.publish(ctx, topic, message, payload, dedupeKey, false)
 }
 
-func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, string, error) {
-	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, true)
-	return answer.kept, answer.holder, err
+func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error) {
+	return p.publish(ctx, topic, message, payload, dedupeKey, true)
 }
 
-type published struct {
-	kept   bool
-	holder string
-}
-
-func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (published, error) {
+func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (Published, error) {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
+		return Published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
 	}
 	payloadText := string(encoded)
+	var sourceSession string
+	if strings.HasPrefix(topic, RoleTopicPrefix) {
+		sourceSession = p.sourceSession
+	}
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
+		MessageBody: listenerwire.MessageBody{SourceSession: sourceSession, Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
 	})
 	if err != nil {
-		return published{}, fmt.Errorf("encode notice for %s: %w", topic, err)
+		return Published{}, fmt.Errorf("encode notice for %s: %w", topic, err)
 	}
 	route := p.baseURL + "/v1/messages/publish"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
-		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		return Published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if p.token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.token)
 	}
+	undecided := func(answer string, err error) error {
+		return &UndecidedError{Role: roleOf(topic), Answer: answer, Err: err}
+	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		return published{}, fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		return Published{}, undecided(AnswerNone, fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err)))
 	}
 	defer response.Body.Close()
 	op := fault.EnvoyPublish
 	if keep {
 		op = fault.EnvoyPublishKept
 	}
-	answer, _ := fault.EnvoyStatus(op, response.StatusCode)
-	switch answer {
+	status, _ := fault.EnvoyStatus(op, response.StatusCode)
+	switch status {
 	case fault.EnvoyWithBody:
-		return published{holder: storedFor(response.Body)}, nil
+		return Published{Holder: storedFor(response.Body)}, nil
 	case fault.EnvoyKept:
-		return published{kept: true}, nil
+		return Published{Kept: true}, nil
 	}
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
-	if readErr != nil {
-		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
+	if readErr == nil && cut {
+		_, readErr = io.Copy(io.Discard, response.Body)
 	}
-	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
-	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
+	if readErr != nil {
+		return Published{}, undecided(AnswerUnreadable, unreadAnswer("publish notice to "+topic, response.Status, readErr))
+	}
+	answer := publishRefusal(op, response.StatusCode, answered,
+		fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut)))
+	if errors.Is(answer, ErrPublishRefused) {
+		return Published{}, answer
+	}
+	word := errorAnswer(response.StatusCode)
+	if notDelivered := (ErrNotDelivered{}); errors.As(answer, &notDelivered) {
+		word = notDelivered.Reason
+	}
+	return Published{}, undecided(word, answer)
 }
 
 func storedFor(body io.Reader) string {
@@ -172,6 +288,14 @@ func storedFor(body io.Reader) string {
 
 func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 	failure := fault.EnvoyPublishFailure(op, status, body, refusal)
+	err := typedPublishError(failure, status, refusal)
+	if failure.Refused {
+		return refusedPublish{err}
+	}
+	return err
+}
+
+func typedPublishError(failure fault.EnvoyDelivery, status int, refusal error) error {
 	switch failure.Class {
 	case fault.Gone:
 		return fmt.Errorf("%w: %w", refusal, ErrNoHolder)
@@ -192,6 +316,12 @@ func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 	}
 	return refusal
 }
+
+type refusedPublish struct{ error }
+
+func (r refusedPublish) Unwrap() error { return r.error }
+
+func (refusedPublish) Is(target error) bool { return target == ErrPublishRefused }
 
 type SessionDeleted struct {
 	Deleted bool
@@ -240,18 +370,21 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 		session, response.Status, excerpt(body, cut))
 }
 
-func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, state string, err error) {
+// WaitsForAnswer is false: on the listener's side only a message past its hour opens an alert.
+func (p *HTTPPublisher) WaitsForAnswer() bool { return false }
+
+func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, error) {
 	target := fmt.Sprintf("%s/v1/roles/%s", p.baseURL, url.PathEscape(role))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return "", "", fmt.Errorf("build the role lookup for %s: %w", role, redact.RequestError(listenerServer, target, err))
+		return Holder{}, fmt.Errorf("build the role lookup for %s: %w", role, redact.RequestError(listenerServer, target, err))
 	}
 	if p.token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.token)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, redact.RequestError(listenerServer, target, err))
+		return Holder{}, fmt.Errorf("look up the holder of role %s: %w", role, redact.RequestError(listenerServer, target, err))
 	}
 	defer response.Body.Close()
 	refused := func(reason string) error {
@@ -261,37 +394,37 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 	if answerKind == fault.EnvoyWithBody {
 		body, cut, readErr := redact.ReadBounded(response.Body, answerBodyLimit)
 		if readErr != nil {
-			return "", "", unreadAnswer("look up the holder of role "+role, response.Status, readErr)
+			return Holder{}, unreadAnswer("look up the holder of role "+role, response.Status, readErr)
 		}
 		var answer listenerwire.RoleHolder
 		if json.Unmarshal(body, &answer) != nil || answer.Holder == "" {
-			return "", "", refused("the listener's answer names no holder: " + excerpt(body, cut))
+			return Holder{}, refused("the listener's answer names no holder: " + excerpt(body, cut))
 		}
-		return answer.Holder, cmp.Or(string(answer.HolderState), StateLive), nil
+		return Holder{Session: answer.Holder, State: cmp.Or(string(answer.HolderState), StateLive), Side: Listener}, nil
 	}
 	body, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if answerKind == fault.EnvoyRoleRefusal {
 		refusal, bodyFailure := fault.EnvoyRoleRefusalBody(fault.EnvoyRoleLookup, body, cut, readErr)
 		if bodyFailure.Class == fault.Transient {
 			if readErr != nil {
-				return "", "", unreadAnswer("look up the holder of role "+role, response.Status, &bodyFailure)
+				return Holder{}, unreadAnswer("look up the holder of role "+role, response.Status, &bodyFailure)
 			}
 			bodyFailure.Err = fmt.Errorf("the listener's 404 is unreadable: %s", excerpt(body, cut))
-			return "", "", fmt.Errorf("look up the holder of role %s: %w", role,
+			return Holder{}, fmt.Errorf("look up the holder of role %s: %w", role,
 				&UnreadableRoleLookup{Status: response.StatusCode, Err: &bodyFailure})
 		}
 		switch {
 		case refusal.Holder != "":
-			return refusal.Holder, cmp.Or(string(refusal.HolderState), "lapsed"), nil
+			return Holder{Session: refusal.Holder, State: cmp.Or(string(refusal.HolderState), "lapsed"), Side: Listener}, nil
 		case refusal.Reason == roleholder.Unclaimed:
-			return "", "", nil
+			return Holder{}, nil
 		}
-		return "", "", refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(body, cut)))
+		return Holder{}, refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(body, cut)))
 	}
 	if failure.Class == fault.Transient {
-		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupOutage{Status: response.StatusCode, Answer: response.Status + ": " + excerpt(body, cut)})
+		return Holder{}, fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupOutage{Status: response.StatusCode, Answer: response.Status + ": " + excerpt(body, cut)})
 	}
-	return "", "", refused(fmt.Sprintf("listener returned %s: %s", response.Status, excerpt(body, cut)))
+	return Holder{}, refused(fmt.Sprintf("listener returned %s: %s", response.Status, excerpt(body, cut)))
 }
 
 type RoleLookupRefused struct {
@@ -376,17 +509,24 @@ type Message struct {
 	Target         string
 	SourceSession  string
 	Text           string
+	Payload        string
 	InReplyTo      string
 	IdempotencyKey string
 	LiveOnly       bool
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
+	if m.SourceSession == "" {
+		m.SourceSession = p.sourceSession
+	}
 	send := listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
 		TargetSession: m.Target,
+	}
+	if m.Payload != "" {
+		send.Payload = &m.Payload
 	}
 	if m.InReplyTo != "" {
 		send.InReplyTo = &m.InReplyTo
@@ -417,6 +557,9 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
 		if failure.Class == fault.Permanent {
+			if refused, ok := messageRefusal(response.StatusCode, refusal, err); ok {
+				return fmt.Errorf("%w: %w: %w", err, ErrRefused, refused)
+			}
 			return fmt.Errorf("%w: %w", err, ErrRefused)
 		}
 		return err
@@ -426,3 +569,18 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 }
 
 var ErrRefused = errors.New("the listener refused the message")
+
+// messageRefusal reads a send's 400 or 413 answer the way a publish reads it
+// (fault.EnvoyPublishFailure): with the listener's reason in its body, the listener refused the
+// message itself, and the same message is refused however often it is sent. Any other answer, and a
+// 400 or 413 with no reason, is no such refusal.
+func messageRefusal(status int, body []byte, cause error) (ErrMessageRefused, bool) {
+	if status != http.StatusBadRequest && status != http.StatusRequestEntityTooLarge {
+		return ErrMessageRefused{}, false
+	}
+	failure := fault.EnvoyPublishFailure(fault.EnvoyPublish, status, body, cause)
+	if failure.Class != fault.Permanent || failure.Code != fault.EnvoyMessageRefusedCode {
+		return ErrMessageRefused{}, false
+	}
+	return ErrMessageRefused{Status: status, Message: failure.Message}, true
+}

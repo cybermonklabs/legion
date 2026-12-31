@@ -74,9 +74,7 @@ func readWithProjections(t *testing.T, store *telemetrytest.Store, login telemet
 		setting = "optimize_use_projections = 0"
 	}
 	answer := store.Query(t, login, query+" SETTINGS log_comment = '"+comment+"', "+setting)
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	logged := store.Query(t, telemetrytest.Admin, "SELECT read_rows, read_bytes FROM system.query_log WHERE log_comment = '"+comment+"' AND type = 'QueryFinish'")
 	fields := strings.Split(logged, "\t")
 	if len(fields) != 2 {
@@ -111,13 +109,12 @@ func readWithProjections(t *testing.T, store *telemetrytest.Store, login telemet
 // same way and none of the private repository's rows. Control: the same read with the projections
 // off (optimize_use_projections = 0) reads the table in its own order. The store holds
 // kindTimeDeliveries, inserted in one block, so its part has the projection from its insert. The
-// migration's statements run again over what they made. The store runs on 2 GiB
-// (volumeClickHouseMemory): the insert of one block went past the 819 MiB cap of a 1 GiB server in
-// CI (runs 51085437231 and 51155846925).
+// migration's statements run again over what they made. The store runs on 2 GiB, with
+// a room of 512 MiB in /dev/shm (//bazel/clickhouse:server_volume_timeline): the insert of one block
+// went past the 819 MiB cap of a 1 GiB server in CI (runs 51085437231 and 51155846925), and
+// ClickHouse refuses it where 398 MiB are not free.
 func TestAClosedPullRequestReadReadsTheKindTimeProjection(t *testing.T) {
-	options := telemetrytest.EnvOptions()
-	options.ClickHouseMemory = volumeClickHouseMemory
-	store := migratedStoreWith(t, options)
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
 	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PV", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"acme/private"}},

@@ -1,0 +1,19 @@
+# nats-cut-ends-pool-after-the-start: the pool for the read of the ended pods and accounts opens after the start has waited for the pools, so a service that signs in first after a start waits for a connection and is refused.
+# package: ./cmd/cipherd/
+# must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub-before-its-first-sign-in
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -274,12 +274,12 @@
+ 		fatal(err)
+ 		defer holdPool.Close()
+ 	}
++	fatal(login.start(ctx))
+ 	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
+ 		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
+ 		fatal(err)
+ 		defer endsPool.Close()
+ 	}
+-	fatal(login.start(ctx))
+ 	holdFloor := &signedrecord.Floor{}
+ 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
+ 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example

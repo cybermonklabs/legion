@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -119,7 +117,7 @@ func dispatchArgsFromValues(t *testing.T, path string) *envoyaws.DispatchArgs {
 		Image:                   image,
 		EcsExec:                 true,
 		DatabaseTls:             "require",
-		DatabaseClientImage:     "postgres:16.11-alpine",
+		DatabaseClientImage:     "postgres:17.12-alpine",
 		WebDist:                 v.str(t, "config.dispatchWebDist"),
 		NatsUrl:                 pulumi.String(v.str(t, "refs.get.envoy_nats_internal_url")),
 		EnvoyUrl:                pulumi.String(v.str(t, "refs.get.envoy_listener_internal_url")),
@@ -255,6 +253,11 @@ func newDispatchMocks(t *testing.T, path string) *pulumitest.Mocks {
 
 func runDispatch(t *testing.T, m *pulumitest.Mocks, args *envoyaws.DispatchArgs, kept bool) error {
 	t.Helper()
+	return runDispatchNamed(t, "dispatch", m, args, kept)
+}
+
+func runDispatchNamed(t *testing.T, name string, m *pulumitest.Mocks, args *envoyaws.DispatchArgs, kept bool) error {
+	t.Helper()
 	return m.Run(func(ctx *pulumi.Context) error {
 		awsp, err := aws.NewProvider(ctx, "dispatch-aws", &aws.ProviderArgs{Region: pulumi.String(oracleRegion)})
 		if err != nil {
@@ -281,14 +284,19 @@ func runDispatch(t *testing.T, m *pulumitest.Mocks, args *envoyaws.DispatchArgs,
 			}
 			args.SecretPolicies = ids
 		}
-		_, err = envoyaws.NewDispatch(ctx, "dispatch", args, pulumi.Providers(awsp, cmd, rnd))
+		_, err = envoyaws.NewDispatch(ctx, name, args, pulumi.Providers(awsp, cmd, rnd))
 		return err
 	})
 }
 
 func componentChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Registration {
 	t.Helper()
-	urn := "urn:pulumi:s::p::" + dispatchType + "::dispatch"
+	return componentChildrenNamed(t, "dispatch", m)
+}
+
+func componentChildrenNamed(t *testing.T, name string, m *pulumitest.Mocks) map[string]pulumitest.Registration {
+	t.Helper()
+	urn := "urn:pulumi:s::p::" + dispatchType + "::" + name
 	children := map[string]pulumitest.Registration{}
 	for _, r := range m.Registrations() {
 		if r.RPC == nil || r.RPC.GetParent() != urn {
@@ -299,23 +307,6 @@ func componentChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.
 		children[r.Name] = r
 	}
 	return children
-}
-
-func explicitDependencies(r pulumitest.Registration) []string {
-	carried := map[string]bool{}
-	for _, deps := range r.RPC.GetPropertyDependencies() {
-		for _, urn := range deps.GetUrns() {
-			carried[urn] = true
-		}
-	}
-	names := []string{}
-	for _, urn := range r.RPC.GetDependencies() {
-		if !carried[urn] {
-			names = append(names, urn[strings.LastIndex(urn, "::")+2:])
-		}
-	}
-	sort.Strings(names)
-	return slices.Compact(names)
 }
 
 // If this test fails because it is brittle, delete it.

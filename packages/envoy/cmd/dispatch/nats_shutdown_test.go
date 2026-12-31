@@ -6,32 +6,36 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const exitCloseWarning = "dispatch: NATS close timed out at exit"
 
-func connectDispatchPublisher(t *testing.T, server, via string, extra ...bus.ConnectOption) *bus.Client {
+func connectDispatchPublisher(t *testing.T, server, via string, extra ...envoybustest.ConnectOption) *envoybustest.Client {
 	t.Helper()
-	bustest.ProvisionStream(t, []string{server}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{server}, testnatsstream.Settings{})
 	logged := &logtest.Buffer{}
-	options := append([]bus.ConnectOption{bus.WithEnvironment(bootEnvironment(nil).lookup), bus.WithName("dispatch")}, extra...)
-	options = append(options, bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))
-	client, err := bus.Connect([]string{via}, serverClient(options...)...)
+	options, err := serverClient("dispatch", bootEnvironment(nil).lookup, natscred.Credential{},
+		append(extra, envoybustest.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := envoybustest.Connect([]string{via}, options...)
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
@@ -43,7 +47,7 @@ func connectDispatchPublisher(t *testing.T, server, via string, extra ...bus.Con
 		return fmt.Sprintf("connected %t, hooked events %d, logged %s", client.Connected(), client.HookedConnectionEvents(), logged.String()), false
 	})
 	if exists, err := client.StreamExists(testnats.Context(t)); err != nil || !exists {
-		t.Fatalf("Dispatch's publisher read %s: exists %t, %v; want it there", bus.Stream, exists, err)
+		t.Fatalf("Dispatch's publisher read %s: exists %t, %v; want it there", testnatsstream.NotificationsStream, exists, err)
 	}
 	return client
 }
@@ -63,7 +67,7 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 			} else {
 				env := bootEnvironment(nil)
 				var err error
-				conn, err = bus.Dial("dispatch-agent-stream", []string{hold.URL()}, env.lookup, serverBus()...)
+				conn, err = dialAgentStream([]string{hold.URL()}, env.lookup, natscred.Credential{})
 				if err != nil {
 					t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
 				}
@@ -115,8 +119,8 @@ func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
 	}
 
 	publisher := connectDispatchPublisher(t, url, url,
-		bus.WithSilentCutPingInterval(stagedPastTheRun),
-		bus.WithStreamSubjectsRefresh(stagedPastTheRun))
+		envoybustest.WithSilentCutPingInterval(stagedPastTheRun),
+		envoybustest.WithStreamSubjectsRefresh(stagedPastTheRun))
 	conn := publisher.Connection()
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush setup traffic: %v", err)
@@ -185,8 +189,8 @@ func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	logger := logging.NewWithWriter("dispatch", &logged)
-	requests := cistore.NewVerifyWatch(logger)
-	writer, err := cistore.OpenWriter(conn, publisher.JS(), logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	requests := cirecord.NewVerifyWatch(logger)
+	writer, err := cirecord.OpenWriter(conn, publisher.JS(), logger, requests, cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI writer on Dispatch's publisher: %v", err)
 	}
@@ -219,6 +223,7 @@ func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
 	defer close(release)
 	var logged logtest.Recorder
 	logtest.SetDefault(t, &logged)
+	slog.Info("unrelated background record")
 	fake := clocktest.New(time.Time{})
 	due := fake.Now().Add(time.Second)
 	done := make(chan struct{})
@@ -234,6 +239,15 @@ func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
 	cause, _ := oneShutdownWarning(t, &logged)["error"].Any().(error)
 	if !errors.Is(cause, context.DeadlineExceeded) {
 		t.Errorf("watch timeout cause = %v, want context deadline exceeded", cause)
+	}
+	for _, levels := range [][]slog.Level{{slog.LevelInfo}, {slog.LevelWarn, slog.LevelWarn}, {slog.LevelWarn, slog.LevelError}} {
+		var records []slog.Record
+		for _, level := range levels {
+			records = append(records, slog.NewRecord(time.Time{}, level, "control", 0))
+		}
+		if _, one := onlyWarning(records); one {
+			t.Errorf("records at %v pass as one warning and no error", levels)
+		}
 	}
 }
 
@@ -272,13 +286,22 @@ func reachExitBound(t *testing.T, fake *clocktest.Fake, due time.Time, done <-ch
 func oneShutdownWarning(t *testing.T, logged *logtest.Recorder) map[string]slog.Value {
 	t.Helper()
 	records := logged.Records()
-	if len(records) != 1 || records[0].Level != slog.LevelWarn {
-		t.Fatalf("shutdown diagnostics = %v, want one warning", records)
+	warning, one := onlyWarning(records)
+	if !one {
+		t.Fatalf("shutdown diagnostics = %v, want one warning and no error", records)
 	}
 	fields := map[string]slog.Value{}
-	records[0].Attrs(func(a slog.Attr) bool {
+	warning.Attrs(func(a slog.Attr) bool {
 		fields[a.Key] = a.Value
 		return true
 	})
 	return fields
+}
+
+func onlyWarning(records []slog.Record) (slog.Record, bool) {
+	loud := slices.DeleteFunc(slices.Clone(records), func(r slog.Record) bool { return r.Level < slog.LevelWarn })
+	if len(loud) != 1 || loud[0].Level != slog.LevelWarn {
+		return slog.Record{}, false
+	}
+	return loud[0], true
 }

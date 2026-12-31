@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsurl"
 
@@ -125,7 +126,7 @@ func Connect(urls []string, seed string, name string, options ...nats.Option) (*
 
 func dial(urls []string, name string, options []nats.Option) (*nats.Conn, error) {
 	options = append(options, detectSilentCuts, nats.ReconnectBufSize(-1), nats.Name(name))
-	conn, err := nats.Connect(strings.Join(urls, ","), options...)
+	conn, err := natsconn.Connect(strings.Join(urls, ","), options...)
 	if err != nil {
 		return nil, natsconn.ConnectionError(err)
 	}
@@ -185,6 +186,10 @@ func LogEvents(log *slog.Logger) nats.Option {
 			operation, subject := "", ""
 			if m := permissionRefusal.FindStringSubmatch(err.Error()); m != nil {
 				operation, subject = strings.ToLower(m[1]), m[2]
+			}
+			if operation == "subscription" && subject == listenerwire.GitHubRepositoryCacheSubject {
+				log.Warn("workflow: repository cache events unavailable; recheck on demand", "subject", subject, "error", natsconn.ConnectionClass(err))
+				return
 			}
 			log.Error("NATS refused the daemon a permission: its NATS user lacks that grant", "operation", operation, "subject", subject, "error", natsconn.ConnectionClass(err))
 		}

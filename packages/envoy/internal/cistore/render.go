@@ -75,6 +75,8 @@ type FailingCheck struct {
 type Summary struct {
 	Kind                 string            `json:"kind"`
 	Repo                 string            `json:"repo"`
+	RepositoryID         string            `json:"repository_id,omitempty"`
+	RepositoryNodeID     string            `json:"repository_node_id,omitempty"`
 	Number               string            `json:"number"`
 	SHA                  string            `json:"sha"`
 	CheckRuns            []CheckRunRef     `json:"check_runs"`
@@ -104,9 +106,16 @@ type CheckRunRef struct {
 	Name       string `json:"name"`
 	ID         uint64 `json:"id"`
 	Conclusion string `json:"conclusion,omitempty"`
+	Status     string `json:"status,omitempty"`
 	AppID      uint64 `json:"app_id,omitempty"`
 }
 
+func openStatus(status string) string {
+	if status == "completed" {
+		return ""
+	}
+	return status
+}
 func checkAppID(check Check) uint64 {
 	if !contracts.IsGithubAppID(check.AppID) {
 		return 0
@@ -139,7 +148,8 @@ func SummaryOf(s State) Summary {
 			name = key
 		}
 		if check.CheckRunID > 0 {
-			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, AppID: checkAppID(check)})
+			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, Status: openStatus(check.Status),
+				AppID: checkAppID(check)})
 		}
 		category := classify(check)
 		groups[category] = append(groups[category], name)
@@ -161,22 +171,24 @@ func SummaryOf(s State) Summary {
 	sort.Slice(concludedRuns, func(i, j int) bool { return concludedRuns[i].Name < concludedRuns[j].Name })
 	failed := group(groups[catFailed])
 	sum := Summary{
-		Kind:           "checks",
-		Repo:           s.Owner + "/" + s.Repo,
-		Number:         s.Number,
-		SHA:            s.SHA,
-		CheckRuns:      checkRuns,
-		CheckRunsByApp: s.summaryAppRuns(checkRuns),
-		Generation:     s.Generation,
-		Snapshot:       s.Hash(),
-		Failed:         failed,
-		Running:        group(groups[catRunning]),
-		Passed:         group(groups[catPassed]),
-		Queued:         group(groups[catQueued]),
-		Cancelled:      group(groups[catCancelled]),
-		Skipped:        group(groups[catSkipped]),
-		FailingChecks:  failingChecks,
-		ConcludedRuns:  concludedRuns,
+		Kind:             "checks",
+		Repo:             s.Owner + "/" + s.Repo,
+		RepositoryID:     s.RepositoryID,
+		RepositoryNodeID: s.RepositoryNodeID,
+		Number:           s.Number,
+		SHA:              s.SHA,
+		CheckRuns:        checkRuns,
+		CheckRunsByApp:   s.summaryAppRuns(checkRuns),
+		Generation:       s.Generation,
+		Snapshot:         s.Hash(),
+		Failed:           failed,
+		Running:          group(groups[catRunning]),
+		Passed:           group(groups[catPassed]),
+		Queued:           group(groups[catQueued]),
+		Cancelled:        group(groups[catCancelled]),
+		Skipped:          group(groups[catSkipped]),
+		FailingChecks:    failingChecks,
+		ConcludedRuns:    concludedRuns,
 	}
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))

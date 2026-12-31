@@ -9,12 +9,17 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { APPROVAL_NOT_REQUESTED_LABEL, ApprovalChip, approvalVersion } from "../doc/ApprovalChip";
+import {
+  APPROVAL_NOT_REQUESTED_LABEL,
+  ApprovalChip,
+  approvalVersion,
+  documentVersion,
+} from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { textSourceOf } from "../refs/text-references";
+import { documentSourceOf } from "../refs/text-references";
 import type { StepEntry } from "./gated-steps";
 
 const VALUE_WRAPS = "max-w-full [overflow-wrap:anywhere]";
@@ -42,11 +47,7 @@ function approvalLinkVersion(document: Artifact, asks: readonly Ask[]): number |
       break;
     }
   }
-  return (
-    named ??
-    approval.documents?.find((entry) => entry.artifact_id === document.id)?.version ??
-    approval.latest_version
-  );
+  return named ?? documentVersion(approval, document.id);
 }
 
 function ApprovalVersionLink({
@@ -81,6 +82,7 @@ function StepState({
   actionsTogether,
   entry,
   primaryArtifactId,
+  primaryPageVersion,
   size,
   versions,
 }: {
@@ -89,6 +91,7 @@ function StepState({
   actionsTogether: boolean;
   entry: StepEntry;
   primaryArtifactId: string;
+  primaryPageVersion: number | undefined;
   size: "compact" | "default";
   versions: ApprovalVersions | undefined;
 }): ReactNode {
@@ -116,6 +119,7 @@ function StepState({
         artifact={document}
         keepActionsTogether={actionsTogether}
         layout="contents"
+        pageVersion={document.id === primaryArtifactId ? primaryPageVersion : undefined}
         showActions={
           actions &&
           (actionsOn === undefined
@@ -150,7 +154,7 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
       <MarkdownBody
         taskComments={WHOLE_TEXT}
         markdown={reason}
-        source={textSourceOf("artifact", entry.document?.id, entry.document?.issue_key)}
+        source={documentSourceOf(entry.document?.id, entry.document?.issue_key)}
         surface="approval-review-reason"
         tree={approval.reason_tree}
         variant="inline"
@@ -195,6 +199,7 @@ export function ApprovalSteps({
   entries,
   layout = "block",
   primaryArtifactId,
+  primaryPageVersion,
   reasons = true,
   size = "default",
   testId = "issue-approval-steps",
@@ -205,6 +210,7 @@ export function ApprovalSteps({
   entries: StepEntry[];
   layout?: "block" | "contents";
   primaryArtifactId: string;
+  primaryPageVersion?: number | undefined;
   reasons?: boolean;
   size?: "compact" | "default";
   testId?: string;
@@ -242,6 +248,7 @@ export function ApprovalSteps({
               actionsTogether={contents}
               entry={entry}
               primaryArtifactId={primaryArtifactId}
+              primaryPageVersion={primaryPageVersion}
               size={size}
               versions={versions}
             />

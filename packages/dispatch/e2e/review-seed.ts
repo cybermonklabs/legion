@@ -14,8 +14,9 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
-import { seedDeliveryFixture, seedPipelineRows, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
+import { seedDeliverySettings } from "./delivery-seed";
 import { blockId } from "./editor";
+import { uploadFixture } from "./file-kinds";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
 import type { ReviewSeed, SeededReadMarks } from "./review-routes";
@@ -591,23 +592,21 @@ async function awaitNothingOwed(boundMs: number, signal: AbortSignal | undefined
 
 export async function seedReviewRoutes({
   boundMs,
+  includeVideo = false,
   signal,
 }: {
   readonly boundMs: number;
+  readonly includeVideo?: boolean;
   readonly signal?: AbortSignal;
 }): Promise<ReviewSeed> {
   const workspace = await seedWorkspace({ boundMs, signal });
   await setLiveSessions(reviewSessions);
   const issue = workspace.issues.workflow;
 
-  await seedDeliveryFixture();
-  await seedPipelineRows();
-
   await sql(
-    `UPDATE delivery_settings
-       SET last_error = 'the GitHub App is not installed on acme/widgets'
-     WHERE singleton`
+    `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`
   );
+  await seedDeliverySettings();
 
   const requirements = await createIssueArtifact(issue, {
     content: REQUIREMENTS,
@@ -692,6 +691,12 @@ Each page is read once it is drawn.
   }
 
   const runbook = await getProjectArtifact("CORE", "runbook");
+  let issueVideo: ReviewSeed["issueVideo"];
+  if (includeVideo) {
+    const owner = await createIssue({ project: "ACME", title: "Video file for browser review" });
+    const file = await uploadFixture(owner.key, "clip.webm");
+    issueVideo = { issue: owner.key, slug: file.slug };
+  }
 
   await awaitNothingOwed(boundMs, signal);
 
@@ -699,9 +704,9 @@ Each page is read once it is drawn.
 
   return {
     broadcast: workspace.broadcast.id,
-    deliveryQuery: TIMELINE_FIXTURE_QUERY,
     issue,
     issueArtifactSlug: requirements.artifact.slug,
+    ...(issueVideo === undefined ? {} : { issueVideo }),
     machine: firstMachine(),
     person: PERSON,
     readMarks,

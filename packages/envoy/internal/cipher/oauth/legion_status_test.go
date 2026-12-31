@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -186,22 +185,26 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 	})
 }
 
-func newDispatchVerifier(t *testing.T) (*ciphertokentest.StubBroker, *ciphertoken.Verifier) {
+func newDispatchVerifier(t *testing.T, adjust ...func(*ciphertoken.Options)) (*ciphertokentest.StubBroker, *ciphertoken.Verifier) {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	accountToken := filepath.Join(t.TempDir(), "account-token")
 	if err := os.WriteFile(accountToken, []byte("dispatch-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's own account token: %v", err)
 	}
-	verifier, err := ciphertoken.New(ciphertoken.Options{
+	options := ciphertoken.Options{
 		BrokerURL:      broker.Server.URL,
 		Account:        ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
 		Origins:        []string{dispatchOrigin},
 		Replay:         unusedProofs{},
-		Address:        auth.ForwardedAddress,
+		Address:        func(r *http.Request) string { return r.RemoteAddr },
 		ServesReadOnly: true,
 		WaitArm:        testwait.BoundArm(t),
-	})
+	}
+	for _, change := range adjust {
+		change(&options)
+	}
+	verifier, err := ciphertoken.New(options)
 	if err != nil {
 		t.Fatalf("ciphertoken.New: %v", err)
 	}

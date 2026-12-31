@@ -26,14 +26,15 @@ func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
 	child := *readIssue(t, r.pool, lookEndsChild)
 	child.Phase = phase.Testing
 	putOutboxIssue(t, r.pool, r.records, child)
+	child = *readIssue(t, r.pool, lookEndsChild)
 	child.Phase = phase.Done
 	putOutboxIssue(t, r.pool, r.records, child)
 	worker := mustClaimToken(t, lookEndsChild, claim.RoleImplementer)
 	seedStepWorker(t, r.pool, lookEndsChild, claim.RoleTester, worker)
 	confirmOutboxNeverMerged(t, r.pool, lookEndsChild)
 
-	r.apply("child-runs-again", intake.DispatchIssue{Key: lookEndsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: "child", Parent: lookEndsRoot, Rank: "V"})
+	r.apply("child-runs-again", asTheIssueWorkerReads(t, r.pool, intake.DispatchIssue{Key: lookEndsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: "child", Parent: lookEndsRoot, Rank: "V"}))
 	rows := outboxClaimRequests(t, r.pool, lookEndsChild, "retire_look")
 	if len(rows) != 1 {
 		t.Fatalf("re-entry queued %d retire_look rows, want one", len(rows))
@@ -65,7 +66,7 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	seedStepWorker(t, pool, key, role, worker)
 	for _, token := range []claim.Token{worker, other} {
 		m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: role,
-			State: supervise.StateQueued}, "")
+			State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -92,8 +93,8 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	}
 	stopped, _ := sup.Machine(worker)
 	untouched, _ := sup.Machine(other)
-	if got := stopped.Claim().State; got != supervise.StateSuspended {
-		t.Fatalf("the agent that ran the stopped step = %s, want suspended", got)
+	if got := stopped.Claim().State; got != supervise.StateQueued {
+		t.Fatalf("the agent that ran the stopped step = %s, want queued, its session ended", got)
 	}
 	if got := untouched.Claim().State; got != supervise.StateReady {
 		t.Fatalf("the agent in the later phase row = %s, want ready", got)

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -14,66 +13,80 @@ import (
 )
 
 type Notice struct {
-	Kind             NoticeKind      `json:"kind"`
-	Role             claim.Role      `json:"role,omitempty"`
-	TreeGeneration   uint64          `json:"treeGeneration,omitempty"`
-	Claim            claim.Token     `json:"claim,omitempty"`
-	Phase            phase.Phase     `json:"phase,omitempty"`
-	Summary          string          `json:"summary,omitempty"`
-	Verdict          string          `json:"verdict,omitempty"`
-	Version          int             `json:"version,omitempty"`
-	Reason           string          `json:"reason,omitempty"`
-	Topic            string          `json:"topic,omitempty"`
-	Obligation       *ObligationRef  `json:"obligation,omitempty"`
-	Failure          *NoticeFailure  `json:"failure,omitempty"`
-	Escalation       string          `json:"escalation,omitempty"`
-	StoppedBy        claim.Token     `json:"stoppedBy,omitempty"`
-	Resends          int             `json:"resends,omitempty"`
-	PacedAt          time.Time       `json:"paced_at,omitzero"`
-	PacedFrom        time.Time       `json:"paced_from,omitzero"`
-	PacedTurns       int             `json:"paced_turns,omitempty"`
-	PacedDue         time.Time       `json:"paced_due,omitzero"`
-	PacedPassedBy    int             `json:"paced_passed_by,omitempty"`
-	PacedLeftAhead   int             `json:"paced_left_ahead,omitempty"`
-	PacedLate        time.Duration   `json:"paced_late,omitempty"`
-	ResendOf         int64           `json:"resend_of,omitempty"`
-	CatchUp          *CatchUp        `json:"catch_up,omitempty"`
-	OpenCapabilities []string        `json:"openCapabilities,omitempty"`
-	Question         *AgentQuestion  `json:"question,omitempty"`
-	AgentDecision    *AgentDecision  `json:"agent_decision,omitempty"`
-	Blocked          []BlockedIssue  `json:"blocked,omitempty"`
-	Held             []HeldIssue     `json:"held,omitempty"`
-	Silent           []SilentIssue   `json:"silent,omitempty"`
-	StalledMerges    []StalledMerge  `json:"stalledMerges,omitempty"`
-	Slots            *SlotsReading   `json:"slots,omitempty"`
-	Actor            string          `json:"actor,omitempty"`
-	Ref              string          `json:"ref,omitempty"`
-	Review           EventMark       `json:"review,omitzero"`
-	Artifact         string          `json:"artifact,omitempty"`
-	Decision         DecisionKind    `json:"decision,omitempty"`
-	Root             string          `json:"root,omitempty"`
-	Update           *UpdateStalled  `json:"update,omitempty"`
-	Pause            *ProjectPause   `json:"pause,omitempty"`
-	Volume           *VolumeNearFull `json:"volume,omitempty"`
-	Count            int             `json:"count,omitempty"`
-	GiveUps          []NoticeGiveUp  `json:"giveUps,omitempty"`
-	OwnerStep        *NoticeStep     `json:"ownerStep,omitempty"`
+	Kind             NoticeKind       `json:"kind"`
+	Role             claim.Role       `json:"role,omitempty"`
+	TreeGeneration   uint64           `json:"treeGeneration,omitempty"`
+	Claim            claim.Token      `json:"claim,omitempty"`
+	Phase            phase.Phase      `json:"phase,omitempty"`
+	Summary          string           `json:"summary,omitempty"`
+	Verdict          string           `json:"verdict,omitempty"`
+	Version          int              `json:"version,omitempty"`
+	Reason           string           `json:"reason,omitempty"`
+	Topic            string           `json:"topic,omitempty"`
+	Obligation       *ObligationRef   `json:"obligation,omitempty"`
+	GoalCheck        *NoticeGoalCheck `json:"goalCheck,omitempty"`
+	Failure          *NoticeFailure   `json:"failure,omitempty"`
+	Escalation       string           `json:"escalation,omitempty"`
+	StoppedBy        claim.Token      `json:"stoppedBy,omitempty"`
+	Resends          int              `json:"resends,omitempty"`
+	PacedAt          time.Time        `json:"paced_at,omitzero"`
+	PacedFrom        time.Time        `json:"paced_from,omitzero"`
+	PacedTurns       int              `json:"paced_turns,omitempty"`
+	PacedDue         time.Time        `json:"paced_due,omitzero"`
+	PacedPassedBy    int              `json:"paced_passed_by,omitempty"`
+	PacedLeftAhead   int              `json:"paced_left_ahead,omitempty"`
+	PacedLate        time.Duration    `json:"paced_late,omitempty"`
+	ResendOf         int64            `json:"resend_of,omitempty"`
+	CatchUp          *CatchUp         `json:"catch_up,omitempty"`
+	OpenCapabilities []string         `json:"openCapabilities,omitempty"`
+	Question         *AgentQuestion   `json:"question,omitempty"`
+	AgentDecision    *AgentDecision   `json:"agent_decision,omitempty"`
+	Blocked          []BlockedIssue   `json:"blocked,omitempty"`
+	Held             []HeldIssue      `json:"held,omitempty"`
+	Slots            *SlotsReading    `json:"slots,omitempty"`
+	Actor            string           `json:"actor,omitempty"`
+	Ref              string           `json:"ref,omitempty"`
+	Review           EventMark        `json:"review,omitzero"`
+	Artifact         string           `json:"artifact,omitempty"`
+	Decision         DecisionKind     `json:"decision,omitempty"`
+	Root             string           `json:"root,omitempty"`
+	Update           *UpdateStalled   `json:"update,omitempty"`
+	Volume           *VolumeNearFull  `json:"volume,omitempty"`
+	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
+	HeldSince        *time.Time       `json:"heldSince,omitempty"`
 }
 
-func (n Notice) validateObligation(issue string) error {
+type ClosedChildNoticeProof struct {
+	Parent      string `json:"parent"`
+	ParentTask  string `json:"parent_task"`
+	Tree        string `json:"tree"`
+	Generation  uint64 `json:"generation"`
+	CloseEvent  int64  `json:"close_event"`
+	CloseSeq    int64  `json:"close_seq"`
+	ResultEvent int64  `json:"result_event"`
+	ResultSeq   int64  `json:"result_seq"`
+	ResultID    string `json:"result_id"`
+}
+
+// ClosedChildCheckNotice is the outbox representation. Only its Notice is sent.
+type ClosedChildCheckNotice struct {
+	Notice
+	Proof ClosedChildNoticeProof `json:"closed_child"`
+}
+
+// StoredNotice is what a row of the kind notice stores. Each pointer beside Notice marks a payload
+// type of its own, which another executor sends.
+type StoredNotice struct {
+	Notice
+	Proof *ClosedChildNoticeProof `json:"closed_child,omitempty"`
+}
+
+func (n Notice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Kind != CoreObligationOwnerNotice {
-		if n.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
-		}
-		return nil
-	}
-	project, ok := n.Claim.Project()
-	_, _, valid := n.Claim.Cut()
-	if !ok || !valid || !claim.KeyOfProject(project, issue) || n.Obligation == nil {
-		return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
+	if n.Claim != "" && n.Kind != RefreshHeldNotice {
+		return fmt.Errorf("a %s notice names a claim; only a held refresh notice does", n.Kind)
 	}
 	return nil
 }
@@ -82,54 +95,6 @@ type NoticeStep supervise.OwnerStepRun
 
 func (s NoticeStep) StepPlace() StepPlace {
 	return StepPlace{Task: s.Task, Kind: s.Kind, Place: s.Place}
-}
-
-type NoticeGiveUp struct {
-	ID       int64  `json:"id"`
-	Consumer string `json:"consumer"`
-	Subject  string `json:"subject"`
-}
-
-type ProjectPause struct {
-	ID     int64      `json:"id"`
-	By     PauseActor `json:"by"`
-	At     time.Time  `json:"at"`
-	Reason string     `json:"reason,omitempty"`
-}
-
-type PauseActor struct {
-	Kind    string `json:"kind"`
-	Session string `json:"session,omitempty"`
-}
-
-const (
-	PauseByController = "controller"
-	PauseByOperator   = "operator"
-)
-
-func (p ProjectPause) validate(kind NoticeKind) error {
-	if p.ID <= 0 || p.At.IsZero() {
-		return fmt.Errorf("a %s notice names its pause and when it was acted on", kind)
-	}
-	switch p.By.Kind {
-	case PauseByController:
-		if p.By.Session == "" {
-			return fmt.Errorf("a %s notice by the controller names the controller's session", kind)
-		}
-	case PauseByOperator:
-		if p.By.Session != "" {
-			return fmt.Errorf("a %s notice by the operator names no session; it names %q", kind, p.By.Session)
-		}
-	default:
-		return fmt.Errorf("a %s notice is by the controller or the operator, not %q", kind, p.By.Kind)
-	}
-	if kind == ProjectPausedNotice && strings.TrimSpace(p.Reason) == "" {
-		return fmt.Errorf("a %s notice names the reason the project was paused", kind)
-	}
-	if kind != ProjectPausedNotice && p.Reason != "" {
-		return fmt.Errorf("a %s notice carries no reason; only a project-paused notice does", kind)
-	}
-	return nil
 }
 
 type VolumeNearFull struct {
@@ -275,21 +240,6 @@ func (b BlockedIssue) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-type StalledMerge struct {
-	Issue  string `json:"issue"`
-	Task   string `json:"task"`
-	Repo   string `json:"repo"`
-	Number int    `json:"number"`
-}
-
-type SilentIssue struct {
-	Issue           string     `json:"issue"`
-	Role            claim.Role `json:"role"`
-	LastStep        time.Time  `json:"lastStep"`
-	Silent          string     `json:"silent"`
-	BackgroundSince time.Time  `json:"backgroundSince,omitzero"`
-}
-
 type CatchUp struct {
 	Generation uint64 `json:"generation"`
 	Launch     uint64 `json:"launch"`
@@ -348,7 +298,7 @@ type CatchUpIssue struct {
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 func (n Notice) Published(id int64) (Notice, string) {
-	n = n.WithPacingOf(Notice{})
+	n = n.unpaced()
 	if n.ResendOf == 0 {
 		return n, OutboxKey(id)
 	}
@@ -361,9 +311,9 @@ func (n Notice) PublishKey(row OutboxRow) string {
 	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
 }
 
-func (n Notice) WithPacingOf(from Notice) Notice {
-	n.PacedAt, n.PacedFrom, n.PacedTurns = from.PacedAt, from.PacedFrom, from.PacedTurns
-	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = from.PacedDue, from.PacedPassedBy, from.PacedLeftAhead, from.PacedLate
+func (n Notice) unpaced() Notice {
+	n.PacedAt, n.PacedFrom, n.PacedTurns = time.Time{}, time.Time{}, 0
+	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = time.Time{}, 0, 0, 0
 	return n
 }
 

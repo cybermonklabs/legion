@@ -144,17 +144,33 @@ func fakeOMP() int {
 
 const builtLegionEnv = "LEGION_TEST_BUILT_LEGION"
 
+func TestBuildLegionUsesDeclaredBinary(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "legion")
+	if err := os.WriteFile(binary, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\necho fixture was ignored >&2\nexit 91\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_SRCDIR", "")
+	t.Setenv(builtLegionEnv, binary)
+	if got := buildLegion(t); got != binary {
+		t.Fatalf("buildLegion returned %q, want %q", got, binary)
+	}
+}
+
 func buildLegion(t *testing.T) string {
 	t.Helper()
 	if err := fakeOMPCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv("TEST_SRCDIR") != "" {
-		runfile := os.Getenv(builtLegionEnv)
-		if runfile == "" {
-			t.Fatalf("%s must name the Bazel-built legion runfile", builtLegionEnv)
-		}
+	if runfile := os.Getenv(builtLegionEnv); runfile != "" {
 		return builtLegion(t, runfile)
+	}
+	if os.Getenv("TEST_SRCDIR") != "" {
+		t.Fatalf("%s must name the Bazel-built legion runfile", builtLegionEnv)
 	}
 	legionOnce.Do(func() {
 		if legionDir, legionErr = os.MkdirTemp("", "legion-it-bin"); legionErr != nil {
@@ -185,6 +201,7 @@ func builtLegion(t *testing.T, runfile string) string {
 	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
 		t.Fatalf("%s names %s, which is no executable file (mode %s)", builtLegionEnv, binary, info.Mode())
 	}
+	t.Logf("Using the declared Legion executable at %s", binary)
 	return binary
 }
 
@@ -474,7 +491,7 @@ func bridge(t *testing.T, legion, addr string) {
 	}
 
 	g.opened()
-	first.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
+	first.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration, TurnEnds: true})
 	testwait.Eventually(t, "the shim to spawn OMP after the ack", shim.childStarted)
 	ctx := context.Background()
 	await := testwait.Context(t)
@@ -486,12 +503,12 @@ func bridge(t *testing.T, legion, addr string) {
 	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1): %v", err)
 	}
-	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
+	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim, Number: 1, Generation: integrationGeneration})
 
 	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1) repeated: %v", err)
 	}
-	first.expect(t, stream.TurnStart{Claim: integrationClaim, DeliveryID: "delivery-1"}, stream.TurnEnd{Claim: integrationClaim})
+	first.expect(t, stream.TurnStart{Claim: integrationClaim, DeliveryID: "delivery-1"}, stream.TurnEnd{Claim: integrationClaim, Number: 2, Generation: integrationGeneration})
 	if got, want := childFrames(t, shim.stdinRecord), []string{"negotiate_protocol", "prompt delivery-1"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fake OMP read %q, want %q: a repeated delivery reached it", got, want)
 	}
@@ -520,14 +537,14 @@ func bridge(t *testing.T, legion, addr string) {
 	_, hellosBefore := g.state()
 
 	second := listen(t, addr, g.resolve)
-	second.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
+	second.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration, TurnEnds: true})
 	if _, hellos := g.state(); hellos <= hellosBefore {
 		t.Fatalf("the restarted listener resolved no new hello (%d before, %d after)", hellosBefore, hellos)
 	}
 	for n := range gapTurns {
 		second.expect(t,
 			stream.TurnStart{Claim: integrationClaim, DeliveryID: fmt.Sprintf("gap-%d", n)},
-			stream.TurnEnd{Claim: integrationClaim})
+			stream.TurnEnd{Claim: integrationClaim, Number: uint64(3 + n), Generation: integrationGeneration})
 	}
 
 	conn, err = second.listener.Await(await, integrationClaim)
@@ -537,7 +554,7 @@ func bridge(t *testing.T, legion, addr string) {
 	if err := conn.Prompt(ctx, runtime.NewSend("delivery-2"), "the second task"); err != nil {
 		t.Fatalf("Prompt(delivery-2): %v", err)
 	}
-	second.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
+	second.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim, Number: 3 + gapTurns, Generation: integrationGeneration})
 	want := []string{"negotiate_protocol", "prompt delivery-1", "negotiate_protocol", "prompt delivery-2"}
 	if got := childFrames(t, shim.stdinRecord); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fake OMP read %q, want %q", got, want)
@@ -583,7 +600,7 @@ func TestTheRealShimRedialsAHelloTheDaemonCouldNotResolve(t *testing.T) {
 
 	shim := startFakeOMPShim(t, legion, d.listener.Addr())
 
-	d.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
+	d.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration, TurnEnds: true})
 	testwait.Eventually(t, "the shim to spawn OMP after the redial's ack", shim.childStarted)
 	mu.Lock()
 	resolved := hellos

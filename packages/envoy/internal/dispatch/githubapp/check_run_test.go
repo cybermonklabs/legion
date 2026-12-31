@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -193,6 +197,57 @@ func TestCompleteCheckRunPatchesStatusConclusionAndOutput(t *testing.T) {
 	}
 }
 
+func TestCheckRunWritesSendTheirExactBodies(t *testing.T) {
+	t.Parallel()
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+		}
+		_, _ = fmt.Fprint(w, `{"id":4242}`)
+	})
+	client.now = func() time.Time {
+		return time.Date(2026, time.December, 29, 12, 0, 0, 987654321, time.FixedZone("", 2*60*60))
+	}
+	check := func(name string, err error, want string) {
+		t.Helper()
+		if got := fake.last(t).body; err != nil || got != want {
+			t.Errorf("%s sent %s, %v; want exactly %s", name, got, err, want)
+		}
+	}
+	for _, row := range []struct {
+		name string
+		run  CheckRunPost
+		want string
+	}{
+		{
+			"a completed run",
+			CheckRunPost{Name: "merge-window", HeadSHA: checkRunCommit, Conclusion: "failure", Title: "Held by #7", Summary: "a < b & c > d", ExternalID: "intent"},
+			`{"completed_at":"2026-12-29T10:00:00Z","conclusion":"failure","external_id":"intent","head_sha":"0123456789abcdef0123456789abcdef01234567","name":"merge-window","output":{"title":"Held by #7","summary":"a \u003c b \u0026 c \u003e d"},"status":"completed"}`,
+		},
+		{
+			"a completed run with every optional value empty",
+			CheckRunPost{Name: "merge-window", HeadSHA: checkRunCommit},
+			`{"completed_at":"2026-12-29T10:00:00Z","conclusion":"","external_id":"","head_sha":"0123456789abcdef0123456789abcdef01234567","name":"merge-window","output":{"title":"","summary":""},"status":"completed"}`,
+		},
+		{
+			"an in-progress run given a conclusion",
+			CheckRunPost{Name: "merge-bot", HeadSHA: checkRunCommit, Status: "in_progress", Conclusion: "failure", ExternalID: "intent"},
+			`{"external_id":"intent","head_sha":"0123456789abcdef0123456789abcdef01234567","name":"merge-bot","output":{"title":"","summary":""},"status":"in_progress"}`,
+		},
+	} {
+		_, err := client.CreateCheckRun(t.Context(), "installation-token", "acme", "web", row.run)
+		check("CreateCheckRun of "+row.name, err, row.want)
+	}
+	err := client.UpdateCheckRunOutput(t.Context(), "installation-token", "acme", "web", 4242, "Held by #8", "#9 waits for #8.")
+	check("UpdateCheckRunOutput", err, `{"output":{"title":"Held by #8","summary":"#9 waits for #8."}}`)
+	err = client.UpdateCheckRunOutput(t.Context(), "installation-token", "acme", "web", 4242, "", "")
+	check("UpdateCheckRunOutput with an empty output", err, `{"output":{"title":"","summary":""}}`)
+	err = client.CompleteCheckRun(t.Context(), "installation-token", "acme", "web", 4242, "failure", "CI failed", "see the run")
+	check("CompleteCheckRun", err, `{"completed_at":"2026-12-29T10:00:00Z","conclusion":"failure","output":{"title":"CI failed","summary":"see the run"},"status":"completed"}`)
+	err = client.CompleteCheckRun(t.Context(), "installation-token", "acme", "web", 4242, "", "", "")
+	check("CompleteCheckRun with every value empty", err, `{"completed_at":"2026-12-29T10:00:00Z","conclusion":"","output":{"title":"","summary":""},"status":"completed"}`)
+}
+
 func TestCheckRunsAtReadsEachRunsExternalID(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/web/commits/"+checkRunCommit+"/check-runs" || r.URL.Query().Get("check_name") != "merge-bot" {
@@ -269,17 +324,26 @@ var rawCIReads = []rawCIRead{
 	{"workflow job", http.MethodGet, "/repos/acme/web/actions/jobs/901", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
 		return c.WorkflowJobJSON(ctx, "installation-token", "acme", "web", 901)
 	}},
-	{"suite runs page", http.MethodGet, "/repos/acme/web/check-suites/9001/check-runs", "filter=latest&per_page=100&page=3", func(ctx context.Context, c *Client) ([]byte, int, error) {
-		return c.SuiteCheckRunsPageJSON(ctx, "installation-token", "acme", "web", 9001, 3)
-	}},
+	{"suite runs page", http.MethodGet, "/repos/acme/web/check-suites/9001/check-runs", "filter=latest&page=1&per_page=100", firstSuiteRunsPage},
+}
+
+func firstSuiteRunsPage(ctx context.Context, c *Client) (body []byte, status int, err error) {
+	listed := c.ListSuiteCheckRuns(ctx, "installation-token", "acme", "web", 9001, 30, func(pageBody []byte, pageStatus int, pageErr error) (bool, error) {
+		body, status, err = pageBody, pageStatus, pageErr
+		return true, nil
+	})
+	if listed != nil {
+		return nil, 0, listed
+	}
+	return body, status, err
 }
 
 // Each raw CI reader sends exactly its object's request, and answers GitHub's body byte for byte
-// with GitHub's status, a 404 and a 502 included, with no error: the repair publishes what GitHub
-// answered, and only a read GitHub gave no answer to is an error.
+// with GitHub's status, a 403 that names no limit, a 404 and a 502 included, with no error: the
+// repair publishes what GitHub answered, and only a read GitHub gave no answer to is an error.
 func TestEachRawCIReaderAnswersGitHubsBodyAndStatus(t *testing.T) {
 	for _, read := range rawCIReads {
-		for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusBadGateway} {
+		for _, status := range []int{http.StatusOK, http.StatusForbidden, http.StatusNotFound, http.StatusBadGateway} {
 			t.Run(read.name+"/"+strconv.Itoa(status), func(t *testing.T) {
 				answer := fmt.Sprintf(`{ "id" : 97,  "answered": %d }`, status)
 				client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -304,10 +368,69 @@ func TestEachRawCIReaderAnswersGitHubsBodyAndStatus(t *testing.T) {
 	}
 }
 
-const statusContextQueryText = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`
+// A raw CI read GitHub refuses with a rate limit is that *RateLimitError and no answer: 403 with
+// no requests remaining, 403 with GitHub's secondary-limit wording and a Retry-After, a 403 whose
+// only evidence is that wording with a JSON escape in it, a 403 whose wording comes after a JSON
+// syntax error, 429, and a 429 whose body is cut off
+// before its declared length. The repair tells a refusal from an answer by it, and publishes no
+// answer for a refusal. The controls: a reader that answered the refusal's status as GitHub's
+// answer returns no error, and a client that returned the cut-off body's read error returns no
+// limit.
+func TestARawCIReadGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
+	refusals := []struct {
+		name   string
+		refuse http.HandlerFunc
+	}{
+		{"no requests remaining", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 7."}`)
+		}},
+		{"secondary limit", func(w http.ResponseWriter, _ *http.Request) { githubtest.WriteSecondaryLimit(w, "30") }},
+		{"secondary limit, escaped", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"You have exceeded a secondary rate\u0020limit."}`)
+		}},
+		{"secondary limit after a JSON syntax error", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"Forbidden" You have exceeded a secondary rate limit.}`)
+		}},
+		{"too many requests", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"message":"Too Many Requests"}`)
+		}},
+		{"too many requests, cut off", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"message":`)
+		}},
+	}
+	for _, read := range rawCIReads {
+		for _, refusal := range refusals {
+			t.Run(read.name+"/"+refusal.name, func(t *testing.T) {
+				client, fake := startPollGitHub(t, refusal.refuse)
+				body, status, err := read.read(t.Context(), client)
+				if limited, ok := AsRateLimit(err); !ok || limited.Held {
+					t.Fatalf("read = %d %q, %v; want GitHub's rate limit", status, body, err)
+				}
+				if body != nil || status != 0 {
+					t.Fatalf("the refused read answered %d %q, want no answer", status, body)
+				}
+				if n := fake.sent(); n != 1 {
+					t.Fatalf("GitHub was sent %d requests, want 1", n)
+				}
+			})
+		}
+	}
+}
 
-// StatusContextJSON asks for one context of one commit in one GraphQL request, the plan's query
-// with its four variables, and answers GitHub's whole JSON answer and status, a 502 included.
+const statusContextQueryText = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}rateLimit{cost}}`
+
+// StatusContextJSON asks for one context of one commit in one GraphQL request, a query that selects
+// the context by name and the query's own rateLimit cost, with its four variables, and answers
+// GitHub's whole JSON answer and status, a 502 included.
 func TestStatusContextJSONAsksForOneContextInOneGraphQLRequest(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
@@ -339,12 +462,312 @@ func TestStatusContextJSONAsksForOneContextInOneGraphQLRequest(t *testing.T) {
 			if request := fake.last(t); request.method != http.MethodPost || request.path != "/graphql" {
 				t.Fatalf("StatusContextJSON sent %s %s, want POST /graphql", request.method, request.path)
 			}
-			if !strings.Contains(sent.Query, "context(name:") || sent.Query != statusContextQueryText {
-				t.Fatalf("query = %q, want the plan's query %q", sent.Query, statusContextQueryText)
+			var compact strings.Builder
+			for _, line := range strings.Split(sent.Query, "\n") {
+				selected, _, _ := strings.Cut(line, "#")
+				compact.WriteString(strings.Join(strings.Fields(selected), ""))
+			}
+			if !strings.Contains(compact.String(), "context(name:$context)") || !strings.Contains(compact.String(), "rateLimit{cost}") {
+				t.Fatalf("query = %q, want one status context by name and the query's rateLimit { cost }", sent.Query)
 			}
 			want := map[string]any{"owner": "acme", "name": "web", "oid": checkRunCommit, "context": "ci/marked"}
 			if !reflect.DeepEqual(sent.Variables, want) {
 				t.Fatalf("variables = %v, want %v", sent.Variables, want)
+			}
+			wantBody := `{"query":"` + statusContextQueryText + `","variables":{"context":"ci/marked","name":"web","oid":"0123456789abcdef0123456789abcdef01234567","owner":"acme"}}`
+			if got := fake.last(t).body; got != wantBody {
+				t.Fatalf("StatusContextJSON sent %s, want exactly %s", got, wantBody)
+			}
+		})
+	}
+}
+
+// A status query GitHub answered with the requested status while asking for a wait before the next
+// one is the answer: the query that spends the installation's last GraphQL point is answered 200
+// with its data and no requests remaining, and the client records the wait for the next query. A
+// 200 whose errors entry says the budget is spent, a 200 with no data, and a 200 that names no
+// status of the context, each with no requests remaining, stay the limit. The controls: a reader
+// that returned every GraphQL limit as an error drops the answer GitHub gave, and one that kept
+// any 200 with no limit wording keeps the empty ones.
+func TestAStatusQueryAnsweredWithItsDataAndAWaitIsTheAnswer(t *testing.T) {
+	data := `{"data":{"repository":{"object":{"status":{"context":{"context":"ci/marked","state":"SUCCESS","description":"ok","targetUrl":null,"createdAt":"2026-12-18T10:00:00Z"}}}}}}`
+	for _, row := range []struct {
+		name     string
+		body     string
+		answered bool
+	}{
+		{name: "the query that spent the last point", body: data, answered: true},
+		{name: "a query refused for a spent budget", body: `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`},
+		{name: "a 200 with no data", body: `{"data":null}`},
+		{name: "a 200 that names no status of the context", body: `{"data":{"repository":{"object":{"status":{"context":null}}}}}`},
+		{name: "a context with the wrong JSON type", body: `{"data":{"repository":{"object":{"status":{"context":true}}}}}`},
+		{name: "a context object missing the status fields", body: `{"data":{"repository":{"object":{"status":{"context":{}}}}}}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-RateLimit-Resource", "graphql")
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
+				fmt.Fprint(w, row.body)
+			}})
+			_, pemText := githubtest.Key(t)
+			limits := &holdingLimits{}
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.status", PEM: pemText}, base, WithLimits(limits))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, attempt := githubreads.Begin(t.Context(), githubreads.Read("ci_repair"))
+			body, status, err := client.StatusContextJSON(ctx, "installation-token", "acme", "web", checkRunCommit, "ci/marked")
+			if row.answered {
+				if err != nil || status != http.StatusOK || string(body) != data {
+					t.Fatalf("StatusContextJSON = %d %q, %v; want GitHub's 200 and its data", status, body, err)
+				}
+			} else if _, ok := AsRateLimit(err); !ok || body != nil || status != 0 {
+				t.Fatalf("StatusContextJSON = %d %q, %v; want the limit and no answer", status, body, err)
+			}
+			if sent, failed, cause := attempt.Outcome(); !sent || failed == row.answered {
+				t.Errorf("status query recorded sent=%t, failed=%t, cause=%q; want sent=true, failed=%t", sent, failed, cause, !row.answered)
+			}
+			if len(limits.recordedScopes()) != 1 {
+				t.Errorf("the client recorded the waits %v, want one for the next query", limits.recordedScopes())
+			}
+		})
+	}
+}
+
+// A status query GitHub refuses with a rate limit is that *RateLimitError and no answer, recorded
+// as a wait for the next query: 403 with no points remaining, a 403 whose only evidence is
+// rate-limit wording with a JSON escape in it, 429, a 429 with a Retry-After whose
+// body is cut off before its declared length, and a 200 whose errors entry says the budget is
+// spent or names a secondary limit, whole, cut off after the entry, or cut off inside it once the
+// entry's type or message has arrived whole, an entry whose type GitHub's JSON escapes counting as
+// its decoded value. A 200 cut off inside its data, inside an entry that names no limit, or
+// inside the name of the entry's type is no limit: the read failed, with no wait recorded. The
+// controls: a client that returned a cut-off body's read error returns no limit and records no
+// wait for the refusals, and one that read RATE_LIMITED anywhere in a cut-off 200 holds the
+// answer whose data carries it.
+func TestAStatusQueryGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
+	cutOff := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)+100))
+			w.WriteHeader(status)
+			fmt.Fprint(w, body)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		refuse  http.HandlerFunc
+		limited bool
+	}{
+		{"no points remaining", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 7."}`)
+		}, true},
+		{"a 403 whose only evidence is escaped rate-limit wording", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate\u0020limit exceeded for installation ID 7."}`)
+		}, true},
+		{"too many requests", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"message":"Too Many Requests"}`)
+		}, true},
+		{"a 200 refusal whose type is escaped", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"data":null,"errors":[{"type":"RATE\u005fLIMITED","message":"API rate limit exceeded for installation"}]}`)
+		}, true},
+		{"too many requests, cut off", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "30")
+			cutOff(http.StatusTooManyRequests, `{"message":`)(w, r)
+		}, true},
+		{"a 200 refusal, cut off", cutOff(http.StatusOK, `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`), true},
+		{"a 200 refusal, cut off mid-envelope",
+			cutOff(http.StatusOK, `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]`), true},
+		{"a 403 refusal whose errors are cut off",
+			cutOff(http.StatusForbidden, `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"was submitted too quickly"}]`), true},
+		{"a 200 refusal, cut off inside its entry",
+			cutOff(http.StatusOK, `{"data":null,"errors":[{"type":"RATE_LIMITED","mess`), true},
+		{"a 200 cut off after an escaped RATE_LIMITED type",
+			cutOff(http.StatusOK, `{"data":null,"errors":[{"type":"RATE\u005fLIMITED"`), true},
+		{"a 200 cut off after its entry's secondary-limit message",
+			cutOff(http.StatusOK, `{"data":null,"errors":[{"message":"You have exceeded a secondary rate limit."`), true},
+		{"a 200 cut off inside an entry that names no limit",
+			cutOff(http.StatusOK, `{"data":null,"errors":[{"type":"NOT_FOUND","message":"Could not resolve to a Repository."`), false},
+		{"a 200 cut off inside the name of its entry's type",
+			cutOff(http.StatusOK, `{"data":null,"errors":[{"type":"RATE_LIM`), false},
+		{"a 200 whose cut-off data holds an errors array",
+			cutOff(http.StatusOK, `{"data":{"repository":{"notes":"errors","errors":[{"type":"RATE_LIMITED"}]`), false},
+		{"an answer, cut off", cutOff(http.StatusOK, `{"data":{"repository":`), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := githubtest.Server(t, githubtest.Spec{Handle: row.refuse})
+			_, pemText := githubtest.Key(t)
+			limits := &holdingLimits{}
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.status", PEM: pemText}, base, WithLimits(limits))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, status, err := client.StatusContextJSON(t.Context(), "installation-token", "acme", "web", checkRunCommit, "ci/marked")
+			limited, ok := AsRateLimit(err)
+			if ok != row.limited || err == nil || body != nil || ok && limited.Held {
+				t.Fatalf("StatusContextJSON = %d %q, %v; want no answer and a rate limit %t", status, body, err, row.limited)
+			}
+			want := 0
+			if row.limited {
+				want = 1
+			}
+			if recorded := limits.recordedScopes(); len(recorded) != want {
+				t.Errorf("the client recorded the waits %v, want %d", recorded, want)
+			}
+		})
+	}
+}
+
+// A status query refusal GitHub cut off after its errors entries is held where the same refusal
+// served whole is held. A 429 whose errors entry says the installation's points are spent holds
+// that installation's GraphQL points, cut off or not, and not the App's queries and the
+// installation's other calls, which a secondary limit holds. A cut-off refusal is marked
+// incomplete, and its text leaves out the bytes that arrived, which are not GitHub's whole
+// refusal. The controls: a 403 with no points remaining holds the installation's points, and a
+// 429 whose errors entry names a secondary limit holds the App's queries and the installation,
+// whole and cut off alike, and a whole refusal is not marked incomplete. A 429 whose top-level
+// message names a secondary limit beside an entry that says the points are spent holds as the
+// secondary limit, cut off after that whole message or not. A 429, and a 403, whose entry's
+// secondary-limit message is cut off inside its string beside a spent type hold as the secondary
+// limit too, also when the wording holds a JSON escape: a refusal at those statuses carries no
+// data, so the decoded text of its body names the limit, and a cut inside an escape after the
+// wording leaves the wording before it. A 502 whose entry's type says the points are spent holds
+// the installation's points, and a 502 whose top-level message names a secondary limit holds the
+// App's queries and the installation, whole or cut off after that type or message.
+func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T) {
+	const spent = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]`
+	const secondary = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]`
+	const worded = `{"message":"You have exceeded a secondary rate limit.","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]`
+	const insideMessage = `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit.`
+	const escaped = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate\u0020limit."}]`
+	const insideEscaped = `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate\u0020limit.`
+	const afterWording = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit.\u0020Wait."}]`
+	const insideEscape = `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit.\u00`
+	const topLevel = `{"message":"You have exceeded a secondary rate limit.","errors":[{"type":"OTHER"}]`
+	reset := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
+	for _, row := range []struct {
+		name   string
+		status int
+		header map[string]string
+		errors string
+		want   []string
+		cut    string
+	}{
+		{"a 429 whose errors say the points are spent", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, spent,
+			[]string{GraphQLInstallationScope(7)}, ""},
+		{"a 403 with no points remaining", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, spent,
+			[]string{GraphQLInstallationScope(7)}, ""},
+		{"a 429 whose errors name a secondary limit", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, secondary,
+			[]string{GraphQLScope, InstallationScope(7)}, ""},
+		{"a 429 whose message names a secondary limit beside spent points", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, worded,
+			[]string{GraphQLScope, InstallationScope(7)}, ""},
+		{"a 429 whose entry's secondary-limit message is cut inside its string", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, secondary,
+			[]string{GraphQLScope, InstallationScope(7)}, insideMessage},
+		{"a 403 whose entry's secondary-limit message is cut inside its string", http.StatusForbidden, map[string]string{"Retry-After": "30"}, secondary,
+			[]string{GraphQLScope, InstallationScope(7)}, insideMessage},
+		{"a 429 whose entry's escaped secondary-limit message is cut inside its string", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, escaped,
+			[]string{GraphQLScope, InstallationScope(7)}, insideEscaped},
+		{"a 403 whose entry's escaped secondary-limit message is cut inside its string", http.StatusForbidden, map[string]string{"Retry-After": "30"}, escaped,
+			[]string{GraphQLScope, InstallationScope(7)}, insideEscaped},
+		{"a 502 whose entry's type says the points are spent", http.StatusBadGateway, nil, spent,
+			[]string{GraphQLInstallationScope(7)}, `{"data":null,"errors":[{"type":"RATE\u005fLIMITED"`},
+		{"a 429 whose entry's secondary-limit message is cut inside an escape after its wording", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, afterWording,
+			[]string{GraphQLScope, InstallationScope(7)}, insideEscape},
+		{"a 502 whose top-level message names a secondary limit", http.StatusBadGateway, nil, topLevel,
+			[]string{GraphQLScope, InstallationScope(7)}, `{"message":"You have exceeded a secondary rate limit.","errors":[`},
+	} {
+		for _, cut := range []bool{false, true} {
+			name := row.name + ", whole"
+			if cut {
+				name = row.name + ", cut off"
+			}
+			t.Run(name, func(t *testing.T) {
+				body := row.errors + "}"
+				if cut {
+					body = row.errors
+					if row.cut != "" {
+						body = row.cut
+					}
+				}
+				base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+					for key, value := range row.header {
+						w.Header().Set(key, value)
+					}
+					if cut {
+						w.Header().Set("Content-Length", strconv.Itoa(len(body)+100))
+					}
+					w.WriteHeader(row.status)
+					fmt.Fprint(w, body)
+				}})
+				_, pemText := githubtest.Key(t)
+				limits := &holdingLimits{}
+				client, err := New(&auth.AppConfig{ClientID: "Iv1.status", PEM: pemText}, base, WithLimits(limits))
+				if err != nil {
+					t.Fatal(err)
+				}
+				client.RegisterInstallationToken("installation-token", 7, time.Now().Add(time.Hour))
+				answer, status, err := client.StatusContextJSON(t.Context(), "installation-token", "acme", "web", checkRunCommit, "ci/marked")
+				limited, ok := AsRateLimit(err)
+				if !ok || limited.Held || answer != nil {
+					t.Fatalf("StatusContextJSON = %d %q, %v; want no answer and GitHub's rate limit", status, answer, err)
+				}
+				if limited.Incomplete != cut || cut && strings.Contains(limited.Error(), body) {
+					t.Errorf("the limit reads %q, incomplete %t; want incomplete %t and no cut-off bytes in its text", limited.Error(), limited.Incomplete, cut)
+				}
+				if recorded := limits.recordedScopes(); !slices.Equal(recorded, row.want) {
+					t.Errorf("the client held %v, want %v", recorded, row.want)
+				}
+			})
+		}
+	}
+}
+
+// A status query answer that names no refusal holds nothing: a 502 whose plain-text body quotes
+// GitHub's secondary-limit wording, which counts only at a 403 or 429, and a 200 with a wait whose
+// JSON ends early, at a clean end of the transfer and cut off before its declared length alike.
+// The control: a 502 whose JSON names no limit holds nothing.
+func TestAStatusQueryAnswerThatNamesNoRefusalHoldsNothing(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		status int
+		body   string
+		cut    bool
+	}{
+		{"a 502 whose plain text names a secondary limit", http.StatusBadGateway, "You have exceeded a secondary rate limit.", false},
+		{"a 200 with a wait whose JSON ends early at a clean end of the transfer", http.StatusOK, `{"data":{"viewer":`, false},
+		{"a 200 with a wait whose JSON is cut off before its declared length", http.StatusOK, `{"data":{"viewer":`, true},
+		{"a 502 whose JSON names no limit", http.StatusBadGateway, `{"message":"Bad Gateway"}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+				if row.status == http.StatusOK {
+					w.Header().Set("Retry-After", "30")
+				}
+				if row.cut {
+					w.Header().Set("Content-Length", strconv.Itoa(len(row.body)+100))
+				}
+				w.WriteHeader(row.status)
+				fmt.Fprint(w, row.body)
+			}})
+			_, pemText := githubtest.Key(t)
+			limits := &holdingLimits{}
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.status", PEM: pemText}, base, WithLimits(limits))
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.RegisterInstallationToken("installation-token", 7, time.Now().Add(time.Hour))
+			_, status, err := client.StatusContextJSON(t.Context(), "installation-token", "acme", "web", checkRunCommit, "ci/marked")
+			if _, isLimit := AsRateLimit(err); isLimit {
+				t.Errorf("StatusContextJSON = %d, %v; want no rate limit", status, err)
+			}
+			if recorded := limits.recordedScopes(); len(recorded) != 0 {
+				t.Errorf("the client held %v, want no hold", recorded)
 			}
 		})
 	}
@@ -389,9 +812,9 @@ func TestASuiteRunsPageAtGitHubsOutputCapsIsAnsweredWhole(t *testing.T) {
 	page.WriteString(`]}`)
 	answer := page.String()
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, answer) })
-	body, status, err := client.SuiteCheckRunsPageJSON(t.Context(), "installation-token", "acme", "web", 9001, 1)
+	body, status, err := firstSuiteRunsPage(t.Context(), client)
 	if err != nil || status != http.StatusOK || len(body) != len(answer) {
-		t.Fatalf("SuiteCheckRunsPageJSON = %d bytes, %d, %v, want all %d bytes and 200", len(body), status, err, len(answer))
+		t.Fatalf("the first page of ListSuiteCheckRuns = %d bytes, %d, %v, want all %d bytes and 200", len(body), status, err, len(answer))
 	}
 }
 

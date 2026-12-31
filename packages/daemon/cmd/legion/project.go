@@ -18,12 +18,13 @@ import (
 
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 	return clicmd.Group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, release every pod of it for a move to another cluster, or change its P0 bound"},
-		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),
+		projectCommand("pause", "pause the project: stop every role, the controller included, and hold their work", projectPause, stdout, stderr),
 		projectCommand("resume", "end the project's pause and release held work", projectResume, stdout, stderr),
 		newProjectReleaseCommand(stdout, stderr),
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",
 			projectSetP0Bound, stdout, stderr),
 		projectCommand("clear-p0-bound", "return the P0 bound to legion.yaml's admission_p0_bound", projectClearP0Bound, stdout, stderr),
+		projectCommand("reschedule-check", "move a production check's next wake earlier between looks", projectRescheduleCheck, stdout, stderr),
 	)
 }
 

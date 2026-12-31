@@ -1,8 +1,22 @@
 #!/usr/bin/env bun
 import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import type * as TypeScript from "typescript";
 import { isDispatchDocumentEdit } from "./dispatch-routes";
-import { mapRecordedKeys, type RecordedPlansFiles, readRecordedPlans } from "./recorded-plans";
-import type { DispatchProxyLine, DispatchWriteLine } from "./scored-runs-contracts";
+import {
+  mapRecordedKeys,
+  oldPlansRoute,
+  plansRoute,
+  type RecordedPlansFiles,
+  readRecordedPlans,
+  recordedPlansPage,
+} from "./recorded-plans";
+import {
+  ambiguousJsonMemberNames,
+  type DispatchProxyLine,
+  type DispatchWriteLine,
+  JSON_MEMBER_NAME_BUDGET,
+} from "./scored-runs-contracts";
 
 const USAGE =
   "usage: bun dispatch-proxy.ts <port> <upstream> <log> [--plans <answer> <project> | --writes <token file> <writes log>]";
@@ -42,19 +56,21 @@ async function writeLog(tokenFile: string, file: string) {
 
 const writes = rest[0] === "--writes" ? await writeLog(rest[1] ?? "", rest[2] ?? "") : undefined;
 
-function recordedPlans(
-  answerFile: string,
-  project: string
-): { readonly path: string; readonly body: string } {
+function recordedPlans(answerFile: string, project: string): (asked: URL) => string | undefined {
   let recording: RecordedPlansFiles;
   try {
     recording = readRecordedPlans(answerFile, project);
   } catch (error) {
     refuse(`the recording ${error instanceof Error ? error.message : String(error)}`);
   }
-  return {
-    path: `/api/v1/projects/${encodeURIComponent(project)}/plans`,
-    body: mapKeys(recording.raw.toString("utf8"), recording.source.keyMap),
+  const { raw, source, held } = recording;
+  const encoded = encodeURIComponent(project);
+  const old = mapKeys(raw.toString("utf8"), source.keyMap);
+  return ({ pathname, searchParams }) => {
+    if (pathname === oldPlansRoute(encoded)) return old;
+    if (pathname !== plansRoute(encoded)) return undefined;
+    const page = recordedPlansPage(held.answer, searchParams);
+    return page && mapKeys(JSON.stringify(page), source.keyMap);
   };
 }
 
@@ -202,13 +218,62 @@ async function multipartEvidence(
   }
 }
 
-function parseJson(bytes: ArrayBuffer | undefined, gzip = false): Json {
-  if (bytes === undefined) return null;
-  try {
-    return JSON.parse(decoder.decode(gzip ? Bun.gunzipSync(new Uint8Array(bytes)) : bytes)) as Json;
-  } catch {
-    return null;
+const require = createRequire(import.meta.url);
+
+function ambiguousJsonMembers(raw: string): DispatchWriteLine["bodyIncomplete"] {
+  const ts: typeof TypeScript = require("typescript");
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, raw);
+  const objects: ({ names: string[]; characters: number } | undefined)[] = [];
+  let name = "";
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    switch (token) {
+      case ts.SyntaxKind.OpenBraceToken:
+        objects.push({ names: [], characters: JSON_MEMBER_NAME_BUDGET });
+        break;
+      case ts.SyntaxKind.OpenBracketToken:
+        objects.push(undefined);
+        break;
+      case ts.SyntaxKind.CloseBraceToken:
+      case ts.SyntaxKind.CloseBracketToken: {
+        const object = objects.pop();
+        if (object !== undefined) {
+          const problem = ambiguousJsonMemberNames(object.names);
+          if (problem !== undefined) return problem;
+        }
+        break;
+      }
+      case ts.SyntaxKind.StringLiteral:
+        name = scanner.getTokenValue();
+        break;
+      case ts.SyntaxKind.ColonToken: {
+        const object = objects[objects.length - 1];
+        if (object === undefined) break;
+        object.characters -= Math.max(1, name.length);
+        if (object.characters < 0) return "member-inspection-limit";
+        object.names.push(name);
+        break;
+      }
+    }
   }
+  return undefined;
+}
+
+function parseJson(
+  bytes: ArrayBuffer | undefined,
+  gzip = false,
+  inspectMembers = false
+): { value: Json; incomplete?: DispatchWriteLine["bodyIncomplete"] } {
+  if (bytes === undefined) return { value: null };
+  let raw: string;
+  let value: Json;
+  try {
+    raw = decoder.decode(gzip ? Bun.gunzipSync(new Uint8Array(bytes)) : bytes);
+    value = JSON.parse(raw) as Json;
+  } catch {
+    return { value: null };
+  }
+  const incomplete = inspectMembers ? ambiguousJsonMembers(raw) : undefined;
+  return { value, ...(incomplete === undefined ? {} : { incomplete }) };
 }
 
 function redactJson(value: Json, redact: (text: string) => string): Json {
@@ -261,7 +326,7 @@ async function recordWrite(
 ): Promise<void> {
   const { credential, redact } = credentials;
   const bytes = response.body === null ? undefined : await response.clone().arrayBuffer();
-  const answer = parseJson(
+  const { value: answer } = parseJson(
     bytes,
     response.headers.get("content-encoding")?.toLowerCase() === "gzip"
   );
@@ -273,10 +338,12 @@ async function recordWrite(
   const multipart = /^\s*multipart\/form-data(?:\s*;|$)/i.test(contentType)
     ? await multipartEvidence(contentType, body, redact)
     : undefined;
+  const { value, incomplete } = parseJson(multipart === undefined ? body : undefined, false, true);
   const evidence: DispatchWriteLine = {
     ...line,
     credential,
-    body: multipart === undefined ? redactJson(parseJson(body), redact) : null,
+    body: redactJson(value, redact),
+    bodyIncomplete: incomplete,
     multipart,
     code: typeof code === "string" && code !== "" ? redact(code) : null,
     answerId: typeof answerId === "string" && answerId !== "" ? redact(answerId) : null,
@@ -295,10 +362,11 @@ const server = Bun.serve({
       request.method === "GET" || request.method === "HEAD"
         ? undefined
         : await request.arrayBuffer();
+    const recorded = request.method === "GET" ? plans?.(url) : undefined;
     const response =
-      plans !== undefined && request.method === "GET" && url.pathname === plans.path
-        ? new Response(plans.body, { headers: { "Content-Type": "application/json" } })
-        : await forward(request, url, body);
+      recorded === undefined
+        ? await forward(request, url, body)
+        : new Response(recorded, { headers: { "Content-Type": "application/json" } });
     const line: DispatchProxyLine = {
       at: new Date().toISOString(),
       method: request.method,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
@@ -216,6 +217,57 @@ func TestPodUpdateMaxOpenRoundsRestart(t *testing.T) {
 	next.awaitRoundEnded("LEGION-2")
 	next.drifts("LEGION-2")
 	next.sweepUntilRounds("the second was replaced, which leaves fewer than two", "LEGION-3", "LEGION-4")
+}
+
+func TestPodUpdateCancelsARestoredRoundWhenScopedSelectionIsRemoved(t *testing.T) {
+	t.Parallel()
+	const selected, waiting = "LEGION-501", "LEGION-502"
+	const role = claim.RoleArchitect
+	rig := newLimitRig(t, selected, waiting)
+	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
+	keepPodUpdateCodexAdmission(t, rig.s, selected)
+	setPodUpdateCodexIssues(t, rig.s, selected)
+
+	rig.tick()
+	rig.awaitRounds("the sweep while the scoped issue was still selected", selected)
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+	route.refused(waiting, http.StatusConflict, "POD_UPDATE_LIMITED")
+	rig.answer(selected)
+
+	next := rig.restart()
+	setPodUpdateCodexIssues(t, next.s)
+	next.rt.ScriptIssuePod(selected, next.pods[selected])
+	next.drifts(selected, limitDrift)
+	next.drifts(waiting, limitDrift)
+	if c := next.claimOf(selected, role); c.UpdateRound != next.round(selected) || c.UpdateSignalledAt == nil || podOf(c.Locator) != next.pods[selected] {
+		t.Fatalf("after restart %s records round %q, answered %t, pod %q; want the answered round %q over %s",
+			selected, c.UpdateRound, c.UpdateSignalledAt != nil, podOf(c.Locator), next.round(selected), next.pods[selected])
+	}
+
+	next.tick()
+	drain := func(issue string) {
+		done := make(chan struct{})
+		next.sup.drained(next.token(issue, role), done)
+		testwait.ReceiveWithin(t, 10*time.Second, "the sweep's decisions for "+issue, "the supervisor's inbox must drain", done)
+	}
+	drain(selected)
+	if got := next.storedRound(selected); len(got) != 1 || got[role] != "" {
+		t.Errorf("after removing %s from codex_issues, its stored rounds = %v, want the existing %s claim with no round",
+			selected, got, role)
+	}
+	if c := next.claimOf(selected, role); podOf(c.Locator) != next.pods[selected] {
+		t.Errorf("after cancellation %s records pod %q, want original pod %s", selected, podOf(c.Locator), next.pods[selected])
+	}
+
+	next.tick()
+	drain(waiting)
+	if got := next.storedRound(waiting); got[role] != next.round(waiting) {
+		t.Errorf("after the cancellation %s's stored rounds = %v, want %s under max_open_rounds=1; sweep = %+v",
+			waiting, got, next.round(waiting), next.s.podUpdateRoundsView())
+	}
+	if process, issue := next.rt.CallsOf("ReplacePod"), next.rt.CallsOf("ReplaceIssuePod"); len(process)+len(issue) != 0 {
+		t.Errorf("the sweeps replaced pods by process %v or issue %v, want no replacement", process, issue)
+	}
 }
 
 func TestPodUpdateMaxOpenRoundsPodless(t *testing.T) {
@@ -468,7 +520,7 @@ const limitChangedPod = "00000009-7a92-4c1f-8d35-2f6b9c0ad417"
 func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	t.Helper()
 	posted := limitIssue(1, changed)
-	posted.roles = []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
+	posted.roles = []claim.Role{claim.RoleTester, claim.RoleImplementer}
 	posted.unregistered = []claim.Role{claim.RoleImplementer}
 	rig := newFleetRig(t, posted, limitIssue(2, second))
 	for _, key := range []string{changed, second} {
@@ -476,8 +528,8 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	}
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 
-	architect := rig.token(changed, claim.RoleArchitect)
-	died := *rig.claimOf(changed, claim.RoleArchitect).Locator
+	tester := rig.token(changed, claim.RoleTester)
+	died := *rig.claimOf(changed, claim.RoleTester).Locator
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod this process ran in is going")})
 	entered, release := make(chan struct{}), make(chan struct{})
 	releaseMachine := sync.OnceFunc(func() { close(release) })
@@ -489,7 +541,7 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	defer releaseMachine()
 	relaunch := pg.Worker(rig.ctx, pg.ClassSupervise)
 	go func() {
-		m, _ := rig.sup.Machine(architect)
+		m, _ := rig.sup.Machine(tester)
 		_ = m.Handle(relaunch, supervise.RuntimeObservation{
 			Observation: runtime.Observation{Locator: died, Kind: runtime.Gone, Detail: "the process ended"},
 		})
@@ -497,7 +549,7 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	select {
 	case <-entered:
 	case <-time.After(10 * time.Second):
-		t.Fatal("the architect's machine never reached the Resume this test holds it in")
+		t.Fatal("the tester's machine never reached the Resume this test holds it in")
 	}
 
 	rig.tick()
@@ -508,9 +560,9 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	})
 
 	releaseMachine()
-	testwait.Eventually(t, "the architect of "+changed+" to fail with the round's post unrecorded", func() bool {
-		c := rig.claimOf(changed, claim.RoleArchitect)
-		return c.State == supervise.StateFailed && c.UpdateRound == ""
+	testwait.Eventually(t, "the tester of "+changed+" to be exhausted with the round's post unrecorded", func() bool {
+		c := rig.claimOf(changed, claim.RoleTester)
+		return c.State == supervise.StateExhausted && c.UpdateRound == ""
 	})
 
 	implementer := rig.token(changed, claim.RoleImplementer)
@@ -544,8 +596,8 @@ func TestPodUpdateMaxOpenRoundsFreesTheSlotOfAnOpeningWhosePodChangedToAnUndrift
 		InRound: []string{second},
 	})
 	rig.awaitRounds("the slot of the opening whose pod changed came back", second)
-	if got := rig.claimOf(changed, claim.RoleArchitect).UpdateRound; got != "" {
-		t.Errorf("the failed architect of %s records round %q, want none: no machine of a failed claim takes the round's post", changed, got)
+	if got := rig.claimOf(changed, claim.RoleTester).UpdateRound; got != "" {
+		t.Errorf("the exhausted tester of %s records round %q, want none: no machine of an exhausted claim takes the round's post", changed, got)
 	}
 }
 

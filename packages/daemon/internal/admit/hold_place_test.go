@@ -26,13 +26,12 @@ func heldListing() intake.DispatchIssue {
 
 func reachConsumer(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
-	position := intake.DispatchConsumerPosition{AckFloorStream: admission.Target(), Idle: true}
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, position, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, consumerAt(admission, 100, true), admission); err != nil {
 		t.Fatalf("apply the consumer position %s: %v", eventID, err)
 	}
 }
 
-func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
+func TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -42,7 +41,7 @@ func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 		{
 			name: "the Dispatch consumer's hold",
 			hold: func(_ *testing.T, admission *Admission) {
-				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, 100)
+				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, intake.BarrierAt(heldSource, 100))
 			},
 			release: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				reachConsumer(t, pool, admission, "position-1")
@@ -61,15 +60,15 @@ func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 		{
 			name: "both holds",
 			hold: func(_ *testing.T, admission *Admission) {
-				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, 100)
+				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, intake.BarrierAt(heldSource, 100))
 				admission.HoldForCatchUp("LEGION-9")
 			},
 			release: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				reachConsumer(t, pool, admission, "position-1")
-				if holders := slots(t, pool); len(holders) != 0 {
-					t.Fatalf("slots between the two releases = %#v, want none: the catch-up's hold is the one release never bypasses", holders)
+				if holdsSlot(t, pool, "LEGION-9") {
+					t.Fatalf("slots between the two releases = %#v, want none for LEGION-9: the catch-up's hold is the one release never bypasses", slots(t, pool))
 				}
-				assertWaiting(t, pool, []string{"LEGION-9", "LEGION-2"})
+				assertWaitingForSlot(t, pool, []string{"LEGION-9"})
 				admission.ReleaseCatchUp("LEGION-9")
 				tick(t, pool, admission, "tick-released")
 			},
@@ -78,18 +77,24 @@ func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			heldLine(t, pool)
-			admission := newAdmission(t, 1, nil)
+			admission := newAdmission(t, 2, nil)
 			tc.hold(t, admission)
 
-			tick(t, pool, admission, "tick-held")
-			if holders := slots(t, pool); len(holders) != 0 {
-				t.Fatalf("slots under the hold = %#v, want none: a hold stops the pass, so the child behind the held root takes nothing", holders)
+			tickWithChildAdmissions(t, pool, admission, "tick-held", childAdmissionFixture{"LEGION-2", "LEGION-1", 1})
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-2", Index: 0, AdmittedAt: fixedNow}})
+			assertWaitingForSlot(t, pool, []string{"LEGION-9"})
+			if starts := architectStarts(t, pool, "LEGION-2"); starts != 1 {
+				t.Fatalf("the admitted child has %d architect starts, want one", starts)
 			}
-			assertWaiting(t, pool, []string{"LEGION-9", "LEGION-2"})
 
 			tc.release(t, pool, admission)
-			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 0, AdmittedAt: fixedNow}})
-			assertWaiting(t, pool, []string{"LEGION-2"})
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-2", Index: 0, AdmittedAt: fixedNow}, {Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
+			assertWaitingForSlot(t, pool, nil)
+			childStarts := architectStarts(t, pool, "LEGION-2")
+			rootStarts := architectStarts(t, pool, "LEGION-9")
+			if childStarts != 1 || rootStarts != 1 {
+				t.Fatalf("after the held root took its place, the child has %d starts and the root %d, want one each", childStarts, rootStarts)
+			}
 		})
 	}
 }

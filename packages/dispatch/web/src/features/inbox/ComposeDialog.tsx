@@ -1,4 +1,5 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -9,8 +10,8 @@ import {
   useState,
 } from "react";
 
-import { api, type WriteMethod } from "../../api/client";
-import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
+import type { WriteMethod } from "../../api/client";
+import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
 import type {
   Agent,
   BroadcastCreated,
@@ -24,7 +25,7 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
   borderDefault,
@@ -40,19 +41,10 @@ import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageCo
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
 import { compositionDelivery, useBroadcastComposition } from "../agents/broadcast-composition";
-import {
-  type BroadcastPlan,
-  type BroadcastRequest,
-  composedBroadcast,
-} from "../agents/broadcast-plan";
-import {
-  type BroadcastSend,
-  broadcastWrite,
-  defineBroadcastKind,
-  keptBroadcastInput,
-} from "../agents/broadcast-queue";
+import { type BroadcastPlan, composedBroadcast } from "../agents/broadcast-plan";
+import { type BroadcastSend, broadcastWrite } from "../agents/broadcast-queue";
 import { COMPOSER_WORDS } from "../conversation/composer-words";
-import { deliveryOutcomeState, queuedWait } from "../conversation/delivery";
+import { deliveryOutcomeState, failedSendWords, queuedWait } from "../conversation/delivery";
 import {
   composerSend,
   composeSendKey,
@@ -80,9 +72,8 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
-import { type Shape, shape } from "../writes/tab-storage";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
@@ -90,15 +81,7 @@ import {
   SEND_KIND_WORDS,
 } from "../writes/write-words";
 
-interface ComposedSend {
-  readonly input: BroadcastRequest;
-}
-
-const composeBroadcast = defineBroadcastKind<ComposedSend>({
-  kept: shape.record({ input: keptBroadcastInput }) satisfies Shape<ComposedSend>,
-  name: "inbox-compose-broadcast",
-  recoverInIndicator: () => true,
-});
+import { composeBroadcast } from "./compose-broadcast-kind";
 
 function issueCommentDraft(
   body: string,
@@ -147,11 +130,11 @@ function refusalWords(
   kind: keyof typeof SEND_KIND_WORDS,
   method: WriteMethod
 ): string {
-  if (!(refusal instanceof SendStoppedError)) {
-    return `${COMPOSER_WORDS.refused.before}${refusal.message}`;
-  }
   const { made, what } = SEND_KIND_WORDS[kind];
-  return stoppedWriteNote(what, made, { method, stopped: refusal });
+  const note = stoppedWriteNote(what, made, { method, stopped: refusal });
+  if (refusal instanceof SendStoppedError) return note;
+  const refused = `${COMPOSER_WORDS.refused.before}${refusal.message}`;
+  return endedWithoutVerdict(refusal) ? `${refused}. ${note}` : refused;
 }
 
 type Outcome =
@@ -177,7 +160,9 @@ function outcomeWords(outcome: Outcome): string {
 }
 
 function attemptOutcome(
-  attempt: Pick<MessageDelivery | CommentDelivery, "error" | "state"> | undefined
+  attempt:
+    | Pick<MessageDelivery | CommentDelivery, "error" | "first_tried_at" | "state" | "stopped_at">
+    | undefined
 ): Outcome {
   if (attempt === undefined) return { kind: "on its way" };
   switch (deliveryOutcomeState(attempt.state)) {
@@ -186,7 +171,10 @@ function attemptOutcome(
     case "queued":
       return { kind: "stored" };
     case "failed":
-      return { error: attempt.error ?? "no reason was recorded", kind: "failed" };
+      return {
+        error: failedSendWords(attempt.error ?? "no reason was recorded", attempt),
+        kind: "failed",
+      };
     case "pending":
       return { kind: "on its way" };
   }
@@ -224,11 +212,7 @@ function SentOutcomes({
   const messageId = one?.answer?.id;
   const commentId = sent.kind === "comment" ? sent.answer?.id : undefined;
   const broadcastId = sent.kind === "broadcast" ? sent.answer?.id : undefined;
-  const message = useQuery({
-    enabled: messageId !== undefined,
-    queryFn: () => api.getMessageThread(messageId ?? ""),
-    queryKey: [...agentMessagesQuery(one?.sessionId ?? "").queryKey, "message", messageId],
-  });
+  const message = useQuery(agentMessageThreadQuery(one?.sessionId ?? "", messageId));
   const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });
   const broadcast = useQuery({
     ...broadcastQuery(broadcastId ?? ""),
@@ -263,13 +247,13 @@ function SentOutcomes({
 
   return (
     <section aria-label="Where your message went" className="space-y-3">
-      <button className={`min-h-11 ${primaryButton}`} onClick={onDone} ref={doneRef} type="button">
+      <Button onClick={onDone} ref={doneRef} variant="primary">
         Done
-      </button>
+      </Button>
       <ul aria-label="Each recipient's outcome" className="space-y-2">
         {rows.map(({ outcome, sessionId }) => (
           <li
-            className={`text-sm ${textSecondaryOnSurface}`}
+            className={`text-sm [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}
             data-compose-outcome={sessionId}
             key={sessionId}
           >
@@ -290,7 +274,7 @@ function SentOutcomes({
         <QueryError
           error={read.error}
           message={`Could not read where it went since: ${read.error instanceof Error ? read.error.message : "network error"}. These are the outcomes Dispatch answered the send with.`}
-          onRetry={() => void read.refetch()}
+          onRetry={() => read.refetch()}
           retrying={read.isFetching}
         />
       )}
@@ -317,8 +301,18 @@ const STATE_WORDS: Record<RecipientState, string> = {
   unresponsive: `It has not ended: ${UNRESPONSIVE_KEEPS_MESSAGES}`,
 };
 
-export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => closeOrAsk(), open: true });
+export function ComposeDialog({
+  onClose,
+  restoreFocusTo,
+}: {
+  onClose: () => void;
+  restoreFocusTo?: () => HTMLElement | null | undefined;
+}): ReactNode {
+  const dialog = useDialog<HTMLDivElement>({
+    onClose: () => closeOrAsk(),
+    open: true,
+    restoreFocusTo,
+  });
   const writes = useWrites();
   const heldSends = useHeldSends();
   const { agents, current, refilling } = useAgentRows();
@@ -571,15 +565,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           delivery={delivery}
           fieldRef={composition.field}
           held={out !== null}
-          issuePicker={
-            <AgentIssuePicker
-              box={broadcastBox}
-              issueKey={issueKey}
-              onPick={pickIssue}
-              sending={out !== null}
-              sendingNow={sendingNow}
-            />
-          }
           mode={
             commentOwner === undefined || preparedComment === undefined
               ? {
@@ -602,7 +587,15 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           onDelivery={composition.setDelivery}
           onDeselect={(sessionId) => changeRecipients(recipients.filter((id) => id !== sessionId))}
           selected={selected}
-        />
+        >
+          <AgentIssuePicker
+            box={broadcastBox}
+            issueKey={issueKey}
+            onPick={pickIssue}
+            sending={out !== null}
+            sendingNow={sendingNow}
+          />
+        </BroadcastComposer>
         {outWrite?.status === "late" ? (
           <div className="flex flex-wrap items-center gap-3">
             <p className={`text-sm ${textMutedOnSurface}`} role="status">
@@ -622,9 +615,12 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
 
   return (
     <>
+      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
       <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={closeOrAsk} />
+      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
       <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
         {}
+        {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
         <div
           aria-label="New message"
           aria-modal="true"
@@ -637,6 +633,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           ref={dialog.containerRef}
           role="dialog"
         >
+          {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>New message</h2>
           {sent !== null ? (
             <SentOutcomes
@@ -718,14 +715,9 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
                 />
               ) : null}
               <div className="flex justify-end">
-                <button
-                  aria-disabled={sending}
-                  className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}`}
-                  onClick={closeOrAsk}
-                  type="button"
-                >
+                <Button onClick={closeOrAsk} pending={sending}>
                   Cancel
-                </button>
+                </Button>
               </div>
             </div>
           )}

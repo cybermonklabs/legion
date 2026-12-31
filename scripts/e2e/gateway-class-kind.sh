@@ -63,7 +63,7 @@ worker_image() {
   local head
   head=$(git -C "$root" rev-parse HEAD)
   kind_sandbox_worker_image "$head" ||
-    fail "ghcr.io/cybermonklabs/legion-worker has no sha-${head:0:12}; set LEGION_E2E_IMAGE to the worker image of $head, by digest, or run worker-image.yaml on it"
+    fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
 }
 
 copy_checkout() {
@@ -89,7 +89,7 @@ planted() {
 }
 
 build_driver() {
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C "$1/packages/daemon" test -c -trimpath -tags e2e -o "$work/driver-$2.test" ./internal/daemon
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C "$1/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -trimpath -tags e2e -o "$work/driver-$2.test" ./internal/daemon
   note "built $work/driver-$2.test from $1"
 }
 

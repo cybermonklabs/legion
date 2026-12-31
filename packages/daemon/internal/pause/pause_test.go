@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -64,6 +63,7 @@ type pausedCall struct {
 
 type resumedCall struct {
 	ended   store.Pause
+	owed    []store.PauseLaunch
 	flagged bool
 	logged  bool
 }
@@ -92,11 +92,11 @@ func (f *fakeEffects) Paused(_ context.Context, pause store.Pause, asked []store
 	}
 }
 
-func (f *fakeEffects) Resumed(_ context.Context, ended store.Pause) {
+func (f *fakeEffects) Resumed(_ context.Context, ended store.Pause, owed []store.PauseLaunch) {
 	_, flagged := f.svc.Paused()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.resumed = append(f.resumed, resumedCall{ended: ended, flagged: flagged,
+	f.resumed = append(f.resumed, resumedCall{ended: ended, owed: owed, flagged: flagged,
 		logged: strings.Contains(f.log.String(), "pause: the project is resumed")})
 }
 
@@ -123,7 +123,7 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	return rigOn(t, testpg.CloneStore(t, "legion_pause"), &testClock{at: pausedAt}, capable())
+	return rigOn(t, testpg.CloneStore(t, "legion_pause"), &testClock{at: pausedAt})
 }
 
 func TestAProjectPauseTakesTheFactLockInTheFactsClass(t *testing.T) {
@@ -140,21 +140,17 @@ func TestAProjectPauseTakesTheFactLockInTheFactsClass(t *testing.T) {
 	}
 }
 
-func rigOn(t *testing.T, st *store.Store, clock *testClock, cfg config.Config) *rig {
+func rigOn(t *testing.T, st *store.Store, clock *testClock) *rig {
 	t.Helper()
 	r := &rig{t: t, st: st, clock: clock, log: &testlog.Buffer{}}
 	r.effects = &fakeEffects{log: r.log}
-	svc, err := New(Options{Store: st, Records: record.NewStore(), Project: "LEGION", Config: cfg, Effects: r.effects,
+	svc, err := New(Options{Store: st, Records: record.NewStore(), Project: "LEGION", Effects: r.effects,
 		Log: slog.New(slog.NewJSONHandler(r.log, nil)), Now: clock.Now})
 	if err != nil {
 		t.Fatalf("build the pause service: %v", err)
 	}
 	r.svc, r.effects.svc = svc, svc
 	return r
-}
-
-func capable() config.Config {
-	return config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}}}
 }
 
 func seedClaims(t *testing.T, st *store.Store) {
@@ -164,17 +160,15 @@ func seedClaims(t *testing.T, st *store.Store) {
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},
 		{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
 			Role: claim.RoleTester, Generation: 2, State: supervise.StateWorking},
-		{Token: "legion-legion-legion-208-architect", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-			Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased},
 		{Token: "legion-legion-legion-210-reviewer", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
 			Role: claim.RoleReviewer, Generation: 1, State: supervise.StateFailed},
 		{Token: "legion-legion-legion-210-merger", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
-			Role: claim.RoleMerger, Generation: 1, State: supervise.StateRetired},
+			Role: claim.RoleMerger, Generation: 1, State: supervise.StateQueued},
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: supervise.StateIdle},
 		{Token: "legion-infra-infra-5-implementer", Project: "infra", Tree: "INFRA-5", Issue: "INFRA-5",
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},
 	} {
-		if err := st.PutClaim(context.Background(), c); err != nil {
+		if _, err := st.PutClaim(context.Background(), c); err != nil {
 			t.Fatalf("seed claim %s: %v", c.Token, err)
 		}
 	}
@@ -399,52 +393,22 @@ func TestTheControllersPauseAndResumeSetAndClearTheFlag(t *testing.T) {
 	}
 }
 
-func TestTheOperatorsActsTellTheControllerOnlyWhileOneIsRegistered(t *testing.T) {
+func TestTheOperatorsPauseAndResumeAreRecordedAsTheOperators(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
 	seedClaims(t, r.st)
-
-	first, err := r.svc.Pause(ctx, operator, "an outage, with no controller running")
-	if err != nil {
-		t.Fatalf("pause as the operator with no controller registered: %v", err)
-	}
-	r.clock.Advance(time.Minute)
-	if _, _, err := r.svc.Resume(ctx, operator); err != nil {
-		t.Fatalf("resume as the operator with no controller registered: %v", err)
-	}
-	if _, notices := controllerNotices(t, r.st); len(notices) != 0 {
-		t.Fatalf("controller notices with no controller registered = %+v, want none", notices)
-	}
-	if by, ended := actors(t, r.st, first.ID); by != operator || ended != operator {
-		t.Fatalf("project_pauses says pause %d was made by %+v and ended by %+v, want the operator both times", first.ID, by, ended)
-	}
-
 	registerController(t, r.st)
-	r.clock.Advance(time.Minute)
-	const reason = "the model provider is down"
-	pause, err := r.svc.Pause(ctx, operator, reason)
+
+	pause, err := r.svc.Pause(ctx, operator, "the model provider is down")
 	if err != nil {
 		t.Fatalf("pause as the operator: %v", err)
 	}
-	r.clock.Advance(20 * time.Minute)
-	ended, _, err := r.svc.Resume(ctx, operator)
-	if err != nil {
+	r.clock.Advance(time.Minute)
+	if _, _, err := r.svc.Resume(ctx, operator); err != nil {
 		t.Fatalf("resume as the operator: %v", err)
 	}
-	issues, notices := controllerNotices(t, r.st)
-	if len(notices) != 2 {
-		t.Fatalf("controller notices = %+v, want the pause's and the resume's", notices)
-	}
-	paused, resumed := notices[0], notices[1]
-	if issues[0] != "LEGION" || paused.Kind != record.ProjectPausedNotice || paused.Pause == nil || paused.Pause.ID != pause.ID ||
-		paused.Pause.By != (record.PauseActor{Kind: record.PauseByOperator}) || !paused.Pause.At.Equal(pause.Since) || paused.Pause.Reason != reason {
-		t.Fatalf("the pause's notice on %s = %+v %+v, want project-paused on LEGION naming pause %d, the operator, %s and %q",
-			issues[0], paused, paused.Pause, pause.ID, pause.Since, reason)
-	}
-	if issues[1] != "LEGION" || resumed.Kind != record.ProjectResumedNotice || resumed.Pause == nil || resumed.Pause.ID != pause.ID ||
-		resumed.Pause.By != (record.PauseActor{Kind: record.PauseByOperator}) || !resumed.Pause.At.Equal(ended.EndedAt) || resumed.Pause.Reason != "" {
-		t.Fatalf("the resume's notice on %s = %+v %+v, want project-resumed on LEGION naming pause %d, the operator and %s",
-			issues[1], resumed, resumed.Pause, pause.ID, ended.EndedAt)
+	if by, ended := actors(t, r.st, pause.ID); by != operator || ended != operator {
+		t.Fatalf("project_pauses says pause %d was made by %+v and ended by %+v, want the operator both times", pause.ID, by, ended)
 	}
 }
 
@@ -467,8 +431,8 @@ func TestASecondPauseIsRefusedWithThePauseThatStands(t *testing.T) {
 	if got := count(t, r.st, `select count(*) from project_pauses`); got != 1 {
 		t.Fatalf("pauses = %d after the refusal, want the one that stands", got)
 	}
-	if got := count(t, r.st, `select count(*) from project_pause_stops`); got != 2 {
-		t.Fatalf("stops = %d after the refusal, want the first pause's two", got)
+	if got := count(t, r.st, `select count(*) from project_pause_stops`); got != 3 {
+		t.Fatalf("stops = %d after the refusal, want the first pause's three, the controller's among them", got)
 	}
 	if calls := r.effects.pausedCalls(); len(calls) != 1 {
 		t.Fatalf("Effects.Paused ran %d times, want once, for the first pause", len(calls))
@@ -486,7 +450,7 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	r := newRig(t)
 	seedClaims(t, r.st)
 	const foreign claim.Token = "legion-legion-infra-5-implementer"
-	if err := r.st.PutClaim(ctx, supervise.Claim{Token: foreign, Project: "legion", Tree: "INFRA-5", Issue: "INFRA-5",
+	if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: foreign, Project: "legion", Tree: "INFRA-5", Issue: "INFRA-5",
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatalf("seed the claim of INFRA-5: %v", err)
 	}
@@ -496,7 +460,7 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 		t.Fatalf("pause with a live claim of another project's issue: %v", err)
 	}
 	calls := r.effects.pausedCalls()
-	if want := []claim.Token{foreign, implementer, tester}; len(calls) != 1 || !slices.Equal(tokens(calls[0].asked), want) {
+	if want := []claim.Token{claim.ControllerToken("legion"), foreign, implementer, tester}; len(calls) != 1 || !slices.Equal(tokens(calls[0].asked), want) {
 		t.Fatalf("Effects.Paused calls = %+v, want one asking %v", calls, want)
 	}
 	var project string
@@ -507,7 +471,7 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	if got := count(t, r.st, `select count(*) from outbox where issue = 'INFRA-5'`); got != 0 {
 		t.Fatalf("outbox rows keyed by INFRA-5 = %d, want none: the outbox runs only LEGION's keys", got)
 	}
-	if request := superviseRow(t, r.st, "issue = 'LEGION'"); request.Op != "pause_stop" || request.Issue != "INFRA-5" || request.Tree != "INFRA-5" ||
+	if request := superviseRow(t, r.st, "issue = 'LEGION' and payload->>'issue' = 'INFRA-5'"); request.Op != "pause_stop" || request.Issue != "INFRA-5" || request.Tree != "INFRA-5" ||
 		request.Role != claim.RoleImplementer || request.Pause != pause.ID {
 		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of INFRA-5's implementer", request, pause.ID)
 	}
@@ -526,7 +490,7 @@ func TestAPauseStopsAKeyedClaimNamesItInItsRow(t *testing.T) {
 	r := newRig(t)
 	seedClaims(t, r.st)
 	const keyed claim.Token = "legion-legion-legion-208-checker"
-	if err := r.st.PutClaim(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleTester, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatalf("seed the keyed claim: %v", err)
 	}
@@ -604,63 +568,6 @@ func TestAPauseWithNoReasonIsRefused(t *testing.T) {
 	}
 }
 
-func TestADaemonThatCannotHoldAPauseRefusesItNamingTheSetting(t *testing.T) {
-	ctx := context.Background()
-	st := testpg.CloneStore(t, "legion_pause")
-	clock := &testClock{at: pausedAt}
-	seedClaims(t, st)
-
-	idleOff := capable()
-	idleOff.Runtime.Kubernetes = &config.Kubernetes{IdleRelease: config.IdleReleaseConfig{IdleMinutes: 0, BackstopMinutes: 60}}
-	var refusing []*rig
-	cases := []struct {
-		name string
-		cfg  config.Config
-		want Setting
-		yaml string
-	}{
-		{"tmux", config.Config{Runtime: config.Runtime{Name: "tmux"}, WorkerWakesPerMinute: 8}, SettingTmux, "runtime: tmux"},
-		{"the idle release off", idleOff, SettingIdleReleaseOff, "runtime.kubernetes.idle_release.idle_minutes: 0"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if setting, unavailable := Unavailable(tc.cfg); !unavailable || setting != tc.want || string(setting) != tc.yaml {
-				t.Fatalf("Unavailable = %q, %t; want %q", setting, unavailable, tc.yaml)
-			}
-			r := rigOn(t, st, clock, tc.cfg)
-			_, err := r.svc.Pause(ctx, operator, "the model provider is down")
-			var refused *UnavailableError
-			if !errors.As(err, &refused) || refused.Setting != tc.want || !strings.Contains(err.Error(), tc.yaml) {
-				t.Fatalf("a pause under %s = %v, want an UnavailableError naming %q", tc.name, err, tc.yaml)
-			}
-			t.Logf("refused: %v", err)
-			if calls := r.effects.pausedCalls(); len(calls) != 0 {
-				t.Fatalf("Effects.Paused ran %d times, want never", len(calls))
-			}
-			refusing = append(refusing, r)
-		})
-	}
-	if got := count(t, st, `select count(*) from project_pauses`); got != 0 {
-		t.Fatalf("pauses = %d after the refusals, want none", got)
-	}
-	if setting, unavailable := Unavailable(capable()); unavailable {
-		t.Fatalf("Unavailable of a capable daemon = %q, want none", setting)
-	}
-
-	capableDaemon := rigOn(t, st, clock, capable())
-	pause, err := capableDaemon.svc.Pause(ctx, operator, "the model provider is down")
-	if err != nil {
-		t.Fatalf("a capable daemon's pause: %v", err)
-	}
-	if len(refusing) != len(cases) {
-		t.Fatalf("refusing daemons = %d, want %d", len(refusing), len(cases))
-	}
-	ended, _, err := refusing[0].svc.Resume(ctx, operator)
-	if err != nil || ended.ID != pause.ID {
-		t.Fatalf("the tmux daemon's resume of pause %d = %+v, %v; want it ended", pause.ID, ended, err)
-	}
-}
-
 func TestLoadAndRefreshFollowAPauseAnotherDaemonMade(t *testing.T) {
 	ctx := context.Background()
 	url := testpg.Clone(t, "legion_pause")
@@ -673,7 +580,7 @@ func TestLoadAndRefreshFollowAPauseAnotherDaemonMade(t *testing.T) {
 		return st
 	}
 	clock := &testClock{at: pausedAt}
-	first, second := rigOn(t, open(), clock, capable()), rigOn(t, open(), clock, capable())
+	first, second := rigOn(t, open(), clock), rigOn(t, open(), clock)
 	seedClaims(t, first.st)
 	flag := func(r *rig) int64 {
 		id, _ := r.svc.Paused()
@@ -696,7 +603,7 @@ func TestLoadAndRefreshFollowAPauseAnotherDaemonMade(t *testing.T) {
 	if id, paused := second.svc.Paused(); !paused || id != pause.ID {
 		t.Fatalf("the second daemon's flag after Refresh = %d, %t; want pause %d", id, paused, pause.ID)
 	}
-	booted := rigOn(t, open(), clock, capable())
+	booted := rigOn(t, open(), clock)
 	loaded, found, err := booted.svc.Load(ctx)
 	if err != nil || !found || loaded.ID != pause.ID || loaded.Reason != pause.Reason || flag(booted) != pause.ID {
 		t.Fatalf("Load at a boot during the pause = %+v, %t, %v, flag %d; want pause %d", loaded, found, err, flag(booted), pause.ID)
@@ -758,7 +665,7 @@ func TestARefreshOfAnotherDaemonsPauseAndResumeRunsNoEffects(t *testing.T) {
 		return st
 	}
 	clock := &testClock{at: pausedAt}
-	first, second := rigOn(t, open(), clock, capable()), rigOn(t, open(), clock, capable())
+	first, second := rigOn(t, open(), clock), rigOn(t, open(), clock)
 	seedClaims(t, first.st)
 	none := func(when string) {
 		t.Helper()
@@ -848,9 +755,9 @@ func TestThePauseAndTheResumeLogTheirLines(t *testing.T) {
 	line := paused[0]
 	claims, _ := line["claims"].([]any)
 	if line["level"] != "INFO" || line["pause"] != float64(pause.ID) || line["by"] != "operator" || line["by_session"] != "" ||
-		line["reason"] != reason || line["stops"] != float64(2) ||
-		!slices.Equal(claims, []any{string(implementer), string(tester)}) || line["told_controller"] != true {
-		t.Fatalf("pause line = %v, want pause %d by the operator for %q, asking %s and %s to stop, with the controller told",
+		line["reason"] != reason || line["stops"] != float64(3) ||
+		!slices.Equal(claims, []any{string(claim.ControllerToken("legion")), string(implementer), string(tester)}) {
+		t.Fatalf("pause line = %v, want pause %d by the operator for %q, asking the controller, %s and %s to stop",
 			line, pause.ID, reason, implementer, tester)
 	}
 
@@ -860,7 +767,7 @@ func TestThePauseAndTheResumeLogTheirLines(t *testing.T) {
 	}
 	line = resumed[0]
 	if line["level"] != "INFO" || line["pause"] != float64(pause.ID) || line["by"] != "controller" || line["by_session"] != controller.Session ||
-		line["paused_by"] != "operator" || line["paused_by_session"] != "" || line["held"] != float64(2) || line["told_controller"] != false {
+		line["paused_by"] != "operator" || line["paused_by_session"] != "" || line["held"] != float64(2) {
 		t.Fatalf("resume line = %v, want pause %d ended by the controller's session, made by the operator, holding 2 rows", line, pause.ID)
 	}
 

@@ -1,0 +1,15 @@
+# nats-proof-ends-while-a-difference-waits: the refusal of one difference ends the run while a reading alone has shown another.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/beside_one_of_one_moment
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -86,7 +86,7 @@
+ 	if len(counted) > 0 {
+ 		differing = append(differing, byServer(counted))
+ 	}
+-	return standing{settled: last.complete && len(once) == 0, err: refusal(strings.Join(differing, "; "), uncompared)}
++	return standing{settled: last.complete && (len(once) == 0 || len(counted) > 0), err: refusal(strings.Join(differing, "; "), uncompared)}
+ }
+ 
+ func beside(first, second error) error {

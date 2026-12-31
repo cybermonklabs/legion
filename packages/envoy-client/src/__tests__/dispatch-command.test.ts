@@ -6,7 +6,8 @@ import {
   zodSchemaApi,
 } from "@legion/contracts";
 import { z } from "zod";
-import { fakeDispatchFetch } from "../../test/fake-dispatch";
+import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispatch";
+import { pageOf } from "../../test/page-answer";
 import { bearerCredential } from "../bearer";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
@@ -608,6 +609,75 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  test("the words before search's first flag are its --query", () => {
+    for (const [words, query] of [
+      [["broker", "token"], "broker token"],
+      [["broker token"], "broker token"],
+      [["ACME-12"], "ACME-12"],
+      [["broker", "-draft", "a=b"], "broker -draft a=b"],
+    ] as const) {
+      for (const flags of [[], ["--project", "ACME", "--limit", "5"]]) {
+        const parsed = parseCommand(["search", ...words, ...flags], noFiles);
+        expect(parsed, words.join(" ")).toMatchObject({ kind: "call", args: { query } });
+        expect(parsed).toEqual(parseCommand(["search", "--query", query, ...flags], noFiles));
+      }
+    }
+  });
+
+  test("search refuses words together with --query or --query-file", () => {
+    const files = { readText: () => "token" };
+    for (const [flag, ...rest] of [
+      ["--query", "token"],
+      ["--query-file", "q.txt"],
+    ] as const) {
+      expect(parseCommand(["search", "broker", flag, ...rest], files)).toEqual({
+        kind: "refused",
+        tool: "dispatch_search",
+        problems: [`the words before the first flag and ${flag} both set query`],
+      });
+    }
+  });
+
+  test("search's help shows the words alone and the --query form", () => {
+    expect(commandHelp("dispatch_search")).toStartWith(
+      "Usage: dispatch search <words> [flags]\n       dispatch search --query <text> [flags]\n\n"
+    );
+  });
+
+  test("search refuses a word that follows a flag, and a short flag", () => {
+    for (const [argv, refused] of [
+      [["search", "broker", "--project", "ACME", "token"], "token"],
+      [["search", "broker", "-h"], "-h"],
+      [["search", "broker", "-"], "-"],
+    ] as const) {
+      expect(parseCommand(argv, noFiles)).toEqual({
+        kind: "refused",
+        tool: "dispatch_search",
+        problems: [`unexpected argument ${refused}: every value follows its flag`],
+      });
+    }
+  });
+
+  test("search refuses a flag's name after one dash, and names the flag and the exclusion", () => {
+    for (const [refused, flag] of [
+      ["-kind", "--kind"],
+      ["-project", "--project"],
+      ["-limit=5", "--limit"],
+    ] as const) {
+      expect(parseCommand(["search", "alpha", "broker", refused], noFiles)).toEqual({
+        kind: "refused",
+        tool: "dispatch_search",
+        problems: [
+          `unexpected argument ${refused}: write ${flag} for the flag, or --query 'alpha broker ${refused}' to exclude the word`,
+        ],
+      });
+    }
+    expect(parseCommand(["search", "--query", "alpha broker -project"], noFiles)).toMatchObject({
+      kind: "call",
+      args: { query: "alpha broker -project" },
+    });
+  });
+
   test("a bare issue key is refused when --issue is also given", () => {
     expect(parseCommand(["read", "--issue", "ACME-1", "ACME-12"], noFiles)).toEqual({
       kind: "refused",
@@ -868,6 +938,51 @@ describe("the dispatch command surface", () => {
     }
   });
 
+  test("read and doc-read take a bare reference as their first argument", () => {
+    for (const command of ["read", "doc-read"]) {
+      for (const ref of [
+        "dispatch://ACME/artifact/plan",
+        "https://dispatch.example/issues/ACME-1",
+        "http://dispatch.example/issues/ACME-1",
+        "HTTPS://dispatch.example/issues/ACME-1",
+      ]) {
+        const bare = parseCommand([command, ref, "--dry-run"], noFiles);
+        expect(bare, `${command} ${ref}`).toMatchObject({ kind: "call", args: { ref } });
+        expect(bare).toEqual(parseCommand([command, "--ref", ref, "--dry-run"], noFiles));
+      }
+      expect(commandHelp(`dispatch_${command.replace("-", "_")}`)).toMatch(
+        new RegExp(`^Usage: dispatch ${command} <[^>]*reference> \\[flags\\]\n`)
+      );
+    }
+  });
+
+  test("a bare reference is refused after the first argument, beside --ref, and by a command other than read and doc-read", () => {
+    const every = "every value follows its flag";
+    for (const [argv, problem] of [
+      [
+        ["read", "--events", "3", "dispatch://ACME-1"],
+        "unexpected argument dispatch://ACME-1: a bare reference is the --ref only as the first argument; otherwise write --ref dispatch://ACME-1",
+      ],
+      [
+        ["read", "dispatch://ACME-1", "--ref", "dispatch://ACME-2"],
+        "the reference dispatch://ACME-1 and --ref both set ref",
+      ],
+      [
+        ["doc-read", "--ref", "dispatch://ACME-1", "dispatch://ACME-2"],
+        "unexpected argument dispatch://ACME-2: --ref is already dispatch://ACME-1",
+      ],
+      [
+        ["comment", "dispatch://ACME-1", "--issue", "ACME-1", "--body", "hi"],
+        `unexpected argument dispatch://ACME-1: ${every}`,
+      ],
+    ] as const) {
+      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+        kind: "refused",
+        problems: [problem],
+      });
+    }
+  });
+
   test("a second bare issue key is refused", () => {
     expect(parseCommand(["read", "ACME-12", "ACME-13"], noFiles)).toEqual({
       kind: "refused",
@@ -945,6 +1060,40 @@ describe("a bare - given to a text flag", () => {
       problems: [bareDash("--run"), bareDash("--observed"), bareDash("--negative-control")],
       aboutAFlag: false,
     });
+  });
+
+  test("every advertised text flag with a file alternative refuses a bare dash", () => {
+    let commands = 0;
+    let flags = 0;
+    for (const spec of dispatchToolSpecs) {
+      const command = commandName(spec.name);
+      const rows = new Map(
+        commandHelp(spec.name)
+          .split("\n")
+          .flatMap((line) => {
+            const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
+            return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
+          })
+      );
+      let checked = 0;
+      for (const [fileFlag, placeholder] of rows) {
+        if (placeholder !== "<path>" || !fileFlag.endsWith("-file")) continue;
+        const flag = fileFlag.slice(0, -"-file".length);
+        const value = rows.get(flag);
+        if (value === undefined || value === "<json>") continue;
+        if (command === "artifact" && flag === "--path") continue;
+        const parsed = parseCommand([...command.split(" "), flag, "-", "--dry-run"], noFiles);
+        expect(parsed, `${command} ${flag}`).toMatchObject({
+          kind: "refused",
+          problems: expect.arrayContaining([bareDash(flag)]),
+        });
+        checked++;
+      }
+      if (checked > 0) commands++;
+      flags += checked;
+    }
+    expect(commands).toBeGreaterThanOrEqual(28);
+    expect(flags).toBeGreaterThanOrEqual(112);
   });
 
   test("--run=- reads as --run -", () => {
@@ -1404,7 +1553,11 @@ const config = {
   error: null,
 };
 
-function run(tool: string, args: Record<string, unknown>, answer: () => Response) {
+function run(
+  tool: string,
+  args: Record<string, unknown>,
+  answer: (call: FakeDispatchCall) => Response
+) {
   const dispatch = fakeDispatchFetch({ handler: answer });
   const result = executeDispatchTool({
     tool,
@@ -1423,7 +1576,7 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
 }
 
 describe("proven sessions in config and project listings", () => {
-  test("set sends PUT with the acting session", async () => {
+  test("set patches the project with the acting session", async () => {
     const { result, requests } = run(
       "dispatch_config",
       { action: "set", setting: "proven-sessions", value: "true", project: "CORE" },
@@ -1431,15 +1584,16 @@ describe("proven sessions in config and project listings", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "PUT /api/v1/projects/CORE/proven-sessions",
+      "PATCH /api/v2/projects/CORE",
     ]);
     expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+      proven_sessions: true,
       actor: { kind: "session", id: "session-1" },
     });
     expect(JSON.parse(answered.text)).toEqual(projectBody(true));
   });
 
-  test("unset sends DELETE with the acting session in the query", async () => {
+  test("unset patches the project with the acting session in the query", async () => {
     const { result, requests } = run(
       "dispatch_config",
       { action: "unset", setting: "proven-sessions", project: "CORE" },
@@ -1447,8 +1601,9 @@ describe("proven sessions in config and project listings", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
-      ["DELETE /api/v1/projects/CORE/proven-sessions?session=session-1"]
+      ["PATCH /api/v2/projects/CORE?session=session-1"]
     );
+    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({ proven_sessions: false });
     expect(JSON.parse(answered.text)).toEqual(projectBody(false));
   });
 
@@ -1473,8 +1628,10 @@ describe("proven sessions in config and project listings", () => {
   });
 
   test("dispatch projects prints proven sessions on only for a project whose row has it", async () => {
-    const { result } = run("dispatch_projects", {}, () =>
-      Response.json([projectBody(true), { ...projectBody(false), key: "OPS", name: "Ops" }])
+    const { result } = run("dispatch_projects", {}, ({ url }) =>
+      Response.json(
+        pageOf([projectBody(true), { ...projectBody(false), key: "OPS", name: "Ops" }], url)
+      )
     );
 
     const answered = await result;
@@ -1544,6 +1701,65 @@ describe("spec source listing and config removal", () => {
   });
 });
 
+describe("lists longer than one page", () => {
+  const served = (path: string, rows: readonly unknown[]) => (call: FakeDispatchCall) =>
+    call.url.pathname === path
+      ? Response.json(pageOf(rows, call.url))
+      : Response.json(
+          { code: "NO_ROUTE", error: `no route for ${call.url.pathname}` },
+          { status: 404 }
+        );
+
+  test("projects prints each of 201 projects once, in Dispatch's order", async () => {
+    const keys = Array.from({ length: 201 }, (_, at) => `P${1000 - at}`);
+    const { result, requests } = run(
+      "dispatch_projects",
+      {},
+      served(
+        "/api/v2/projects",
+        keys.map((key) => ({
+          ...projectBody(false),
+          key,
+          name: `Project ${key}`,
+        }))
+      )
+    );
+
+    const answered = await result;
+
+    expect(answered.text.split("\n")).toEqual(keys.map((key) => `${key} Project ${key}`));
+    expect(answered.details).toEqual({
+      projects: keys.map((key) => ({ key, name: `Project ${key}` })),
+    });
+    expect(requests.map((call) => call.url.search)).toEqual([
+      "?limit=200&offset=0",
+      "?limit=200&offset=199",
+    ]);
+  });
+
+  test("architecture-source prints each of 201 sources once, in Dispatch's order", async () => {
+    const repos = Array.from({ length: 201 }, (_, at) => `acme/repo-${1000 - at}`);
+    const { result, requests } = run(
+      "dispatch_architecture_source",
+      { action: "list", project: "CORE" },
+      served(
+        "/api/v2/projects/CORE/architecture-sources",
+        repos.map((repo) => architectureSource({ repo }))
+      )
+    );
+
+    const answered = await result;
+
+    expect(answered.text.split("\n").slice(1)).toEqual(
+      repos.map((repo) => `- ${repo}@main: commit abc1234, 3 components`)
+    );
+    expect(requests.map((call) => call.url.search)).toEqual([
+      "?limit=200&offset=0",
+      "?limit=200&offset=199",
+    ]);
+  });
+});
+
 describe("architecture source listing and config writes", () => {
   test("config set sends the source branch with the acting session", async () => {
     const source = architectureSource({ last_sync_at: null, last_commit: null, components: 0 });
@@ -1554,7 +1770,7 @@ describe("architecture source listing and config writes", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "PUT /api/v1/projects/CORE/architecture-sources/acme/infra",
+      "PUT /api/v2/projects/CORE/architecture-sources/acme/infra",
     ]);
     expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
       branch: "main",
@@ -1567,13 +1783,13 @@ describe("architecture source listing and config writes", () => {
     const { result, requests } = run(
       "dispatch_architecture_source",
       { action: "list", project: "CORE" },
-      () => Response.json([])
+      ({ url }) => Response.json(pageOf([], url))
     );
 
     const answered = await result;
 
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "GET /api/v1/projects/CORE/architecture-sources",
+      "GET /api/v2/projects/CORE/architecture-sources",
     ]);
     expect(answered.text).toBe("CORE has no architecture source.");
     expect(answered.details).toEqual({ project: "CORE", sources: [] });
@@ -1584,23 +1800,28 @@ describe("architecture source listing and config writes", () => {
     const { result } = run(
       "dispatch_architecture_source",
       { action: "list", project: "CORE" },
-      () =>
-        Response.json([
-          architectureSource(),
-          architectureSource({
-            repo: "acme/app",
-            branch: "release",
-            last_commit: "c0ffee",
-            last_error: "api.md: duplicate component id",
-            components: 1,
-          }),
-          architectureSource({
-            repo: "acme/new",
-            last_sync_at: null,
-            last_commit: null,
-            components: 0,
-          }),
-        ])
+      ({ url }) =>
+        Response.json(
+          pageOf(
+            [
+              architectureSource(),
+              architectureSource({
+                repo: "acme/app",
+                branch: "release",
+                last_commit: "c0ffee",
+                last_error: "api.md: duplicate component id",
+                components: 1,
+              }),
+              architectureSource({
+                repo: "acme/new",
+                last_sync_at: null,
+                last_commit: null,
+                components: 0,
+              }),
+            ],
+            url
+          )
+        )
     );
 
     const answered = await result;
@@ -1637,7 +1858,7 @@ describe("architecture source listing and config writes", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "DELETE /api/v1/projects/CORE/architecture-sources/acme/infra",
+      "DELETE /api/v2/projects/CORE/architecture-sources/acme/infra",
     ]);
     const sent = JSON.parse(requests[0]?.body ?? "") as Record<string, unknown>;
     expect(Object.keys(sent)).toEqual(["actor"]);

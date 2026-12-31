@@ -65,6 +65,7 @@ func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
 	}
+	storetest.WithTestDeadline(t, database)
 	defer database.Pool.Close()
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the database: %v", err)
@@ -500,12 +501,9 @@ func appendAskOpenings(ctx context.Context, tx pgx.Tx, issueKey, what, statement
 	issue := issueKey
 	actor := model.Actor{Kind: "user", ID: "shape-seed"}
 	for _, ask := range opened {
-		if _, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: &issue, Type: "ask.opened", Actor: actor,
-			Payload: model.NewAskEventPayload(model.Ask{
-				ID: ask.ID, IssueKey: &issue, Author: actor, Question: ask.Question, State: "open",
-			}, model.ReferenceChanges{}, ""),
-		}); err != nil {
+		if _, err := broker.Append(ctx, tx, model.AskOpened.New(model.Event{IssueKey: &issue}, actor, model.NewAskEventPayload(model.Ask{
+			ID: ask.ID, IssueKey: &issue, Author: actor, Question: ask.Question, State: "open",
+		}, model.ReferenceChanges{}, ""))); err != nil {
 			return fmt.Errorf("append the opening of ask %s: %w", ask.ID, err)
 		}
 	}

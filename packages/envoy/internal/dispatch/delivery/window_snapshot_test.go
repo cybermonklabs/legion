@@ -65,6 +65,35 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	}
 }
 
+// The window's fork fact reaches the snapshot the merge bot judges (mergebot.Ready): a pull
+// request whose head branch is in a fork is CrossRepository, one from a branch of the repository
+// is not.
+func TestWindowSnapshotCarriesTheForkFact(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Issue("ACME-1", "ACME", 1, "A")
+	base := h.Origin.SHA("main")
+	own := h.Commit(base, "own branch", map[string]string{"o.txt": "own\n"})
+	forked := h.Commit(base, "fork branch", map[string]string{"f.txt": "fork\n"})
+	h.OpenFrom(1, "ACME-1", own, "own", "main", mergewindowtest.Repo)
+	h.OpenFrom(2, "", forked, "fork-branch", "main", "fork/r")
+	h.Approve(1, own)
+	h.Settle(1, own)
+	h.Approve(2, forked)
+	h.Settle(2, forked)
+	snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cross := map[int]bool{}
+	for _, pr := range snapshot.PullRequests {
+		cross[pr.Number] = pr.CrossRepository
+	}
+	if want := map[int]bool{1: false, 2: true}; !maps.Equal(cross, want) {
+		t.Fatalf("CrossRepository by number = %v, want %v", cross, want)
+	}
+}
+
 func TestWindowSnapshotCarriesPriorityAndRanksByTheBoardAlone(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -280,7 +309,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	}
 	verdicts := mergewindow.Evaluate(snapshot, answers).Heads
 	for _, want := range []mergewindow.HeadVerdict{
-		{Head: head1, Conclusion: "failure", Title: "Not judged: the queue of #2"},
+		{Head: head1, Conclusion: "action_required", Title: "Not judged: #1 waits for whether #2 holds it; the queue of #2"},
 		{Head: head3, Conclusion: "success", Title: "No ready pull request of higher delivery rank conflicts with #3"},
 	} {
 		k := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == want.Head })
@@ -294,6 +323,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	h.Issue("ACME-1", "ACME", 1, "A")
 	h.Issue("ACME-2", "ACME", 2, "C")
 	h.Issue("ACME-3", "ACME", 1, "B")
@@ -356,7 +386,7 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": "1", "author": "mallory", "review_id": "98",
 		"state": "approved", "commit_id": head, "head_sha": head, "submitted_at": nonWriterAt.Format(time.RFC3339Nano)})
-	if v := judge("approved by a non-writer"); v.Conclusion != "failure" || v.Title != "Not judged: the reviews of #1" || kinds(v)[1] != mergewindow.NotJudged {
+	if v := judge("approved by a non-writer"); v.Conclusion != "action_required" || v.Title != "Not judged: #1 waits for its reviews" || kinds(v)[1] != mergewindow.NotJudged {
 		t.Fatalf("the shared head with a non-writer's approval of #1 not read = %+v, want it and #1 Not judged on #1's reviews", v)
 	}
 	refresh("the non-writer's approval")
@@ -390,7 +420,7 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	if v := judge("re-approved"); v.Conclusion == "success" || kinds(v)[1] != mergewindow.NotJudged {
 		t.Fatalf("the shared head after the re-approval = %+v, want #1 Not judged and no success", v)
 	}
-	posted("#3 while #1's re-approval is not read", lower, "failure", "Not judged: the reviews of #1")
+	posted("#3 while #1's re-approval is not read", lower, "action_required", "Not judged: #3 waits for whether #1 holds it; the reviews of #1")
 
 	refresh("the re-approval")
 	if v := judge("read again"); v.Conclusion != "success" || kinds(v)[1] != mergewindow.Free || kinds(v)[2] != mergewindow.Free {

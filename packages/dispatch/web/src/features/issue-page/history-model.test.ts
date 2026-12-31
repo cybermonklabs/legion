@@ -576,10 +576,15 @@ test("a delivery of a message is a line in a thread the daemon began, and none o
     )
   ).flatMap((entry) =>
     entry.kind === "event" && entry.event.type === "message.delivery"
-      ? [entry.event.payload.message_id]
+      ? [{ id: entry.event.payload.message_id, line: entry.description }]
       : []
   );
-  expect(lines).toEqual(["daemon"]);
+  expect(lines).toEqual([
+    {
+      id: "daemon",
+      line: ["sent a message to ", { sessionId: "tester-7", storedTitle: undefined }],
+    },
+  ]);
 });
 
 function november(day: number, hour: number, minute = 0): string {
@@ -887,8 +892,8 @@ test("a delivery of an agents' thread names its agent, never its address", () =>
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.description] : []));
   expect(lines).toEqual([
-    ["delivered a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }],
-    ["delivered a comment mention to ", { sessionId: "reviewer", storedTitle: undefined }],
+    ["sent a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }],
+    ["sent a comment mention to ", { sessionId: "reviewer", storedTitle: undefined }],
   ]);
 });
 
@@ -1059,7 +1064,7 @@ test("a repaired block's line holds its node's kind word in place of its id and 
   expect(line?.block).toEqual({
     node: {
       id: "q1",
-      source: { id: "q1", issue: KEY, kind: "ask" },
+      source: { document: undefined, id: "q1", issue: KEY, kind: "ask" },
       text: "Which **layout** reads best on a phone? The rail or the drawer.",
       tree: undefined,
       type: "ask",
@@ -1110,7 +1115,12 @@ test("a refused check's line holds its node's kind word with its node and link w
     {
       node: {
         id: CHECK_BLOCK,
-        source: { id: "verification-artifact", issue: KEY, kind: "artifact" },
+        source: {
+          document: "verification-artifact",
+          id: "verification-artifact",
+          issue: KEY,
+          kind: "artifact",
+        },
         text: "The units pass on a clean checkout.",
         tree: undefined,
         type: "check",

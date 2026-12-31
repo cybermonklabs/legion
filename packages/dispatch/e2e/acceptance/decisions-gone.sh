@@ -561,7 +561,7 @@ bun -e '
   const [, apiPath, rolesPath, ...words] = process.argv;
   const [api, roles] = await Promise.all([import(apiPath), import(rolesPath)]);
   const register = api.LegionGateRegisterRequest.shape.step;
-  const secret = (steps) => api.LegionControllerSecretResponse.safeParse({ secret: "s", designGateSteps: steps, watchedWorkflows: [] }).success;
+  const secret = (steps) => api.LegionControllerSecretResponse.safeParse({ secret: "s", designGateSteps: steps }).success;
   console.log(`DESIGN_GATE_STEPS=${roles.DESIGN_GATE_STEPS.join(",")}`);
   for (const word of words) {
     console.log(`register_${word}=${register.safeParse(word).success}`);
@@ -617,8 +617,8 @@ pass words "the matcher flags each of the ${#planted[@]} planted sentences"
 readonly api_dir="$root/packages/envoy/internal/dispatch/api"
 readonly page_path=docs/site/src/content/docs/dispatch/issues-and-projects.md
 for named in \
-  '"/api/v1/issues/{key}/decisions" route_api_v1_issues_{key}_decisions+get.go' \
-  '"/api/v1/artifacts/{id}/blocks/{block_id}/keep" route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go'; do
+  '"/api/v1/issues/{key}/decisions" issues/route_api_v1_issues_{key}_decisions+get.go' \
+  '"/api/v1/artifacts/{id}/blocks/{block_id}/keep" documents/route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go'; do
   route="${named% *}"
   route_file="$api_dir/${named##* }"
   [[ -r "$route_file" ]] || fail words "read the route description of $route" "$route_file cannot be read"

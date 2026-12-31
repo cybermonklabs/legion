@@ -28,8 +28,8 @@ import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
-import { type TextSource, textSourceOf } from "../refs/text-references";
-import { isPersonDecision } from "./decision-entries";
+import type { TextSource } from "../refs/text-references";
+import { decisionTextSource, isPersonDecision } from "./decision-entries";
 import { useDecisionHeadingWords } from "./decision-heading";
 import {
   blocksBelowHeading,
@@ -104,7 +104,7 @@ function Section({
   return (
     <section aria-labelledby={id} className="space-y-3">
       <h2
-        className={`text-xs font-semibold uppercase ${textSecondaryOnSurface}`}
+        className={`text-xs font-semibold ${textSecondaryOnSurface}`}
         id={id}
         {...{ elementtiming: elementTiming }}
       >
@@ -198,9 +198,10 @@ function TabDecision({
   spec: Artifact | undefined;
   writes: boolean;
 }): ReactNode {
-  const source = textSourceOf("artifact", documentId, issueKey);
+  const source = decisionTextSource(decision, documentId, issueKey);
   const path = nodePath(decision.ref);
   const {
+    content,
     reads,
     taskComments,
     tree: headingTree,
@@ -210,21 +211,20 @@ function TabDecision({
   const plainOptions = decision.node.kind === "ask" && decision.answer === null;
   const props: DecisionCardProps = {
     authorLine: false,
+    children: (
+      <MarkdownBody
+        taskComments={taskComments}
+        markdown={shown.heading}
+        source={source}
+        surface="issue-decision"
+        tree={headingTree}
+        variant="inline"
+        wholeText={decision.question !== null}
+      />
+    ),
     decision: shown,
-    heading: {
-      node: (
-        <MarkdownBody
-          taskComments={taskComments}
-          markdown={shown.heading}
-          source={source}
-          surface="issue-decision"
-          tree={headingTree}
-          variant="inline"
-          wholeText={decision.question !== null}
-        />
-      ),
-      words: heading,
-    },
+    heading,
+    headingContent: content,
     paths: { ...cardPaths(issueKey, spec), decision: path },
     renderText: (text) => (
       <DecisionBlocks
@@ -301,7 +301,7 @@ function OpenQuestion({ entry, issueKey }: { entry: DecisionEntry; issueKey: str
         <PlainText
           taskComments={WHOLE_TEXT}
           markdown={entry.question ?? ""}
-          source={textSourceOf("ask", entry.node.id, issueKey)}
+          source={decisionTextSource(entry, undefined, issueKey)}
           surface="issue-open-question"
           tree={entry.text_tree}
         >
@@ -344,7 +344,7 @@ export function DecisionsPanel({
     return (
       <QueryError
         message="Could not load the decisions."
-        onRetry={() => void view.refetch()}
+        onRetry={() => view.refetch()}
         retrying={view.isFetching}
       />
     );

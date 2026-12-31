@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
@@ -35,19 +34,6 @@ func observedTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventI
 		intake.ControllerTick{Observed: observed}, mirror, engineStub{}, admission); err != nil {
 		t.Fatalf("apply the controller tick %s: %v", eventID, err)
 	}
-}
-
-func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
-	t.Helper()
-	var free bool
-	inTx(t, pool, func(tx pgx.Tx) {
-		judged, err := (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-		if err != nil {
-			t.Fatalf("read whether a slot stands free: %v", err)
-		}
-		free = admission.slotFree(judged)
-	})
-	return free
 }
 
 func assertWaitsOnce(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -167,7 +153,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		}
 	})
 
-	t.Run("the controller is told of the slot a waiting issue freed", func(t *testing.T) {
+	t.Run("a waiting issue gives back its row and the controller is not told", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-40"
 			atWork  = "LEGION-41"
@@ -187,11 +173,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		if holdsSlot(t, pool, waiter) {
 			t.Fatalf("%s holds a row while it waits, want none", waiter)
 		}
-		if !slotFreeNow(t, pool, admission) {
-			t.Fatalf("a slot stands free = false, want true: the waiting issue is no taker for the row it gave back, so the capacity it freed is the project's")
-		}
-		assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: waiter,
-			payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}})
+		assertControllerNotices(t, pool, nil)
 	})
 
 	t.Run("an issue that waits and owes its next worker a start", func(t *testing.T) {
@@ -258,9 +240,6 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 
 		if !holdsSlot(t, pool, parent) {
 			t.Fatalf("%s holds no row once its last open child closed, want the one it gave back", parent)
-		}
-		if got := issue(t, pool, parent).Phase; got != phase.Planning {
-			t.Fatalf("%s stands in %s once its wait ended, want planning: the row comes back and the line offers its first phase in the same pass", parent, got)
 		}
 	})
 

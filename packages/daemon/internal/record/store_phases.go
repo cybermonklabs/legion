@@ -14,8 +14,11 @@ import (
 
 const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, verdict, summary, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
 
+const phasesByIssueSQL = `select ` + phaseColumns + ` from retained_phases
+	where issue = any($1) order by issue, role, step_task, step_place`
+
 func rowRunEntry(alias string) string {
-	return `coalesce((select max(run.entry) from step_starts run where run.issue = ` + alias + `.issue and ` + runRoleSQL("run") + ` = ` + alias + `.role
+	return `coalesce((select max(run.entry) from retained_runs run where run.issue = ` + alias + `.issue and ` + runRoleSQL("run") + ` = ` + alias + `.role
 		and run.task = ` + alias + `.step_task and run.place = ` + alias + `.step_place
 		and run.kind = case when ` + alias + `.step_place > 0 then '` + PlaceStep + `' when ` + alias + `.role = '` + string(claim.RoleMerger) + `' then '` + PlaceMerge + `' else '` + PlaceRetro + `' end), 0)`
 }
@@ -25,7 +28,7 @@ func rowNowOrder(alias string) string {
 }
 
 func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {
-	rows, err := tx.Query(ctx, `select `+phaseColumns+` from phases
+	rows, err := tx.Query(ctx, `select `+phaseColumns+` from retained_phases
 		where issue = $1 order by role, step_task, step_place`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("list phases for %s: %w", issue, err)
@@ -51,22 +54,31 @@ func (s *Postgres) AllPhases(ctx context.Context, tx pgx.Tx, project string) (ma
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `select `+listedPhaseColumns+` from phases
-		where issue in (select key from issues where project = $1) order by issue, role, step_task, step_place`, project)
+	return listPhases(ctx, tx, "the issues of "+project, "in (select key from issues where project = $1)", project)
+}
+
+// ListedPhasesOfIssue reads of one issue what AllPhases reads of a project: Phases also reads each whole handoff report.
+func (s *Postgres) ListedPhasesOfIssue(ctx context.Context, tx pgx.Tx, issue string) (map[string][]PhaseRow, error) {
+	return listPhases(ctx, tx, issue, "= $1", issue)
+}
+
+func listPhases(ctx context.Context, tx pgx.Tx, what, issue, arg string) (map[string][]PhaseRow, error) {
+	rows, err := tx.Query(ctx, `select `+listedPhaseColumns+` from retained_phases
+		where issue `+issue+` order by issue, role, step_task, step_place`, arg)
 	if err != nil {
-		return nil, fmt.Errorf("list the phases of the issues of %s: %w", project, err)
+		return nil, fmt.Errorf("list the phases of %s: %w", what, err)
 	}
 	defer rows.Close()
 	phases := map[string][]PhaseRow{}
 	for rows.Next() {
 		phase, err := scanListedPhase(rows)
 		if err != nil {
-			return nil, fmt.Errorf("list the phases of the issues of %s: %w", project, err)
+			return nil, fmt.Errorf("list the phases of %s: %w", what, err)
 		}
 		phases[phase.Issue] = append(phases[phase.Issue], phase)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the phases of the issues of %s: %w", project, err)
+		return nil, fmt.Errorf("list the phases of %s: %w", what, err)
 	}
 	return phases, nil
 }
@@ -76,7 +88,7 @@ func (s *Postgres) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []str
 	if len(issues) == 0 {
 		return entries, nil
 	}
-	rows, err := tx.Query(ctx, `select issue, entry, entry_raised_at, entry_awaiting is not null from phases
+	rows, err := tx.Query(ctx, `select issue, entry, entry_raised_at, entry_awaiting is not null from retained_phases
 		where issue = any($1) and role = $2 and step_task = '' and step_place = 0`, issues, string(claim.RoleArchitect))
 	if err != nil {
 		return nil, fmt.Errorf("list the architect entries of %d issues: %w", len(issues), err)
@@ -101,9 +113,9 @@ func (s *Postgres) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []str
 }
 
 const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, verdict, summary,
-		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, reviewed_head, step_task, step_place, reviewed_heads)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, false, null, $19, $20, $21, $22)
-		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
+		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, reviewed_head, source, reviewed_heads)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, false, null, $19, row($20::text, $21::integer)::retained_phase_source, $22)
+		on conflict (issue, role, source) do update set claim = excluded.claim,
 		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
 		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
 		handoff_report = excluded.handoff_report, handoff_session = excluded.handoff_session,
@@ -123,8 +135,7 @@ func (s *Postgres) PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (ma
 	if len(issues) > 1 {
 		describe = fmt.Sprintf("list the phases of %d issues from %s", len(issues), issues[0])
 	}
-	rows, err := tx.Query(ctx, `select `+phaseColumns+` from phases
-		where issue = any($1) order by issue, role, step_task, step_place`, issues)
+	rows, err := tx.Query(ctx, phasesByIssueSQL, issues)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -198,8 +209,8 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 }
 
 func (s *Postgres) MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error {
-	tag, err := tx.Exec(ctx, `update phases set step_task = $3, step_place = $4
-		where issue = $1 and role = $2 and step_task = '' and step_place = 0`,
+	tag, err := tx.Exec(ctx, `update phases set source = row($3::text, $4::integer)::retained_phase_source
+		where issue = $1 and role = $2 and source = row('', 0)::retained_phase_source`,
 		issue, string(role), task, place)
 	if err != nil {
 		return fmt.Errorf("move the %s's row of no step on %s to step %d of task %s: %w", role, issue, place, task, err)
@@ -208,43 +219,62 @@ func (s *Postgres) MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string,
 	return nil
 }
 
-func scanPhase(row scanner) (PhaseRow, error) {
-	var phase PhaseRow
+type phaseFields struct {
+	phase PhaseRow
+
+	decision, backwardMoves, awaiting, reviews []byte
+}
+
+func scanPhaseFields(row scanner) (phaseFields, error) {
+	var fields phaseFields
+	phase := &fields.phase
 	var role, token string
-	var decision, backwardMoves, awaiting, reviews []byte
 	var raisedAt *time.Time
 	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.HandoffReport, &phase.HandoffSession,
-		&backwardMoves, &phase.Verdict, &phase.Summary, &decision, &phase.CompletedAt,
-		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace, &reviews); err != nil {
-		return PhaseRow{}, err
+		&fields.backwardMoves, &phase.Verdict, &phase.Summary, &fields.decision, &phase.CompletedAt,
+		&phase.Entry, &phase.EntryTask, &fields.awaiting, &raisedAt, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace, &fields.reviews); err != nil {
+		return phaseFields{}, err
 	}
 	if raisedAt != nil {
 		phase.EntryRaisedAt = raisedAt.UTC()
 	}
 	phase.CompletedAt = phase.CompletedAt.UTC()
+	phase.Role, phase.Claim = claim.Role(role), claim.Token(token)
+	return fields, nil
+}
+
+func (fields phaseFields) decode() (PhaseRow, error) {
+	phase := fields.phase
 	var err error
-	if phase.Decision, err = decodeDecision(decision); err != nil {
+	if phase.Decision, err = decodeDecision(fields.decision); err != nil {
 		return PhaseRow{}, err
 	}
-	if awaiting != nil {
+	if fields.awaiting != nil {
 		phase.EntryAwaiting = &Awaiting{}
-		if err = json.Unmarshal(awaiting, phase.EntryAwaiting); err != nil {
+		if err = json.Unmarshal(fields.awaiting, phase.EntryAwaiting); err != nil {
 			return PhaseRow{}, fmt.Errorf("decode the wait the entry's resume answers: %w", err)
 		}
 	}
-	if phase.BackwardMoves, err = decodeBackwardMoves(backwardMoves); err != nil {
+	if phase.BackwardMoves, err = decodeBackwardMoves(fields.backwardMoves); err != nil {
 		return PhaseRow{}, err
 	}
-	if !bytes.Equal(reviews, []byte("{}")) {
-		if err := json.Unmarshal(reviews, &phase.Reviews); err != nil {
+	if !bytes.Equal(fields.reviews, []byte("{}")) {
+		if err := json.Unmarshal(fields.reviews, &phase.Reviews); err != nil {
 			return PhaseRow{}, fmt.Errorf("decode the agents' reviewed heads: %w", err)
 		}
 		if len(phase.Reviews) == 0 {
 			phase.Reviews = nil
 		}
 	}
-	phase.Role, phase.Claim = claim.Role(role), claim.Token(token)
 	return phase, nil
+}
+
+func scanPhase(row scanner) (PhaseRow, error) {
+	fields, err := scanPhaseFields(row)
+	if err != nil {
+		return PhaseRow{}, err
+	}
+	return fields.decode()
 }
 
 func scanListedPhase(row scanner) (PhaseRow, error) {

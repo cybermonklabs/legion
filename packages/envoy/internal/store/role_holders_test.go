@@ -63,6 +63,20 @@ func (g gatedRoleClaims) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 
 func (g gatedRoleClaims) CompleteRead(read kvwatch.Read) { roleCache{g.r}.CompleteRead(read) }
 
+func holdRoleView(t *testing.T, reg *Registry, held string) {
+	t.Helper()
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+	reg.roleWatcher.Stop()
+	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), gatedRoleClaims{r: reg, hold: func(key string) {
+		if key == held {
+			<-gate
+		}
+	}})
+	reg.roleWatcher.Start()
+	waitFor(t, func() bool { return servableView(reg) })
+}
+
 type stallFirstKV struct {
 	jetstream.KeyValue
 
@@ -171,6 +185,44 @@ func TestRolesHeldByFollowsTheRoleClaims(t *testing.T) {
 	open()
 }
 
+// RolesHeld counts the claims that stand in the watcher's copy: a deleted claim leaves the count,
+// though its delete marker stays a message of the bucket's stream.
+func TestRolesHeldCountsTheClaimsThatStand(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	if err != nil {
+		t.Fatalf("create the role bucket: %v", err)
+	}
+	clock := clocktest.New(registryClockStart)
+	putRoleClaim(t, rawRoles, "restored", "ses_a", clock.Now)
+	reg := openRegistry(t, conn, WithClock(clock.Now))
+	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("WaitForCacheReady: %v", err)
+	}
+	if got := reg.RolesHeld(); got != 1 {
+		t.Fatalf("RolesHeld = %d over the one claim stored before Open, want 1", got)
+	}
+	putRoleClaim(t, rawRoles, "reviewer", "ses_b", reg.now)
+	waitFor(t, func() bool { return reg.RolesHeld() == 2 })
+	if err := rawRoles.Delete("reviewer"); err != nil {
+		t.Fatalf("delete reviewer's claim: %v", err)
+	}
+	waitFor(t, func() bool { return reg.RolesHeld() == 1 })
+	status, err := rawRoles.Status()
+	if err != nil {
+		t.Fatalf("read the role bucket's status: %v", err)
+	}
+	if values := status.Values(); values != 2 {
+		t.Fatalf("the role bucket's stream holds %d messages, want 2: restored's claim and reviewer's delete marker", values)
+	}
+}
+
 func TestRolesHeldByRefusesWhenItsViewCannotAnswer(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -247,7 +299,7 @@ func restartRoleViewTimingOutAfter(t *testing.T, conn *natsgo.Conn, reg *Registr
 	waits := clocktest.New(registryClockStart)
 	reg.roleWatcher = kvwatch.New("role claims", stalling, roleCache{reg},
 		kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return waits.AfterFunc(d, f) }),
-		kvwatch.WithNow(waits.Now), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithNow(waits.Now), kvwatchtest.WithoutStreamProbe())
 	reg.roleWatcher.Start()
 	testwait.Until(t, fmt.Sprintf("the stalled first read to deliver %d claims", delivered), func() (string, bool) {
 		reg.holdersMu.RLock()
@@ -411,7 +463,7 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 		},
 	}
 	reg.roleWatcher.Stop()
-	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), cache, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithStreamProbeInterval(0))
+	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), cache, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatchtest.WithoutStreamProbe())
 	reg.roleWatcher.Start()
 	waitFor(t, reg.roleWatcher.Ready)
 	heldOnceComplete(t, reg, "ses_holder", []string{"planner", "reviewer"}, nil)
@@ -474,6 +526,7 @@ func TestAClaimWhoseRequestEndsDuringItsCleanupSucceedsAndLogsNoFailure(t *testi
 	reg, kv := coldRegistry(t, conn)
 	reg.log = logger
 	putInterest(t, kv, Interest{SessionID: oldSession, MachineID: "example-host", Topics: []string{roleTopic, "notifications.slack.>"}}, reg.now)
+	registerBeforeClaim(t, reg, newSession, "example-host")
 	if _, err := reg.roleKV.Put(role, []byte(oldSession)); err != nil {
 		t.Fatalf("seed role claim: %v", err)
 	}

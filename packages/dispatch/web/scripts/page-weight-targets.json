@@ -23,6 +23,7 @@
   { "id": "issue:decisions", "route": "issue", "path": "/issues/{issue}/decisions" },
   { "id": "issue:dashboard", "route": "issue", "path": "/issues/{issue}/dashboard" },
   { "id": "issue:collaborators", "route": "issue", "path": "/issues/{issue}/collaborators" },
+  { "id": "issue:threads", "route": "issue", "path": "/issues/{issue}/threads?threads=1" },
   { "id": "priorities", "route": "priorities", "path": "/priorities" },
   { "id": "priority", "route": "priority", "path": "/priorities/{priority}" },
   { "id": "project", "route": "project", "path": "/projects/{project}" },
@@ -34,7 +35,6 @@
   },
   { "id": "machine-login", "route": "machine-login", "path": "/credentials/machine" },
   { "id": "settings", "route": "settings", "path": "/settings" },
-  { "id": "delivery", "route": "delivery", "path": "/delivery" },
   { "id": "person", "route": "person", "path": "/people/{login}" },
   { "id": "not-found", "route": "not-found", "path": "/no-such-page" }
 ]

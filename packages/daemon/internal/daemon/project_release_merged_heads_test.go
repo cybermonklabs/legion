@@ -20,7 +20,7 @@ func mergedHeadsRelease(t *testing.T, pods *releasePods, heads []string, err err
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateRetired}, ""); err != nil {
+		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	pods.sandboxes = []runtime.ProjectSandbox{{Name: launcherReadPod, Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-208",
@@ -54,6 +54,8 @@ func TestProjectReleaseLauncherReadLeavesOutTheMergedHeadsTheRecordNames(t *test
 		{name: "the record names the heads of the merged pull request", heads: merged, outcome: api.ReleaseDeletedClean,
 			reason: releaseLauncherRead, sent: [][]string{merged}},
 		{name: "the record names none", outcome: api.ReleaseDeletedClean, reason: releaseLauncherRead, sent: [][]string{nil}},
+		{name: "the record names confirmed heads in both formats", heads: append(slices.Clone(merged), strings.Repeat("c", 64)),
+			outcome: api.ReleaseDeletedClean, reason: releaseLauncherRead, sent: [][]string{append(slices.Clone(merged), strings.Repeat("c", 64))}},
 		{name: "the merged heads cannot be read", err: unreadable, outcome: api.ReleaseDeletedUnread,
 			reason: releaseLauncherUnread + "the merged heads the record of LEGION-208 names could not be read, so no read of its workspace was made: " + unreadable.Error()},
 	} {
@@ -84,7 +86,7 @@ func TestProjectReleaseRefusesTheShimReadWhenMergedHeadsAreUnreadable(t *testing
 	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
 		State: supervise.StateReady, Locator: workingPane(token),
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	unreadable := errors.New("merged-head lookup unavailable")
@@ -104,10 +106,10 @@ func TestProjectReleaseSendsTheStoredMergedHeadsToTheShim(t *testing.T) {
 	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
 		State: supervise.StateReady, Locator: workingPane(token),
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
-	heads := []string{"0123456789abcdef0123456789abcdef01234567"}
+	heads := []string{"0123456789abcdef0123456789abcdef01234567", strings.Repeat("a", 64)}
 	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), mergedHeads: heads}
 	pods := &releasePods{unpushed: &runtime.UnpushedWork{}}
 	read := testReleaser(t.Context(), &projectRelease{}, records, sup, pods).read(t.Context(), issue)

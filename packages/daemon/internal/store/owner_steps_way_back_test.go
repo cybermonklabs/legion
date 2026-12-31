@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const (
@@ -31,6 +32,7 @@ const (
 
 func runPlanRolesWayBack(t *testing.T, store *Store) {
 	t.Helper()
+	restorePositionalStorage(t, store)
 	if _, err := store.Pool().Exec(context.Background(), wayBackOf(t, planRolesVersion, planRolesMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back of %s before %s's: %v", planRolesMigration, ownerStepsMigration, err)
 	}
@@ -46,6 +48,13 @@ func undoSharedReturnReports(t *testing.T, store *Store) {
 	}
 }
 
+func undoPlanTableDependents(t *testing.T, store *Store) {
+	t.Helper()
+	execAll(t, store, taskRetrosWayBack(t), wayBackOf(t, migrations.ExplicitNonMergingTasks, "explicit merge opt-outs"))
+	undoSharedReturnReports(t, store)
+	undoTaskAttestations(t, store)
+}
+
 var (
 	noticeKindsBeforeOwnerSteps = []record.NoticeKind{
 		"phase-finished", "worker-died", "worker-stalled", obsoleteWorkerSilentNotice, "worker-background-stalled", "held",
@@ -56,9 +65,9 @@ var (
 		"session-lost", "session-forgotten", "session-store-fault",
 	}
 	controllerKindsBeforeOwnerSteps = []record.NoticeKind{
-		record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice, "unslotted",
-		"awaiting-person", record.ParkedDecisionNotice, record.UpdateStalledNotice, record.ProviderErrorsNotice,
-		record.TreeStalledNotice, record.ArchitectStalledNotice,
+		"triage", "slot-free", "todo", record.TickNotice, "unslotted",
+		"awaiting-person", "parked-decision", record.UpdateStalledNotice, record.ProviderErrorsNotice,
+		"tree-stalled", "architect-stalled",
 	}
 	superviseOpsBeforeOwnerSteps = []record.SuperviseOp{"start", "suspend", "release", "tree_close", "issue_close", "pause_stop"}
 )
@@ -95,8 +104,14 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 	if err != nil {
 		t.Fatalf("this release's decode of row %d: %v", row.ID, err)
 	}
-	if value, ok := payload.(record.SuperviseRequest); ok && !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
-		return fmt.Sprintf("unknown supervise operation %q", value.Op)
+	if value, ok := payload.(record.SuperviseRequest); ok {
+		op := value.Op
+		if op == "end_session" {
+			op = "suspend"
+		}
+		if !slices.Contains(superviseOpsBeforeOwnerSteps, op) {
+			return fmt.Sprintf("unknown supervise operation %q", value.Op)
+		}
 	}
 	return ""
 }
@@ -131,7 +146,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				Role: claim.RoleTester, Generation: 1, Reason: "task a of " + key + " was stopped by its owner"}},
 			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
 			{name: "a held notice for the controller", payload: record.ControllerNotice{Kind: "held", Role: claim.RoleImplementer, Phase: phase.Implementing}},
-			{name: "a suspend", payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
+			{name: "an end of a session", payload: record.SuperviseRequest{Op: "end_session", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
 		}
 	}
 	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
@@ -188,8 +203,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				}
 			}
 
-			undoSharedReturnReports(t, store)
-			undoTaskAttestations(t, store)
+			undoPlanTableDependents(t, store)
 			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)
@@ -265,8 +279,7 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 					}
 				}
 			}
-			undoSharedReturnReports(t, store)
-			undoTaskAttestations(t, store)
+			undoPlanTableDependents(t, store)
 			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)

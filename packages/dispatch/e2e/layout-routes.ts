@@ -5,7 +5,7 @@ import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 import { hasReadingPane } from "./reading-pane";
 import {
-  inboxApprovalDrawn,
+  inboxApprovalCardDrawn,
   type ReviewedRoute,
   type ReviewSeed,
   reviewRoutes,
@@ -164,32 +164,6 @@ const priorityLabelsShown: LayoutState = {
   requiredGroups: ["labels"],
 };
 
-const sessionGroupsEdited: LayoutState = {
-  act: async (page) => {
-    await page.locator('[data-control="control-row"] [data-control="panel-trigger"]').click();
-    await page.getByRole("button", { exact: true, name: "Edit groups" }).click();
-    await page
-      .getByRole("dialog", { name: "Session groups" })
-      .locator('[data-layout-group="group-sessions"]')
-      .first()
-      .waitFor();
-  },
-  name: "session-groups",
-  requiredGroups: ["group-sessions"],
-};
-
-const sessionGroupsOpened: LayoutState = {
-  act: async (page) => {
-    await openCappedGroups(page.getByRole("dialog", { name: "Session groups" }), {
-      atLeast: 1,
-      group: "group-sessions",
-    });
-  },
-  after: sessionGroupsEdited.name,
-  name: "session-groups-opened",
-  requiredGroups: ["group-sessions"],
-};
-
 const groupsExpanded: LayoutState = {
   act: async (page) => {
     await openCappedGroups(page, { atLeast: 1, group: "roles" });
@@ -230,7 +204,7 @@ const inboxItemOpened: LayoutState = {
 const inboxApprovalOpened: LayoutState = {
   act: async (page, seed) => {
     await openInboxRow(page, seed.inboxApproval);
-    await inboxApprovalDrawn(page).first().waitFor();
+    await inboxApprovalCardDrawn(page).first().waitFor();
   },
   name: "approval-opened",
 };
@@ -334,11 +308,6 @@ const additions: Readonly<
   broadcast: { minElements: shortPage(48), reuseWide: true },
   broadcasts: { minElements: shortPage(14), reuseWide: true },
   "credentials-machine": { fillsWidth: true, minElements: shortPage(24), reuseWide: true },
-  delivery: {
-    fillsWidth: true,
-    minElements: shortPage(86),
-    states: [sessionGroupsEdited, sessionGroupsOpened],
-  },
   done: { minElements: shortPage(111), states: [doneAnsweredOpened] },
   "issue-children": {
     requiredGroups: [...ISSUE_HEADER_GROUPS, "child-links"],

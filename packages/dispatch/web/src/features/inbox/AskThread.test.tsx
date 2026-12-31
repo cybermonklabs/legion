@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
-import { pressHeld } from "../../__tests__/held-press";
+import { pressHeld, pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import {
@@ -135,7 +135,9 @@ test("an Inbox reply's `#q2` names the question of the document its comment is a
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const thread = { data: read } as unknown as AskThreadQuery;
+  const thread = {
+    data: { ...read, replies: [{ ...reply, question_document: "artifact-design" }] },
+  } as unknown as AskThreadQuery;
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -150,7 +152,7 @@ test("an Inbox reply's `#q2` names the question of the document its comment is a
         anchor.getAttribute("data-dispatch-ref")
       );
     await waitFor(() => expect(linked()).toEqual(["dispatch://CORE-1/ask/ask-design"]));
-    expect(getReferenceQuestions).toHaveBeenCalledWith("comment", "comment-1");
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "artifact-design"]]);
     expect(listIssueAsks).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -695,3 +697,42 @@ test("a thread row read again with its issue unchanged draws none of the thread'
     drawnReplies.mockRestore();
   }
 });
+
+for (const second of SECOND_PRESSES) {
+  test(`Ctrl+Enter pressed twice ${second} in the Reply box sends one reply, and a refusal gives its words back once`, async () => {
+    const user = userEvent.setup();
+    const body = "Still worth a look.";
+    const answer = Promise.withResolvers<Comment>();
+    const sent: CreateCommentInput[] = [];
+    answerIssueComments().mockImplementation((_issueKey, input) => {
+      sent.push(input);
+      return answer.promise;
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <AskThread ask={answeredAsk} order="oldest" thread={thread} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const box = view.getByRole("textbox", { name: "Reply" });
+      await user.click(box);
+      await user.paste(body);
+      await pressSendTwice(user, box, second, () => sent.length);
+      expect(sent).toHaveLength(1);
+      await act(async () => {
+        answer.reject(new ApiError(422, { code: "COMMENT_INVALID", error: "refused" }));
+        await answer.promise.catch(() => {});
+      });
+      await waitFor(() => expect(view.getByRole("textbox", { name: "Reply" })).toHaveValue(body));
+      expect(sent).toHaveLength(1);
+    } finally {
+      view.unmount();
+    }
+  });
+}

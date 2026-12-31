@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -91,7 +90,7 @@ func TestProjectReleaseHoldsEveryLaunchCheck(t *testing.T) {
 		sup.deps.Store = gateLaunch(&outboxClaimStore{}, release, nil)
 		token := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
 		m, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-			Issue: "LEGION-208", Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
+			Issue: "LEGION-208", Role: claim.RoleArchitect, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +133,7 @@ func TestProjectReleaseRuntimeRefusalChargesNoLaunchFailure(t *testing.T) {
 	create := func(role claim.Role) *supervise.Machine {
 		t.Helper()
 		m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
-			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
+			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,9 +248,8 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 			sup.stop()
 		})
 		s.relaunchUnfinished([]claim.Token{mustClaimToken(t, "LEGION-208", claim.RoleTester)}, nil, false)
-		time.Sleep(100 * time.Millisecond)
-		if calls := rt.CallsOf("ReconcileOrphans"); len(calls) != 0 {
-			t.Fatalf("the relaunch reconciled the boot's orphans %d times while the release holds, want never", len(calls))
+		if testwait.Holds(100*time.Millisecond, testwait.Poll, func() bool { return len(rt.CallsOf("ReconcileOrphans")) != 0 }) {
+			t.Fatalf("the relaunch reconciled the boot's orphans %d times while the release holds, want never", len(rt.CallsOf("ReconcileOrphans")))
 		}
 		release.unmark()
 		testwait.Eventually(t, "the relaunch's tick with the mark clear", func() bool {
@@ -259,23 +257,22 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		})
 	})
 
-	t.Run("the idle and unowned ticks", func(t *testing.T) {
-		w, _, logged := wakeRuntime(t)
-		w.releaseMark = releasedMark(t)
-		w.idlePass(context.Background())
-		if strings.Contains(logged.String(), "idle release") || strings.Contains(logged.String(), "unowned release") {
-			t.Fatalf("the idle tick decided pods while the release holds; it logged %q", logged)
+	t.Run("the pod tick", func(t *testing.T) {
+		rig := newLeftPodRig(t, true)
+		rig.w.releaseMark = releasedMark(t)
+		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); len(queued) != 0 {
+			t.Fatalf("the tick queued %v while the release holds, want nothing", queued)
 		}
-		w.releaseMark.unmark()
-		w.idlePass(context.Background())
-		if !strings.Contains(logged.String(), "has not once reported itself ready") {
-			t.Fatalf("the idle tick with the mark clear logged %q, want it to have read the listener's report", logged)
+		rig.w.releaseMark.unmark()
+		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); !slices.Equal(queued, []string{"issue_suspend"}) {
+			t.Fatalf("the tick with the mark clear queued %v, want the left pod's close: its suspension", queued)
 		}
+		requireLeftCloseFence(t, rig, "issue_suspend", "", releasedPodUID, time.Time{})
 	})
 
 	t.Run("the controller keeper", func(t *testing.T) {
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-		keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
+		keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, quietLogger())
 		keeper.release = releasedMark(t)
 		if err := keeper.keep(); err != nil {
 			t.Fatalf("keep while the release holds: %v", err)
@@ -295,10 +292,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	})
 }
 
-// issue's close wait onto its document (close_wait_publish), branch preparation for its automatic
-// pull requests (task_branch), and reads of task attestations (task_attestation_read) run during a
-// release. So do an outage update (core_outage) and a point of a workflow obligation (core_point).
-// None sends work directly to a role. The time of a
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"
@@ -314,8 +307,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"the launch a project pause owed a role it stopped", record.SuperviseRequest{Op: "start", Pause: 3, WakeKind: pods.WakePause}, true},
 			{"the start of a retro's agent after a close", record.SuperviseRequest{Op: "start", RetroRun: 3}, true},
 			{"the wake of a root architect for a retro's finding", record.SuperviseRequest{Op: "start", WakeKind: pods.WakeRoleMessage, RetroWake: true}, true},
-			{"an idle release's role stop", record.SuperviseRequest{Op: "release"}, true},
-			{"a suspend", record.SuperviseRequest{Op: "suspend"}, false},
+			{"the end of a role's session", record.SuperviseRequest{Op: "end_session"}, false},
 			{"an issue's close", record.SuperviseRequest{Op: "issue_close"}, false},
 			{"a tree's close", record.SuperviseRequest{Op: "tree_close"}, false},
 			{"a project pause's role stop", record.SuperviseRequest{Op: "pause_stop", Pause: 3}, false},
@@ -334,28 +326,21 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		},
 		record.OutboxKindControllerNotice: {
 			{"a controller notice", record.ControllerNotice{}, true},
-			{"a project-paused notice", record.ControllerNotice{Kind: record.ProjectPausedNotice}, true},
-			{"a project-resumed notice", record.ControllerNotice{Kind: record.ProjectResumedNotice}, true},
 			{"an architect's escalation", record.ControllerNotice{Kind: record.ArchitectEscalationNotice}, true},
 			{"the alert of a stalled worker", record.ControllerNotice{Kind: "worker-stalled"}, false},
 			{"the alert of a stall watch that stopped", record.ControllerNotice{Kind: record.StallStoppedNotice}, false},
 		},
-		record.OutboxKindRoleMessage:       {{"a role message", record.RoleMessage{}, true}},
-		record.OutboxKindAgentMessage:      {{"a message to an agent whose claim the daemon released", record.AgentMessage{}, true}},
-		record.OutboxKindPhaseEnded:        {{"the end of a parent's worker's phase", record.PhaseEnded{}, true}},
-		record.OutboxKindHookPrompt:        {{"a hook's prompt", record.HookPrompt{}, true}},
-		record.OutboxKindCapPrompt:         {{"the review round cap's prompt", record.CapPrompt{}, true}},
-		record.OutboxKindMergeQueueRead:    {{"a merge-queue read", record.MergeQueueRead{}, true}},
-		record.OutboxKindMergeQueueRemoval: {{"a merge-queue removal", record.MergeQueueRemoval{}, true}},
-		record.OutboxKindConflictConfirm:   {{"a conflicting head's second read", record.ConflictConfirm{}, true}},
-		record.OutboxKindCheckWake:         {{"a check's wake", record.CheckWakeDue{}, true}},
-		record.OutboxKindCheckLook:         {{"a check's look", record.CheckLook{}, true}},
-		record.OutboxKindCheckBound:        {{"a check's bound", record.CheckBound{}, true}},
-		record.OutboxKindWaitDue:           {{"the time of a worker's declared wait", record.WaitDue{}, true}},
-		record.OutboxKindIssueBundle:       {{"an idle release's workspace check", record.IssueWorkspaceCheck{}, true}},
-		record.OutboxKindIssueRelease:      {{"an idle release's teardown", record.IssueRelease{}, true}},
-		record.OutboxKindDispatchStatus:    {{"a status write", record.StatusWrite{}, false}},
-		record.OutboxKindDispatchMessage:   {{"a message post", record.MessagePost{}, false}},
+		record.OutboxKindRoleMessage:     {{"a role message", record.RoleMessage{}, true}},
+		record.OutboxKindAgentMessage:    {{"a message to an agent whose claim the daemon released", record.AgentMessage{}, true}},
+		record.OutboxKindReportReturn:    {{"a report return to the session that submitted it", record.ReturnedReport{}, true}},
+		record.OutboxKindPhaseEnded:      {{"the end of a parent's worker's phase", record.PhaseEnded{}, true}},
+		record.OutboxKindHookPrompt:      {{"a hook's prompt", record.HookPrompt{}, true}},
+		record.OutboxKindCapPrompt:       {{"the review round cap's prompt", record.CapPrompt{}, true}},
+		record.OutboxKindCheckWake:       {{"a check's wake", record.CheckWakeDue{}, true}},
+		record.OutboxKindCheckBound:      {{"a check's bound", record.CheckBound{}, true}},
+		record.OutboxKindWaitDue:         {{"the time of a worker's declared wait", record.WaitDue{}, true}},
+		record.OutboxKindDispatchStatus:  {{"a status write", record.StatusWrite{}, false}},
+		record.OutboxKindDispatchMessage: {{"a message post", record.MessagePost{}, false}},
 		record.OutboxKindClaimRelease: {
 			{"a Dispatch claim's release", record.ClaimRelease{}, false},
 			{"the release of the Dispatch claim of a session a claim write left behind", record.ClaimRelease{Session: "ses_left"}, false},
@@ -364,31 +349,27 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindProjectControllerPublish: {{"the publish of the project's controller", record.ProjectControllerPublish{}, false}},
 		record.OutboxKindDesignGatesPublish:       {{"an issue's design gates' publish", record.DesignGatesPublish{}, false}},
 		record.OutboxKindRoleHoldersPublish:       {{"an issue's role holders' publish", record.RoleHoldersPublish{}, false}},
-		record.OutboxKindCloseWaitPublish:         {{"the write of an issue's close wait onto its document", record.CloseWaitPublish{}, false}},
 		record.OutboxKindStepRecord:               {{"a step record's write", record.StepRecord{}, false}},
 		record.OutboxKindPlanRecord:               {{"a plan record's write", record.PlanRecord{}, false}},
 		record.OutboxKindAttestationRecord:        {{"a verdict written to Dispatch", record.AttestationRecord{}, false}},
+		record.OutboxKindTaskLaunchExecution:      {{"a task launch's observed model and process end, which starts no role", record.TaskLaunchExecution{}, false}},
 		record.OutboxKindIssueSuspend:             {{"a closed issue's pod deleted", record.IssueSuspend{}, false}},
 		record.OutboxKindLingerClose:              {{"a linger's close", record.LingerClose{}, false}},
 		record.OutboxKindWorkspaceRemove:          {{"a workspace's removal", record.WorkspaceRemove{}, false}},
 		record.OutboxKindGateSeed:                 {{"a gate's seed", record.GateSeed{}, false}},
 		record.OutboxKindPendingBasisSeed:         {{"a pending basis's seed", record.PendingBasisSeed{}, false}},
 		record.OutboxKindReparentSeed:             {{"a re-parented root's seed", record.ReparentSeed{}, false}},
-		record.OutboxKindTaskAttestationRead:      {{"a read of task attestations", record.TaskAttestationRead{Generation: 1, Task: "a"}, false}},
 		record.OutboxKindDesignChanges:            {{"a tree's reconcile of its news of the approved design", record.DesignNewsReconcile{}, false}},
-		record.OutboxKindCloseRead:                {{"a read of an issue's checks for its close", record.CloseRead{}, false}},
-		record.OutboxKindMergeRead:                {{"a read of whether a closed issue's work merged", record.MergeRead{}, false}},
-		record.OutboxKindForwardMergeRead:         {{"a read through Dispatch of whether a head seen in merging is a forward merge alone", record.ForwardMergeRead{}, false}},
-		record.OutboxKindPullRequestLinkRead:      {{"a read of a pull request the issue links, which applies what it read as a fact", record.PullRequestLinkRead{}, false}},
-		record.OutboxKindPullRequestBranchRead:    {{"a read of the open pull requests on a task's branch, which applies what it read as a fact", record.PullRequestBranchRead{}, false}},
+		record.OutboxKindReportRead:               {{"a read of an accepted report, which queues but does not deliver the next task", record.RunReportRead{Run: "fa74d521-e2c9-4def-bacc-1af433861ec9"}, false}},
 		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},
 		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
 		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},
 		record.OutboxKindWorkerEvent:              {{"a worker event publish that starts no role", record.WorkerEvent{}, false}},
-		record.OutboxKindRetroBound:               {{"the bound of a retro after a close", record.RetroBound{Generation: 1}, false}},
 		record.OutboxKindCoreOutage:               {{"the open or close of the project's outage issue", record.CoreOutage{}, false}},
 		record.OutboxKindCorePoint:                {{"a point of an obligation the workflow core keeps", record.CorePoint{}, false}},
 		record.OutboxKindGatewayClass:             {{"a gateway-class mark that starts no role", record.GatewayClass{}, false}},
+		record.OutboxKindGoalCheckDue:             {{"a goal check's time, whose notice the release holds", record.GoalCheckDue{}, false}},
+		record.OutboxKindSelectedClaimRefresh:     {{"the time to refresh a selected worker, which starts no role", record.SelectedClaimRefresh{}, false}},
 	}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
@@ -465,7 +446,7 @@ func runDue(t *testing.T, runner *outbox, now time.Time) int {
 	return len(rows)
 }
 
-func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *testing.T) {
+func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 	t.Parallel()
 	t.Run("a delivery", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
@@ -475,9 +456,10 @@ func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *test
 			Tree: "LEGION-208", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}
 		putOutboxIssue(t, pool, records, root)
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+		rt.InPod = true
 		token := mustClaimToken(t, root.Key, claim.RoleTester)
 		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: root.Key, Role: claim.RoleTester,
-			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
+			Generation: 1, State: supervise.StateQueued, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -492,8 +474,8 @@ func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *test
 		if ran := runDue(t, released, time.Now().UTC()); ran != 1 {
 			t.Fatalf("rows run while released = %d, want the start", ran)
 		}
-		if got := machine.Claim(); got.State != supervise.StateSuspended || len(rt.CallsOf("Resume")) != 0 || got.Pending != nil {
-			t.Fatalf("while released the tester is %s with %d resumes, holding %+v; want it suspended, unresumed, given nothing",
+		if got := machine.Claim(); got.State != supervise.StateQueued || len(rt.CallsOf("Resume")) != 0 || got.Pending != nil {
+			t.Fatalf("while released the tester is %s with %d resumes, holding %+v; want it queued, unresumed, given nothing",
 				got.State, len(rt.CallsOf("Resume")), got.Pending)
 		}
 		if attempts, lastError, present := outboxRowState(t, pool, root.Key); !present || attempts != 0 || !strings.Contains(lastError, api.ProjectReleaseHeldSentence) {
@@ -543,37 +525,6 @@ func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *test
 		}
 		if _, _, present := outboxRowState(t, pool, "LEGION-2"); present {
 			t.Fatal("the notice row is still in the outbox after the next process published it")
-		}
-	})
-
-	t.Run("a backstop", func(t *testing.T) {
-		w, pool, _ := wakeRuntime(t)
-		ctx := context.Background()
-		due := time.Now().UTC().Add(-time.Minute)
-		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: "LEGION-208",
-			Claim: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), Role: claim.RoleImplementer, ArmedAt: due.Add(-10 * time.Minute), DueAt: due}); err != nil {
-			t.Fatalf("arm the backstop: %v", err)
-		}
-		records, err := w.idleStore.PodRecordsOf("legion")
-		if err != nil {
-			t.Fatal(err)
-		}
-		fired := &backstopHandler{records: records}
-		w.handlers = []intake.Handler{fired}
-		w.releaseMark = releasedMark(t)
-		w.wakePass(ctx, time.Now().UTC())
-		if fired.facts != 0 {
-			t.Fatalf("backstops fired while released = %d, want none", fired.facts)
-		}
-		if due, err := w.idleStore.DuePodBackstops(ctx, "legion", time.Now().UTC()); err != nil || len(due) != 1 {
-			t.Fatalf("backstops still due after the held pass = %d, %v; want the one, waiting in its table", len(due), err)
-		}
-
-		booted := &workflowRuntime{pool: pool, projectID: "legion", idleStore: w.idleStore, idlePeriod: w.idlePeriod,
-			log: quietLogger(), handlers: w.handlers, releaseMark: &projectRelease{}}
-		booted.wakePass(ctx, time.Now().UTC())
-		if fired.facts != 1 {
-			t.Fatalf("backstops fired by the next process = %d, want the one", fired.facts)
 		}
 	})
 }

@@ -12,11 +12,33 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 )
 
+const googleMintSourceSetting = "BROKER_SERVICE_ACCOUNT_MINT_SOURCES"
+
 var optionalPolicySettings = []string{
 	"BROKER_SECRETS_STORE", secretstore.SecondPrefixVariable,
 	"BROKER_SERVICES", "BROKER_SERVICE_LOGINS", "BROKER_SERVICE_ENROLLERS", "BROKER_SERVICE_ACCOUNT_SECRETS",
-	"BROKER_AZURE_LOGIN_SECRET", "BROKER_PROJECT_ACCESS_URL", signInSwitchSetting, uppercaseNamesSetting,
+	googleMintSourceSetting, "BROKER_AZURE_LOGIN_SECRET", "BROKER_PROJECT_ACCESS_URL", signInSwitchSetting, uppercaseNamesSetting,
 	gitHubAppFieldSetting, gitHubAppFieldRequestersSetting, gitHubAppFieldSecretsSetting,
+}
+
+// parseGoogleMintSources reads BROKER_SERVICE_ACCOUNT_MINT_SOURCES and holds each entry to its
+// target in accounts (BROKER_SERVICE_ACCOUNT_SECRETS): each name has one, and no entry names its
+// own target as its minting source.
+func parseGoogleMintSources(value string, accounts map[string]string) (map[string]string, error) {
+	sources, err := parseServiceAccountSecrets(googleMintSourceSetting, value)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		target, ok := accounts[name]
+		if !ok {
+			return nil, fmt.Errorf("%s: %s has no target in BROKER_SERVICE_ACCOUNT_SECRETS", googleMintSourceSetting, name)
+		}
+		if sources[name] == target {
+			return nil, fmt.Errorf("%s: %s names its own target as its minting source", googleMintSourceSetting, name)
+		}
+	}
+	return sources, nil
 }
 
 func PolicySettings() []string {
@@ -44,6 +66,19 @@ func registeredServices(servicesByAccount map[string]string, providerServices []
 	return slices.AppendSeq(slices.Clone(providerServices), maps.Values(servicesByAccount))
 }
 
+// DeclaredStore resolves only the process's own backend declaration, without opening or configuring it.
+func DeclaredStore(getenv func(string) string) (secretstore.Backend, error) {
+	storeName := getenv("BROKER_SECRETS_STORE")
+	backend, err := lookupStore(orDefault(getenv("BROKER_SECRETS_STORE"), secretstore.DefaultName))
+	if err != nil {
+		if storeName == "" {
+			return nil, fmt.Errorf("BROKER_SECRETS_STORE is unset, and this build holds no %s store, the default", secretstore.DefaultName)
+		}
+		return nil, err
+	}
+	return backend, nil
+}
+
 func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	var p PolicyInputs
 	var err error
@@ -63,12 +98,8 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	if c.UppercaseNamesOff, err = parseUppercaseNames(getenv(uppercaseNamesSetting)); err != nil {
 		return PolicyInputs{}, err
 	}
-	storeName := getenv("BROKER_SECRETS_STORE")
-	backend, err := lookupStore(orDefault(getenv("BROKER_SECRETS_STORE"), secretstore.DefaultName))
+	backend, err := DeclaredStore(getenv)
 	if err != nil {
-		if storeName == "" {
-			return PolicyInputs{}, fmt.Errorf("BROKER_SECRETS_STORE is unset, and this build holds no %s store, the default", secretstore.DefaultName)
-		}
 		return PolicyInputs{}, err
 	}
 	if err := refuseOtherStores(getenv, backend, secretstore.Backend.Variables); err != nil {
@@ -96,6 +127,9 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 		return PolicyInputs{}, err
 	}
 	if c.ServiceAccounts, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
+		return PolicyInputs{}, err
+	}
+	if c.GoogleMintSources, err = parseGoogleMintSources(getenv(googleMintSourceSetting), c.ServiceAccounts); err != nil {
 		return PolicyInputs{}, err
 	}
 	if c.AzureLoginSecret = getenv("BROKER_AZURE_LOGIN_SECRET"); c.AzureLoginSecret != "" {

@@ -154,7 +154,7 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		}
 		ctx := testwait.Context(t)
 		before := rig.harness.logs.Len()
-		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesB, "left-out test"); outcome != filterWriteLanded {
+		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesB, "left-out test", rig.deps.consumers.bucketRow(registry, rig.deps.sessions, sesB, "left-out test")); outcome != filterWriteLanded {
 			t.Errorf("storedFilterStep for %s answered %v, want a write that landed", sesB, outcome)
 		}
 		logged(t, rig.harness.logs.String()[before:], sesB, "stored_row", leftOut...)
@@ -173,10 +173,7 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		if _, err := registry.Upsert(store.Interest{SessionID: sesC, MachineID: "other-machine"}, earlier); err != nil {
 			t.Fatalf("store %s's row as an earlier build stored it: %v", sesC, err)
 		}
-		ctx := testwait.Context(t)
-		if err := rig.known.RecordWithin(ctx, session.KnownSession{SessionID: sesC, Title: "an earlier build's session", Topics: earlier}, nil); err != nil {
-			t.Fatalf("store %s's known-session record as an earlier build stored it: %v", sesC, err)
-		}
+		recordKnown(t, rig.known, session.KnownSession{SessionID: sesC, Title: "an earlier build's session", Topics: earlier})
 		testwait.Until(t, fmt.Sprintf("the caches to hold %s's earlier row and record with its left-out topics", sesC), func() (string, bool) {
 			row, cached := registry.CachedInterest(sesC)
 			record, known := rig.known.Get(sesC)
@@ -262,7 +259,13 @@ func TestAFifthKindPairANewerBuildsSubjectsCaptureIsLeftOutOfTheRegistration(t *
 		t.Errorf("the interest row of %s holds %v, without %s", sesNewer, row.Topics, kept)
 	}
 	assertCounts(t, rig.publish(t, kept, "newer-kept"), 1, 1)
-	assertCounts(t, rig.publish(t, subject, "newer-pair"), 0, 0)
+	total, connected := recipientCounts(t.Context(), rig.deps, subject, recipientSender, true)
+	if total == nil || connected == nil {
+		t.Fatalf("a message on %s carries no counts, so they cannot be read", subject)
+	}
+	if *total != 0 || *connected != 0 {
+		t.Errorf("a message on %s counts %d recipients, %d of them connected, want none: only the left-out %v match it", subject, *total, *connected, pair)
+	}
 }
 
 func TestOlderClientShortTopicIsRefusedRatherThanSilentlyRegistered(t *testing.T) {

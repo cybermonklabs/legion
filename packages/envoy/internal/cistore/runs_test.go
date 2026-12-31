@@ -3,9 +3,14 @@ package cistore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -53,6 +58,7 @@ func rewriteAsEarlierBuild(t *testing.T, s *Store, edit func(st *State)) {
 // listener's settlement or its quiet period, and a later observation of a run in Runs replaces it
 // there by the rule an observation of the run in Checks meets.
 func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -62,7 +68,7 @@ func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 	pull := suiteRun("unit-tests-2 / test", 149587544943, contracts.GithubActionsAppID, "131569176232")
 	other := suiteRun("unit-tests-2 / test", 149590000000, "57789", "131569999999")
 	for _, run := range []contracts.CIObservation{pull, other} {
-		if err := s.Record(ctx, run); err != nil {
+		if _, err := s.Record(ctx, run); err != nil {
 			t.Fatalf("record run %d: %v", run.CheckRunID, err)
 		}
 	}
@@ -70,13 +76,13 @@ func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 	fake.Advance(time.Minute)
 	queued := dispatched
 	queued.Status, queued.Conclusion, queued.CompletedAt, queued.ObservedAt = "queued", "", "", "2026-12-10T23:05:01Z"
-	if err := s.Record(ctx, queued); err != nil {
+	if _, err := s.Record(ctx, queued); err != nil {
 		t.Fatalf("record the older run queued: %v", err)
 	}
-	if err := s.Record(ctx, dispatched); err != nil {
+	if _, err := s.Record(ctx, dispatched); err != nil {
 		t.Fatalf("record the older run finished: %v", err)
 	}
-	if err := s.Record(ctx, queued); err != nil {
+	if _, err := s.Record(ctx, queued); err != nil {
 		t.Fatalf("record the older run queued again: %v", err)
 	}
 	st, _ := recordRunsStored(t, s)
@@ -104,10 +110,11 @@ func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 
 // A record this build's listener creates starts whole, as one the reconcile's writer creates does.
 func TestARecordTheListenerCreatesStartsWhole(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
-	if err := s.Record(context.Background(), suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+	if _, err := s.Record(context.Background(), suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	if st, _ := recordRunsStored(t, s); !st.RunsWhole {
@@ -127,18 +134,19 @@ func TestARecordTheListenerCreatesStartsWhole(t *testing.T) {
 // as not whole, and this build's next write keeps it so, since the runs it adds are only the runs
 // written since.
 func TestARecordAnEarlierWriterRewroteIsNotWhole(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
 	ctx := context.Background()
-	if err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+	if _, err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	rewriteAsEarlierBuild(t, s, func(*State) {})
 	if st, _ := recordRunsStored(t, s); st.RunsWhole {
 		t.Fatalf("the rewritten record = %+v, want it not whole", st)
 	}
-	if err := s.Record(ctx, suiteRun("lint", 8, contracts.GithubActionsAppID, "100")); err != nil {
+	if _, err := s.Record(ctx, suiteRun("lint", 8, contracts.GithubActionsAppID, "100")); err != nil {
 		t.Fatalf("record a run after the rewrite: %v", err)
 	}
 	if st, _ := recordRunsStored(t, s); st.RunsWhole {
@@ -151,6 +159,7 @@ func TestARecordAnEarlierWriterRewroteIsNotWhole(t *testing.T) {
 // only the run Checks held, so the record reads as not whole. A whole listing of the head's check
 // runs (Writer.RecordHeadRuns) puts each run back and marks the runs whole.
 func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -161,14 +170,14 @@ func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
 	third := suiteRun("test", 9, contracts.GithubActionsAppID, "300")
 	fourth := suiteRun("test", 10, contracts.GithubActionsAppID, "400")
 	for _, run := range []contracts.CIObservation{first, second} {
-		if err := s.Record(ctx, run); err != nil {
+		if _, err := s.Record(ctx, run); err != nil {
 			t.Fatalf("record run %d: %v", run.CheckRunID, err)
 		}
 	}
 	rewriteAsEarlierBuild(t, s, func(st *State) {
 		st.Checks["test"] = Check{Name: "test", CheckRunID: 9, URL: third.URL, Status: third.Status, Conclusion: third.Conclusion, ObservedAt: third.ObservedAt}
 	})
-	if err := s.Record(ctx, fourth); err != nil {
+	if _, err := s.Record(ctx, fourth); err != nil {
 		t.Fatalf("record run 10: %v", err)
 	}
 	st, _ := recordRunsStored(t, s)
@@ -191,12 +200,13 @@ func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
 // A whole listing of a head's check runs marks a record whose runs are not whole as whole also
 // where it lists no run, and refuses a run of another head before it writes anything.
 func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
 	writer := dispatchWriter(t, conn)
 	ctx := context.Background()
-	if err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+	if _, err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	rewriteAsEarlierBuild(t, s, func(*State) {})
@@ -215,4 +225,50 @@ func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
 	if st, _ := recordRunsStored(t, s); !st.RunsWhole {
 		t.Fatalf("an empty whole listing left %+v, want its runs whole", st)
 	}
+}
+
+// A whole listing written under GitHub's spelling of the repository's name goes into the head's
+// record under another spelling too (recordOtherSpellings): the record that a build before
+// RunsWhole wrote there, which lacks the listing's newer run, then holds that run and reads whole,
+// alone as when its alias has expired and folded with it (MergeStates), as the settler reads the
+// head. The listing makes no record under a spelling the bucket did not hold.
+func TestAWholeListingFoldsIntoTheHeadsOtherSpellings(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	writer := dispatchWriter(t, conn)
+	ctx := context.Background()
+	if _, err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	rewriteAsEarlierBuild(t, s, func(*State) {})
+	upper := contracts.CIHead{Owner: strings.ToUpper(recordRunsOwner), Repo: strings.ToUpper(recordRunsRepo), Number: recordRunsNumber, SHA: recordRunsSHA}
+	listing := []contracts.CIObservation{suiteRun("test", 7, contracts.GithubActionsAppID, "100"), suiteRun("test", 9, contracts.GithubActionsAppID, "100")}
+	for i := range listing {
+		listing[i].Owner, listing[i].Repo = upper.Owner, upper.Repo
+	}
+	if _, err := writer.RecordHeadRuns(ctx, upper, listing); err != nil {
+		t.Fatalf("RecordHeadRuns under %s/%s: %v", upper.Owner, upper.Repo, err)
+	}
+	earlier, _ := recordRunsStored(t, s)
+	whole := getState(t, s, upper.Owner, upper.Repo, upper.Number, upper.SHA)
+	if !earlier.RunsWhole || earlier.Checks["test"].CheckRunID != 9 || !slices.Equal(runIDs(earlier.Runs["test"]), []uint64{7}) {
+		t.Fatalf("after one whole listing under %s/%s the earlier build's record holds %+v and other runs %v, whole %v; want the listing's newer run 9, run 7 beside it, and whole",
+			upper.Owner, upper.Repo, earlier.Checks["test"], runIDs(earlier.Runs["test"]), earlier.RunsWhole)
+	}
+	if folded := MergeStates(earlier, whole); !folded.RunsWhole || folded.Checks["test"].CheckRunID != 9 {
+		t.Fatalf("the fold of both records reads whole %v with run %d; want whole with run 9", folded.RunsWhole, folded.Checks["test"].CheckRunID)
+	}
+	mixed := Key("Example-Org", recordRunsRepo, recordRunsNumber, recordRunsSHA)
+	if _, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), mixed); !errors.Is(err, jetstream.ErrKeyNotFound) {
+		t.Fatalf("the bucket holds %s after the listing (%v), want no record made under a spelling it did not hold", mixed, err)
+	}
+}
+
+func suiteRun(name string, id uint64, appID, suite string) contracts.CIObservation {
+	run := recordRunsCheck(name, id, "completed", "success", "2026-12-10T23:09:44Z")
+	run.AppID, run.SuiteID = appID, suite
+	run.StartedAt, run.CompletedAt = "2026-12-10T23:05:01Z", "2026-12-10T23:09:44Z"
+	return run
 }

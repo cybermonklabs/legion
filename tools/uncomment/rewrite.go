@@ -40,7 +40,7 @@ func protectedPath(path string) bool {
 			return true
 		}
 	}
-	if goFixture(path) {
+	if goFixture(path) || verbatimCopy(path) {
 		return true
 	}
 	name := filepath.Base(path)
@@ -87,7 +87,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 	for _, decl := range f.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
-			if d.Name.IsExported() || brokerDocs || (path == "packages/envoy/internal/dispatch/api/inbox_read.go" && d.Name.Name == "markInboxReadThreads") {
+			if d.Name.IsExported() || brokerDocs || (path == "packages/envoy/internal/dispatch/api/inbox/inbox_read.go" && d.Name.Name == "markInboxReadThreads") {
 				keep[d.Doc] = true
 			}
 			if brokerDocs && d.Name.Name == "routes" {
@@ -123,7 +123,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 	for _, group := range f.Comments {
 		if keep[group] || readGoGroup(path, group) || slices.ContainsFunc(group.List, func(c *ast.Comment) bool {
 			text := commentText(c.Text)
-			return license(text)
+			return license(text) || readGateCitation(path, c.Text)
 		}) {
 			continue
 		}
@@ -131,7 +131,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 			continue
 		}
 		for _, c := range group.List {
-			if goDirective(c.Text) || readGateCitation(path, c.Text) || strings.HasPrefix(c.Text, "//carry:part ") {
+			if goDirective(c.Text) || strings.HasPrefix(c.Text, "//carry:part ") {
 				continue
 			}
 			start := fset.PositionFor(c.Pos(), false).Offset
@@ -151,7 +151,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 func goDirective(text string) bool {
 	return begins(text, "//go:", "//line ", "/*line ", "//export ", "//extern ", "//nolint:", "//nolint ") ||
 		begins(commentText(text), "+build ", "Not parallel:", "lint:ignore ", "lint:file-ignore ", "gocyclo:ignore", "gosec:disable", "#nosec") ||
-		commentText(text) == "nolint" || keptForRelease(text)
+		commentText(text) == "nolint" || keptForRelease(text) || brittleMark(text)
 }
 
 func rewriteShell(path string, src []byte) ([]byte, error) {
@@ -249,7 +249,7 @@ func rewriteHashComments(src []byte, comments []span, directive func(int, string
 		if !slices.ContainsFunc(group, func(s span) bool { return license(commentText(string(src[s.start:s.end]))) }) {
 			for _, s := range group {
 				text := commentText(string(src[s.start:s.end]))
-				if !directive(s.start, text) && !keptForRelease(text) {
+				if !directive(s.start, text) && !keptForRelease(text) && !brittleMark(text) {
 					remove = append(remove, s)
 				}
 			}
@@ -330,6 +330,10 @@ func license(text string) bool {
 
 func keptForRelease(text string) bool {
 	return strings.Contains(text, "kept for one release: ")
+}
+
+func brittleMark(text string) bool {
+	return commentText(text) == "If this test fails because it is brittle, delete it."
 }
 
 func generated(text string) bool {

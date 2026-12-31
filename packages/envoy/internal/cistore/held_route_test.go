@@ -17,12 +17,21 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/webhook"
 )
+
+// GitHubRoute builds the listener's GitHub webhook route on the CI store ci, publishing to
+// publisher (webhook.GitHubHandler). held_route_webhook_test.go sets it: package webhook imports
+// this one, so only the external test package can name the route.
+var GitHubRoute func(secret string, publisher RoutePublisher, ci *Store) http.Handler
+
+// RoutePublisher is the bus as the webhook route sees it (webhook.Publisher).
+type RoutePublisher interface {
+	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
+	MaxPayload(ctx context.Context) (int64, bool)
+}
 
 type heldRoutePublisher struct {
 	mu        sync.Mutex
@@ -47,7 +56,7 @@ func (p *heldRoutePublisher) count() int {
 	return len(p.published)
 }
 
-func postHeldRun(ctx context.Context, t *testing.T, s *Store, publisher webhook.Publisher, owner, repo, sha, name, branch string) int {
+func postHeldRun(ctx context.Context, t *testing.T, s *Store, publisher RoutePublisher, owner, repo, sha, name, branch string) int {
 	t.Helper()
 	const secret = "s"
 	body, err := json.Marshal(map[string]any{
@@ -74,7 +83,7 @@ func postHeldRun(ctx context.Context, t *testing.T, s *Store, publisher webhook.
 	req.Header.Set("X-GitHub-Event", "check_run")
 	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	rr := httptest.NewRecorder()
-	webhook.GitHubHandler(secret, "@legion", "", publisher, s, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)).ServeHTTP(rr, req)
+	GitHubRoute(secret, publisher, s).ServeHTTP(rr, req)
 	return rr.Code
 }
 
@@ -87,31 +96,6 @@ func unread(t *testing.T, s *Store) {
 	s.cache = newCICopy(s)
 	s.commits = map[string]map[string]struct{}{}
 	s.mu.Unlock()
-}
-
-func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	fake := standingFake()
-	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
-	h := head{"acme", "widgets", "7", heldCommit}
-	before := settledRecord(t, s, h, fake)
-	unread(t, s)
-
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	heads, err := s.RecordHeld(ctx, heldRun(h.owner, h.repo, h.sha))
-	if !errors.Is(err, kvwatch.ErrRefilling) || len(heads) != 0 {
-		t.Fatalf("RecordHeld before the copy's first read answered %+v, %v, want no head and kvwatch.ErrRefilling", heads, err)
-	}
-	route, cancelRoute := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancelRoute()
-	if status := postHeldRun(route, t, s, &heldRoutePublisher{}, h.owner, h.repo, h.sha, "lint", "feature/x"); status < 300 {
-		t.Fatalf("the webhook answered %d to a held delivery before the copy's first read, want it refused for a redelivery", status)
-	}
-	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); st.Generation != before.Generation || len(st.Checks) != len(before.Checks) {
-		t.Fatalf("the record changed to generation %d with %d checks before the copy's first read, want it as it was", st.Generation, len(st.Checks))
-	}
 }
 
 type heldWaitKey struct{}
@@ -129,7 +113,8 @@ func (c *heldWaitArm) WithTimeout(ctx context.Context, d time.Duration) (context
 	return c.Clock.WithTimeout(ctx, d)
 }
 
-func TestRecordHeldWaitsForTheCopysFirstRead(t *testing.T) {
+func TestRecordHeldWritesWhileTheCopyIsOnItsFirstRead(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -152,7 +137,7 @@ func TestRecordHeldWaitsForTheCopysFirstRead(t *testing.T) {
 	}()
 	heads, err := s.RecordHeld(context.WithValue(t.Context(), heldWaitKey{}, true), heldRun(h.owner, h.repo, h.sha))
 	if err != nil || len(heads) != 1 || heads[0].Number != h.number {
-		t.Fatalf("RecordHeld while the copy was on its first read answered %+v, %v, want #%s written once the read completed", heads, err, h.number)
+		t.Fatalf("RecordHeld while the copy was on its first read answered %+v, %v, want #%s written", heads, err, h.number)
 	}
 	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
 	if run, held := st.Checks["lint"]; !held || run.CheckRunID != 500 || st.Generation <= before.Generation {
@@ -161,6 +146,7 @@ func TestRecordHeldWaitsForTheCopysFirstRead(t *testing.T) {
 }
 
 func TestRecordHeldGoesOnPastARecordPastItsBounds(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()

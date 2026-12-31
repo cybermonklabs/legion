@@ -67,7 +67,8 @@ func (e *extraction) analyze(ctx context.Context) error {
 		external, externalUses = e.externalTypeUses(conf)
 	}
 	pass(nil)
-	if len(e.unresolvedMovedMembers(externalUses)) != 0 {
+	movedKey := func(u unboundName) bool { return u.key && e.moved(u.obj.Pos()) && !e.moved(u.id.Pos()) }
+	if len(e.unresolvedMovedMembers(externalUses)) != 0 || slices.ContainsFunc(unbound, movedKey) {
 		pass(e.standardTypes(ctx))
 		for _, sel := range e.unresolvedMovedMembers(externalUses) {
 			g := e.files[e.fset.File(sel.Pos())]
@@ -146,11 +147,11 @@ func (e *extraction) recoverUses() []unboundName {
 			switch {
 			case !reached:
 				if obj := top.Lookup(id.Name); obj != nil {
-					unbound = append(unbound, unboundName{id, obj, "inside a function literal the type check did not reach, so it may name a local declaration"})
+					unbound = append(unbound, unboundName{id: id, obj: obj, why: "inside a function literal the type check did not reach, so it may name a local declaration"})
 				}
 			case key:
 				if obj != nil && obj.Parent() == top {
-					unbound = append(unbound, unboundName{id, obj, "as the key of a literal whose type the type check could not read, so it may name a field"})
+					unbound = append(unbound, unboundName{id: id, obj: obj, key: true, why: "as the key of a literal whose type the type check could not read, so it may name a field"})
 				}
 			case obj != nil:
 				e.info.Uses[id] = obj
@@ -164,6 +165,7 @@ func (e *extraction) recoverUses() []unboundName {
 type unboundName struct {
 	id  *ast.Ident
 	obj types.Object
+	key bool
 	why string
 }
 
@@ -219,29 +221,83 @@ func (e *extraction) standardTypes(ctx context.Context) types.Importer {
 	})
 }
 
-func (e *extraction) standardExports(ctx context.Context) map[string]string {
-	e.standardUnavailable = false
-	blocked := map[string]bool{"GOCACHEPROG": true, "GOOS": true, "GOARCH": true, "GOEXPERIMENT": true, "GOROOT": true}
-	env := make([]string, 0, len(os.Environ())+8)
-	for _, setting := range os.Environ() {
+func standardExportsEnv(environ []string, cacheProg bool) []string {
+	blocked := map[string]bool{"GOCACHEPROG": !cacheProg, "GOOS": true, "GOARCH": true, "GOEXPERIMENT": true, "GOROOT": true}
+	env := make([]string, 0, len(environ)+8)
+	for _, setting := range environ {
 		name, _, _ := strings.Cut(setting, "=")
 		if !blocked[name] {
 			env = append(env, setting)
 		}
 	}
-	env = append(env, "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
+	return append(env, "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
 		"GOENV=off", "GOFLAGS=", "GO111MODULE=off", "CGO_ENABLED=0")
+}
+
+func exportsOnDisk(exports map[string]string) bool {
+	for _, file := range exports {
+		if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}
+
+func seedcacheHelper(environ []string) bool {
+	values := map[string]string{}
+	for _, setting := range environ {
+		name, value, _ := strings.Cut(setting, "=")
+		values[name] = value
+	}
+	return values["GOCACHEPROG"] != "" && values["GOCACHEPROG"] == values["SEEDCACHE_GOCACHEPROG"]
+}
+
+func (e *extraction) standardExports(ctx context.Context) map[string]string {
+	environ := os.Environ()
+	cacheProg := seedcacheHelper(environ)
+	exports, failed, unavailable := e.listStandardExports(ctx, standardExportsEnv(environ, cacheProg))
+	if cacheProg && (unavailable || failed || !exportsOnDisk(exports)) {
+		exports, _, unavailable = e.listStandardExports(ctx, standardExportsEnv(environ, false))
+	}
+	e.standardUnavailable = unavailable
+	return exports
+}
+
+func decodeStandardExports(out []byte) (exports map[string]string, failed bool, err error) {
+	exports = map[string]string{}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var pkg struct {
+			ImportPath, Export string
+			Standard           bool
+			Error              *struct{ Err string }
+		}
+		err = dec.Decode(&pkg)
+		if err == io.EOF {
+			return exports, failed, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if pkg.Error != nil {
+			failed = true
+		}
+		if pkg.Standard && filepath.IsAbs(pkg.Export) {
+			exports[pkg.ImportPath] = pkg.Export
+		}
+	}
+}
+
+func (e *extraction) listStandardExports(ctx context.Context, env []string) (exports map[string]string, failed, unavailable bool) {
 	rootCmd := exec.CommandContext(ctx, "go", "env", "GOROOT")
 	rootCmd.Env = env
 	rawRoot, err := rootCmd.Output()
 	if err != nil {
-		e.standardUnavailable = true
-		return nil
+		return nil, false, true
 	}
 	root := strings.TrimSpace(string(rawRoot))
 	if !filepath.IsAbs(root) {
-		e.standardUnavailable = true
-		return nil
+		return nil, false, true
 	}
 	var pkgs []string
 	for p := range e.names {
@@ -257,36 +313,20 @@ func (e *extraction) standardExports(ctx context.Context) map[string]string {
 		}
 	}
 	if len(pkgs) == 0 {
-		return nil
+		return nil, false, false
 	}
 	slices.Sort(pkgs)
 	cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-e", "-export", "-json", "--"}, pkgs...)...)
 	cmd.Dir, cmd.Env = root, env
 	out, err := cmd.Output()
 	if err != nil {
-		e.standardUnavailable = true
-		return nil
+		return nil, false, true
 	}
-	exports := map[string]string{}
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for {
-		var pkg struct {
-			ImportPath, Export string
-			Standard           bool
-		}
-		err := dec.Decode(&pkg)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			e.standardUnavailable = true
-			return nil
-		}
-		if pkg.Standard && filepath.IsAbs(pkg.Export) {
-			exports[pkg.ImportPath] = pkg.Export
-		}
+	exports, failed, err = decodeStandardExports(out)
+	if err != nil {
+		return nil, false, true
 	}
-	return exports
+	return exports, failed, false
 }
 
 func (e *extraction) typeConfig(ctx context.Context, standard types.Importer) types.Config {
@@ -826,30 +866,38 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 		switch {
 		case path.Base(en.Path) == "go.mod":
 			if mod := modfile.ModulePath(blobs[en.OID]); mod != "" {
-				modules[mod] = path.Dir(en.Path)
+				modules[path.Dir(en.Path)] = mod
 			}
 		case en.Type == "blob" && en.Mode != "120000" && strings.HasSuffix(en.Path, ".go") && !strings.HasSuffix(en.Path, "_test.go"):
 			goFiles[path.Dir(en.Path)] = append(goFiles[path.Dir(en.Path)], en)
 		}
 	}
-	e.localImports = map[string][]*gitx.Entry{}
-	for dir, files := range goFiles {
-		best, root := "", ""
-		for mod, candidate := range modules {
+	moduleRoot := func(dir string) string {
+		root := ""
+		for candidate := range modules {
 			within := candidate == "." || dir == candidate || strings.HasPrefix(dir, candidate+"/")
 			if within && len(candidate) > len(root) {
-				best, root = mod, candidate
+				root = candidate
 			}
 		}
-		if best == "" {
+		return root
+	}
+	sourceRoot := moduleRoot(e.x.srcDir)
+	e.localImports = map[string][]*gitx.Entry{}
+	for _, dir := range slices.Sorted(maps.Keys(goFiles)) {
+		root := moduleRoot(dir)
+		if root == "" {
 			continue
 		}
 		rel := dir
 		if root != "." {
 			rel = strings.TrimPrefix(strings.TrimPrefix(dir, root), "/")
 		}
-		p := path.Join(best, rel)
-		e.localImports[p] = files
+		p := path.Join(modules[root], rel)
+		if _, taken := e.localImports[p]; taken && root != sourceRoot {
+			continue
+		}
+		e.localImports[p] = goFiles[dir]
 		addName(p)
 	}
 	var oids []string

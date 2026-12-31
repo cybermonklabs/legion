@@ -64,7 +64,7 @@ A virtual-mode pod runs none: its workspace is a vwsd mount, whose `vws` working
 
 - **What walks the tree once more.**
   A jj snapshot made without watchman leaves no clock in the tree state, and the next jj command through watchman then reads the whole tree once.
-  The launcher's own workspace read, which decides whether the pod still holds unpushed work ([Idle release](idle-release.md#idle-release)), is such a snapshot on purpose: it runs jj with no configuration a role wrote, and it does not lean on watchman to find work it would otherwise lose.
+  The launcher's own workspace read, which a project release can make before it deletes the pod ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), is such a snapshot on purpose: it runs jj with no configuration a role wrote, and it does not lean on watchman to find work it would otherwise lose.
   So does a role's jj run with `--config fsmonitor.backend=none`.
 
 - **inotify.**
@@ -77,6 +77,7 @@ A virtual-mode pod runs none: its workspace is a vwsd mount, whose `vws` working
 
 - **A watchman that hangs.**
   The launcher starts watchman again only when it ends; a watchman that stays up but does not answer is not detected, and a role's jj that asks it waits.
+  The `legion` tool stops a jj command of its own that has not ended after 120 seconds, and its error names the command.
   A watchman that still answers its socket ends with `watchman … shutdown-server` (with the paths above); one that does not ends with a `kill` of its pid as the container sees it (above).
   Either way the launcher starts it again; a role can also run one jj command without it, `jj --config fsmonitor.backend=none <command>`.
 
