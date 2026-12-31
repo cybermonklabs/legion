@@ -49,6 +49,7 @@ func TestParseSessionsRawQueryReadsTheQueryClientsSendToday(t *testing.T) {
 		"%ZZ=1&limit=2":                       {Limit: 2},
 		"limit=%31%30":                        {Limit: 10},
 		"dir=a;b&title=t":                     {Title: "t"},
+		"machine=a%3Bb":                       {Machine: "a;b"},
 		"limit=3" + strings.Repeat("&", 9999): {Limit: 3},
 	} {
 		parsed, err := ParseSessionsRawQuery(raw)
