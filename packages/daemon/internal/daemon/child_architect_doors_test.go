@@ -180,6 +180,11 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), admit.Handlers(records, "LEGION", engine, admission)
 	work.taskIssues, rig.queue = queue, queue
 	if taskNative {
+		// The reads configureTaskWorkflow wires: admission asks the task issue queue to read an
+		// issue again (readAdmittedTask), and wakes the issue reconcile for an issue a pass could
+		// not read (wakeIssueReconcile). The rig delivers both at its next settle.
+		admission.UseTaskReader(rig.board.askRead)
+		admission.UseTaskAdmission(rig.workflowSnapshot, work.wakeIssueReconcile)
 		// The checked admission configureTaskWorkflow wires (workflow_configuration.go): admission
 		// reserves the slot, then checks it with Dispatch before it grants it, and Dispatch moves a
 		// todo issue to in_progress at the reserved revision under the reservation's key.
@@ -275,6 +280,9 @@ type childArchitectBoard struct {
 	// bound names, by child, the parent whose selected plan binds the child on the task-native
 	// board: a task of the parent's plan whose child_issue names the child (bind).
 	bound map[string]string
+	// reads holds the issues admission asked the task issue queue to read again (UseTaskReader),
+	// which the rig delivers at its next settle.
+	reads []string
 }
 
 type childArchitectBoardEvent struct {
@@ -645,9 +653,13 @@ func (b *childArchitectBoard) IssueRow(_ context.Context, key string) (dispatch.
 		return dispatch.Issue{}, err
 	}
 	if move != nil {
-		return dispatch.Issue{Key: key, Project: "LEGION", Status: move.Payload.Status, Title: move.Payload.Title, Rank: move.Payload.Rank,
+		issue := dispatch.Issue{Key: key, Project: "LEGION", Status: move.Payload.Status, Title: move.Payload.Title, Rank: move.Payload.Rank,
 			Parent: move.Payload.Parent, Labels: move.Payload.Labels, HandedOver: dispatch.CarriesLegionLabel(move.Payload.Labels),
-			ResolvedRepo: "acme/widgets", LastSeq: b.revision(key)}, nil
+			ResolvedRepo: "acme/widgets", LastSeq: b.revision(key)}
+		if b.rig.taskNative {
+			issue.BlockedBy = move.Payload.Blockers
+		}
+		return issue, nil
 	}
 	recorded := readIssue(b.rig.t, b.rig.pool, key)
 	if recorded == nil {
@@ -688,6 +700,27 @@ func (b *childArchitectBoard) notify(hints []intake.IssueHint) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.notified = append(b.notified, hints...)
+}
+
+// askRead queues admission's ask to read issue again, as readAdmittedTask offers the task issue queue
+// a reload of it.
+func (b *childArchitectBoard) askRead(issue string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reads = append(b.reads, issue)
+}
+
+// takeReads answers the reloads admission asked for, each issue once, and empties the queue.
+func (b *childArchitectBoard) takeReads() []intake.IssueHint {
+	b.mu.Lock()
+	issues := slices.Compact(slices.Sorted(slices.Values(b.reads)))
+	b.reads = nil
+	b.mu.Unlock()
+	hints := make([]intake.IssueHint, 0, len(issues))
+	for _, issue := range issues {
+		hints = append(hints, intake.IssueHint{Issue: issue, Reload: true})
+	}
+	return hints
 }
 
 // takeNotified answers the queued notifications of the daemon's writes, and empties the queue.
@@ -1133,8 +1166,9 @@ func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
 // pays each owed pass as the daemon's owed-pass loop does (applyOwedAdmissionPass), which checks
 // each reserved slot with Dispatch before admission grants it, and answers each rank ask as the
 // daemon's rank loop does (answerRanks). It then delivers the notifications of
-// the daemon's own writes through the task issue queue, and settles again until no notification and
-// no owed pass is left: an answered rank ask can owe the pass that checks a reserved slot, and the
+// the daemon's own writes and admission's asks to read an issue again through the task issue queue,
+// runs the issue reconcile admission woke (reconcileOwed), and settles again until none of them and no
+// owed pass is left: an answered rank ask can owe the pass that checks a reserved slot, and the
 // daemon's owed-pass loop pays it at once.
 func (r *childArchitectRig) settle() {
 	r.t.Helper()
@@ -1150,19 +1184,23 @@ func (r *childArchitectRig) settle() {
 		} else if err := testrank.DrainAdmission(r.admissionCtx(ctx), r.pool, r.admission, r.handlers...); err != nil {
 			r.t.Fatal(err)
 		}
-		hints := r.board.takeNotified()
+		hints := append(r.board.takeNotified(), r.board.takeReads()...)
 		owed, paid, _ := r.admission.OwedPasses()
-		if len(hints) == 0 && (!r.taskNative || owed <= paid) {
+		reconcile := r.taskNative && r.work.owesIssueReconcile()
+		if len(hints) == 0 && !reconcile && (!r.taskNative || owed <= paid) {
 			return
 		}
 		for _, hint := range hints {
 			if err := r.queue.reconcile(r.admissionCtx(r.ctx), hint); err != nil {
-				r.t.Fatalf("the task issue queue's worker on the %s of %s at revision %d, from a write of the daemon: %v",
-					hint.Kind, hint.Issue, hint.Revision, err)
+				r.t.Fatalf("the task issue queue's worker on the %s of %s at revision %d (reload %t), from the daemon's own write or read: %v",
+					hint.Kind, hint.Issue, hint.Revision, hint.Reload, err)
 			}
 		}
+		if reconcile {
+			r.work.reconcileOwed(ctx)
+		}
 	}
-	r.t.Fatal("the notifications of the daemon's own writes did not settle")
+	r.t.Fatal("the notifications, reads and owed passes of the daemon's own work did not settle")
 }
 
 // answerRanks answers each rank ask as the daemon's rank loop does (readDeliveryRank): it reads
