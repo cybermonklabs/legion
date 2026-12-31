@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -129,7 +130,8 @@ func TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged(t *testing.T
 
 // The StatefulSet's change alone makes a deploy compare, though the proof fits: a proof that a transform
 // without the hook left, that stood while a person restarted the servers, or that another program wrote. The
-// first two look the same, and a line names both. The key of the kinds goes with the proof.
+// first two look the same, and a line names both. The key of the kinds goes with the proof. A StatefulSet that
+// somebody deleted and made again counts as changed too: it can have the generation of the first one.
 func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -149,6 +151,11 @@ func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing
 
 	s.last = accountgate.Passed{}
 	s.requireCompared(text)
+
+	s.ChangeSet(func(set *appsv1.StatefulSet) { set.UID = "example-uid-made-again" })
+	require.NoError(t, s.gate(text, 0))
+	require.Equal(t, 1, s.Jobs(), "a StatefulSet that was made again, at the generation of the first one")
+	s.requireNothing(text)
 }
 
 // A deploy compares where the Job that makes stores is not there, has not succeeded, or changes.

@@ -1,0 +1,14 @@
+# nats-account-gate-takes-a-statefulset-made-again-for-the-same: a StatefulSet that somebody deleted and made again at the same generation is not compared.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -59,7 +59,7 @@
+ }
+ 
+ func passedOf(hub *appsv1.StatefulSet) Passed {
+-	return Passed{UID: string(hub.UID), Generation: hub.Generation}
++	return Passed{UID: "example-uid", Generation: hub.Generation}
+ }
+ 
+ type server struct {

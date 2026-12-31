@@ -163,16 +163,23 @@ func testReadCommand(t *testing.T, name string) {
 			require.Contains(t, diagnostic.String(), row.subject)
 		}
 	}
-	for _, flag := range []string{"--namespace", "--statefulset", "--kubeconfig", "--census-namespace", "--broker-url", "--credentials-file", "--reader-service-account", "--broker-audience"} {
+	required := []string{"--namespace", "--statefulset", "--kubeconfig", "--census-namespace", "--broker-url", "--credentials-file", "--reader-service-account", "--broker-audience"}
+	if name == "step-read" {
+		required = append(required, "--render-release", "--render-floor", "--expected-render")
+	}
+	out.Reset()
+	for _, flag := range required {
 		without := slices.Clone(args)
 		i := slices.Index(without, flag)
 		without = slices.Delete(without, i, i+2)
-		require.Equal(t, 2, run(t.Context(), without, &bytes.Buffer{}, &bytes.Buffer{}, noStore(t), noHub(t), noStack(t), noCluster(t)), flag)
+		require.Equal(t, 2, run(t.Context(), without, &out, &bytes.Buffer{}, noStore(t), noHub(t), noStack(t), noCluster(t)), flag)
+		require.Empty(t, out.String(), flag)
 	}
 	for _, bad := range [][]string{{"--configmap", "canary"}, {"--auth-floor", "canary"}, {"--auth-deployment", "canary"}, {"--context", "canary"}, {"--kubectl", "canary"}, {"--reading", "canary"}, {"--rule", ""}} {
 		var stderr bytes.Buffer
-		require.Equal(t, 2, run(t.Context(), append(slices.Clone(args), bad...), &bytes.Buffer{}, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)))
-		require.NotContains(t, stderr.String(), "canary")
+		require.Equal(t, 2, run(t.Context(), append(slices.Clone(args), bad...), &out, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)), bad[0])
+		require.Empty(t, out.String(), bad[0])
+		require.NotContains(t, stderr.String(), "canary", bad[0])
 	}
 	if name == "step-read" {
 		require.Equal(t, 2, run(t.Context(), append(slices.Clone(args), "--role-lease-keys"), &bytes.Buffer{}, &bytes.Buffer{}, noStore(t), noHub(t), noStack(t), noCluster(t)))
@@ -193,6 +200,7 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 	binary := buildCLI(t, "envoy-infra")
 	for _, name := range []string{"barrier-read", "step-read"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			fixture, err := censusfixturetest.New(t.TempDir())
 			require.NoError(t, err)
 			defer fixture.Close()
@@ -267,28 +275,6 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 						require.Contains(t, stdout, "Prerequisites passed")
 						require.Empty(t, stderr)
 					}
-				})
-			}
-			required := []string{"--namespace", "--statefulset", "--kubeconfig", "--census-namespace", "--broker-url", "--credentials-file", "--reader-service-account", "--broker-audience"}
-			if name == "step-read" {
-				required = append(required, "--render-release", "--render-floor", "--expected-render")
-			}
-			for _, flag := range required {
-				t.Run("missing "+flag, func(t *testing.T) {
-					wrong := slices.Clone(args)
-					i := slices.Index(wrong, flag)
-					wrong = slices.Delete(wrong, i, i+2)
-					stdout, _, code := runBinary(t, binary, env, wrong...)
-					require.Equal(t, 2, code)
-					require.Empty(t, stdout)
-				})
-			}
-			for _, flag := range []string{"--configmap", "--auth-floor", "--auth-deployment", "--context", "--kubectl", "--reading"} {
-				t.Run("removed "+flag, func(t *testing.T) {
-					stdout, stderr, code := runBinary(t, binary, env, append(slices.Clone(args), flag, "canary")...)
-					require.Equal(t, 2, code)
-					require.Empty(t, stdout)
-					require.NotContains(t, stderr, "canary")
 				})
 			}
 			fixture.SetLog(commandCensusLog(1))
