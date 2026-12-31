@@ -105,6 +105,9 @@ func (r *servedRow) goesOnAsARootOfItsOwn(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update issues set generation = 2 where key = $1`, keptIssue); err != nil {
 			return err
 		}
+		if err := records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: keptIssue, Generation: 2}); err != nil {
+			return err
+		}
 		return records.CarryRunRetro(ctx, tx, keptIssue, 1, 2, keptIssue)
 	})
 }
@@ -287,10 +290,33 @@ func TestAKeptMessageGoesOutUntilItsWorkHasEnded(t *testing.T) {
 		{name: "the role's new run went back unfinished, and its step has started again", to: []string{keptHookPrompt}, happens: func(t *testing.T, r *servedRow) {
 			r.worksForReal(t)
 			r.isBuiltAndSentBack(t)
-			run := r.roleRun(t, claim.RoleImplementer)
-			r.coreTakes(t, "", coreworkflow.NewBackward(0, coreworkflow.Backward{Role: string(claim.RoleImplementer), To: coreworkflow.Planning,
-				Reason: "The plan names no widget.", By: string(run.Claim), Entry: run.Entry.Entry, Generation: 1}))
+			r.goesBackToPlanning(t)
 			r.completes(t, claim.RolePlanner, "")
+		}},
+		{name: "the role reported its new run after the step went back, and its step has started again", to: []string{keptHookPrompt},
+			ended: "the implementer finished a run of its step that started after the hook fired", happens: func(t *testing.T, r *servedRow) {
+				r.worksForReal(t)
+				r.isBuiltAndSentBack(t)
+				r.goesBackToPlanning(t)
+				r.reports(t, claim.RoleImplementer, "")
+				r.completes(t, claim.RolePlanner, "")
+			}},
+		{name: "the role reported before the message, and its step ended on that report after a new start of the same entry", to: []string{keptHookPrompt}, happens: func(t *testing.T, r *servedRow) {
+			r.firstRunStarted(t)
+			r.entersImplementing(t)
+			r.reports(t, claim.RoleImplementer, "")
+			r.isQueuedNow(t)
+			run := r.roleRun(t, claim.RoleImplementer)
+			r.inStore(t, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				_, err := restartRun(ctx, tx, records, run, run.Claim, run.Entry, time.Time{})
+				return err
+			})
+			r.pullRequestIs(t, record.PullRequest{State: record.PullRequestOpen})
+			r.coreTakes(t, "the pull request", coreworkflow.NewPullRequest(0, coreworkflow.PullRequestEvent{Task: stepplan.DefaultTask,
+				PullRequest: coreworkflow.PullRequest{State: coreworkflow.PullRequestOpen, Head: "c2", Repo: "acme/widgets", Number: 86}}))
+			if again := r.roleRun(t, claim.RoleImplementer); again.Entry.Entry != run.Entry.Entry || again.Ref.Starts() == run.Ref.Starts() || again.Mark != record.RunEnded {
+				t.Fatalf("UNKNOWN: after the pull request the run is %+v, want a second run of entry %d, ended", again, run.Entry.Entry)
+			}
 		}},
 		{name: "the role finished a run that started before the message", to: []string{keptHookPrompt}, happens: func(t *testing.T, r *servedRow) {
 			r.runEnds(t, r.roleRun(t, claim.RoleImplementer), time.Now().Add(time.Minute))
@@ -435,6 +461,11 @@ func (r *servedRow) worksForReal(t *testing.T) {
 	t.Helper()
 	r.firstRunStarted(t)
 	r.pullRequestIs(t, record.PullRequest{State: record.PullRequestOpen})
+	r.entersImplementing(t)
+}
+
+func (r *servedRow) entersImplementing(t *testing.T) {
+	t.Helper()
 	r.inStore(t, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		_, err := recordtest.SeedEntry(ctx, tx, records, keptIssue, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"},
 			time.Now().Add(-time.Hour))
@@ -448,16 +479,28 @@ func (r *servedRow) isBuiltAndSentBack(t *testing.T) {
 	r.completes(t, claim.RoleTester, coreworkflow.VerdictFail)
 }
 
+func (r *servedRow) goesBackToPlanning(t *testing.T) {
+	t.Helper()
+	run := r.roleRun(t, claim.RoleImplementer)
+	r.coreTakes(t, "", coreworkflow.NewBackward(0, coreworkflow.Backward{Role: string(claim.RoleImplementer), To: coreworkflow.Planning,
+		Reason: "The plan names no widget.", By: string(run.Claim), Entry: run.Entry.Entry, Generation: 1}))
+}
+
 func (r *servedRow) completes(t *testing.T, role claim.Role, verdict string) {
+	t.Helper()
+	r.reports(t, role, verdict)
+	if run := r.roleRun(t, role); run.Mark != record.RunEnded {
+		t.Fatalf("UNKNOWN: the completion of the %s left its run %+v, want it ended", role, run)
+	}
+}
+
+func (r *servedRow) reports(t *testing.T, role claim.Role, verdict string) {
 	t.Helper()
 	run := r.roleRun(t, role)
 	key := fmt.Sprintf("handoff:%s:%s:%d", keptIssue, role, run.Ref.Starts())
 	r.coreTakes(t, key, coreworkflow.NewReport(0, coreworkflow.Report{Key: key, Claim: string(run.Claim), Role: string(role), Task: stepplan.DefaultTask,
 		Generation: 1, Serving: 1, Entry: run.Entry.Entry, Commit: "c2", Verdict: verdict, Summary: "The " + string(role) + " is done.", Body: `{"head":"c2"}`,
 		Record: "record of " + key, Version: 1, Session: "ses-" + string(role)}))
-	if again := r.roleRun(t, role); again.Mark != record.RunEnded {
-		t.Fatalf("UNKNOWN: the completion of the %s left its run %+v, want it ended", role, again)
-	}
 }
 
 func (r *servedRow) coreTakes(t *testing.T, key string, event coreworkflow.Event) {
