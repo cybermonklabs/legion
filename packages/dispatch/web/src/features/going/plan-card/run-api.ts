@@ -19,6 +19,9 @@ import { goingBounds } from "../going-store";
 import type { ApprovalMode, RunLevel } from "../RunControls";
 import { markGone, owesStop } from "./run-store";
 
+// The first part of each run read's query key. A change of access reads every open run again.
+export const RUN_READS = "going-run";
+
 export interface RowSource {
   readonly field?: string;
   readonly record: string;

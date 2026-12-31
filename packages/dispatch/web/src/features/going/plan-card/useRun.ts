@@ -25,6 +25,7 @@ import {
   type ChangeRun,
   followChangeRun,
   planMovedOn,
+  RUN_READS,
   readChangeRun,
   reopenDelay,
   reviewChangePlan,
@@ -347,7 +348,7 @@ export function useRunRead(id: string | undefined): RunRead {
     enabled: id !== undefined,
     gcTime: 0,
     queryFn: ({ signal }) => readChangeRun(id ?? "", signal),
-    queryKey: ["going-run", id ?? ""],
+    queryKey: [RUN_READS, id ?? ""],
     refetchInterval: (query) => {
       const seen = query.state.data;
       return seen !== undefined && !runEnded(seen.state) && seen.plan?.state === "approved"
@@ -399,7 +400,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   useEffect(() => {
     if (id === undefined) return;
     const controller = new AbortController();
-    const key = ["going-run", id];
+    const key = [RUN_READS, id];
     const invalidate = () => void queryClient.invalidateQueries({ exact: true, queryKey: key });
     const reread = () => {
       const joins =
@@ -535,7 +536,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   };
   const reread = () => {
     if (id !== undefined)
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["going-run", id] });
+      void queryClient.invalidateQueries({ exact: true, queryKey: [RUN_READS, id] });
   };
   const planKey =
     id === undefined || plan?.state !== "waiting"
@@ -573,7 +574,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     queryClient
       .fetchQuery({
         queryFn: () => readChangeRun(forId),
-        queryKey: ["going-run", forId],
+        queryKey: [RUN_READS, forId],
         retry: (_count, failure) => !runGone(failure),
         retryDelay: reopenDelay,
         staleTime: 0,
@@ -603,7 +604,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     reviewChangePlan(writes, id, reviewOf(plan, ticks, edits, values)).then(
       (next) => {
         if (next !== null) {
-          queryClient.setQueryData<ChangeRun>(["going-run", id], (old) =>
+          queryClient.setQueryData<ChangeRun>([RUN_READS, id], (old) =>
             old?.plan?.state === "waiting" &&
             old.plan.plan === shownPlan.plan &&
             old.plan.version === shownPlan.version
