@@ -480,7 +480,7 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 	for i := range run.result.Claims {
 		line := &run.result.Claims[i]
 		if claimsErr != nil {
-			line.Detail, line.Ended, line.BootStarts = storetext.FarSideError(unread), "", false
+			line.Detail, line.Ended, line.BootStarts, line.BootStartUnknown = storetext.FarSideError(unread), "", false, true
 			continue
 		}
 		detail, explained := run.detail[line.Token]
