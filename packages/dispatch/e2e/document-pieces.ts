@@ -45,8 +45,6 @@ export function deletedByThePageItself(transport: DocumentTransport): string[] {
   });
 }
 
-/** Of two texts written into one empty paragraph, Yjs puts the one of the lower client first, and the
- * page moves its own words only when they stand second. An init script, so it uses no import. */
 export function givePageHighYjsClient(): void {
   const random = crypto.getRandomValues.bind(crypto);
   Object.defineProperty(crypto, "getRandomValues", {

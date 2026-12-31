@@ -548,10 +548,10 @@ export async function documentTransport(
     readonly pending: DocumentFrame[];
     readonly unanswered: DocumentFrame[];
     readonly forwarded: DocumentFrame[];
-    readonly answers: Map<DocumentFrame, string | Buffer>;
+    readonly answers: Map<DocumentFrame, DocumentFrame>;
   }
   const connects: (() => void)[] = [];
-  const heldServerFrames: { message: string | Buffer; route: WebSocketRoute }[] = [];
+  const heldServerFrames: { frame: DocumentFrame; route: WebSocketRoute }[] = [];
   const heldClientFrames: { frame: DocumentFrame; socket: Socket }[] = [];
   const clientFrames: DocumentFrame[] = [];
   const serverFrames: DocumentFrame[] = [];
@@ -573,12 +573,12 @@ export async function documentTransport(
     socket.server.send(frame.message);
     return true;
   };
-  const deliver = (socket: Socket, message: string | Buffer, frame: DocumentFrame) => {
+  const deliver = (socket: Socket, frame: DocumentFrame) => {
     if (holdsServerFrame?.(frame) === true) {
-      heldServerFrames.push({ message, route: socket.route });
+      heldServerFrames.push({ frame, route: socket.route });
       return;
     }
-    socket.route.send(message);
+    socket.route.send(frame.message);
   };
   const severSocket = async (socket: Socket) => {
     if (!socket.closed) {
@@ -638,7 +638,7 @@ export async function documentTransport(
         const frame = documentFrame(message, "server", nextFrame++, id);
         serverFrames.push(frame);
         if (frame.type !== MessageType.SyncStatus) {
-          deliver(socket, message, frame);
+          deliver(socket, frame);
           if (severAfterFrame?.(frame) === true) {
             severAfterFrame = undefined;
             live.splice(live.indexOf(socket), 1);
@@ -648,16 +648,16 @@ export async function documentTransport(
         }
         const answered = socket.forwarded.shift();
         if (answered === undefined) {
-          deliver(socket, message, frame);
+          deliver(socket, frame);
           return;
         }
-        socket.answers.set(answered, message);
+        socket.answers.set(answered, frame);
         for (let first = socket.unanswered[0]; first !== undefined; first = socket.unanswered[0]) {
           const answer = socket.answers.get(first);
           if (answer === undefined) break;
           socket.answers.delete(first);
           socket.unanswered.shift();
-          deliver(socket, answer, frame);
+          deliver(socket, answer);
         }
       });
       for (const frame of socket.pending.splice(0)) send(socket, frame);
@@ -724,8 +724,8 @@ export async function documentTransport(
     },
     releaseServerFrames: async () => {
       holdsServerFrame = undefined;
-      for (const { message, route } of heldServerFrames.splice(0)) {
-        route.send(message);
+      for (const { frame, route } of heldServerFrames.splice(0)) {
+        route.send(frame.message);
       }
     },
     sever: async () => {
