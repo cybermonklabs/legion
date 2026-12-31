@@ -2497,9 +2497,15 @@ func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot 
 }
 
 // Each reconcile of a settled issue asks for its close again, so the architect is told of a
-// cause once: the issue stays open until someone removes what Dispatch names.
+// cause once: the issue stays open until someone removes what Dispatch names. The outbox picks the
+// reader as for close_root's refusal, so a tree with no architect left tells the controller.
 func (w *workflowRuntime) tellSettledCloseRefused(ctx context.Context, issue string, refusal *dispatch.Error) error {
 	cause := storetext.FarSideError(refusal.Error())
+	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+		"Dispatch did not close %s, whose selected tasks are finished: %s. The issue stays open until a later version of "+
+			"its plan, or a person, removes what Dispatch names. The daemon asks for the close again when the issue changes, "+
+			"and tells you again only of another cause.",
+		issue, cause)}
 	var queued bool
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		fresh, err := w.records.MarkProcessed(ctx, tx, "settled-close-refused-told",
@@ -2507,15 +2513,14 @@ func (w *workflowRuntime) tellSettledCloseRefused(ctx context.Context, issue str
 		if err != nil || !fresh {
 			return err
 		}
-		row, err := record.NewOutboxRow(issue, record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-			"Dispatch did not close %s, whose selected tasks are finished: %s. The issue stays open until a later version of "+
-				"its plan, or a person, removes what Dispatch names. The daemon asks for the close again when the issue changes, "+
-				"and tells you again only of another cause.",
-			issue, cause)}, w.clockNow())
+		queued = true
+		if r := w.outboxWake.Load(); r != nil && r.records != nil && r.supervisor != nil {
+			return r.tellRefusal(ctx, tx, issue, notice)
+		}
+		row, err := record.NewOutboxRow(issue, notice, w.clockNow())
 		if err != nil {
 			return err
 		}
-		queued = true
 		return w.records.Enqueue(ctx, tx, row)
 	})
 	if err != nil {

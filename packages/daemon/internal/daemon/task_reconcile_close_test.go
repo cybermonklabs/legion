@@ -357,6 +357,34 @@ func TestARefusedSettledCloseTellsTheArchitectOncePerCause(t *testing.T) {
 	}
 }
 
+func TestARefusedSettledCloseOfATreeWithNoArchitectLeftTellsTheController(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-1"
+	const notJoined = issue + " stays open: the inputs of f1 and f2 are not joined."
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, true)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaim(t, sup, issue, supervise.StateQueued)
+	runner, publisher := refusingCloseRunner(t, pool, records, sup, issue, time.Now().UTC())
+	work := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
+	work.outboxWake.Store(runner)
+	refusal := &dispatch.Error{Status: http.StatusConflict, Code: "CLOSE_DELIVERY_MISSING", Message: notJoined}
+	if err := work.tellSettledCloseRefused(t.Context(), issue, refusal); err != nil {
+		t.Fatalf("tell the refusal: %v", err)
+	}
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("publish the notice: %v", err)
+	}
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 1 || delivered[0].topic != controllerRoleTopic {
+		t.Fatalf("published %+v, want one notice to the controller", delivered)
+	}
+	if told := delivered[0].payload.(record.Notice); !strings.Contains(told.Reason, "CLOSE_DELIVERY_MISSING: "+notJoined) {
+		t.Fatalf("the controller was told %q, want Dispatch's code and cause", told.Reason)
+	}
+}
+
 func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testing.T) {
 	t.Parallel()
 	const project, issue = "LEGION", "LEGION-208"
