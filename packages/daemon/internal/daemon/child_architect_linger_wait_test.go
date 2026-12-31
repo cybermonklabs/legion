@@ -99,8 +99,8 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		resumeTheChild(rig)
 		wantSlot(rig, doorChild, false)
 		rig.drain()
-		if starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect); len(starts) != 0 {
-			t.Fatalf("the slotless child has %+v architect starts, want none until admission grants the child a slot", starts)
+		if starts := childArchitectStartsIn(rig, readIssue(t, rig.pool, doorChild).Generation); len(starts) != 0 {
+			t.Fatalf("the slotless child has current architect starts %+v, want none until admission grants the child a slot", starts)
 		}
 		if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
 			t.Fatalf("the child's architect was launched %+v while the child waits for a slot, want no launch", launches)
@@ -311,12 +311,23 @@ func registerReopenedRootGate(rig *childArchitectRig) {
 func wantQueuedReadmittedChildArchitect(rig *childArchitectRig) {
 	rig.t.Helper()
 	child := readIssue(rig.t, rig.pool, doorChild)
-	starts := roleStartRows(rig.t, rig.pool, doorChild, claim.RoleArchitect)
-	if len(starts) != 1 || starts[0].request.Generation != child.Generation || starts[0].request.Readmission == nil ||
-		starts[0].request.Readmission.Issue != doorChild || starts[0].request.Readmission.Seq != child.ReadmittedSeq {
+	starts := childArchitectStartsIn(rig, child.Generation)
+	if len(starts) != 1 || starts[0].Readmission == nil ||
+		starts[0].Readmission.Issue != doorChild || starts[0].Readmission.Seq != child.ReadmittedSeq {
 		rig.t.Fatalf("the child's architect starts after readmission = %+v, want one for generation %d at Dispatch revision %d",
 			starts, child.Generation, child.ReadmittedSeq)
 	}
+}
+
+func childArchitectStartsIn(rig *childArchitectRig, generation uint64) []record.SuperviseRequest {
+	rig.t.Helper()
+	var starts []record.SuperviseRequest
+	for _, start := range roleStartRows(rig.t, rig.pool, doorChild, claim.RoleArchitect) {
+		if start.request.Generation == generation {
+			starts = append(starts, start.request)
+		}
+	}
+	return starts
 }
 
 func wantAdmittedChild(rig *childArchitectRig) {

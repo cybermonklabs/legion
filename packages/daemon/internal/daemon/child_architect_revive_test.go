@@ -204,6 +204,10 @@ func TestAStopThroughTheParentHoldsAFailedChildArchitectUntilTheChildsOwnTodo(t 
 				before, calls = failChildArchitect(rig, machine, clock.Now())
 			}
 			failed := machine.Claim()
+			starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
+			if len(starts) != 1 || starts[0].request.RetryFailedLaunch == nil || *starts[0].request.RetryFailedLaunch != failed.Generation {
+				t.Fatalf("the architect's failure queued %+v, want one retry for launch %d before the stop is applied", starts, failed.Generation)
+			}
 			due := clock.Now().Add(time.Hour)
 			rig.deliver(stop, committed)
 			rig.settle()
@@ -231,6 +235,33 @@ func TestAStopThroughTheParentHoldsAFailedChildArchitectUntilTheChildsOwnTodo(t 
 			wantChildArchitectResume(rig, before, calls)
 		})
 	}
+}
+
+func TestAFailedChildArchitectRetriesWhenATreeClosedByEarlierDispatchReopens(t *testing.T) {
+	t.Parallel()
+	rig, clock := newChildArchitectRetryRig(t)
+	machine := admitChildForArchitectRetry(rig)
+	child := readIssue(t, rig.pool, doorChild)
+	closeRefusedOverTheOpenChild(rig)
+	closeRootOverItsOpenChildAsAnEarlierDispatchDid(rig)
+
+	before, calls := failChildArchitect(rig, machine, clock.Now())
+	failed := machine.Claim()
+	if starts := childArchitectStartsIn(rig, child.Generation); len(starts) != 0 {
+		t.Fatalf("the failure while the tree lingers queued %+v, want no architect start", starts)
+	}
+
+	rig.apply("root-todo", rootMoved(rig, doorRoot, "root", "U", "todo"))
+	registerReopenedRootGate(rig)
+	if got := readIssue(t, rig.pool, doorChild); got.Generation != child.Generation || got.StoppedBy != "" {
+		t.Fatalf("the child after reopening its tree = %+v, want the original generation %d without a stop", got, child.Generation)
+	}
+	starts := childArchitectStartsIn(rig, child.Generation)
+	if len(starts) != 1 || starts[0].RetryFailedLaunch == nil || *starts[0].RetryFailedLaunch != failed.Generation {
+		t.Fatalf("the reopened tree queued %+v, want one retry of launch %d", starts, failed.Generation)
+	}
+	drainChildArchitectRetry(rig, clock, clock.Now().Add(time.Hour+time.Minute))
+	wantChildArchitectResume(rig, before, calls)
 }
 
 func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {
