@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -656,7 +657,7 @@ func TestAChildIsNeverWiderThanItsParent(t *testing.T) {
 		risks, places := rig.Counts(graphstore.KindRisk, graphstore.TuplePartOf)
 		lenses, _ := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf)
 		answer := apitest.RequireRefusedNaming(t, refused.name, rig.Post(refused.path, refused.body, "alice"),
-			http.StatusBadRequest, api.CodeVisibilityWiderThanParentForTest, refused.parent)
+			http.StatusBadRequest, apicode.VisibilityWiderThanParent.V1Name(), refused.parent)
 		if !strings.HasPrefix(answer.Error, refused.child) {
 			t.Errorf("%s is refused %q, want it to name the node it drew, %s<uuid>, first", refused.name, answer.Error, refused.child)
 		}
