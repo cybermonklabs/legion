@@ -182,7 +182,8 @@ func (u uploadAnchors) decide(rows []anchoredMark, chosen map[pmdoc.MarkRef]uplo
 				if len(places) > 0 {
 					stood[index] = true
 					for _, place := range places {
-						parts = append(parts, standingPart{Range: place, own: part.kind != partBeside || part.Quote == row.anchor.Quote})
+						own := part.kind != partBeside || part.Quote == row.anchor.Quote
+						parts = append(parts, standingPart{Range: place, own: own, alone: own && len(blocks[at[ref]+index]) == 1 && quote == part.Quote})
 					}
 					clips = clips || len(blocks[at[ref]+index]) > 1 || quote != part.Quote
 					break
@@ -243,7 +244,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, chosen map[pmdoc.MarkRef]uplo
 
 type standingPart struct {
 	pmdoc.Range
-	own bool
+	own, alone bool
 }
 
 func holdOwn(parts []standingPart) bool {
@@ -269,6 +270,9 @@ func (u uploadAnchors) clipToMarkedTextblocks(standing map[pmdoc.MarkRef][]stand
 				}
 			}
 			at++
+		}
+		if !holdOwn(kept) && slices.ContainsFunc(standing[ref], func(part standingPart) bool { return part.alone }) {
+			continue
 		}
 		standing[ref] = kept
 	}

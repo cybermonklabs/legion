@@ -765,6 +765,35 @@ func TestAnUploadThatMakesCodeOfAnAsksWordsIsTakenAndLeavesTheMarkOffThem(t *tes
 	}
 }
 
+func TestAnUploadThatMakesCodeOfAllOfAnAsksWordsIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		edits []onePlaceEdit
+		drawn string
+	}{
+		{"its one marked paragraph", nil, "Intro. | [run the tests] | Tail."},
+		{"a marked word of it stands in another paragraph too", []onePlaceEdit{copyWords(1, "run", 0, "Intro.")}, "Intro.[run] | [run the tests] | Tail."},
+		{"a word without the mark was pasted inside", []onePlaceEdit{pasteUnmarked(1, "run", " all")}, "Intro. | [run] all[ the tests] | Tail."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceText(t, newOnePlaceService(t), "Intro.\n\nrun the tests\n\nTail.\n")
+			d.anchorOnBlocks(t, onePlaceOpenAsk, 1)
+			d.peerEdits(t, row.edits...)
+			d.settle(t)
+			d.requireDrawn(t, "before the upload", row.drawn)
+			paragraphs := strings.Split(strings.NewReplacer("[", "", "]", "").Replace(row.drawn), " | ")
+			paragraphs[1] = "```\n" + paragraphs[1] + "\n```"
+			_, err := joinedReplaceText(d.service, d.artifactID, strings.Join(paragraphs, "\n\n")+"\n", model.Actor{Kind: "user", ID: "alice"})
+			if !errors.Is(err, ErrInvalidMarkdown) || !strings.Contains(err.Error(), "would land in a code block") {
+				t.Errorf("the upload answers %v, want a refusal that names the code block", err)
+			}
+			d.requireDrawnUntilSettled(t, "after the refused upload", row.drawn)
+		})
+	}
+}
+
 func TestTheAnchorBlockBackfillPinsOnlyTheCommentsOwnPlace(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)

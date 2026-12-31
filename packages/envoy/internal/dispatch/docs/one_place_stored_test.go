@@ -790,8 +790,6 @@ func TestAnUploadLeavesACommentOnItsOwnWordsAlone(t *testing.T) {
 			"blue sky", "azure sky", onePlaceWant{drawn: "Intro. | azure sky | Between. | red sun | Tail.", quote: "blue sky"}, false, all},
 		{"its paragraph deleted", tail, []int{1, 2}, behindOne, "blue sky",
 			"blue sky\n\n", "", onePlaceWant{drawn: "Intro. | Between. | red sun | Tail.", quote: "blue sky"}, false, all},
-		{"its paragraph made a code block", tail, []int{1, 2}, behindOne, "blue sky",
-			"blue sky", "```\nblue sky\n```", onePlaceWant{drawn: "Intro. | Between. | red sun | Tail.", quote: "blue sky"}, false, []onePlaceKind{onePlaceOpenAsk}},
 		{"the first of two equal paragraphs changed", alike, []int{1, 2}, behindOne, "blue sky",
 			"blue sky\n\nBetween.", "azure sky\n\nBetween.", onePlaceWant{drawn: "Intro. | azure sky | Between. | [blue sky] | Tail.", quote: "blue sky"}, false, notes},
 		{"the first of two equal paragraphs changed", alike, []int{1, 2}, behindOne, "blue sky",
