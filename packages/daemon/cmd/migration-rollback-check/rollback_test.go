@@ -2008,10 +2008,11 @@ var taskwayRecord = acceptedMigration{
 // taskwaySQL is a frozen copy of 20261230032324_taskway_runs_and_turn_ends.up.sql as legion-v42.0.24
 // through legion-v45.2.0 ship it (blob 70cf357e), the file whose audit taskwayRecord holds. Since it is
 // a copy, an edit of the embedded migration, such as a comment, does not change the fixture. Do not edit
-// the copy, not even its comments or the link on its line 10 to a page that #19038 deletes:
-// taskwayRecord holds its SHA-256, so any edit fails three subtests by design:
-// TestEachShippedRecordMatchesItsMigrationAtThisCommit/the_taskway_record, which says to restore the
-// copy from blob 70cf357e; TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_path; and
+// the copy, not even its comments or the link on its line 10 to a page that #19038 deletes. An edit of
+// the copy, of the SHA-256 that taskwayRecord holds, or of both fails
+// TestEachShippedRecordMatchesItsMigrationAtThisCommit/the_taskway_record by design, which names each
+// SHA-256 and says which to restore. An edit of one alone also fails
+// TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_path and
 // TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord.
 const taskwaySQL = `-- 20261230032324_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
 --
@@ -2057,6 +2058,10 @@ create trigger taskway_turn_ends_tree_fence after insert or update or delete on 
 create trigger taskway_turn_ends_truncate_fence before truncate on taskway_turn_ends
   for each statement execute function legion_tree_fence();
 `
+
+// taskwayBlobSHA256 is the SHA-256 of blob 70cf357e, which taskwaySQL copies. taskwayRecord holds the
+// same value in a literal of its own, so a change of either one is seen.
+const taskwayBlobSHA256 = "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf990"
 
 // taskwayMigrations is what the fixture's tests read in place of migrations.All: taskwaySQL under
 // its version and name.
@@ -2234,8 +2239,8 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 // names from the migrations this commit embeds: its path and SHA-256 are the record's. accepted.go may
 // hold no record, so the test also compares taskwayRecord with taskwayMigrations, which it matches,
 // and that record with another version, path or SHA-256, which the comparison must each refuse. When
-// taskwaySQL no longer has the SHA-256 that taskwayRecord holds, the unchanged record's subtest says to
-// restore the copy.
+// taskwaySQL or taskwayRecord no longer has the SHA-256 of blob 70cf357e, the unchanged record's subtest
+// names each SHA-256 and says which to restore.
 func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -2258,8 +2263,18 @@ func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 		{"another SHA-256", func(r *acceptedMigration) { r.fileSHA256 = fileSum(probeSQL) }, "record 20261230032324 holds SHA-256 " + fileSum(probeSQL) + ", want "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if sum := fileSum(taskwaySQL); tc.want == "" && sum != taskwayRecord.fileSHA256 {
-				t.Fatalf("taskwaySQL no longer matches blob 70cf357e of legion-v42.0.24: its SHA-256 is %s, not %s, the SHA-256 of that blob, which taskwayRecord holds. Restore taskwaySQL from the blob (git show 70cf357e)", sum, taskwayRecord.fileSHA256)
+			if tc.want == "" {
+				sum := fileSum(taskwaySQL)
+				var restore []string
+				if sum != taskwayBlobSHA256 {
+					restore = append(restore, "taskwaySQL from the blob (git show 70cf357e)")
+				}
+				if taskwayRecord.fileSHA256 != taskwayBlobSHA256 {
+					restore = append(restore, "taskwayRecord's fileSHA256 to the blob's SHA-256")
+				}
+				if len(restore) > 0 {
+					t.Fatalf("taskwaySQL's SHA-256 is %s, taskwayRecord holds %s, and blob 70cf357e's is %s: restore %s", sum, taskwayRecord.fileSHA256, taskwayBlobSHA256, strings.Join(restore, " and "))
+				}
 			}
 			record := taskwayRecord
 			tc.change(&record)
