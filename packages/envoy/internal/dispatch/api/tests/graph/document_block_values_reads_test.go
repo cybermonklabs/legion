@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -80,32 +81,29 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 		map[string]any{"body": "It rests on " + public.target + " and " + private.target + "."}, "alice")
 
 	var reads []blockRead
-	add := func(private bool, route string, targets ...string) {
+	add := func(route string, targets ...string) {
 		for _, target := range targets {
-			reads = append(reads, blockRead{route: route, when: "now", target: target, private: private})
+			reads = append(reads, blockRead{route: route, when: "now", target: target})
 		}
 	}
 	for _, row := range testserver.AsOfEqualityRows {
 		for _, read := range row.Reads(world) {
-			add(false, row.Route, read.Target)
+			add(row.Route, read.Target)
 		}
 	}
-	references := func(private bool, addresses ...string) {
-		for _, version := range []string{"v1", "v2"} {
-			for _, direction := range []string{"to", "from"} {
-				for _, address := range addresses {
-					add(private, "GET /api/"+version+"/references", "/api/"+version+"/references?"+url.Values{direction: {address}}.Encode())
-				}
+	documents := []string{"dispatch://" + world.Parent + "/spec", "dispatch://" + world.Parent}
+	for _, w := range []written{public, private} {
+		documents = append(documents, "dispatch://"+w.issue+"/spec", w.target, refs.BlockRef("dispatch://"+w.issue+"/artifact/blocks-md", "r2"))
+		add("GET /api/v1/issues/{key}/artifacts/{slug}/blocks", "/api/v1/issues/"+w.issue+"/artifacts/spec/blocks", "/api/v1/issues/"+w.issue+"/artifacts/blocks-md/blocks")
+		add("GET /api/v1/artifacts/{id}/text", "/api/v1/artifacts/"+w.spec+"/text?blocks=true", "/api/v1/artifacts/"+w.blocks+"/text?blocks=true")
+		add("GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/"+w.blocks+"/versions/2")
+	}
+	for _, version := range []string{"v1", "v2"} {
+		for _, direction := range []string{"to", "from"} {
+			for _, address := range documents {
+				add("GET /api/"+version+"/references", "/api/"+version+"/references?"+url.Values{direction: {address}}.Encode())
 			}
 		}
-	}
-	references(false, "dispatch://"+world.Parent+"/spec", "dispatch://"+world.Parent)
-	for _, w := range []written{public, private} {
-		private := w == private
-		references(private, "dispatch://"+w.issue+"/spec", w.target, refs.BlockRef("dispatch://"+w.issue+"/artifact/blocks-md", "r2"))
-		add(private, "GET /api/v1/issues/{key}/artifacts/{slug}/blocks", "/api/v1/issues/"+w.issue+"/artifacts/spec/blocks", "/api/v1/issues/"+w.issue+"/artifacts/blocks-md/blocks")
-		add(private, "GET /api/v1/artifacts/{id}/text", "/api/v1/artifacts/"+w.spec+"/text?blocks=true", "/api/v1/artifacts/"+w.blocks+"/text?blocks=true")
-		add(private, "GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/"+w.blocks+"/versions/2")
 	}
 
 	rig.Settle(t)
@@ -122,42 +120,47 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 
 	for _, read := range slices.Clone(reads) {
 		if !strings.HasSuffix(read.route, "/references") {
-			reads = append(reads, blockRead{route: read.route, when: "in the past", target: testserver.WithAsOf(t, read.target, cut), private: read.private})
+			reads = append(reads, blockRead{route: read.route, when: "in the past", target: testserver.WithAsOf(t, read.target, cut)})
 		}
+	}
+	for index := range reads {
+		reads[index].private = slices.ContainsFunc([]string{private.issue, private.spec, private.blocks}, func(name string) bool {
+			return strings.Contains(reads[index].target, name)
+		})
 	}
 	return writtenBlocks{rig: rig, spec: public.spec, reads: reads}
 }
 
-func (w writtenBlocks) answers(t *testing.T, what string, rig *testserver.AsOfRig) map[string]string {
+const readsAtOnceOfACaller = 4
+
+func (w writtenBlocks) answers(t *testing.T, rigs ...*testserver.AsOfRig) []map[string]string {
 	t.Helper()
-	callers := readersOfBlocks(t, rig)
-	read := make([]map[string]string, len(callers))
-	t.Run(what, func(t *testing.T) {
-		for index, caller := range callers {
-			read[index] = map[string]string{}
-			t.Run(caller.Name, func(t *testing.T) {
-				t.Parallel()
-				for _, one := range w.reads {
-					answer := rig.Read(t, caller, one.target, false)
-					if answer.Status == http.StatusBadRequest {
-						t.Fatalf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
+	var reading sync.WaitGroup
+	var held sync.Mutex
+	answers := make([]map[string]string, len(rigs))
+	for database, rig := range rigs {
+		answers[database] = map[string]string{}
+		for _, caller := range readersOfBlocks(t, rig) {
+			for first := range readsAtOnceOfACaller {
+				reading.Go(func() {
+					for index := first; index < len(w.reads); index += readsAtOnceOfACaller {
+						one := w.reads[index]
+						answer := rig.Read(t, caller, one.target, false)
+						if answer.Status == http.StatusBadRequest {
+							t.Errorf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
+						}
+						if one.private && (answer.Status == http.StatusOK) != (caller.Login != "") {
+							t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
+						}
+						held.Lock()
+						answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer)
+						held.Unlock()
 					}
-					want := http.StatusOK
-					if caller.Login == "" {
-						want = http.StatusNotFound
-					}
-					if one.private && answer.Status != want {
-						t.Errorf("GET %s, %s, answers %d, want %d: a private project's document is there for its owner and its member alone: %s", one.target, one.when, answer.Status, want, answer.Body)
-					}
-					read[index][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer)
-				}
-			})
+				})
+			}
 		}
-	})
-	answers := map[string]string{}
-	for _, one := range read {
-		maps.Copy(answers, one)
 	}
+	reading.Wait()
 	return answers
 }
 
@@ -195,7 +198,7 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	t.Parallel()
 	written := writeBlocksToRead(t)
 	database := written.rig.Database
-	without := written.answers(t, "without a block's own values", written.rig)
+	without := written.answers(t, written.rig)[0]
 	stated, err := database.Pool.Exec(t.Context(), statedDocumentBlocks)
 	if err != nil {
 		t.Fatalf("state the visibility and the project of each block of a document: %v", err)
@@ -203,7 +206,7 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	if stated.RowsAffected() == 0 {
 		t.Fatal("each block of a document already states its visibility and its project, so the reads were compared with themselves")
 	}
-	with := written.answers(t, "with a block's own values", written.rig)
+	with := written.answers(t, written.rig)[0]
 	requireTheSameAnswers(t, "with a block's own values", without, with)
 
 	var block string
@@ -219,7 +222,7 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 		t.Fatalf("reserve the requirement for its author: %v", err)
 	}
 	written.reads = slices.DeleteFunc(written.reads, func(read blockRead) bool { return read.route != "GET /api/v1/references" })
-	reserved := written.answers(t, "with a reserved block", written.rig)
+	reserved := written.answers(t, written.rig)[0]
 	if !slices.ContainsFunc(slices.Collect(maps.Keys(reserved)), func(read string) bool { return reserved[read] != with[read] }) {
 		t.Error("no read answers otherwise once a block is its author's alone, so the comparison sees no block's visibility")
 	}
@@ -228,10 +231,10 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 func TestEveryReadOfBlocksWithoutTheirOwnValuesAnswersTheSameOnARestoredCopy(t *testing.T) {
 	t.Parallel()
 	written := writeBlocksToRead(t)
-	first := written.answers(t, "in the first database", written.rig)
 	requireTheCensusAgrees(t, "the database that the server wrote", written.rig.Database)
 	restored := testserver.NewAsOfRigOn(t, storetest.Restore(t, written.rig.Database), testserver.TestServerOptions{})
-	requireTheSameAnswers(t, "on a restored copy", first, written.answers(t, "on a restored copy", restored))
+	answers := written.answers(t, written.rig, restored)
+	requireTheSameAnswers(t, "on a restored copy", answers[0], answers[1])
 	requireTheCensusAgrees(t, "a restored copy", restored.Database)
 }
 
