@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -52,6 +53,32 @@ func TestAnIntentsRetryDeadlineIsItsWindowOrItsDayWhereThatComesFirst(t *testing
 		intent := DeliveryIntent{CreatedAt: commit, FirstTriedAt: row.firstTried}
 		if got := intent.RetryDeadline(row.attemptOpened, row.now); !got.Equal(row.want) {
 			t.Errorf("%s: RetryDeadline() = %s, want %s", row.name, got, row.want)
+		}
+	}
+}
+
+func TestADeliveryFrameKeepsTheBytesOfItsDelivery(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		delivery FrameDelivery
+		want     string
+	}{
+		{"a message", FrameDelivery{Attempt: 2, Mode: "btw"}, `,"delivery":{"attempt":2,"mode":"btw"}}`},
+		{"a mention", FrameDelivery{Attempt: 1, CommentID: "comment-1", Mode: "steer", Target: "role:owner"},
+			`,"delivery":{"attempt":1,"comment_id":"comment-1","mode":"steer","target":"role:owner"}}`},
+	} {
+		event := Event{Type: "message.created"}
+		carried, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := json.Marshal(DeliveryFrame{Event: event, Delivery: row.delivery})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `{"event":` + string(carried) + row.want; string(frame) != want {
+			t.Errorf("%s goes as the frame %s, want %s", row.name, frame, want)
 		}
 	}
 }

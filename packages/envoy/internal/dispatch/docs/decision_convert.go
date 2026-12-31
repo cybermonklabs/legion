@@ -424,7 +424,7 @@ func appendUnique(list []string, values ...string) []string {
 }
 
 // kept for one release: decisions-step
-func plainAnswer(body []*pmdoc.Node, ask model.Ask) bool {
+func plainAnswer(body []*pmdoc.Node, ask asks.Ask) bool {
 	if ask.Answer == nil {
 		return false
 	}

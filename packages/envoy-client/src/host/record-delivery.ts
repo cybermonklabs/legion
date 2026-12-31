@@ -18,6 +18,7 @@ import type {
 } from "./records";
 import {
   ConfirmedOutcomeSchema,
+  hostRecord,
   projectRecords,
   receiptCoversRow,
   sameBinding,
@@ -316,15 +317,15 @@ export function createDeliveryCoordinator(
             throw new Error("Delivery effect belongs to another binding");
         }
         await beginning?.catch(() => undefined);
-        await append({
-          format: 1,
-          required: true,
-          ...binding,
-          id: recordId(),
-          recordedAt: now(),
-          kind: "completion",
-          payload: { identity, confirmation: records.capability, outcome } as CompletionPayload,
-        });
+        await append(
+          hostRecord(
+            binding,
+            "completion",
+            { identity, confirmation: records.capability, outcome } as CompletionPayload,
+            now(),
+            recordId()
+          )
+        );
         await storeAnswers();
         return outcome;
       };
@@ -342,15 +343,15 @@ export function createDeliveryCoordinator(
           const view = answer.kind === "found" ? answer.value : undefined;
           if (wasTakenBack(view, takenBack.values(), identity)) throw new StartRefusedError(true);
           if (view !== undefined && hasStarted(view, identity)) throw new StartRefusedError(false);
-          await append({
-            format: 1,
-            required: true,
-            ...binding,
-            id: recordId(),
-            recordedAt: now(),
-            kind: "command-state",
-            payload: { identity, command: text, state: "started" },
-          });
+          await append(
+            hostRecord(
+              binding,
+              "command-state",
+              { identity, command: text, state: "started" },
+              now(),
+              recordId()
+            )
+          );
           if (wasTakenBack(undefined, takenBack.values(), identity))
             throw new StartRefusedError(true);
           open.delete(work);
@@ -413,15 +414,15 @@ export function createDeliveryCoordinator(
                       continue;
                     }
                     if (!sameRow(original, confirmed.value.row))
-                      await append({
-                        format: 1,
-                        required: true,
-                        ...binding,
-                        id: recordId(),
-                        recordedAt: now(),
-                        kind: "display-confirmed",
-                        payload: { completionId: saved.id, effect: confirmed.value },
-                      });
+                      await append(
+                        hostRecord(
+                          binding,
+                          "display-confirmed",
+                          { completionId: saved.id, effect: confirmed.value },
+                          now(),
+                          recordId()
+                        )
+                      );
                     await settle(
                       saved.outcome.kind === "conversation" ||
                         saved.outcome.kind === "legacy-unknown"

@@ -10,8 +10,9 @@ each creation, behind a logical name its readers know, so no consumer name is ev
 | Session consumer | the session id | `s-<session id>` | `session~<random>` |
 | The listener's own durable | `listener-<machine id>` | the logical name | the logical name, unchanged |
 | Dispatch's durables | `delivery-events`, `delivery-jobs` | the logical name | `<logical>~<random>` |
-| A Legion daemon's durables but the two of its project's wakes | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
-| The two of its project's wakes | `legion-go-<project>-wake-project`, `legion-go-<project>-wake-project%2` | the logical name | the logical name: the auth service grants them no generation |
+| A Legion daemon's durables but the readers of its project's own wakes | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
+| Its reader of its project's public wakes | `legion-go-<project>-wake-project` | the logical name | the logical name: the auth service grants it no generation |
+| Its reader of its project's private wakes | `legion-go-<project>-private-wake` | the logical name | the logical name: the auth service also grants its generations, which no daemon of this release opens |
 
 ## The record
 
@@ -45,7 +46,7 @@ revision:
   call's error and keeps the replace open. Otherwise its candidate, if the server holds it, is
   published (adopted). If not, once the operation is 2 s old (`Config.SettleAge`), the candidate is
   retired and a fresh one is created at the saved start. A call that creates nothing (`Resolve`,
-  `Select` with no create, `Delete`, `Cleanup`) retires the candidate and closes the operation
+  `Select`, `Delete`, `Cleanup`) retires the candidate and closes the operation
   instead, but closes a convert's replace of the fixed name only once that name is gone: with a
   saved start it deletes the fixed name first, a failed delete being the call's error with the
   replace kept open; with no saved start it leaves the replace open for a call that creates.

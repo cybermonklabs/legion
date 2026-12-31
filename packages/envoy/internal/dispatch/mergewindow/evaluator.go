@@ -59,28 +59,29 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
 type Evaluator struct {
-	Pool           *store.Pool
-	Load           func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
-	GitHub         *githubapp.Client
-	Worker         *conflicts.Client
-	ContentsTokens githubapp.RepositoryTokenSource
-	ReadOnly       bool
-	Repos          []string
-	ClaimRepos     []string
-	QueueCaps      QueueCaps
-	Log            *slog.Logger
-	Clock          clock.Clock
-	Build          string
-	OnEvaluation   func(ctx context.Context, repo string, s Snapshot, e Evaluation)
-	WantsJudgement func(repo string) bool
-	OnPass         func(ctx context.Context, repo string)
-	Bot            BotView
-	CIGate         []string
-	Labels         LabelWrites
-	LabelBudget    time.Duration
-	FactWait       time.Duration
-	Events         *events.Broker
-	leaseMu        sync.Mutex
+	Pool                *store.Pool
+	Load                func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
+	GitHub              *githubapp.Client
+	Worker              *conflicts.Client
+	ContentsTokens      githubapp.RepositoryTokenSource
+	ReadOnly            bool
+	Repos               []string
+	ClaimRepos          []string
+	QueueCaps           QueueCaps
+	Log                 *slog.Logger
+	Clock               clock.Clock
+	Build               string
+	OnEvaluation        func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	WantsJudgement      func(repo string) bool
+	OnPass              func(ctx context.Context, repo string)
+	Bot                 BotView
+	CIGate              []string
+	Labels              LabelWrites
+	LabelBudget         time.Duration
+	FactWait            time.Duration
+	Events              *events.Broker
+	leaseMu             sync.Mutex
+	RunningHolderLimits RunningHolderLimits
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -138,19 +139,19 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 			}
 		}()
 	}
-	gate := &publicationLease{Leases: leases}
+	gate := &duty.HeldLease{Leases: leases}
 	duty.RunWoken(ctx, duty.WokenLoop{Logger: e.Log, Wake: wake, MinGap: 2 * time.Second, Clock: e.Clock,
 		Pass: func(ctx context.Context) time.Time {
 			next := e.clock().Now().Add(duty.Jittered(2 * time.Second))
-			e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.conn) })
+			e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
 			return next
 		}})
 }
 
 func (e *Evaluator) Pass(ctx context.Context) time.Time {
 	next := e.clock().Now().Add(2 * time.Second)
-	gate := &publicationLease{Leases: e.Pool}
-	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.conn) })
+	gate := &duty.HeldLease{Leases: e.Pool}
+	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
 	return next
 }
 
@@ -286,6 +287,7 @@ func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (S
 		return Snapshot{}, err
 	}
 	s = e.QueueCaps.Apply(s)
+	s = e.RunningHolderLimits.Apply(s, now)
 	if e.Bot != nil {
 		facts, err := e.Bot.Facts(ctx, s)
 		if err != nil {
@@ -445,6 +447,7 @@ type publication struct {
 	creates, patches []change
 	left             int
 	stopped, all     bool
+	capped           bool
 	due              time.Time
 	lending          []deliveryrank.StackLending
 	groupPositions   map[string]int
@@ -1118,6 +1121,10 @@ func (c change) holds() bool {
 	return c.verdict.Conclusion == "failure"
 }
 
+func (c change) clears() bool {
+	return c.verdict.Conclusion == "success" && c.row.conclusion == "failure"
+}
+
 func (v HeadVerdict) givesWay() bool {
 	return len(v.PullRequests) > 0 && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool { return r.Kind != GivesWay })
 }
@@ -1238,7 +1245,7 @@ func comparePosts(a, b change) int {
 	if aGroup && bGroup {
 		return cmp.Or(falseFirst(a.queuePosition == 0, b.queuePosition == 0), cmp.Compare(a.queuePosition, b.queuePosition))
 	}
-	return postOrder(a.verdict.Rank, b.verdict.Rank)
+	return cmp.Or(falseFirst(!a.clears(), !b.clears()), postOrder(a.verdict.Rank, b.verdict.Rank))
 }
 
 type publicationPost struct {
@@ -1289,8 +1296,19 @@ func installationOrder(pubs []*publication) []publicationPost {
 
 func (e *Evaluator) publish(pubs []*publication) {
 	for _, x := range installationOrder(pubs) {
-		if !x.publication.stopped {
-			e.post(x.publication, x.create)
+		p := x.publication
+		if p.stopped {
+			continue
+		}
+		e.post(p, x.create)
+		if !p.capped {
+			continue
+		}
+		for _, other := range pubs {
+			if !other.stopped && other.left > 0 {
+				other.cost.deferred += other.left
+				other.stop(p.due)
+			}
 		}
 	}
 }
@@ -1375,6 +1393,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due,
 			"minute_attempts", spent.minute, "hour_attempts", spent.hour)
 		p.cost.deferred += p.left
+		p.capped = true
 		p.stop(due)
 		return
 	}

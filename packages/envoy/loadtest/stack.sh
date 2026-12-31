@@ -916,7 +916,7 @@ write_build_json() {
   if [ -f "$table" ] && awk '
     /^var subcommands = / { in_table = 1; next }
     in_table && /^}/ { exit }
-    in_table && /^[[:blank:]]*\{"migrate",/ { found = 1; exit }
+    in_table && /^[[:blank:]]*\{(name:[[:blank:]]*)?"migrate",/ { found = 1; exit }
     END { exit !found }
   ' "$table"; then
     migrate_step=true

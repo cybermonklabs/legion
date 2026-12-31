@@ -26,7 +26,7 @@ import (
 
 // TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
 // every pool of the store opened and a process registered, scraping /metrics carries the three
-// connection gauges for exactly the fourteen pools (thirteen of store.Pool.Stats plus registry),
+// connection gauges for exactly the sixteen pools (fifteen of store.Pool.Stats plus registry),
 // reports a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"},
 // and sums every pool's max_conns but listen's, plus store.ListenerConnections,
 // store.HNSWFreezeConnections and store.HealthRetirementConnections, to
@@ -54,6 +54,9 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 
 	if _, err := database.Pool.Rooms(); err != nil {
 		t.Fatalf("open rooms pool: %v", err)
+	}
+	if _, err := database.Pool.DocumentChecks(); err != nil {
+		t.Fatalf("open document-checks pool: %v", err)
 	}
 	if _, err := database.Pool.RoomAppends(); err != nil {
 		t.Fatalf("open room-appends pool: %v", err)
@@ -91,6 +94,9 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	}
 	if _, err := database.Pool.TextTrees(); err != nil {
 		t.Fatalf("open text-trees pool: %v", err)
+	}
+	if _, err := database.Pool.IndexBuilds(); err != nil {
+		t.Fatalf("open index-builds pool: %v", err)
 	}
 	for _, bulk := range []bool{false, true} {
 		release, err := database.Pool.TakeGraphQLSlot(ctx, 1, bulk)
@@ -147,10 +153,12 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 
 	wantPools := []string{
 		"compaction",
+		"document-checks",
 		"github-graphql-bulk",
 		"github-graphql-targeted",
 		"health",
 		"horizon",
+		"index-builds",
 		"leases",
 		"listen",
 		"outbox",

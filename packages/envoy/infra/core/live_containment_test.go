@@ -158,7 +158,7 @@ var containmentSources = []string{bus.Stream, kvStream(bus.InterestBucket), kvSt
 const prefixWatcher = "fixture-legacy-watcher"
 
 func listenerPrefix(id, account string) string {
-	return strings.TrimSuffix(strings.Replace(natsgrant.ListenerAccountReplyPattern(natslayout.AccountWord(account)), "*", id, 1), ".>")
+	return natsgrant.ListenerAccountReplyPrefix(id, natslayout.AccountWord(account))
 }
 
 func subjectIn(stream, key string) string {

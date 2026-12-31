@@ -88,6 +88,7 @@ func addresses(pattern, prefix string) bool {
 }
 
 func IssueProject(ctx context.Context, q Queryer, key string) (project string, private bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
 	return ScanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from public.issues i
@@ -117,6 +118,7 @@ func CheckIssueProject(ctx context.Context, q Queryer, caller, checkIssue string
 }
 
 func ProjectVisibility(ctx context.Context, q Queryer, key string) (private, found bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
 	err = q.QueryRow(ctx, `select visibility = 'private' from projects where key = $1`, key).Scan(&private)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
