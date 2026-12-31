@@ -116,7 +116,7 @@
       }
     },
     "DeclareWaitRequest": {
-      "description": "Asks the launcher to send a saved wait. The command has saved it as a SavedWait first. The launcher gives it to the daemon, and the daemon declares it in Dispatch, which takes a wait for a task's launch only from the daemon.",
+      "description": "Tells the launcher of a saved wait. The command saves the wait as a SavedWait first, then sends this request, and then sends the wait to Dispatch itself. When the launcher does not answer within 5 seconds, the command sends the wait all the same, because the launcher finds the file by itself.",
       "type": "object",
       "required": ["v", "id", "kind", "key"],
       "properties": {
@@ -261,7 +261,7 @@
       "oneOf": [{ "$ref": "#/$defs/AgentIdentity" }, { "$ref": "#/$defs/VersionRefused" }]
     },
     "AgentIdentity": {
-      "description": "Which agent this is. The task_issue, attempt, launch and binding_id come together, and are absent while the agent has no launch of a task. They are those of the last may-start that the agent got since it was started, so a late report on older work cannot end a newer attempt.",
+      "description": "Which agent this is. The task_issue, task_key, team_run, attempt, launch and binding_id come together, and are absent while the agent has no launch of a task. They are those of the last may-start that the agent got since it was started, so a late report on older work cannot end a newer attempt.",
       "type": "object",
       "required": ["id", "state", "role", "session", "saved"],
       "properties": {
@@ -275,6 +275,14 @@
         "session": { "description": "The ID of the agent's session.", "type": "string" },
         "task_issue": {
           "description": "The key of the issue of the task. It can be another one than issue, because a team can take a task of another issue. It is the issue of a saved request, and the one in the path of a report.",
+          "type": "string"
+        },
+        "task_key": {
+          "description": "The key of the task in the plan of its issue. Dispatch wants it for a wait. A launcher that does not know it leaves it out.",
+          "type": "string"
+        },
+        "team_run": {
+          "description": "The ID of the run of the team that took the task, a UUID. Dispatch wants it for a wait. A launcher that does not know it leaves it out.",
           "type": "string"
         },
         "attempt": {
@@ -325,7 +333,11 @@
         },
         "binding_id": { "description": "The binding of that launch.", "type": "string" },
         "earlier_report": {
-          "description": "The path of the newest saved report of this attempt that came too late to count, because its launch was over. Its answer lies beside it. Absent when there is none. The command names it before the text of the task, so that the agent checks the work that is there and does not do it again.",
+          "description": "The path of the newest saved report of this attempt that an earlier launch made and that does not count: it came too late, or Dispatch refused it, or it has no final answer and nobody sends it any more. The answer of Dispatch lies beside it if there is one. Absent when there is none. The command names it before the text of the task, so that the agent checks the work that is there and does not do it again.",
+          "type": "string"
+        },
+        "earlier_wait": {
+          "description": "The path of the newest saved wait of this attempt that an earlier launch made. That wait does not hold for this launch, also when Dispatch had accepted it. Absent when there is none. The command names it before the text of the task, so that the agent checks whether it still has to wait, and then declares the wait again.",
           "type": "string"
         }
       }
@@ -354,11 +366,12 @@
       "oneOf": [
         { "$ref": "#/$defs/WaitAnswered" },
         { "$ref": "#/$defs/WaitSaved" },
+        { "$ref": "#/$defs/WaitRefused" },
         { "$ref": "#/$defs/VersionRefused" }
       ]
     },
     "WaitAnswered": {
-      "description": "Dispatch's final answer to the wait.",
+      "description": "Dispatch's final answer to the wait, from a launcher that still passes the wait on itself before it answers. It goes away when the launcher answers saved at once. No command may rely on it.",
       "type": "object",
       "required": ["id", "state", "status", "body"],
       "properties": {
@@ -369,7 +382,7 @@
       }
     },
     "WaitSaved": {
-      "description": "There is no final answer yet, for example because the daemon is down. The wait is on the disk and the launcher sends it again. The command tells the agent that its wait is saved and not confirmed.",
+      "description": "The launcher has read the file. It says so at once, because it asks nobody. That does not mean that the wait holds: only Dispatch's answer to the command, or later to the launcher, says so.",
       "type": "object",
       "required": ["id", "state"],
       "properties": {
@@ -430,7 +443,7 @@
           "type": "string"
         },
         "body": {
-          "description": "The exact text of the request's body, as the dispatch command sends it.",
+          "description": "The exact text of the request's body, as the dispatch command sends it. It can hold saved_at beside the facts of the report, with the same text as the saved_at of this file: Dispatch counts from it how long a report waits for the identity of its pull request. It is no fact of the report, and Dispatch takes a report without it too. The launcher adds nothing to a body that lacks it.",
           "type": "string"
         },
         "issue": {
@@ -446,20 +459,23 @@
         "binding_id": { "description": "The binding of that launch.", "type": "string" },
         "session": { "description": "The session of that launch.", "type": "string" },
         "saved_at": {
-          "description": "The clock at the save, in UTC.",
+          "description": "The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher sends the requests of one launch in the order of this time.",
           "type": "string",
           "format": "date-time"
         }
       }
     },
     "SavedWait": {
-      "description": "A saved wait. Only the launcher sends it, to the daemon: after declare-wait, after each interruption, at each end of a turn and before that end goes to the daemon, when the launcher starts and when an agent ends. The daemon confirms the wait only when it has Dispatch's answer.",
+      "description": "A saved wait. The dispatch command sends it to Dispatch once, with the worker's own login, after it saved the file and told the launcher with declare-wait. What has no final answer after that, the launcher sends again to Dispatch, with the same login, the same key and the same bytes. The daemon has no part in it.\n\nOnly a wait of the launch that declared it holds, and no later launch sends it. The launcher does not send a wait when a later wait or report of the same launch is saved, or when its wake_at is over.",
       "type": "object",
       "required": [
         "v",
         "key",
         "kind",
+        "method",
+        "path",
         "body",
+        "own_job",
         "issue",
         "attempt",
         "launch",
@@ -470,13 +486,25 @@
       "properties": {
         "v": { "$ref": "#/$defs/SavedVersion" },
         "key": {
-          "description": "A UUID, made once. It is the ID of the wait in Dispatch.",
+          "description": "A UUID, made once. It names the file, it is the Idempotency-Key of each send, and it is the ID of the wait in Dispatch.",
           "type": "string"
         },
         "kind": { "const": "wait" },
-        "body": {
-          "description": "The exact JSON text of a WaitBody, so a repeat has the same bytes.",
+        "method": {
+          "description": "The HTTP method of the request to Dispatch.",
           "type": "string"
+        },
+        "path": {
+          "description": "The path of the request to Dispatch: /api/v2/issues/{issue}/workflow/waits/{key}, with the issue and the key of this file.",
+          "type": "string"
+        },
+        "body": {
+          "description": "The exact text of the request's body, so a repeat has the same bytes. It is a WorkflowWaitRequest of Dispatch's API with task_wait alone, which has the task_key and the team_run of the answer to agent.",
+          "type": "string"
+        },
+        "own_job": {
+          "description": "Whether the agent waits for a job of its own in this pod. The launcher reads it, and Dispatch does not get it. Such a wait keeps the pod awake, holds a planned replacement of the pod back for a limited time, and ends when the pod is replaced.",
+          "type": "boolean"
         },
         "issue": {
           "description": "The key of the issue of the task, as task_issue in the answer to agent.",
@@ -490,31 +518,24 @@
         },
         "binding_id": { "description": "The binding of that launch.", "type": "string" },
         "session": {
-          "description": "The session of that launch, also when another session runs now.",
+          "description": "The session of that launch, also when another session runs now. Each send logs in as this session.",
           "type": "string"
         },
         "saved_at": {
-          "description": "The clock at the save, in UTC.",
+          "description": "The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher sends the requests of one launch in the order of this time.",
           "type": "string",
           "format": "date-time"
         }
       }
     },
-    "WaitBody": {
-      "description": "What the agent says of a wait. The daemon declares waiting_on and wake_at in Dispatch with the other fields of a declaration, and keeps own_job itself.",
+    "WaitRefused": {
+      "description": "There is no saved wait with this key, or its file cannot be read. The command says so and sends nothing.",
       "type": "object",
-      "required": ["waiting_on", "wake_at", "own_job"],
+      "required": ["id", "state", "code"],
       "properties": {
-        "waiting_on": { "description": "What the agent waits for.", "type": "string" },
-        "wake_at": {
-          "description": "When the agent wants to go on, whatever became of it.",
-          "type": "string",
-          "format": "date-time"
-        },
-        "own_job": {
-          "description": "Whether the agent waits for a job of its own in this pod. Such a wait keeps the pod awake, holds a planned replacement of the pod back for a limited time, and ends when the pod is replaced.",
-          "type": "boolean"
-        }
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "refused" },
+        "code": { "const": "not-readable" }
       }
     },
     "SavedAnswer": {

@@ -286,9 +286,10 @@ func (v StartTaskRequest) MarshalJSON() ([]byte, error) {
 	}{1, "start-task", fields(v)})
 }
 
-// Asks the launcher to send a saved wait. The command has saved it as a SavedWait first. The
-// launcher gives it to the daemon, and the daemon declares it in Dispatch, which takes a wait for a
-// task's launch only from the daemon.
+// Tells the launcher of a saved wait. The command saves the wait as a SavedWait first, then sends
+// this request, and then sends the wait to Dispatch itself. When the launcher does not answer
+// within 5 seconds, the command sends the wait all the same, because the launcher finds the file by
+// itself.
 type DeclareWaitRequest struct {
 	// New for each request.
 	ID string `json:"id"`
@@ -682,9 +683,10 @@ func DecodeAgentAnswer(data []byte) (AgentAnswer, error) {
 	)
 }
 
-// Which agent this is. The task_issue, attempt, launch and binding_id come together, and are absent
-// while the agent has no launch of a task. They are those of the last may-start that the agent got
-// since it was started, so a late report on older work cannot end a newer attempt.
+// Which agent this is. The task_issue, task_key, team_run, attempt, launch and binding_id come
+// together, and are absent while the agent has no launch of a task. They are those of the last
+// may-start that the agent got since it was started, so a late report on older work cannot end a
+// newer attempt.
 type AgentIdentity struct {
 	// The request that this answers.
 	ID string `json:"id"`
@@ -697,6 +699,12 @@ type AgentIdentity struct {
 	// The key of the issue of the task. It can be another one than issue, because a team can take a
 	// task of another issue. It is the issue of a saved request, and the one in the path of a report.
 	TaskIssue string `json:"task_issue,omitempty"`
+	// The key of the task in the plan of its issue. Dispatch wants it for a wait. A launcher that does
+	// not know it leaves it out.
+	TaskKey string `json:"task_key,omitempty"`
+	// The ID of the run of the team that took the task, a UUID. Dispatch wants it for a wait. A
+	// launcher that does not know it leaves it out.
+	TeamRun string `json:"team_run,omitempty"`
 	// The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch.
 	Attempt string `json:"attempt,omitempty"`
 	// The number of this start of the agent for the attempt, from 1.
@@ -714,6 +722,8 @@ var agentIdentityMembers = []member{
 	{key: "role", required: true},
 	{key: "session", required: true},
 	{key: "task_issue"},
+	{key: "task_key"},
+	{key: "team_run"},
 	{key: "attempt"},
 	{key: "launch", least: 1},
 	{key: "binding_id"},
@@ -779,11 +789,17 @@ type MayStart struct {
 	Launch uint64 `json:"launch"`
 	// The binding of that launch.
 	BindingID string `json:"binding_id"`
-	// The path of the newest saved report of this attempt that came too late to count, because its
-	// launch was over. Its answer lies beside it. Absent when there is none. The command names it
-	// before the text of the task, so that the agent checks the work that is there and does not do it
-	// again.
+	// The path of the newest saved report of this attempt that an earlier launch made and that does
+	// not count: it came too late, or Dispatch refused it, or it has no final answer and nobody sends
+	// it any more. The answer of Dispatch lies beside it if there is one. Absent when there is none.
+	// The command names it before the text of the task, so that the agent checks the work that is
+	// there and does not do it again.
 	EarlierReport string `json:"earlier_report,omitempty"`
+	// The path of the newest saved wait of this attempt that an earlier launch made. That wait does
+	// not hold for this launch, also when Dispatch had accepted it. Absent when there is none. The
+	// command names it before the text of the task, so that the agent checks whether it still has to
+	// wait, and then declares the wait again.
+	EarlierWait string `json:"earlier_wait,omitempty"`
 }
 
 var mayStartMembers = []member{
@@ -795,6 +811,7 @@ var mayStartMembers = []member{
 	{key: "launch", required: true, least: 1},
 	{key: "binding_id", required: true},
 	{key: "earlier_report"},
+	{key: "earlier_wait"},
 }
 
 // UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
@@ -873,11 +890,12 @@ func (v NoTask) MarshalJSON() ([]byte, error) {
 
 // An answer to declare-wait.
 //
-// Each DeclareWaitAnswer is a WaitAnswered, WaitSaved or VersionRefused.
+// Each DeclareWaitAnswer is a WaitAnswered, WaitSaved, WaitRefused or VersionRefused.
 type DeclareWaitAnswer interface{ isDeclareWaitAnswer() }
 
 func (WaitAnswered) isDeclareWaitAnswer()   {}
 func (WaitSaved) isDeclareWaitAnswer()      {}
+func (WaitRefused) isDeclareWaitAnswer()    {}
 func (VersionRefused) isDeclareWaitAnswer() {}
 
 // DecodeDeclareWaitAnswer reads a DeclareWaitAnswer.
@@ -885,11 +903,13 @@ func DecodeDeclareWaitAnswer(data []byte) (DeclareWaitAnswer, error) {
 	return readOneOf("DeclareWaitAnswer", data, 0, []string{"state", "code"},
 		choice[DeclareWaitAnswer]{waitAnsweredMembers, readAs[DeclareWaitAnswer, WaitAnswered]},
 		choice[DeclareWaitAnswer]{waitSavedMembers, readAs[DeclareWaitAnswer, WaitSaved]},
+		choice[DeclareWaitAnswer]{waitRefusedMembers, readAs[DeclareWaitAnswer, WaitRefused]},
 		choice[DeclareWaitAnswer]{versionRefusedMembers, readAs[DeclareWaitAnswer, VersionRefused]},
 	)
 }
 
-// Dispatch's final answer to the wait.
+// Dispatch's final answer to the wait, from a launcher that still passes the wait on itself before
+// it answers. It goes away when the launcher answers saved at once. No command may rely on it.
 type WaitAnswered struct {
 	// The request that this answers.
 	ID string `json:"id"`
@@ -922,9 +942,8 @@ func (v WaitAnswered) MarshalJSON() ([]byte, error) {
 	}{"answered", fields(v)})
 }
 
-// There is no final answer yet, for example because the daemon is down. The wait is on the disk and
-// the launcher sends it again. The command tells the agent that its wait is saved and not
-// confirmed.
+// The launcher has read the file. It says so at once, because it asks nobody. That does not mean
+// that the wait holds: only Dispatch's answer to the command, or later to the launcher, says so.
 type WaitSaved struct {
 	// The request that this answers.
 	ID string `json:"id"`
@@ -1013,7 +1032,11 @@ type SavedReport struct {
 	// The path of the request to Dispatch: /api/v2/issues/{issue}/runs/{attempt}/reports, with the
 	// issue and the attempt of this file.
 	Path string `json:"path"`
-	// The exact text of the request's body, as the dispatch command sends it.
+	// The exact text of the request's body, as the dispatch command sends it. It can hold saved_at
+	// beside the facts of the report, with the same text as the saved_at of this file: Dispatch counts
+	// from it how long a report waits for the identity of its pull request. It is no fact of the
+	// report, and Dispatch takes a report without it too. The launcher adds nothing to a body that
+	// lacks it.
 	Body string `json:"body"`
 	// The key of the issue of the task, as task_issue in the answer to agent.
 	Issue string `json:"issue"`
@@ -1025,7 +1048,8 @@ type SavedReport struct {
 	BindingID string `json:"binding_id"`
 	// The session of that launch.
 	Session string `json:"session"`
-	// The clock at the save, in UTC.
+	// The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher
+	// sends the requests of one launch in the order of this time.
 	SavedAt time.Time `json:"saved_at"`
 }
 
@@ -1061,14 +1085,31 @@ func (v SavedReport) MarshalJSON() ([]byte, error) {
 	}{1, "report", fields(v)})
 }
 
-// A saved wait. Only the launcher sends it, to the daemon: after declare-wait, after each
-// interruption, at each end of a turn and before that end goes to the daemon, when the launcher
-// starts and when an agent ends. The daemon confirms the wait only when it has Dispatch's answer.
+// A saved wait. The dispatch command sends it to Dispatch once, with the worker's own login, after
+// it saved the file and told the launcher with declare-wait. What has no final answer after that,
+// the launcher sends again to Dispatch, with the same login, the same key and the same bytes. The
+// daemon has no part in it.
+//
+// Only a wait of the launch that declared it holds, and no later launch sends it. The launcher does
+// not send a wait when a later wait or report of the same launch is saved, or when its wake_at is
+// over.
 type SavedWait struct {
-	// A UUID, made once. It is the ID of the wait in Dispatch.
+	// A UUID, made once. It names the file, it is the Idempotency-Key of each send, and it is the ID
+	// of the wait in Dispatch.
 	Key string `json:"key"`
-	// The exact JSON text of a WaitBody, so a repeat has the same bytes.
+	// The HTTP method of the request to Dispatch.
+	Method string `json:"method"`
+	// The path of the request to Dispatch: /api/v2/issues/{issue}/workflow/waits/{key}, with the issue
+	// and the key of this file.
+	Path string `json:"path"`
+	// The exact text of the request's body, so a repeat has the same bytes. It is a
+	// WorkflowWaitRequest of Dispatch's API with task_wait alone, which has the task_key and the
+	// team_run of the answer to agent.
 	Body string `json:"body"`
+	// Whether the agent waits for a job of its own in this pod. The launcher reads it, and Dispatch
+	// does not get it. Such a wait keeps the pod awake, holds a planned replacement of the pod back
+	// for a limited time, and ends when the pod is replaced.
+	OwnJob bool `json:"own_job"`
 	// The key of the issue of the task, as task_issue in the answer to agent.
 	Issue string `json:"issue"`
 	// The attempt that waits.
@@ -1077,9 +1118,11 @@ type SavedWait struct {
 	Launch uint64 `json:"launch"`
 	// The binding of that launch.
 	BindingID string `json:"binding_id"`
-	// The session of that launch, also when another session runs now.
+	// The session of that launch, also when another session runs now. Each send logs in as this
+	// session.
 	Session string `json:"session"`
-	// The clock at the save, in UTC.
+	// The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher
+	// sends the requests of one launch in the order of this time.
 	SavedAt time.Time `json:"saved_at"`
 }
 
@@ -1087,7 +1130,10 @@ var savedWaitMembers = []member{
 	{key: "v", required: true, values: []any{float64(1)}},
 	{key: "key", required: true},
 	{key: "kind", required: true, values: []any{"wait"}},
+	{key: "method", required: true},
+	{key: "path", required: true},
 	{key: "body", required: true},
+	{key: "own_job", required: true},
 	{key: "issue", required: true},
 	{key: "attempt", required: true},
 	{key: "launch", required: true, least: 1},
@@ -1113,29 +1159,34 @@ func (v SavedWait) MarshalJSON() ([]byte, error) {
 	}{1, "wait", fields(v)})
 }
 
-// What the agent says of a wait. The daemon declares waiting_on and wake_at in Dispatch with the
-// other fields of a declaration, and keeps own_job itself.
-type WaitBody struct {
-	// What the agent waits for.
-	WaitingOn string `json:"waiting_on"`
-	// When the agent wants to go on, whatever became of it.
-	WakeAt time.Time `json:"wake_at"`
-	// Whether the agent waits for a job of its own in this pod. Such a wait keeps the pod awake, holds
-	// a planned replacement of the pod back for a limited time, and ends when the pod is replaced.
-	OwnJob bool `json:"own_job"`
+// There is no saved wait with this key, or its file cannot be read. The command says so and sends
+// nothing.
+type WaitRefused struct {
+	// The request that this answers.
+	ID string `json:"id"`
 }
 
-var waitBodyMembers = []member{
-	{key: "waiting_on", required: true},
-	{key: "wake_at", required: true},
-	{key: "own_job", required: true},
+var waitRefusedMembers = []member{
+	{key: "id", required: true},
+	{key: "state", required: true, values: []any{"refused"}},
+	{key: "code", required: true, values: []any{"not-readable"}},
 }
 
 // UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
 // does not have. It ignores a field that it does not know.
-func (v *WaitBody) UnmarshalJSON(data []byte) error {
-	type fields WaitBody
-	return readObject("WaitBody", data, waitBodyMembers, (*fields)(v))
+func (v *WaitRefused) UnmarshalJSON(data []byte) error {
+	type fields WaitRefused
+	return readObject("WaitRefused", data, waitRefusedMembers, (*fields)(v))
+}
+
+// MarshalJSON adds the fields that every WaitRefused has with the same value.
+func (v WaitRefused) MarshalJSON() ([]byte, error) {
+	type fields WaitRefused
+	return json.Marshal(struct {
+		State string `json:"state"`
+		Code  string `json:"code"`
+		fields
+	}{"refused", "not-readable", fields(v)})
 }
 
 // The final answer to a saved request. An answer that is not final is not written, so a request
