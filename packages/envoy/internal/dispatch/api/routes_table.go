@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -181,25 +180,7 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	if faults := core.DelegationPolicyFaults(routes); len(faults) > 0 {
 		panic("api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; "))
 	}
-	if faults := applyRefusalForms(routes, s.Registries()); len(faults) > 0 {
-		panic("api: the route table's refusal forms are invalid: " + strings.Join(faults, "; "))
-	}
 	return routes, s.mountBrokerReplays(routes)
-}
-
-func applyRefusalForms(routes []core.ApiRoute, registries core.RouteRegistries) []string {
-	var faults []string
-	for index := range routes {
-		route := &routes[index]
-		if route.RefusalForm == 0 {
-			route.RefusalForm = registries.Of(route.Ref.Module).Defaults.RefusalForm
-		}
-		if route.RefusalForm == core.RefusalProblem && !route.Decoded() {
-			faults = append(faults, fmt.Sprintf("%s %s states the problem form, which only a row the rules of /api/v2 bind answers in",
-				route.Method, route.Pattern))
-		}
-	}
-	return faults
 }
 
 func (s *server) registeredRows() []core.RegisteredRow {

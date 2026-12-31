@@ -41,7 +41,7 @@ const AdviceBoundForTest = adviceBound
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = sessionUseBegin
+const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -766,6 +766,8 @@ const MaxJSONRequestBytesForTest = MaxJSONRequestBytes
 
 const MaxNewArtifactKeyBytesForTest = MaxNewArtifactKeyBytes
 
+const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
+
 const MeaningEveryProjectForTest = meaningEveryProject
 
 const MeaningOneProjectForTest = meaningOneProject
@@ -1309,11 +1311,7 @@ const SearchBM25IndexForTest = searchBM25Index
 
 var SearchBM25KindIndexForTest = searchBM25KindIndex
 
-var SearchBM25KindNameIndexForTest = searchBM25KindNameIndex
-
 const SearchBM25NameIndexForTest = searchBM25NameIndex
-
-var SearchBM25NamedForTest = searchBM25Named
 
 const SearchBM25NarrowForTest = searchBM25Narrow
 
@@ -1344,6 +1342,8 @@ var SearchFusedSQLForTest = searchFusedSQL
 const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
+
+var SearchKeyFormsForTest = searchKeyForms
 
 var SearchKeywordRankForTest = searchKeywordRank
 

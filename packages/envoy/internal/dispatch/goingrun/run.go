@@ -66,7 +66,33 @@ var (
 	ErrQueueFull = errors.New("this person's queue of runs is full")
 	ErrNotLatest = errors.New("continue the conversation from its newest run")
 	ErrNotEnded  = errors.New("the run has not ended")
+
+	ErrProjectUnseen = errors.New("the asker sees no project of that name")
+	ErrIssueUnseen   = errors.New("the asker sees no issue of that name")
 )
+
+// RequireSeen holds what a run or a question is about, each empty where it names none, to what its asker sees, once a
+// project is private. A name that nobody made counts as unseen: what is about a hidden project isn't there for its own
+// asker, and what is about a project that nobody made would be, so an asker of both could tell which of them exists.
+func RequireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string) error {
+	switch {
+	case !viewer.AnyPrivate:
+		return nil
+	case project != "" && !viewer.Reads(project):
+		return ErrProjectUnseen
+	case issue == "":
+		return nil
+	}
+	var seen bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1 and `+access.ProjectClause("project_key", "$2")+`)`,
+		issue, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+		return fmt.Errorf("read whether the asker sees %s: %w", issue, err)
+	}
+	if !seen {
+		return ErrIssueUnseen
+	}
+	return nil
+}
 
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
 	_, err := advisorystore.LockGoingRuns(login).Exec(ctx, tx)
@@ -140,6 +166,18 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if err := lockPersonRuns(ctx, tx, login); err != nil {
 		return Run{}, fmt.Errorf("lock the person's runs: %w", err)
 	}
+	var project, issue string
+	var credential, sees []byte
+	if run.Context != nil {
+		project, issue = run.Context.Project, run.Context.Issue
+	}
+	about := project != "" || issue != ""
+	if about {
+		var err error
+		if credential, err = access.CredentialArgument(run.Asker); err != nil {
+			return Run{}, err
+		}
+	}
 	var queued int
 	var followed bool
 	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
@@ -147,13 +185,23 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksGoingRunLimits, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),
-			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid)
-		`, login, run.Continues).Scan(&queued, &followed)
+			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid),
+			  case when $3::boolean then `+access.ResolveArgumentSQL("$4")+` end
+		`, login, run.Continues, about, credential).Scan(&queued, &followed, &sees)
 	}); err != nil {
 		return Run{}, fmt.Errorf("check the limits on the person's runs: %w", err)
 	}
 	if queued >= queuedPerPerson {
 		return Run{}, ErrQueueFull
+	}
+	if about {
+		viewer, err := access.ArgumentViewer(sees)
+		if err != nil {
+			return Run{}, err
+		}
+		if err := RequireSeen(ctx, tx, viewer, project, issue); err != nil {
+			return Run{}, err
+		}
 	}
 
 	conversation := run.ID
@@ -176,14 +224,12 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 
 	var chip any
-	project := ""
 	if run.Context != nil {
 		encoded, err := json.Marshal(run.Context)
 		if err != nil {
 			return Run{}, err
 		}
 		chip = encoded
-		project = run.Context.Project
 	}
 	written, err := scanRun(tx.QueryRow(ctx, `
 		insert into going_runs as r (id, author_login, words, context, conversation_id, continues, kind, level, mode,

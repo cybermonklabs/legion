@@ -68,6 +68,32 @@ func TestADisconnectedOwnerRefusesARebuildWhileARemotePageIsOpen(t *testing.T) {
 	}
 }
 
+func TestAnOutageMarkRefusesARebuildOfItsOwnDocumentAlone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	room := createDocument(t, database, "before\n")
+	_, url := testnats.Start(t)
+	service := newBusServiceOnClock(t, database, newBusRooms(t, url, "process-a"), nil)
+	seedServiceText(t, service, room, "before\n")
+	if err := service.Evict(testwait.Context(t), room); err != nil {
+		t.Fatal(err)
+	}
+	mark := func(marked string) {
+		newRoomSync(service).awareness(t.Context(), `{"s":"another-process","r":"`+marked+`","q":true,"o":true}`)
+	}
+
+	mark("00000000-0000-0000-0000-000000000009")
+	if _, err := attemptRebuild(service, room, capRebuildUpload, func() {}); err != nil {
+		t.Fatalf("rebuild a document after another document's outage mark: %v", err)
+	}
+	history := historyCountOf(t, service, room)
+
+	mark(room)
+	_, err := attemptRebuild(service, room, capRebuildUpload, func() {})
+
+	rebuildRefused(t, service, room, "a document that a cut-off process has open", err, roomOpenElsewhere, closeThenUpload, history)
+}
+
 func TestAStandaloneRebuildWithoutABusReplacesAnUnownedDocument(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

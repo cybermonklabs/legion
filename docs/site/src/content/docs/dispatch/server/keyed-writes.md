@@ -25,11 +25,12 @@ Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first ans
 Dispatch knows the first sender by its session or by its personal token.
 A repeated mark of a question answers `404` once its sender no longer sees the question.
 The repeat of a stopped command run reads the run anew.
+The repeat of a started command run answers `404 GOING_RUN_NOT_FOUND` once its sender may no longer read the run, as a read of it does.
 The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.
 It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new key.
 Any other kept refusal of a write whose path names an item comes back whole only to a caller who sees every project.
 Anyone else gets its status and its code, and in place of the reason the advice to send the request under a new key.
-The kept refusal of a result, a carry or a dry run of one gives them its status with the code `ANSWER_NOT_KEPT`, because its own code alone can tell that a hidden parent has such a check.
+The kept refusal of a result or a carry, and the kept answer of each dry run of one, gives them its status with the code `ANSWER_NOT_KEPT`, because it can tell that a hidden parent has such a check.
 A kept `404` keeps its words for everybody.
 A kept refusal of a change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list.
 A limited member never sees every project, so these rules hold for them while no project is private too.
@@ -94,6 +95,14 @@ A repeat of a write whose route declares `HidesRow`, each one a change of a comm
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.
+
+A keyed `/api/v2` refusal is stored as its `code`, its `error` and its other members under `application/json`, with no `type`, `title`, `status` or `detail`, because an earlier build replays the stored columns verbatim.
+A replay through this build rebuilds the problem through the one writer, so, where visibility and recipients are unchanged, it answers the first problem's bytes; the 1 MiB limit and whether the answer is kept still judge the live bytes.
+Beside the plain refusal, the key keeps a private header with the problem's code name and title.
+That header holds no text of an error, and no answer carries it to a client.
+A stored refusal whose private header or plain body is malformed is a fault of the store: its repeat answers `500 INTERNAL`, never a guess at the problem.
+A refusal stored as a whole problem under `application/problem+json`, with no private header, stays readable: its repeat answers that problem as it was stored.
+A plain refusal with no private header, as an earlier build stored it, is repeated on `/api/v2` as a problem.
 
 Keep recipient-negotiation metadata outside a keyed array or `204`'s public stored answer because an older server replays the public columns verbatim.
 An untouched legacy row of an array or a `204` has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.

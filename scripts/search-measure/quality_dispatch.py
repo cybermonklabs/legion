@@ -207,7 +207,9 @@ class MessageNotInThread(SetRefused):
 
 
 def _item_unavailable(refusal):
-    return refusal.status in (403, 404, 410) and not program_wrong(refusal)
+    if refusal.status == 410:
+        return refusal.code == "ARTIFACT_DELETED"
+    return refusal.status in (403, 404) and not program_wrong(refusal)
 
 
 @dataclass(frozen=True)
@@ -256,9 +258,9 @@ class ItemReads:
 
     def gone(self, key):
         """Why Dispatch no longer returns the item, or None if it does: "deleted" when the item
-        is deleted or its read answers 410, "not found" when the read answers 404 or a message is
-        missing from its thread. Dispatch answers 404 also to a reader who may not see the item's
-        project."""
+        is deleted or its read answers 410 ARTIFACT_DELETED, "not found" when the read answers 404
+        or a message is missing from its thread. Dispatch answers 404 also to a reader who may not
+        see the item's project. A 410 with another code stops the read."""
         if key not in self._gone:
             kind, _, identifier = key.partition(":")
             path = self._item_path(key)
@@ -275,9 +277,12 @@ class ItemReads:
         return self._gone[key]
 
     def prefetch(self, keys, workers=PREFETCH_WORKERS):
-        """Read the items several at a time, so that the reads that follow come from memory or
-        the cache. A read that fails here is made again, in order, by the caller that needs it."""
+        """Read the items several at a time, or one at a time when the client has a pace, so that
+        the reads that follow come from memory or the cache. A read that fails here is made again,
+        in order, by the caller that needs it."""
         pending = [key for key in dict.fromkeys(keys) if key not in self._gone]
+        if getattr(self.client, "pace", 0) > 0:
+            workers = 1
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(self._prefetch_one, pending))
 

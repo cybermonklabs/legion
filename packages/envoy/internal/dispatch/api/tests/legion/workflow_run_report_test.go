@@ -175,20 +175,20 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	started := apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.BrokerTestProject))
 	start(older, started)
 
-	legacy := apitest.WantStatus(t, "write an ordinary handoff on the old route",
-		rig.Serve(worker.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/implement", "reporting-worker",
-			map[string]any{"body": ordinaryBody})), http.StatusCreated)
-	ordinary := apitest.DecodeBody[model.HandoffSummary](t, legacy)
+	ordinaryAnswer := apitest.WantStatus(t, "write an ordinary handoff",
+		rig.Serve(worker.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/handoffs", "reporting-worker",
+			map[string]any{"phase": "implement", "body": ordinaryBody})), http.StatusCreated)
+	ordinary := apitest.DecodeBody[model.HandoffSummary](t, ordinaryAnswer)
 	readHandoff := func(id string) model.Handoff {
 		t.Helper()
 		return apitest.DecodeBody[model.Handoff](t, apitest.WantStatus(t, "read handoff "+id,
-			rig.AsPerson(t, http.MethodGet, "/api/v1/handoffs/"+id, nil), http.StatusOK))
+			rig.AsPerson(t, http.MethodGet, "/api/v2/handoffs/"+id, nil), http.StatusOK))
 	}
 	if ordinary.ID == "" || ordinary.Version != 1 || readHandoff(ordinary.ID).Body != ordinaryBody {
-		t.Fatalf("the old route did not store ordinary handoff text: %s", legacy.Body.String())
+		t.Fatalf("the handoff write did not store ordinary handoff text: %s", ordinaryAnswer.Body.String())
 	}
-	if fields := apitest.DecodeBody[map[string]json.RawMessage](t, legacy); fields["run"] != nil || fields["launch"] != nil || fields["receipt"] != nil {
-		t.Fatalf("the old route answered a report receipt: %s", legacy.Body.String())
+	if fields := apitest.DecodeBody[map[string]json.RawMessage](t, ordinaryAnswer); fields["run"] != nil || fields["launch"] != nil || fields["receipt"] != nil {
+		t.Fatalf("the handoff write answered a report receipt: %s", ordinaryAnswer.Body.String())
 	}
 	reportEvents := func() int64 {
 		t.Helper()

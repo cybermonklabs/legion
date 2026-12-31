@@ -1,7 +1,7 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
-import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
+import { type AssembledTree, isProposalKind, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
-import { keptLinesEntry } from "./kept-lines";
+import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -23,6 +23,7 @@ export interface FrozenWrite {
 export type LineWords = Pick<FrozenWrite, "text" | "negative">;
 
 export interface FrozenEdit extends FrozenWrite {
+  readonly clashed?: Partial<LineWords>;
   readonly over: readonly LineWords[];
   readonly readAt?: number;
 }
@@ -48,8 +49,6 @@ export interface Line {
   readonly respondsTo?: string;
 }
 
-const LINE_PREFIX = "line:";
-
 export function isLineKey(id: string): boolean {
   return id.startsWith(LINE_PREFIX);
 }
@@ -58,8 +57,43 @@ export function newLineKey(): string {
   return `${LINE_PREFIX}${crypto.randomUUID()}`;
 }
 
+export function rowOfLineKey(key: string): string | undefined {
+  return key.startsWith(ROW_LINE_PREFIX) ? key.slice(ROW_LINE_PREFIX.length) : undefined;
+}
+
 export function storedRowId(stored: StoredNode): string {
   return rowIdOf(stored.kind, stored.id);
+}
+
+export function editedRow(line: Line): string | undefined {
+  if (line.stored === undefined) return undefined;
+  const row = storedRowId(line.stored);
+  return line.key === rowLineKey(row) ? row : undefined;
+}
+
+export function rowLine(row: TreeRow): Line | undefined {
+  const { kind, node } = row;
+  if (kind === "answer" || kind === "constraint") return undefined;
+  if (
+    node.kind !== "comment" &&
+    node.kind !== "ask" &&
+    node.kind !== "requirement" &&
+    node.kind !== "check"
+  ) {
+    return undefined;
+  }
+  const negative = node.kind === "check" ? node.attributes.negative_control : undefined;
+  const revision = isProposalKind(kind) ? node.revision : undefined;
+  return {
+    after: null,
+    key: rowLineKey(row.id),
+    kind,
+    parent: null,
+    savedText: row.text,
+    stored: { id: node.id, kind: node.kind, ...(revision === undefined ? {} : { revision }) },
+    text: row.text,
+    ...(negative === undefined ? {} : { negative, savedNegative: negative }),
+  };
 }
 
 export function nodeRowOf(id: string): string {
@@ -154,8 +188,17 @@ export function stillClashed(line: Line): Partial<LineWords> | undefined {
   };
 }
 
+function isChange(line: Line, field: keyof LineWords): boolean {
+  const refused = line.clashed?.[field];
+  return asSent(line[field]) !== asSent(refused ?? asSaved(line)[field]);
+}
+
+function changes(line: Line): boolean {
+  return isChange(line, "text") || isChange(line, "negative");
+}
+
 export function onlyClashes(line: Line): boolean {
-  return unsaved(line) && sameWords(goingOut(line), asSaved(line));
+  return unsaved(line) && !changes(line);
 }
 
 export function saysMore(line: LineWords, written: LineWords): boolean {
@@ -188,7 +231,7 @@ export function rowHolds(
   words: LineWords,
   withheld: Partial<LineWords> = {}
 ): boolean {
-  const holdsText = withheld.text !== undefined || row.text === words.text.trim();
+  const holdsText = withheld.text !== undefined || asSent(row.text) === asSent(words.text);
   const holdsNegative =
     withheld.negative !== undefined ||
     asSent(row.node.attributes.negative_control) === asSent(words.negative);
@@ -196,7 +239,28 @@ export function rowHolds(
 }
 
 export function unsaved(line: Line): boolean {
-  return !sameWords(line, asSaved(line));
+  return !sameWords(line, asSaved(line)) || changes(line);
+}
+
+export function isAtRest(line: Line): boolean {
+  return (
+    line.stored !== undefined &&
+    line.failed === undefined &&
+    line.edit === undefined &&
+    !unsaved(line)
+  );
+}
+
+export function withoutRested(lines: readonly Line[]): readonly Line[] {
+  const rows = new Map<string, string>();
+  for (const line of lines) {
+    if (line.stored !== undefined && isAtRest(line)) rows.set(line.key, storedRowId(line.stored));
+  }
+  if (rows.size === 0) return lines;
+  const standing = (place: string | null) => (place === null ? null : (rows.get(place) ?? place));
+  return lines
+    .filter((line) => !rows.has(line.key))
+    .map((line) => ({ ...line, after: standing(line.after), parent: standing(line.parent) }));
 }
 
 export function saysNeedsFailsWhen(line: Line): boolean {
@@ -406,17 +470,16 @@ export function editLineRequest(
   stored: StoredNode,
   line: Line
 ): WriteRequest | undefined {
-  if (stored.kind === "comment" || stored.kind === "ask") return editRequest(stored, line.text);
+  const words = goingOut(line);
+  if (stored.kind === "comment" || stored.kind === "ask") return editRequest(stored, words.text);
   if (stored.revision === undefined) return undefined;
   const node = { node: nodeAddress(stored), revision: stored.revision };
-  const text = asSent(line.text);
-  const negative = asSent(line.negative);
-  const texts: NodeOperation[] =
-    text === asSent(line.savedText) ? [] : [{ ...node, op: "text", text }];
-  const fields: NodeOperation[] =
-    negative === asSent(line.savedNegative)
-      ? []
-      : [{ ...node, fields: { negative_control: negative }, op: "set" }];
+  const text = asSent(words.text);
+  const negative = asSent(words.negative);
+  const texts: NodeOperation[] = isChange(line, "text") ? [{ ...node, op: "text", text }] : [];
+  const fields: NodeOperation[] = isChange(line, "negative")
+    ? [{ ...node, fields: { negative_control: negative }, op: "set" }]
+    : [];
   return nodeOperationsRequest(issueKey, [...texts, ...fields]);
 }
 
@@ -455,7 +518,8 @@ export function linesOfKept(raw: string | null): readonly Line[] {
   if (raw === null) return [];
   try {
     const held: unknown = JSON.parse(raw);
-    return Array.isArray(held) ? (held as Line[]).filter((line) => isLineKey(line.key)) : [];
+    if (!Array.isArray(held)) return [];
+    return withoutRested((held as Line[]).filter((line) => isLineKey(line.key)));
   } catch {
     return [];
   }
@@ -510,9 +574,13 @@ export function siblingPlaces(items: readonly DrawnItem[]): SiblingPlaces {
 
 export function drawnItems(
   tree: AssembledTree,
-  lines: readonly Line[],
+  kept: readonly Line[],
   folded: ReadonlySet<string>
 ): readonly DrawnItem[] {
+  const lines = kept.filter((line) => {
+    const row = editedRow(line);
+    return row === undefined || (!tree.rows.has(row) && !isAtRest(line));
+  });
   const drawn: DrawnItem[] = [];
   const first = new Map<string | null, Line[]>();
   const after = new Map<string, Line[]>();

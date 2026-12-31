@@ -131,13 +131,13 @@ func requireSearchRecordFields(t *testing.T, what string, got, want testserver.S
 	if got.CallerKind != want.CallerKind {
 		wrong("caller_kind", got.CallerKind, want.CallerKind)
 	}
-	if kept := accesslog.Clip(want.CallerID); got.CallerID != kept {
+	if kept := accesslog.ClipID(want.CallerID); got.CallerID != kept {
 		wrong("caller_id", got.CallerID, kept)
 	}
 	if got.ActingSession != want.ActingSession {
 		wrong("acting_session", got.ActingSession, want.ActingSession)
 	}
-	if kept := accesslog.Clip(want.Client); got.Client != kept {
+	if kept := accesslog.ClipShown(want.Client); got.Client != kept {
 		wrong("client", got.Client, kept)
 	}
 	if !slices.Equal(got.ResultKinds, want.ResultKinds) {
@@ -433,10 +433,10 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	api.ServerDetachedForTest(served).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
-	if record.Client != accesslog.Clip(agent) || len(record.Client) > 256 {
-		t.Errorf("the client is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them", len(record.Client), record.Client, len(accesslog.Clip(agent)))
+	if record.Client != accesslog.ClipShown(agent) || len(record.Client) > 256 {
+		t.Errorf("the client is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them", len(record.Client), record.Client, len(accesslog.ClipShown(agent)))
 	}
-	if record.CallerID != accesslog.Clip(searcher) || len(record.CallerID) > 256 {
+	if record.CallerID != accesslog.ClipID(searcher) || len(record.CallerID) > 256 {
 		t.Errorf("the caller id is stored as %d bytes %q, want the 300 bytes sent cut as the access log cuts them", len(record.CallerID), record.CallerID)
 	}
 	if len(record.ResultIDs) != apiMoveSearch.SearchMaxLimitForTest || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
@@ -565,6 +565,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	passes := []core.SearchStep{
 		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "document"},
 		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "comment"},
+		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "message"},
 	}
 	core.AppendSearchTraceStepsForTest(trace, passes...)
 	core.SearchTraceNoteShapeForTest(trace, core.SearchShapeMeaningAsOfScopedForTest)
@@ -575,13 +576,13 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	api.ServerStoreSearchRecordForTest(served, context.Background(), trace)
 	api.ServerDetachedForTest(served).Wait()
 	exactRecord := oneSearchRecord(t, database, "id = $1::uuid", core.SearchTraceRecordIDForTest(trace))
-	if exactRecord.Client != accesslog.Clip(agent) || len(exactRecord.Client) > 256 {
+	if exactRecord.Client != accesslog.ClipShown(agent) || len(exactRecord.Client) > 256 {
 		t.Errorf("the exact worst case's client is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them",
-			len(exactRecord.Client), exactRecord.Client, len(accesslog.Clip(agent)))
+			len(exactRecord.Client), exactRecord.Client, len(accesslog.ClipShown(agent)))
 	}
-	if exactRecord.CallerID != accesslog.Clip(searcher) || len(exactRecord.CallerID) > 256 {
+	if exactRecord.CallerID != accesslog.ClipID(searcher) || len(exactRecord.CallerID) > 256 {
 		t.Errorf("the exact worst case's caller id is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them",
-			len(exactRecord.CallerID), exactRecord.CallerID, len(accesslog.Clip(searcher)))
+			len(exactRecord.CallerID), exactRecord.CallerID, len(accesslog.ClipID(searcher)))
 	}
 	if exactRecord.Words != exact || exactRecord.WordsCut {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
