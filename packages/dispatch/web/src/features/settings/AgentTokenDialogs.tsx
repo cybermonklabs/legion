@@ -35,12 +35,18 @@ export function tokenPrefix(token: AgentToken): string {
   return `dsp_${token.prefix}`;
 }
 
+export function revokerWords(token: AgentToken, person: string | undefined): string {
+  const by = token.revoked_by ?? undefined;
+  return by === undefined ? "" : ` by ${by === person ? "you" : by}`;
+}
+
 export function EditTokenDialog({
   live,
   now,
   offered,
   onCancel,
   onSave,
+  person,
   refusal,
   saving,
   token,
@@ -50,6 +56,7 @@ export function EditTokenDialog({
   offered: readonly DispatchScopeChoice<WritingTokenScope>[];
   onCancel: () => void;
   onSave: (scopes: WritingTokenScope[]) => void;
+  person: string | undefined;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   refusal: ReactNode;
   saving: boolean;
@@ -62,7 +69,7 @@ export function EditTokenDialog({
   const expiry = readExpiry(token.expires_at);
   const standing =
     token.revoked_at !== null
-      ? "revoked"
+      ? `revoked ${new Date(token.revoked_at).toLocaleString()}${revokerWords(token, person)}`
       : expiry === undefined
         ? undefined
         : live
@@ -81,7 +88,7 @@ export function EditTokenDialog({
       onSubmit={submit}
       title={live ? `Edit ${token.name}` : token.name}
     >
-      <p className={`text-xs ${textMutedOnSurface}`}>
+      <p className={`text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}>
         {tokenPrefix(token)}
         {standing === undefined ? null : ` · ${standing}`}
       </p>

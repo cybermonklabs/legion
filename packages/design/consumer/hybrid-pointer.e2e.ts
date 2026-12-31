@@ -15,7 +15,9 @@ test.use({
 });
 
 test.describe("native touch input with a mouse", () => {
-  test("the 28 px listbox retains its native caret and independent 44 px targets", async ({page}) => {
+  test("the 28 px listbox retains its native caret and independent 44 px targets", async ({
+    page,
+  }) => {
     await tapListbox(page, 1024, true);
   });
 });

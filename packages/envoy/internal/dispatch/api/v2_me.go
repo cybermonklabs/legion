@@ -190,7 +190,7 @@ func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !held {
 		return
 	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID, reach)
+	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID, &actor.ID, reach)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -200,6 +200,48 @@ func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) authorizeAgentTokenRevokeKey(w http.ResponseWriter, r *http.Request) bool {
+	_, ok := s.agentTokenRevokerV2(w, r)
+	return ok
+}
+
+func (s *server) agentTokenRevokerV2(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	caller, _, _ := core.AdmittedCallerOf(r)
+	*r = *core.RequestWithViewer(r, caller)
+	viewer, err := s.CallerViewer(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return model.Actor{}, false
+	}
+	listsProjects := caller.Credential != nil && len(caller.Credential.Projects) != 0
+	if listsProjects || !core.Administers(viewer, s.Deps.Admins) {
+		core.WriteError(w, r, apicode.AgentTokenNotFound, "you can revoke no agent token "+r.PathValue("id")+" here")
+		return model.Actor{}, false
+	}
+	return actor, true
+}
+
+func (s *server) revokeAnyAgentTokenV2(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.agentTokenRevokerV2(w, r)
+	if !ok {
+		return
+	}
+	if id, named := access.CanonicalID(r.PathValue("id")); named {
+		if revoked, err := s.revokeAgentTokenOf(r.Context(), id, actor.ID, nil, agentTokenReach{every: true}); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		} else if revoked {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	core.WriteError(w, r, apicode.AgentTokenNotFound, "you can revoke no agent token "+r.PathValue("id")+" here")
 }
 
 func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
@@ -496,7 +538,6 @@ type markStale struct {
 
 func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 
-// (markHiddenMarkTargets, by the rule withinSeenDocument and withinSeenTarget state).
 func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
 	r, err := s.markHiddenMarkTargets(r, writes)
 	if err != nil {
@@ -537,7 +578,6 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	return updated, true
 }
 
-// checks in front of it (withinSeenDocument, withinSeenTarget), so this reads nothing for it, nor
 func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
 	if r.PathValue("kind") != "" {
 		return r, nil

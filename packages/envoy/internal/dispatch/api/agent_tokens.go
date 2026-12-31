@@ -39,8 +39,8 @@ const PersonalAgentTokenPrefix = "dsp_"
 // (tokenProjects). agentTokenColumns and agentReadTokenColumns are what every statement here
 // answers of a row of each, as scanAgentToken reads it.
 const (
-	agentTokenColumns     = `id::text, name, prefix, scopes, projects, created_at, last_used_at, revoked_at, expires_at`
-	agentReadTokenColumns = `id::text, name, prefix, scopes, '{}'::text[], created_at, last_used_at, revoked_at, expires_at`
+	agentTokenColumns     = `id::text, name, prefix, scopes, projects, created_at, last_used_at, revoked_at, revoked_by, expires_at`
+	agentReadTokenColumns = `id::text, name, prefix, scopes, '{}'::text[], created_at, last_used_at, revoked_at, revoked_by, expires_at`
 )
 
 // Each statement of the mint and of a token's last use names its table in its own text and takes
@@ -560,7 +560,7 @@ func (s *server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID, reach)
+	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID, &actor.ID, reach)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -572,43 +572,51 @@ func (s *server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// revokeAgentTokenOf marks the token id names revoked, where owner holds it in the request's reach,
-// and reports whether that is so. A token revoked already keeps its first revoked_at and still counts as
-// held. The update runs in a transaction of the shared pool, so a keyed DELETE of /api/v2 marks its
-// key committed with it (markRequestKeyCommitted). Once the revoke commits it drops the token's
-// entry from the process's identity cache, so this process refuses the token at its next request;
-// another process refuses it once its own entry ends.
-func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string, reach agentTokenReach) (bool, error) {
+// revokeAgentTokenOf marks the token id names revoked by the person by, where it is in reach and owner
+// holds it, or whoever holds it where owner is nil, and reports whether that is so. A
+// token revoked already keeps its first revoked_at and revoked_by and still counts as held. The update
+// runs in a transaction of the shared pool, so a keyed DELETE of /api/v2 marks its key committed with
+// it (markRequestKeyCommitted). Once the revoke commits it drops the token's entry from the process's
+// identity cache, so this process refuses the token at its next request; another process refuses it
+// once its own entry ends.
+func (s *server) revokeAgentTokenOf(ctx context.Context, id, by string, owner *string, reach agentTokenReach) (bool, error) {
+	rule := store.OwnerManagesPersonalTokens
+	if owner == nil {
+		rule = store.OwnerRevokesAnyPersonalToken
+	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	var revoked int
-	if err := store.AsOwner(ctx, tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) error {
+	var revoked string
+	err = store.AsOwner(ctx, tx, rule, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			with writing as (
 				update agent_tokens
-				set revoked_at = coalesce(revoked_at, now())
-				where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
+				set revoked_at = coalesce(revoked_at, now()),
+				    revoked_by = case when revoked_at is null then $2 else revoked_by end
+				where id = $1 and ($3::text is null or owner = $3) and `+agentTokenInReach("$4", "$5", "$6")+`
 				returning id
 			), reading as (
 				update agent_read_tokens
-				set revoked_at = coalesce(revoked_at, now())
-				where id = $1 and owner = $2
+				set revoked_at = coalesce(revoked_at, now()),
+				    revoked_by = case when revoked_at is null then $2 else revoked_by end
+				where id = $1 and ($3::text is null or owner = $3)
 				returning id
 			)
-			select (select count(*) from writing) + (select count(*) from reading)
-		`, id, owner, reach.every, reach.own, reach.sees).Scan(&revoked)
-	}); err != nil {
-		return false, fmt.Errorf("revoke agent token: %w", err)
-	}
-	if revoked == 0 {
+			select id::text from writing union all select id::text from reading
+		`, id, by, owner, reach.every, reach.own, reach.sees).Scan(&revoked)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("revoke agent token: %w", err)
 	}
 	err = tx.Commit(ctx)
 	// A commit that failed may have landed all the same, and a drop costs only a read.
-	s.Deps.IdentityCache.ForgetToken(id)
+	s.Deps.IdentityCache.ForgetToken(revoked)
 	if err != nil {
 		return false, fmt.Errorf("revoke agent token: %w", err)
 	}
@@ -631,7 +639,7 @@ type rowScanner interface {
 
 func scanAgentToken(row rowScanner) (model.AgentToken, error) {
 	var token model.AgentToken
-	if err := row.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.Projects, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.ExpiresAt); err != nil {
+	if err := row.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.Projects, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt, &token.RevokedBy, &token.ExpiresAt); err != nil {
 		return model.AgentToken{}, fmt.Errorf("scan agent token: %w", err)
 	}
 	return token, nil

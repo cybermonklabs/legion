@@ -448,6 +448,9 @@ func (w *callerWorld) Probe(t *testing.T, mount callerMount, request *http.Reque
 	case !mount.socket:
 		route := mount.route
 		route.Handler = counter
+		if route.AuthorizeRequestKey != nil {
+			route.AuthorizeRequestKey = w.servedRoute(t, mount).AuthorizeRequestKey
+		}
 		mux.HandleFunc(mount.Name(), api.ServerRouteHandlerForTest(w.served, route))
 	case mount.pattern == core.LiveSocketPatternForTest:
 		mux.Handle(mount.Name(), api.ServerLiveSocketHandlerForTest(w.served, counter))
@@ -458,6 +461,18 @@ func (w *callerWorld) Probe(t *testing.T, mount callerMount, request *http.Reque
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
 	return callerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key), ran
+}
+
+func (w *callerWorld) servedRoute(t *testing.T, mount callerMount) core.ApiRouteForTest {
+	t.Helper()
+	routes := api.ServerRoutesForTest(w.served)
+	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
+		return route.Method == mount.method && route.Pattern == mount.pattern
+	})
+	if at < 0 {
+		t.Fatalf("the served server mounts no %s", mount.Name())
+	}
+	return routes[at]
 }
 
 func (w *callerWorld) keyless(t *testing.T, reply callerReply, key string) bool {

@@ -187,13 +187,10 @@ function readDocument(file: string): OpenApiDocument {
 }
 
 interface Contract {
-  /** The id each Ajv instance below holds the document under. */
   readonly id: keyof typeof TREE_PAIRS;
-  /** Every path under this prefix is a route of `document`. */
   readonly prefix: string;
   readonly document: OpenApiDocument;
   readonly routes: readonly { readonly route: string; readonly segments: readonly string[] }[];
-  /** The `$ref` of each schema in `document` that is an event with its display trees. */
   readonly eventRefs: ReadonlySet<string>;
 }
 
@@ -652,7 +649,6 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
   return events;
 }
 
-// The one answer that carries a credential in plaintext: a minted personal token.
 const MINTED_TOKEN = '"#/components/schemas/CreatedAgentToken"';
 
 function answersMintedToken(answer: unknown): boolean {
@@ -710,9 +706,6 @@ function checkContract(har: Har, file: string): void {
         "a public repository"
     ).toBe(false);
     if (declared[code]?.content?.["application/json"]?.schema === undefined) continue;
-    // The page dropped this request before it was answered (`status` -1), or the browser never
-    // read the body, so the recording holds no answer to check: the layout rows, which read their
-    // answers, refuse the second below.
     if (entry.response.status <= 0 || bodyUnread(entry)) continue;
     const body = entry.response.content.text ?? "";
     const mime = entry.response.content.mimeType ?? "";
@@ -779,6 +772,7 @@ const MINTED = {
   prefix: "dsp_planted",
   projects: [],
   revoked_at: null,
+  revoked_by: null,
   scopes: ["person"],
   token: "dsp_planted_0123456789abcdef",
 };
@@ -965,7 +959,6 @@ describe("every committed recording answers what the generated contract declares
     write.read.request = { ...write.read.request, method: "PATCH" };
     expect(() => checkContract(write.har, boardRow)).toThrow("reads alone of /api/v2");
 
-    // `/api/v1` records its writes; a mint under `/api/v2` already fails the reads-alone check.
     const minted = boardRecording();
     minted.har.log.entries.push(
       answered("POST", `${recordedOrigin}/api/v1/me/agent-tokens`, 201, MINTED)
@@ -979,8 +972,6 @@ describe("every committed recording answers what the generated contract declares
     const live = "http://127.0.0.1:4319";
     const write = (path: string) =>
       normalise({ log: { entries: [answered("POST", `${live}${path}`, 201, MINTED)] } }, live);
-    // `/api/v1` records its writes, so the normaliser refuses the mint; `/api/v2` records its
-    // reads alone, so the mint never reaches the refusal.
     expect(() => write("/api/v1/me/agent-tokens")).toThrow("minted token in plaintext");
     expect(write("/api/v2/me/agent-tokens").log.entries).toEqual([]);
   });

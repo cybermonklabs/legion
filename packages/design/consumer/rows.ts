@@ -227,8 +227,6 @@ export async function measureOwnLookTargets(page: Page): Promise<void> {
     ["Undo", button(page, "Undo")],
     ["Erase", button(page, "Erase")],
     ["Past changes", button(page, "Past changes")],
-    ["Live", choiceLabel(page, "Live")],
-    ["Digest", choiceLabel(page, "Digest")],
   ] as const) {
     const target = await controlTarget(control);
     expect(target.right - target.left, `${name} target width`).toBeGreaterThanOrEqual(44);

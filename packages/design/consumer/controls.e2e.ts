@@ -599,7 +599,23 @@ for (const scheme of SCHEMES) {
       for (const side of ["top", "right", "bottom", "left"]) {
         await expect(link).toHaveCSS(`border-${side}-width`, "0px");
       }
+      await expect(link).toHaveCSS("text-decoration-line", "none");
+      await link.hover();
+      await expect(link).toHaveCSS("text-decoration-line", "underline");
     }
+  });
+
+  test(`a disclosure button's triangle has a colour of its own, and another under the pointer, in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    const roles = await expectedRoles(page, scheme);
+    const disclosure = button(page, "Past changes");
+    const triangle = disclosure.locator("svg");
+    await expect(disclosure).toHaveCSS("color", roles["disclosure"] ?? "no such role");
+    await expect(triangle).toHaveCSS("color", roles["text-disabled"] ?? "no such role");
+    await disclosure.hover();
+    await expect(triangle).toHaveCSS("color", roles["text-muted"] ?? "no such role");
   });
 }
 
@@ -646,6 +662,10 @@ for (const scheme of SCHEMES) {
     for (const name of ["Merge", "Discard", "Publish", "Revert", "Rebuild"]) {
       const button = page.getByRole("button", { exact: true, name });
       await expect(button, `${name} is not held`).toHaveAttribute("aria-disabled", "true");
+      await expect(button, `${name} is drawn as faint as a held button`).toHaveCSS(
+        "opacity",
+        "0.6"
+      );
       const before = await button.evaluate(fill);
       await button.hover();
       expect(await button.evaluate(fill), `${name} in ${scheme} under the pointer`).toBe(before);
