@@ -54,7 +54,7 @@ func StartTaskRetryPastStop(ctx context.Context, pool *Pool, token claim.Token, 
 		if err := tx.QueryRow(ctx, `select stopped_start_row from claims where token = $1 for update`, string(token)).Scan(&stored); err != nil {
 			return fmt.Errorf("read the stop mark of %s that its retry starts past: %w", token, err)
 		}
-		if stored != mark {
+		if stored != mark && mark < 0 {
 			return fmt.Errorf("the store holds the stop mark %d of %s, not the mark %d its retry read: %w", stored, token, mark, supervise.ErrStopMoved)
 		}
 		if err := tx.QueryRow(ctx, `select nextval(pg_get_serial_sequence('outbox', 'id')::regclass)`).Scan(&row); err != nil {
