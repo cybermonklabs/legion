@@ -30,11 +30,14 @@ import (
 // the oldest time from which the session's rows of event_recipients, of events the reader may
 // read, can still change below ID after the read took the position, zero where none can
 // (positionQuery): the outbox's lookup path and the catch-up pass write such a row after its
-// event, with no event that an after read walks. A post's own delivery intent adds or removes its
-// item only at events that name the post, its own and an attempt's receipt (pendingIntents), so no
-// intent keeps a position unsettled. A Retry in another mode of an attempt that names no session
-// yet changes that attempt in place, with no event: a full read shows the command outcome of the
-// new mode at once, and an after read once an event names the post, as the attempt's receipt does.
+// event, with no event that an after read walks. No position waits for the third late write, the
+// row of a session whose copy the outbox kept past its record (outbox's lateCopies): it follows the
+// publication of its event, which the catch-up pass may have passed, so an after read can miss that
+// item and a full read lists it. A post's own delivery intent adds or removes its item only at
+// events that name the post, its own and an attempt's receipt (pendingIntents), so no intent keeps
+// a position unsettled. A Retry in another mode of an attempt that names no session yet changes
+// that attempt in place, with no event: a full read shows the command outcome of the new mode at
+// once, and an after read once an event names the post, as the attempt's receipt does.
 type Position struct {
 	ID        int64
 	CreatedAt time.Time

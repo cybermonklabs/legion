@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -294,6 +295,115 @@ func TestACopyOfAnEventThatAnEarlierHolderPublishedFirstNamesItsSession(t *testi
 	scene.requireNamedOnce(t, written)
 	if kept := scene.lateKept(); kept != 0 {
 		t.Errorf("%d copies are still kept, want none", kept)
+	}
+}
+
+func (s *laneScene) listedToTheReader(t *testing.T) []string {
+	t.Helper()
+	items, err := sessionanswers.List(t.Context(), s.database.Pool, *model.ServerViewer, laneReader, time.Now().Add(-time.Hour), false)
+	if err != nil {
+		t.Fatalf("read the session's answers: %v", err)
+	}
+	listed := make([]string, len(items))
+	for index, item := range items {
+		listed[index] = item.ID
+	}
+	slices.Sort(listed)
+	return listed
+}
+
+func (s *laneScene) catchUpTheRecipients(t *testing.T) {
+	t.Helper()
+	if _, err := s.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+		t.Fatalf("catch up the recipients: %v", err)
+	}
+}
+
+func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	var run *laneScan
+	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
+	var copied []string
+	for _, event := range written {
+		comment, _ := commentOf(event)
+		copied = append(copied, comment.ID)
+		if _, err := scene.database.Pool.Exec(t.Context(), `
+			insert into comments (id, issue_key, author, body) values ($1, 'T-1', '{"kind":"user","id":"alice"}', $2)
+		`, comment.ID, comment.Body); err != nil {
+			t.Fatalf("write the comment of event %d: %v", event.ID, err)
+		}
+	}
+	scene.takeTheRouteAway(t)
+	lapseHold(t, scene.database, scene.outbox.instance)
+	next, hold := scene.successorOffTheProxy(t)
+	next.publishAsTheNextHolder(t, hold, written)
+	storetest.WaitPastTheCatchUpMargin(t, scene.database, *publishedAt(t, scene.database, written[len(written)-1].ID))
+	scene.catchUpTheRecipients(t)
+	if listed := scene.listedToTheReader(t); len(listed) != 0 {
+		t.Fatalf("setup: before its late copies are recorded the session's answers list %v, want none", listed)
+	}
+	answer()
+	scene.requireFenced(t, run)
+	scene.recordLate(t)
+	scene.catchUpTheRecipients(t)
+	if listed := scene.listedToTheReader(t); !slices.Equal(listed, copied) {
+		t.Errorf("the session's answers list %v, want the comments whose copies it got, %v", listed, copied)
+	}
+}
+
+func TestALateCopyLeavesOneRowOfAPersonsWordsWhereItsWriteRecordedNone(t *testing.T) {
+	t.Parallel()
+	database, broker := storetest.Open(t), events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	deps := New(Deps{Store: database}).deps
+	atCommit := storetest.RecipientRow{Kind: model.RecipientKindRole, Addressee: "reviewer", Reason: model.RecipientReasonRoute, Place: 1}
+	atCommitStored := atCommit
+	atCommitStored.PersonWords, atCommitStored.AtCommit = true, true
+	late := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: laneReader, Reason: model.RecipientReasonFollower, Place: 2, PersonWords: true, FollowsThread: true}
+	for index, row := range []struct {
+		name            string
+		byAgent, marked bool
+		times           int
+		want            []storetest.RecipientRow
+	}{
+		{name: "a person's comment", times: 1, want: []storetest.RecipientRow{late}},
+		{name: "a person's comment, of which two processes hold a late copy", times: 2, want: []storetest.RecipientRow{late}},
+		{name: "a person's comment whose write recorded its recipients", marked: true, times: 1, want: []storetest.RecipientRow{atCommitStored}},
+		{name: "an agent's comment", byAgent: true, times: 1},
+	} {
+		comment := copiedComment(index + 1)
+		if row.byAgent {
+			comment.Actor = model.Actor{Kind: "session", ID: "lane-writer"}
+		}
+		event := appendEvent(t, database, broker, comment)
+		if row.marked {
+			storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{atCommit})
+		}
+		for range row.times {
+			if _, err := database.Pool.Exec(t.Context(), `update events set published_at = now(), published_destinations = '{}' where id = $1`, event.ID); err != nil {
+				t.Fatalf("%s: publish the event: %v", row.name, err)
+			}
+			sent := &batchEvent{
+				pendingEvent: pendingEvent{event: event, marked: row.marked},
+				destinationsOf: []destination{
+					{subject: contracts.RoleSubject("T", "reviewer"), role: "reviewer", reason: model.RecipientReasonRoute},
+					{subject: laneReaderSubject(), reason: model.RecipientReasonFollower, followsThread: true},
+				},
+				outcome: outcome{reached: []string{laneReaderSubject()}},
+			}
+			sent.outcome.recipients = deps.lookupPathRecipients(sent)
+			deps.late.keep([]*batchEvent{sent}, false, nil)
+			if err := deps.late.record(t.Context()); err != nil {
+				t.Fatalf("%s: record the late copy: %v", row.name, err)
+			}
+			if _, _, reached := eventState(t, database, event.ID); !slices.Equal(reached, []string{laneReaderSubject()}) {
+				t.Errorf("%s: the event names %v, want the session", row.name, reached)
+			}
+		}
+		if got := storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID]; !slices.Equal(got, row.want) {
+			t.Errorf("%s: the event has the rows %+v, want %+v", row.name, got, row.want)
+		}
 	}
 }
 
