@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerValueCheck struct {
@@ -49,6 +50,13 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
 
 const callerAgentMark = "PUT /api/v1/me/agents/{session_id}/state"
+
+func takeBackFilledPairs(t *testing.T, w *callerWorld) {
+	t.Helper()
+	testcleanup.Add(t, func() {
+		apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
+	})
+}
 
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
@@ -138,7 +146,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.SearchRecordNotYours, check: "the opened hit of a search record (search_opened_hits.go)",
 		value: "the search record the path names", why: "only the caller who searched writes its opened hits, which the stored record says",
-		witness: callerMounted{mount: "POST /api/v2/search-records/{id}/opened-hits"},
+		witness: callerMounted{server: callerServer{public: true}, mount: "POST /api/v2/search-records/{id}/opened-hits"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			search, hit := v.ownSearch(t)
 			send := v.built.send.rekeyed()
@@ -408,7 +416,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 	{code: apicode.BrowserSignInRequired, check: "the handler's check of the deployment's sign-in (github_account.go)",
 		why:     "the browser rule admits any person at a browser, and the handler alone reads whether the deployment's sign-in holds a verified principal for that browser",
-		mounts:  []string{"GET /api/v1/me/github-account", "DELETE /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},
+		mounts:  []string{"GET /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},
 		witness: callerMounted{mount: "GET /api/v2/me/github-account"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			var person model.Actor

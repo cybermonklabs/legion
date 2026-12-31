@@ -101,6 +101,22 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		}
 		calls = append(calls, apitest.SightCall{Target: path + "?" + query, Sent: values})
 	}
+	if strings.HasSuffix(route.Pattern, "/reference-reads") && route.Version == core.ApiV2ForTest {
+		for _, single := range []struct{ read, value string }{
+			{"/api/v2/asks/", of.Ask},
+			{"/api/v2/asks?source=ask:", of.Ask},
+			{"/api/v2/comments/", of.Comment},
+			{"/api/v2/issues/", of.Issue},
+			{"/api/v2/messages/", of.Message},
+			{"/api/v2/projects/" + of.Key + "/architecture", ""},
+			{"/api/v2/projects/" + of.Key + "/artifacts?issue=none&slug=", f.Lookup(`select slug from artifacts where id = $1::uuid`, of.Document)},
+			{"/api/v2/reference-targets?ref=dispatch://", of.Issue},
+			{"/api/v2/references?to=dispatch://", of.Issue},
+		} {
+			read := single.read + single.value
+			calls = append(calls, apitest.SightCall{Target: path + "?" + url.Values{"read": {read}}.Encode(), Sent: []string{read, single.value}})
+		}
+	}
 	if route.ProjectOf == core.ProjectPathArtifactForTest && of.Key == apitest.SightHidden && f.HiddenFile != "" && strings.Contains(path, of.Document) {
 		file := strings.Replace(path, of.Document, f.HiddenFile, 1)
 		values := sent(path)
@@ -144,6 +160,8 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	now := time.Now().UTC().Truncate(time.Second)
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
 	switch pattern := route.Pattern; {
+	case pattern == "/api/v1/issues/resolve":
+		return []string{url.Values{"ref": {of.Issue}}.Encode()}
 	case pattern == "/api/v1/near-copy-checks":
 		return []string{"project=" + of.Key}
 	case strings.HasSuffix(pattern, "/changes"):
