@@ -34,8 +34,6 @@ var (
 	errSideNotKnown    = errors.New("which path serves the session is not known now")
 )
 
-// sessionAsked is what a registration at hand says of its session's path. The zero sessionAsked is one
-// without a token for the session.
 type sessionAsked struct {
 	told        sessionpath.Told
 	install     string
@@ -126,8 +124,6 @@ func readTransfers(client *bus.Client, edge bool) bus.JetStreamAPI {
 	return bus.TransferReads(client)
 }
 
-// prepareFor is the consumer of a registration by the side that serves its session. At a side that is not
-// known it is the one that stands, and only for a registration that asks for nothing new.
 func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessionID string, topics, filter []string, startSeq, kept uint64, wasStopped bool, asked sessionAsked) (bus.SessionConsumerStart, *bus.SessionConsumerCreate, error) {
 	side := m.askSide(ctx, sessionID, &asked.told)
 	switch side.Side {
