@@ -329,6 +329,34 @@ export class Rusher extends ListLibrary {
   }
 }
 
+export const waiting = (until: (older: number, newer: number) => number): typeof ListLibrary =>
+  class extends ListLibrary {
+    readonly #ends = new Map<string, number>();
+    readonly #holds = new Map<string, number>();
+
+    override answer(...[call, answer, saving, now]: Answered): void {
+      super.answer(call, answer, saving, now);
+      if (typeof answer !== "object" || answer.status !== "stored") return;
+      const { topics, retry_after_ms } = answer.later ?? { topics: [], retry_after_ms: 0 };
+      const newer = now + Math.max(1_000, retry_after_ms) * 1.25;
+      for (const topic of topics) {
+        const older = this.#ends.get(topic) ?? now;
+        if (older > now) this.#holds.set(topic, until(older, newer));
+        this.#ends.set(topic, newer);
+      }
+    }
+
+    override offers(isAgain: boolean, now: number): ListCall | undefined {
+      const call = super.offers(isAgain, now);
+      const isHeld = call?.changes.some(({ topic }) => now < (this.#holds.get(topic) ?? now));
+      return isHeld ? undefined : call;
+    }
+
+    override sends(isAgain: boolean, now: number): ListCall | undefined {
+      return this.offers(isAgain, now) === undefined ? undefined : super.sends(isAgain, now);
+    }
+  };
+
 export const withoutStay = (answer: Answer): Answer => {
   if (typeof answer !== "object") return answer;
   if (answer.status === "no_list") return { status: "no_list", last_write: answer.last_write };

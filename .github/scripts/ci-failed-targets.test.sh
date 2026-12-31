@@ -878,7 +878,7 @@ class BazelBudget(unittest.TestCase):
                  for phases, stopped, expected in (
                      (('build', 'test'), 'build', 'with no tests judged'),
                      (self.PULL_REQUEST, 'test-build', 'with no tests judged'),
-                     (self.PULL_REQUEST, 'test', None),
+                     (self.PULL_REQUEST, 'test', 'while the tests ran'),
                      (self.PULL_REQUEST, 'build', 'after the tests had ended'))
                  for behavior in (('term', 124, 5), ('kill', 137, 10))]
         with ThreadPoolExecutor(len(stops)) as pool:
