@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -354,10 +355,12 @@ func TestANewerRequiredStatusInAChecksRecordDropsTheReadinessHeadChecks(t *testi
 
 // TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords: deploy is a required
 // commit status that no rule pins to an App, and #7's readiness head checks show it passing as
-// GitHub created it at 09:04. The legacy record and the event view of h1 each hold a deploy status.
-// The head checks are behind only where they miss the newest deploy status of the two records.
-// Where both records hold one that GitHub created at the same time, GitHub orders the two by an id
-// that the records drop, so the head checks may show the state of either.
+// GitHub created it at 09:04. The legacy record and the event view of h1 each can hold a deploy
+// status. The head checks are behind where they miss the newest deploy status of the two records.
+// Where both records hold one that GitHub created at the same time, the event view's status counts:
+// the event store orders such statuses by GitHub's id (cievidence), which the legacy record does
+// not keep. So an event failure at 09:04 makes a passing deploy at 09:04 stale, whatever the legacy
+// record holds, and an event success at 09:04 is not behind a legacy failure at 09:04.
 func TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords(t *testing.T) {
 	t.Parallel()
 	shown := time.Date(2026, 12, 20, 9, 4, 0, 0, time.UTC)
@@ -373,9 +376,11 @@ func TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords(t *te
 		notBehind     bool
 	}{
 		{"a legacy failure and an event success both at 09:04", status{"failure", shown}, status{"success", shown}, true},
+		{"a legacy success and an event failure both at 09:04", status{"success", shown}, status{"failure", shown}, false},
 		{"an older legacy failure and an event success at 09:04", status{"failure", shown.Add(-time.Minute)}, status{"success", shown}, true},
 		{"a newer legacy failure", status{"failure", shown.Add(time.Minute)}, status{"success", shown}, false},
-		{"only failed states at 09:04", status{"failure", shown}, status{"error", shown}, false},
+		{"a legacy failure at 09:04 and no event status", status{"failure", shown}, status{}, false},
+		{"a legacy success at 09:04 and no event status", status{"success", shown}, status{}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -384,12 +389,128 @@ func TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			view, err := json.Marshal(cievents.WindowChecks{Statuses: []cievents.WindowStatus{{Context: "deploy", State: row.event.state, CreatedAt: row.event.at}}})
+			var statuses []cievents.WindowStatus
+			if row.event.state != "" {
+				statuses = []cievents.WindowStatus{{Context: "deploy", State: row.event.state, CreatedAt: row.event.at}}
+			}
+			view, err := json.Marshal(cievents.WindowChecks{Statuses: statuses})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got := readinessChecksNotBehind(checks, rules, windowCheckRecords{settlement: settlement, view: view}); got != row.notBehind {
 				t.Errorf("head checks showing deploy SUCCESS at 09:04 beside %s: not behind = %t, want %t", row.name, got, row.notBehind)
+			}
+		})
+	}
+}
+
+// TestACensusWaitsForAChecksWriterOfANewHead: #7's facts row names h0, an older head that the
+// window read, and holds no readiness observation. A route records a newer ci-ok run of h1 and is
+// held at its commit (a deferred trigger waits for a lock the test holds). Then a readiness census
+// of h1 stores an observation whose head checks show ci-ok run 1, as storeReadinessSubject does: it
+// reads the versions of h1's checks rows, locks the facts row, and writes only where those versions
+// are unchanged. The census then waits for the route, finds the newer checks, and stores nothing.
+// Fails when the route leaves the facts row unlocked: the census then stores its observation before
+// the route commits, and the route's readiness check, which ran before that, cannot drop it.
+func TestACensusWaitsForAChecksWriterOfANewHead(t *testing.T) {
+	t.Parallel()
+	for _, route := range windowChecksRoutes() {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "h1", HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'h0')`); err != nil {
+				t.Fatal(err)
+			}
+			event, legacy := windowNewerChecksRecords(t, true)
+			write := route.prepare(t, pool, event, legacy)
+			observation := windowObservationOf(t, "h1")
+			gate, err := pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(gate.Release)
+			gatePID := gate.Conn().PgConn().PID()
+			if _, err := gate.Exec(ctx, `select pg_advisory_lock(7107)`); err != nil {
+				t.Fatal(err)
+			}
+			release := sync.OnceFunc(func() {
+				if _, err := gate.Exec(context.Background(), `select pg_advisory_unlock(7107)`); err != nil {
+					t.Error(err)
+				}
+			})
+			t.Cleanup(release)
+			if _, err := pool.Exec(ctx, `
+				create function hold_checks_commit() returns trigger language plpgsql as $$
+				begin
+					perform pg_advisory_xact_lock(7107);
+					return null;
+				end;
+				$$;
+				create constraint trigger hold_checks_commit after insert or update on pull_request_window_checks
+					deferrable initially deferred for each row when (not new.unread) execute function hold_checks_commit();
+				create constraint trigger hold_checks_commit after insert or update on pull_request_event_window_checks
+					deferrable initially deferred for each row when (not new.unread) execute function hold_checks_commit();`); err != nil {
+				t.Fatal(err)
+			}
+			one, routePID := windowChecksConnection(t, pool, nil)
+			routeDone := make(chan struct{})
+			var writeErr error
+			go func() {
+				defer close(routeDone)
+				writeErr = write(ctx, one)
+			}()
+			if state := waitForWindowChecksBackend(t, pool, routePID, gatePID, routeDone, nil); state.Finished {
+				t.Fatalf("control: %s ended without waiting at its commit: %v", route.name, writeErr)
+			}
+			census, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rollbackOnItsOwnContext(ctx, census)
+			censusPID := census.Conn().PgConn().PID()
+			var legacyVersion, viewVersion *int64
+			if err := census.QueryRow(ctx, `select
+				(select version from pull_request_window_checks where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'),
+				(select version from pull_request_event_window_checks where repo = 'acme/widgets' and number = 7 and head_sha = 'h1')`).
+				Scan(&legacyVersion, &viewVersion); err != nil {
+				t.Fatal(err)
+			}
+			censusDone := make(chan struct{})
+			var stored int64
+			var censusErr error
+			go func() {
+				defer close(censusDone)
+				if _, censusErr = census.Exec(ctx, `select from pull_request_window_facts where repo = 'acme/widgets' and number = 7 for update`); censusErr != nil {
+					return
+				}
+				tag, err := census.Exec(ctx, `update pull_request_window_facts set github_readiness = $1
+					where repo = 'acme/widgets' and number = 7
+					and (select version from pull_request_window_checks where repo = 'acme/widgets' and number = 7 and head_sha = 'h1') is not distinct from $2
+					and (select version from pull_request_event_window_checks where repo = 'acme/widgets' and number = 7 and head_sha = 'h1') is not distinct from $3`,
+					observation, legacyVersion, viewVersion)
+				if censusErr = err; err == nil {
+					stored, censusErr = tag.RowsAffected(), census.Commit(ctx)
+				}
+			}()
+			censusState := waitForWindowChecksBackend(t, pool, censusPID, routePID, censusDone, nil)
+			release()
+			testwait.Receive(t, "the route's write", routeDone)
+			testwait.Receive(t, "the census", censusDone)
+			if writeErr != nil {
+				t.Fatalf("%s: %v", route.name, writeErr)
+			}
+			if censusErr != nil {
+				t.Fatalf("census: %v", censusErr)
+			}
+			if runs := checksRowsOfSeven(t, ctx, pool); runs != 1 {
+				t.Fatalf("control: %s left %d checks rows of #7 at h1, want 1", route.name, runs)
+			}
+			if checks, _ := readinessOfSeven(t, ctx, pool); checks {
+				t.Errorf("%s, held at its commit while a census of h1 stored an observation (the census waited for it: %t, stored %d rows), left the census's stale head checks readable; want none",
+					route.name, !censusState.Finished, stored)
 			}
 		})
 	}
