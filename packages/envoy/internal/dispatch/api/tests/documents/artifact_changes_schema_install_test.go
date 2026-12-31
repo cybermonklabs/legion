@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -31,7 +31,7 @@ func TestAHistoryPreviewAnInstallOvertakesComparesUnderOneSchema(t *testing.T) {
 	before := versions.Stored{Text: ":::callout{#c1}\nInside the callout.\n:::\n\nA paragraph.\n"}
 	after := versions.Stored{Text: ":::callout{#c1}\nInside the callout.\n:::\n\nA paragraph, changed.\n"}
 	installed := false
-	changes, err := api.CompareVersionsForTest(before, after, func(int) {
+	changes, err := documents.CompareVersionsForTest(before, after, func(int) {
 		if !installed {
 			installed = true
 			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
@@ -42,7 +42,7 @@ func TestAHistoryPreviewAnInstallOvertakesComparesUnderOneSchema(t *testing.T) {
 	if err != nil || !installed {
 		t.Fatalf("the preview an install overtook answered %v, installed %t", err, installed)
 	}
-	want, err := api.CompareVersionsForTest(before, after, nil)
+	want, err := documents.CompareVersionsForTest(before, after, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

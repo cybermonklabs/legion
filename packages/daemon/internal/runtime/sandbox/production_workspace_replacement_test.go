@@ -35,7 +35,7 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 			g := supersededIssue(t, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = taken.record }))
 			g.connectRunning(otherToken, 1)
 			g.eventually("the old reviewer's launcher to report its child", func() bool {
-				state, connected := g.r.launchers.state(otherToken, oldPod)
+				state, connected := g.r.launchers.State(otherToken, oldPod)
 				return connected && state.Child != nil && state.Child.Generation == 1
 			})
 			prior, err := g.r.launcherWorkspaceRead(g.ctx, testTree, oldPod, nil)
@@ -82,7 +82,7 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 			if pod := g.r.storedPod(SandboxName(worker)); pod == nil || string(pod.UID) != oldPod {
 				t.Fatalf("the live reviewer Pod %s no longer stands after production startup: %+v", oldPod, pod)
 			}
-			if state, connected := g.r.launchers.state(otherToken, oldPod); !connected || state.Child == nil || state.Child.Generation != 1 {
+			if state, connected := g.r.launchers.State(otherToken, oldPod); !connected || state.Child == nil || state.Child.Generation != 1 {
 				t.Fatalf("the reviewer lost its running child in Pod %s: %+v, connected=%t", oldPod, state, connected)
 			}
 			drift, err := g.r.IssuePodDrift(g.ctx, testTree, oldPod, []claim.Role{claim.RoleReviewer})
