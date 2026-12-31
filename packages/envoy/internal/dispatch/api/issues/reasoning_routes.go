@@ -101,8 +101,8 @@ func (lens *lensInvoked) shape(reader *texttrees.Reader) {
 }
 
 func (lens *lensInvoked) nodes() (live, gone []string) {
-	nodes := make([]string, 0, 4+2*len(lens.Findings))
-	nodes = append(nodes, lens.Address, refs.StoreRef(graphstore.KindLensKind, lens.Kind), lens.On)
+	nodes := make([]string, 0, 3+2*len(lens.Findings))
+	nodes = append(nodes, lens.Address, lens.On)
 	if lens.TriggeredBy != nil {
 		nodes = append(nodes, *lens.TriggeredBy)
 	}

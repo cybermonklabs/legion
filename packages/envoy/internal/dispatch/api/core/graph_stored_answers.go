@@ -18,10 +18,11 @@ var storedGoneNodeVisibleQuery = sync.OnceValue(func() string {
 // WithholdsStoredGraphNodes is the WithholdsStoredSuccess of a route whose success names nodes of
 // the graph. nodes reads their addresses off a kept success: live, the nodes the answer names as
 // they stood, and gone, the nodes the write itself took to gone. A repeat gives its caller no more
-// than a fresh read would, so the kept success is withheld from a caller to whom a fresh read
-// (refs.Nodes, one read for each kind) answers any live node as missing, whether it is hidden from
-// that caller, gone or stale, and from a caller whose author a gone node's visibility does not
-// admit. An address that names no node is the server's own fault, and an error.
+// than a fresh read would, so the kept success is withheld where a fresh read for the caller
+// (refs.Nodes, one read for each kind, recorded results among them) answers any live node as
+// missing, whether it is hidden from that caller, gone, stale or no node at all, and where a gone
+// node is no node or its visibility does not admit the caller's author. An address that does not
+// decode is the server's own fault, and an error.
 func WithholdsStoredGraphNodes[T any](nodes func(*T) (live, gone []string)) func(*Server, *http.Request, []byte) (bool, error) {
 	return func(s *Server, r *http.Request, stored []byte) (bool, error) {
 		var answer T
@@ -38,7 +39,7 @@ func (s *Server) storedGraphNodesUnread(r *http.Request, live, gone []string) (b
 	if !ok {
 		return false, ErrNoAdmittedCaller
 	}
-	ctx := asof.WithoutCut(r.Context())
+	ctx := refs.WithResultNodes(asof.WithoutCut(r.Context()))
 	reader, err := s.GraphReader(ctx, caller)
 	if err != nil {
 		return false, err

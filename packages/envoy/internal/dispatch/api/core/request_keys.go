@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -397,16 +398,22 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 	}
 }
 
+// AnsweredAgent is whether caller is the agent that the kept answer went to: the one that the answer's writer mark
+// names, or, where the answer holds no mark, the session that the request charged.
+func (held HeldRequestKey) AnsweredAgent(caller model.Actor) bool {
+	writer := access.WriterMark(caller)
+	return writer != "" && (writer == held.Writer || held.Writer == "" && writer == "session "+held.ChargedSession)
+}
+
+// ReplayStoredAnswer answers a repeat with its kept answer. On a route that declares WithholdsStoredSuccess, a kept
+// success goes only to a caller who may read now each node of the graph that it names, and a kept refusal only to
+// the agent that got it and to its person at their own sign-in; any other caller gets ANSWER_NOT_KEPT at the kept
+// status.
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
-	withheld := false
-	if held.Kept && !ended && route.withholdsStoredSuccess != nil && held.Succeeded() {
-		var err error
-		if withheld, err = route.withholdsStoredSuccess(r, held.Response); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if held.Kept && !ended && route.withholdsStoredSuccess != nil && s.withheldKeptAnswer(w, r, route, held) {
+		return
 	}
-	if held.Kept && !ended && !withheld {
+	if held.Kept && !ended {
 		if route.JudgesStoredSuccess(held) && !route.authorizeStoredSuccess(w, r, held.Response) {
 			return
 		}
@@ -462,13 +469,30 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		return
 	}
 	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", KeyedAnswerKept)
-	switch {
-	case ended:
+	if ended {
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
-	case withheld:
-		cause = "it names a node of the graph that the caller may not read now"
 	}
 	s.RefuseAnswerNotKept(w, r, route, held, cause)
+}
+
+func (s *Server) withheldKeptAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey) bool {
+	if !held.Succeeded() {
+		if caller, _, admitted := AdmittedCallerOf(r); admitted && (access.AtOwnSignIn(caller) || held.AnsweredAgent(caller)) {
+			return false
+		}
+		s.RefuseAnswerSaying(w, r, route, held, fmt.Sprintf("Dispatch refused this request with %d, and gives that refusal back only to the agent that got it "+
+			"and to its person at their own sign-in: the request wrote nothing, so it may be sent again under a new %s", *held.Status, contracts.IdempotencyKeyHeader))
+		return true
+	}
+	withheld, err := route.withholdsStoredSuccess(r, held.Response)
+	switch {
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	case withheld:
+		s.RefuseAnswerSaying(w, r, route, held, fmt.Sprintf(
+			"Dispatch ran this request and answered %d, but that answer is not replayed, since it names a node of the graph that the caller may not read now", *held.Status))
+	}
+	return err != nil || withheld
 }
 
 // RefuseAnswerNotKept answers a repeat whose first answer isn't given back, for cause, and says whether the request
