@@ -21,6 +21,9 @@ const (
 	hiddenResultsRepo = "acme/widgets"
 	hiddenResultRun   = "bash hidden-child-run.sh"
 	shownResultRun    = "bash shown-parent-run.sh"
+
+	hiddenSupersession = `insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by)
+		values ($1, $2, 'The gateway was repaired.', '{"branch":"main","environment":"old"}', '{"branch":"main","environment":"new"}', '{"kind":"user","id":"alice"}')`
 )
 
 type hiddenResults struct {
@@ -45,7 +48,9 @@ func newHiddenResults(t *testing.T, options testserver.TestServerOptions) *hidde
 		results.parent = file(apitest.SightSeen, "Holds the checks", "")
 		results.child = file(apitest.SightHidden, "Runs the checks", results.parent)
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+results.parent, "verification.md",
-			apitest.CheckStatesBlock("both", "", "Both issues run this one.")+apitest.CheckStatesBlock("hidden", "", "The child alone runs this one."))
+			apitest.CheckStatesBlock("both", "", "Both issues run this one.")+apitest.CheckStatesBlock("hidden", "", "The child alone runs this one.")+
+				apitest.CheckStatesBlock("trunk", `when="default_branch"`, "Both issues run this one on the trunk.")+
+				apitest.CheckStatesBlock("hidden-trunk", `when="default_branch"`, "The child alone runs this one on the trunk."))
 	})
 	apitest.WriteHeadOf(t, rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PrEventOf("opened", apitest.FormerA, 0))
 	return results
@@ -53,8 +58,13 @@ func newHiddenResults(t *testing.T, options testserver.TestServerOptions) *hidde
 
 func (results *hiddenResults) record(t *testing.T, issue, check, run string) displaymodel.CheckResult {
 	t.Helper()
+	return results.recordAt(t, issue, check, run, apitest.FormerA)
+}
+
+func (results *hiddenResults) recordAt(t *testing.T, issue, check, run, commit string) displaymodel.CheckResult {
+	t.Helper()
 	return apitest.RecordBranchResultAsPerson(t, results.Rig.Handler, issue, "alice", apitest.ResultBody(
-		"dispatch://"+results.parent+"/artifact/verification-md#b-"+check, "pass", apitest.FormerA, map[string]any{"role": "", "run": run, "run_branch": "main", "surface": "cli"}))
+		"dispatch://"+results.parent+"/artifact/verification-md#b-"+check, "pass", commit, map[string]any{"role": "", "run": run, "run_branch": "main", "surface": "cli"}))
 }
 
 const agentNamingSeen = "a member's agent whose token names SEEN alone"
@@ -102,10 +112,7 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 	shown := results.record(t, results.parent, "both", shownResultRun)
 	hidden := results.record(t, results.child, "both", hiddenResultRun)
 	alone := results.record(t, results.child, "hidden", hiddenResultRun)
-	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", `
-		insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by)
-		values ($1, $2, 'The gateway was repaired.', '{"branch":"main","environment":"old"}', '{"branch":"main","environment":"new"}', '{"kind":"user","id":"alice"}')`,
-		shown.ID, hidden.ID)
+	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
 	for _, path := range []string{
 		"/api/v1/issues/" + results.parent + "/results", "/api/v1/issues/" + results.parent + "/results?results=standing",
 		"/api/v1/issues/" + results.parent + "/results?check=both&at=" + apitest.FormerA, "/api/v2/issues/" + results.parent + "/checks",
@@ -127,14 +134,98 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 			if ids := resultIDs(seen["both"]); !slices.Equal(ids, []string{shown.ID}) {
 				t.Errorf("GET %s answers %s the results %v, want %s alone", path, reader, ids, shown.ID)
 			}
-			for block, check := range seen {
-				whole := every[block]
+			for _, block := range []string{"both", "hidden"} {
+				check, asked := seen[block]
+				if !asked {
+					continue
+				}
+				whole, evidence := every[block], []string{}
+				if block == "both" {
+					evidence = []string{shown.ID}
+				}
+				named := []string{}
+				for _, subject := range append(check.PassStands.Subjects, model.PassStandsSubject{NoRole: check.PassStands.NoRole, Results: check.PassStands.Results}) {
+					named = append(named, subject.Results...)
+					if subject.NoRole != (block == "both") {
+						t.Errorf("GET %s answers %s that a person's pass stands for %s: %t, want it from the results shown alone: %+v", path, reader, block, subject.NoRole, check.PassStands)
+					}
+				}
+				if slices.Sort(named); !slices.Equal(slices.Compact(named), evidence) || (check.PassStands.Commit != "") != (len(check.PassStands.Results) != 0) {
+					t.Errorf("GET %s answers %s the evidence %v of %s, want %v and a commit beside a named result alone: %+v", path, reader, named, block, evidence, check.PassStands)
+				}
 				if check.PassStands.Answer != whole.PassStands.Answer || check.PassStands.Answer != model.PassStandsYes {
 					t.Errorf("GET %s answers %s that %s stands %q, a member %q, want yes for both", path, reader, block, check.PassStands.Answer, whole.PassStands.Answer)
 				}
 				if check.ResultCount != nil && *check.ResultCount != len(check.Results) {
 					t.Errorf("GET %s counts %d results of %s to %s and shows %d", path, *check.ResultCount, block, reader, len(check.Results))
 				}
+			}
+		}
+	}
+}
+
+func TestAHiddenPassGivesItsAnswerAndNoEvidence(t *testing.T) {
+	t.Parallel()
+	options, github := testserver.AfterMergeGitHubOptions(t, nil)
+	results := newHiddenResults(t, options)
+	github.Carry("main", apitest.FormerA, apitest.FormerB)
+	testserver.SetDefaultRepository(t, results.Rig.Handler, apitest.SightSeen, hiddenResultsRepo)
+	results.record(t, results.parent, "both", shownResultRun)
+	shown := results.record(t, results.parent, "trunk", shownResultRun)
+	apitest.WriteHeadOf(t, results.Rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	hidden := map[string]string{}
+	for _, check := range []string{"both", "trunk", "hidden-trunk"} {
+		hidden[check] = results.recordAt(t, results.child, check, hiddenResultRun, apitest.FormerB).ID
+	}
+	path := "/api/v2/issues/" + results.parent + "/checks"
+	every, _ := results.checks(t, path, apitest.SightControl)
+	for check, id := range hidden {
+		stands := every[check].PassStands
+		named := slices.Clone(stands.Results)
+		for _, subject := range stands.Subjects {
+			named = append(named, subject.Results...)
+		}
+		if stands.Answer != model.PassStandsYes || !stands.NoRole || !slices.Contains(named, id) || check != "both" && stands.Commit != apitest.FormerB {
+			t.Fatalf("a member of HIDDEN reads %+v for %s, want its pass by %s", stands, check, id)
+		}
+	}
+	for _, reader := range []string{apitest.SightOutsider, agentNamingSeen} {
+		seen, body := results.checks(t, path, reader)
+		for _, id := range hidden {
+			if strings.Contains(body, id) {
+				t.Errorf("GET %s names the hidden result %s to %s", path, id, reader)
+			}
+		}
+		for check, want := range map[string]displaymodel.CheckPassStands{
+			"both": {}, "hidden-trunk": {}, "trunk": {NoRole: true, Results: []string{shown.ID}, Commit: apitest.FormerA},
+		} {
+			got := seen[check].PassStands
+			evidence := displaymodel.CheckPassStands{Roles: got.Roles, NoRole: got.NoRole, Results: got.Results, Commit: got.Commit}
+			if got.Answer != model.PassStandsYes || len(got.Roles) != 0 || got.NoRole != want.NoRole || got.Commit != want.Commit || !slices.Equal(got.Results, want.Results) {
+				t.Errorf("%s reads that %s stands %q by %+v, want yes by %+v", reader, check, got.Answer, evidence, want)
+			}
+			for _, subject := range got.Subjects {
+				if subject.Answer != model.PassStandsYes || len(subject.Roles) != 0 || subject.NoRole || len(subject.Results) != 0 {
+					t.Errorf("%s reads that %s stands at %s by %+v, want yes and no evidence", reader, check, subject.Basis.Commit, subject)
+				}
+			}
+		}
+	}
+}
+
+func TestTheAnswerOfARetractionNamesNoHiddenEarlierResult(t *testing.T) {
+	t.Parallel()
+	results := newHiddenResults(t, testserver.TestServerOptions{})
+	hidden := results.record(t, results.child, "both", hiddenResultRun)
+	for reader, names := range map[string]bool{apitest.SightControl: true, apitest.SightOutsider: false} {
+		shown := results.record(t, results.parent, "both", shownResultRun)
+		apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
+		answer := apitest.DispatchRequest(t, results.Rig.Handler, http.MethodPut, "/api/v2/results/"+shown.ID+"/state",
+			map[string]any{"state": "retracted", "reason": "It ran on the wrong host."}, reader)
+		apitest.RequireTaken(t, "retract the shown result as "+reader, answer, http.StatusOK)
+		for _, said := range []string{hidden.ID, "The gateway was repaired.", "supersession"} {
+			if strings.Contains(answer.Body.String(), said) != names {
+				t.Errorf("the retraction by %s names %q: %t, want %t: %s", reader, said, !names, names, answer.Body)
 			}
 		}
 	}

@@ -592,7 +592,6 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		NoComparisons: len(comparisons) == 1,
 		Check:         query.Get("check"),
 		QueueWriters:  true,
-		ForReader:     true,
 	}
 	if at != core.NoCommitNamed && !commitid.Valid(at) {
 		core.WriteError(w, r, apicode.InvalidQuery,
@@ -618,7 +617,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *core.CiGate, trees *texttrees.Reader) (core.IssueCheckResults, *core.ComparisonReader, error) {
-	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, core.ResultsView{})
+	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, core.ResultsView{EveryResult: true})
 }
 
 func resultRunBranch(run, reported string) (string, error) {

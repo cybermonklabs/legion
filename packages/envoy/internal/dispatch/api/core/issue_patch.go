@@ -266,7 +266,7 @@ type issueWriteRead struct {
 	assignee                      *string
 	assigneeProvided              bool
 	parent                        *string
-	parentProvided                bool
+	parentNamed, parentProvided   bool
 	components                    *componentsInput
 	componentsProvided            bool
 	repo, dueDate                 *string
@@ -276,14 +276,6 @@ type issueWriteRead struct {
 	targets                       IssueWaitsInput
 	closes                        bool
 	fold                          *issueFold
-}
-
-func seesParentOf(ctx context.Context, q Queryer, key string) (bool, error) {
-	var parent *string
-	if err := q.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
-	return parent == nil || IssueKeySeen(ctx)(*parent), nil
 }
 
 func (read issueWriteRead) p0() p0Write {
@@ -378,7 +370,7 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 	if read.assignee, read.assigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, call.Key); err != nil {
 		return issueWriteRead{}, err
 	}
-	if read.parent, read.parentProvided, err = parseIssueParent(input.Parent); err != nil {
+	if read.parent, read.parentNamed, err = parseIssueParent(input.Parent); err != nil {
 		return issueWriteRead{}, err
 	}
 	if read.components, read.componentsProvided, err = parseIssueComponents(input.Components); err != nil {
@@ -398,10 +390,9 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 	}
 	if read.parent != nil {
 		read.parentKey = *read.parent
-	} else if read.parentProvided && ViewerHidesRows(ctx) {
-		if read.parentProvided, err = seesParentOf(ctx, q, call.Key); err != nil {
-			return issueWriteRead{}, err
-		}
+	}
+	if read.parentProvided, err = movesSeenParent(ctx, q, call.Key, read.parent, read.parentNamed); err != nil {
+		return issueWriteRead{}, err
 	}
 	read.targets = read.waits
 	if input.NeedsAdd != nil {
@@ -795,6 +786,10 @@ func (s *Server) PrepareIssueWrite(
 	if s.AfterIssueLoad != nil {
 		s.AfterIssueLoad(ctx, key)
 	}
+	if read.parentNamed && parent == nil && before.Parent != nil && parentProvided != parentSeen(ctx, before.Parent) {
+		return IssueWriteResult{}, Errorf(apicode.ParentContended,
+			"%s's parent changed while this request waited to lock it, so nothing was applied: read the issue and retry", key)
+	}
 	if fold != nil && before.Status == "done" {
 		if err := fold.verifyRetry(ctx, tx, key, call.Writer); err != nil {
 			return IssueWriteResult{}, err
@@ -977,10 +972,10 @@ func (s *Server) PrepareIssueWrite(
 	if assigneeProvided {
 		set("assignee", assignee)
 	}
-	if parentProvided {
+	if read.parentNamed {
 		var parentValue any
-		if parent != nil {
-			parentValue = *parent
+		if afterParent != nil {
+			parentValue = *afterParent
 		}
 		set("parent_key", parentValue)
 	}

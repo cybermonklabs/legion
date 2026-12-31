@@ -64,6 +64,7 @@ type ComparisonReader struct {
 	exactCommits      map[[3]string]delivery.BranchAnswer
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
+	compared          map[string]comparison
 	wholeReads        []delivery.CIWholeRead
 	fills             *mergeTimeFills
 	deploys           map[string]currentDeploysAnswer
@@ -167,6 +168,7 @@ func NewComparisonReader(s *Server, at string, readOnly bool, repos map[string]R
 		fills:          &mergeTimeFills{},
 		askedPulls:     map[[2]string]bool{},
 		spellings:      map[string]string{},
+		compared:       map[string]comparison{},
 		completionMark: s.CommitPulls.Completions(),
 	}
 	reader.fills.readOnly, reader.fills.answers, reader.fills.messages = reader.readOnly, &reader.answers, &reader.messages
@@ -196,9 +198,14 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 		result.CommitStands = &stands
 	}
 	markNotCounted(check, compared)
-	check.PassStands = passStandsOf(*check, compared)
+	c.compared[check.BlockID] = compared
+	check.PassStands = c.stands(*check)
 	check.CIUnread = ciUnread(*check, compared)
 	return nil
+}
+
+func (c *ComparisonReader) stands(check displaymodel.CheckBlock) displaymodel.CheckPassStands {
+	return passStandsOf(check, c.compared[check.BlockID])
 }
 
 func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {

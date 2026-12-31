@@ -796,7 +796,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, core.ResultsView{QueueWriters: true, ForReader: true})
+	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, core.ResultsView{QueueWriters: true})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -902,6 +902,10 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	retraction, err := standingRetraction(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := core.WithholdUnseenSupersession(r.Context(), s.Deps.Store.Pool, &result); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the result that %s supersedes: %w", id, err))
 		return
 	}
 	result.Retracted = &retraction
