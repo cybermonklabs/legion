@@ -263,7 +263,7 @@ The four share one module, which pins their dependency versions, and one image; 
   So each version's text, its token and the schema version it declares come from one read under one schema.
   The version names that schema by its digest, which is the same in every process that serves it, and a text read serves a stored version that names the served schema without a build of the room's document.
   A version that leaves out something of the room's document, such as what an old ask holds of its answer, names its schema too, and no text read serves it.
-  A version that names another schema, or none because an earlier release or a copy stored it, can spell the room's document otherwise, so the read compares the two and serves the version only where they agree.
+  A version that names another schema, or none because an earlier release or a copy stored it, can spell the room's document otherwise, so the read compares the two and serves the version only where they agree, or where the served schema cannot read the room's document.
   The issue-create duplicate gate and the seed run under one block schema: an install between them rolls the create back, and the gate and the create then run again from the start, as often as an install overtakes them.
   The gate reads on a connection and a snapshot of its own each time, because a gate that ends at its time limit closes the connection it reads on.
   The rollback comes before the next gate, so a create never holds two pool connections.
@@ -278,8 +278,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A callback can run several times, so it sets again each value that it leaves outside itself.
   The callback holds every refusal and every read that block content decides: the checks of a close, the blocks of a selected plan, and the approval that the source of a taken task needs.
   Such a judgment runs once for each run of the callback, so nothing but the callback repeats it.
-  No block schema changes what GitHub answers, so a close and a plan selection read GitHub once and share the answers between their repeats.
-  Each other question of a request to GitHub keeps its first answer, an error included (`core.FirstAnswer`); a merge gate round reads GitHub again when it repeats.
+  No block schema changes what GitHub answers, so the repeats of a close and of a plan selection share its answers.
+  A state write keeps a set of answers for each issue that it closes, and asks again where a read of that issue went stale.
+  Each other question of a request to GitHub keeps its first answer within one round of `core.ResolveThenLock`, an error included (`core.FirstAnswer`); a merge gate round reads GitHub again when it repeats.
   Background item and document indexes use the same transaction fence for one attempt alone: an overtaken attempt writes nothing, leaves the work owed for the next tick and counts no failure.
   Edit notices and issue task counts compare the schema directly before their commits: an overtaken notice stays due for the next sweep, and an overtaken batch of counts is counted again in its pass.
   A check-state round writes CI expiry, whole-read requests and supersession marks outside its publication fence, each in a lease-fenced transaction of its own.
