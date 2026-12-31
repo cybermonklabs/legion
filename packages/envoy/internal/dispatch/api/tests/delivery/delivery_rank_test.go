@@ -147,24 +147,38 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	candidate := rig.Issue(t, project, "Prerequisite", nil)
 	middle := rig.Issue(t, project, "Issue at the middle of the board", nil)
 	const links = 33
-	last := fmt.Sprintf("%s-%d", project, links+2)
-	apitest.SeedExec(t, rig.Database, "the delivery rank chain", `
-		with dependents as (
+	first := rig.Issue(t, project, "Dependent 1", map[string]any{"blocked_by": []string{candidate}})
+	apitest.SetBoardRank(t, rig.Database, first, "y01")
+	var previous string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		with reserved as (
+			update projects set next_number = next_number + $3::int where key = $1
+			returning next_number - $3::int as first_number, next_number - 1 as last_number
+		), dependents as (
 			insert into issues (key, project_key, number, title, created_by, rank, last_seq)
-			select $1::text || '-' || (n + 2), $1, n + 2, 'Dependent ' || n,
+			select $1::text || '-' || n, $1, n, 'Dependent ' || (n - first_number + 2),
 			       (select created_by from issues where key = $2), 'z', 1
-			from generate_series(1, $3::int) n
+			from reserved cross join lateral generate_series(first_number, last_number) as n
 			returning key, number
+		), links as (
+			insert into issue_links (issue_key, kind, target_key)
+			select key, 'blocked_by', case when number = first_number then $2::text else $1 || '-' || (number - 1) end
+			from dependents cross join reserved
+			returning issue_key
 		)
-		insert into issue_links (issue_key, kind, target_key)
-		select key, 'blocked_by', case when number = 3 then $2::text else $1 || '-' || (number - 1) end
-		from dependents
-	`, project, candidate, links)
+		select issue_key from links cross join reserved where issue_key = $1 || '-' || last_number
+	`, project, first, links-2).Scan(&previous); err != nil {
+		t.Fatalf("seed the middle delivery rank links: %v", err)
+	}
 	apitest.SeedExec(t, rig.Database, "the delivery rank board ranks", `
-		update issues
-		set rank = 'y' || lpad((number - 2)::text, 2, '0')
-		where project_key = $1 and number between 3 and $2::int + 2
-	`, project, links)
+		update issues as dependent
+		set rank = 'y' || lpad((dependent.number - first.number + 1)::text, 2, '0')
+		from issues as first, issues as terminal
+		where first.key = $1 and terminal.key = $2 and dependent.project_key = first.project_key
+		  and dependent.number between first.number + 1 and terminal.number
+	`, first, previous)
+	last := rig.Issue(t, project, fmt.Sprintf("Dependent %d", links), map[string]any{"blocked_by": []string{previous}})
+	apitest.SetBoardRank(t, rig.Database, last, fmt.Sprintf("y%02d", links))
 	apitest.SetBoardRank(t, rig.Database, last, "a")
 	apitest.SetBoardRank(t, rig.Database, middle, "m")
 	apitest.SetBoardRank(t, rig.Database, candidate, "z")
