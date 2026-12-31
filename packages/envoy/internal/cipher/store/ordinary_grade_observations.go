@@ -392,3 +392,9 @@ func scanOrdinaryGradeObservation(row pgx.Row, fields ...any) (OrdinaryGradeObse
 	obs.ExpiresAt = obs.ExpiresAt.UTC()
 	return obs, nil
 }
+
+// SweepOrdinaryGradeObservations deletes up to limit observations that no reader can use any
+// more and returns how many it deleted.
+func (s *Store) SweepOrdinaryGradeObservations(ctx context.Context, limit int) (int64, error) {
+	return 0, nil
+}

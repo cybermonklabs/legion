@@ -6,10 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -437,5 +440,119 @@ func TestOrdinaryGradeObservationNewestTicketPerAdmission(t *testing.T) {
 	}
 	if got, err := st.ReadOrdinaryGradeNewestTickets(ctx, nil); err != nil || len(got) != 0 {
 		t.Fatalf("newest tickets of no admission = %v, %v; want an empty map", got, err)
+	}
+}
+
+// The sweep deletes, oldest first and at most limit at a time, each expired observation that no
+// reader can use. A ticket that has not expired stays. A current admission keeps its newest ticket,
+// which orders the roster, each closure, which a resume can name as its previous observation, and
+// each observation with a pending grade, whose import the writer can still acknowledge. Every
+// expired observation of a superseded or retired admission goes, its closures, pending grades and
+// newest ticket too: such an admission is never current again, and every reader asks for a current
+// one. The kept closure and pending grade still serve their resume and import after the sweep.
+func TestOrdinaryGradeObservationSweepKeepsWhatAReaderCanUse(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	ctx := t.Context()
+	claimOf := func(run, ref string, event int64) ordinarygrade.InstallClaim {
+		claim := ordinaryInstallClaim()
+		claim.Install.RunUUID, claim.Install.Ref = strings.Repeat(run, 32), ref
+		claim.Install.Push.EventID += event
+		return claim
+	}
+	current := claimObservationInstall(t, st, claimOf("a", "refs/heads/current", 1))
+	newestOnly := claimObservationInstall(t, st, claimOf("b", "refs/heads/newest", 2))
+	supersededClaim := claimOf("c", "refs/heads/superseded", 3)
+	superseded := claimObservationInstall(t, st, supersededClaim)
+	retired := claimObservationInstall(t, st, claimOf("d", "refs/heads/retired", 4))
+	names := map[string]string{}
+	ticket := func(name string, admission ordinarygrade.InstallAdmission, pending *ordinarygrade.PendingGrade) ordinarygrade.ForwardScope {
+		t.Helper()
+		obs, err := st.CreateScheduledOrdinaryGradeObservation(ctx, observationScope(admission), ordinaryBudgetNow(t, st).Add(10*time.Minute), pending)
+		if err != nil {
+			t.Fatalf("ticket %s: %v", name, err)
+		}
+		names[obs.Scope.ObservationID] = name
+		return obs.Scope
+	}
+	pendingOf := func(admission ordinarygrade.InstallAdmission) *ordinarygrade.PendingGrade {
+		return &ordinarygrade.PendingGrade{RunID: 701, JobID: 702, ProducerAttempt: 1, Push: admission.Install.Push.After,
+			CompletedAt: admission.Install.Push.At().Add(30 * time.Second).UTC()}
+	}
+	closed := func(name string, admission ordinarygrade.InstallAdmission) ordinarygrade.ForwardScope {
+		t.Helper()
+		scope := ticket(name, admission, nil)
+		closeObservationActivity(t, st, scope)
+		return scope
+	}
+	expire := func(scope ordinarygrade.ForwardScope, secondsAgo int) {
+		t.Helper()
+		if _, err := st.Pool.Exec(ctx, `update ordinary_grade_observations
+			set expires_at = clock_timestamp() - $2::int * interval '1 second' where observation_id = $1`,
+			scope.ObservationID, secondsAgo); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	expire(ticket("current: expired, open, older", current, nil), 300)
+	resumable := closed("current: expired closure", current)
+	expire(resumable, 240)
+	acknowledgeable := ticket("current: expired pending grade", current, pendingOf(current))
+	expire(acknowledgeable, 180)
+	live := ticket("current: live ticket", current, nil)
+	expire(ticket("newest only: expired, older", newestOnly, nil), 300)
+	expire(ticket("newest only: expired newest", newestOnly, nil), 60)
+	expire(closed("superseded: expired closure", superseded), 300)
+	expire(ticket("superseded: expired pending grade", superseded, pendingOf(superseded)), 240)
+	ticket("superseded: live ticket", superseded, nil)
+	expire(closed("retired: expired closure", retired), 300)
+	expire(ticket("retired: expired newest", retired, nil), 60)
+	supersededClaim.Install.OperationID = "example-next-operation"
+	supersededClaim.Install.Push.EventID += 10
+	supersededClaim.Install.Push.After = strings.Repeat("9", 40)
+	supersededClaim.Install.Push.Timestamp = "2025-01-16T03:00:00Z"
+	claimObservationInstall(t, st, supersededClaim)
+	if err := st.RetireOrdinaryGradeInstall(ctx, retired.AdmissionID); err != nil {
+		t.Fatal(err)
+	}
+
+	var batches []int64
+	for len(batches) < 5 {
+		deleted, err := st.SweepOrdinaryGradeObservations(ctx, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batches = append(batches, deleted)
+		if deleted == 0 {
+			break
+		}
+	}
+	rows, err := st.Pool.Query(ctx, `select observation_id from ordinary_grade_observations`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, id := range ids {
+		left = append(left, names[id])
+	}
+	slices.Sort(left)
+	want := []string{"current: expired closure", "current: expired pending grade", "current: live ticket",
+		"newest only: expired newest", "superseded: live ticket"}
+	if !slices.Equal(left, want) {
+		t.Fatalf("observations left after the sweep = %q, want %q", left, want)
+	}
+	if !slices.Equal(batches, []int64{4, 2, 0}) {
+		t.Fatalf("sweeps of at most 4 deleted %v, want [4 2 0]", batches)
+	}
+	if _, err := st.ResumeOrdinaryGradeObservation(ctx, current.AdmissionID, live.ObservationID, resumable.ObservationID); err != nil {
+		t.Fatalf("resume from the kept closure after the sweep: %v", err)
+	}
+	if err := st.AcknowledgeOrdinaryGradeImport(ctx, current.AdmissionID, acknowledgeable.ObservationID, ordinarygrade.GradeImportReceipt{
+		PendingGrade: *pendingOf(current), JournalSequence: 1, JournalGeneration: 1, JournalDigest: strings.Repeat("a", 64)}); err != nil {
+		t.Fatalf("acknowledge the kept pending grade after the sweep: %v", err)
 	}
 }
