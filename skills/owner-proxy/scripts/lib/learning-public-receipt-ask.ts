@@ -55,6 +55,73 @@ export function directOwner(value: unknown, owner: string) {
   return actor?.kind === "user" && actor.id === owner && actor.proven === true && actor.act == null;
 }
 
+interface LearningAnswer {
+  user: string;
+  at: string;
+  orderAt: string;
+  selected: string[];
+  text: unknown;
+  act: unknown;
+}
+
+function learningAnswer(value: unknown, choices: ReadonlySet<string>): LearningAnswer | undefined {
+  const { user, at, selected, text, act } = asObject(value) ?? {};
+  const orderAt = nativeTime(at);
+  if (
+    typeof user !== "string" ||
+    typeof at !== "string" ||
+    !orderAt ||
+    !isStrings(selected) ||
+    new Set(selected).size !== selected.length ||
+    !selected.every((choice) => choices.has(choice)) ||
+    (text != null && typeof text !== "string")
+  )
+    return;
+  return { user, at, orderAt, selected, text: text ?? null, act: act ?? null };
+}
+
+export async function learningAnswerHistory(
+  events: AsyncIterable<Record<string, unknown> & { id: number }>,
+  askId: string,
+  issue: string,
+  owner: string,
+  openingId: number,
+  current: unknown,
+  choices: ReadonlySet<string>,
+  sameAsk: (payload: Record<string, unknown>) => boolean
+) {
+  const latest = learningAnswer(current, choices);
+  if (!latest || latest.user !== owner || latest.act !== null) return;
+  const history: { id: number; answer: LearningAnswer; direct: boolean }[] = [];
+  for await (const event of events) {
+    if (event.type !== "ask.answered") continue;
+    const payload = asObject(event.payload);
+    if (payload?.id !== askId) continue;
+    const prior = history.at(-1);
+    const answer = learningAnswer(payload.answer, choices);
+    const actor = asObject(event.actor);
+    if (
+      event.issue_key !== issue ||
+      event.artifact_id !== null ||
+      event.id <= (prior?.id ?? openingId) ||
+      !sameAsk(payload) ||
+      !answer ||
+      answer.user !== owner ||
+      actor?.kind !== "user" ||
+      actor.id !== answer.user ||
+      !isDeepStrictEqual(answer.act, actor.act ?? null) ||
+      (prior
+        ? !isDeepStrictEqual(learningAnswer(payload.previous_answer, choices), prior.answer) ||
+          answer.orderAt <= prior.answer.orderAt
+        : payload.previous_answer != null)
+    )
+      return;
+    history.push({ id: event.id, answer, direct: directOwner(actor, owner) });
+  }
+  const last = history.at(-1);
+  if (last?.direct && isDeepStrictEqual(last.answer, latest)) return history;
+}
+
 function askOptions(value: unknown) {
   if (!Array.isArray(value) || !value.length || value.length > 8) return;
   const labels = new Set<string>();
@@ -150,30 +217,22 @@ export async function provePublicLearningChoice(
   )
     return;
 
-  let answerId: number | undefined;
-  for await (const event of nativeEvents(read, root, opening.seq)) {
-    if (event.type !== "ask.answered") continue;
-    const payload = asObject(event.payload);
-    if (payload?.id !== askId) continue;
-    const native = asObject(payload.answer);
-    if (
-      answerId !== undefined ||
-      event.issue_key !== issue ||
-      event.artifact_id !== null ||
-      event.id <= opening.id ||
-      !sameAsk(payload) ||
-      payload.previous_answer != null ||
-      !directOwner(event.actor, owner) ||
-      !native ||
-      native.user !== answer.user ||
-      native.act != null ||
-      native.at !== answer.at ||
-      (native.text ?? null) !== (answer.text ?? null) ||
-      !isDeepStrictEqual(native.selected, selected)
-    )
-      return;
-    answerId = event.id;
+  const history = await learningAnswerHistory(
+    nativeEvents(read, root, opening.seq),
+    askId,
+    issue,
+    owner,
+    opening.id,
+    answer,
+    new Set(options.map(({ label }) => label)),
+    sameAsk
+  );
+  if (!history || history[0].answer.orderAt < openedAt) return;
+  let selection: LearningAnswer | undefined;
+  for (const entry of history) {
+    if (!entry.answer.selected.includes(label)) selection = undefined;
+    else if (entry.direct && selection === undefined) selection = entry.answer;
   }
-  if (answerId !== undefined)
-    return { description, openedAt, answeredAt, openingId: opening.id, answerId };
+  if (selection)
+    return { description, openedAt, selection, openingId: opening.id, openingSeq: opening.seq };
 }

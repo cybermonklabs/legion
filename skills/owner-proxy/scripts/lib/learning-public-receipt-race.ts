@@ -12,7 +12,7 @@ import {
   validVersion,
 } from "./learning-public-receipt-format.ts";
 
-function writerSession(value: unknown) {
+export function writerSession(value: unknown) {
   const actor = asObject(value);
   if (
     actor?.kind !== "session" ||
@@ -50,7 +50,6 @@ export async function findRacedLearningWrite(
       payload?.artifact_id === artifact &&
       validVersion(payload.version) &&
       payload.version < version &&
-      payload.state === "approved" &&
       (payload.kind === undefined || payload.kind === "person") &&
       payload.carries_version == null &&
       directOwner(event.actor, owner) &&

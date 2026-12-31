@@ -11,6 +11,7 @@ export interface PublicLearningEdit extends PublicLearningArtifact {
   old: string | null;
   text: string;
   source: string;
+  revert?: boolean;
 }
 
 const issuePattern = "[A-Z][A-Z0-9]*-[1-9][0-9]*";
@@ -26,6 +27,9 @@ const summaryPattern = new RegExp(
 const proposalPattern = new RegExp(
   `^dispatch://(${issuePattern})/artifact/([\\w.-]+)@v([1-9]\\d*)$`
 );
+const proposalDownloadPattern = new RegExp(
+  `^/api/v1/artifacts/(${uuidPattern})/versions/([1-9]\\d*)\\?download=true$`
+);
 const approvalQuestion = new RegExp(
   `^Which project spec edits do you approve for \\d{4}-\\d{2}-\\d{2}\\? Select every edit to apply\\.\\n\\nOwner proxy request key: ${keyPattern}$`
 );
@@ -34,6 +38,7 @@ const optionHeader = new RegExp(
 );
 const inlineBody = /^Old: ([^\n]+)\nNew: ([^\n]+)\n\n\[Owner's decision\]\(([^\s()]+)\)$/;
 const pinnedBody = /^\[Exact proposed edit\]\(([^\s()]+)\)$/;
+const revertPrefix = "Revert this previously applied edit.\n\n";
 const keepPrefix =
   "Select to keep this edit. Leave it clear to revert it if the paragraph still matches.\n\nKept version: ";
 const proposalHeading = "# Proposed Spec edit\n\n";
@@ -49,15 +54,19 @@ export function isLearningApprovalQuestion(value: unknown): value is string {
   return typeof value === "string" && approvalQuestion.exec(value)?.[0] === value;
 }
 
+export function publicLearningProposalRef(id: string, version: number) {
+  return `/api/v1/artifacts/${id}/versions/${version}?download=true`;
+}
+
 export function encodePublicLearningOption(edit: PublicLearningEdit, proposalRef?: string) {
-  const { artifact, project, document, slug, block, baseVersion, old, text, source } = edit;
+  const { artifact, project, document, slug, block, baseVersion, old, text, source, revert } = edit;
   const target = `dispatch://${project}/artifact/${artifact}@v${baseVersion}${block === null ? "" : `#b-${block}`}`;
   const heading = `Document ${document} in ${project}\nSlug: ${slug}\nTarget: ${target}\n\n`;
   const body =
     proposalRef === undefined
       ? `Old: ${JSON.stringify(old)}\nNew: ${JSON.stringify(text)}\n\n[Owner's decision](${source})`
       : `[Exact proposed edit](${proposalRef})`;
-  return heading + body;
+  return (revert ? revertPrefix : "") + heading + body;
 }
 
 export function encodePublicLearningProposal(edit: PublicLearningEdit) {
@@ -106,15 +115,23 @@ export function publicLearningWriteKey(summary: unknown) {
 }
 
 export function decodePublicLearningOption(description: string) {
-  const matched = optionHeader.exec(description);
+  const revert = description.startsWith(revertPrefix);
+  const wordingStart = revert ? revertPrefix.length : 0;
+  const matched = optionHeader.exec(description.slice(wordingStart));
   if (!matched) return;
-  const [heading, document, project, slug, artifact, version, blockId] = matched;
+  const [targetHeading, document, project, slug, artifact, version, blockId] = matched;
+  const heading = description.slice(0, wordingStart) + targetHeading;
   const baseVersion = Number(version);
   if (!validVersion(baseVersion)) return;
   const target = { document, project, slug, artifact, baseVersion, block: blockId ?? null };
   const body = description.slice(heading.length);
   const pinned = pinnedBody.exec(body);
   if (pinned?.[0] === body) {
+    const download = proposalDownloadPattern.exec(pinned[1]);
+    const downloadVersion = Number(download?.[2]);
+    if (download && validVersion(downloadVersion)) {
+      return { heading, target, proposal: { artifact: download[1], version: downloadVersion } };
+    }
     const ref = proposalPattern.exec(pinned[1]);
     const proposalVersion = Number(ref?.[3]);
     if (ref && validVersion(proposalVersion)) {
@@ -136,11 +153,11 @@ export function decodePublicLearningOption(description: string) {
       (target.block === null ? old !== null : typeof old !== "string" || !old.trim()) ||
       (old !== null && typeof old !== "string") ||
       typeof text !== "string" ||
-      !text.trim() ||
+      (!text.trim() && !(revert && target.block !== null && text === "")) ||
       old === text
     )
       return;
-    const edit = { ...target, old, text, source };
+    const edit = { ...target, old, text, source, revert };
     if (encodePublicLearningOption(edit) === description) return { heading, target, edit };
   } catch {
     return;
