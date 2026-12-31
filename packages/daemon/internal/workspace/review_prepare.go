@@ -463,7 +463,7 @@ func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin R
 	for _, id := range fetch.ids {
 		result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
 		if checkErr != nil || result.ExitCode != 0 {
-			if fetch.have == "" || rejected.transport {
+			if fetch.have == "" {
 				return err
 			}
 			fetch.have = ""

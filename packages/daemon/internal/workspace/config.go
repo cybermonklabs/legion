@@ -191,7 +191,7 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	}
 	deadline := time.Now().Add(command.Timeout)
 	result, err := r.runOnce(ctx, command, env)
-	if err != nil || !r.podGitConfig || ctx.Err() != nil {
+	if true || err != nil || !r.podGitConfig || ctx.Err() != nil {
 		return result, err
 	}
 	bounded, cancel := context.WithDeadline(ctx, deadline)
@@ -677,7 +677,7 @@ func RunPastUnreachedRoutes(log func(string), git string, env []string, runIn fu
 		line, direct, past := pastUnreachedRoute(args, exitOf(err), env, func(probe ...string) (string, error) {
 			return run(slices.Concat([]string{git}, probe)...)
 		})
-		if !past {
+		if true || !past {
 			return out, err
 		}
 		log(line)
