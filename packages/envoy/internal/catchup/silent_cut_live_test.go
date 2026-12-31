@@ -71,8 +71,17 @@ func openDeafDoor(t *testing.T, url string) *deafDoor {
 	return d
 }
 
+func (d *deafDoor) leadTo(url string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.server = strings.TrimPrefix(url, "nats://")
+}
+
 func (d *deafDoor) join(client net.Conn) {
-	server, err := net.Dial("tcp", d.server)
+	d.mu.Lock()
+	leadsTo := d.server
+	d.mu.Unlock()
+	server, err := net.Dial("tcp", leadsTo)
 	if err != nil || d.shut.Load() {
 		client.Close()
 		return
@@ -87,21 +96,49 @@ func (d *deafDoor) join(client net.Conn) {
 		_, _ = io.Copy(lineEnd{client, l}, server)
 	}()
 	_, _ = io.Copy(lineEnd{server, l}, client)
-	if !l.dead.Load() {
-		server.Close()
+	if l.dead.Load() {
+		return
 	}
+	server.Close()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.lines = slices.DeleteFunc(d.lines, func(ended *line) bool { return ended == l })
 }
 
 func (d *deafDoor) die(user string, now time.Time) {
 	d.shut.Store(true)
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	for _, l := range d.living(user) {
+		l.die(now)
+	}
+}
+
+func (d *deafDoor) newestDies(user string, now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	living := d.living(user)
+	living[len(living)-1].die(now)
+}
+
+func (d *deafDoor) oldestDies(user string, now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.living(user)[0].die(now)
+}
+
+func (d *deafDoor) living(user string) (living []*line) {
 	for _, l := range d.lines {
 		if of := l.user.Load(); of != nil && *of == user && !l.dead.Load() {
-			l.heldUntil = now.Add(deadHeldByTheHub)
-			l.dead.Store(true)
+			living = append(living, l)
 		}
 	}
+	return living
+}
+
+func (l *line) die(now time.Time) {
+	l.heldUntil = now.Add(deadHeldByTheHub)
+	l.dead.Store(true)
 }
 
 func (d *deafDoor) notice() {
