@@ -608,7 +608,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 	if err != nil {
 		return err
 	}
-	return s.recordLiveOperation(ctx, &op, actor, rendered, false, publishedRendering{})
+	return s.recordLiveOperation(ctx, &op, actor, rendered, true, publishedRendering{})
 }
 
 func (s *Service) runMargin(op *liveOperation, markID string, plain any) (renderedTree, error) {
