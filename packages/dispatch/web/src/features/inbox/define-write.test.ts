@@ -54,7 +54,7 @@ test("a pending Define reads its completion after the draft stream ends", async 
   restores.push(post, stream, get);
   const completed = await runningDefine(signedIn(), { ask_id: "ask-1" }, "lease").definition;
   expect(completed).toBe(definition);
-  expect(stream.mock.calls[0]?.[0]).toBe("/api/v1/definitions/definition-lease/stream");
+  expect(stream.mock.calls[0]?.[0]).toBe("/api/v2/definitions/definition-lease/stream");
   expect(get).toHaveBeenCalledTimes(1);
 });
 
@@ -322,8 +322,8 @@ for (const status of [500, 503]) {
 }
 
 for (const [failure, error] of [
-  ["a network failure", new NetworkError("/api/v1/definitions", new TypeError("Failed to fetch"))],
-  ["silence", new RequestTimeoutError("/api/v1/definitions", 15_000)],
+  ["a network failure", new NetworkError("/api/v2/definitions", new TypeError("Failed to fetch"))],
+  ["silence", new RequestTimeoutError("/api/v2/definitions", 15_000)],
   ["a 408", new ApiError(408, { error: "Request timed out" })],
   ["a 429", new ApiError(429, { error: "Try later" }, 1_000)],
   ["KEY_IN_FLIGHT", new ApiError(409, { code: "KEY_IN_FLIGHT", error: "Still running" }, 1_000)],
@@ -445,7 +445,7 @@ function keptWrites(): string[] {
 test("a running Define is not stored, so a reload sends none again", async () => {
   const held = Promise.withResolvers<Definition>();
   const send = spyOn(api, "defineWords").mockImplementation((input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: "/api/v1/definitions" });
+    bounds.sent?.({ body: input, method: "POST", path: "/api/v2/definitions" });
     return held.promise;
   });
   const replay = spyOn(api, "send").mockResolvedValue(definitionOf() as never);
