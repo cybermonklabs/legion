@@ -173,6 +173,7 @@ const schedules: readonly Schedule[] = [
   { case: "handled", name: "server-away-after-a-clear", placement: ["local"] },
   { case: "handled", name: "while-the-link-moves", placement: ["local"] },
   { case: "handled", name: "two-terminals-after-a-lost-server", placement: ["local"] },
+  { case: "handled", name: "asked-in-the-other-terminal", placement: ["local"] },
   { case: "handled", name: "slow-start-hook", placement: ["local"] },
   { case: "handled", name: "plugin-updated", placement: ["local"] },
   { case: "handled", name: "plugins-reloaded", placement: ["local"] },

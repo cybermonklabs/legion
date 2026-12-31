@@ -4,7 +4,8 @@ import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { inConversation } from "./host-records-claude-cut-off";
-import { handled, restart, tag } from "./host-records-claude-handled";
+import { follow, handled, interests, restart, tag } from "./host-records-claude-handled";
+import { askToEnd, confirmedAfterMs, listed, topicOf } from "./host-records-unsubscribe";
 import { tenInACall } from "./host-records-claude-saved-cards";
 import { PLUGIN_DIR_DATA, sessionAfterClear } from "./host-records-claude-sessions";
 import { inspect, owned, type ProcessInfo, signal } from "./host-records-codex-process";
@@ -5237,6 +5238,67 @@ const HOOK_UPDATED = process.env.HOST_RECORDS_HOOK_UPDATED ?? "0";
  * `/resume` and `/branch`. The plugin may hear of its new session only after the hook, while its server knows it at once. A message that comes at
  * once and one that comes well after the hook show once, each in the session that the terminal has then.
  */
+/**
+ * Two terminals have one session open, and it follows `X.>`. The agent asks for `X` in the first one. Then a person ends `X.>`, and only the second
+ * terminal's server can take that request. A message to `X` still comes.
+ */
+export async function claudeAskedInTheOtherTerminal(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
+  onlyInATerminal(isTerminal);
+  const { relay } = scenarios;
+  const own = join(dir, "the-session");
+  const host = scenarios.host(own, true);
+  host.pluginData = PLUGIN_DIR_DATA;
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const issue = await relay.ensureIssue("UNSB", "Asked for in the other terminal");
+  const all = topicOf(issue);
+  const bare = all.slice(0, -2);
+  const comes = async (name: string): Promise<{ readAfterMs: number | null; rows: number }> => {
+    const words = tag(name);
+    const at = Date.now();
+    await relay.publish(host.id, words, {}, bare);
+    const rows = async (): Promise<number> => matching(await host.stored("transcript"), host.id, words).length;
+    const hasCome = await soon(async () => (await rows()) > 0, COMES_AGAIN_MS);
+    const readAfterMs = hasCome ? Date.now() - at : null;
+    await Bun.sleep(QUIET_MS);
+    return { readAfterMs, rows: await rows() };
+  };
+  await follow(scenarios, host, all);
+  const second = scenarios.host(join(own, "beside"), true, host.id, undefined, host.root);
+  second.isBeside = true;
+  second.pluginData = host.pluginData;
+  await second.start(true, scenarios.rig.plugin, false);
+  await orRefuse("The second terminal starts no server", () => serversOf(second).length > 0);
+  await Bun.sleep(QUIET_MS);
+  const before = await comes("before");
+  if (before.rows === 0) throw new Refusal("A message did not come before the follow had ended");
+  await follow(scenarios, host, bare);
+  await Bun.sleep(QUIET_MS);
+  const stopped = serversOf(host).map(({ pid }) => pid);
+  if (stopped.length !== 1) throw new Refusal(`The first terminal has ${stopped.length} servers`);
+  let endedAfterMs: number | null = null;
+  let followsWhileStopped: string[] = [];
+  try {
+    for (const pid of stopped) process.kill(pid, "SIGSTOP");
+    await askToEnd({ relay, session: host.id }, issue);
+    endedAfterMs = await confirmedAfterMs({ relay, session: host.id }, issue);
+    followsWhileStopped = await interests(scenarios, host);
+  } finally {
+    for (const pid of stopped) process.kill(pid, "SIGCONT");
+  }
+  await Bun.sleep(QUIET_MS);
+  const follows = await interests(scenarios, host);
+  const after = await comes("after-the-end");
+  const seen = { issue, endedAfterMs, followsWhileStopped, follows, before, after, page: (await listed({ relay, session: host.id }, issue)) ?? null };
+  record(join(dir, "asked-in-the-other-terminal.jsonl"), { at: Date.now(), ...seen });
+  await host.capture("final");
+  await second.capture("final");
+  const said = JSON.stringify(seen);
+  if (endedAfterMs === null) throw new Refusal(`The second terminal did not take the person's request: ${said}`);
+  assert(after.rows > 0, `A message to a topic that the agent asked for in the other terminal never came: ${said}`);
+  assert(follows.includes(bare) && !follows.includes(all), `The listener holds other topics than the agent asked for: ${said}`);
+}
+
 async function changesWithASlowStartHook(scenarios: Scenarios, dir: string, registry?: ReturnType<typeof ownRegistry>): Promise<void> {
   if (!Number.isFinite(SLOW_SECONDS) || ![HOOK_BESIDE, HOOK_RESTART, HOOK_AGAIN].every((each) => ["0", "1"].includes(each)))
     throw new Refusal(`The row does not know this setting: ${process.env.HOST_RECORDS_HOOK_SECONDS} ${HOOK_BESIDE} ${HOOK_RESTART} ${HOOK_AGAIN}`);

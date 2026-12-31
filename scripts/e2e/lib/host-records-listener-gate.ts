@@ -34,6 +34,10 @@ export class ListenerGate {
   /** The role whose claim the route refuses, as a listener does that does not allow it to this session. */
   refusedRole: string | undefined;
   readonly roleCalls: RoleCall[] = [];
+  /** While it is set, a registration that names this topic gets a 503. */
+  unavailableFor: string | undefined;
+  /** How many registrations got one. */
+  unavailable = 0;
   private held?: Hold;
   /** The topics of each request to end a follow that was refused. */
   private readonly refused: string[][] = [];
@@ -65,7 +69,7 @@ export class ListenerGate {
         });
         return;
       }
-      if (request.method === "POST" && ([UNSUBSCRIBE, SET_ROLE].some((path) => pathname.startsWith(path)) || (pathname === SUBSCRIBE && gate.held?.path === SUBSCRIBE))) {
+      if (request.method === "POST" && ([UNSUBSCRIBE, SET_ROLE].some((path) => pathname.startsWith(path)) || (pathname === SUBSCRIBE && (gate.held?.path === SUBSCRIBE || gate.unavailableFor !== undefined)))) {
         void gate.takeRoleCall(request, answer, pathname).catch(() => answer.destroy());
         return;
       }
@@ -138,6 +142,14 @@ export class ListenerGate {
       this.note({ ...call, isRefusedHere: true });
       answer.writeHead(403, { "content-type": "application/json" });
       answer.end(JSON.stringify({ error: REFUSED_ROLE_WITH }));
+      return;
+    }
+    if (path === SUBSCRIBE && this.unavailableFor !== undefined && call.topics.includes(this.unavailableFor)) {
+      this.unavailable += 1;
+      call.status = 503;
+      this.note({ ...call, isRefusedHere: true });
+      answer.writeHead(503, { "content-type": "application/json" });
+      answer.end(JSON.stringify({ error: "host-records has no listener for this follow" }));
       return;
     }
     const hold = this.held !== undefined && path.startsWith(this.held.path) ? this.held : undefined;
