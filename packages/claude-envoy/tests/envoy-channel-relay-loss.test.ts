@@ -1,11 +1,21 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { unwatchFile } from "node:fs"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { type HostRecord, projectRecords } from "@legion/envoy-client/host/records"
+import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import { ProtocolHandler } from "@nats-io/nats-core/internal"
-import { startChannelSession } from "../src/envoy-channel-server"
+import type { DeliveryRecords } from "../src/claude-record-delivery"
+import {
+  type ChannelSession,
+  type OpenHostRecords,
+  startChannelSession,
+} from "../src/envoy-channel-server"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
@@ -13,6 +23,7 @@ import {
   FakeNats,
   FakeNotifier,
   noInterest,
+  optionsWithRecords,
   recordingClient,
   sessionOptions,
   useScratchState,
@@ -530,3 +541,333 @@ test("a registration queued behind a held listener call as the session shuts dow
     await session.shutdown()
   }
 }, 30_000)
+
+const LEFT = "ses_store_left"
+const NEXT = "ses_store_next"
+const LATER = "ses_store_later"
+const HEARTBEAT_MS = 10_000
+const FOLLOWED = "notifications.dispatch.issue.DSP-1"
+const FOLLOWED_LATER = "notifications.dispatch.issue.DSP-2"
+
+class SavingStore {
+  readonly saved: HostRecord[] = []
+  refusals = 0
+  isOpened = false
+
+  constructor(
+    readonly sessionId: string,
+    public answers: boolean,
+  ) {}
+
+  follows(): readonly string[] | undefined {
+    const view = projectRecords(
+      { sessionId: this.sessionId, journalId: this.sessionId },
+      this.saved,
+    )
+    return view.kind === "found" ? savedFollows(view.value).state?.topics : undefined
+  }
+
+  readonly open: OpenHostRecords = async ({ binding }) => {
+    this.isOpened = true
+    const view = projectRecords(binding, this.saved)
+    if (view.kind !== "found") return view
+    const absent = async () => ({ kind: "absent" }) as const
+    const records: DeliveryRecords = {
+      capability: "confirmed",
+      read: absent,
+      findRow: absent,
+      findRepeat: absent,
+      confirmRow: absent,
+      prepareCard: async (_identity, content) => ({ kind: "found", value: content }),
+      append: async (_binding, batch) => {
+        if (!this.answers) {
+          this.refusals += 1
+          return { kind: "unavailable", reason: `the store of ${binding.sessionId} is full` }
+        }
+        this.saved.push(...batch)
+        return {
+          kind: "committed",
+          receipt: {
+            binding,
+            journal: { journalId: binding.journalId, incarnation: "memory" },
+            frontier: { kind: "entry", entryId: "entry", ordinal: this.saved.length },
+            fence: { kind: "local" },
+          },
+        }
+      },
+    }
+    return { kind: "found", value: { records, view: view.value } }
+  }
+}
+
+function pass(): void {
+  jest.advanceTimersByTime(1_000)
+}
+
+interface RefusingStoreRig {
+  readonly session: ChannelSession
+  readonly left: SavingStore
+  readonly next: SavingStore
+  readonly told: (heading: "unavailable" | "restored") => readonly string[]
+  readonly hasRelay: (sessionId: string) => boolean
+  readonly passes: (seconds: number) => Promise<void>
+  readonly until: (what: string, done: () => boolean) => Promise<void>
+  readonly betweenHeartbeats: () => Promise<void>
+  readonly goTo: (sessionId: string, isFork?: boolean) => Promise<void>
+  readonly openRelayOf: (sessionId: string, each?: () => void) => Promise<void>
+  readonly messageWaits: (sessionId: string) => Promise<void>
+  readonly repliesTo: (sessionId: string) => readonly string[]
+}
+
+async function inSessionOfRefusingStore(
+  { nextAnswers }: { readonly nextAnswers: boolean },
+  run: (rig: RefusingStoreRig) => Promise<void>,
+): Promise<void> {
+  jest.useFakeTimers()
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, process.pid)
+  await writeSessionHandoff(handoff, LEFT)
+  const left = new SavingStore(LEFT, false)
+  const next = new SavingStore(NEXT, nextAnswers)
+  const later = new SavingStore(LATER, true)
+  const storeOf = (id: string) => [left, next].find(({ sessionId }) => sessionId === id) ?? later
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const startedAt = Date.now()
+  const identity = new SessionIdentity(LEFT, "/tmp")
+  const session = await startChannelSession(
+    optionsWithRecords(identity, directory, {
+      connection: nats,
+      notifier,
+      heartbeatMs: HEARTBEAT_MS,
+      scheduleRetry: () => () => undefined,
+      handoffPid: process.pid,
+      hostRecords: {
+        file: (sessionId) => join(directory, `${sessionId}.records`),
+        open: (request) => storeOf(request.binding.sessionId).open(request),
+      },
+    }),
+  )
+  unwatchFile(handoff)
+  const fileTurn = async (): Promise<void> => {
+    await readFile(handoff)
+  }
+  const passes = async (seconds: number): Promise<void> => {
+    for (let passed = 0; passed < seconds; passed += 1) {
+      pass()
+      await fileTurn()
+    }
+  }
+  const state = (): string =>
+    `in ${identity.id}; refused saves: ${left.refusals} in ${LEFT}, ${next.refusals} in ${NEXT}; ` +
+    `the store of ${NEXT} was ${next.isOpened ? "opened" : "not opened"}`
+  const until = (what: string, done: () => boolean): Promise<void> =>
+    turnsUntil(what, done, { state, each: pass, turn: fileTurn })
+  const betweenHeartbeats = (): Promise<void> =>
+    until(
+      "the middle between two heartbeats",
+      () => (Date.now() - startedAt) % HEARTBEAT_MS === HEARTBEAT_MS / 2,
+    )
+  const hasRelay = (sessionId: string): boolean => nats.subscriptions.has(deliverSubject(sessionId))
+  const openRelayOf = (sessionId: string, each = pass): Promise<void> =>
+    turnsUntil(`the relay of ${sessionId}`, () => hasRelay(sessionId), {
+      state,
+      each,
+      turn: fileTurn,
+    })
+  const repliesTo = (sessionId: string) => nats.repliesOn(`_INBOX.${sessionId}`)
+  const messageWaits = async (sessionId: string): Promise<void> => {
+    await openRelayOf(sessionId)
+    const received = () => repliesTo(sessionId).filter((reply) => reply === "received").length
+    const receivedBefore = received()
+    nats.emitRelay(sessionId, {
+      subject: `notifications.agent.${sessionId}`,
+      seq: 4,
+      raw: JSON.stringify({
+        event_id: `evt-${sessionId}`,
+        source: "agent",
+        source_session: "ses_peer",
+        topic: `notifications.agent.${sessionId}`,
+        dedupe_key: `delivery-${sessionId}`,
+        issued_at: 1_760_000_000_000,
+        payload_summary: "peer message",
+      }),
+      reply: `_INBOX.${sessionId}`,
+    })
+    await until(`the message taken by ${sessionId}`, () => received() > receivedBefore)
+  }
+  try {
+    void session.follow([FOLLOWED])
+    await until("a refused save of the first session", () => left.refusals > 0)
+    await run({
+      session,
+      left,
+      next,
+      told: (heading) => notices(notifier, `Envoy inbound ${heading}`),
+      hasRelay,
+      passes,
+      until,
+      betweenHeartbeats,
+      goTo: (sessionId, isFork) => writeSessionHandoff(handoff, sessionId, isFork),
+      openRelayOf,
+      messageWaits,
+      repliesTo,
+    })
+  } finally {
+    let isOver = false
+    const ending = session.shutdown().finally(() => {
+      isOver = true
+    })
+    await until("the session's end", () => isOver)
+    await ending
+  }
+}
+
+test("a save that the store of a left session still refuses is no outage of the next session", async () => {
+  useRowGuard(30_000)
+  await inSessionOfRefusingStore(
+    { nextAnswers: true },
+    async ({ left, goTo, messageWaits, repliesTo, told, passes }) => {
+      await goTo(NEXT)
+      await messageWaits(NEXT)
+      const refusedBefore = left.refusals
+      await passes(62)
+      expect(left.refusals).toBeGreaterThan(refusedBefore)
+      expect(repliesTo(NEXT)).not.toContain("done")
+      expect(told("unavailable")).toEqual([])
+    },
+  )
+}, 30_000)
+
+test("a save that the store of a left session takes at last ends no outage of the next session", async () => {
+  useRowGuard(30_000)
+  await inSessionOfRefusingStore(
+    { nextAnswers: false },
+    async ({ session, left, next, goTo, messageWaits, told, until, passes }) => {
+      await goTo(NEXT)
+      await messageWaits(NEXT)
+      void session.follow([FOLLOWED_LATER])
+      await until("the next session's outage told", () => told("unavailable").length > 0)
+      expect(told("unavailable")[0]).toContain(`the store of ${NEXT} is full`)
+
+      left.answers = true
+      await until("the left session's follow saved", () => left.saved.length > 0)
+      await passes(62)
+      expect(told("restored")).toEqual([])
+      expect(told("unavailable")).toHaveLength(1)
+
+      next.answers = true
+      await until("the next session's follow saved", () => next.saved.length > 0)
+      expect(next.follows()).toEqual([FOLLOWED_LATER])
+      expect(told("restored")).toHaveLength(1)
+    },
+  )
+}, 30_000)
+
+test("a message that waits in a left session is told of there once that session is open again, and not in the next one", async () => {
+  useRowGuard(30_000)
+  await inSessionOfRefusingStore(
+    { nextAnswers: false },
+    async ({ session, next, goTo, messageWaits, openRelayOf, told, until, passes }) => {
+      await messageWaits(LEFT)
+      await goTo(NEXT)
+      await openRelayOf(NEXT)
+      void session.follow([FOLLOWED_LATER])
+      await until("a refused save of the next session", () => next.refusals > 0)
+      await passes(62)
+      expect(told("unavailable")).toEqual([])
+
+      await goTo(LEFT)
+      await messageWaits(LEFT)
+      await passes(62)
+      expect(told("unavailable")).toHaveLength(1)
+      expect(told("unavailable")[0]).toContain(`the store of ${LEFT} is full`)
+    },
+  )
+}, 30_000)
+
+test("a session told that its records do not answer is told that they do once it is open again, and the next one is not", async () => {
+  useRowGuard(30_000)
+  await inSessionOfRefusingStore(
+    { nextAnswers: true },
+    async ({ left, goTo, messageWaits, openRelayOf, told, until }) => {
+      await messageWaits(LEFT)
+      await until("the first session's outage told", () => told("unavailable").length > 0)
+
+      await goTo(NEXT)
+      await messageWaits(NEXT)
+      left.answers = true
+      await until("the left session's follow saved", () => left.saved.length > 0)
+      expect(told("restored")).toEqual([])
+
+      await goTo(LEFT)
+      await openRelayOf(LEFT)
+      expect(told("restored")).toHaveLength(1)
+      expect(told("unavailable")).toHaveLength(1)
+    },
+  )
+}, 30_000)
+
+test("a fork saves its follows and opens its relay while the store of the session that it left refuses", async () => {
+  useRowGuard(30_000)
+  await inSessionOfRefusingStore(
+    { nextAnswers: true },
+    async ({ left, next, goTo, openRelayOf, until }) => {
+      await goTo(NEXT, true)
+      await openRelayOf(NEXT)
+      expect(next.follows()).toEqual([FOLLOWED])
+      expect(left.saved).toEqual([])
+
+      left.answers = true
+      await until("the left session's follow saved", () => left.saved.length > 0)
+      expect(left.follows()).toEqual([FOLLOWED])
+    },
+  )
+}, 30_000)
+
+test("a fork whose own store refuses its first save is told so after a minute, and opens its relay as soon as that save goes through", async () => {
+  useRowGuard(30_000)
+  await inSessionOfRefusingStore(
+    { nextAnswers: false },
+    async ({ next, goTo, hasRelay, openRelayOf, told, until, betweenHeartbeats, passes }) => {
+      await goTo(NEXT, true)
+      await until("a refused save of the fork", () => next.refusals > 0)
+      await passes(62)
+      expect(told("unavailable")).toHaveLength(1)
+      expect(told("unavailable")[0]).toContain(`the store of ${NEXT} is full`)
+      expect(hasRelay(NEXT)).toBe(false)
+
+      await betweenHeartbeats()
+      next.answers = true
+      jest.advanceTimersByTime(250)
+      await openRelayOf(NEXT, () => undefined)
+      expect(next.follows()).toEqual([FOLLOWED])
+      expect(told("restored")).toHaveLength(1)
+      expect(told("unavailable")).toHaveLength(1)
+    },
+  )
+}, 30_000)
+
+test.each([
+  ["a fork whose own store refuses its first save", NEXT],
+  ["a session that gives up a follow while its store refuses", LEFT],
+])(
+  "%s does not hold back the session after it",
+  async (_which, sessionId) => {
+    useRowGuard(30_000)
+    await inSessionOfRefusingStore(
+      { nextAnswers: false },
+      async ({ session, next, goTo, openRelayOf, until }) => {
+        if (sessionId === NEXT) {
+          await goTo(NEXT, true)
+          await until("a refused save of the fork", () => next.refusals > 0)
+        } else {
+          void session.unfollow([FOLLOWED])
+        }
+        await goTo(LATER)
+        await openRelayOf(LATER)
+      },
+    )
+  },
+  30_000,
+)
