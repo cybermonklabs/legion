@@ -26,7 +26,7 @@ export function IssueIdentityRow({
   const details = useMarginDrawer();
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 md:any-pointer-coarse:pt-1 ${CONTROL_CLEARANCE}`}
+      className={`flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2 gap-y-1 ${CONTROL_CLEARANCE}`}
     >
       <PaletteScope name="page">
         <ShellNavigationButton variant="secondary-small" />

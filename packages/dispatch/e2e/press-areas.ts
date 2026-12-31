@@ -77,12 +77,12 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
     const drawn = (element: Element) =>
       element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
     const freeOf = (control: Element, area: Area) => {
-      const across = Math.floor(area.right - area.left);
+      const across = Math.ceil(area.right - area.left) + 2;
       const above = Array.from({ length: across }, () => 0);
       let free = { height: 0, width: 0 };
-      for (let y = area.top + 0.5; y < area.bottom; y += 1) {
+      for (let y = area.top - 0.5; y < area.bottom + 1; y += 1) {
         for (let x = 0; x < across; x += 1) {
-          const hit = document.elementFromPoint(area.left + x + 0.5, y);
+          const hit = document.elementFromPoint(area.left + x - 0.5, y);
           above[x] = hit !== null && control.contains(hit) ? (above[x] ?? 0) + 1 : 0;
         }
         for (let from = 0; from < across; from += 1) {

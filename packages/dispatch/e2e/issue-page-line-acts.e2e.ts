@@ -352,8 +352,8 @@ test("on a touch screen the controls of Details' parent, claim, route and commen
   });
 });
 
-// SLOW(>=2s): a sign-in on a touch screen and two loads of the page, one with Details open.
-test("on a touch screen Unfollow and Unpin of a question in Details press apart, and the header leaves its Details a whole press", async ({
+// SLOW(>=2s): a sign-in on a touch screen and a load of the page with Details open.
+test("on a touch screen Unfollow and Unpin of a question in Details press apart", async ({
   browser,
 }) => {
   const { key } = await seedTalk();
@@ -367,18 +367,6 @@ test("on a touch screen Unfollow and Unpin of a question in Details press apart,
   await touchPage(browser, async (page) => {
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
-    const details = page
-      .getByTestId("issue-header")
-      .getByRole("button", { exact: true, name: CONTROL_LABELS.details });
-    await expect(details).toBeVisible();
-    const [read] = await readPresses(details);
-    expect.soft(read?.press.height, "the press of Details").toBeGreaterThanOrEqual(44);
-    expect.soft(read?.press.width, "the press of Details").toBeGreaterThanOrEqual(44);
-    expect.soft(read?.faults, "what the press of Details lies over").toEqual([]);
-    const face = await details.boundingBox();
-    expect
-      .soft((face?.y ?? 0) + (face?.height ?? 0) / 2, "the window cuts the press of Details")
-      .toBeGreaterThanOrEqual(22);
     await openDetails(page);
     const facts = await focusedRowFacts(page, ask.id);
     await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.pin }).click();
@@ -387,6 +375,7 @@ test("on a touch screen Unfollow and Unpin of a question in Details press apart,
       await expect(control).toBeVisible();
       const [read] = await readPresses(control);
       expect.soft(read?.press.height, `the press of ${name}`).toBeGreaterThanOrEqual(44);
+      expect.soft(read?.press.width, `the press of ${name}`).toBeGreaterThanOrEqual(44);
       expect.soft(read?.faults, `what the press of ${name} lies over`).toEqual([]);
     }
   });

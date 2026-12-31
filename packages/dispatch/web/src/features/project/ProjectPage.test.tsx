@@ -480,7 +480,7 @@ test.each(resentChanges)(
 
 test.each([
   { at: "its tab", projects: undefined },
-  { at: "a private project's page of its own", projects: [] },
+  { at: "a private project's page of its own", projects: [] as never[] },
 ])(
   "Access on $at says that its script loads, and one that fails offers a Retry that draws it",
   async ({ projects }) => {
@@ -502,7 +502,7 @@ test.each([
       expect(failure).toHaveTextContent("Could not load project access.");
       expect(screen.queryByText("Loading project access…")).not.toBeInTheDocument();
 
-      const retry = within(failure).getByRole("button", { name: "Retry" });
+      const retry = within(failure).getByRole<HTMLButtonElement>("button", { name: "Retry" });
       await userEvent.setup().click(retry);
       expect(asks).toHaveLength(2);
       expect(heldNotDisabled(retry, "Retry")).toBe(true);
