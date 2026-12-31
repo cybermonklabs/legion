@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -28,11 +30,13 @@ type runtimeCIRun struct {
 	NoWorkflowRun, Rerun bool
 }
 
-func (h *mergeBotRuntime) recordCI(ci *cirecordtest.Store) {
-	t := h.t
-	envoybustest.ProvisionURL(t, h.nats, 1)
-	envoybustest.ProvisionStream(t, []string{h.nats}, testnatsstream.Settings{})
-	conn := testnats.Connect(t, h.nats)
+// ciRecordOnStream provisions the CI streams the server binds and is a Writer of pool's CI record on
+// them: the merge window takes no head's checks from an older stream than its intake's.
+func ciRecordOnStream(t *testing.T, natsURL string, pool *store.Pool) *cieventstest.Writer {
+	t.Helper()
+	envoybustest.ProvisionURL(t, natsURL, 1)
+	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	conn := testnats.Connect(t, natsURL)
 	defer conn.Close()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -45,8 +49,12 @@ func (h *mergeBotRuntime) recordCI(ci *cirecordtest.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := cieventstest.New(t, h.database.Pool).OnStream(envoybustest.StreamEpoch(stream.Created))
-	cieventstest.ActivateLongAgo(t, h.database.Pool)
+	return cieventstest.New(t, pool).OnStream(envoybustest.StreamEpoch(stream.Created))
+}
+
+func (h *mergeBotRuntime) recordCI(ci *cirecordtest.Store) {
+	t := h.t
+	record := ciRecordOnStream(t, h.nats, h.database.Pool)
 	for _, p := range h.pulls {
 		number := strconv.Itoa(p.Number)
 		checks := []string{"ci-ok", "pr-title"}

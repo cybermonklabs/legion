@@ -82,10 +82,10 @@ func (p *oldestUnreadPair) bothServe(t *testing.T, what string, holds func(serie
 func TestOldestUnreadHeadAgeIsServedByEveryProcess(t *testing.T) {
 	t.Parallel()
 	pair := startOldestUnreadPair(t)
-	pair.bothServe(t, "both processes to serve their database read and no age while event-fed CI does not serve", func(series map[string]int64) bool {
+	pair.bothServe(t, "both processes to serve their database read and an age of 0 while no receipt waits", func(series map[string]int64) bool {
 		_, sampled := series[store.DBSampledAtMetric]
-		_, aged := series[store.CIOldestUnreadHeadMetric]
-		return sampled && !aged
+		age, aged := series[store.CIOldestUnreadHeadMetric]
+		return sampled && aged && age == 0
 	})
 	if _, err := pair.database.Pool.Exec(t.Context(), `
 		insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, serving, backfill_completed_at)

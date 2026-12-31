@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -295,11 +296,10 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 				t.Fatalf("record the passing gate for pull #%d: %v", 7+i, err)
 			}
 		}
-	} else if _, err := ci.Record(t.Context(), contracts.CIObservation{
-		Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead, CheckName: "build",
-		CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: time.Now().Format(time.RFC3339),
-	}); err != nil {
-		t.Fatalf("record a passing build for the pull request head: %v", err)
+	} else {
+		ciRecordOnStream(t, natsURL, database.Pool).Head(cieventstest.Run{
+			Repo: windowOffRepo, SHA: windowOffHead, Name: "build", ID: 1, SuiteID: 2, Conclusion: "success",
+		})
 	}
 	publisher := connectEventPublisher(t, natsURL)
 
@@ -575,6 +575,10 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if name == checknames.MergeWindowCheck {
 			answer = `{"total_count":0,"check_runs":[]}`
 		}
+	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8":
+		window, answer = false, g.pullRequest(strings.TrimPrefix(r.URL.Path, windowOffRepoPath+"/pulls/"))
+	case "GET " + windowOffRepoPath + "/pulls/7/commits", "GET " + windowOffRepoPath + "/pulls/8/commits":
+		window, answer = false, `[]`
 	case "POST " + windowOffRepoPath + "/check-runs":
 		var run struct {
 			Name    string `json:"name"`
@@ -601,6 +605,20 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(status)
 	_, _ = fmt.Fprint(w, answer)
+}
+
+func (g *windowOffGitHub) pullRequest(number string) string {
+	issue, ref, head, base := "ACME-1", "feature", windowOffHead, windowOffBase
+	if g.broker != nil {
+		head, base = g.broker.head, g.broker.base
+	}
+	if number == "8" {
+		issue, ref, head = "ACME-2", "queued", g.broker.peer
+	}
+	const repo = `{"id":1,"full_name":"` + windowOffRepo + `"}`
+	return fmt.Sprintf(`{"id":%[1]s,"number":%[1]s,"state":"open","title":"%[2]s: Window test","body":"Dispatch: %[2]s",
+		"user":{"login":"octocat"},"head":{"ref":%[3]q,"sha":%[4]q,"repo":%[6]s},"base":{"ref":"main","sha":%[5]q,"repo":%[6]s}}`,
+		number, issue, ref, head, base, repo)
 }
 
 func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind, data string) {
