@@ -1,5 +1,7 @@
 import * as Y from "yjs";
 
+import { createProofDoc } from "./proof-doc";
+
 function covers(
   ranges: readonly { clock: number; len: number }[],
   clock: number,
@@ -40,7 +42,7 @@ function addsPendingDeletes(before: Uint8Array | null, after: Uint8Array | null)
 }
 
 export function scratchOf(doc: Y.Doc): Y.Doc {
-  const scratch = new Y.Doc();
+  const scratch = createProofDoc();
   Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
   return scratch;
 }
