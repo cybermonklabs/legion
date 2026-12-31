@@ -65,7 +65,6 @@ type wake struct {
 	taskStart bool
 }
 
-// reserveWake runs the launch (run) when the wake pacing lets it out, at once (now) or at its turn in a later decision.
 func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, run func(ctx context.Context, now bool) error,
 	again func(context.Context) error,
 ) error {

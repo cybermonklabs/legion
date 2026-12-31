@@ -2617,9 +2617,6 @@ func (m *Machine) nativeCustody(ctx context.Context, c Claim) error {
 	return nil
 }
 
-// releaseRestartCustody is the one custody read of a release restart's try: native task custody took the claim
-// (errReleaseCustodyTaken), a staged task import holds its kept process (errTaskImportPending), or a read failed
-// (ErrLaunchWaits). yieldReleaseRestart is the one reaction to it.
 func (m *Machine) releaseRestartCustody(ctx context.Context) error {
 	if err := m.nativeCustody(ctx, m.claim); err != nil {
 		return err
@@ -2627,11 +2624,6 @@ func (m *Machine) releaseRestartCustody(ctx context.Context) error {
 	return m.checkPendingTaskImport(ctx)
 }
 
-// yieldReleaseRestart is the one reaction to a release restart's custody read and to its try's refusal after the
-// spawn. Native custody's claim is queued for the task roster; a pending task import keeps the claim queued on its
-// kept process with its boot relaunch owed; Dispatch's refusal (ErrReleasedArchitectLeft) queues it with nothing
-// started; a failed read waits for retry, which tries the launch again from the top. A try under way frees its pod
-// grant.
 func (m *Machine) yieldReleaseRestart(ctx context.Context, err error, retry func(context.Context, error) error, granted *podGrant,
 	release *releaseRow,
 ) error {
@@ -2666,10 +2658,6 @@ func (m *Machine) requeueReleaseRestart(ctx context.Context, release *releaseRow
 	return m.persist(ctx)
 }
 
-// awaitTaskImport leaves a released architect queued on its kept process while a staged task import that
-// captured that process is pending: the import binds only a queued released claim (Claim.ProjectReleased),
-// so a restart parked as launching would wait for an import that waits for it. The import's native custody
-// then takes the claim; until then a boot relaunch stays owed, and its caller tries it again.
 func (m *Machine) awaitTaskImport(ctx context.Context, err error, release *releaseRow) error {
 	m.claim.State = StateQueued
 	m.giveBackStartRow(release)
