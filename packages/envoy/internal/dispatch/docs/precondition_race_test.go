@@ -22,9 +22,11 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 	for _, test := range []struct {
 		name         string
 		precondition bool
+		opensLate    bool
 		want         string
 	}{
 		{name: "conditional", precondition: true, want: "HUMAN WRITE"},
+		{name: "conditional, on a document that the browser opens during the check", precondition: true, opensLate: true, want: "HUMAN WRITE"},
 		{name: "unconditional", want: "HUMAN WRITE"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -78,8 +80,16 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			if tableID == "" {
 				t.Fatalf("blocks = %#v, want table", blocks)
 			}
-			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-				t.Fatalf("load the document's room: %v", err)
+			open := func() {
+				t.Helper()
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+			}
+			if test.opensLate {
+				closeDocumentRoom(t, service, artifactID)
+			} else {
+				open()
 			}
 
 			gate, err := database.Pool.Begin(context.Background())
@@ -111,6 +121,12 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			}()
 			if err, early := storetest.WaitForQueuedBehind(t, gate, editBackend, result); early {
 				t.Fatalf("the edit returned (%v) before it reached the table-anchor query lock behind the asks gate", err)
+			}
+			if test.opensLate {
+				if service.srv.GetDoc(artifactID) != nil {
+					t.Fatal("the document is open before the browser opens it")
+				}
+				open()
 			}
 			browserMutated := make(chan struct{})
 			browserResult := make(chan error, 1)
