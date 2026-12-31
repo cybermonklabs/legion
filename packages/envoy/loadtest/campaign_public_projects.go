@@ -12,13 +12,14 @@ import (
 const campaignPublicProjectsFile = "public-projects.json"
 
 // keepPublicProjects takes a reading into inputs, in the place of the one before it. cluster.sh reads its
-// time in whole seconds alone.
+// time in whole seconds alone, and a created_at within that second would then be after it: the kept file
+// holds the time and the keys alone.
 func (c *campaign) keepPublicProjects(src, inputs string) (string, error) {
 	r, err := readPublicProjects(src, c.now())
 	if err != nil {
 		return "", err
 	}
-	r.ReadAt = r.ReadAt.UTC().Truncate(time.Second)
+	r = publicProjects{ReadAt: r.ReadAt.UTC().Truncate(time.Second), Keys: r.Keys}
 	kept := filepath.Join(inputs, campaignPublicProjectsFile)
 	before, _, err := readStepFile[publicProjects](kept, "public projects", "a reading of the public projects", true)
 	if err != nil {

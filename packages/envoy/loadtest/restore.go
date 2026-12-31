@@ -523,7 +523,12 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration, RestoredAt: &restored,
 		AcceptedDump: source.AcceptedDump,
 	}
-	if err := writeRestoreSource(ctx, conn, src); err != nil {
+	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if err := writeRestoreSource(ctx, tx, src); err != nil {
+			return err
+		}
+		return writeRestoreProjects(ctx, tx, m.snapshot)
+	}); err != nil {
 		return copySource{}, err
 	}
 	if opts.AcceptPrivate != nil {
@@ -655,7 +660,7 @@ func copyRowsInto(ctx context.Context, conn *pgx.Conn, rows io.Reader, step dump
 	return nil
 }
 
-func writeRestoreSource(ctx context.Context, conn *pgx.Conn, src copySource) error {
+func writeRestoreSource(ctx context.Context, conn copyExecer, src copySource) error {
 	record, err := json.Marshal(src)
 	if err != nil {
 		return err
@@ -672,6 +677,29 @@ func writeRestoreSource(ctx context.Context, conn *pgx.Conn, src copySource) err
 	if _, err := conn.Exec(ctx, `insert into `+restoreSourceSchema+`.source (record) values ($1)
 		on conflict (singleton) do update set record = excluded.record`, record); err != nil {
 		return fmt.Errorf("record the source: %w", err)
+	}
+	return nil
+}
+
+const (
+	restoreProjectsColumnSQL = `alter table ` + restoreSourceSchema + `.source add column if not exists projects jsonb`
+	restoreProjectsTime      = ` at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
+	restoreProjectsSQL       = `update ` + restoreSourceSchema + `.source set projects = (
+		select jsonb_build_object(
+			'read_at', to_char($1::timestamptz` + restoreProjectsTime + `,
+			'public_projects', coalesce(jsonb_agg(p.key order by p.key collate "C"), '[]'),
+			'count', count(*),
+			'created_at', coalesce(jsonb_object_agg(p.key, to_char(p.created_at` + restoreProjectsTime + `), '{}'))
+		from public.projects p)
+		where projects is null`
+)
+
+func writeRestoreProjects(ctx context.Context, conn copyExecer, snapshot time.Time) error {
+	if _, err := conn.Exec(ctx, restoreProjectsColumnSQL); err != nil {
+		return fmt.Errorf("keep the restored projects: %w", withoutRowText(err))
+	}
+	if _, err := conn.Exec(ctx, restoreProjectsSQL, snapshot); err != nil {
+		return fmt.Errorf("keep the restored projects: %w", withoutRowText(err))
 	}
 	return nil
 }
@@ -721,6 +749,12 @@ manifest's load order: pg_restore --section for a custom-format part, psql -v ON
 so it goes into a file beside -dsn-file that only its owner may read; the log names the file, the
 number of its lines and what failed.
 
+Beside the record, in the column projects of loadtest_restore.source, it keeps the key and
+created_at of every project that the loaded dump holds, private ones too, in the form of loadgen
+copy's -public-projects, with the dump's snapshot as read_at. It writes them once, with the record:
+loadgen copy shifts the times in projects and leaves this column as it is, so a copy of the database
+keeps these keys.
+
 With -accept-private-projects it refuses a bad file or reason before it loads anything and, once the
 dump is loaded, a key that the database does not hold, and records in the source how many projects
 the file lists and the reason. It lets no project through: loadgen copy takes the same list and lets
@@ -747,7 +781,7 @@ manifest's and joined parts whose SHA-256 is not seed.dump_sha256, removing each
 -seed-dir once it is joined. It then loads the dump as a dump's custom-format part, and records
 the seed as the copy's source: kind seed, its dump's SHA-256 (seed_dump_sha256), the manifest's
 file name (seed_manifest) and SHA-256, the issue (seed_issue), the end of the manifest's replay
-window as its snapshot, and the restore's start as the copy's build's start.`)
+window as its snapshot, and the restore's start as the copy's build's start. It keeps no projects.`)
 	dir := flags.String("dump", "", "the directory that holds the dump's manifest.json and parts (required but with -dump-bucket or -seed-manifest)")
 	prefix := flags.String("dump-prefix", "", "the bucket prefix the directory holds, dumps/<snapshot time>/, or a sealed dump's prefix in -dump-bucket, recorded as the source's dump_prefix (required with -dump and -dump-bucket)")
 	seedManifestPath := flags.String("seed-manifest", "", "a schema 1 replay manifest whose seed is restored in place of a dump, recorded by its file name")

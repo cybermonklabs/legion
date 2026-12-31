@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -29,11 +30,14 @@ const (
 	closedProjectsRemedy = "delete this copy and take a newer recovery point"
 )
 
-// publicProjects is what public-projects.sql prints. It lists the public projects and not the private
-// ones, so that the file, which is kept beside a run's inputs, names no private project.
+// publicProjects is what public-projects.sql prints, with Count and CreatedAt where another writer gives
+// them. It lists the public projects and not the private ones, so that the file, which is kept beside a
+// run's inputs, names no private project.
 type publicProjects struct {
-	ReadAt time.Time `json:"read_at"`
-	Keys   []string  `json:"public_projects"`
+	ReadAt    time.Time            `json:"read_at"`
+	Keys      []string             `json:"public_projects"`
+	Count     *int                 `json:"count,omitempty"`
+	CreatedAt map[string]time.Time `json:"created_at,omitempty"`
 }
 
 // readPublicProjects refuses a file that cannot vouch for a copy at now. Its errors quote nothing of
@@ -49,10 +53,17 @@ func readPublicProjects(path string, now time.Time) (publicProjects, error) {
 	err = decoder.Decode(&r)
 	if _, more := decoder.Token(); err != nil || !errors.Is(more, io.EOF) || r.ReadAt.IsZero() ||
 		slices.ContainsFunc(r.Keys, func(key string) bool { return !legionProjectKey.MatchString(key) }) {
-		return publicProjects{}, fmt.Errorf("-public-projects %s does not hold a read_at and the keys public_projects alone; %s", path, publicProjectsRemedy)
+		return publicProjects{}, fmt.Errorf("-public-projects %s does not hold a read_at and the keys public_projects, alone or with a count and created_at; %s", path, publicProjectsRemedy)
 	}
 	if len(r.Keys) == 0 {
 		return publicProjects{}, fmt.Errorf("-public-projects %s names no project, so the login that read it saw none; %s", path, publicProjectsRemedy)
+	}
+	if r.Count != nil && *r.Count != len(r.Keys) {
+		return publicProjects{}, fmt.Errorf("-public-projects %s lists %d projects and gives their count as %d, so its list is not whole; %s", path, len(r.Keys), *r.Count, publicProjectsRemedy)
+	}
+	if r.CreatedAt != nil && (!slices.Equal(slices.Sorted(maps.Keys(r.CreatedAt)), slices.Sorted(slices.Values(r.Keys))) ||
+		slices.ContainsFunc(r.Keys, func(key string) bool { return r.CreatedAt[key].IsZero() || r.CreatedAt[key].After(r.ReadAt) })) {
+		return publicProjects{}, fmt.Errorf("-public-projects %s does not give each project of its list, and no other, a created_at up to its read_at; %s", path, publicProjectsRemedy)
 	}
 	if age := now.Sub(r.ReadAt); age < 0 || age > publicProjectsLife {
 		return publicProjects{}, fmt.Errorf("-public-projects %s was read at %s, which is not within the 24 hours before %s; %s",

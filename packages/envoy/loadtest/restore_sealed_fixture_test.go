@@ -286,7 +286,7 @@ func writeSealedTestDump(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range sealedTestTables() {
+	for _, statement := range append(sealedTestTables(), `create table projects (key text primary key, created_at timestamptz not null)`) {
 		if _, err := conn.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}

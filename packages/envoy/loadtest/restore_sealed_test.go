@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,17 +81,22 @@ func readSealedTestFacts(t *testing.T, dsn string) map[string]string {
 // TestASealedDumpRestoresTheSameDatabaseAsItsDirectory restores one dump of a Dispatch database from
 // its directory and from its sealed objects, each of whose ranges breaks once, and compares the two
 // databases: each table's row count and the checksum of its whole rows, and each sequence, index,
-// constraint and trigger.
+// constraint and trigger. Each keeps the source's projects, a private one too, in the form that
+// -public-projects takes, and neither a later shift of their times nor a second write changes them.
 func TestASealedDumpRestoresTheSameDatabaseAsItsDirectory(t *testing.T) {
 	t.Parallel()
 	source := storetest.Open(t)
 	seedRestoreTestSource(t, source)
-	for _, statement := range sealedTestTables() {
+	for _, statement := range append(sealedTestTables(),
+		`insert into projects (key, name, default_assignee, visibility) values ('RZ', 'Closed', 'alice', 'private'), ('R9', 'Open', 'alice', 'public')`,
+		`update projects set created_at = timestamptz '2026-01-02 03:04:05.0001+00' + ascii(right(key, 1)) * interval '1 day'`,
+	) {
 		if _, err := source.Pool.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	dump := dumpRestoreTestSource(t, source, restoreRecentSnapshot())
+	snapshot := restoreRecentSnapshot()
+	dump := dumpRestoreTestSource(t, source, snapshot)
 	args := []string{"--compress=zstd:1"}
 	for _, column := range restoreMaskedColumns {
 		table, _, _ := strings.Cut(column, ".")
@@ -144,6 +150,31 @@ func TestASealedDumpRestoresTheSameDatabaseAsItsDirectory(t *testing.T) {
 	}
 	if _, tokens := g.counted(""); tokens != 2 {
 		t.Errorf("the restore asked for %d tokens, want 2: the first is refused after some reads", tokens)
+	}
+
+	projects := restoreTestProjectsOf(t, source.Pool, snapshot)
+	if !slices.Equal(projects.Keys, []string{"R9", "RST", "RZ"}) {
+		t.Fatalf("premise: the source holds the projects %v", projects.Keys)
+	}
+	for _, form := range []struct{ name, dsn string }{{"its directory", plain}, {"the sealed objects", target}} {
+		t.Run("the projects of "+form.name, func(t *testing.T) {
+			conn, err := pgx.Connect(t.Context(), form.dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close(t.Context()) }()
+			kept, raw := keptRestoreTestProjects(t, conn)
+			if !reflect.DeepEqual(kept, projects) {
+				t.Errorf("the restore kept %+v, want the source's %+v", kept, projects)
+			}
+			if _, err := readPublicProjects(credentialFileAt(t, "projects", raw), time.Now()); err != nil {
+				t.Errorf("-public-projects takes what the restore kept with %v", err)
+			}
+			if _, err := conn.Exec(t.Context(), `update projects set created_at = created_at + interval '1 hour'`); err != nil {
+				t.Fatal(err)
+			}
+			requireRestoreProjectsWrittenOnce(t, conn, projects, snapshot)
+		})
 	}
 }
 
