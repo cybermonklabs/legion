@@ -616,6 +616,33 @@ func TestForgottenCallsThatPrintAgainBringNoOthersBack(t *testing.T) {
 	}
 }
 
+func TestCallsBeforeOnesThatGotShorterAreNotMissing(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.partBytes = 50_000
+	ends := func(call int, output string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c%d","status":"completed","rawOutput":%q}`, call, output)
+	}
+	l.load(turnStarted("t0"), person("d0", "Before."), turnEnded("t0", "end_turn"), turnStarted("t1"))
+	for i := range 60 {
+		l.load(asked(fmt.Sprint("c", i)), ends(i, strings.Repeat("界", 7900)))
+	}
+	for i := 15; i < 60; i++ {
+		l.load(ends(i, "short"))
+	}
+	source := newSource(t, l, agentstream.NewMemory())
+	replay := watch(t, source).replay()
+	open := newScreen(t).apply(replay.Frames)
+	for cursor := *replay.Earlier; cursor != ""; {
+		var frames []json.RawMessage
+		frames, cursor = page(t, source, cursor)
+		open.apply(frames)
+	}
+	if len(open.results) != 60 || !strings.Contains(open.text(), "Before.") {
+		t.Errorf("the page shows %d of 60 calls:\n%.300s", len(open.results), open.text())
+	}
+}
+
 func TestARowThatIsStillWrittenStaysInTheView(t *testing.T) {
 	t.Parallel()
 	f := newFold(logID{name: "log-1", root: programSession, start: logStart}, programSession, 1, true)
