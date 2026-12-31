@@ -35,9 +35,11 @@ case "$context:$*" in
   'manager:create '*) cmp "$3" "$HOME/job"; echo coverage uid ;;
   'manager:get job coverage '*)
     echo >>"$HOME/looks"
-    if (($(wc -l <"$HOME/looks") <= ${UNREAD_STATES:-0})); then echo 'net/http: TLS handshake timeout' >&2; exit 1; fi
+    looks=$(wc -l <"$HOME/looks")
+    if ((looks <= ${UNREAD_STATES:-0} || looks % ${READ_EACH:-1})); then echo 'net/http: TLS handshake timeout' >&2; exit 1; fi
+    ((looks != ${READ_EACH:-0})) || JOB_END=Suspended
     [[ -n ${JOB_GONE:-} ]] || echo "coverage ${JOB_END:-Complete}=True" ;;
-  'manager:get workloads.kueue.x-k8s.io '*) echo worker ;;
+  'manager:get workloads.kueue.x-k8s.io -l kueue.x-k8s.io/job-uid=uid '*) echo worker ;;
   'worker-read:get pods '*) [[ -n ${POD_GONE:-} ]] || echo coverage-pod ;;
   'worker-read:get pod coverage-pod '*) echo terminated ;;
   'worker-read:logs '*) [[ -z ${BS_LOG_PROJECT:-} ]] || exit 1; cat "$HOME/report" ;;
@@ -189,7 +191,7 @@ unmapped_from_cloud() {
   : >"$work/calls"
   env BS_LOG_PROJECT=example-logs BS_WORKER_CONTEXTS='{"other":"elsewhere"}' "$@" bash "$here/run.sh" "$sha" stub 1 1 >"$work/output" 2>&1
 }
-for late in UNNAMED_READS=0 UNNAMED_READS=2 PARTIAL_READS=3 HOLED_READS=3 MOVED_READS=1 BS_WORKER_CONTEXTS={} UNREAD_STATES=1; do
+for late in UNNAMED_READS=0 UNNAMED_READS=2 PARTIAL_READS=3 HOLED_READS=3 MOVED_READS=1 BS_WORKER_CONTEXTS={} READ_EACH=30 UNREAD_STATES=1; do
   unmapped_from_cloud "$late" || fail "unmapped worker with its log in Cloud Logging, $late"
   cmp "$work/out.json" "$work/result-stub-1.json"
   [[ -f $work/deleted ]] || fail 'unmapped worker was not cleaned up'
