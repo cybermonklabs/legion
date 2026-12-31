@@ -149,6 +149,7 @@ AbsentFields
 AccessAccounts
 AccessAccountsReach
 AccessExclusiveLock
+Acp
 ActingSession
 Action
 Additions
@@ -391,6 +392,7 @@ DID
 DIGEST
 DIR
 DIRECT
+DISABLED
 DISK
 DISMISSAL
 DISMISSED
@@ -1088,6 +1090,7 @@ Revisions
 RewriteDefine
 Role
 RoleSender
+Room
 RouteRosterTTL
 Routes
 Rules
@@ -1258,6 +1261,7 @@ TTL
 TURN
 TYPE
 TaggedAtV1
+Taken
 Target
 TargetsPathIssue
 Task
@@ -2470,6 +2474,7 @@ logs
 look
 lookup
 loop
+loose
 loss
 losses
 lost
@@ -2858,6 +2863,7 @@ proposed
 prose
 prosemirror
 protected
+protection
 protocol
 proved
 proven
@@ -3199,6 +3205,7 @@ settings
 settle
 settled
 settlement
+setup
 several
 sha
 sha1
@@ -3247,6 +3254,7 @@ sources
 space
 spawn
 spec
+spelling
 spend
 split
 splits
@@ -3300,6 +3308,7 @@ stores
 strayed
 stream
 streams
+strict
 string
 structure
 structuredCommandLine
@@ -3384,6 +3393,7 @@ tested
 testing
 tests
 text
+textblock
 texts
 the
 theorem
