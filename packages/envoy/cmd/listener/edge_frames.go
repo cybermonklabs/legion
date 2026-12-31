@@ -311,6 +311,7 @@ func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
 type edgeAdmissions struct {
 	mu       sync.Mutex
 	admitted map[string]*edgeAdmission
+	replaced map[string]*edgeAdmission
 	underWay map[string]int
 	claimed  map[string]claimDuringRegistration
 	turns    uint64
@@ -333,17 +334,35 @@ const edgeAdmissionGrace = relayPruneInterval
 func (a *edgeAdmissions) admitUnstored(sessionID string, projects []string) (ended func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.put(sessionID, projects, 0, a.nextTurn())
 	if a.underWay == nil {
-		a.underWay = map[string]int{}
+		a.underWay, a.replaced = map[string]int{}, map[string]*edgeAdmission{}
 	}
+	if a.underWay[sessionID] == 0 {
+		a.replaced[sessionID] = a.admitted[sessionID]
+	}
+	a.put(sessionID, projects, 0, a.nextTurn())
 	a.underWay[sessionID]++
 	return func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.underWay[sessionID]--; a.underWay[sessionID] == 0 {
 			delete(a.underWay, sessionID)
+			delete(a.replaced, sessionID)
 		}
+	}
+}
+
+func (a *edgeAdmissions) withdrawUnstored(sessionID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	admission, admitted := a.admitted[sessionID]
+	if !admitted || admission.revision != 0 || a.underWay[sessionID] != 1 {
+		return
+	}
+	if replaced := a.replaced[sessionID]; replaced != nil {
+		a.admitted[sessionID] = replaced
+	} else {
+		delete(a.admitted, sessionID)
 	}
 }
 
