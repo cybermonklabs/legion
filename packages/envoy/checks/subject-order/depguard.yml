@@ -22,6 +22,9 @@
 # exclusions.rules, at the end, holds the imports of test files that broke the order when test
 # files came under it. Add no entry. A move that renames a file or a package renames it there, and
 # subject_order_test_files_test fails on an entry whose import is gone.
+# A folder of a subject that still reaches a higher subject is refused to the subject's files that
+# ship, by the rule <subject>-ships. The subject's test files may import it, since its own tests do.
+# Test support that a rule allows for the sake of test files is refused by files-that-ship.
 # A subject's read package, such as asks/rows, stands above platform, access and graphstore and
 # below every other subject, so it has a rule of its own.
 # A subject's routes, such as asks/routes, stand above usecases and below app, so they have a rule of
@@ -50,6 +53,7 @@ linters:
           list-mode: strict
           files:
             - "**/internal/catchup/mailrules/**"
+            - "!$test"
           allow:
             - "cmp$"
             - "errors$"
@@ -219,6 +223,24 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "platform may not reach a subject through specgraph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "platform may not reach a subject through telemetry/telemetrytest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "platform may not reach a subject through texttreefill"}
+        platform-ships:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/api/indexretirement/**"
+            - "**/internal/dispatch/duty/*.go"
+            - "**/internal/dispatch/store/cmd/classcorpus/**"
+            - "**/internal/dispatch/store/cmd/sqlfunctions/**"
+            - "**/internal/dispatch/store/internal/functionlist/**"
+            - "**/internal/dispatch/store/internal/sqlclass/**"
+            - "**/internal/dispatch/store/internal/sqlparse/**"
+            - "**/internal/dispatch/store/internal/txrecord/**"
+            - "**/internal/dispatch/store/internal/txsample/**"
+            - "**/internal/dispatch/store/storetest/cmd/buildtemplate/**"
+            - "**/internal/dispatch/platform/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "platform may not reach a subject through dashboard"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "platform may not reach a subject through readiness"}
         refs-refstest:
           list-mode: lax
           files:
@@ -364,6 +386,16 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "access may not reach a subject through specgraph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "access may not reach a subject through telemetry/telemetrytest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "access may not reach a subject through texttreefill"}
+        access-ships:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/access/**"
+            - "**/internal/dispatch/identity/**"
+            - "**/internal/dispatch/auth/**"
+            - "**/internal/dispatch/store/peoplestore/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "access may not reach a subject through privateprojects"}
         github:
           list-mode: lax
           files:
@@ -614,6 +646,15 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "search may not reach a subject through specgraph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "search may not reach a subject through telemetry/telemetrytest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "search may not reach a subject through texttreefill"}
+        search-ships:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/textversions/filltest/**"
+            - "**/internal/dispatch/upkeep/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "search may not reach a subject through embed"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "search may not reach a subject through hnswfreeze"}
         inbox:
           list-mode: lax
           files:
@@ -811,6 +852,13 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "graph may not reach a subject through specgraph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "graph may not reach a subject through telemetry/telemetrytest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "graph may not reach a subject through texttreefill"}
+        graph-ships:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/treelocks/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "graph may not reach a subject through pmdoc/schemanodes"}
         issues:
           list-mode: lax
           files:
@@ -911,6 +959,16 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "issues may not reach a subject through specgraph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "issues may not reach a subject through telemetry/telemetrytest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "issues may not reach a subject through texttreefill"}
+        issues-ships:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/boardrank/**"
+            - "**/internal/dispatch/deliveryrank/**"
+            - "**/internal/dispatch/issues/**"
+            - "**/internal/dispatch/prioritystore/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "issues may not reach a subject through issuetree"}
         asks:
           list-mode: lax
           files:
@@ -1256,6 +1314,16 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "conversations stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "conversations may not reach a subject through specgraph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "conversations may not reach a subject through texttreefill"}
+        conversations-ships:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/outbox/**"
+            - "**/internal/dispatch/sessionanswers/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "conversations may not reach a subject through answerswindow"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$", desc: "conversations may not reach a subject through deliveryaudit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "conversations may not reach a subject through telemetry/telemetrytest"}
         documents:
           list-mode: lax
           files:
@@ -1344,6 +1412,14 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "documents may not reach a subject through specgraph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "documents may not reach a subject through telemetry/telemetrytest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "documents may not reach a subject through texttreefill"}
+        documents-ships:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/docs/**"
+            - "**/internal/dispatch/files/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "documents may not reach a subject through reviewer"}
         legion:
           list-mode: lax
           files:
@@ -2220,6 +2296,29 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes/", desc: "a package of no subject stands below routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "a package of no subject stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "a package of no subject stands below app"}
+        files-that-ship:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/**"
+            - "**/dispatchbody/**"
+            - "**/dispatchwire/**"
+            - "!$test"
+            - "!**/*test/**"
+            - "!**/internal/dispatch/store/cmd/connections/**"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/clock/clocktest$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/alonetest$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/refstest$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/logtest$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/stacktest$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/testcleanup$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/testwait$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/testcheckout$", desc: "a file that ships may not import test support"}
         shared-tests:
           list-mode: lax
           files:
@@ -2270,6 +2369,7 @@ linters:
             - "**/dispatchwire/events/projects.go"
             - "**/dispatchwire/search/**"
             - "**/dispatchwire/events/search.go"
+            - "!$test"
           allow:
             - "$gostd"
             - "github.com/sjawhar/envoy/dispatchwire$"
@@ -2475,6 +2575,7 @@ linters:
           list-mode: strict
           files:
             - "**/internal/visible/**"
+            - "!$test"
           allow:
             - "bytes$"
             - "encoding/json$"
@@ -2504,83 +2605,6 @@ linters:
   exclusions:
     generated: disable
     rules:
-      - {linters: [depguard], path: "internal/catchup/mailrules/fanout_row_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/gap_test.go$", text: "import 'fmt' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/gap_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/gap_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/give_again_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/handover_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/handover_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_base_normalize_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_base_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_base_write_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_handover_write_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_identity_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_identity_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_last_write_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_last_write_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_limits_test.go$", text: "import 'fmt' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_limits_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_limits_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_loss_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_loss_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_number_test.go$", text: "import 'math' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_number_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_program_write_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_rights_test.go$", text: "import 'fmt' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_rights_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_rights_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_action_test.go$", text: "import 'fmt' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_adapter_test.go$", text: "import 'fmt' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_adapter_test.go$", text: "import 'github.com/sjawhar/envoy/internal/catchup/mailrules' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_host_test.go$", text: "import 'github.com/sjawhar/envoy/internal/catchup/mailrules' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_judge_test.go$", text: "import 'fmt' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_judge_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_model_test.go$", text: "import 'fmt' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_model_test.go$", text: "import 'hash/maphash' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_model_test.go$", text: "import 'maps' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_model_test.go$", text: "import 'os' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_model_test.go$", text: "import 'runtime' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_model_test.go$", text: "import 'strconv' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_model_test.go$", text: "import 'sync' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_model_test.go$", text: "import 'sync/atomic' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_short_model_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_stay_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_topics_model_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_write_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/list_write_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/mailbox_recovery_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/mailbox_recovery_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/move_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/page_record_test.go$", text: "import 'fmt' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/page_record_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/page_record_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/page_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/page_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/receipt_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/reconcile_model_end_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/reconcile_model_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/reconcile_repair_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/reconcile_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/recovery_edges_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/recovery_edges_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/refusal_finish_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/refusal_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/replay_page_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/report_list_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/report_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/split_chain_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/topics_bounds_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/topics_bus_test.go$", text: "import 'github.com/sjawhar/envoy/internal/bus' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/topics_bus_test.go$", text: "import 'github.com/sjawhar/envoy/internal/catchup/mailrules' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/topics_bus_test.go$", text: "import 'math/rand/v2' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/topics_bus_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/topics_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/topics_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/whole_wanted_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/catchup/mailrules/whole_wanted_test.go$", text: "import 'testing' is"}
       - {linters: [depguard], path: "internal/dispatch/access/item_clauses_project_rule_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}
       - {linters: [depguard], path: "internal/dispatch/access/item_clauses_project_rule_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest' is"}
       - {linters: [depguard], path: "internal/dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
@@ -2745,6 +2769,7 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/access' is"}
       - {linters: [depguard], path: "internal/dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
+      - {linters: [depguard], path: "internal/dispatch/store/turn_line_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
       - {linters: [depguard], path: "internal/dispatch/subjectnames/subjectnames_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
       - {linters: [depguard], path: "internal/dispatch/upkeep/counts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
       - {linters: [depguard], path: "internal/dispatch/upkeep/counts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/architecture' is"}
@@ -2769,15 +2794,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/versions/versions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
       - {linters: [depguard], path: "internal/dispatch/versions/versions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
       - {linters: [depguard], path: "internal/dispatch/workflowstore/review_checks_snapshot_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/cievents' is"}
-      - {linters: [depguard], path: "internal/visible/event_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/visible/private_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/visible/private_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/visible/visible_test.go$", text: "import 'cmp' is"}
-      - {linters: [depguard], path: "internal/visible/visible_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/model' is"}
-      - {linters: [depguard], path: "internal/visible/visible_test.go$", text: "import 'maps' is"}
-      - {linters: [depguard], path: "internal/visible/visible_test.go$", text: "import 'reflect' is"}
-      - {linters: [depguard], path: "internal/visible/visible_test.go$", text: "import 'testing' is"}
-      - {linters: [depguard], path: "internal/visible/visible_test.go$", text: "import 'time' is"}
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
