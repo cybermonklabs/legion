@@ -72,6 +72,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
@@ -182,7 +183,9 @@ type Options struct {
 // server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
 // measurement needs: the "before" side migrates from the release before this one and seeds with
 // this tool, and that release's schema may hold no search_items or none of the indexes this
-// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex).
+// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex). What this release's writers
+// need and such a schema lacks (laterObjects), the seed makes and drops again. Of a function's
+// migration it runs that function's own statements alone, since the rest can refuse an older schema.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -212,47 +215,78 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
-	return withBlockTextViews(ctx, database, func() error {
+	return withLaterObjects(ctx, database, func() error {
 		_, err := seed(ctx, database, options.Sizes, out)
 		return err
 	})
 }
 
-var blockTextViews = []struct {
-	name      string
-	migration int
-}{
-	{"public.document_block_history", 20261228084004},
-	{"public.document_block_text_store", 20261229010500},
+type laterObject struct {
+	kind, name, arguments string
+	migration             int
 }
 
-func withBlockTextViews(ctx context.Context, database *store.Store, fill func() error) (err error) {
-	var made []string
+var laterObjects = []laterObject{
+	{"view", "public.document_block_history", "", 20261228084004},
+	{"view", "public.document_block_text_store", "", 20261229010500},
+	{"function", "public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
+}
+
+func (o laterObject) held(ctx context.Context, database *store.Store) (bool, error) {
+	if o.kind == "view" {
+		return schemaCarriesTable(ctx, database, o.name)
+	}
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure($1) is not null`, o.name+o.arguments).Scan(&held); err != nil {
+		return false, fmt.Errorf("look for the function %s: %w", o.name, err)
+	}
+	return held, nil
+}
+
+func (o laterObject) statements() (string, error) {
+	text, err := store.MigrationText(o.migration)
+	if err != nil || o.kind == "view" {
+		return text, err
+	}
+	var own []string
+	for _, statement := range pgmigrate.Statements(text) {
+		if strings.HasPrefix(statement, "create function "+o.name+"(") || strings.HasPrefix(statement, "revoke execute on function "+o.name+"(") {
+			own = append(own, statement)
+		}
+	}
+	if len(own) != 2 {
+		return "", fmt.Errorf("migration %d makes %s and takes it from PUBLIC in %d statements, want 2", o.migration, o.name, len(own))
+	}
+	return strings.Join(own, ";\n"), nil
+}
+
+func withLaterObjects(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	var made []laterObject
 	defer func() {
 		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		for _, name := range made {
-			if _, dropErr := database.Pool.Exec(dropping, `drop view `+name); dropErr != nil {
-				err = errors.Join(err, fmt.Errorf("drop the seed's view %s: %w", name, dropErr))
+		for _, object := range made {
+			if _, dropErr := database.Pool.Exec(dropping, `drop `+object.kind+` `+object.name+object.arguments); dropErr != nil {
+				err = errors.Join(err, fmt.Errorf("drop the seed's %s %s: %w", object.kind, object.name, dropErr))
 			}
 		}
 	}()
-	for _, view := range blockTextViews {
-		held, err := schemaCarriesTable(ctx, database, view.name)
+	for _, object := range laterObjects {
+		held, err := object.held(ctx, database)
 		if err != nil {
 			return err
 		}
 		if held {
 			continue
 		}
-		statement, err := store.MigrationText(view.migration)
+		statements, err := object.statements()
 		if err != nil {
 			return err
 		}
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("make the view %s for the seed: %w", view.name, err)
+		if _, err := database.Pool.Exec(ctx, statements); err != nil {
+			return fmt.Errorf("make the %s %s for the seed: %w", object.kind, object.name, err)
 		}
-		made = append(made, view.name)
+		made = append(made, object)
 	}
 	return fill()
 }
