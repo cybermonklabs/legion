@@ -288,6 +288,66 @@ func TestAPauseTimerWhoseDecisionFailsBeforeItsFenceStillTriesTheOwedWriteAtTheN
 	}
 }
 
+func TestALatePausesEndLeavesAProjectReleasesCutOfTheStartToTheReleasesEnd(t *testing.T) {
+	t.Parallel()
+	const (
+		pause = int64(7)
+		why   = "the project release stops it to delete its pod"
+	)
+	for _, tc := range []struct {
+		name    string
+		release bool
+	}{
+		{name: "a project release cut the start after the resume", release: true},
+		{name: "control: the pause's stop cut the start itself", release: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			owed := &owedLaunches{}
+			h, _ := pauseHarness(t, queuedClaim(), owed.deps)
+			done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
+			attempt := ""
+			if tc.release {
+				var cut bool
+				if attempt, cut = h.m.CutStartShort(1, why); !cut || attempt == "" {
+					t.Fatalf("the premise: the release's cut at generation 1 reached the start in flight %t with attempt %q, want a cut of a named start", cut, attempt)
+				}
+			} else if !h.m.stopStart("an end of the claim's session is waiting for its start", nil) {
+				t.Fatal("the premise: the pause's stop did not reach the start in flight")
+			}
+			testwait.Receive(t, "the cut start", done)
+
+			endErr := h.m.Handle(h.ctx, pauseEnd(h.token, pause))
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+
+			if !tc.release {
+				if c := h.claim(); endErr != nil || c.State != StateQueued {
+					t.Fatalf("the end of the start the pause's stop cut short, with the resume landed meanwhile, answered %v and left the claim %s; want it ended and queued\nlog:\n%s",
+						endErr, c.State, h.logs.String())
+				}
+				owed.want(t, pause, true)
+				return
+			}
+			if c := h.claim(); !errors.Is(endErr, ErrPauseEnded) || c.State != StateLaunching || c.ProjectReleaseStopped {
+				t.Fatalf("the pause's end, decided after the resume and after a project release cut the claim's start, answered %v and left the claim %s with projectReleaseStopped %t; want ErrPauseEnded with the claim still launching: the cut is the release's, and the release's end ends that start\nlog:\n%s",
+					endErr, c.State, c.ProjectReleaseStopped, h.logs.String())
+			}
+			owed.want(t, pause, false)
+			if got := len(h.records.of(owedAfterTheResumeLine)); got != 0 {
+				t.Fatalf("lines %q = %d, want none: the pause owes no launch for a start the release cut\nlog:\n%s", owedAfterTheResumeLine, got, h.logs.String())
+			}
+
+			releaseErr := h.m.Handle(h.ctx, RequestEnd{Claim: h.token, Reason: why, CutsTurn: true, ProjectRelease: true, StartAttempt: attempt})
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+			if c, stored := h.claim(), h.store.load(h.token); releaseErr != nil || c.State != StateQueued || !c.ProjectReleaseStopped ||
+				stored.State != StateQueued || !stored.ProjectReleaseStopped {
+				t.Fatalf("the release's end of the start it cut answered %v and left the claim %s with projectReleaseStopped %t, stored %s with %t; want it queued and stopped by the release in memory and in the store\nlog:\n%s",
+					releaseErr, c.State, c.ProjectReleaseStopped, stored.State, stored.ProjectReleaseStopped, h.logs.String())
+			}
+		})
+	}
+}
+
 func deadTurn(h *harness) {
 	h.t.Helper()
 	h.m.mu.Lock()
