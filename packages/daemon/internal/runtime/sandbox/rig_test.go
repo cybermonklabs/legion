@@ -669,6 +669,7 @@ type rig struct {
 	causelessLeakCheck    bool
 	deafLauncher          bool
 	resumesBySession      bool
+	recordedStarts        bool
 	readsWorkspace        bool
 	nestedFiles           bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
@@ -1789,7 +1790,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
+		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles, RecordedStarts: g.recordedStarts,
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })

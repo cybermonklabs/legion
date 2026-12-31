@@ -256,6 +256,10 @@ type launch struct {
 	gatewayMark      gatewayMark
 	pool             bool
 	workDiskNonce    string
+	// recordedStart says the launch is the recorded controller start's (recorded.go), and recorded
+	// is the expectation bindRecordedStart bound once the pod was known.
+	recordedStart bool
+	recorded      *shimwire.LauncherRecorded
 }
 
 type gatewayMark struct {
@@ -603,7 +607,12 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		}
 		l.omp = omp
 	}
-	if r.captureSessionEvidence && l.runsOMP() && l.omp.session == "" {
+	l.recordedStart = r.recordedController(l)
+	if l.recordedStart && !l.omp.resume && spec.ResumeSession == "" {
+		// The recorder allocates the session ID, which bindRecordedStart binds before the start.
+		l.omp.session = ""
+	}
+	if r.captureSessionEvidence && l.runsOMP() && l.omp.session == "" && !l.recordedStart {
 		return launch{}, refuse("session evidence requires a named Oh My Pi session")
 	}
 	if err := l.kind.prepare(&l); err != nil {
@@ -688,6 +697,10 @@ func (l launch) agentArgv(agent []string) []string {
 		argv = append(argv, "--resume="+l.spec.ResumeSession)
 	case l.omp.resume:
 		argv = append(argv, "--resume", l.omp.session)
+	case l.recordedStart:
+		// The recorder's ID reaches the agent through agent-start and the launcher's verdict, and
+		// the installed wrapper inserts its selector, so the start names none of its own.
+		resumed = false
 	case l.omp.session != "":
 		argv = append(argv, "--session-id", l.omp.session)
 		resumed = false
@@ -822,6 +835,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	}
 	if record := r.settingsOverlaysRecord(l.roles); record != "" {
 		annotations[settingsOverlaysAnnotation] = record
+	}
+	if r.recordedController(l) {
+		annotations[recordedReaderDSNAnnotation] = r.recordedReaderDSN()
 	}
 	return podTemplate{
 		Metadata: podMetadata{Labels: labels, Annotations: annotations},

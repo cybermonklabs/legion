@@ -52,9 +52,11 @@ type Session struct {
 	ReadsWorkspace   bool
 	CredentialWait   bool
 	NestedFiles      bool
-	agentPrograms    []string
-	orders           []string
-	sequence         uint64
+	// RecordedStarts says the launcher checks LauncherStart.Recorded (its hello's RecordedStarts).
+	RecordedStarts bool
+	agentPrograms  []string
+	orders         []string
+	sequence       uint64
 
 	LeakCheckTag       string
 	LeakCheckInstalled atomic.Bool
@@ -78,7 +80,7 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
 		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
-		orders: hello.Orders}
+		orders: hello.Orders, RecordedStarts: hello.RecordedStarts}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
 	d.opened++
@@ -432,6 +434,10 @@ func (e StartRefusal) Unwrap() error {
 }
 
 func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Session, command shimwire.LauncherStart) error {
+	if command.Recorded != nil && !session.RecordedStarts {
+		return fmt.Errorf("launcher %s start: its launcher in pod %s has not said in its hello that it checks a recorded start, so it is sent none",
+			token, session.PodUID)
+	}
 	if err := d.recordAgentRun(ctx, token, session, command); err != nil {
 		return err
 	}

@@ -765,7 +765,12 @@ func (controllerPod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.V
 
 func (controllerPod) secretAnnotations(launch) map[string]string { return nil }
 
-func (controllerPod) initContainers(*Runtime, launch) []corev1.Container { return nil }
+func (controllerPod) initContainers(r *Runtime, l launch) []corev1.Container {
+	if r.recordedController(l) {
+		return []corev1.Container{r.recordedProxy()}
+	}
+	return nil
+}
 
 func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
 	if r.sessionWriterAudience() != "" {
@@ -801,15 +806,22 @@ func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1
 
 func (k controllerPod) rolesDirContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
 	flags, tokenMounts := microVMLauncher(r, l, WorkloadIdentityDir)
-	return r.rolesDirLauncher(k, l, resolved, providersMounts, []corev1.VolumeMount{
+	c := r.rolesDirLauncher(k, l, resolved, providersMounts, []corev1.VolumeMount{
 		{Name: issueVolume, MountPath: TreeRoot},
 		{Name: configVolume, MountPath: xdgConfigHome},
 	}, flags, tokenMounts)
+	if r.recordedController(l) {
+		return recordedLauncher(c)
+	}
+	return c
 }
 
-func (controllerPod) mainVolumes(r *Runtime, _ launch) []corev1.Volume {
+func (controllerPod) mainVolumes(r *Runtime, l launch) []corev1.Volume {
 	if r.sessionWriterAudience() == "" {
 		return nil
+	}
+	if r.recordedController(l) {
+		return append(roleHomesVolumes(), recordedVolumes()...)
 	}
 	return roleHomesVolumes()
 }
