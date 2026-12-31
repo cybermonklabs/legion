@@ -440,6 +440,11 @@ can say too early that the old path has ended.
   connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
   `broker: the login that cuts NATS connections signed in` comes each time a broker has a new connection of
   its own to a server: once for each server at a start, and again every few minutes, since that login ends too.
+- **A name that is missing from `BROKER_NATS_SERVER_NAMES`** is told by the WARN line
+  `broker: BROKER_NATS_SERVER_NAMES lacks a server of the hub, …`, with the `server` as the hub names it. It
+  comes once for each such name from each broker process. No connection is cut at that server, and every
+  end stays open. Where the setting names none of the hub's servers, nothing is cut at all, and each end
+  counts as overdue for `server_silent`. Put the right names in and start every broker again.
 - **The same login looks for a session that asks for another list of projects.** It then ends no
   connection, writes no such line and counts nothing as overdue. An agent that is started again with
   another list is let in once no server holds a connection of its session, and else at the end of the
