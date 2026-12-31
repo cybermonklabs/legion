@@ -2,6 +2,7 @@ package advisorystore
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -13,7 +14,9 @@ import (
 // over keys of several takes (store's turn queue). Text names the key, the same for every take of
 // it: its row's name and the take's input, as the take spells it. SQL is the key as the arguments
 // of an advisory lock function, one bigint or two int4s, with at most one placeholder, $1, which
-// Args binds. Its key is the one each of its row's statements takes for the same input
+// Args binds: the take's own argument where the row's key form transforms it in Postgres, so
+// Postgres folds it as the row's statements do, and else the input as the take spells it. Its key
+// is the one each of its row's statements takes for the same input
 // (TestEveryTakeKeyTakesItsRowsKey).
 type TakeKey struct {
 	Text string
@@ -28,9 +31,9 @@ type TakeKey struct {
 // Row returns the key's row; its Name is the lock's class in the lock order.
 func (k TakeKey) Row() *Row { return k.row }
 
-// Row returns the take's row; its Name is the lock's class in the lock order. An owner-lock take,
-// whose keys can belong to the issue, artifact and project rows, returns the issue's row, and each
-// of its keys names its own (TakeKey.Row).
+// Row returns the take's row; its Name is the lock's class in the lock order. A take of several
+// owners (OwnerLocks), whose keys can belong to the issue, artifact and project rows, returns the
+// issue's row, and each of its keys names its own (TakeKey.Row).
 func (t Take) Row() *Row { return t.row }
 
 // Mode returns the mode of the take's statement: Exclusive, Shared, or Tried for an exclusive try.
@@ -63,6 +66,9 @@ func (t Take) Keys() []TakeKey {
 		}
 		seen[text] = true
 		sql, args := keySQL(id.row.Key, input)
+		if transformed(id.row.Key) && t.keys == nil && len(t.args) == 1 {
+			args = t.args
+		}
 		keys = append(keys, TakeKey{Text: text, SQL: sql, Args: args, row: id.row, member: id.key, mode: mode})
 	}
 	return keys
@@ -82,6 +88,10 @@ func keySQL(key Key, input string) (string, []any) {
 
 func inputPart(part KeyPart) bool {
 	return part.Form == HashInput || part.Form == ExtendedHashInput || part.Form == InputNumber
+}
+
+func transformed(key Key) bool {
+	return key.First.Transform != 0 || key.Second.Transform != 0
 }
 
 func keyPartSQL(part KeyPart, input, width string) (string, []any) {
@@ -123,19 +133,32 @@ func quoted(text string) string {
 	return "'" + strings.ReplaceAll(text, "'", "''") + "'"
 }
 
-// Report records keys of one row and one mode that a statement of the caller's own, built from
-// TakeKey, took in tx's transaction; a statement that took keys in two modes is reported once for
-// each. Call it right after that statement returns, with the keys it took, whether or not the
-// caller's round of takes goes on: a waiting statement with tried false, a try with tried true.
-// started and granted bound the statement's wait in Postgres alone, which is zero for a try. A key
-// a try found busy, and the keys of a wait that was cut off, are no take, and are not reported.
+// Reported is what a statement of the caller's own, built from TakeKey, did with keys of one row and
+// one mode. Tried says the statement tried and did not wait; Took that it took the keys reported,
+// false for a try that found them busy and for a statement that failed or was cut off. Sent and
+// Answered are the client's clock just before the statement went out and when its answer or its
+// failure arrived.
+type Reported struct {
+	Tried, Took    bool
+	Sent, Answered time.Time
+}
+
+var errNotTaken = errors.New("advisorystore: a reported statement took no key")
+
+// Report records what a statement of the caller's own did with keys of one row and one mode in tx's
+// transaction. Call it right after that statement returns, whether or not the caller's round of
+// takes goes on, once for each row and mode the statement covered, in the order Postgres granted
+// them: each report's record holds the rows reported before it, so their order is the edge the
+// lock order learns.
 //
-// The registry treats the keys as one statement of its own that took them: the row observes one
-// wait if any key was not held already; on a connection with the tracer the keys that were not held
-// share one hold from granted, which the transaction's end, or the rollback of a savepoint begun
-// before it, ends, and the recorder writes the row as one take beside what the transaction held. It
-// panics for keys of two rows or two modes.
-func Report(ctx context.Context, tx pgx.Tx, tried bool, started, granted time.Time, keys ...TakeKey) {
+// The registry treats the keys as one statement of its own: the row observes one wait, from Sent
+// to Answered, if any key was not held already. When the statement took them, on a connection with
+// the registry's tracer the keys that were not held share one hold from Answered, which the
+// transaction's end, or the rollback of a savepoint begun before it, ends, and the recorder writes
+// the row as one take, tried or not, beside what the transaction held. A statement that took none
+// of them starts no hold and records nothing, as the registry's own take that answers false or
+// fails. It panics for keys of two rows or two modes.
+func Report(ctx context.Context, tx pgx.Tx, r Reported, keys ...TakeKey) {
 	if len(keys) == 0 {
 		return
 	}
@@ -150,17 +173,17 @@ func Report(ctx context.Context, tx pgx.Tx, tried bool, started, granted time.Ti
 	a := &attempt{
 		take:        Take{row: row, statement: Statement{Mode: mode, Scope: Transaction}, keys: members},
 		metrics:     activeMetrics.Load(),
-		started:     started,
-		granted:     true,
-		reportedTry: tried,
+		started:     r.Sent,
+		reportedTry: r.Tried,
 	}
 	conn := tx.Conn()
-	var state *connection
-	if _, traced := conn.Config().Tracer.(tracer); traced {
-		state = tracked(conn)
-		if recording() {
-			a.site = callSite()
-		}
+	state, _ := conn.PgConn().CustomData()[stateKey].(*connection)
+	if state != nil && recording() {
+		a.site = callSite()
 	}
-	a.finish(ctx, conn, state, granted, nil, false)
+	var err error
+	if !r.Took {
+		err = errNotTaken
+	}
+	a.finish(ctx, conn, state, r.Answered, err, false)
 }

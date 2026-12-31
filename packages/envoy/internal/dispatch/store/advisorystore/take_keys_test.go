@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Each key a take gives out (Take.Keys), taken by a statement built from its SQL, takes the key that
@@ -118,16 +120,28 @@ func recordLines(records []Record) []recordLine {
 	return lines
 }
 
+// storePool is a pool on testPool's database behind the tracer store's pools install: the
+// registry's tracer inside a multitracer, as store's open wraps it.
+func storePool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	config := testPool(t, false).Config()
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer)
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	must(t, err)
+	t.Cleanup(pool.Close)
+	return pool
+}
+
 // Keys that a caller's own statement took and reported (Report) are timed and recorded as the
-// registry's own statement that took them is: two keys of one row observe one wait, share one hold
-// to the transaction's end, and add one take to one recorded line; a reported try records a tried
-// line; and a rollback to a savepoint begun before a take ends its hold. The control takes the same
-// locks through the registry.
+// registry's own statement that took them is, on a pool with the registry's tracer alone and on one
+// whose tracer is wrapped as store's are: two keys of one row observe one wait, share one hold to
+// the transaction's end, and add one take to one recorded line; a reported try records a tried
+// line; and a rollback to a savepoint begun before a take ends its hold, which was open until
+// then. The control takes the same locks through the registry.
 //
 //nolint:paralleltest // it turns on the process's lock-order recorder and installs the process-wide timers.
 func TestAReportedKeyIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
-	pool := testPool(t, false)
-	run := func(t *testing.T, report bool) ([]Record, timerTest) {
+	run := func(t *testing.T, pool *pgxpool.Pool, report bool) ([]Record, timerTest) {
 		r := instrumented(t, pool)
 		dir := recordInto(t)
 		tx := r.tx()
@@ -135,11 +149,11 @@ func TestAReportedKeyIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 		heads := LockRepositoryHeadWrites([]string{"acme/web", "acme/api"})
 		if report {
 			keys := heads.Keys()
-			started := time.Now()
+			sent := time.Now()
 			for _, key := range keys {
 				r.sql(tx, "select pg_catalog.pg_advisory_xact_lock_shared("+key.SQL+")", key.Args...)
 			}
-			Report(r.ctx, tx, false, started, time.Now(), keys...)
+			Report(r.ctx, tx, Reported{Took: true, Sent: sent, Answered: time.Now()}, keys...)
 		} else {
 			r.take(tx, heads)
 		}
@@ -148,15 +162,16 @@ func TestAReportedKeyIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 		if report {
 			keys := copies.Keys()
 			var granted bool
+			sent := time.Now()
 			must(t, tx.QueryRow(r.ctx, "select pg_catalog.pg_try_advisory_xact_lock("+keys[0].SQL+")", keys[0].Args...).Scan(&granted))
 			if !granted {
 				t.Fatal("an uncontended try was refused")
 			}
-			now := time.Now()
-			Report(r.ctx, tx, true, now, now, keys...)
+			Report(r.ctx, tx, Reported{Tried: true, Took: true, Sent: sent, Answered: time.Now()}, keys...)
 		} else if granted, err := copies.Try(r.ctx, tx); err != nil || !granted {
 			t.Fatalf("an uncontended try answered %v, %v", granted, err)
 		}
+		r.counts(&ProjectCopies, 1, 0)
 		r.sql(tx, "rollback to savepoint sp_1")
 		r.counts(&ProjectCopies, 1, 1)
 		must(t, tx.Commit(r.ctx))
@@ -165,22 +180,73 @@ func TestAReportedKeyIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 		must(t, err)
 		return records, r
 	}
+	pools := []struct {
+		name string
+		pool *pgxpool.Pool
+	}{{"the registry's tracer", testPool(t, false)}, {"store's wrapped tracer", storePool(t)}}
+	for _, pool := range pools {
+		for _, report := range []bool{false, true} {
+			name := pool.name + "/the registry's take"
+			if report {
+				name = pool.name + "/a reported key"
+			}
+			t.Run(name, func(t *testing.T) {
+				records, r := run(t, pool.pool, report)
+				r.counts(&RepositoryDefaultBranch, 1, 1)
+				r.counts(&SpecTerms, 1, 1)
+				want := []recordLine{
+					{SpecTerms.Name, "", false},
+					{RepositoryDefaultBranch.Name, SpecTerms.Name, false},
+					{ProjectCopies.Name, RepositoryDefaultBranch.Name + "," + SpecTerms.Name, true},
+				}
+				if got := recordLines(records); !slices.Equal(got, want) {
+					t.Errorf("records %+v, want %+v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// A try that found its key busy, reported as taking nothing, observes its wait from its send to its
+// answer and starts no hold and no record, as the registry's own try that answers false does.
+//
+//nolint:paralleltest // it turns on the process's lock-order recorder and installs the process-wide timers.
+func TestAReportedTryThatFoundItsKeyBusyTimesItsWaitAlone(t *testing.T) {
+	pool := storePool(t)
 	for _, report := range []bool{false, true} {
-		name := "the registry's take"
+		name := "the registry's try"
 		if report {
-			name = "a reported key"
+			name = "a reported try"
 		}
 		t.Run(name, func(t *testing.T) {
-			records, r := run(t, report)
-			r.counts(&RepositoryDefaultBranch, 1, 1)
-			r.counts(&SpecTerms, 1, 1)
-			want := []recordLine{
-				{SpecTerms.Name, "", false},
-				{RepositoryDefaultBranch.Name, SpecTerms.Name, false},
-				{ProjectCopies.Name, RepositoryDefaultBranch.Name + "," + SpecTerms.Name, true},
+			r := instrumented(t, pool)
+			dir := recordInto(t)
+			key := TryProjectCopies("ACME").Keys()[0]
+			holder := r.tx()
+			r.sql(holder, "select pg_catalog.pg_advisory_xact_lock("+key.SQL+")", key.Args...)
+			tx := r.tx()
+			if report {
+				var granted bool
+				must(t, tx.QueryRow(r.ctx, "select pg_catalog.pg_try_advisory_xact_lock("+key.SQL+")", key.Args...).Scan(&granted))
+				if granted {
+					t.Fatal("a try of a held key was granted")
+				}
+				answered := time.Now()
+				Report(r.ctx, tx, Reported{Tried: true, Sent: answered.Add(-2 * time.Second), Answered: answered}, key)
+				if _, seconds := r.samples(&ProjectCopies, waitMetric); seconds < 2 {
+					t.Errorf("the reported wait is %vs, want the 2 s from its send to its answer", seconds)
+				}
+			} else if granted, err := TryProjectCopies("ACME").Try(r.ctx, tx); err != nil || granted {
+				t.Fatalf("a try of a held key answered %v, %v", granted, err)
 			}
-			if got := recordLines(records); !slices.Equal(got, want) {
-				t.Errorf("records %+v, want %+v", got, want)
+			must(t, tx.Commit(r.ctx))
+			must(t, holder.Commit(r.ctx))
+			r.counts(&ProjectCopies, 1, 0)
+			stopRecording()
+			records, _, err := ReadRecords(dir)
+			must(t, err)
+			if len(records) != 0 {
+				t.Errorf("records %+v, want none", recordLines(records))
 			}
 		})
 	}
@@ -202,8 +268,9 @@ func TestAReportOnAConnectionWithoutTheTracerTimesItsWaitAlone(t *testing.T) {
 	tx, err := conn.Begin(r.ctx)
 	must(t, err)
 	keys := LockSpecTerms("ACME-1").Keys()
+	sent := time.Now()
 	r.sql(tx, "select pg_catalog.pg_advisory_xact_lock("+keys[0].SQL+")", keys[0].Args...)
-	Report(r.ctx, tx, false, time.Now(), time.Now(), keys...)
+	Report(r.ctx, tx, Reported{Took: true, Sent: sent, Answered: time.Now()}, keys...)
 	must(t, tx.Commit(r.ctx))
 	r.counts(&SpecTerms, 1, 0)
 	stopRecording()

@@ -181,7 +181,8 @@ Two of docs' waits lift the default the same way through `store`'s `QueueLockWai
 
 - A caller's own statement over keys of several takes: store's turn queue tries, or waits for, the keys of several takes of one row in one statement, exclusive and shared mixed, and learns which key was busy.
   It reads each take's keys from the take (`Take.Keys`): each `TakeKey` names its key in `Text`, the same for every spelling of it, and gives it in `SQL` as an advisory lock function's arguments, built from the row's key form, which takes the key the row's statements take (`TestEveryTakeKeyTakesItsRowsKey`).
-  Right after its statement returns, the caller reports the keys it took (`Report`), once for each mode in which it took them, so the registry holds, times and records them as one statement of its own that took them.
+  Right after its statement returns, the caller reports what it did (`Report`) once for each row and mode the statement covered, in the order Postgres granted them, with whether it tried and whether it took the keys, on the client's clock from its send to its answer.
+  The registry times and records each report as one statement of its own: one wait for the row, and, where the statement took the keys on a connection with the registry's tracer, one hold that the transaction's end ends and one take on the lock-order record, which holds the rows reported before it.
 
 ## Timing a take in a batch
 
