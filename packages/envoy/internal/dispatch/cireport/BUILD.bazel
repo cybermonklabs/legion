@@ -2,11 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "cireport",
-    srcs = [
-        "decide.go",
-        "declarations.go",
-        "store.go",
-    ],
+    srcs = ["store.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/cireport",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["@com_github_jackc_pgx_v5//:pgx"],
@@ -18,12 +14,13 @@ go_test(
     timeout = "short",
     srcs = [
         "main_test.go",
-        "report_test.go",
+        "store_test.go",
     ],
     embed = [":cireport"],
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

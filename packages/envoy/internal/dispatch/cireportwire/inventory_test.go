@@ -58,6 +58,36 @@ func TestAnExplicitlyEmptyInventoryIsComplete(t *testing.T) {
 	}
 }
 
+// A test id, issue or check longer than maxNameBytes is refused, and the refusal does not repeat it:
+// a receipt repeats each name it refuses, and the key of a stored binding holds them. A name of
+// exactly that length is taken.
+func TestANameLongerThanTheLimitIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, set := range map[string]func(*TestReportInput, string){
+		"test id": func(report *TestReportInput, long string) { report.Inventory.Declarations[1].TestID = long },
+		"issue":   func(report *TestReportInput, long string) { report.Inventory.Declarations[1].Checks[0].Issue = long },
+		"check":   func(report *TestReportInput, long string) { report.Inventory.Declarations[1].Checks[0].Block = long },
+		"outcome's test id": func(report *TestReportInput, long string) {
+			report.Inventory.Declarations[0].TestID, report.Outcomes[0].TestID = long, long
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, size := range []int{maxNameBytes, maxNameBytes + 1} {
+				report := coveredFixture()
+				set(&report, strings.Repeat("x", size))
+				_, err := report.Tests()
+				if refused := size > maxNameBytes; (err != nil) != refused {
+					t.Errorf("a name of %d bytes: err = %v, want refused %t", size, err, refused)
+				}
+				if err != nil && len(err.Error()) >= size {
+					t.Errorf("the refusal of a name of %d bytes repeats it: %d bytes", size, len(err.Error()))
+				}
+			}
+		})
+	}
+}
+
 func coveredFixture() TestReportInput {
 	fileCount, declarationCount := 2, 2
 	check := TestReportCheck{Issue: "EXAMPLE-7", Block: "k2", Revision: 3}
