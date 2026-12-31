@@ -28,6 +28,7 @@ workspace_sources(
 # gazelle:build_tags odatrace
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
+# gazelle:build_tags upkeepbuild
 # gazelle:build_tags versionmeasure
 
 # gazelle:exclude proof_failover_test.go
@@ -1507,6 +1508,7 @@ test_suite(
 _TWOBUILD_GOTAGS = [
     SERVER_TAG,
     "twobuild",
+    "upkeepbuild",
 ]
 
 _BASEBUILD_GOTAGS = [
@@ -1514,21 +1516,23 @@ _BASEBUILD_GOTAGS = [
     "basebuild",
 ]
 
+_TWOBUILD_DATA = [
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
+    "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+    "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+]
+
 # keep
 dispatch_build_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
-    data = [
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
-        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
-    ],
+    data = _TWOBUILD_DATA,
     gotags = _TWOBUILD_GOTAGS,
 )
 
@@ -1721,13 +1725,9 @@ dispatch_build_test(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
-            "TestADeadMarkOfTheHeadStaysFailedAfterARollback",
-            "TestARollbackToTheReleaseBeforeKeepsEveryItem",
-            "TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce",
             "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
             "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
-            "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
     ),
@@ -1836,6 +1836,63 @@ dispatch_build_test(
         "postgresql",
     ],
 )
+
+_UPKEEP_EXPANDED_BUILD = {
+    "DISPATCH_UPKEEP_EXPANDED_BUILD": "//packages/envoy/scripts:dispatch_upkeep_expanded",
+}
+
+_UPKEEP_CURRENT_ENV = dict(
+    _CURRENT_ENV,
+    DISPATCH_TEST_LAZY_TEMPLATES = "1",
+)
+
+_UPKEEP_RESERVATIONS = [
+    "cpu:2",
+    "resources:memory:3700",
+    "x86_64",
+]
+
+[
+    dispatch_build_test(
+        name = "dispatch_upkeep_%s_test" % name,
+        size = "small",
+        builds = _UPKEEP_EXPANDED_BUILD,
+        data = _CURRENT_DATA,
+        deadline = 60,
+        env = _UPKEEP_CURRENT_ENV,
+        inner = ":dispatch_twobuild_inner",
+        services = ["postgres"],
+        tags = _UPKEEP_RESERVATIONS + ["release-comparison"],
+        test = test,
+        tools = ["jq"],
+    )
+    for name, test in [
+        ("switch_activated_rollback", "TestTheUpkeepSwitchKeepsAnActivatedEarlierBuildRunningWithoutADowngrade"),
+        ("switch_final_issue", "TestTheEarlierBuildKeepsTheFinalIssueTextBeforeTheSwitch"),
+        ("switch_returned_issue", "TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedIssueText"),
+        ("switch_returned_window", "TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedWindowTextAndCovers"),
+    ]
+]
+
+[
+    dispatch_build_test(
+        name = "dispatch_upkeep_%s_test" % name,
+        size = "small",
+        builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
+        data = _CURRENT_DATA,
+        deadline = 60,
+        env = _UPKEEP_CURRENT_ENV,
+        inner = ":dispatch_twobuild_inner",
+        services = ["postgres"],
+        tags = _UPKEEP_RESERVATIONS,
+        test = test,
+        tools = ["jq"],
+    )
+    for name, test in [
+        ("cold_start_dropped_schema", "TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem"),
+        ("cold_start_kept_triggers", "TestAColdStartWithTheKeptTriggersKeepsEverySeededItem"),
+    ]
+]
 
 # keep
 exports_files(

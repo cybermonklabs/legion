@@ -27,7 +27,7 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, database.Pool, queued)
+	mustExec(t, database.Pool, `create table public.search_upkeep_switched (id boolean primary key);`+queued)
 	return database
 }
 
@@ -278,6 +278,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 				t.Fatalf("the old writer must clear debt and stamp the incoming source version despite stale covers: %v", err)
 			}
 
+			mustExec(t, database.Pool, `drop table public.search_upkeep_switched`)
 			if err := database.MigrateThrough(ctx, 20261230225200); err != nil {
 				t.Fatalf("install window preparation without another source write: %v", err)
 			}

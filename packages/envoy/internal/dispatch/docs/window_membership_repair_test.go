@@ -12,10 +12,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -120,6 +125,154 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 	if again, err := resumed.ReconcileWindowMembership(ctx, new(WindowMembershipRepair)); err != nil || again {
 		t.Fatalf("a step after the completion asks for the next: %t, %v", again, err)
 	}
+}
+
+// TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
+// owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
+// the window writer put into embeddings before, and it must leave each window with its vector or in
+// the queue.
+func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.OpenThrough(t, 20261230225300)
+	service := blockIndexServiceOn(t, database)
+	embedder := embed.NewDev()
+	membershipExec(t, database, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
+	stored := createOwedDocument(t, database, service, "CORE-1", "", "stored", "First paragraph.\n\nSecond paragraph.\n", "")
+	waiting := createOwedDocument(t, database, service, "CORE-2", "", "waiting", "Third paragraph.\n\nFourth paragraph.\n", "")
+	settle(t, database, stored)
+	settle(t, database, waiting)
+	comment, message, ask := seedItemsWithBlocks(t, database)
+	reconcileBlockIndex(t, service, "")
+	returned := []string{"comment/" + comment, "message/" + message}
+	membershipExec(t, database, `with stored as (
+			update embeddings set embedding = array_fill(0.1::real, array[1536])::vector, embedded_hash = content_hash,
+				model = $2, embedded_at = now()
+			where split_part(id, '#', 1) = any($1) returning kind, id
+		) delete from embedding_queue q using stored s where q.kind = s.kind and q.id = s.id`, append([]string{stored}, returned...), embedder.Identity())
+	want := searchableWindows(t, database)
+	for _, owner := range append([]string{stored, waiting, "ask/" + ask}, returned...) {
+		if !slices.ContainsFunc(want, func(window string) bool { return strings.HasPrefix(window, owner+"#") }) {
+			t.Fatalf("the owner %s has no window among %q", owner, want)
+		}
+	}
+	membershipExec(t, database, `select embedding_windows_enqueue(kind, split_part(id, '#', 1), jsonb_agg(jsonb_build_object(
+			'suffix', split_part(id, '#', 2), 'text', 'The text between.', 'covers', covers)))
+		from embeddings where split_part(id, '#', 1) = any($1) group by kind, split_part(id, '#', 1)`, returned)
+	membershipExec(t, database, `update embeddings set covers = array['obsolete'] where kind <> 'issue'`)
+	membershipExec(t, database, `update embedding_queue set covers = array['obsolete'] where kind <> 'issue'`)
+	var between int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings e join embedding_queue q using (kind, id)
+		where e.text_snapshot = 'The text between.' and q.text_snapshot = e.text_snapshot
+		  and e.embedding is not null and e.embedded_hash <> e.content_hash`).Scan(&between); err != nil || between != len(returned) {
+		t.Fatalf("%d windows hold the text between over the vector of the returned text, %v; want %d", between, err, len(returned))
+	}
+	drainMembershipWriters(t, database)
+	for seeded := false; !seeded; {
+		batch, err := refs.SeedWindowMembershipBatch(ctx, database.Pool, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seeded = batch.Seeded
+	}
+	for _, owner := range [][2]string{{"document", stored}, {"ask", ask}} {
+		if done, err := service.repairWindowOwner(ctx, owner[0], owner[1]); err != nil || !done {
+			t.Fatalf("repair the %s before the triggers stop: %t, %v", owner[0], done, err)
+		}
+	}
+
+	slot, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slot.Rollback(ctx)
+	if tag, err := slot.Exec(ctx, `select from search_upkeep_window_slots
+		where slot = search_upkeep_slot('comment_block', $1) for update`, "comment/"+comment); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hold the slot of the comment: %v, %v", tag, err)
+	}
+	spanning := make(chan error, 1)
+	go func() {
+		spanning <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			settled, err := refs.RepairItemWindowMembership(ctx, tx, refs.ItemKind("comment"), comment)
+			if err == nil && !settled {
+				err = errors.New("the repair left the comment")
+			}
+			return err
+		})
+	}()
+	storetest.WaitForLockWaiters(t, slot, 1)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("stop the older triggers beside the repair: %v", err)
+	}
+	var stand bool
+	if err := database.Pool.QueryRow(ctx, `select public.search_upkeep_kept_triggers_stand()`).Scan(&stand); err != nil || stand {
+		t.Fatalf("after the migration the older triggers work: %t, %v", stand, err)
+	}
+	if left := membershipReasons(t, database); len(left) != 3 {
+		t.Fatalf("when the triggers stop %d owners wait for the repair, want 3: %v", len(left), left)
+	}
+	if err := slot.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the repair's call that was open when the triggers stopped", spanning); err != nil {
+		t.Fatal(err)
+	}
+	finishMembership(t, database, service)
+	if got := searchableWindows(t, database); !slices.Equal(got, want) {
+		t.Errorf("after the repair the windows are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	embedWaiting(t, database, embedder)
+	for i := range want {
+		want[i] = strings.Replace(want[i], "waits in the queue", "has its vector", 1)
+	}
+	if got := searchableWindows(t, database); !slices.Equal(got, want) {
+		t.Errorf("after the embeddings the windows are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func embedWaiting(t *testing.T, database *store.Store, embedder embed.Embedder) {
+	t.Helper()
+	deps := embedqueue.Deps{Store: database, Embedder: embedder, Holder: uuid.New()}
+	hold, err := duty.TryHold(t.Context(), storetest.RawLeases(t, database.Pool), embedqueue.HoldName, deps.Holder,
+		duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second})
+	if err != nil || hold == nil {
+		t.Fatalf("take the embedding hold: %v", err)
+	}
+	defer func() {
+		if err := hold.Release(testwait.Context(t)); err != nil {
+			t.Errorf("release the embedding hold: %v", err)
+		}
+	}()
+	for {
+		stored, failed, blocked, _, err := embedqueue.ProcessBatch(t.Context(), deps)
+		if err != nil || failed != 0 || blocked {
+			t.Fatalf("embed the waiting texts: %d failed, blocked %t, %v", failed, blocked, err)
+		}
+		if stored == 0 {
+			return
+		}
+	}
+}
+
+func searchableWindows(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select id || ' ' || coalesce(q.text_snapshot, e.text_snapshot) || ' ' || coalesce(q.covers, e.covers)::text || ' ' ||
+			case when q.id is null and e.embedding is not null and e.embedded_hash = e.content_hash then 'has its vector'
+			     when q.id is not null and e.embedded_hash is distinct from q.content_hash then 'waits in the queue'
+			     else 'has neither its vector nor a place in the queue' end
+		from (select * from embeddings where kind <> 'issue') e
+		full join (select * from embedding_queue where kind <> 'issue') q using (kind, id)
+		order by kind, id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return windows
 }
 
 func TestWindowMembershipRepairKeepsUnreadyDebtAndSettlesEmptyAndAbsentSources(t *testing.T) {
