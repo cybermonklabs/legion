@@ -99,7 +99,8 @@ func (c *RoleServiceClient) PublishKept(ctx context.Context, topic, message stri
 	return c.Publish(ctx, topic, message, payload, dedupeKey)
 }
 
-// WaitsForAnswer is true: a message waits here for as long as no answer decides about it.
+// WaitsForAnswer is true: a message waits here for as long as no answer decides about it, and the daemon alerts on
+// what it waits for.
 func (c *RoleServiceClient) WaitsForAnswer() bool { return true }
 
 func (c *RoleServiceClient) request(topic, message string, payload any, dedupeKey string) ([]byte, error) {

@@ -56,20 +56,29 @@ The release does five things, in this order:
    A head left behind by an unrelated fetch is not ordinary work.
    Until the issue's pull request merges, the shim also counts commits whose `Omp-Session: <session>` trailer names a session of the issue's claims, or whose `Dispatch: <KEY>` trailer names the issue.
    After the merge, the trailer alone is not evidence of unpublished work, but ordinary local work still counts.
-   The daemon sends the issue key, merge status, session names, and the stored final heads of merged pull requests.
-   The shim leaves out those heads and their ancestors even if a squash merge and branch deletion left them visible locally.
-   A new commit on top of a merged head can still count.
-   If the stored information cannot be read or exceeds the frame's bounds, the daemon treats the read as refused and asks the pod's roles.
-   If the pod is deleted without a successful read, its outcome is `deleted_read_refused`.
-   The shim counts each commit once, runs no Git commands, and sends no commit contents.
-   This covers the ordinary work the pod update round and the close of a left pod count ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
-   A workspace read that fails does not report a clean workspace.
-   A pod in which no role process runs has no shim to read: the release reads it through the pod's launcher instead, just before its delete (step 4), with the launcher's `workspace-work` read, the one the close of a left pod makes where no role process runs ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
-   A pod where only the reviewer runs is read through its launcher too, once, before its delete, as a pod where no role process runs, since a reviewer an earlier own-clone deployment started may still work in its private clone of the issue rather than the issue workspace.
-   The launcher uses that ordinary workspace read rather than the release's issue-attributed shim read.
-   Its result can include a local tag or a side head the clone made, but it does not use the release's `Omp-Session` or `Dispatch` trailer rules.
-   The pod's line names the launcher read as its reason, beside the count and the working-copy flag that read found.
-   A launcher that does not answer the read or refuses it, and a pod the runtime holds no pod of, leave the workspace unread: the line's reason is `no role process other than the reviewer's ran in it, and its launcher did not read its workspace (workspace-work): …`, with the error.
+
+   - The daemon sends the issue key, merge status, session names, and only confirmed final heads of merged pull requests in the issue's own repository.
+     A confirmed head is either a confirmed merge snapshot or a confirmed merged pull request row, compared case-insensitively with the issue's `github_repo`, or with `repo` when that field is empty.
+     A missing repository identity, a linked repository, a queued start, a pending delivery and a next-change start authorize no exclusion.
+     The shim leaves out each confirmed head and its ancestors even if a squash merge and branch deletion left them visible locally.
+     The request can carry 40-digit and 64-digit heads.
+     If a role's reader refuses exactly a 64-digit merged head by index in the read's own result frame, the daemon repeats that first read once to the same reader without 64-digit merged heads and keeps every 40-digit head.
+     A timeout, malformed answer, generic error or other refusal is not repeated.
+     Current daemon code sets neither `merge_head_confirmed` nor `head_confirmed`, so unconfirmed squash-merge heads do not suppress work in the release's read.
+     The release can ask running roles to push and report `deleted_lost` for such historical work, while still deleting the pod under the existing project-release deletion policy.
+     A new commit on top of a merged head can still count.
+     If the stored information cannot be read or exceeds the frame's bounds, the daemon treats the read as refused and asks the pod's roles.
+     If the pod is deleted without a successful read, its outcome is `deleted_read_refused`.
+     The shim counts each commit once, runs no Git commands, and sends no commit contents.
+     This covers the ordinary work the pod update round and the close of a left pod count ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+     A workspace read that fails does not report a clean workspace.
+
+   - A pod in which no role process runs has no shim to read: the release reads it through the pod's launcher instead, just before its delete (step 4), with the launcher's `workspace-work` read, the one the close of a left pod makes where no role process runs ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+     A pod where only the reviewer runs is read through its launcher too, once, before its delete, as a pod where no role process runs, since a reviewer an earlier own-clone deployment started may still work in its private clone of the issue rather than the issue workspace.
+     The launcher uses that ordinary workspace read rather than the release's issue-attributed shim read.
+     Its result can include a local tag or a side head the clone made, but it does not use the release's `Omp-Session` or `Dispatch` trailer rules.
+     The pod's line names the launcher read as its reason, beside the count and the working-copy flag that read found.
+     A launcher that does not answer the read or refuses it, and a pod the runtime holds no pod of, leave the workspace unread: the line's reason is `no role process other than the reviewer's ran in it, and its launcher did not read its workspace (workspace-work): …`, with the error.
 
 3. As soon as a pod's own read is done, it asks each running role of that pod when its workspace holds unpushed commits, its shim refused the read, a role of it is in a turn, or a role of it reports running background work.
    So a slow shim in one pod delays the ask of no other pod.

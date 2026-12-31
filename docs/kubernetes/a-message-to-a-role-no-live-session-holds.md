@@ -35,7 +35,7 @@ What Envoy keeps:
 
 - A message published on a topic a stopped session follows reaches the session from its own consumer when it runs again, for as long as the stream keeps the message (72 hours), and Envoy keeps the session's own subscriptions for 30 days after its last registration.
 
-What the daemon's own messages do on a stack whose listener serves the roles:
+What the daemon's own messages do without `role_service` in its `legion.yaml`:
 
 - The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true` and no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole`, `internal/daemon/kept_role_message.go`).
   Such a row tries again on its backoff, about once a minute, until a session holds the role, for one hour from the later of the row's making and the role's last ready (`keptRoleMessageHoldBound`).

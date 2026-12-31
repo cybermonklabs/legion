@@ -83,10 +83,11 @@ const (
 	AnswerUnreadable = "unreadable"
 )
 
-// UndecidedError is an outcome that says nothing about a send or about who holds a role: no answer, one that cannot
-// be read, the role service's `unavailable`, or a status of the listener that is no refusal. Answer is one word for
-// what came: AnswerNone, AnswerUnreadable, the side's own word, or its error. AfterMS is the wait in milliseconds that the answer asks of its caller, as the
-// contract carries it, since a time.Duration does not hold the longest one. It is 0 where the answer asks none.
+// UndecidedError is an outcome that decides nothing: no answer, one that cannot be read, the role service's
+// `unavailable`, or a status of the listener that is no refusal. A send has it from either side, the question who holds
+// a role from the role service alone. Answer is one word for what came: AnswerNone, AnswerUnreadable, the side's own
+// word, or its error. AfterMS is the wait in milliseconds that the answer asks of its caller, as the contract carries
+// it, since a time.Duration does not hold the longest one. It is 0 where the answer asks none.
 type UndecidedError struct {
 	Role    string
 	Answer  string

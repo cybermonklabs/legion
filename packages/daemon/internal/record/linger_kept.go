@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // LingerRetroAgents answers, by issue, the agent of each open retro of a tree that lingers (the
@@ -106,6 +107,9 @@ func SpareThroughLinger(ctx context.Context, tx pgx.Tx, root Issue, keys []strin
 }
 
 func (s *Postgres) SparedThroughLinger(ctx context.Context, tx pgx.Tx, root Issue) (map[string]bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select issue from linger_spared where root = $1 and generation = $2`, root.Key, int64(root.Generation))
 	if err != nil {
 		return nil, fmt.Errorf("read the members the linger of %s at generation %d leaves running: %w", root.Key, root.Generation, err)
