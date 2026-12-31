@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    `register_plan` and `stop_task` refuse with `403 ISSUE_NOT_OWNED` when another architect owns
+    the issue: a child's architect can no longer change its parent's plan or stop its tasks, and a
+    parent's architect can no longer change the plan or stop the tasks of a child that runs its own
+    architect. The refusal names the issue and the architect that owns it. Before, any architect of
+    the tree could do so; where Dispatch held the plan's custody the write failed as `502
+    DISPATCH_UNAVAILABLE`, and where it held none the plan was taken. An architect still plans a
+    child that runs no architect, or that Legion has not started yet.
+time: 2026-12-31T05:37:28Z
+custom:
+    Issue: plan-of-another-architect
