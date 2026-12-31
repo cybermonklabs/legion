@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -37,7 +38,10 @@ import (
 
 //nolint:paralleltest // it sets the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *testing.T) {
-	step := func(what string) { t.Logf("%s %s", time.Now().UTC().Format(time.RFC3339Nano), what) }
+	step := func(format string, args ...any) {
+		t.Helper()
+		t.Logf("%s %s", time.Now().UTC().Format(time.RFC3339Nano), fmt.Sprintf(format, args...))
+	}
 	ctx := testwait.Context(t)
 
 	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
@@ -201,7 +205,8 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 			"want HTTP 403 CODE_MISMATCH, a pending redemption, no login file, a failed send with no HTTP answer, no token request or send, and nothing stored or delivered",
 			wrongApproval.status, wrongApproval.code, stillPending, !errors.Is(statErr, os.ErrNotExist), err != nil, status, wrongSent, stored(), recipient.Frames())
 	}
-	step("the wrong device code: HTTP 403 CODE_MISMATCH, redemption pending, no login file, no token request, stored 0, delivered 0")
+	step("the wrong device code: approval HTTP %d %s, redemption pending, no login file, client requests %+v, stored %d, delivered %d",
+		wrongApproval.status, wrongApproval.code, wrongSent, stored(), recipient.Frames())
 
 	home, key := t.TempDir(), ciphertest.NewSigningKey(t)
 	login := ui.DeviceLogin(t, key, person, "device-login-stand")
@@ -238,12 +243,13 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 	if sent.exchanges != 1 || sent.exchangeCredentials != 1 || sent.refreshes != 0 || sent.otherTokenRequests != 0 {
 		t.Fatalf("the approved login's send made client token requests %+v, want one exchange that yields a credential and no refresh", sent)
 	}
-	step("the client traded the login once and the listener stored and delivered its message once")
+	step("the client's send: HTTP %d, client requests %+v, stored %d, delivered events %d", status, sent, stored(), len(events))
 
-	if status, state := logins.revoke(t, approval.credentialID); status != http.StatusOK || state != "revoked" {
-		t.Fatalf("the revoke of the approved login answered HTTP %d state %q, want 200 revoked", status, state)
+	revokeStatus, revokeState := logins.revoke(t, approval.credentialID)
+	if revokeStatus != http.StatusOK || revokeState != "revoked" {
+		t.Fatalf("the revoke of the approved login answered HTTP %d state %q, want 200 revoked", revokeStatus, revokeState)
 	}
-	step("cipherd revoked the login")
+	step("cipherd revoked the login: HTTP %d state %s", revokeStatus, revokeState)
 
 	before = traffic.read()
 	status, _, err = send(home)
@@ -255,7 +261,7 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 			"want the final ended-login refusal after one refused refresh, no credential, no send, and still one message stored and delivered",
 			err != nil, status, errors.Is(err, cipherclient.ErrDeviceLoginEnded), cipherclient.IsFinalRefusal(err), after, stored(), len(events))
 	}
-	step("the trade after the revoke ended in the final ended-login refusal with nothing sent")
+	step("the trade after the revoke: final ended-login refusal, client requests %+v, stored %d, delivered events %d", after, stored(), len(events))
 }
 
 type standCounts struct {
