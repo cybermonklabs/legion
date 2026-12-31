@@ -346,6 +346,11 @@ Later losses are reported without repeating that first-readiness wait; a stopped
 See [readiness](../cmd/listener/README.md#readiness-healthz) for the first-readiness conditions and later degraded answers.
 See [listener startup](../cmd/listener/README.md#start-what-ends-it-and-what-it-waits-out) for which failures the process waits out.
 
+With `ENVOY_DISPATCH_ENDPOINTS=on` (off by default), the listener beside Dispatch also answers five NATS request subjects, with the functions of the `/v1` routes: `interests_list`, `interests_unfollow`, `sends_resolve`, `sessions_successors` and `sessions_roles`.
+Its pods share the queue group `envoy-dispatch-endpoints`, and `dispatch_endpoints` in `/healthz` says whether a pod serves them.
+`envoy_dispatch_endpoint_requests_total` counts the requests by `endpoint` and `outcome`, and `envoy_dispatch_endpoint_duration_seconds` measures the time to each answer; `/metrics` serves both whatever the setting.
+At a stop the pod ends its subscriptions first, and answers `busy` to a request that it can no longer serve.
+
 A listener's caches follow their buckets through watchers (`internal/kvwatch`): the interest,
 session and role claim buckets, and the CI bucket on a listener that mounts the GitHub webhook
 route. A start reads each bucket in full, and so does a rewatch after a NATS reconnect or a
@@ -460,7 +465,7 @@ An unavailable optional known-session bucket permits own-session claims, unsubsc
 A claim that would remove stored private scope, or whose scope loss cannot be judged, still answers 503, claims no role and keeps the stored projects; a late refusal retains the refresh's registration time and machine.
 A present unreadable record answers 503 and a mismatched key or person answers 403.
 A public send or publish names a hidden source with its session id alone, including a stored duplicate, and returns no older text on that source's authority alone.
-The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) reads no list and relays no session.
+The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) relays no session, and reads no list where it connects as a static NATS user.
 Its start refuses broker authentication beside the setting, and its lists, role and session reads, claims, publishes and sends require Dispatch's verified identity.
 An edge listener ends a socket when its next token check returns a different effective list.
 During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
@@ -4184,7 +4189,11 @@ that ends its attempt. Three ends count: the relay's limit with no final answer
 refusal of the role service. A refusal of the listener stays on the delivery line alone. The comment gives the time of the post's first try
 (`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
-Dispatch does not know, whatever the last answer was. No comment is written where the post, its
+Dispatch does not know, whatever the last answer was.
+So the intent of a post
+that Envoy keeps holds the cause of a lost answer until the copy ends, and a first try with no
+recorded outcome, which a stopped process leaves, counts as one that may have arrived.
+No comment is written where the post, its
 mention or its document is gone, or where another attempt of it for the role is on its way or
 arrived, nor about an event's copy while a later release still sends the role the comment or the
 message that the event tells of. An attempt that nobody sends any more (`model.MentionAbandonedSQL`)
@@ -4211,10 +4220,11 @@ The relay judges the limit on its process clock; the client's own clock governs 
 It leaves an already-started request its answer window, since ending it at the send limit would make delivery uncertain.
 
 Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), comments,
-messages and event copies for a role go to Envoy's role service, except a message with a check tied to its resolved session.
-That message keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
+messages and event copies for a role go to Envoy's role service, and never to the outbox's own forwards and keeps.
+A message with a check tied to its resolved session is the exception.
+It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
 `internal/dispatch/rolesend` holds the rules that both sides follow.
-No production start sets a role sender. Each try of one attempt has the
+Each try of one attempt has the
 same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's
 intent holds, and the event's own dedupe key for an event's copy. A copy that is kept again has a
 publication id of its own (`bus.KeptAttemptMsgID`).
@@ -4227,6 +4237,11 @@ The answer decides:
 | `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. |
 | `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
 | `unavailable` | The send is tried again: a post until its limit, and an event's copy on the outbox's back-off with no limit, counted under `role_service`. |
+
+An event stores only how many of its tries failed (`events.attempt_count`, and that of each keep), so
+the comment on an event with a failed try says that Dispatch does not know whether it arrived. An
+event that is released at once counts a try all the same where the role service's answer was lost, as
+when Dispatch stops while the copy is on its way.
 
 Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event
 back. Dispatch measures no send that it hands to the role sender: the answer `too_large` alone says
@@ -4340,7 +4355,11 @@ and counted `skipped` with no wake. The listener beside envoy-dispatch makes no 
 leaves the message to the others where the row names another listener. Where the row names it or no
 listener, it decides the message as below, so a message the session read before its stop still gets
 a wake from it and the role still resumes for it. Otherwise the listener
-first offers the message to the session's Legion daemon
+judges whether a Legion daemon may get the message (`handOffVerdict`): one that holds anything of a
+private project gets its wake report with no offer. While the listener cannot read which projects
+are private, a message that names a project is sent back for the wait, where one of the 64 places
+for waiting messages is free and this is not the last try, and otherwise gets its wake report with
+no offer too. Any other message the listener first offers to the session's Legion daemon
 (`offerAgentDeliveryToLegion`, under the rules of `handOffToLegion`: the Legion agent registry
 names the session, its project last said it answers, and the session bucket's leader holds no
 record of the session within the gone horizon). The offer publishes a hand-off
@@ -4368,7 +4387,7 @@ same wait, and at the handler's last try the listener logs WARN `listener agent 
 not stored` and acknowledges the message. A read of the record that does not answer is neither a
 record nor the lack of one: the message is sent back for the wait, the listener logs WARN
 `listener agent record unread` once for that message, and at the last try it decides the
-message as for no record, the offer to the daemon first. A read of the session's consumer that does
+message as for no record, with the same judgement before any offer to the daemon. A read of the session's consumer that does
 not answer is no answer either: the message is sent back for the same wait, the listener logs WARN
 `listener could not read how far the session's consumer has read` at each such read, and at the last
 try it reports the wake without that answer. A message to a session with no record is
@@ -4555,7 +4574,7 @@ The report names the session and topic, not a role.
 The resumed session receives the original message through its own durable consumer.
 A stopped follower is judged by the last scope that was stored for it: the projects its token named, without those Dispatch refused then, whatever the age of that check.
 An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
-The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.
+The listener beside Dispatch raises no followed-topic wake, whether or not it reads a list; shared listeners see the stopped rows and judge them with their private lists.
 
 Each publish waits up to 2 s for JetStream to store its copy.
 JetStream stores at most one report per session and subject on each wake subject in each five-minute interval, even when several listeners publish it.
