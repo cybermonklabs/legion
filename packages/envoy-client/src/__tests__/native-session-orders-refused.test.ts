@@ -163,7 +163,7 @@ const orders = [
     name: "the ask for the list may end once the host has saved the gaps of its first page",
     start: "a remembered list beside two unsaved ones",
     order:
-      "list is answered, and its first topic is refused → mail is answered → the host handles the oldest → a copy of another project is stored → the program stops → mail is answered from behind",
+      "the host has saved → list is answered, and its first topic is refused → mail is answered → a copy of another project is stored → the program stops → mail is answered from behind",
   },
   {
     name: "a read that finds no list owes a sign-in at once",

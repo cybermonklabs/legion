@@ -85,7 +85,7 @@ export function placedFacts(
 /** @internal Another program starts with what the host has saved. What the service has said to the one before is lost. */
 export function restartFacts(facts: Facts, { at, isAsked, topics }: Host): Facts {
   const { rights, place, passed, progress, causes, newest, link } = facts;
-  const { confirmedList, gapsAtChange, lostLists, listStores } = facts;
+  const { confirmedList, gapsAtChange, lacking, lostLists, listStores } = facts;
   return {
     ...NOTHING,
     rights,
@@ -100,8 +100,10 @@ export function restartFacts(facts: Facts, { at, isAsked, topics }: Host): Facts
     listStores,
     gapsAtChange,
     slept: { ...NOTHING.slept, isLost: isAsked },
+    lacking: { open: lacking.saved, saved: lacking.saved, due: [] },
     logHeard: at?.logId,
     holdsList: at !== undefined,
-    ownList: at === undefined ? null : { log_id: at.logId, list_seq: at.listSeq, topics },
+    ownList:
+      at === undefined ? null : { log_id: at.logId, list_seq: at.listSeq, write: at.write, topics },
   };
 }

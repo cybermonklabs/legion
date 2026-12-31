@@ -161,7 +161,7 @@ const orders = [
     name: "each page of a recovery brings gaps that say they slept",
     start: "a remembered list on its way",
     order:
-      "list is answered, and its first topic is refused → mail is answered → a copy of another project is stored → the host puts off the oldest",
+      "list is answered, and its first topic is refused → mail is answered → a copy of another project is stored",
   },
   {
     name: "a question beside a recovery leaves its first page owed",
@@ -235,7 +235,7 @@ const orders = [
     name: "a topic that the service could not judge waits before the host has saved it",
     start: "a remembered list beside two unsaved ones",
     order:
-      "list is answered, and its topics have to wait → the connection breaks → time passes → all is healed",
+      "the host has saved → list is answered, and its topics have to wait → the connection breaks → time passes → all is healed",
   },
   {
     name: "a live copy says nothing of the log while a sign-in is owed",

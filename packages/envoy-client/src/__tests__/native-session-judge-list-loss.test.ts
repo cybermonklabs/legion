@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
+import { hexId } from "../../test/native/hex-id";
 import { Bench, list, NOW } from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
+import { gapName } from "../../test/native/session-judge/host";
 
 const known = (list_read: boolean): HeartbeatMail => ({
   state: "known",
   mailbox_id: "mailbox-1",
   log_id: "log-1",
   list_seq: 2n,
+  list_write: list.write,
   list_read,
   newest: new Map([[SESSION, 0n]]),
   taken_off: new Map(),
@@ -53,8 +56,7 @@ test("a surviving record and a later genuine list preserve a confirmation", () =
 test("a gap saved before a later confirmed-list loss does not excuse that loss", () => {
   const b = new Bench();
   b.signed();
-  const old = { kind: "lost", session: SESSION, mailbox_id: b.store, since: NOW - 1_000 };
-  const name = ["gap", old.kind, old.session, old.mailbox_id, "", old.since, ""].join("/");
+  const name = gapName({ session: SESSION, gap_id: hexId("gap", 1) });
   b.host = { ...b.host, gaps: new Set([name]) };
   b.judge.listsIn(view(), b.seen);
   b.judge.beaten(known(true));

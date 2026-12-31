@@ -2,6 +2,7 @@ import { DIFFERING_CONTROLS } from "./differing-controls";
 import { ENDING_CONTROLS } from "./ending-controls";
 import { FOLLOW_CONTROLS } from "./follow-controls";
 import { FOUND_CONTROLS } from "./found-controls";
+import { GAP_CONTROLS } from "./gap-controls";
 import { LATE_CONTROLS } from "./late-controls";
 import { LIST_CONTROLS } from "./list-controls";
 import { MAILBOX_CONTROLS } from "./mailbox-controls";
@@ -239,4 +240,5 @@ export const CONTROLS: readonly Control[] = [
   ...TOLD_CONTROLS,
   ...NARROW_CONTROLS,
   ...DIFFERING_CONTROLS,
+  ...GAP_CONTROLS,
 ];
