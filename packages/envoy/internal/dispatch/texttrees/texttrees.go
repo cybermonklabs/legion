@@ -118,7 +118,7 @@ func StoreFor(ctx context.Context, st *store.Store, mode pmdoc.DisplayMode, text
 
 // Store reads each of texts for display in mode and stores the trees (StoreModeTrees).
 //
-// An empty text has no tree (pmdoc.DisplayJSON) and no row, and neither has one whose encoding
+// An empty text has no tree (pmdoc.DisplayTreeToStore) and no row, and neither has one whose encoding
 // failed: a reader shown no tree falls back to the markdown beside it, exactly as it does for a
 // text no row holds yet.
 func (t Table) Store(ctx context.Context, mode pmdoc.DisplayMode, texts ...string) error {
