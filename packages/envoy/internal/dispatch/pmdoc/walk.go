@@ -1,6 +1,10 @@
 package pmdoc
 
-import "github.com/sjawhar/envoy/internal/dispatch/text"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
 
 func Walk(doc *Node, visit func(*Node) bool) {
 	if doc == nil || visit == nil {
@@ -32,6 +36,9 @@ func walk(doc *Node, visit func(n *Node, path []int, pos, end int) bool) {
 
 func walkNode(node *Node, path []int, pos int, sizes []int, index int, visit func(n *Node, path []int, pos, end int) bool) (int, bool) {
 	end := pos + sizes[index]
+	if plantedReadBackFault(node) {
+		end++
+	}
 	if !visit(node, path, pos, end) {
 		return 0, false
 	}
@@ -115,4 +122,17 @@ func isLeafNodeType(nodeType string) bool {
 	default:
 		return false
 	}
+}
+
+// Plant (a) for INFRA-9347: a fault only a read-back tree's walk-N marks reach.
+func plantedReadBackFault(node *Node) bool {
+	if node == nil || node.Type != "text" {
+		return false
+	}
+	for _, mark := range node.Marks {
+		if id, ok := mark.Attrs.ID().Get(); ok && strings.HasPrefix(id, "walk-") {
+			return true
+		}
+	}
+	return false
 }
