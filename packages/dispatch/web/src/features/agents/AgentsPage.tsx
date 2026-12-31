@@ -1,5 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button, CopyWordsButton } from "@legion/design/ui";
+import { Button, Chip, CopyWordsButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -784,18 +784,17 @@ function AgentRow({
           {unreadReplies === 0 ? null : (
             // Opening the conversation is what reads it, so the badge opens it. It is held while
             // the row is open, where its press, which only opens the row, does nothing.
-            <button
-              // The pill's own words first, so the name contains the visible text and a voice
+            <Chip
+              // The chip's own words first, so the name contains the visible text and a voice
               // user can press what they read (WCAG 2.5.3, axe's
               // `label-content-name-mismatch`); the session's name says whose replies they are.
               aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
-              className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
+              aria-description={`Replies from ${label} you have not read`}
               {...heldPress(expanded, () => onExpand(true))}
+              label={unreadRepliesLabel(unreadReplies)}
+              size="page"
               title={`Replies from ${label} you have not read`}
-              type="button"
-            >
-              <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
-            </button>
+            />
           )}
           {needsYou === 0 ? null : (
             <AskCountPill
