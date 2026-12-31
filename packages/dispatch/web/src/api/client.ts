@@ -23,6 +23,7 @@ import {
   KNOWN_SESSIONS_MAX,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  putOrDeleteReadsKey,
   REFERENCE_TARGETS_MAX,
   readAgentInterruptNoAnswerCause,
   retryNoRoute,
@@ -288,8 +289,12 @@ export const WRITE_METHODS = ["DELETE", "PATCH", "POST", "PUT"] as const;
 
 export type WriteMethod = (typeof WRITE_METHODS)[number];
 
-export function goesUnderKey({ method, underKey }: SentRequest): boolean {
-  return underKey === true || method === "POST" || method === "PATCH";
+export function alwaysUnderKey(method: WriteMethod): boolean {
+  return method === "POST" || method === "PATCH";
+}
+
+export function goesUnderKey({ method, path }: SentRequest): boolean {
+  return alwaysUnderKey(method) || putOrDeleteReadsKey(path);
 }
 
 declare const answeredWith: unique symbol;
@@ -302,11 +307,10 @@ export interface WriteRequest<T = unknown> {
   readonly body?: unknown;
   readonly ifMatch?: string;
   readonly messageSource?: AgentMessageSource;
-  readonly underKey?: true;
   readonly [answeredWith]?: T;
 }
 
-export type SentRequest = Pick<WriteRequest, "method" | "underKey">;
+export type SentRequest = Pick<WriteRequest, "method" | "path">;
 
 export interface WriteBounds extends RequestBounds {
   readonly key: string;
@@ -637,14 +641,12 @@ export function projectAccessRequest(
   key: string,
   input: Body<"/api/v2/projects/{key}/access", "put">
 ) {
-  const request = writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
-  return { ...request, underKey: true } as const;
+  return writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
 }
 
 export function projectAccessPersonRequest(key: string, email: string, listed: boolean) {
   const path = "/api/v2/projects/{key}/access/persons/{email}";
-  const request = writeRequest(listed ? "put" : "delete", path, { key, email });
-  return { ...request, underKey: true } as const;
+  return writeRequest(listed ? "put" : "delete", path, { key, email });
 }
 
 const marksPrefix = "/api/v2/me/marks/";
@@ -669,7 +671,6 @@ export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRe
       key,
       session_id: sessionId,
     }),
-    underKey: true,
   };
 }
 
@@ -680,7 +681,6 @@ export function unsubscribeArtifactRequest(id: string, sessionId: string): Write
       id,
       session_id: sessionId,
     }),
-    underKey: true,
   };
 }
 
@@ -1526,14 +1526,7 @@ export class DispatchApiClient {
   }
 
   async revokeAgentToken(id: string, bounds: WriteBounds): Promise<void> {
-    await this.send(
-      {
-        method: "DELETE",
-        path: routeUrl("/api/v2/me/agent-tokens/{id}", { id }),
-        underKey: true,
-      },
-      bounds
-    );
+    await this.remove("/api/v2/me/agent-tokens/{id}", { id }, bounds);
   }
 
   listUsers(): Promise<DispatchUser[]> {

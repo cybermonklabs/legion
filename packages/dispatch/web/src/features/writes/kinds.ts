@@ -10,4 +10,5 @@ import "../issue/pin-write";
 import "../issue/unsubscribe-write";
 import "../priorities/priority-writes";
 import "../project/issues-table-recovery";
+import "../settings/token-revoke-write";
 import "../threads/thread-message-write";
