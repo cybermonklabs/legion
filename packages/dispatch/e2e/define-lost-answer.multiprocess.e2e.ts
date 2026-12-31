@@ -32,7 +32,6 @@ test("Define ends (g): another process returns the committed definition after SI
   await checkDefineEnds(browser, testInfo, "g");
 });
 
-// Allow the browser's 15 s quiet-stream watchdog and the first reconnect delay to elapse.
 const leaseStepMs = 17_000;
 
 const reconnectHoldMs = DEFINE_ROW_TIMEOUT_MS;
