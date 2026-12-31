@@ -430,8 +430,8 @@ func TestRoutesThatResolveNoPrefixReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	const unknown = "00000000-0000-4000-8000-000000000000"
-	if response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/handoffs/urn:uuid:"+unknown, nil); response.Code != http.StatusNotFound {
-		t.Errorf("handoff by urn:uuid: status=%d body=%s, want 404 as the canonical id answers", response.Code, response.Body.String())
+	if response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/handoffs/urn:uuid:"+unknown, nil); response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "handoff "+unknown+" not found") {
+		t.Errorf("handoff by urn:uuid: status=%d body=%s, want 404 naming handoff %s, as the canonical id answers", response.Code, response.Body.String(), unknown)
 	}
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts/urn:uuid:"+unknown, nil, "alice")
 	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"BROADCAST_NOT_FOUND"`) {

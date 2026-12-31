@@ -737,7 +737,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				})
 				var answered int
 				outcome, err := api.ServerBackgroundForTest(rig.served).RelayIntent(t.Context(), intent, nil, model.Fence{
-					OnAnswered: func() { answered++ },
+					FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 				})
 				if !stamped {
 					t.Fatal("the relay did not reach the first-try write")
@@ -831,7 +831,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 			answers := 0
 			go func() {
 				outcome, err := api.ServerBackgroundForTest(rig.served).RelayIntent(t.Context(), intent, nil, model.Fence{
-					OnAnswered: func() { answers++ },
+					FenceHooks: model.FenceHooks{OnAnswered: func() { answers++ }},
 				})
 				answered <- result{outcome, err}
 			}()

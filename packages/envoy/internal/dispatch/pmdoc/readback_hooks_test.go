@@ -36,7 +36,7 @@ func TestTheThreeChecksParseTheSameMarkdownOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fragment, err := ParseFragment(test.with, false, NewWriteBudget())
+			fragment, err := ParseFragment(test.with, NewWriteBudget())
 			if err != nil {
 				t.Fatal(err)
 			}
