@@ -395,3 +395,37 @@ func TestTaskIssueLifecycleUsesOnlyTheMatchingDispatchReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskIssueHintNamesAParentChange(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-1"
+	for _, row := range []struct {
+		name, kind, status, changed string
+		parentChanged, priority     bool
+	}{
+		{"parent only", "issue.updated", "todo", `["parent"]`, true, false},
+		{"parent and priority", "issue.updated", "todo", `["parent","priority"]`, true, true},
+		{"close and detach", "issue.closed", "done", `["status","closed_at","parent"]`, true, false},
+		{"parent unchanged", "issue.updated", "todo", `["title"]`, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			topic := "notifications.dispatch.issue." + issue + "." + row.kind
+			raw, err := json.Marshal(envoyEnvelope{
+				EventID: "dispatch-21", Source: "dispatch", SourceEventID: "21", Topic: topic,
+				DedupeKey: "dispatch-21", IssuedAt: 1, PayloadSummary: issue, TraceID: "test-trace",
+				Payload: `{"id":21,"seq":3,"type":"` + row.kind + `","issue_key":"` + issue +
+					`","payload":{"key":"` + issue + `","status":"` + row.status + `","changed":` + row.changed + `}}`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			message := &fakeDelivery{unexpectedMessage: unexpectedMessage{t: t}, subject: topic, data: raw}
+			hint, ours, err := taskIssueHint("LEGION", message, nil)
+			want := IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: row.kind, ParentChanged: row.parentChanged, Priority: row.priority}
+			if !ours || err != nil || hint != want {
+				t.Fatalf("hint = %+v, ours = %t, error = %v; want %+v, ours = true, no error", hint, ours, err, want)
+			}
+		})
+	}
+}
