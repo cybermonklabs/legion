@@ -1,6 +1,7 @@
 import { SESSION } from "./context";
 import { holding, UNNAMED } from "./dropped";
 import { type Facts, PUT_OFF_MS } from "./facts";
+import { gapName } from "./host";
 import { readingOf } from "./reading";
 
 import type { SessionRequest } from "./types";
@@ -127,6 +128,13 @@ export function receiptDemands(facts: Facts, now: number): readonly string[] {
     : [];
 }
 
+/** @internal A gap that a receipt has named waits after a lower answer until the next try can go at the latest. */
+export const mayGapsWait = ({ receipts }: Facts, now: number): boolean => {
+  const { low, lower, lowerAt } = receipts;
+  const tries = Math.max(low?.most ?? 0, lower);
+  return tries > 0 && now < lowerAt + pauseOf({ tries }) * 1.25;
+};
+
 /** @internal Each receipt names the place that is owed, also one for a gap alone. One at or below the answered place may be left out. */
 const isLeftOut = (facts: Facts, now: number, place = 0n): boolean => {
   const own = facts.pageThrough === undefined ? 0n : leastPlace(facts, now);
@@ -147,7 +155,10 @@ export function receiptSent(
   if (place === undefined) return { receipts, faults: [] };
   if (place > sent) return { receipts: { ...receipts, sent: place, low: undefined }, faults: [] };
   const isEarly =
-    low !== undefined && handled === null && gaps.length === 0 && now < low.since + pauseOf(low);
+    low !== undefined &&
+    handled === null &&
+    gaps.every((gap) => facts.namedGaps.has(gapName(gap))) &&
+    now < low.since + pauseOf(low);
   return {
     receipts,
     faults: isEarly

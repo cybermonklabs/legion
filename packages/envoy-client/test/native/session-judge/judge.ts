@@ -127,10 +127,11 @@ export class Judge extends Sides {
     this.turns((facts) => beatSent(facts, beat, now));
   }
 
+  /** @internal Once the end has gone out, no answer that still comes is taken in, saved or told, and that of a heartbeat is one. */
   beaten(mail: HeartbeatMail | undefined, beat?: number, now = 0): void {
     const log = mail?.state === "known" ? mail.log_id : undefined;
     const hears = (facts: Facts) => confirmedBy(heartbeatFacts(facts, mail, beat, now), mail);
-    this.parts((facts) => namedIn(facts, log, hears));
+    this.parts((facts) => (facts.ending?.isOut ? [facts] : namedIn(facts, log, hears)));
   }
 
   listsIn(stores: ListStores, seen: Seen): void {
