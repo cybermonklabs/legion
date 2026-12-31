@@ -4,27 +4,36 @@ import (
 	"context"
 	"iter"
 	"sync"
+	"time"
 )
 
+type queueItem struct{ kind, id string }
+
 type unrecordedFailure struct {
-	permanent      bool
-	attemptsBefore int
+	hash         string
+	attempts     int
+	pendingSince time.Time
+	permanent    bool
+}
+
+func (f unrecordedFailure) isOf(row pendingRow) bool {
+	return f.hash == row.contentHash && f.attempts == row.attempts && f.pendingSince.Equal(row.pendingSince)
 }
 
 type unrecordedFailures struct {
 	mu   sync.Mutex
-	kept map[pendingKey]unrecordedFailure
+	kept map[queueItem]unrecordedFailure
 }
 
 func newUnrecordedFailures() *unrecordedFailures {
-	return &unrecordedFailures{kept: map[pendingKey]unrecordedFailure{}}
+	return &unrecordedFailures{kept: map[queueItem]unrecordedFailure{}}
 }
 
 func (u *unrecordedFailures) keep(rows []pendingRow, permanent bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, row := range rows {
-		u.kept[row.key()] = unrecordedFailure{permanent, row.attempts}
+		u.kept[queueItem{row.kind, row.id}] = unrecordedFailure{row.contentHash, row.attempts, row.pendingSince, permanent}
 	}
 }
 
@@ -32,7 +41,9 @@ func (u *unrecordedFailures) forget(written iter.Seq[pendingKey]) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for key := range written {
-		delete(u.kept, key)
+		if item := (queueItem{key.kind, key.id}); u.kept[item].hash == key.hash {
+			delete(u.kept, item)
+		}
 	}
 }
 
@@ -40,9 +51,10 @@ func (u *unrecordedFailures) split(rows []pendingRow) (permanent, transient, res
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, row := range rows {
-		switch failure, kept := u.kept[row.key()]; {
-		case !kept || failure.attemptsBefore != row.attempts:
-			delete(u.kept, row.key())
+		item := queueItem{row.kind, row.id}
+		switch failure, kept := u.kept[item]; {
+		case !kept || !failure.isOf(row):
+			delete(u.kept, item)
 			rest = append(rest, row)
 		case failure.permanent:
 			permanent = append(permanent, row)

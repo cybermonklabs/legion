@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"math"
@@ -503,8 +502,15 @@ func (c *commitAnswerLoser) Read(p []byte) (int, error) {
 // the model again at once. With a second record it would wait longer, and reach the dead letter sooner, than it should.
 func TestAFailureWhoseWriteFailsIsCountedOnce(t *testing.T) {
 	t.Parallel()
-	for _, stands := range []bool{false, true} {
-		t.Run(fmt.Sprintf("the write stands=%t", stands), func(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		stands, queuedAgain bool
+	}{
+		{name: "the write is refused"},
+		{name: "the write stands and its answer is lost", stands: true},
+		{name: "the write is refused and the text is queued again", queuedAgain: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			db := storetest.Open(t)
 			activateTestQueue(t, db)
@@ -517,7 +523,7 @@ func TestAFailureWhoseWriteFailsIsCountedOnce(t *testing.T) {
 					return &commitAnswerLoser{Conn: conn, armed: &loseAnswer}, err
 				}
 			})
-			if !stands {
+			if !tc.stands {
 				mustExec(t, db.Pool, `alter table embedding_queue add constraint test_no_retry check (attempt_count = 0)`)
 			}
 			calls := 0
@@ -525,7 +531,7 @@ func TestAFailureWhoseWriteFailsIsCountedOnce(t *testing.T) {
 				if calls++; calls > 1 {
 					return fakeVectors(1), nil
 				}
-				loseAnswer.Store(stands)
+				loseAnswer.Store(tc.stands)
 				return nil, embedtest.FakeThrottleError{Code: "ThrottlingException"}
 			}}
 			deps, _ := takeTestQueue(t, Deps{Store: lossy, Embedder: model, Leases: storetest.RawLeases(t, db.Pool), Clock: newQueueClock(t, db)})
@@ -544,12 +550,19 @@ func TestAFailureWhoseWriteFailsIsCountedOnce(t *testing.T) {
 					t.Fatalf("%s left %+v, want %+v", what, got, want)
 				}
 			}
-			if stands {
+			if tc.stands {
 				pass("the pass that loses the write's answer", true, state{Calls: 1, Queued: 1, Attempts: 1})
 				pass("the pass after it", false, state{Calls: 2})
 				return
 			}
 			pass("the pass whose write is refused", true, state{Calls: 1, Queued: 1})
+			if tc.queuedAgain {
+				mustExec(t, db.Pool, `alter table embedding_queue drop constraint test_no_retry`)
+				mustExec(t, db.Pool, `delete from embedding_queue`)
+				queueTestWindow(t, db, "failed#1", "A text whose call fails")
+				pass("the pass after the text left the queue and came back", false, state{Calls: 2})
+				return
+			}
 			queueTestWindow(t, db, "other#1", "Another text")
 			pass("a pass that cannot write the failure yet", false, state{Calls: 2, Queued: 1})
 			mustExec(t, db.Pool, `alter table embedding_queue drop constraint test_no_retry`)

@@ -125,6 +125,7 @@ func batchBackoff(draw func(n int64) int64) retry.Backoff {
 type pendingRow struct {
 	kind, id, text, contentHash string
 	attempts, confirmedFailures int
+	pendingSince                time.Time
 	nothing, stored             bool
 }
 
@@ -363,7 +364,7 @@ var scanStart = scanCursor{due: pgtype.Timestamptz{InfinityModifier: pgtype.Nega
 func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}, after scanCursor) ([]pendingRow, scanCursor, error) {
 	limit := deps.Embedder.Limits().MaxBatchTexts
 	rows, err := deps.Store.Pool.Query(ctx, `select q.next_attempt_at, q.kind, q.id, case when s.stored then '' else left(q.text_snapshot, `+strconv.Itoa(embed.MaxInputRunes)+`) end,
-		q.content_hash, q.attempt_count, q.confirmed_failures, `+nothingToEmbed("q.text_snapshot")+`, s.stored
+		q.content_hash, q.attempt_count, q.confirmed_failures, q.pending_since, `+nothingToEmbed("q.text_snapshot")+`, s.stored
 		from embedding_queue q left join embeddings e on e.kind = q.kind and e.id = q.id
 			cross join lateral (select coalesce(`+vectorHoldsQueuedText("$2")+`, false) as stored) s
 		where not q.dead and q.next_attempt_at <= now() and (q.next_attempt_at, q.kind, q.id) > ($3, $4, $5)
@@ -376,7 +377,7 @@ func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{
 	last := after
 	for len(pending) < limit && rows.Next() {
 		var row pendingRow
-		if err := rows.Scan(&last.due, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.nothing, &row.stored); err != nil {
+		if err := rows.Scan(&last.due, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.pendingSince, &row.nothing, &row.stored); err != nil {
 			return nil, after, err
 		}
 		last.kind, last.id = row.kind, row.id
