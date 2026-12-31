@@ -89,7 +89,9 @@ func (route transcriptRoute) send(t *testing.T, fields map[string]any, dispatch 
 	if dispatch {
 		request = request.WithContext(withVerifiedPrincipal(request.Context(), transcriptDispatchPrincipal))
 	}
-	return serveLimited(t, route.rig.mux, route.rig.harness.logs.String, request)
+	answer := serveLimited(t, route.rig.mux, route.rig.harness.logs.String, request)
+	proofRecordSend(t, route, fields, answer) // PROOF17809 scratch, not for merge
+	return answer
 }
 
 func (route transcriptRoute) answer(what string, answer limitedAnswer) {
