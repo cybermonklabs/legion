@@ -381,8 +381,8 @@ func validateMessageBody(body listenerwire.MessageBody) (string, string, listene
 			return field.name + " must not be empty", field.name, listenerwire.ExpectsReplyUnset
 		}
 	}
-	if body.SourceSession != "" && strings.TrimSpace(body.SourceSession) == "" {
-		return "source_session must not be blank", "source_session", listenerwire.ExpectsReplyUnset
+	if refusal := blankSenderRefusal(body.SourceSession); refusal != "" {
+		return refusal, "source_session", listenerwire.ExpectsReplyUnset
 	}
 	if body.Urgency != nil {
 		if *body.Urgency == "" || (*body.Urgency != "low" && *body.Urgency != "med" && *body.Urgency != "high" && *body.Urgency != "blocking") {
@@ -394,6 +394,13 @@ func validateMessageBody(body listenerwire.MessageBody) (string, string, listene
 		return "expects_reply must be one of " + listenerwire.ExpectsReplyVocabulary, "expects_reply", listenerwire.ExpectsReplyUnset
 	}
 	return "", "", expectsReply
+}
+
+func blankSenderRefusal(sourceSession string) string {
+	if sourceSession != "" && strings.TrimSpace(sourceSession) == "" {
+		return "source_session must not be blank"
+	}
+	return ""
 }
 
 func optionalString(value *string) string {
@@ -641,20 +648,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		item.Role = request.Role
 		placed := placeSessionCopy(logger, &item, targetSession, request.Project, body.IdempotencyKey != "")
 		record.item = &item
-		dispatchRefusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source")
-		ofCaller := func() error {
-			if aliasSend {
-				if mode, err := payloadDeliveryMode(item.Payload); mode != "" || err != nil {
-					return &errSendRefused{status: http.StatusForbidden, outcome: outcomeCapabilityRefused,
-						text: "task subagent addresses cannot carry a targeted delivery mode", fields: []string{"payload"}}
-				}
+		var ofCaller error
+		if aliasSend {
+			if mode, err := payloadDeliveryMode(item.Payload); mode != "" || err != nil {
+				ofCaller = &errSendRefused{status: http.StatusForbidden, outcome: outcomeCapabilityRefused,
+					text: "task subagent addresses cannot carry a targeted delivery mode", fields: []string{"payload"}}
 			}
-			if item.Source == "dispatch" && dispatchRefusal != "" {
-				return &errSendRefused{status: http.StatusForbidden, outcome: outcomeCapabilityRefused, text: dispatchRefusal, fields: []string{"source"}}
-			}
-			return nil
 		}
-		if err := sendRefusal(d, item, placed.subject, placed.msgID, dispatchRefusal == "", ofCaller); err != nil {
+		if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source"); item.Source == "dispatch" && refusal != "" {
+			ofCaller = &errSendRefused{status: http.StatusForbidden, outcome: outcomeCapabilityRefused, text: refusal, fields: []string{"source"}}
+		}
+		if err := sendRefusal(d, item, placed.subject, placed.msgID, ofCaller); err != nil {
 			record.refuseSend(w, err)
 			return
 		}

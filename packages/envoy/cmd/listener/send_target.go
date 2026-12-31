@@ -32,8 +32,8 @@ type errSendRefused struct {
 func (e *errSendRefused) Error() string { return e.text }
 
 // taskSubagentRefusal refuses a send from or to a task subagent's address, unless it is a plain direct agent
-// message. It stands apart from sendRefusal since the route answers it before it looks at the caller, the role
-// and the message, of which each has refusals of its own.
+// message. It stands apart from sendRefusal since the route answers it before its refusals of the session that
+// the caller speaks for, of the role and of the message.
 func taskSubagentRefusal(sourceSession, targetSession string, plain bool) error {
 	if plain || !isTaskSubagentAddress(strings.TrimSpace(sourceSession)) && !isTaskSubagentAddress(targetSession) {
 		return nil
@@ -43,13 +43,14 @@ func taskSubagentRefusal(sourceSession, targetSession string, plain bool) error 
 
 // sendRefusal is why item, which goes out on subject under msgID, is refused before anything acts on it or reads
 // its target. The send route and the endpoint sends_resolve have no list of their own, so what one refuses the
-// other refuses too. asDispatch is whether the caller may write as Dispatch: the route refuses a caller that may
-// not in own, with its other refusals of the caller, in the place that decides which of two refusals is answered.
-func sendRefusal(d *listenerDeps, item contracts.Envelope, subject, msgID string, asDispatch bool, own func() error) error {
+// other refuses too. ofCaller is the route's refusal of its caller, or nil. It is answered in its place among the
+// others, since that place decides which of two refusals a caller reads: one that may not write as Dispatch is
+// told so, and not that its sender is forged.
+func sendRefusal(d *listenerDeps, item contracts.Envelope, subject, msgID string, ofCaller error) error {
 	invalid := func(text string, fields ...string) error {
 		return &errSendRefused{status: http.StatusBadRequest, outcome: outcomeInvalidRequest, text: text, fields: fields}
 	}
-	if item.Source != "dispatch" || asDispatch {
+	if item.Source != "dispatch" || ofCaller == nil {
 		if refusal, field := routeSourceRefusal(d.client, item.Source, item.SourceSession, subject); refusal != "" {
 			return invalid(refusal, field)
 		}
@@ -57,10 +58,8 @@ func sendRefusal(d *listenerDeps, item contracts.Envelope, subject, msgID string
 	if err := item.ValidateSend(); err != nil {
 		return invalid(err.Error())
 	}
-	if own != nil {
-		if err := own(); err != nil {
-			return err
-		}
+	if ofCaller != nil {
+		return ofCaller
 	}
 	if item.Source != "dispatch" {
 		if refusal := publisherSourceRefusal(item.Source); refusal != "" {

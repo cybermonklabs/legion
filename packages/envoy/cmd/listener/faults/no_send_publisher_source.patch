@@ -1,8 +1,8 @@
 --- a/packages/envoy/cmd/listener/send_target.go
 +++ b/packages/envoy/cmd/listener/send_target.go
-@@ -62,7 +62,7 @@
- 			return err
- 		}
+@@ -61,7 +61,7 @@
+ 	if ofCaller != nil {
+ 		return ofCaller
  	}
 -	if item.Source != "dispatch" {
 +	if item.Source == "" {

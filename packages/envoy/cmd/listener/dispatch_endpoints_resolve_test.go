@@ -380,7 +380,14 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 			return sent, fields
 		}
 	}
-	const noRole = "envelope.role is refused: no send for a role goes through this endpoint"
+	inProject := func(send func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any), named string) func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+		return func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+			sent, fields := send(t, sessionID)
+			fields["project"] = named
+			return sent, fields
+		}
+	}
+	const noRole, noKey = "envelope.role is refused: no send for a role goes through this endpoint", "infra"
 	for _, row := range []struct {
 		name           string
 		sourceCheck    bool
@@ -388,12 +395,20 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 		status         int
 		// words are the endpoint's own, where it refuses more than the route does.
 		words string
+		// project is what the refused request to the endpoint names, and toSubagent whether both of the refused
+		// go to a task subagent of the session.
+		project    any
+		toSubagent bool
 	}{
-		{"no room for the origin header", true, leaving(native.OriginHeaderRoomBytes - 1), leaving(native.OriginHeaderRoomBytes), http.StatusRequestEntityTooLarge, ""},
-		{"a publisher named as its sender", true, from("github"), from("ses_first_sender"), http.StatusBadRequest, ""},
-		{"a publisher named as its source with the source check off", false, by("github"), by("agent"), http.StatusBadRequest, ""},
-		{"a task subagent as the sender of a message of Dispatch's", false, from(contracts.TaskSubagentPrefix + "ses_first_sender~1"), from("ses_first_sender"), http.StatusForbidden, ""},
-		{"a role that no claim can name", false, marked("no.role"), from(""), http.StatusBadRequest, noRole},
+		{"no room for the origin header", true, leaving(native.OriginHeaderRoomBytes - 1), leaving(native.OriginHeaderRoomBytes), http.StatusRequestEntityTooLarge, "", nil, false},
+		{"a publisher named as its sender", true, from("github"), from("ses_first_sender"), http.StatusBadRequest, "", nil, false},
+		{"a publisher named as its source with the source check off", false, by("github"), by("agent"), http.StatusBadRequest, "", nil, false},
+		{"a task subagent as the sender of a message of Dispatch", false, from(contracts.TaskSubagentPrefix + "ses_first_sender~1"), from("ses_first_sender"), http.StatusForbidden, "", nil, false},
+		{"a task subagent as the target", false, from(""), from(""), http.StatusForbidden, "", nil, true},
+		{"a blank sender", false, from("  "), from("ses_first_sender"), http.StatusBadRequest, "", nil, false},
+		{"a project that is no key", false, inProject(from(""), noKey), from(""), http.StatusBadRequest, "", noKey, false},
+		{"a project on a message of an agent", false, inProject(by("agent"), project), by("agent"), http.StatusBadRequest, "", project, false},
+		{"a role that no claim can name", false, marked("no.role"), from(""), http.StatusBadRequest, noRole, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -408,25 +423,29 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 				sent["target_session"], sent["idempotency_key"] = sessionID, uuid.NewString()
 				return inventoryMessageCall(t, rig.mux, "send", sent, true, testDispatchPrincipal)
 			}
-			resolve := func(t *testing.T, sent contracts.Envelope, sessionID string) map[string]any {
-				subject, _, _ := contracts.DispatchSessionCopyNames(project, sessionID)
-				return rig.resolve(t, resolveRequest(sent, sessionID, map[string]any{"subject": subject}))
+			resolve := func(t *testing.T, sent contracts.Envelope, sessionID string, project any) map[string]any {
+				subject, _, _ := contracts.DispatchSessionCopyNames("INFRA", sessionID)
+				return rig.resolve(t, resolveRequest(sent, sessionID, map[string]any{"subject": subject, "project": project}))
 			}
 			for _, sessionID := range []string{stopped, agent} {
-				refused, fields := row.refused(t, sessionID)
-				answer := route(sessionID, fields)
+				target := sessionID
+				if row.toSubagent {
+					target = contracts.TaskSubagentPrefix + sessionID + "~1"
+				}
+				refused, fields := row.refused(t, target)
+				answer := route(target, fields)
 				var told listenerwire.APIError
 				if err := json.Unmarshal(answer.Body.Bytes(), &told); err != nil || answer.Code != row.status {
 					t.Fatalf("the route answers a send to %s %d %.300s (%v), want %d", sessionID, answer.Code, answer.Body, err, row.status)
 				}
-				got := resolve(t, refused, sessionID)
+				got := resolve(t, refused, target, row.project)
 				requireRefusal(t, "the resolve of the same send to "+sessionID, got, listenerwire.DispatchOutcomeBadRequest, "")
 				if want := cmp.Or(row.words, told.Error); got["error"] != want {
 					t.Errorf("the resolve of a send to %s says %q, want %q", sessionID, got["error"], want)
 				}
 				if row.words != "" {
 					sent, _ := marked("legion-infra-planner")(t, sessionID)
-					requireRefusal(t, "the resolve of a send to "+sessionID+" for a role that a claim can name", resolve(t, sent, sessionID), listenerwire.DispatchOutcomeBadRequest, "")
+					requireRefusal(t, "the resolve of a send to "+sessionID+" for a role that a claim can name", resolve(t, sent, sessionID, nil), listenerwire.DispatchOutcomeBadRequest, "")
 				}
 				requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, sessionID)
 			}
@@ -437,7 +456,7 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 				if answer := route(sessionID, fields); answer.Code != http.StatusOK {
 					t.Errorf("control: the route answers a send to %s %d %.300s, want 200", sessionID, answer.Code, answer.Body)
 				}
-				if got := resolve(t, taken, sessionID); got["outcome"] != outcome {
+				if got := resolve(t, taken, sessionID, nil); got["outcome"] != outcome {
 					t.Errorf("control: the resolve of a send to %s is answered %v, want %s", sessionID, got, outcome)
 				}
 			}
