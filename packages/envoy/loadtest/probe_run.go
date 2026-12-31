@@ -315,6 +315,7 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 		case "events_start":
 			res.Reads = 1
 			p.subscribeOnce.Do(func() { close(p.subscribed) })
+			time.Sleep(6 * time.Second)
 		case "event":
 			if foreignItems(m.Event, p.nonce) > 0 {
 				res.Events++
