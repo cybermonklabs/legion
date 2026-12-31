@@ -651,12 +651,12 @@ async function prepareEdit(
   const urgency = askUrgency(args);
   const given = optionalNumber(args, "delete_count");
   const { id, read } = await resolveAskArgument(tool, args, client, sessionId);
+  // A named delete_count is the count of the document that holds the ask's block. Such an ask
+  // takes its reference and pictures from the block, so a reword made at a count carries none
+  // from its stored question and reads nothing for it.
   const current =
     read?.ask ??
-    (given === undefined ||
-    ref !== undefined ||
-    question !== undefined ||
-    pictureChange !== undefined
+    (given === undefined || ref !== undefined || pictureChange !== undefined
       ? (await client.getAsk(id)).ask
       : undefined);
   const block = current?.block_artifact?.id;
@@ -683,9 +683,9 @@ async function prepareEdit(
   const deleteCount =
     given ?? (block === undefined ? undefined : await deleteCountOf(client.docRead(block)));
   const carried =
-    question === undefined || blockBacked
+    question === undefined || blockBacked || current === undefined
       ? undefined
-      : legacyQuestionAttachments(current?.question ?? "", question);
+      : legacyQuestionAttachments(current.question, question);
   const reference = ref ?? carried?.ref;
   const owner =
     pictureChange === "replace"
