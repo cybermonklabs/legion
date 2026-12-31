@@ -73,7 +73,7 @@ def plan(packages):
         if {'', 'packages/daemon/internal/daemon', INFRA + '/gcp'} <= packages:
             return ['tools', 'other']
         if {CLIENT, API, 'packages/pi-legion'} <= packages:
-            return ['client', 'other']
+            return ['client', 'vets', 'other']
         return []
     parts = []
     if WEB in packages:

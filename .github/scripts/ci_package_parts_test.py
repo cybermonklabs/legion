@@ -24,10 +24,12 @@ def selection(groups):
 
 
 class RoutingTest(unittest.TestCase):
-    def test_client_runs_separately_when_api_and_pi_legion_change(self):
+    def test_client_and_envoy_vets_run_separately_when_api_and_pi_legion_change(self):
         client = '//packages/envoy-client:bun_test_nats_wss'
         plugin = '//packages/pi-legion:bun_test_controller_p0_t36'
-        self.assert_parts(client=[client], other=[API, plugin])
+        vets = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+        self.assert_parts(client=[client], vets=vets, other=['//packages/daemon:go_vet_darwin', API, plugin])
+        self.assert_parts(client=[client], vets=[], other=[API, plugin])
         packages = {label[2:].partition(':')[0] for label in (client, API, plugin)}
         for missing in packages:
             self.assertEqual([], ROUTER['plan'](packages - {missing}))
