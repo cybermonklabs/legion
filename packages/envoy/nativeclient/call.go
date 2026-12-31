@@ -88,7 +88,7 @@ func (h *holder) send(c *call, now time.Time) {
 	h.noteTry(c.key, now)
 	c.went, c.link, c.epoch, c.rights = now, h.link, epoch, h.lease.rightsNumber()
 	if c == h.reading {
-		h.pushedNow = false
+		h.pushedNow, h.readAt = false, now
 	}
 	c.tries++
 	wait := h.s.spread(doubled(h.s.times.Repeat, c.tries-1, h.s.times.RepeatMost*4/5))
@@ -205,8 +205,20 @@ func (h *holder) newRead(now time.Time) *call {
 		h.forget(c)
 		switch result {
 		case native.RoleCatchupResultPage:
-			if at := time.UnixMilli(int64(page.GapAt)); page.GapAt != 0 && at.After(h.savedGap) && !c.over {
-				h.row.owes(Item{Role: h.role, Gap: at}, after)
+			at, isNew := time.UnixMilli(int64(page.GapAt)), false
+			if page.GapAt != 0 && !c.over {
+				isNew = at.After(h.shownGap)
+				h.shownGap = later(h.shownGap, at)
+				if at.After(h.savedGap) {
+					h.row.owes(Item{Role: h.role, Gap: at}, after)
+				}
+			}
+			if isNew && !c.stale {
+				h.row.numbersAnew(after != 0)
+				if after != 0 {
+					h.dropsPage(now)
+					return
+				}
 			}
 			if !c.stale {
 				h.page(page, after, anew)
