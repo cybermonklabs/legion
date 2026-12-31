@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const receiptNeed = "11"
@@ -411,22 +411,21 @@ func (s *RepairStep) claimPage(ctx context.Context, debts []receiptDebt, through
 		keys[i] = receiptLockKey(stream, epoch, d.object)
 	}
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		type lock struct {
-			place int
-			taken bool
+		rows, err := advisorystore.TryCILosses(keys).Query(ctx, tx)
+		if err != nil {
+			return err
 		}
-		locks, err := collect(ctx, tx, `select n::int - 1, pg_try_advisory_xact_lock(hashtextextended(k, 0))
-			from unnest($1::text[]) with ordinality as t(k, n)`, func(l *lock) []any { return []any{&l.place, &l.taken} }, keys)
+		granted, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			return err
 		}
 		var free []receiptDebt
 		var places []int
-		for _, l := range locks {
-			if l.taken {
-				free, places = append(free, debts[l.place]), append(places, l.place)
+		for i, key := range keys {
+			if slices.Contains(granted, key) {
+				free, places = append(free, debts[i]), append(places, i)
 			} else {
-				busy = append(busy, l.place)
+				busy = append(busy, i)
 			}
 		}
 		if len(free) == 0 {
@@ -487,16 +486,17 @@ func (s *RepairStep) lockReceiptObjects(ctx context.Context, tx pgx.Tx, epoch in
 	for i, o := range objects {
 		keys[i] = receiptLockKey(s.Publisher.CopyStream(), epoch, o)
 	}
-	slices.Sort(keys)
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended(k,0)) from unnest($1::text[]) as t(k)`, slices.Compact(keys))
+	_, err := advisorystore.LockCILosses(keys).Exec(ctx, tx)
+	return err
 }
 
-func lockReceiptObject(ctx context.Context, tx pgx.Tx, key string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, key)
+func lockReceiptObject(ctx context.Context, tx pgx.Tx, receipt string) error {
+	_, err := advisorystore.LockCILoss(receipt).Exec(ctx, tx)
+	return err
 }
 
 const receiptReleaseTimeout = 10 * time.Second
 
 func receiptLockKey(stream string, epoch int64, o lanerepair.Object) string {
-	return fmt.Sprintf("ci-loss:%s:%d:%v", stream, epoch, receiptObjectKey(o))
+	return fmt.Sprintf("%s:%d:%v", stream, epoch, receiptObjectKey(o))
 }

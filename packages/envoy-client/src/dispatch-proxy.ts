@@ -304,7 +304,10 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
     if (row !== undefined) {
       const choices = row.showAllProxyCommands ? row.commands : row.commands.slice(0, 1);
       const commands = choices.map((command) => `dispatch ${command}`).join(" or ");
-      return `${SENDS} ${method} ${quoted} is another write. Send it with ${commands}.`;
+      const unwritten = row.fieldsNoCommandWrites ?? [];
+      const except =
+        unwritten.length === 0 ? "" : `, which does not write ${unwritten.join(" or ")}`;
+      return `${SENDS} ${method} ${quoted} is another write. Send it with ${commands}${except}.`;
     }
     if (method === "POST" && isSessionMoveAPIPath(path)) {
       return `${SENDS} Send this session move directly with dispatch api --method POST --path ${path} --body-file -.`;
