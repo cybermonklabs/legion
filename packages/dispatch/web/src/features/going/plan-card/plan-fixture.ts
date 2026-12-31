@@ -43,6 +43,28 @@ export function callRow(
   });
 }
 
+export function newIssueCall(
+  row: number,
+  body: Readonly<Record<string, unknown>>,
+  shape: Partial<PlanRow> = {}
+): PlanRow {
+  const sent: Readonly<Record<string, unknown>> = { project: "DEMO", ...body };
+  return planRow(row, {
+    after: Object.fromEntries(Object.entries(sent).filter(([name]) => name !== "project")),
+    arguments: { body: sent, method: "POST", path: "/api/v2/issues" },
+    before: null,
+    class: "create_plain",
+    editable: Object.keys(sent)
+      .filter((name) => !/^\$\d+$/u.test(String(sent[name])))
+      .sort(),
+    fields: ["issue"],
+    issue: undefined,
+    item: "DEMO",
+    tool: "dispatch",
+    ...shape,
+  });
+}
+
 export const commentCall = callRow(
   0,
   "POST",

@@ -14,7 +14,7 @@ import type { SearchResult } from "../../../api/types";
 import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { changePlan, changeRun, planRow } from "./plan-fixture";
+import { changePlan, changeRun, newIssueCall, planRow } from "./plan-fixture";
 import type { ChangePlan, ChangeRun, PlanRow } from "./run-api";
 
 export const RUN_ROUTE = "/api/v2/going-runs/{id}";
@@ -33,14 +33,7 @@ export const astrolabe: SearchResult = {
 
 export const threeRows: readonly PlanRow[] = [
   planRow(0),
-  planRow(1, {
-    after: { parent: "DEMO-1", title: "Parse footnotes" },
-    before: null,
-    class: "create_plain",
-    fields: ["issue"],
-    issue: undefined,
-    item: "DEMO",
-  }),
+  newIssueCall(1, { parent: "DEMO-1", title: "Parse footnotes" }),
   planRow(2, {
     after: { parent: "$1" },
     before: { parent: "DEMO-1" },

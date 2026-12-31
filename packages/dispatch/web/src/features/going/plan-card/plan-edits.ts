@@ -264,7 +264,7 @@ function fieldsOf(row: PlanRow): ReadonlySet<string> {
     row.class === "claim" ||
     row.class === "link" ||
     row.class === "call" ||
-    (row.tool === CALL_TOOL && row.class !== "field")
+    (row.tool === CALL_TOOL && row.class !== "field" && row.class !== "create_plain")
   ) {
     return new Set();
   }

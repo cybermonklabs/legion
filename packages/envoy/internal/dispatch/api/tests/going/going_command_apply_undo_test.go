@@ -392,6 +392,29 @@ func refusedTurns(t *testing.T, registry *metrics.Registry, outcome string) int 
 	return 0
 }
 
+func TestAnEditedTitleOfANewIssueIsTheTitleItIsFiledWith(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
+	const planned, edited = "Test the navigation beacon", "Test the beacon at the harbour mouth"
+	add := map[string]any{"project": apitest.CommandWitnessProject, "title": planned, "spec": "Run the beacon for ten minutes."}
+	path, client := w.Propose(t, "Create a beacon test", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", add))
+	plan := w.ReadPlan(t, path)
+	if row := plan.Rows[0]; row.Class != "create_plain" || !slices.Contains(row.Editable, "title") || !strings.Contains(string(row.After), `"spec":"Run the beacon for ten minutes."`) {
+		t.Fatalf("the new issue's row is %q with editable %v and after %s, want a create that shows its spec and whose title the review may change", row.Class, row.Editable, row.After)
+	}
+	review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true, Values: map[string]string{"title": edited}})
+	apitest.RequireCommandStatus(t, "approve the new issue with its title edited", review, http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	var titles []string
+	for _, issue := range w.Issues(t) {
+		titles = append(titles, issue.Title)
+	}
+	if !slices.Contains(titles, edited) || slices.Contains(titles, planned) {
+		t.Fatalf("the project holds %q, want the edited title %q and not the planned one", titles, edited)
+	}
+}
+
 // A busy issue refuses the write of an approved row by either limit, with nothing stored. The row
 // stays approved, tries again without a connection of its own in between, and is carried out once
 // when the issue is free.

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { editedArguments, editHeld, rowEditors, shownAfter } from "./plan-edits";
-import { planRow } from "./plan-fixture";
+import { newIssueCall, planRow } from "./plan-fixture";
 
 const update = planRow(0, {
   after: { assignee: "ada", due_date: "2027-01-09", priority: 1, status: "in_progress" },
@@ -18,13 +18,7 @@ const update = planRow(0, {
   tool: "dispatch_issue_update",
 });
 
-const filed = planRow(1, {
-  after: { priority: 2, repo: "acme/web", title: "Parse footnotes" },
-  arguments: { priority: 2, project: "DEMO", repo: "acme/web", title: "Parse footnotes" },
-  before: null,
-  class: "create_plain",
-  item: "DEMO",
-});
+const filed = newIssueCall(1, { priority: 2, repo: "acme/web", title: "Parse footnotes" });
 
 const labelled = planRow(2, {
   after: { labels: ["rota", "sextant"] },
@@ -91,7 +85,25 @@ test("a field row of the one dispatch tool edits only the body members the serve
   expect(kinds(patched)).toEqual(["priority:priority:1"]);
   expect(editedArguments(patched, { priority: "2" })).toEqual({ priority: 2 });
   expect(kinds({ ...patched, editable: [] })).toEqual([]);
-  expect(kinds({ ...patched, class: "create_plain" })).toEqual([]);
+});
+
+test("a new issue of the one dispatch tool edits its title and the body members the server lets a review change", () => {
+  const made = newIssueCall(8, {
+    parent: "DEMO-6",
+    spec: "Read each move aloud.",
+    title: "Keyboard: announce card moves",
+  });
+  expect(kinds(made)).toEqual([
+    "title:text:Keyboard: announce card moves",
+    "parent:text:DEMO-6",
+    "spec:words:Read each move aloud.",
+  ]);
+  expect(editedArguments(made, { title: "Keyboard: read each card move aloud" })).toEqual({
+    title: "Keyboard: read each card move aloud",
+  });
+  expect(kinds({ ...made, editable: ["project", "title"] })).toEqual([
+    "title:text:Keyboard: announce card moves",
+  ]);
 });
 
 test("a closing row edits its reason, and a row with no reason cannot be moved to done", () => {
