@@ -351,6 +351,9 @@ func (name previousName) reaches(target relation) bool {
 type sqlUse struct {
 	Writes []previousWrite
 	Names  []previousName
+	// Bounded is what the walk from each Go call that sends SQL to the values the scan stopped
+	// following found.
+	Bounded string
 }
 
 func (write previousWrite) relation() relation {

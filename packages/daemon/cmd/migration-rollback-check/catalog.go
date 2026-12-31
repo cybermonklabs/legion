@@ -27,6 +27,7 @@ type replayCatalog struct {
 	Names       []previousName
 	Shipped     shippedSummary
 	Migrations  []embeddedMigration
+	Bounded     string `json:",omitempty"`
 }
 
 // without leaves out the writes and names of the embedded migrations in exempt.

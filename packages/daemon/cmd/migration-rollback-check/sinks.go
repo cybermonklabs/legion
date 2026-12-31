@@ -56,10 +56,12 @@ var commandWrappers = map[string]bool{
 var shells = map[string]bool{"sh": true, "bash": true, "dash": true, "zsh": true}
 
 // readOnlyPackages are standard library packages whose functions give no value an argument reaches
-// that the source does not already hold: at most they reorder or copy a slice's elements. Fmt's
-// scanning functions and errors.As, which write through their arguments, are not among them.
+// that the source does not already hold, and change nothing an argument points to: at most they
+// reorder or copy a slice's elements. Context's WithValue keeps its value and Value gives back that
+// same value, which the source already holds. Fmt's scanning functions and errors.As, which write
+// through their arguments, are not among them.
 var readOnlyPackages = map[string]bool{
-	"bytes": true, "cmp": true, "errors": true, "fmt": true, "log": true, "log/slog": true, "maps": true, "math": true,
+	"bytes": true, "cmp": true, "context": true, "errors": true, "fmt": true, "log": true, "log/slog": true, "maps": true, "math": true,
 	"path": true, "path/filepath": true, "slices": true, "sort": true, "strconv": true, "strings": true, "time": true,
 	"unicode": true, "unicode/utf8": true,
 }
@@ -136,7 +138,7 @@ func loadGoProgram(sources map[string]string, modules goModules) (*goProgram, er
 		if !strings.HasSuffix(filename, ".go") || strings.HasSuffix(filename, "_test.go") {
 			continue
 		}
-		file, err := parser.ParseFile(program.fileset, filename, sources[filename], parser.SkipObjectResolution)
+		file, err := parser.ParseFile(program.fileset, filename, sources[filename], parser.SkipObjectResolution|parser.ParseComments)
 		if err != nil {
 			return nil, fmt.Errorf("parse previous daemon source: %w", err)
 		}
@@ -360,6 +362,9 @@ type sinkCall struct {
 	values originSet
 	exempt string
 	psql   bool
+	// reads is the nodes the sink's last reading read, which the walk from it to frozen nodes
+	// starts from.
+	reads map[flowNode]struct{}
 }
 
 type flowNode struct {
@@ -454,6 +459,10 @@ type goFlow struct {
 	// nodes each read; ids numbers the origins those keys name.
 	bound map[string]boundRead
 	ids   map[origin]int
+	// targets is each node a call read to find which functions a function value it calls can
+	// be; bounded is what the walk from each sink to the nodes settle stopped found.
+	targets map[flowNode]struct{}
+	bounded string
 }
 
 // flowReads is the nodes one computation read, and the round it ran in.
@@ -518,6 +527,7 @@ func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*go
 		reads:      map[flowNode]flowReads{},
 		bound:      map[string]boundRead{},
 		ids:        map[origin]int{},
+		targets:    map[flowNode]struct{}{},
 	}
 	flow.walk(flow.index)
 	if len(flow.builders) > 0 {
@@ -558,6 +568,7 @@ func (flow *goFlow) read(reader *sqlReader) error {
 	if !found {
 		return errors.New("found no call that sends SQL to PostgreSQL in the previous release's Go source")
 	}
+	reader.use.Bounded = flow.bounded
 	seen := map[origin]bool{}
 	parsed := map[string][]*pgquery.Node{}
 	statementsOf := func(text string) []*pgquery.Node {
@@ -1424,21 +1435,25 @@ func (flow *goFlow) settle() {
 	for round := 0; ; round++ {
 		flow.number, flow.round, flow.growing, flow.grew = round, map[flowNode]bool{}, map[flowNode]bool{}, false
 		for _, sink := range flow.sinks {
+			flow.reading = append(flow.reading, map[flowNode]struct{}{})
 			if sink.exec {
 				sink.values, sink.psql = flow.execValues(sink)
-				continue
+			} else {
+				values := originSet{}
+				for _, arg := range sink.sql {
+					values.add(flow.eval(arg, nil))
+				}
+				if sink.table != nil {
+					values.add(flow.copyTables(sink.table))
+				}
+				sink.values = values
+				sink.exempt = flow.exemption(sink)
 			}
-			values := originSet{}
-			for _, arg := range sink.sql {
-				values.add(flow.eval(arg, nil))
-			}
-			if sink.table != nil {
-				values.add(flow.copyTables(sink.table))
-			}
-			sink.values = values
-			sink.exempt = flow.exemption(sink)
+			sink.reads = flow.reading[len(flow.reading)-1]
+			flow.reading = flow.reading[:len(flow.reading)-1]
 		}
 		if !flow.grew {
+			flow.frozenReach()
 			return
 		}
 		if round >= maxRounds {
@@ -1448,6 +1463,75 @@ func (flow *goFlow) settle() {
 			}
 		}
 	}
+}
+
+// frozenReach walks the reads each sink's last reading made, and the reads of each node it reached,
+// to the nodes settle stopped following after maxRounds. The walk follows the nodes computations
+// read, not their values: a sink none of whose reads reaches a stopped node read only nodes whose
+// values are complete. A sink that reaches one refuses, and so does every sink when a stopped node
+// feeds which functions a call of a function value can reach, since that call's edges are then
+// incomplete. Bounded says what the walk found.
+func (flow *goFlow) frozenReach() {
+	if len(flow.frozen) == 0 {
+		flow.bounded = fmt.Sprintf("The Go scan reached a fixed point in %d rounds; it stopped following no value", flow.number+1)
+		return
+	}
+	first := func(from map[flowNode]struct{}) (flowNode, bool) {
+		seen := map[flowNode]bool{}
+		queue := slices.Collect(maps.Keys(from))
+		var found []flowNode
+		for len(queue) > 0 {
+			key := queue[len(queue)-1]
+			queue = queue[:len(queue)-1]
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if flow.frozen[key] {
+				found = append(found, key)
+			}
+			for next := range flow.reads[key].nodes {
+				if !seen[next] {
+					queue = append(queue, next)
+				}
+			}
+		}
+		if len(found) == 0 {
+			return flowNode{}, false
+		}
+		return slices.MinFunc(found, func(a, b flowNode) int {
+			return strings.Compare(flow.program.position(a.pos), flow.program.position(b.pos))
+		}), true
+	}
+	reached := 0
+	for _, sink := range flow.sinks {
+		if key, ok := first(sink.reads); ok {
+			reached++
+			sink.values.add(unknownAt(fmt.Sprintf("a value built through a recursive call the check stopped following after %d rounds, at %s", maxRounds, flow.program.position(key.pos)), sink.pos))
+		}
+	}
+	target := "no call of a function value depends on one"
+	if key, ok := first(flow.targets); ok {
+		target = "a call of a function value depends on one, at " + flow.program.position(key.pos) + ", so every call that sends SQL refuses"
+		for _, sink := range flow.sinks {
+			sink.values.add(unknownAt(fmt.Sprintf("a call of a function value whose functions a recursive call the check stopped following after %d rounds gives, at %s", maxRounds, flow.program.position(key.pos)), sink.pos))
+		}
+	}
+	flow.bounded = fmt.Sprintf("The Go scan stopped following %d values after %d rounds; %d of %d calls that send SQL read one and refuse; %s",
+		len(flow.frozen), maxRounds, reached, len(flow.sinks), target)
+}
+
+// targetValues gives the functions a function value can be, noting each node it read in targets.
+func (flow *goFlow) targetValues(read func() originSet) originSet {
+	flow.reading = append(flow.reading, map[flowNode]struct{}{})
+	fns := read()
+	nodes := flow.reading[len(flow.reading)-1]
+	flow.reading = flow.reading[:len(flow.reading)-1]
+	for key := range nodes {
+		flow.targets[key] = struct{}{}
+		flow.noteRead(key)
+	}
+	return fns
 }
 
 // node gives the values of one variable, parameter or result, brought up to date for this round.
@@ -2267,7 +2351,7 @@ func (flow *goFlow) callIn(call *ast.CallExpr, index int, env flowEnv) originSet
 		case *types.Func:
 			return flow.callFunc(obj, call, index, env)
 		case *types.Var:
-			return flow.callValues(flow.eval(f, env), index, call.Pos())
+			return flow.callValues(flow.targetValues(func() originSet { return flow.eval(f, env) }), index, call.Pos())
 		}
 		return unknownAt("the result of a function the check cannot resolve", call.Pos())
 	case *ast.SelectorExpr:
@@ -2279,7 +2363,7 @@ func (flow *goFlow) callIn(call *ast.CallExpr, index int, env flowEnv) originSet
 				}
 				return flow.callFunc(obj, call, index, env)
 			case *types.Var:
-				return flow.callValues(flow.variable(obj.Origin()), index, call.Pos())
+				return flow.callValues(flow.targetValues(func() originSet { return flow.variable(obj.Origin()) }), index, call.Pos())
 			}
 		}
 		if pkg := packageName(info, f.X); pkg != nil {
@@ -2300,7 +2384,7 @@ func (flow *goFlow) callIn(call *ast.CallExpr, index int, env flowEnv) originSet
 	case *ast.FuncLit:
 		return flow.results(f, index, call.Pos())
 	}
-	return flow.callValues(flow.eval(fun, env), index, call.Pos())
+	return flow.callValues(flow.targetValues(func() originSet { return flow.eval(fun, env) }), index, call.Pos())
 }
 
 // builtin gives the result of append, the lists it can append to and a list of what it appends,
@@ -2781,6 +2865,9 @@ func (flow *goFlow) pgxIdentifier(lit *ast.CompositeLit) bool {
 // readFile gives the embedded file fs.ReadFile, or an embed.FS's ReadFile, reads for each name of
 // each embedded file system.
 func (flow *goFlow) readFile(systems, names originSet, pos token.Pos) originSet {
+	if len(systems) == 0 {
+		return unknownAt("a ReadFile from a file system the check cannot resolve", pos)
+	}
 	values := originSet{}
 	for system := range systems {
 		switch system.kind {

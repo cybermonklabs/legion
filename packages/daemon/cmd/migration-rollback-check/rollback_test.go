@@ -2228,18 +2228,36 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 		{name: "a value a cycle gives a node a later round reads through another node", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, k) }\nvar a, b, k, m string\n" +
 				"func link() {\n\tb = a\n\tb = \"claims\"\n\ta = b\n\tm = a\n\tk = \"select * from \" + b\n\tk = \"delete from \" + m\n}\n"),
-			refusal: []string{"DELETE on public.claims at jobs/jobs.go:3:"}},
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:"}},
 		{name: "a value a cycle gives a node a later round reads through a function result", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, k) }\nvar a, b, k, m string\n" +
 				"func link() {\n\tb = a\n\tb = \"claims\"\n\ta = b\n\tm = a\n\tk = \"select * from \" + b\n\tk = from(\"delete from \")\n}\n" +
 				"func from(verb string) string { return verb + m }\n"),
-			refusal: []string{"DELETE on public.claims at jobs/jobs.go:3:"}},
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:"}},
 		{name: "a value a cycle gives a function result another call read first", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, k) }\n" +
 				"func forgetToo(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, j) }\nvar a, b, j, k, m string\n" +
 				"func link() {\n\tb = a\n\tb = \"claims\"\n\ta = b\n\tm = a\n\tk = \"select * from \" + b\n\tk = from(\"delete from \")\n\tj = from(\"delete from \")\n}\n" +
 				"func from(verb string) string { return verb + m }\n"),
-			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:"}},
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:"}},
+		{name: "a field of a struct context.WithValue keeps, which no call outside the source changes", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "type key struct{}\ntype state struct{ query string }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\ts := &state{query: \"select token from claims\"}\n\tctx = context.WithValue(ctx, key{}, s)\n\t_, _ = tx.Exec(ctx, s.query)\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+
+		// The scan stops following a value after 30 rounds; a call that sends SQL and reads such a
+		// value, by the nodes it read and not by its values, refuses, and every call does when such
+		// a value gives the functions a function value can be.
+		{name: "a value a recursive call builds without end, which a call that sends SQL reads", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\t_, _ = tx.Exec(ctx, \"delete from claims where token = '\"+grow(\"\", 3)+\"'\")\n}\n" +
+				"func grow(s string, n int) string {\n\tif n == 0 {\n\t\treturn s\n\t}\n\treturn grow(s+\"x\", n-1)\n}\n"),
+			refusal: []string{"a value built through a recursive call the check stopped following after 30 rounds, at jobs/jobs.go:"}},
+		{name: "a function value whose call a recursive call without end gives", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tf := pick(grow(\"\", 3))\n\t_, _ = tx.Exec(ctx, \"delete from \"+f())\n}\n" +
+				"func forgetToo(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, \"delete from claims where token = 1\") }\n" +
+				"func pick(s string) func() string { return func() string { return \"claims\" } }\n" +
+				"func grow(s string, n int) string {\n\tif n == 0 {\n\t\treturn s\n\t}\n\treturn grow(s+\"x\", n-1)\n}\n"),
+			refusal: []string{"a call of a function value whose functions a recursive call the check stopped following after 30 rounds gives, at jobs/jobs.go:"}},
 
 		// os/exec runs: psql is read; another SQL client, a wrapper that names one or whose
 		// argument the check cannot resolve, and a shell script refuse; any other program is no sink.

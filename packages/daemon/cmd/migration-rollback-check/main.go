@@ -125,6 +125,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			fmt.Fprintf(out, "The replay judges %d triggers and %d foreign keys of new tables against the previous schema, its functions and rules, "+
 				"and %d distinct writes and %d table names in the previous release's Go SQL\n",
 				len(catalog.Triggers), len(catalog.ForeignKeys), len(catalog.Writes), len(catalog.Names))
+			fmt.Fprintln(out, catalog.Bounded)
 		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
 		return runReplay(out, previous, release, candidate, len(loaded), catalog)
@@ -166,7 +167,7 @@ func (catalog *replayCatalog) readPrevious(sources map[string]string) error {
 	if err != nil {
 		return err
 	}
-	catalog.Writes, catalog.Names = use.Writes, use.Names
+	catalog.Writes, catalog.Names, catalog.Bounded = use.Writes, use.Names, use.Bounded
 	catalog.Shipped, catalog.Migrations = code.summary, code.migrations()
 	return nil
 }
