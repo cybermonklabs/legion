@@ -56,8 +56,11 @@ A stored refusal is otherwise replayed as it was.
 A replayed issue or status change leaves out a parent or a priority source that the caller may not see, and a replayed parent-and-child status conflict leaves out such issues.
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
-A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
-A replay of a stored issue create asks again whether the caller may create in the issue's project, and answers 404 `NOT_FOUND` where it may not, for the same reason.
+A replay of a stored success of a command run's plan review, reversal or stop checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
+A replay of a stored issue create answers 404 `NOT_FOUND` to a caller who may still create issues but no longer sees the issue's project, for the same reason.
+Where `DISPATCH_ISSUE_CREATE_SCOPE` is on, a credential that holds neither the `person` nor the `issue-create` scope gets 403 `ISSUE_CREATE_SCOPE_REQUIRED` before Dispatch looks its key up.
+The replay does not ask again whether the `issue-create` scope of a credential is bound to another project.
+A replay of a stored result or carry of a check asks again whether the caller may see the issue that holds the check, which can be in another project than the issue in the path, and answers 400 `UNKNOWN_CHECK` where it may not.
 A replay of a status change leaves out of `changed` each issue that the present caller may not see and each issue below one of those, as a first request by that caller does, because a token for fewer projects can repeat the write of its person.
 A replayed refusal of a write that answers an issue keeps its code.
 Where it names an issue that the present caller may not see, `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` list the other issues, `POSSIBLE_DUPLICATE` lists the other candidates, and each other code comes with no reason: the same request under a new key gives the reason that this caller may read.
