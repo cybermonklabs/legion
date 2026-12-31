@@ -74,7 +74,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.
   A join says what still holds of the earlier lines, for the agent's own conversation and not for those of its subagents, and an update that changes nothing of it, such as the settings again, gets no line.
   A compaction whose end the program did not send before it ended gets a line that says it failed.
-  The hub knows the newest 1,000 messages of the run, so each new try of one of them adds no line, and an older one that goes to the program again has its line again.
+  Each message of the run has its lines once, also when it goes to the program again for a new try.
   The numbering begins again with each start of the program, because `session/load` then sends the conversation again: a client sees a new name of the log and starts over.
   The program's own connection stays with the runner: clients never speak to the program, and only the runner knows which turn runs, so a stop goes through it and names the turn.
   The hub believes a connection that says that it may write.
@@ -106,7 +106,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row (`proof.go`).
   A row, or a part of one, proves one message: the launcher saves which message has it before it says that the message is saved, so a second message with the same words needs a row of its own.
   When several messages in flight fit a row, the row goes to the one that the program itself named, else to the one of the newest turn, the longest first.
-  When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
+
+- When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
   A prompt with it before that is refused and starts nothing.
   Its sender can still send it into a turn that runs, and when that turn fails without it, the stop holds it as before.
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
@@ -116,9 +117,25 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Where that file does not tell, or another message could be the one in that row, the clients see no writer, and never a guessed one.
   So the journal also has a hash of the words of each client's message: when a launcher starts, messages with the same words and without a proof lose their writers, because nobody can tell which row is whose.
 
+- A client that may write can also change the agent itself through that socket, and the runner does each of these four things for every program.
+  A `!` command (`shell.go`) runs beside the program, with its directory, its environment and its namespaces, also during a turn, one at a time and for at most 120 seconds.
+  Its ID is on the disk before it starts, in `shell.jsonl` beside the journal, so it never runs twice, and one whose end a restart hid says so.
+  The next prompt ends with what ran and what came out, and the clients do not see that as words of the person.
+  A setting (`settings.go`) goes to the program, and all clients get what then holds, also where the program tells only the one who asked.
+  Plan mode is refused, because an agent of Legion has no tool to leave it.
+  A side question (`copies.go`) goes to a copy of the conversation that can only read: Codex runs it in its read-only sandbox, and Claude Code gives it no tool, no tool server and no hook.
+  What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
+  A message can be taken back (`rewind.go`) when the program sent a cursor for the place before it, which it does not for the first message of a conversation or for one that went into a turn that ran.
+  When somebody else wrote since the last line that the client had, the answer says so and nothing stops.
+  Otherwise the runner holds every new turn back, stops the turn that runs, and lets the program take the message and all after it out of the conversation.
+  The journal keeps the ID of each message that went, so none of them goes in again, and the launcher owes nothing more for their turns.
+  When the stop came before the program wrote the message down, the program refuses the cursor.
+  Claude Code can still write it about a second later, so the runner asks again for five seconds; a message that is not written by then counts as taken back too.
+  The agent reads again of a `!` command that only a taken-back prompt told it of.
+
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
-  The launcher reaches the files of a Claude Code or Codex conversation, the journal, the lines for the clients, the saved requests and answers, and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory.
+  The launcher reaches the files of a Claude Code or Codex conversation, the journal, the `!` commands, the lines for the clients, the saved requests and answers, and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
   Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.

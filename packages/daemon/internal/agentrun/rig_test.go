@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -226,9 +227,19 @@ func (r *rig) dies() {
 	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
 		r.t.Fatal(err)
 	}
+	commands := filepath.Join(r.dir, "shell.jsonl")
+	ran, err := os.ReadFile(commands)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		r.t.Fatal(err)
+	}
 	told := r.daemon.ends()
 	if err := r.end(); err != nil {
 		r.t.Fatal(err)
+	}
+	if ran != nil {
+		if err := os.WriteFile(commands, ran, 0o600); err != nil {
+			r.t.Fatal(err)
+		}
 	}
 	r.daemon.set(func(d *daemon) { d.got = told })
 	if err := errors.Join(os.RemoveAll(r.settings.Journal), os.Rename(died, r.settings.Journal)); err != nil {
@@ -454,6 +465,7 @@ type host struct {
 
 	mu       sync.Mutex
 	commands []agentrun.Command
+	shell    func(ctx context.Context, line string, output io.Writer) error
 	program  agentrun.Command
 	process  *process
 	fail     error
@@ -533,9 +545,13 @@ func (h *host) Run(ctx context.Context, command agentrun.Command) error {
 		}
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.commands = append(h.commands, command)
-	return h.fail
+	fail, shell := h.fail, h.shell
+	h.mu.Unlock()
+	if command.Output != nil {
+		return shell(ctx, command.Argv[len(command.Argv)-1], command.Output)
+	}
+	return fail
 }
 
 func (h *host) writes(lines string) {

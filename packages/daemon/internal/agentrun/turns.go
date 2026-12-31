@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -67,9 +68,9 @@ func (r *runner) prompt(t *turn) {
 	r.mu.Lock()
 	t.sent = !t.stopped
 	session := r.session
-	var note []acp.ContentBlock
+	var blocks []acp.ContentBlock
 	if t.sent {
-		note = r.before(t)
+		blocks = slices.Concat(r.before(t), t.blocks, r.shellReports(t))
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
 	} else {
@@ -81,7 +82,7 @@ func (r *runner) prompt(t *turn) {
 	if !t.sent {
 		return
 	}
-	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: append(note, t.blocks...)})
+	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: blocks})
 	if errors.Is(err, acpclient.ErrLost) || err != nil && r.isClosing() {
 		return
 	}
@@ -254,6 +255,7 @@ func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message) boo
 	t := r.unshown[q.Message]
 	runs := r.turn != nil && r.turn.id == message.Turn
 	took := t != nil && len(t.took) > 0
+	told := r.toldShells(message.Turn)
 	r.mu.Unlock()
 	if runs || took {
 		return false
@@ -264,7 +266,7 @@ func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message) boo
 		}
 	}
 	shown, read := r.find(&sent{id: q.Message, turn: message.Turn, conversation: window.Conversation, went: message.Went, unsure: message.Unsure, sought: []Sought{
-		{Blocks: r.taken(q.Blocks), Since: window.Since, Until: window.Until},
+		{Blocks: r.taken(q.Blocks), More: told, Since: window.Since, Until: window.Until},
 		{Blocks: pointer(q.Message), More: true, Since: window.Since, Until: window.Until},
 	}})
 	return read && !shown
@@ -418,8 +420,8 @@ func (t *turn) lasts(ctx context.Context, wait time.Duration) bool {
 type handler struct{ *runner }
 
 func (h handler) Update(update acpclient.Update) {
-	if !h.again(update) {
-		h.hub.Update(h.offered(update))
+	if !h.again(update) && !h.hub.Update(h.offered(update)) {
+		return
 	}
 	h.reading.Lock()
 	defer h.reading.Unlock()

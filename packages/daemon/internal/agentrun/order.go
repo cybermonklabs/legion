@@ -19,7 +19,7 @@ const unsavedTurns = 100
 
 var errTooManyTurns = errors.New("the program started more turns than the journal could take")
 
-func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 }
+func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 && !r.rewinding }
 
 func (r *runner) heard(signal Signal) {
 	if !signal.says() {
@@ -327,6 +327,9 @@ func (r *runner) saveEnd(t *turn) error {
 		}
 	}
 	r.ended = append(r.ended, end)
+	if t.shown || t.ending.Reason == launcherwire.EndReasonCompleted {
+		r.readShellsIn(t.id)
+	}
 	r.turn = nil
 	r.past++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {

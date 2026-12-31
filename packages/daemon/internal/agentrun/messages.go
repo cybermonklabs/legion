@@ -67,7 +67,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			}
 			a.mu.Unlock()
 			return answer, nil
-		case t == nil || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
+		case t == nil || a.rewinding || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
 			a.mu.Unlock()
 			if refusal := await(ctx, changed); refusal != nil {
 				return answer, refusal
@@ -83,12 +83,14 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		}
 		held := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
 		a.messages[m.ID] = held
+		a.steering++
 		session := a.session
 		a.mu.Unlock()
 
 		err := session.Steer(a.life, m.Blocks, nil)
 		took := err == nil || errors.Is(err, acpclient.ErrSteerStartedTurn)
 		a.mu.Lock()
+		a.steering--
 		if took {
 			held.going = false
 			a.hub.Message(m)
@@ -183,6 +185,9 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 		case a.closing || a.session == nil:
 			a.mu.Unlock()
 			return false, acp.NewInternalError(map[string]string{"reason": legionacp.ErrSessionEnded})
+		case saved.TakenBack:
+			a.mu.Unlock()
+			return false, acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonTakenBack})
 		case saved.State == journal.MessageStarted, a.saved[m.ID]:
 			if !looked {
 				a.hub.MessageState(m.ID, legionacp.MessageSaved)
@@ -280,6 +285,12 @@ func (r *runner) untilTurnEnds(newest string, within time.Duration) {
 func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	switch {
+	case r.journal.Message(id).TakenBack:
+		return true
+	case r.rewinding:
+		return false
+	}
 	m, named := r.messages[id], id == t.message && len(t.took) > 0
 	if looks == missedLooks && id == t.message && commandIn(t.blocks) == "" && (named || t.answered()) {
 		r.log.Error("the program took the prompt of a message, and the conversation does not show it",

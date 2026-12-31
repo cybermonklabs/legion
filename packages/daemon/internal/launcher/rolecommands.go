@@ -281,6 +281,9 @@ func awaitRoleCommand(ctx context.Context, command roleCommand, wait func() erro
 	go func() { done <- wait() }()
 	select {
 	case err := <-done:
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	case <-ctx.Done():
 	}

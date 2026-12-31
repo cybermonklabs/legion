@@ -124,6 +124,7 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		untaken:  make(map[string]bool),
 		inserted: make(map[string]bool),
 		messages: make(map[string]*message),
+		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
 		claims:   make(map[string][]written),
 		saved:    make(map[string]bool),
@@ -136,6 +137,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		r.items = r.heldItems()
 	}
 	r.readWriters()
+	if err := r.readShells(); err != nil {
+		return fmt.Errorf("read which shell commands ran: %w", err)
+	}
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
@@ -158,6 +162,7 @@ type runner struct {
 	reading sync.Mutex
 	sending sync.Mutex
 	telling sync.Mutex
+	setting sync.Mutex
 
 	mu           sync.Mutex
 	changed      chan struct{}
@@ -173,6 +178,8 @@ type runner struct {
 	work         *turn
 	unread       []*turn
 	deaf         bool
+	steering     int
+	rewinding    bool
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
@@ -185,6 +192,10 @@ type runner struct {
 	inserted     map[string]bool
 	commands     map[string]bool
 	messages     map[string]*message
+	copies       map[string]*acpclient.Session
+	shells       []*shellRun
+	shell        *shellRun
+	serving      context.Context
 	running      []journal.Held
 	cut          []journal.Held
 	dead         bool
@@ -195,6 +206,9 @@ type runner struct {
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
 	life, end := context.WithCancel(context.WithoutCancel(ctx))
 	r.life = life
+	var closing context.CancelFunc
+	r.serving, closing = context.WithCancel(life)
+	defer closing()
 	defer r.watchers.Wait()
 	var work sync.WaitGroup
 	defer work.Wait()
@@ -230,6 +244,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	r.closing = true
 	r.notify()
 	r.mu.Unlock()
+	closing()
 	if process != nil {
 		r.kill(process, conn)
 	}
@@ -357,6 +372,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
 		Client:       acp.Implementation{Name: "legion", Version: "1"},
 		Capabilities: capabilities,
+		Cursors:      true,
 		Handler:      handler{r},
 		Log:          r.log,
 	})
@@ -383,7 +399,8 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
 	r.daemon.Opened(r)
-	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
+	r.hub.Open(opened.ID, r.agent(conn), r.withoutPlan(session.ConfigOptions()), sourcesOf(opened))
+	r.loseShells()
 	if !r.owes() {
 		r.calls = nil
 	}

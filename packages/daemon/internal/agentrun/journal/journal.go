@@ -288,19 +288,21 @@ const (
 // turn, and that nobody knows yet whether the model read it there. Alone says that a turn ended without a
 // proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns of
 // its own the program or the launcher did not survive. Unsure says that another message with the same words
-// had no proof either when the launcher started, so nobody can tell which row is whose.
+// had no proof either when the launcher started, so nobody can tell which row is whose. TakenBack is a
+// started message that TakeBack got.
 type Message struct {
-	State   MessageState
-	Turn    string
-	Actor   string
-	Proof   launcherwire.Proof
-	Window  Window
-	Dropped bool
-	Unread  bool
-	Alone   bool
-	Lost    int
-	Unsure  bool
-	Went    time.Time
+	State     MessageState
+	Turn      string
+	Actor     string
+	Proof     launcherwire.Proof
+	Window    Window
+	Dropped   bool
+	Unread    bool
+	Alone     bool
+	Lost      int
+	Unsure    bool
+	Went      time.Time
+	TakenBack bool
 }
 
 // Window is the part of a conversation that can hold the prompt of a turn: after Since, the end of the
@@ -644,6 +646,22 @@ func (j *Journal) Read(turn, message string) error {
 	})
 }
 
+// TakeBack records that these messages, the last ones of the conversation, are out of it again and never
+// come in again. Each one counts as started, also one that the journal does not know. The launcher then
+// owes nothing for a turn, because the last one went with them.
+func (j *Journal) TakeBack(messages ...string) error {
+	return j.change(func(s *state, now time.Time) error {
+		for _, message := range messages {
+			s.prove(message, launcherwire.ProofTurn, cmp.Or(s.Messages[message].Turn, message), now)
+			m := s.Messages[message]
+			m.TakenBack, m.Inside, m.At = true, false, now
+			s.Messages[message] = m
+		}
+		s.Owed, s.Retry = nil, Retry{}
+		return nil
+	})
+}
+
 // WaitsSince gives the start of the turn that was open, or that was started for the message, when the
 // launcher first recorded a message that has no proof yet. No earlier part of the conversation can
 // show that message. It returns false for a message with a proof and for one that the journal does not
@@ -904,7 +922,7 @@ func (j *Journal) Message(id string) Message {
 	case !known:
 		return Message{}
 	case m.Proof != "":
-		message.State, message.Turn, message.Proof, message.Unread = MessageStarted, m.ProofTurn, m.Proof, m.Inside
+		message.State, message.Turn, message.Proof, message.Unread, message.TakenBack = MessageStarted, m.ProofTurn, m.Proof, m.Inside, m.TakenBack
 		return message
 	case m.Stopped:
 		message.State = MessageStopped

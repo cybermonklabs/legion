@@ -231,18 +231,79 @@ func (s *Session) Cancel(ctx context.Context) error {
 	})
 }
 
+// Fork makes a copy of the conversation with session/fork, and gives the copy's session beside the
+// agent's answer. The caller names all but the session. Lines of the copy can reach the handler before
+// Fork returns. It fails with ErrNotOffered where the agent does not offer it.
+func (s *Session) Fork(ctx context.Context, r acp.UnstableForkSessionRequest) (*Session, acp.UnstableForkSessionResponse, error) {
+	if s.c.agent.AgentCapabilities.SessionCapabilities.Fork == nil {
+		return nil, acp.UnstableForkSessionResponse{}, ErrNotOffered
+	}
+	r.SessionId = s.id
+	resp, err := request(ctx, s.c, func(ctx context.Context) (acp.UnstableForkSessionResponse, error) {
+		return s.c.csc.UnstableForkSession(ctx, r)
+	})
+	if err != nil {
+		return nil, resp, reopenError(err)
+	}
+	return &Session{c: s.c, id: resp.SessionId, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, resp, s.c.settle(ctx)
+}
+
+// Delete sends session/delete: the agent ends a turn of the session, and lists it no more. It fails with
+// ErrNotOffered where the agent does not offer it.
+func (s *Session) Delete(ctx context.Context) error {
+	if s.c.agent.AgentCapabilities.SessionCapabilities.Delete == nil {
+		return ErrNotOffered
+	}
+	_, err := request(ctx, s.c, func(ctx context.Context) (acp.DeleteSessionResponse, error) {
+		return s.c.csc.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: s.id})
+	})
+	return reopenError(err)
+}
+
+// Rewind takes everything from this cursor on out of the conversation with _session/rewind, and gives the
+// agent's answer. The agent named the cursor in a cursor_update (Options.Cursors).
+func (s *Session) Rewind(ctx context.Context, cursor string) (legionacp.RewindResult, error) {
+	var result legionacp.RewindResult
+	raw, err := s.c.Call(ctx, legionacp.MethodRewind, legionacp.RewindParams{SessionID: string(s.id), Cursor: cursor})
+	if err == nil {
+		err = json.Unmarshal(raw, &result)
+	}
+	if err != nil {
+		return result, err
+	}
+	return result, s.c.settle(ctx)
+}
+
 // SetOption sets one of the session's configuration options, such as its model.
 func (s *Session) SetOption(ctx context.Context, id acp.SessionConfigId, value string) error {
-	_, err := request(ctx, s.c, func(ctx context.Context) (acp.SetSessionConfigOptionResponse, error) {
-		return s.c.csc.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
-			ValueId: &acp.SetSessionConfigOptionValueId{
-				SessionId: s.id,
-				ConfigId:  id,
-				Value:     acp.SessionConfigValueId(value),
-			},
-		})
+	_, err := s.Configure(ctx, acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{SessionId: s.id, ConfigId: id, Value: acp.SessionConfigValueId(value)},
 	})
 	return err
+}
+
+// Configure sends session/set_config_option as the caller has it, and returns all the settings from the
+// answer. The handler has had each update that came before the answer: an agent can say a change in both,
+// and Claude Code says some in the answer only.
+func (s *Session) Configure(ctx context.Context, r acp.SetSessionConfigOptionRequest) ([]acp.SessionConfigOption, error) {
+	resp, err := request(ctx, s.c, func(ctx context.Context) (acp.SetSessionConfigOptionResponse, error) {
+		return s.c.csc.SetSessionConfigOption(ctx, r)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.ConfigOptions, s.c.settle(ctx)
+}
+
+// SetMode sets the session's mode with session/set_mode.
+func (s *Session) SetMode(ctx context.Context, mode acp.SessionModeId) error {
+	_, err := request(ctx, s.c, func(ctx context.Context) (acp.SetSessionModeResponse, error) {
+		return s.c.csc.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: s.id, ModeId: mode})
+	})
+	if err != nil {
+		return err
+	}
+	return s.c.settle(ctx)
 }
 
 // reopenError names what a failed session/load or session/close means, where the agent said so: a

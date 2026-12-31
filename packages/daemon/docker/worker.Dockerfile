@@ -384,6 +384,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
 COPY packages/daemon/docker/claude-code-acp/package.json packages/daemon/docker/claude-code-acp/package-lock.json /opt/claude-code-acp/
+# The adapter for Claude Code offers _session/rewind only to the client AIR, and the launcher takes a
+# message back with it (internal/agentrun/rewind.go), so the image changes that one answer. The change can
+# go when the adapter offers it to each client that states session.cursors.
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
@@ -413,6 +416,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     (cd /opt/claude-code-acp \
       && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund); \
     test -s /opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js; \
+    acp=/opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/v1/acp-agent.js; \
+    test "$(grep -cxF '    supportsAirRewind() {' "$acp")" = 1; \
+    sed -i '/^    supportsAirRewind() {$/,/^    }$/c\    supportsAirRewind() { return true; } // Changed by Legion: each client can take a message back, not only AIR.' "$acp"; \
     for tool in typescript-language-server tsc tsserver pyright pyright-langserver; do \
       ln -s "/opt/language-servers/node_modules/.bin/$tool" "/out/bin/$tool"; \
     done; \

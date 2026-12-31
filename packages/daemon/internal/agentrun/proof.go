@@ -45,7 +45,7 @@ func (r *runner) promptOf(t *turn) *sent {
 		s.sought = append(s.sought, Sought{ID: id, Blocks: t.blocks})
 	}
 	if !s.named && message.Turn == t.id {
-		s.sought = []Sought{{Blocks: t.blocks, Since: message.Window.Since, Until: message.Window.Until}}
+		s.sought = []Sought{{Blocks: t.blocks, More: r.toldShells(t.id), Since: message.Window.Since, Until: message.Window.Until}}
 	}
 	return s
 }
@@ -213,7 +213,7 @@ func (r *runner) untilRead(id, turn, conversation string, place Place) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if end, _ := r.journal.LastEnd(); end.Turn != turn || end.Reason != launcherwire.EndReasonCompleted || !r.free() || r.owes() {
+	if end, _ := r.journal.LastEnd(); end.Turn != turn || end.Reason != launcherwire.EndReasonCompleted || !r.free() || r.owes() || !r.journal.Message(id).Unread {
 		return
 	}
 	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {
