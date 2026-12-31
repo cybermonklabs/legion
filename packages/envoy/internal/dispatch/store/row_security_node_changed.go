@@ -32,7 +32,7 @@ func UnjudgedEventTypeSQL(column string) string { return eventTypeOutside(column
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(ownerlessEventTypes, slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed"
+		return kind == "node.changed" || slices.Contains(commentActTypes, kind)
 	}))
 	classes["events"] = events
 	return classes
