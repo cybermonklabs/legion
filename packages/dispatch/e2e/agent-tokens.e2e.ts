@@ -717,7 +717,7 @@ async function mintExpiryNoticeTokens(page: Page, notice: "live" | "expired") {
   const noticeTime = shortExpiry + (notice === "live" ? -1_000 : 1_000);
   const sixDayExpiry = await page.evaluate((at) => {
     const date = new Date(at);
-    date.setDate(date.getDate() + 6);
+    date.setDate(date.getDate() + 5);
     return date.toISOString();
   }, noticeTime);
   const sixDays = await mintAsAlice({
