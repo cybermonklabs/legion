@@ -19,7 +19,8 @@ func (s Step) madeByDaemonSession() bool {
 	return s.MadeBy.Kind == "session" && contracts.IsLegionDaemonSession(s.MadeBy.ID)
 }
 
-// IsLegionPR reports whether the head is on the issue's Legion branch or a proven daemon run names it.
+// IsLegionPR is LegionPRAmong over one read of the issue's step records: the merge bot and the
+// verification decision take a pull request as Legion by the same test.
 func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, number int, headBranch string) (bool, error) {
 	if IsLegionBranch(issueKey, headBranch) {
 		return true, nil
@@ -28,10 +29,11 @@ func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, num
 	if err != nil {
 		return false, err
 	}
-	return LegionPROf(runs, issueKey, repo, number, headBranch), nil
+	return LegionPRAmong(ctx, q, runs, issueKey, repo, number, headBranch)
 }
 
-// LegionPROf is IsLegionPR over runs, one read of the issue's step records (IssueSteps).
+// LegionPROf reports whether the head branch is the issue's Legion branch or a proven daemon run
+// in runs, one read of the issue's step records (IssueSteps), names the pull request.
 func LegionPROf(runs []StepRead, issueKey, repo string, number int, headBranch string) bool {
 	return IsLegionBranch(issueKey, headBranch) || hasProvenDaemonRun(runs, repo, number)
 }
