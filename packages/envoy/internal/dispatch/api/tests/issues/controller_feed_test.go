@@ -213,7 +213,9 @@ func checkBulkFixtureControllerFeeds(t *testing.T) {
 		ordinary := storetest.OpenFilled(t, template)
 		batched := storetest.OpenFilled(t, template)
 		apitest.RunCutBulkWithControllerFeeds(t, ordinary, "write through the controller-feed triggers", []apitest.CutBulkStatement{write})
-		apitest.RunCutBulk(t, batched, "write without controller-feed triggers", []apitest.CutBulkStatement{requirePaused, write})
+		damaged := write
+		damaged.Text = strings.Replace(damaged.Text, "generate_series(1, 3)", "generate_series(1, 2)", 1)
+		apitest.RunCutBulk(t, batched, "write without controller-feed triggers", []apitest.CutBulkStatement{requirePaused, damaged})
 		if count := apitest.CountRows(t, ordinary, `select count(*) from events where issue_key like 'BCUT-%' and type = 'issue.created'`); count != 3 {
 			t.Fatalf("the reference fixture wrote %d issue-created events, want 3", count)
 		}
