@@ -71,11 +71,12 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	explained := explainedRoutes{}
 	fs.Var(explained, "explained", "a `'<METHOD> <route>=<reason>'`: why the run's requests of a route of the report's table are lighter than production's in db_calls or answer bytes, or have none beside production's median, repeatable; "+
 		"the reason stands beside the route and its pass counts (default: such a pass reads \""+string(measureLighter)+"\" and does not count)")
+	acceptCopyAgeFlags(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-mix <mix doc>] [-floors tenfold] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [-read-limit-iops <n> -read-limit-mibps <n>] [-write-limit-iops <n> -write-limit-mibps <n>] [-projection-bytes <n>]")
-		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-mix <mix doc>] [-floors tenfold] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [the disk's limits and -projection-bytes as above]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-mix <mix doc>] [-floors tenfold] [-accept-copy-age <copy id> -accept-copy-age-reason <text>] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [-read-limit-iops <n> -read-limit-mibps <n>] [-write-limit-iops <n> -write-limit-mibps <n>] [-projection-bytes <n>]")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-mix <mix doc>] [-floors tenfold] [-accept-copy-age <copy id> -accept-copy-age-reason <text>] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [the disk's limits and -projection-bytes as above]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's series, the database's CPU (the pod's "+podCPUFileName+", else "+cloudsqlCPUFileName+") and the probe report")
-		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each")
+		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 with no fail and none unmeasured or not yet explained, 1 naming each fail, 2 naming each")
 		_, _ = fmt.Fprintln(fs.Output(), "unmeasured or not yet explained, 3 for an input it could not read or write and 4 for a flag it refused, having judged nothing.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -job it first reads the Job's files from its log (Cloud Logging), and for a step with no")
 		_, _ = fmt.Fprintln(fs.Output(), podCPUFileName+" the Cloud SQL instance's CPU into "+cloudsqlCPUFileName+", and its disk reads and writes, sent bytes, memory's components")
@@ -132,6 +133,8 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		_, _ = fmt.Fprintln(fs.Output(), "report's header and says on each line of a lacked change's routes and families that the build lacks it.")
 		_, _ = fmt.Fprintln(fs.Output(), "The report puts the run's db_calls and answer bytes of each route beside production's, from the -mix file, and names each")
 		_, _ = fmt.Fprintf(fs.Output(), "route whose run is under %g of production's or has none beside production's median: its pass counts once -explained gives the reason.\n", lighterUnder)
+		_, _ = fmt.Fprintln(fs.Output(), "A dump taken with loadgen restore -accept-dump, and a copy -accept-copy-age names, are accepted exceptions: over")
+		_, _ = fmt.Fprintln(fs.Output(), "its limit, the line of that age reads "+string(measureAcceptedException)+" with its value and the reason, neither a pass nor a fail.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -150,6 +153,10 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return usage(fmt.Errorf("-write-limit-iops %g and -write-limit-mibps %g go together, each above 0: the shape's regional write limit", limits.WriteIOPS, limits.WriteMiBps))
 	case *projection < 0:
 		return usage(fmt.Errorf("-projection-bytes must not be below 0, not %d", *projection))
+	}
+	acceptCopyAge, err := acceptedCopyAgeOf(fs)
+	if err != nil {
+		return usage(err)
 	}
 	if *out == "" {
 		*out = *step
@@ -199,6 +206,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return err
 	}
 	in.Floors, in.DiskLimits, in.ProjectionBytes, in.Explained = *floors, limits, *projection, explained
+	in.AcceptCopyAge = acceptCopyAge
 	if in.Void != nil {
 		in.Void.MarksProven = *marksProven
 	}
@@ -271,9 +279,16 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		logger.Printf("the run sent %s", verdict)
 	}
 	logLighterRoutes(logger, rep.RouteCalls)
+	passed := "every gated measure passed"
+	for _, m := range measures {
+		if m.Gated && m.State == measureAcceptedException {
+			logger.Printf("ACCEPTED EXCEPTION %s: %g %s", m.ID, *m.Value, m.Unit)
+			passed = "every gated measure but the accepted exceptions passed"
+		}
+	}
 	switch code {
 	case exitAllPass:
-		logger.Printf("every gated measure passed; wrote %s", filepath.Join(*out, reportFile))
+		logger.Printf("%s; wrote %s", passed, filepath.Join(*out, reportFile))
 		return nil
 	case exitFailed:
 		for _, id := range named {

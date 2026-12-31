@@ -833,3 +833,104 @@ func TestTheRestoreRefusesASnapshot25HoursBeforeItsStart(t *testing.T) {
 	restoreRefusal(t, snapshot, start, func(string, map[string]any) {},
 		"25h0m0s", snapshot.Format(time.RFC3339Nano), start.Format(time.RFC3339))
 }
+
+// TestAnOldDumpIsTakenByItsNamedSnapshotAloneThroughToTheReport restores and copies a dump whose
+// snapshot is 61.5 hours before the restore's start. The restore refuses it with no exception and
+// with one that names another snapshot, and takes it with one that names its own. Its record then
+// carries the exception into each later copy, which names nothing, and a copy that names another
+// snapshot is refused; without that record the copy needs the exception itself. copy.json holds the
+// true age, the snapshot and the reason, and the judge reads that age as an accepted exception,
+// where the same copy with no exception fails.
+func TestAnOldDumpIsTakenByItsNamedSnapshotAloneThroughToTheReport(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const age = 61*time.Hour + 30*time.Minute
+	const reason = "the small copy proves the steps | not the numbers"
+	start := time.Now().UTC().Truncate(time.Second)
+	snapshot := start.Add(-age)
+	dump := writeRestoreTestDump(t, snapshot)
+	admin, _ := restoreTestServer(t)
+	target := testdb.DatabaseOn(t, admin, "", "dispatch_test_restore")
+	named := &acceptedDump{SnapshotTime: snapshot, Reason: reason}
+	other := &acceptedDump{SnapshotTime: snapshot.Add(time.Second), Reason: reason}
+	restore := func(accept *acceptedDump) (copySource, error) {
+		return restoreDump(ctx, target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", Start: start, Jobs: 2, Accept: accept}, newLogger("restore"))
+	}
+	for name, accept := range map[string]*acceptedDump{"no exception": nil, "an exception for another snapshot": other} {
+		if _, err := restore(accept); err == nil || !strings.Contains(err.Error(), "-accept-dump") || !strings.Contains(err.Error(), snapshot.Format(time.RFC3339)) {
+			t.Fatalf("the restore of a dump 61.5 hours old with %s answered %v, want a refusal naming -accept-dump and the dump's snapshot", name, err)
+		}
+	}
+	if n := restoreTestPublicTables(t, target); n != 0 {
+		t.Fatalf("the refused restores left %d tables, want none", n)
+	}
+	holds := func(what string, got *acceptedDump) {
+		t.Helper()
+		if got == nil || got.AgeHours != 61.5 || !got.SnapshotTime.Equal(snapshot) || got.Reason != reason {
+			t.Errorf("%s records the exception %+v, want 61.5 hours, the snapshot at %s and the reason", what, got, snapshot)
+		}
+	}
+	if _, err := restore(named); err != nil {
+		t.Fatalf("the restore with the dump's own snapshot named: %v", err)
+	}
+	restored, err := store.Open(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Pool.Close()
+	rec, _, err := readRestoreSource(ctx, restored.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds("the restore", rec.AcceptedDump)
+
+	copies := newStoreTestCopyTarget(t, restored)
+	source := func(accept *acceptedDump) (copySource, error) {
+		return readCopySource(ctx, restored, copies, time.Time{}, time.Time{}, accept)
+	}
+	refuses := func(what string, accept *acceptedDump) {
+		t.Helper()
+		if _, err := source(accept); err == nil || !strings.Contains(err.Error(), "-accept-dump") {
+			t.Fatalf("a copy %s answered %v, want a refusal naming -accept-dump", what, err)
+		}
+	}
+	refuses("whose exception names another snapshot", other)
+	if _, err := restored.Pool.Exec(ctx, `update loadtest_restore.source set record = record - 'accepted_dump'`); err != nil {
+		t.Fatal(err)
+	}
+	refuses("of an old dump whose restore records no exception", nil)
+	again, err := source(named)
+	if err != nil {
+		t.Fatalf("the copy with the dump's own snapshot named: %v", err)
+	}
+	holds("the copy's source", again.AcceptedDump)
+	raw, err := json.Marshal(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restored.Pool.Exec(ctx, `update loadtest_restore.source set record = $1`, raw); err != nil {
+		t.Fatal(err)
+	}
+
+	out := t.TempDir()
+	if _, err := copyDatabase(ctx, copies, copyOptions{CopyID: "aged", Multiple: 1, PrivateProjects: []string{}, PublicProjects: publicProjectsFile(t, time.Now(), "RST"), SkipMigrate: true, OutDir: out}); err != nil {
+		t.Fatalf("a copy with no exception of its own, of a dump whose restore records one: %v", err)
+	}
+
+	facts, err := readStepCopyFacts(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds("copy.json", facts.AcceptedDump)
+	line := func() measure {
+		lines := loadMeasures(judgeInput{Copy: facts, Load: &loadFacts{RunStart: start}, Floors: floorsTenfold})
+		return lines[slices.IndexFunc(lines, func(m measure) bool { return m.ID == measureCopySnapshotToBuild })]
+	}
+	if m := line(); m.State != measureAcceptedException || m.Value == nil || *m.Value != 61.5 || !strings.Contains(m.Reason, reason) {
+		t.Errorf("the judge reads the copy's dump as %+v, want an accepted exception of 61.5 h with its reason", m)
+	}
+	facts.AcceptedDump = nil
+	if m := line(); m.State != measureFail || m.Value == nil || *m.Value != 61.5 {
+		t.Errorf("with no exception the judge reads the copy's dump as %+v, want a fail at 61.5 h", m)
+	}
+}
