@@ -335,6 +335,15 @@ export async function markSessionEnded(
   await utimes(codexSessionRecordFile(stateDirectory, pid), now, now)
 }
 
+export async function sharedCodexGeneration(
+  stateDirectory: string,
+  { pid, started }: { readonly pid: number; readonly started: string },
+  thread: string,
+): Promise<string | undefined> {
+  const record = await readCodexSessionRecord(sharedCodexRecordFile(stateDirectory, pid, thread))
+  return record?.codex_started === started ? record.generation : undefined
+}
+
 export async function codexThreadGone(
   stateDirectory: string,
   thread: string,

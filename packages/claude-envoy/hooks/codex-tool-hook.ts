@@ -14,7 +14,7 @@ import {
 } from "../src/codex/codex-inbox"
 import { processIdentity } from "../src/codex/codex-process-reads"
 import { rolloutThreadId } from "../src/codex/codex-rollout-name"
-import { codexProcessId } from "../src/codex/codex-session-record"
+import { codexProcessId, sharedCodexGeneration } from "../src/codex/codex-session-record"
 import {
   codexHookContextDigest,
   completeCodexHookOutput,
@@ -105,9 +105,13 @@ async function postToolUse(text: string): Promise<void> {
         release = () => releaseCodexHookTake(parent, inbox, name, reservation)
       }
       try {
-        processes ??= {
-          hook: processIdentity(process.pid),
-          codex: processIdentity(codexProcessId()),
+        if (processes === undefined) {
+          const codex = processIdentity(codexProcessId())
+          const generation = await sharedCodexGeneration(pluginData, codex, sessionId)
+          processes = {
+            hook: processIdentity(process.pid),
+            codex: { ...codex, ...(generation === undefined ? {} : { generation }) },
+          }
         }
         const forget = await noteHookTake(inbox, name, {
           id: reservation,
