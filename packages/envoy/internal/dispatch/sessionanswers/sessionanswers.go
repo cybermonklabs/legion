@@ -317,7 +317,7 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 	return `mentioned as (
 		select cd.comment_id::text as id
 		from comment_deliveries cd
-		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= ` + deliveredSince + filter.mentions + `
+		where cd.session_id || '' = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= ` + deliveredSince + filter.mentions + `
 	), answer_ids as (
 		select distinct id from reached_by_destination where type = 'ask.answered'
 	), answer_events as materialized (
@@ -348,7 +348,7 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 		union
 		select md.message_id::text
 		from message_deliveries md
-		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
+		where md.session_id || '' = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= ` + deliveredSince + filter.deliveries + `
 	), failed_receipt_ids as (
 		` + failedReceipts + `
