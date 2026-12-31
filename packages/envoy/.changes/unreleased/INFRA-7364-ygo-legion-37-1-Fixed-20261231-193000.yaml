@@ -1,9 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.37.1` in place of
-  `v1.55.1-legion.36`. An open document now holds each block in the same place as its stored state,
-  and what a deletion leaves of a text no longer keeps the whole old text in memory. The fork's
-  go.mod is unchanged, so no other module version moves.
+  An open document in Dispatch now holds each block in the same place as its stored state.
 time: 2026-12-31T19:30:00Z
 custom:
   Issue: INFRA-7364

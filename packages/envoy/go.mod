@@ -245,6 +245,9 @@ require (
 //   holds a commit whose observer events could not be built, marked LoggedUpdate.Unobserved: no
 //   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
 //   (internal/dispatch/docs/websocket.go, classifyDrained).
+// - What a cut leaves of a text or an array holds about twice its own size at most, and a map holds
+//   room only for its own entries. So the limit on open documents counts a document's items and
+//   stored rows, and no deleted text (internal/dispatch/docs/roomlimit.go).
 // - The rest of a struct that a document holds in part takes the parent of the part it holds, so an
 //   open document and a reader of its stored state hold each block in the same place
 //   (internal/dispatch/docs/block_rest_page_test.go).
