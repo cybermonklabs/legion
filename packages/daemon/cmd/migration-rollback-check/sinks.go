@@ -416,6 +416,7 @@ const (
 	nodeUse
 	nodeWritten
 	nodeAppended
+	nodeItem
 )
 
 // goScope is what the scan reads beside the Go files: each file a //go:embed directive can name,
@@ -2571,7 +2572,7 @@ func (flow *goFlow) literalField(info *types.Info, e *ast.SelectorExpr, field *t
 			values[textAt("", lit.Pos())] = struct{}{}
 			continue
 		}
-		values.add(flow.eval(element, nil))
+		values.add(flow.item(element))
 	}
 	return values, true
 }
@@ -3249,7 +3250,7 @@ func (flow *goFlow) sprintf(call *ast.CallExpr, env flowEnv) originSet {
 func (flow *goFlow) products(items []ast.Expr, rest originSet) ([][]string, bool) {
 	sequences := [][]string{{}}
 	for _, item := range items {
-		texts, more := flow.textsOf(flow.eval(item, nil), item.Pos(), false)
+		texts, more := flow.textsOf(flow.item(item), item.Pos(), false)
 		rest.add(more)
 		if len(sequences)*len(texts) > maxStrings {
 			return nil, false
@@ -3548,7 +3549,7 @@ func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originS
 				continue
 			}
 			for _, item := range flow.listItems(o, keys) {
-				found.add(flow.eval(item, nil))
+				found.add(flow.item(item))
 			}
 		case globOrigin:
 			if keys {
@@ -3566,6 +3567,24 @@ func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originS
 	}
 	return found
 }
+
+// item gives the values an element of a literal or an argument of an append can hold. Each is a
+// node, so that an element read from its own list, as x = append(x, x[0]) reads it, reaches a
+// fixed point and does not read itself without end.
+func (flow *goFlow) item(expr ast.Expr) originSet {
+	if typed, ok := flow.program.infoAt(expr.Pos()).Types[expr]; ok && typed.Value != nil {
+		return flow.eval(expr, nil)
+	}
+	if debugItemOpen[expr] && !debugItemSeen[expr] {
+		debugItemSeen[expr] = true
+		fmt.Printf("ITEMCYCLE %s %s\n", flow.program.position(expr.Pos()), types.ExprString(expr))
+	}
+	debugItemOpen[expr] = true
+	defer delete(debugItemOpen, expr)
+	return flow.node(flowNode{what: nodeItem, key: expr, pos: expr.Pos()}, func() originSet { return flow.eval(expr, nil) })
+}
+
+var debugItemOpen, debugItemSeen = map[ast.Expr]bool{}, map[ast.Expr]bool{}
 
 func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, pos token.Pos) originSet {
 	at := -1
@@ -3603,10 +3622,10 @@ func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, 
 			items := flow.listItems(o, false)
 			if at < 0 || keyed(o) || o.loose {
 				for _, item := range items {
-					found.add(flow.eval(item, nil))
+					found.add(flow.item(item))
 				}
 			} else if at < len(items) {
-				found.add(flow.eval(items[at], nil))
+				found.add(flow.item(items[at]))
 			}
 		case globOrigin:
 			for _, name := range flow.globNames(o) {
@@ -3657,7 +3676,7 @@ func (flow *goFlow) copyTables(table ast.Expr) originSet {
 			if !ordered {
 				written = flow.changed(o, table.Pos())
 				for _, item := range flow.listItems(o, false) {
-					elements = append(elements, flow.eval(item, nil))
+					elements = append(elements, flow.item(item))
 				}
 			}
 			if written != nil {
@@ -3963,7 +3982,7 @@ func (flow *goFlow) sequences(items []argItem, env flowEnv) [][]originSet {
 				elements = []originSet{unknownAt("arguments a keyed list literal gives", item.expr.Pos())}
 			} else if o.kind == listOrigin && !o.loose {
 				for _, element := range flow.listItems(o, false) {
-					elements = append(elements, flow.eval(element, nil))
+					elements = append(elements, flow.item(element))
 				}
 				elements = elements[min(item.from, len(elements)):]
 			} else if o.kind == outsideOrigin {

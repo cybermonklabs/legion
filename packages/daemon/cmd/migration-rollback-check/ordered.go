@@ -744,7 +744,7 @@ func (flow *goFlow) roomValues(o origin, pos token.Pos) originSet {
 	for _, call := range flow.appendedInto()[o.node.Pos()] {
 		if !call.Ellipsis.IsValid() {
 			for _, arg := range call.Args[1:] {
-				found.add(flow.eval(arg, nil))
+				found.add(flow.item(arg))
 			}
 		} else if len(call.Args) == 2 {
 			found.add(flow.elements(flow.eval(call.Args[1], nil), call.Pos(), false))
@@ -912,7 +912,7 @@ func (flow *goFlow) looseElements(o origin, pos token.Pos) originSet {
 	}
 	found.add(flow.gapZero(o, pos))
 	for _, item := range flow.listItems(o, false) {
-		found.add(flow.eval(item, nil))
+		found.add(flow.item(item))
 	}
 	return found
 }

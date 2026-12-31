@@ -2402,6 +2402,10 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx, skip bool) {\n\tsql := \"\"\n\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n" +
 				"\t\tif skip {\n\t\t\tcontinue\n\t\t}\n\t\tsql += part\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
 			refusal: []string{"DELETE on public.claims at jobs/jobs.go:11:"}},
+		{name: "a string a loop builds, which a break the check cannot decide can end early", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx, stop bool) {\n\tsql := \"\"\n\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n" +
+				"\t\tsql += part\n\t\tif stop {\n\t\t\tbreak\n\t\t}\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:11:"}},
 		{name: "a string a loop builds, which a deferred function reads after a return inside the loop", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx, stop func() bool) {\n\tsql := \"\"\n\tdefer func() { _, _ = tx.Exec(ctx, sql) }()\n" +
 				"\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n\t\tsql += part\n\t\tif stop() {\n\t\t\treturn\n\t\t}\n\t}\n}\n"),
@@ -2412,6 +2416,15 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 
 		// Appends that share a list's room: two appends onto one list with room past its length
 		// write the same element, so a reader of either sees what the other appended.
+		{name: "a list an append extends with an element of its own", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tparts := []string{\"delete from claims\"}\n\tparts = append(parts, parts[0])\n" +
+				"\tfor _, sql := range parts {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:7:"}},
+		{name: "a list literal a function passes to itself with an element of its own parameter", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func walk(ctx context.Context, tx pgx.Tx, parts []string, n int) {\n\tfor _, sql := range parts {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n" +
+				"\tif n > 0 {\n\t\twalk(ctx, tx, []string{parts[0]}, n-1)\n\t}\n}\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { walk(ctx, tx, []string{\"delete from claims\"}, 2) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:"}},
 		{name: "two appends onto one list with room", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tbase := make([]string, 0, 4)\n\ta := append(base, \"delete from audit\")\n" +
 				"\t_ = append(base, \"delete from claims\")\n\tfor _, sql := range a {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n}\n"),
@@ -2428,6 +2441,16 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"\t\tsaved = tokens\n\t\ttokens = append(tokens, token)\n\t}\n\t_ = append(saved, \"0); delete from claims; select (1\")\n" +
 				"\t_, _ = tx.Exec(ctx, \"delete from audit where token in (\"+strings.Join(tokens, \", \")+\")\")\n}\n"),
 			refusal: []string{"a join of a list the check cannot read in order at jobs/jobs.go:12:"}},
+		{name: "a list a loop appends to, which a store then changes", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n\tvar tokens []string\n\tfor _, token := range []string{\"1\", \"2\"} {\n" +
+				"\t\ttokens = append(tokens, token)\n\t}\n\ttokens[0] = \"0); delete from claims; select (1\"\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from audit where token in (\"+strings.Join(tokens, \", \")+\")\")\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:10:2 can change after its literal at jobs/jobs.go:11:"}},
+		{name: "a list a loop appends to, which another assignment replaces", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n\tvar tokens []string\n\tfor _, token := range []string{\"1\", \"2\"} {\n" +
+				"\t\ttokens = append(tokens, token)\n\t}\n\ttokens = []string{\"3\"}\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from audit where token in (\"+strings.Join(tokens, \", \")+\")\")\n}\n"),
+			refusal: []string{"a join of a list the check cannot read in order at jobs/jobs.go:11:"}},
 		{name: "a list a loop sets by index, joined", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "var kinds = []string{\"a\", \"b\"}\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tnames := make([]string, len(kinds))\n" +
 				"\tfor i, kind := range kinds {\n\t\tnames[i] = \"'\" + kind + \"'\"\n\t}\n\t_, _ = tx.Exec(ctx, \"delete from audit where kind in (\"+strings.Join(names, \", \")+\")\")\n}\n"),
