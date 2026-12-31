@@ -32,7 +32,7 @@ func holdsSegments(pattern, part string) bool {
 // withinSeenDocument holds a route the sight gate admits every full member to while no statement
 func (s *server) withinSeenDocument(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentRowOf(route)
-	if route.Sight != core.SightUntilPrivateForAPI || of == core.ProjectPathNoneForAPI {
+	if route.Sight != core.SightUntilPrivateForAPI && route.Sight != core.SightOpenOnlyForAPI || of == core.ProjectPathNoneForAPI {
 		return handler
 	}
 	resolve, _ := s.resolverOf(of)

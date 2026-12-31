@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  While a project is private, a person who is not on its access list no longer finds its items
+  through their own marks and conversations. `GET /api/v2/me/marks` leaves out a mark on an issue, a
+  document, a thread, a message or an ask that the person can no longer read, and `total` counts
+  only the marks it lists. `GET` and `PATCH` of one mark, `PATCH /api/v2/me/marks` and `PUT
+  /api/v1/me/issues/{key}/state` answer 404 for such a document or issue, as for one that does not
+  exist, so nobody pins an issue they cannot read. `GET /api/v1/me/replies` and `GET
+  /api/v2/me/threads` leave out a direct conversation with an agent session whose work the person
+  cannot read, and `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` leave out a session
+  that `GET /api/v1/agents` does not list for the caller. While no project is private, every answer
+  is as before.
+time: 2026-12-31T02:25:00Z
+custom:
+  Issue: seen-agents-marks
