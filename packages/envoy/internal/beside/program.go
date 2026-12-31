@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -107,15 +106,7 @@ func Run(ctx context.Context, s Settings) error {
 		Settings: s, session: session, last: last, dial: dial, sources: conversation.Sources, forks: conversation.Forks, put: conversation.Put, takeBack: conversation.TakeBack, changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
-	if l.asked, err = readAsked(s.askedFile()); err != nil {
-		s.Log.Error("what the agent asked of Envoy earlier cannot be read", "error", err)
-	}
-	if l.asked.Instance == "" {
-		l.asked.Instance = id.New()
-		if err := l.asked.save(s.askedFile()); err != nil {
-			s.Log.Error("the next start of this program is another one to the listener, which can cost the agent its role", "error", err)
-		}
-	}
+	l.begin()
 	l.mail = NewMail(MailConfig{
 		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, Log: s.Log,
 		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
