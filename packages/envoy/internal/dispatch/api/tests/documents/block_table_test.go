@@ -216,7 +216,7 @@ func requirePlacedAsTheBlockRoute(t *testing.T, handler http.Handler, artifactID
 		if id == "" {
 			t.Fatalf("table %s lists a row or cell with no block id: %#v", table.ID, table.Table)
 		}
-		routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks/"+id, nil, "alice")
+		routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/blocks/"+id, nil, "alice")
 		if routed.Code != http.StatusOK {
 			t.Fatalf("GET /blocks/%s: status=%d body=%s", id, routed.Code, routed.Body.String())
 		}

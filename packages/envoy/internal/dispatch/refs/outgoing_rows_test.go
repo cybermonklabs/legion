@@ -2,14 +2,14 @@ package refs
 
 import (
 	"context"
-	"reflect"
+	"maps"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestOutgoingRowsMatchesOutgoingWithoutVersions(t *testing.T) {
+func TestOutgoingRowsNamesEachCitedItemOnceWithItsDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -46,27 +46,29 @@ func TestOutgoingRowsMatchesOutgoingWithoutVersions(t *testing.T) {
 	insertReference(t, tx, "artifact", sourceID, "issue", "CORE-1")
 	insertReference(t, tx, "artifact", sourceID, "future", "x#y")
 
-	full, err := Outgoing(ctx, tx, model.Actor{}, sourceID)
-	if err != nil {
-		t.Fatalf("Outgoing: %v", err)
-	}
 	rows, err := OutgoingRows(ctx, tx, model.Actor{}, sourceID)
 	if err != nil {
 		t.Fatalf("OutgoingRows: %v", err)
 	}
-	want := make([]model.OutgoingReference, len(full))
-	for i, edge := range full {
-		want[i] = edge
-		if edge.Artifact != nil {
-			copied := *edge.Artifact
-			copied.Versions = nil
-			want[i].Artifact = &copied
+	type cited struct{ kind, id, document, refKey, slug, project string }
+	got := map[cited]int{}
+	for _, row := range rows {
+		names := cited{kind: row.Kind, id: row.ToID}
+		if row.Artifact != nil {
+			names.document, names.refKey, names.slug, names.project = row.Artifact.ID, row.Artifact.RefKey, row.Artifact.Slug, row.Artifact.Project
+			if row.Artifact.Kind != "doc" || row.Artifact.CreatedBy.ID != "alice" || row.Artifact.Versions != nil {
+				t.Errorf("the document of %s %s = %#v, want alice's doc with no versions", row.Kind, row.ToID, row.Artifact)
+			}
 		}
+		got[names]++
 	}
-	if !reflect.DeepEqual(rows, want) {
-		t.Fatalf("OutgoingRows = %#v\nwant %#v", rows, want)
+	want := map[cited]int{
+		{kind: "artifact", id: targetKey, document: targetID, refKey: targetKey, slug: "target", project: "CORE"}: 1,
+		{kind: "artifact", id: "CORE-1/missing"}: 1,
+		{kind: "block", id: liveBlockNode, document: targetID, refKey: targetKey, slug: "target", project: "CORE"}: 1,
+		{kind: "issue", id: "CORE-1"}: 1,
 	}
-	if len(rows) != 4 {
-		t.Fatalf("len(OutgoingRows) = %d, want 4 (resolved artifact, missing artifact, live block, issue)", len(rows))
+	if !maps.Equal(got, want) {
+		t.Fatalf("OutgoingRows names %v\nwant %v", got, want)
 	}
 }

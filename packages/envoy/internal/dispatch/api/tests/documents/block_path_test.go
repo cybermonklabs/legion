@@ -50,7 +50,7 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 		t.Fatal("the comment anchor records no block")
 	}
 
-	routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+*comment.Anchor.BlockID, nil, "alice")
+	routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+*comment.Anchor.BlockID, nil, "alice")
 	if routed.Code != http.StatusOK {
 		t.Fatalf("block path: status=%d body=%s", routed.Code, routed.Body.String())
 	}
@@ -91,8 +91,8 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	if list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice"); strings.Contains(list.Body.String(), "anchor_block") {
 		t.Fatalf("the comment list carries anchor_block: %s", list.Body.String())
 	}
-	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks/missing", nil, "alice")
-	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"TARGET_NOT_FOUND"`) {
+	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/blocks/missing", nil, "alice")
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"BLOCK_NOT_FOUND"`) {
 		t.Fatalf("unknown block: status=%d body=%s", missing.Code, missing.Body.String())
 	}
 	floating := apitest.DecodeBody[struct {
@@ -284,7 +284,7 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 			reader := testserver.ReadingServer(t, database, docs.NewPgVersioned(database), func(documents docs.API) docs.API {
 				return failingBlockPath{API: documents, err: test.err}
 			})
-			route := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+blockID, nil, "alice")
+			route := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+blockID, nil, "alice")
 			if route.Code != test.status || !strings.Contains(route.Body.String(), `"code":"`+test.code+`"`) {
 				t.Fatalf("block route: status=%d body=%s, want %d %s", route.Code, route.Body.String(), test.status, test.code)
 			}

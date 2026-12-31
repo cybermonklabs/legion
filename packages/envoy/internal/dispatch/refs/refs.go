@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type BatchQueryer interface {
@@ -696,70 +695,6 @@ func ReferencedBy(ctx context.Context, q BatchQueryer, who model.Actor, refKey s
 		return references[left].ID < references[right].ID
 	})
 	return references, nil
-}
-
-func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
-	rows, err := q.Query(ctx, `
-		select `+outgoingTargetColumns+`,
-		       coalesce(v.number, 0), coalesce(v.named, false), v.summary, coalesce(v.authors, '[]'::jsonb), coalesce(v.created_at, timestamptz 'epoch'), `+versions.SizeOf("v")+`, v.mime, v.sha256
-		`+outgoingFrom+`
-		left join artifact_versions v on v.artifact_id = a.id
-		`+outgoingMentionsWhere()+`
-		order by e.to_kind, e.to_id, v.number
-	`, artifactID, nodeKinds, VisibilityArg(who))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	outgoing := []model.OutgoingReference{}
-	positions := make(map[string]int)
-	for rows.Next() {
-		var target outgoingTarget
-		var authors []byte
-		var version model.Version
-		if err := rows.Scan(append(target.destinations(),
-			&version.Number,
-			&version.Named,
-			&version.Summary,
-			&authors,
-			&version.CreatedAt,
-			&version.Size,
-			&version.MIME,
-			&version.SHA256,
-		)...); err != nil {
-			return nil, err
-		}
-		artifact, err := target.resolved()
-		if err != nil {
-			return nil, err
-		}
-		reference := target.reference
-		if artifact == nil {
-			outgoing = append(outgoing, reference)
-			continue
-		}
-		if err := json.Unmarshal(authors, &version.Authors); err != nil {
-			return nil, fmt.Errorf("decode artifact version authors: %w", err)
-		}
-		if position, found := positions[reference.ToID]; found {
-			outgoing[position].Artifact.Versions = append(outgoing[position].Artifact.Versions, version)
-			continue
-		}
-		artifact.Versions = []model.Version{version}
-		reference.Artifact = artifact
-		positions[reference.ToID] = len(outgoing)
-		outgoing = append(outgoing, reference)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for _, reference := range outgoing {
-		if reference.Artifact != nil {
-			model.StateFileTokens(reference.Artifact.Kind, reference.Artifact.Versions)
-		}
-	}
-	return outgoing, nil
 }
 
 const outgoingTargetColumns = `e.to_kind, e.to_id,

@@ -166,16 +166,13 @@ func TestArtifactReferencesListOutgoingAndReferencedBy(t *testing.T) {
 	design := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design\ndispatch://OPS/artifact/diagram-png\n")
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "dispatch://CORE/artifact/design-notes")
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+design.ID+"/references", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("get artifact references: status=%d body=%s", response.Code, response.Body.String())
+	outgoing := apitest.EveryRow[model.OutgoingReference](t, handler, "/api/v2/artifacts/"+design.ID+"/references?direction=out", "alice")
+	referencedBy := apitest.EveryRow[model.ReferencedBy](t, handler, "/api/v2/artifacts/"+design.ID+"/references", "alice")
+	if len(outgoing) != 1 || outgoing[0].Kind != "artifact" || outgoing[0].ToID != diagram.RefKey || outgoing[0].Artifact == nil || outgoing[0].Artifact.ID != diagram.ID {
+		t.Fatalf("outgoing references = %#v; want resolved Diagram PNG", outgoing)
 	}
-	value := apitest.DecodeBody[model.ArtifactReferences](t, response)
-	if len(value.Outgoing) != 1 || value.Outgoing[0].Kind != "artifact" || value.Outgoing[0].ToID != diagram.RefKey || value.Outgoing[0].Artifact == nil || value.Outgoing[0].Artifact.ID != diagram.ID {
-		t.Fatalf("outgoing references = %#v; want resolved Diagram PNG", value.Outgoing)
-	}
-	if len(value.ReferencedBy) != 1 || value.ReferencedBy[0].Kind != "comment" || value.ReferencedBy[0].ID != comment.ID || value.ReferencedBy[0].IssueKey == nil || *value.ReferencedBy[0].IssueKey != issue.Key {
-		t.Fatalf("referenced by = %#v; want issue comment %q", value.ReferencedBy, comment.ID)
+	if len(referencedBy) != 1 || referencedBy[0].Kind != "comment" || referencedBy[0].ID != comment.ID || referencedBy[0].IssueKey == nil || *referencedBy[0].IssueKey != issue.Key {
+		t.Fatalf("referenced by = %#v; want issue comment %q", referencedBy, comment.ID)
 	}
 }
 
@@ -190,11 +187,7 @@ func TestArtifactReferencesCutAnExcerptAroundADashboardURL(t *testing.T) {
 		words+" "+apitest.TestServerURL+"/issues/"+issue.Key+" follows dispatch://CORE/artifact/design-notes")
 	quoter := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "See dispatch://"+issue.Key+"/comment/"+citer.ID)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+design.ID+"/references", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("get artifact references: status=%d body=%s", response.Code, response.Body.String())
-	}
-	referencedBy := apitest.DecodeBody[model.ArtifactReferences](t, response).ReferencedBy
+	referencedBy := apitest.EveryRow[model.ReferencedBy](t, handler, "/api/v2/artifacts/"+design.ID+"/references", "alice")
 	if len(referencedBy) != 1 || referencedBy[0].ID != citer.ID {
 		t.Fatalf("referenced by = %#v; want the citing comment alone", referencedBy)
 	}
@@ -1595,19 +1588,16 @@ func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 		{"future", "x#y", "artifact", design.RefKey},
 	})
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+design.ID+"/references", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("get artifact references: status=%d body=%s", response.Code, response.Body.String())
-	}
-	value := apitest.DecodeBody[model.ArtifactReferences](t, response)
+	outgoing := apitest.EveryRow[model.OutgoingReference](t, handler, "/api/v2/artifacts/"+design.ID+"/references?direction=out", "alice")
+	referencedBy := apitest.EveryRow[model.ReferencedBy](t, handler, "/api/v2/artifacts/"+design.ID+"/references", "alice")
 	if want := []model.OutgoingReference{
 		{Kind: "artifact", ToID: "CORE/missing"},
 		{Kind: "issue", ToID: issue.Key},
-	}; !reflect.DeepEqual(value.Outgoing, want) {
-		t.Errorf("outgoing references = %#v; want the unresolved issue and missing document, nothing of kind future", value.Outgoing)
+	}; !reflect.DeepEqual(outgoing, want) {
+		t.Errorf("outgoing references = %#v; want the unresolved issue and missing document, nothing of kind future", outgoing)
 	}
-	if len(value.ReferencedBy) != 1 || value.ReferencedBy[0].Kind != "comment" || value.ReferencedBy[0].ID != comment.ID {
-		t.Errorf("referenced by = %#v; want only comment %q", value.ReferencedBy, comment.ID)
+	if len(referencedBy) != 1 || referencedBy[0].Kind != "comment" || referencedBy[0].ID != comment.ID {
+		t.Errorf("referenced by = %#v; want only comment %q", referencedBy, comment.ID)
 	}
 }
 

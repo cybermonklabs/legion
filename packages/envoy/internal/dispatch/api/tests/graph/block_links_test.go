@@ -124,7 +124,7 @@ func TestBlockLinksListALinkWithinOneDocument(t *testing.T) {
 		t.Fatalf("block links before any: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if links := apitest.DecodeBody[struct {
-		Links json.RawMessage `json:"links"`
+		Links json.RawMessage `json:"items"`
 	}](t, response).Links; string(links) != "[]" {
 		t.Fatalf("block links before any = %s, want []", links)
 	}
@@ -161,15 +161,15 @@ func TestBlockLinksRefuseAnEndThatIsNotADocument(t *testing.T) {
 		{url.Values{"from": {blockRef}, "to": {specRef}}, http.StatusBadRequest, "INVALID_REFERENCE", "from" + documentsOnly},
 		{url.Values{"from": {specRef}, "to": {"dispatch://" + issue.Key}}, http.StatusBadRequest, "INVALID_REFERENCE", "to" + documentsOnly},
 		{url.Values{"from": {specRef}}, http.StatusBadRequest, "INVALID_REFERENCE", "to" + documentsOnly},
-		{url.Values{"from": {missing}, "to": {specRef}}, http.StatusNotFound, "NOT_FOUND", "no document " + missing},
-		{url.Values{"from": {specRef}, "to": {missing}}, http.StatusNotFound, "NOT_FOUND", "no document " + missing},
+		{url.Values{"from": {missing}, "to": {specRef}}, http.StatusNotFound, "ARTIFACT_NOT_FOUND", "no document " + missing},
+		{url.Values{"from": {specRef}, "to": {missing}}, http.StatusNotFound, "ARTIFACT_NOT_FOUND", "no document " + missing},
 	} {
 		response := apitest.BlockLinksRequest(t, handler, row.query)
 		if response.Code != row.status {
-			t.Fatalf("GET /api/v1/block-links?%s: status=%d body=%s, want %d", row.query.Encode(), response.Code, response.Body.String(), row.status)
+			t.Fatalf("GET /api/v2/block-links?%s: status=%d body=%s, want %d", row.query.Encode(), response.Code, response.Body.String(), row.status)
 		}
 		if body := apitest.DecodeBody[apitest.ApiErrorBody](t, response); body.Code != row.code || body.Error != row.message {
-			t.Fatalf("GET /api/v1/block-links?%s = %#v, want %s %q", row.query.Encode(), body, row.code, row.message)
+			t.Fatalf("GET /api/v2/block-links?%s = %#v, want %s %q", row.query.Encode(), body, row.code, row.message)
 		}
 	}
 }

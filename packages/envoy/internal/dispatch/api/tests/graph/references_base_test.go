@@ -66,12 +66,11 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 	}
 }
 
-// TestReferencesWithoutTheNewRouteAnswerAsTheBase holds the four routes that read a node's links
+// TestReferencesWithoutTheNewRouteAnswerAsTheBase holds the three routes that read a node's links
 // through refs' readEdgeRows to the answers testdata/references-base holds: GET /api/v1/references
 // and GET /api/v2/references of an issue, each without and with `Dispatch-Trees: 1`, and GET
-// /api/v1/artifacts/{id}/references and GET /api/v2/artifacts/{id}/references of a document that
-// cites the issue. Each answer's body is the file's, byte for byte: the file is the body indented,
-// and the comparison reads it compacted again. -update (apitest.UpdateFixtures) writes the files. A change
+// /api/v2/artifacts/{id}/references of a document that cites the issue. Each answer's body is the
+// file's, byte for byte: the file is the body indented, and the comparison reads it compacted again. -update (apitest.UpdateFixtures) writes the files. A change
 // that must keep the answers captures them again at its own merge base, whose code alone gives
 // them, and a change that means to change one captures them at its own head and says so in its
 // pull request, each as referencesBaseCapture says.
@@ -296,7 +295,6 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 			read{"v2-references-alice" + suffix + ".json", "/api/v2/references?" + to, trees})
 	}
 	reads = append(reads,
-		read{"v1-artifact-references-alice.json", "/api/v1/artifacts/" + design.ID + "/references", false},
 		read{"v2-artifact-references-alice.json", "/api/v2/artifacts/" + design.ID + "/references", false})
 	uuids := map[string]string{}
 	for _, read := range reads {
