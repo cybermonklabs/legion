@@ -78,7 +78,9 @@ func TestHandoverDeliberateCopyPassesBlockedRoutineCopy(t *testing.T) {
 				require.NoError(t, err)
 				firstSequence = ack.Sequence
 				custody, err := bus.SubscribeControllerDeliveryOperation(ctx, client.Conn, bus.ControllerHistoricalMailOperation,
-					func(_ context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer { return recordedUnsettled(data) })
+					func(_ context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {
+						return recordedUnsettled(data)
+					})
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = custody.Unsubscribe() })
 				require.NoError(t, client.Conn.FlushWithContext(ctx))
