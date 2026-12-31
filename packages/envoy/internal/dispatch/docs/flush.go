@@ -2,6 +2,7 @@ package docs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -175,6 +176,10 @@ func (f *RoomFlush) outlivedDelete(deletes int64) bool {
 	return f.cursor.outlivedDelete(deletes)
 }
 
+func (f *RoomFlush) tookOthersAfter(version int64) bool {
+	return f.cursor.tookOthersAfter(version)
+}
+
 func (f *RoomFlush) storedContentChange() bool {
 	return f != nil && slices.Contains(f.changed, true)
 }
@@ -221,13 +226,15 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 	updates := make([]BrowserUpdate, len(taking))
 	for index, class := range taking {
 		updates[index] = BrowserUpdate{
-			Update:         class.update,
-			ContentChanged: stored[index].changed,
-			Credit:         stored[index].credit,
-			Observed:       class.observed,
-			landed:         class.landed,
-			admission:      class.admission,
-			instance:       class.instance,
+			Update:           class.update,
+			ContentChanged:   stored[index].changed,
+			Credit:           stored[index].credit,
+			Observed:         class.observed,
+			landed:           class.landed,
+			admission:        class.admission,
+			instance:         class.instance,
+			othersMeasured:   class.othersMeasured,
+			unmeasuredCredit: cmp.Or(class.credit, class.roomCredit),
 		}
 	}
 	return updates, taking
@@ -378,8 +385,9 @@ func (s *Service) repairClass(room string, cursor *roomCursor, update []byte) (u
 	if repair == nil {
 		return 0, false, errUnclassifiedRepair
 	}
+	changed := repair.contentChanged
 	if window.shadow != nil && window.provisional(cursor, repair.seq) {
-		return repair.seq, window.shadow.measure(room, repair, window.repairs), nil
+		changed = window.shadow.measure(room, repair, window.repairs)
 	}
-	return repair.seq, repair.contentChanged, nil
+	return repair.seq, changed || cursor.tookOthersAfter(repair.othersMeasured), nil
 }

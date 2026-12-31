@@ -20,6 +20,7 @@ type documentCursor interface {
 	resolved(ctx context.Context) error
 	droppedRefusal() bool
 	outlivedDelete(deletes int64) bool
+	tookOthersAfter(version int64) bool
 }
 
 var ErrRoomBehindHead = fmt.Errorf("%w: the document's room is behind its durable head", ErrServiceUnavailable)
@@ -182,6 +183,9 @@ func gateAppend(ctx context.Context, logger *slog.Logger, tx store.OpenTransacti
 		}
 		updates = updates[:admitted]
 	}
+	if kind == appendBrowser {
+		countUnmeasured(updates, cursor, latest > through)
+	}
 	switch {
 	case historyReplaced(stand, read.latest, read.generation, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
@@ -200,6 +204,15 @@ func gateAppend(ctx context.Context, logger *slog.Logger, tx store.OpenTransacti
 			ErrRoomBehindHead, room, through, latest)
 	}
 	return latest, admitted, false, nil
+}
+
+func countUnmeasured(updates []BrowserUpdate, cursor documentCursor, behind bool) {
+	for index := range updates {
+		update := &updates[index]
+		if !update.ContentChanged && (behind || cursor.tookOthersAfter(update.othersMeasured)) {
+			update.ContentChanged, update.Credit = true, update.unmeasuredCredit
+		}
+	}
 }
 
 func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, head int64, updates []BrowserUpdate, maxPending int) (holds bool, err error) {

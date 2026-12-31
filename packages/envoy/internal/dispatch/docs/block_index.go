@@ -928,9 +928,11 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 	case markedAt != nil && markdown != stored:
 		return false, true, nil
 	case markedAt == nil && markdown != stored:
-		held, err := loadedAtVersion(queued, tx, document.id, text.loaded, cursor)
-		if err != nil {
-			return false, false, err
+		held := (stamp == nil || *stamp < pmdoc.RendererVersion) && pmdoc.AdmitDeclared(declared, stored) == nil
+		if held {
+			if held, err = loadedAtVersion(queued, tx, document.id, text.loaded, cursor); err != nil {
+				return false, false, err
+			}
 		}
 		if !held && !holdsRendering(stored, stamp, declared, markdown) {
 			s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",

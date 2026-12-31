@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 		indexed  bool
 	}{
 		{name: "a field that an older build wrote in another way", stored: older, renderer: 10, indexed: true},
-		{name: "a text of this build that reads back in another way", stored: older, renderer: pmdoc.RendererVersion, indexed: true},
+		{name: "a text of this build that reads back in another way", stored: older, renderer: pmdoc.RendererVersion},
 		{name: "a later update that changed no content", stored: older, renderer: 10, change: again + `false` + newest, indexed: true},
 		{name: "a later update that changed the content", stored: older, renderer: 10, change: again + `true` + newest},
 		{name: "a document cut back to before its version", stored: older, renderer: 10,
@@ -37,6 +38,11 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 		{name: "a document that an open room answers", stored: older, renderer: 10, opened: true,
 			change: `with unchanged as (update doc_updates set content_changed = false where artifact_id = $1)
 				update artifact_versions set doc_update_version = 0 where artifact_id = $1`},
+		{name: "a text of a newer build that reads back in another way", stored: older, renderer: pmdoc.RendererVersion + 1},
+		{name: "a version of a newer build whose schema this build does not read", stored: older, renderer: 10,
+			change: fmt.Sprintf(`insert into artifact_version_forms (version_id, schema_version)
+				select id, %d from artifact_versions where artifact_id = $1 order by number desc limit 1
+				on conflict (version_id) do update set schema_version = excluded.schema_version`, pmdoc.SchemaVersion()+1)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

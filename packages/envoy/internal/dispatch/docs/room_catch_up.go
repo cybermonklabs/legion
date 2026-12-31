@@ -28,7 +28,10 @@ type documentHead struct {
 	G *int64 `json:"g,omitempty"`
 }
 
-type remoteUpdateOrigin struct{ slot *suppressSlot }
+type remoteUpdateOrigin struct {
+	slot    *suppressSlot
+	through int64
+}
 
 type catchUpOutcome int
 
@@ -244,7 +247,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 		s.failRoom(room, err)
 		return 0, err
 	}
-	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded)
+	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded, slices.Max(versions))
 	if !open {
 		return catchUpGone, nil
 	}
@@ -252,6 +255,9 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 		err = fmt.Errorf("apply the stored updates: %w", err)
 		s.failRoom(room, err)
 		return 0, err
+	}
+	if applied != nil {
+		instance.cursor.othersTaken.Store(slices.Max(versions))
 	}
 	for _, version := range versions {
 		instance.hold.add(version)
@@ -274,14 +280,14 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	return catchUpApplied, nil
 }
 
-func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte) (applied []byte, open bool, err error) {
+func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte, through int64) (applied []byte, open bool, err error) {
 	release, open := s.srv.holdOpen(room, live)
 	if !open {
 		return nil, false, nil
 	}
 	defer release()
 	slot := s.prepareSuppressedPersistence(room)
-	origin := &remoteUpdateOrigin{slot: slot}
+	origin := &remoteUpdateOrigin{slot: slot, through: through}
 	unsubscribe := live.OnUpdate(func(update []byte, updateOrigin any) {
 		if updateOrigin == origin {
 			applied = append([]byte(nil), update...)
