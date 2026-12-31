@@ -347,6 +347,7 @@ class RequiredTest(RequiredFixture):
             'scripts/e2e/lib/go-tests-passed.sh',
             'packages/daemon/internal/runtime/sandbox/testdata/golden/pod-with-dispatch-broker.json',
             'packages/envoy/internal/cipher/ciphertest/rig.go',
+            'packages/envoy/dispatchbody/body.go',
             'packages/envoy/dispatchwire/github/installation.go',
             'packages/envoy/dispatchwire/report/report.go',
             'packages/envoy/internal/contracts/generated.go',
@@ -354,7 +355,7 @@ class RequiredTest(RequiredFixture):
             'packages/daemon/internal/dispatch/blockref/blockref.go',
             'packages/daemon/internal/daemon/daemon_credentials.go',
         )
-        others = ('packages/envoy/dispatchbody/body.go', 'packages/daemon/internal/record/record.go')
+        others = ('packages/dispatch/src/main.tsx', 'packages/pi-legion/src/tools.ts')
         for path in (*paths, *others):
             self.write(str(Path(path).parent / 'BUILD.bazel'))
             self.write(path)
