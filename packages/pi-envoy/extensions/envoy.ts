@@ -11053,6 +11053,7 @@ function installEnvoyToolExecute(
     dropFollow,
     isOpening,
     savedWhileOpening,
+    ledgerFollowedChanged,
     saveFollows,
     sessionLeftDuringClaim,
     refuseClaimWhileStopping,
@@ -11183,8 +11184,9 @@ function installEnvoyToolExecute(
               error = messageFor(failure);
             }
             if (registrations.visit() !== visit) return leftSession(error);
-            pendingFollows.delete(pending);
+            const savedAgain = pendingFollows.delete(pending) ? ledgerFollowedChanged() : undefined;
             await saving;
+            await saves.settle(savedAgain);
             return subscribedTopics(
               subscribeAnswer({ requested: following, followedBefore, refused, warnings, error }),
               saves
