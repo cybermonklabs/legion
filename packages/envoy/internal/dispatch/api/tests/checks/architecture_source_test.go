@@ -1139,12 +1139,13 @@ type movingArchitectureHead struct {
 	next  http.Handler
 	files map[string]map[string]string
 
-	mu         sync.Mutex
-	head       string
-	heads      int
-	holds      map[string]*treeHold
-	blobStatus int
-	reads      []string
+	mu             sync.Mutex
+	head           string
+	heads          int
+	holds          map[string]*treeHold
+	blobStatus     int
+	metadataStatus int
+	reads          []string
 }
 
 // hold holds the tree reads of commit from now on, until the hold it answers is let go; the test's
@@ -1180,6 +1181,12 @@ func (m *movingArchitectureHead) failBlobs(status int) {
 	m.blobStatus = status
 }
 
+func (m *movingArchitectureHead) failMetadata(status int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.metadataStatus = status
+}
+
 // readsFrom answers the paths of the head lookups, trees and blobs asked for after the first from.
 func (m *movingArchitectureHead) readsFrom(from int) []string {
 	m.mu.Lock()
@@ -1195,6 +1202,16 @@ func (m *movingArchitectureHead) readCount() int {
 
 func (m *movingArchitectureHead) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/legion/arch", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		status := m.metadataStatus
+		m.mu.Unlock()
+		if status != 0 {
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
+		m.next.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("GET /repos/legion/arch/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
 		m.mu.Lock()
 		head := m.head
@@ -1488,6 +1505,69 @@ func TestASecondSettingsSaveOfTheImportedHeadKeepsItsAnswer(t *testing.T) {
 	if got := len(sourceEvents(t, rig.database)); got != 3 {
 		t.Errorf("recorded %d Settings saves, want 3 including the save that kept the import", got)
 	}
+}
+
+func TestASettingsSaveRepairsTheMapAfterRepositoryMetadataReturns(t *testing.T) {
+	t.Parallel()
+	rig := newMovingArchitectureServer(t)
+	rig.heldOne.letGo()
+	saveArchSource(t, rig.handler, "configure the source")
+	reachTheSaveHold(t, rig)
+
+	requireMapHead := func(commit string) {
+		t.Helper()
+		var got string
+		err := rig.database.Pool.QueryRow(t.Context(), `select commit_sha
+			from ci_check_map_heads where repo = 'legion/arch'`).Scan(&got)
+		if err != nil || got != commit {
+			t.Fatalf("CI checks map head = %q, %v; want %s", got, err, commit)
+		}
+	}
+	requireMapHead(apitest.ShaOne)
+	rig.options.Store = rig.database
+	rig.handler, _, _, rig.served = testserver.NewRegisteredTestServer(t, rig.options)
+	rig.moving.moveHead(apitest.ShaTwo)
+	rig.moving.failMetadata(http.StatusServiceUnavailable)
+	refreshed := apitest.DispatchRequest(t, rig.handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
+	if refreshed.Code != http.StatusOK {
+		t.Fatalf("Refresh during repository metadata outage: %d %s", refreshed.Code, refreshed.Body.String())
+	}
+	testserver.AwaitBackgroundWrites(t, rig.served)
+	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaTwo)
+	requireMapHead(apitest.ShaOne)
+
+	rig.moving.failMetadata(0)
+	saveArchSource(t, rig.handler, "the save after repository metadata returned")
+	if owed := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources where read_owed_at is not null`); owed != 1 {
+		t.Fatalf("save left %d reads owed after the CI checks map fell behind; want one", owed)
+	}
+	reachTheSaveHold(t, rig)
+	requireMapHead(apitest.ShaTwo)
+	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaTwo)
+}
+
+func TestASameHeadSettingsSaveRepairsAnUntypedDependency(t *testing.T) {
+	t.Parallel()
+	rig := newMovingArchitectureServer(t)
+	rig.heldOne.letGo()
+	saveArchSource(t, rig.handler, "configure the source")
+	reachTheSaveHold(t, rig)
+	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaOne)
+	tag, err := rig.database.Pool.Exec(t.Context(), `update component_depends set kind = null
+		where project_key = 'CORE' and kind = 'build'`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("leave one dependency from a previous release: %v, %v", tag, err)
+	}
+
+	saveArchSource(t, rig.handler, "the save with an untyped dependency")
+	if owed := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources where read_owed_at is not null`); owed != 1 {
+		t.Fatalf("save left %d reads owed with an untyped dependency; want one", owed)
+	}
+	reachTheSaveHold(t, rig)
+	if edges := apitest.CountRows(t, rig.database, `select count(*) from component_depends where project_key = 'CORE' and kind = 'build'`); edges != 1 {
+		t.Fatalf("the new import wrote %d build dependencies; want one", edges)
+	}
+	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaOne)
 }
 
 // A save in Settings while a read GitHub did not answer waits out its backoff makes the source due

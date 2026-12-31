@@ -193,11 +193,12 @@ type Installation struct {
 // Live reports whether GitHub has not suspended the installation.
 func (i Installation) Live() bool { return i.SuspendedAt.IsZero() }
 
-// Source is a successful access check: the installation that covers the
-// repository and the slug of the App it belongs to.
+// Source is a successful access check: the installation, its App slug, and the
+// repository's default branch when GitHub named one.
 type Source struct {
 	InstallationID int64
 	AppSlug        string
+	DefaultBranch  string
 }
 
 type cachedToken struct {
@@ -1588,7 +1589,12 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 	if status != http.StatusOK {
 		return Source{}, fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
 	}
-	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
+	source := Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}
+	var answer RepositoryAnswer
+	if json.Unmarshal(body, &answer) == nil {
+		source.DefaultBranch = answer.DefaultBranch
+	}
+	return source, nil
 }
 
 // AppID is the numeric id of the App this client signs as, 0 where its configuration names none.

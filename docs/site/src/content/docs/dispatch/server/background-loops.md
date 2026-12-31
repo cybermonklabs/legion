@@ -224,7 +224,7 @@ It marks enabled sources not owed already that have never answered, that the rel
 With no live hold (no NATS client, or an intake that stopped), no push reaches the worker, and the mark reads such a source once its last answer is 24 hours old, where the release before reads it at each pass.
 Pushes, Refresh and saves that need a new import mark a source sooner.
 A push makes the source due at once, also during the wait after a failed read.
-A Settings save can keep a successful import when its access check confirms the imported commit and the source owes no read.
+A Settings save can keep a successful default-branch import when the access check confirms the imported commit, its CI checks map and dependency types are current, and the source owes no read.
 When a save marks a new source, a source owed no read, or a source with a read in progress, it makes the source due 5 minutes later. A later save keeps that time, so saves within those 5 minutes share one read.
 The end of GitHub App access invalidates stored authority. The source's next read checks current access.
 A GitHub App grant (an installation created or unsuspended, new permissions accepted, or repositories added) marks the sources for their next existing read. Adding repositories to an installation marks only the repositories named in the event.

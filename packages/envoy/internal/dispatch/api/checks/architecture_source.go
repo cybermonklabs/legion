@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +124,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	installationID, branchHead, err := s.CheckSourceAccess(r.Context(), owner, name, input.Branch)
+	access, branchHead, err := s.CheckSourceAccess(r.Context(), owner, name, input.Branch)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -139,42 +141,57 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer tx.Rollback(r.Context())
-	source, err := architecture.ScanSource(tx.QueryRow(r.Context(), `
-		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by,
-			read_owed_at, read_marks, read_retry_at)
-		values ($1, $2, $3, true, $4, $5, now(), 1, now() + interval '5 minutes')
-		on conflict (project_key, repo) do update set
-			branch = excluded.branch,
-			enabled = true,
-			installation_id = excluded.installation_id,
-			created_by = excluded.created_by,
-			last_sync_at = null,
-			last_commit = null,
-			last_tree_sha = null,
-			last_error = null,
-			last_error_class = null
-		where not (
-			architecture_sources.enabled
-			and architecture_sources.branch = excluded.branch
-			and architecture_sources.installation_id = excluded.installation_id
-			and architecture_sources.last_commit is not distinct from $6::text
-			and architecture_sources.last_error is null
-			and architecture_sources.last_sync_at is not null
-			and architecture_sources.succeeded_at is not distinct from architecture_sources.last_sync_at
-			and architecture_sources.read_owed_at is null
-			and architecture_sources.grant_owed_at is null
-			and architecture_sources.read_claim is null
-		)
-		returning `+architecture.SourceColumns,
-		key, repo, input.Branch, installationID, actorJSON, branchHead))
-	keepImport := errors.Is(err, pgx.ErrNoRows)
-	if keepImport {
+	saveSource := func(allowReuse bool) (model.ArchitectureSource, error) {
+		return architecture.ScanSource(tx.QueryRow(r.Context(), `
+			insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by,
+				read_owed_at, read_marks, read_retry_at)
+			values ($1, $2, $3, true, $4, $5, now(), 1, now() + interval '5 minutes')
+			on conflict (project_key, repo) do update set
+				branch = excluded.branch,
+				enabled = true,
+				installation_id = excluded.installation_id,
+				created_by = excluded.created_by,
+				last_sync_at = null,
+				last_commit = null,
+				last_tree_sha = null,
+				last_error = null,
+				last_error_class = null
+			where not (
+				$7::boolean
+				and architecture_sources.enabled
+				and architecture_sources.branch = excluded.branch
+				and architecture_sources.installation_id = excluded.installation_id
+				and architecture_sources.last_commit is not distinct from $6::text
+				and architecture_sources.last_error is null
+				and architecture_sources.last_sync_at is not null
+				and architecture_sources.succeeded_at is not distinct from architecture_sources.last_sync_at
+				and architecture_sources.read_owed_at is null
+				and architecture_sources.grant_owed_at is null
+				and architecture_sources.read_claim is null
+			)
+			returning `+architecture.SourceColumns,
+			key, repo, input.Branch, access.InstallationID, actorJSON, branchHead, allowReuse))
+	}
+	source, err := saveSource(access.DefaultBranch == input.Branch)
+	keepImport := false
+	if errors.Is(err, pgx.ErrNoRows) {
 		source, err = architecture.ScanSource(tx.QueryRow(r.Context(), `
 			update architecture_sources
 			set created_by = $3, settings_saves = settings_saves + 1
 			where project_key = $1 and repo = $2
+			  and exists (select 1 from ci_check_map_heads
+				where repo = $4 and map_id is not null and commit_sha = $5)
+			  and not exists (
+				select 1 from components c
+				join component_depends d on d.project_key = c.project_key and d.from_id = c.id
+				where c.project_key = architecture_sources.project_key and c.source_id = architecture_sources.id
+				  and d.kind is null)
 			returning `+architecture.SourceColumns,
-			key, repo, actorJSON))
+			key, repo, actorJSON, refs.RepoKey(repo), branchHead))
+		keepImport = err == nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			source, err = saveSource(false)
+		}
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -198,20 +215,20 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	core.WriteJSON(w, http.StatusOK, source)
 }
 
-func (s *Server) CheckSourceAccess(ctx context.Context, owner, name, branch string) (int64, string, error) {
+func (s *Server) CheckSourceAccess(ctx context.Context, owner, name, branch string) (githubapp.Source, string, error) {
 	check, err := s.Deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return 0, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
+		return githubapp.Source{}, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	token, err := s.Deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return 0, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
+		return githubapp.Source{}, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	head, err := s.Deps.GitHub.Branch(ctx, token, owner, name, branch)
 	if err != nil {
-		return 0, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
+		return githubapp.Source{}, "", s.SourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
-	return check.InstallationID, head, nil
+	return check, head, nil
 }
 
 func (s *Server) SourceAccessError(ctx context.Context, err error, repo, branch string) error {

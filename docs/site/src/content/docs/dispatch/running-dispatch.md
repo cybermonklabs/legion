@@ -770,9 +770,9 @@ again and no repository a project defaults to.
 The architecture import reads a source only when the source's row says a read is owed. A push
 of the source's branch or a Settings save that needs a new import marks it owed in the transaction
 that records the event. A **Refresh** (`dispatch architecture-sync`) marks it owed before trying
-to claim the read. A save keeps a successful import of an enabled source when its access check
-confirms the same installation, branch and commit and the source has no active read, owed read
-or pending grant.
+to claim the read. A save can keep a successful import of an enabled source when its access check
+confirms the same installation and commit on the default branch, the CI checks map is at that commit,
+all projected dependencies have types, and the source has no active read, owed read or pending grant.
 A push makes the source due at once, also during the wait after a read GitHub did not answer.
 When a save marks a new source, a source owed no read, or a source with a read in progress, it
 makes the source due 5 minutes later. A later save keeps that time, so saves within those 5
