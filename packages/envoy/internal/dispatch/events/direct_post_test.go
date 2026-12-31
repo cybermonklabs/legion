@@ -10,6 +10,15 @@ func directPostEvent(eventType string, payload any) model.Event {
 	return model.Event{Type: eventType, Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload}
 }
 
+func storedPayload(t *testing.T, eventType, raw string) any {
+	t.Helper()
+	payload, err := model.DecodeEventPayload(eventType, []byte(raw))
+	if err != nil {
+		t.Fatalf("decode the stored %s: %v", eventType, err)
+	}
+	return payload
+}
+
 // TestAnOwnerlessCommentEventIsTheSessionsLane: a comment.* event of a direct post names no owner,
 // so its lane is its session's (agent:<session>), as a direct message's is: the post's own events
 // and its attempts' receipts alike. An event that names no owner of any kind has no lane, and the append
@@ -61,8 +70,8 @@ func TestATargetedDirectPostIsQuiet(t *testing.T) {
 	for _, event := range []model.Event{
 		directPostEvent("comment.created", model.CommentEventPayload{Comment: model.Comment{ID: "a-post", DirectSessionID: &session}}),
 		directPostEvent("comment.answered", model.CommentEventPayload{Comment: model.Comment{ID: "a-reply", DirectSessionID: &session}}),
-		directPostEvent("comment.created", map[string]any{"id": "a-post", "direct_session_id": session}),
-		directPostEvent("comment.answered", map[string]any{"id": "a-reply", "direct_session_id": session}),
+		directPostEvent("comment.created", storedPayload(t, "comment.created", `{"id":"a-post","direct_session_id":"s-alpha"}`)),
+		directPostEvent("comment.answered", storedPayload(t, "comment.answered", `{"id":"a-reply","direct_session_id":"s-alpha"}`)),
 		directPostEvent("comment.created", model.UndecodedEventPayload(`{"id":7,"direct_session_id":"s-alpha"}`)),
 	} {
 		if !Quiet(event) || broker.Notify(event) {
@@ -73,7 +82,7 @@ func TestATargetedDirectPostIsQuiet(t *testing.T) {
 		{Type: "comment.created", IssueKey: &issue, Actor: model.Actor{Kind: "user", ID: "alice"},
 			Payload: model.CommentEventPayload{Comment: model.Comment{ID: "an-issue-comment", IssueKey: &issue}}},
 		{Type: "comment.created", IssueKey: &issue, Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": "an-issue-comment", "issue_key": issue, "direct_session_id": nil}},
+			Payload: storedPayload(t, "comment.created", `{"id":"an-issue-comment","issue_key":"REL-1","direct_session_id":null}`)},
 		{Type: "comment.created", IssueKey: &issue, Actor: model.Actor{Kind: "user", ID: "alice"},
 			Payload: model.UndecodedEventPayload(`{"id":7,"issue_key":"REL-1","direct_session_id":null}`)},
 	} {
