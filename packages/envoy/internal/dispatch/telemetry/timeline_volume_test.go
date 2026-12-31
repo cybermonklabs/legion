@@ -287,6 +287,15 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	if written != 1 {
 		t.Errorf("a refresh after one new event of TL-1 wrote %d timeline rows, want one", written)
 	}
+	// PLANT (point 1): the refresh of TL-1's one new event stored a wrong row for TL-1, one visit
+	// more, which a second refresh of TL-1 (checkTimelineRefreshMark's) repairs. Same computed_at,
+	// so FINAL takes this row, the last inserted; the refresh mark after it keeps the insert out of
+	// the refresh log counts.
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.issue_timeline_rows "+
+		"SELECT * REPLACE (arrayPushBack(visits, visits[1]) AS visits) FROM events.issue_timeline_rows FINAL WHERE project = 'TL' AND issue_key = 'TL-1'"); err != nil {
+		t.Fatalf("plant: store a wrong row for TL-1: %v", err)
+	}
+	markRefreshReads(t, store)
 	// refreshesFollowTheViews sends TL-2's visit with this same fixture, which keeps TL-1's event:
 	// its send gives the refresh an event it has already stored beside the new one, as the one
 	// case did.
