@@ -2,8 +2,10 @@ package api
 
 import (
 	"net/http"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 func registerGoingRunEvents(s *server, deps core.Deps) {
@@ -27,8 +29,21 @@ func registerGoingState(s *server, routes []core.ApiRoute) {
 	}
 }
 
+type goingAPITable struct {
+	registries core.RouteRegistries
+	routes     int
+}
+
+var goingAPIs sync.Map
+
+func goingAPIOf(registries core.RouteRegistries, v2Routes []core.ApiRoute) (goingapi.Catalogue, error) {
+	built, _ := goingAPIs.LoadOrStore(goingAPITable{registries: registries, routes: len(v2Routes)},
+		sync.OnceValues(func() (goingapi.Catalogue, error) { return buildGoingAPI(v2Routes) }))
+	return built.(func() (goingapi.Catalogue, error))()
+}
+
 func registerGoingAPI(s *server, v2Routes []core.ApiRoute) {
-	catalogue, err := buildGoingAPI(v2Routes)
+	catalogue, err := goingAPIOf(s.Registries(), v2Routes)
 	if err != nil {
 		panic("api.Register: the route table holds a row the command bar's catalogue cannot hold: " + err.Error())
 	}
