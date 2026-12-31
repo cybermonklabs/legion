@@ -25,6 +25,7 @@ import {
   readsRest,
   silentChangeFaults,
   toldFaults,
+  toldReceiptFaults,
 } from "./standstill";
 import { hostNamed } from "./taking";
 import { beatText, textOf } from "./text";
@@ -252,6 +253,18 @@ export class Judge extends Sides {
     this.plays((facts) => ({
       facts: { ...facts, isSilent },
       faults: isSilent && isConnected ? toldFaults(facts, seen) : [],
+    }));
+  }
+
+  /** @internal The same for the receipts and the refusals. */
+  receiptsSilent(isSilent: boolean, seen: Seen, isConnected = true): void {
+    if (isSilent === this.plain.isReceiptSilent)
+      this.fail(
+        "silence: the host hears twice that its receipts stand still, or that they have an answer again"
+      );
+    this.plays((facts) => ({
+      facts: { ...facts, isReceiptSilent: isSilent },
+      faults: isSilent && isConnected ? toldReceiptFaults(facts, seen) : [],
     }));
   }
 

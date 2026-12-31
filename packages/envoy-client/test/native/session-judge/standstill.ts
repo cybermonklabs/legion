@@ -148,6 +148,9 @@ export function readsRest(before: Facts, { host, now }: Pick<Seen, "host" | "now
 const mailSince = ({ mayStandSince, stands }: Facts): number | undefined =>
   mayStandSince ?? stands.get("mail") ?? stands.get(CONNECTION);
 
+/** @internal Receipts and refusals have a word of their own, and a standstill of theirs is none of the mail. */
+const isConfirming = (key: string): boolean => key === "receipt" || key.startsWith("refuse/");
+
 /** @internal The host hears of a standstill only where something has stood still for two minutes, or can have for a library that
  * still knows what a page has shown. What the host has put off stands still since the host was first asked. */
 export function toldFaults(before: Facts, { host, now }: Seen): readonly string[] {
@@ -157,6 +160,7 @@ export function toldFaults(before: Facts, { host, now }: Seen): readonly string[
   if (mayStandSince !== undefined && now - mayStandSince >= STILL_MS) return [];
   const isStill = [...stands].some(
     ([key, since]) =>
+      !isConfirming(key) &&
       now - (key === "list" ? Math.max(since, facts.owedAt ?? now) : since) >= STILL_MS &&
       (!key.startsWith("host ") || names.has(key))
   );
@@ -165,15 +169,35 @@ export function toldFaults(before: Facts, { host, now }: Seen): readonly string[
     : ["silence: the host hears of a standstill, and nothing has stood still for two minutes"];
 }
 
-/** @internal Reads that bring nothing for two minutes are told, whatever else has an answer. */
+/** @internal The same for the word on the receipts. */
+export function toldReceiptFaults({ stands }: Facts, { now }: Seen): readonly string[] {
+  return [...stands].some(([key, since]) => isConfirming(key) && now - since >= STILL_MS)
+    ? []
+    : ["silence: the host hears that its receipts stand still, and none has for two minutes"];
+}
+
+/** @internal Reads that bring nothing for two minutes are told, whatever else has an answer, and so is a receipt without one. */
 export function silenceDemands(facts: Facts, now: number): readonly string[] {
   const since = facts.stands.get("mail");
-  return !facts.isSilent &&
+  const receiptSince = facts.stands.get("receipt");
+  const faults: string[] = [];
+  if (
+    !facts.isSilent &&
     isReadOwed(facts) &&
     since !== undefined &&
     now - Math.max(since, facts.signedAt) >= STILL_MS
-    ? ["silence: the reads stand still for two minutes, and the host does not hear of it"]
-    : [];
+  )
+    faults.push("silence: the reads stand still for two minutes, and the host does not hear of it");
+  if (
+    !facts.isReceiptSilent &&
+    duePlace(facts) > facts.confirmedPlace &&
+    receiptSince !== undefined &&
+    now - receiptSince >= STILL_MS
+  )
+    faults.push(
+      "silence: a receipt stands still for two minutes, and the host does not hear of it"
+    );
+  return faults;
 }
 
 /** @internal When the host has asked for each of its changes. */

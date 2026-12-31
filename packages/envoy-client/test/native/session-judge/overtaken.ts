@@ -54,8 +54,14 @@ const waits = ({ since }: Row, now: number, ms: number): boolean =>
 const hasToWait = (row: Row, now: number): boolean =>
   !row.isOnce && waits(row, now, pauseOf(row.least));
 
+type Answered = Exclude<ListRequest, { readonly end: true }>;
+
 const isChange = (request: ListRequest): boolean =>
   !("end" in request) && !request.whole && request.add.length + request.remove.length > 0;
+
+/** Whether the list only asked about another one: `changed` answers it, and it has nothing to send again. */
+const isQuestion = ({ add, remove, saved, start, whole }: Answered): boolean =>
+  !start && !whole && add.length + remove.length + saved.length === 0;
 
 /** @internal What this list breaks of the pauses. */
 export function pauseFaults(
@@ -141,24 +147,28 @@ const next = (row: Row, since?: number): Row => ({
 
 /** @internal After this answer to a list. Only a `stored` that has carried a change ends the rows, or one after which none is left,
  * and what it puts into `later` is left: a
- * sign-in between two tries begins no pauses anew. A whole list can name what waits as well, and may count as such then. A
+ * sign-in between two tries begins no pauses anew. A question that hears `changed` may count in the row of what is sent after
+ * it, or not. A whole list can name what waits as well, and may count as such then. A
  * sign-in that is stored though no list was lost since the last one begins the pause of the change anew, or not. Nor need one
  * after a list that another call has lost. */
 export function rowsAfter(
   { noList, overtaken, refusals, storedList }: Facts,
-  request: Exclude<ListRequest, { readonly end: true }>,
+  request: Answered,
   answer: SessionListResult,
   { host, now }: Pick<Seen, "host" | "now">
 ): Overtaken {
   const { add, start, whole } = request;
   const { status } = answer;
-  const { lost } = overtaken;
+  const { changed, lost } = overtaken;
   const rows = {
     ...overtaken,
-    changed: { ...overtaken.changed, since: undefined },
+    changed: { ...changed, since: undefined },
     isFree: false,
   };
-  if (status === "changed") return { ...rows, changed: next(rows.changed, now) };
+  if (status === "changed") {
+    const row = next(changed, now);
+    return { ...rows, changed: isQuestion(request) ? { ...row, least: changed.least } : row };
+  }
   if (status === "no_list") {
     if (start) return rows;
     const known = new Set(host.changes.map(({ id }) => id));

@@ -51,7 +51,7 @@ export const PAUSE_CONTROLS: readonly Control[] = [
         "      ...pace,\n      ...(isOpen",
       ],
     ],
-    expects: /^silence: the host hears of a standstill, and nothing has stood still/,
+    expects: /^silence: the host hears that its receipts stand still, and none has for two minutes/,
     isAlone: true,
   },
   {
@@ -63,7 +63,7 @@ export const PAUSE_CONTROLS: readonly Control[] = [
         "  if (isLower && !isOpen && !isClosed(pace, turn.now))\n",
       ],
     ],
-    expects: /^silence: the host hears of a standstill, and nothing has stood still/,
+    expects: /^silence: the host hears that its receipts stand still, and none has for two minutes/,
     isAlone: true,
   },
   {

@@ -207,6 +207,8 @@ export interface Facts {
   readonly question: "open" | "answered" | undefined;
   readonly place: { readonly store: string; readonly seq: bigint };
   readonly isSilent: boolean;
+  /** @internal The same for the receipts and the refusals. */
+  readonly isReceiptSilent: boolean;
   readonly stands: Stands;
   /** @internal Since when the reads can stand still for a library that still knows each message of the pages since then. */
   readonly mayStandSince: number | undefined;
