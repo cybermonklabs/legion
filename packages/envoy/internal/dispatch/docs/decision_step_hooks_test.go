@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -101,7 +102,7 @@ func TestTheStepAndACallerAreServedWhileMeaningGraphsBuild(t *testing.T) {
 				}
 				locked := read(`select count(*) from pg_locks where locktype = 'advisory' and granted and objsubid = 1
 					and database = (select oid from pg_database where datname = current_database())
-					and (classid::bigint << 32) + objid::bigint = $1`, decisionStepLock)
+					and (classid::bigint << 32) + objid::bigint = $1`, advisorystore.DecisionStepKey)
 				if builds := read(building); waiting == 0 && locked > 0 && builds+1 >= shared {
 					t.Fatalf("the step holds its lock's connection and its statement can get none of the pool's %d: the graph builds in flight (%d) hold the others until they end", shared, builds)
 				}

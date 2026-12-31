@@ -1207,18 +1207,19 @@ const HealthRetirementConnections = healthRetirementAllowance
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
 // DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Four kinds of connection are
 // not in it. One whose statement still runs 15 s after its connection closes leaves its pool then,
-// so the pool can open another. A connection whose session-level advisory lock could not be taken
-// or released (duty.FreeSessionLock), or whose room append could not be rolled back, leaves its
-// pool and is closed within 15 s, and until then the pool can open another. While a migration
-// runs, the migration runner's lock watch (pgmigrate's Locking.watchExec) dials a connection of
-// its own beside the migration's, to read what the migration's backend waits for, and closes it
-// when the migration's statement returns. And a concurrent index build that a stopping worker
-// process leaves running keeps its backend past the process (buildOutlivingContext): one for each
-// of the search and owed index builds, each kept to one at a time by the key the backend holds, and
-// up to twice DISPATCH_MEANING_GRAPH_BUILD_CPUS for the meaning graphs, which MeaningGraphBuildsKey
-// keeps to the builds of one pass. So a deployment declares the last two to the infra component's
-// connection budget as process kinds of their own (otherProcesses): the lock watch once, since one
-// migration runs at a time, and the outlived builds four times at the default of one graph build CPU.
+// so the pool can open another. A connection whose session-level advisory lock could not be
+// released (duty.FreeSessionLock, duty.FreeSessionUnlock), or whose room append could not be rolled
+// back, leaves its pool and is closed within 15 s, and until then the pool can open another. While
+// a migration runs, the migration runner's lock watch (pgmigrate's Locking.watchExec) dials a
+// connection of its own beside the migration's, to read what the migration's backend waits for, and
+// closes it when the migration's statement returns. And a concurrent index build that a stopping
+// worker process leaves running keeps its backend past the process (buildOutlivingContext): one for
+// each of the search and owed index builds, each kept to one at a time by the key the backend
+// holds, and up to twice DISPATCH_MEANING_GRAPH_BUILD_CPUS for the meaning graphs, which
+// MeaningGraphBuildsKey keeps to the builds of one pass. So a deployment declares the last two to
+// the infra component's connection budget as process kinds of their own (otherProcesses): the lock
+// watch once, since one migration runs at a time, and the outlived builds four times at the default
+// of one graph build CPU.
 const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
