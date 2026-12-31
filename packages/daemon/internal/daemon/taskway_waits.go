@@ -133,6 +133,13 @@ func (n *taskwayNotices) endPassedWaits(ctx context.Context, token claim.Token, 
 	if err != nil || len(taken) == 0 {
 		return false, err
 	}
+	if rest.state.Turn != "" {
+		if _, ended, err := n.idle.ends.TurnEndOf(ctx, rest.state.Session, rest.state.Turn); err != nil {
+			return false, fmt.Errorf("read whether the turn of %s ended: %w", token, err)
+		} else if ended {
+			return false, errNoLongerIdle
+		}
+	}
 	for _, row := range open {
 		snapshot, err := n.idle.snapshot(ctx, row.Issue)
 		if dispatch.Missing(err) {
@@ -149,7 +156,7 @@ func (n *taskwayNotices) endPassedWaits(ctx context.Context, token claim.Token, 
 			switch {
 			case mine.Turn > rest.end.Number:
 				return false, errNoLongerIdle
-			case (rest.state.Turn == "" || rest.state.Turn == rest.end.Turn) && mine.Turn == rest.end.Number:
+			case rest.state.Turn == "" && mine.Turn == rest.end.Number:
 				ownJob = ownJob || mine.OwnJob
 				continue
 			}
