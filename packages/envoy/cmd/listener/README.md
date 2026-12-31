@@ -774,8 +774,9 @@ The two-build check still requires every durable message once, every session mes
 A relay restart that is cut between its delete and its create leaves the session with no consumer.
 Before that delete this build stores where the consumer stopped, marked as a restart's (`docs/architecture.md`).
 The session's next relay restart, on this pod or on the pod that holds the lease next, finds no consumer and makes it from that marked record at once, so the messages stored meanwhile arrive within the take-over's bounds.
-The pod that makes it does not take the mark back: the pod that wrote it puts the record back on its next restart of the session, another pod's next restart that makes the consumer again clears it, and a deregistration replaces it.
-Until then, a later create of that session can start there again and repeat messages; the session drops a repeat by id while its delivery ledger still holds that id.
+Once its create lands, the pod that makes it takes the mark back.
+So does the pod that wrote it, on its next restart of the session, and so does another pod's next restart that makes the consumer again; a deregistration replaces the mark.
+Until then, or where that write fails, a later create of that session can start there again and repeat messages; the session drops a repeat by id while its delivery ledger still holds that id.
 A registration meanwhile also creates the consumer no later than there, whatever resume point it sends.
 An older build stores nothing before the delete of a restart, so the session gets no messages until its next registration, up to 90 s, which creates the consumer after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
 In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.

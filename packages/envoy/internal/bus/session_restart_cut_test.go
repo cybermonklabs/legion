@@ -598,6 +598,39 @@ func TestARestartThatLosesItsCreateFromAMarkToARegistrationKeepsTheRegistrations
 	requireNext(t, pull, held, "the message the cut restart left unconfirmed, which the registration's consumer still holds")
 }
 
+func TestARestartThatMakesTheConsumerFromAnotherListenersMarkTakesTheMarkBack(t *testing.T) {
+	t.Parallel()
+	const session = "ses_mark_taken_back_by_the_take_over"
+	owner, cut, filters, held := heldRestartSession(t, session)
+	restartWhoseCreateFails(t, cut, session, filters)
+	ctx := testwait.Context(t)
+	if mark := lastResumeRecord(t, owner, session); mark.Restart == "" {
+		t.Fatalf("control: the cut restart left the record %+v; want a restart's mark", mark)
+	}
+	next := anotherListener(t)
+	if start, err := next.RestartAtFloor(ctx, session, filters); err != nil || !start.Created {
+		t.Fatalf("control: the take-over's restart = %+v, %v; want the consumer made from the mark", start, err)
+	}
+	pull := pullSession(t, next, session)
+	if err := requireNext(t, pull, held, "the message the cut restart left unconfirmed").Ack(); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	finished := publishStored(t, owner, filters[0], "finished after the take-over")
+	if err := requireNext(t, pull, finished, "a message the session finishes after the take-over").Ack(); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	pull.Stop()
+	waitForAckPending(t, next, session, 0)
+	if _, err := next.delete(ctx, fixedName(t, session)); err != nil {
+		t.Fatalf("remove the consumer with no resume record written: %v", err)
+	}
+	later := publishStored(t, owner, filters[0], "later")
+	if _, err := next.Ensure(ctx, session, filters, finished+1); err != nil {
+		t.Fatalf("the later create: %v", err)
+	}
+	requireNext(t, pullSession(t, next, session), later, "the later create, which hands no message the session finished after the take-over")
+}
+
 func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
 	t.Helper()
 	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
