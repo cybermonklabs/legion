@@ -1,0 +1,76 @@
+--- a/node_modules/@informalsystems/quint/dist/src/cliCommands.js
++++ b/node_modules/@informalsystems/quint/dist/src/cliCommands.js
+@@ -279,7 +279,7 @@
+  *
+  * @param prev the procedure stage produced by `typecheck`
+  */
+-async function runSimulator(prev) {
++async function runSimulator(prev, { prepared, prepareOnly, loadModel } = {}) {
+     const simulator = { ...prev, stage: 'running' };
+     const startMs = Date.now();
+     // Verboity level controls how much of the output is shown
+@@ -293,9 +293,9 @@
+     // We use:
+     // - 'invariantString' as the combined invariant string for the simulator to check
+     // - 'individualInvariants' for reporting which specific invariants were violated
+-    const [invariantString, invariantsList] = (0, cliHelpers_1.getInvariants)(prev.args, (0, cliHelpers_1.declaredProperties)(prev, mainName, 'invariant'));
++    const [invariantString, invariantsList] = prepared ? [undefined, prepared.invariantsList] : (0, cliHelpers_1.getInvariants)(prev.args, (0, cliHelpers_1.declaredProperties)(prev, mainName, 'invariant'));
+     const individualInvariants = invariantsList.length > 0 ? invariantsList : ['true'];
+-    const { allObservations, stoppingObservations } = (0, cliHelpers_1.getObservations)(prev.args, (0, cliHelpers_1.declaredProperties)(prev, mainName, 'observation'));
++    const { allObservations, stoppingObservations } = prepared ?? (0, cliHelpers_1.getObservations)(prev.args, (0, cliHelpers_1.declaredProperties)(prev, mainName, 'observation'));
+     const stopping = stoppingObservations.map(i => allObservations[i]);
+     if (prev.args.witnesses.length > 0) {
+         console.warn(chalk_1.default.yellow('Warning: --witnesses is deprecated. Declare observation definitions in the spec, or use --observation to stop at the first trace that reaches one.'));
+@@ -326,7 +326,7 @@
+     const recorder = (0, trace_1.newTraceRecorder)(options.verbosity, options.rng, options.numberOfTraces);
+     // Each property is resolved on its own first, so that an error names the flag that gave it
+     const flags = (0, cliHelpers_1.propertyFlags)(prev.args);
+-    const argsParsingResult = (0, either_1.mergeInMany)([...invariantsList, ...allObservations].map(e => (0, cliHelpers_1.propertyExpr)(prev, flags.get(e), e))).chain(() => (0, either_1.mergeInMany)([
++    const argsParsingResult = prepared ? (0, either_1.right)([]) : (0, either_1.mergeInMany)([...invariantsList, ...allObservations].map(e => (0, cliHelpers_1.propertyExpr)(prev, flags.get(e), e))).chain(() => (0, either_1.mergeInMany)([
+         (0, cliHelpers_1.toExpr)(prev, prev.args.init, { kind: 'action', flag: 'init' }),
+         (0, cliHelpers_1.toExpr)(prev, prev.args.step, { kind: 'action', flag: 'step' }),
+         ...[invariantString, ...allObservations].map(e => (0, cliHelpers_1.toExpr)(prev, e)),
+@@ -340,7 +340,7 @@
+     const [init, step, invariant, ...observations] = argsParsingResult.value;
+     let outcome;
+     if (prev.args.backend == 'rust') {
+-        const individualInvariantsResult = (0, either_1.mergeInMany)(individualInvariants.map(inv => (0, cliHelpers_1.toExpr)(prev, inv)));
++        const individualInvariantsResult = prepared ? (0, either_1.right)(prepared.parsed.invariants) : (0, either_1.mergeInMany)(individualInvariants.map(inv => (0, cliHelpers_1.toExpr)(prev, inv)));
+         if (individualInvariantsResult.isLeft()) {
+             return (0, cliReporting_1.cliErr)('Argument error', {
+                 ...simulator,
+@@ -349,7 +349,7 @@
+         }
+         const commandWrapper = new commandWrapper_1.CommandWrapper(verbosityLevel);
+         const nThreads = Math.min(prev.args.maxSamples, prev.args.nThreads);
+-        outcome = await commandWrapper.simulate({
++        const parsed = prepared?.parsed ?? {
+             modules: [],
+             table: prev.resolver.table,
+             main: mainName,
+@@ -357,7 +357,11 @@
+             step,
+             invariants: individualInvariantsResult.value,
+             observations,
+-        }, prev.path, prev.args.maxSamples, prev.args.maxSteps, prev.args.nTraces ?? 1, nThreads, stoppingObservations, prev.args.seed, prev.args.mbt, options.onTrace);
++        };
++        if (prepareOnly) {
++            return (0, either_1.right)({ parsed, invariantsList, allObservations, stoppingObservations });
++        }
++        outcome = await commandWrapper.simulate(parsed, prev.path, prev.args.maxSamples, prev.args.maxSteps, prev.args.nTraces ?? 1, nThreads, stoppingObservations, prev.args.seed, prev.args.mbt, options.onTrace);
+     }
+     else {
+         // Use the typescript simulator
+@@ -441,7 +445,11 @@
+                     (0, cliReporting_1.printViolatedInvariantsByIndex)(outcome.violatedInvariants, invariantsList);
+                 }
+                 else {
+-                    (0, cliReporting_1.printViolatedInvariants)(states[states.length - 1], invariantsList, prev);
++                    const model = prepared ? await loadModel() : (0, either_1.right)(prev);
++                    if (model.isLeft()) {
++                        return model;
++                    }
++                    (0, cliReporting_1.printViolatedInvariants)(states[states.length - 1], invariantsList, model.value);
+                 }
+             }
+             if (verbosity_1.verbosity.hasHints(verbosityLevel)) {
