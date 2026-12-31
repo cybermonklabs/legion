@@ -23,7 +23,8 @@ import (
 const aCodegraphBuild = `#!/bin/sh
 mkdir .codegraph
 echo '{"subcommand":"init","started":"2026-12-31T00:00:00Z","outcome":"running","codegraph":"1.6.4","cap_bytes":1,"run":"'"$LEGION_AGENT_RUN"'"}' > .codegraph/legion-warm.build
-for left in legion-warm.lock codegraph.lock rebuild.pid writer.pid; do echo $$ > .codegraph/$left; done
+for left in codegraph.lock rebuild.pid writer.pid; do echo $$ > .codegraph/$left; done
+printf '%s %s' "$LEGION_AGENT_RUN" $$ > .codegraph/legion-warm.lock
 echo "$@" "$LEGION_AGENT_RUN" > asked
 while :; do echo tick >> ticks; sleep 0.05; done
 `
