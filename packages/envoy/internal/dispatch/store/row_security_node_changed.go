@@ -46,7 +46,7 @@ func judgingEventsWithout(classes RowSecurityList, later ...string) RowSecurityL
 
 // RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
 func RowSecurityNodeChangedSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysHead, beforeTestReportRecorded())
+	return eventsStampSQL(nodeChangedKeysHead, beforeOnePlan(beforeTestReportRecorded()))
 }
 
 // RowSecurityNodeChangedDownSQL puts back the stamp of events that stood before.

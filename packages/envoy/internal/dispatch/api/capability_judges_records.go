@@ -166,7 +166,8 @@ func (s *server) judgeResultCarry(ctx context.Context, q core.Queryer, caller co
 	if err != nil {
 		return nil, err
 	}
-	if _, err := core.IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
+	writer, err := core.IssueWriterOf(ctx, q, caller, input.Actor)
+	if err != nil {
 		return nil, err
 	}
 	if err := input.Refusal(); err != nil {
@@ -194,7 +195,7 @@ func (s *server) judgeResultCarry(ctx context.Context, q core.Queryer, caller co
 	if err != nil {
 		return nil, err
 	}
-	if _, err := (&apiissues.Server{Server: s.Server}).PrepareResultCarry(ctx, q, check, &input); err != nil {
+	if _, err := (&apiissues.Server{Server: s.Server}).PrepareResultCarry(ctx, q, key, writer.Actor, check, &input); err != nil {
 		return nil, err
 	}
 	if err := apiissues.RefuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
@@ -335,7 +336,7 @@ func (s *server) judgeLensInvocation(ctx context.Context, q core.Queryer, caller
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.Actor); err != nil {
 		return nil, err
 	}
-	key, reader := step.Path.PathValue("key"), boundReader(ctx, caller.Actor, caller.Viewer).Reader()
+	key, reader := step.Path.PathValue("key"), caller.Reader(ctx)
 	invocation, err := apiissues.ReadLensInvocation(ctx, q, reader, key, input)
 	if err != nil {
 		return nil, missingNodeUnreadable(err)

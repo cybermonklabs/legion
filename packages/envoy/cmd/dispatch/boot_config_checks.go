@@ -4,7 +4,6 @@ import "github.com/sjawhar/envoy/internal/dispatch/reposettings"
 
 type checksBootConfig struct {
 	VerdictAppID       string
-	CIReconcileAtStart bool
 	RepositorySettings reposettings.Settings
 }
 
