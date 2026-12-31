@@ -1095,6 +1095,8 @@ Where another target runs the test, the reason names that target by its label: `
 The `documents`, `issues`, `plain` and `search` test packages leave out cases listed in their `test_membership/on_request` groups.
 Each package's `on_request` target (`bazel/go/by_hand.bzl`) builds its tests without the race detector and runs that group with `bazel run`, using the shell's environment.
 Start a disposable PostgreSQL server with the test extensions and set `DISPATCH_TEST_DATABASE_URL` to its URL.
+Preload `pg_stat_statements` and `pg_textsearch` with `shared_preload_libraries=pg_stat_statements,pg_textsearch`, as `bazel/postgres:server_pg_stat` does.
+Set `shared_buffers` large enough to hold the `issues` table in the tenfold fixture. The test prints both sizes and fails if the table does not fit.
 
 ```bash
 DISPATCH_TEST_DATABASE_URL="${DISPATCH_TEST_DATABASE_URL:?set the disposable PostgreSQL URL}" DISPATCH_PRIORITIES_HEAVY=1 \

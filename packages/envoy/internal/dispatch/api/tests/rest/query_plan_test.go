@@ -13,9 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -72,7 +72,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		},
 		{
 			name: "load comment thread replies",
-			sql:  api.CommentThreadRepliesQueryForTest,
+			sql:  conversations.CommentThreadRepliesQueryForTest,
 			args: []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
@@ -155,7 +155,7 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 func TestTheCommentThreadWalkLooksUpRepliesAndAnswersApart(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
-	plan := apitest.PlanWithoutSeqScans(t, database, api.CommentThreadRepliesQueryForTest, "10000000-0000-0000-0000-000000000001")
+	plan := apitest.PlanWithoutSeqScans(t, database, conversations.CommentThreadRepliesQueryForTest, "10000000-0000-0000-0000-000000000001")
 	if strings.Contains(string(plan), `"BitmapOr"`) {
 		t.Errorf("one lookup joins reply_to and answers, which costs a bitmap of both for each walked reply:\n%s", plan)
 	}

@@ -15,6 +15,7 @@ target runs them: the go_test leaves them out, and `on_request` is a go_test_by_
 (bazel/go/by_hand.bzl) that a person runs with `bazel run`, in the shell's environment.
 """
 
+load("@rules_go//go:def.bzl", "go_test_binary")
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/tools:defs.bzl", "merge_data")
@@ -531,11 +532,14 @@ def skipped_tests():
 
 def _declare(name, part, pattern, plain, long, capped, groups, inputs):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
+    for key in inputs:
+        if key not in ("data", "env", "services"):
+            fail("//%s: part_inputs for %s has unknown key %r (want data, env, or services)" % (native.package_name(), name, key))
+
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
     data = merge_data(part.data, inputs.get("data", []))
     env = _ENV if name == "norace_test" and "issue_list_scale" not in groups else part.env
-    build = {"race": inputs["race"]} if "race" in inputs else {}
     if own_build and data:
         # A part with its own build replaces the go_test's data.
         data = merge_data(native.existing_rule(_go_test_name() + "_inner")["data"], data)
@@ -559,7 +563,6 @@ def _declare(name, part, pattern, plain, long, capped, groups, inputs):
         shared_inner = own_build,
         tags = part.tags,
         tools = part.tools,
-        **build
     )
 
 def test_parts(long_parts = [], capped_parts = [], part_inputs = {}):
@@ -569,7 +572,7 @@ def test_parts(long_parts = [], capped_parts = [], part_inputs = {}):
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
-      part_inputs: data, environment, service, and race overrides for named parts of this package.
+      part_inputs: data, environment, and service overrides for named parts of this package.
     """
     groups = _groups()
     plain = None
@@ -589,3 +592,32 @@ def test_parts(long_parts = [], capped_parts = [], part_inputs = {}):
         fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))
     if groups.get(_BY_HAND):
         go_test_by_hand(name = _BY_HAND, of = _go_test_name(), tests = groups[_BY_HAND])
+
+def go_test_fixture_binary(name, of):
+    """Compile the named part for a fixture builder without declaring another test target."""
+    build = native.existing_rule(of + "_inner")
+    if not build or build["kind"] != "go_test_binary":
+        fail("%s: declare the Go test part %s before the fixture binary" % (name, of))
+    attrs = {
+        key: build[key]
+        for key in [
+            "data",
+            "deps",
+            "embed",
+            "embedsrcs",
+            "gc_goopts",
+            "gotags",
+            "importpath",
+            "local_test_tags",
+            "srcs",
+            "target_compatible_with",
+            "x_defs",
+        ]
+        if key in build
+    }
+    go_test_binary(
+        name = name,
+        race = "off",
+        testonly = True,
+        **attrs
+    )

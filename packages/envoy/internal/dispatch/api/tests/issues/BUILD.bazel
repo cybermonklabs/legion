@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/postgres:snapshot.bzl", "postgres_fixture")  # keep
-load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
+load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "go_test_fixture_binary", "skipped_tests", "test_parts")
 
 # gazelle:build_tags testhooks
 
@@ -323,11 +323,22 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/checks",
         "//packages/envoy/internal/dispatch/api/continuation",
+        "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/going",
+        "//packages/envoy/internal/dispatch/api/graph",
+        "//packages/envoy/internal/dispatch/api/inbox",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/legion",
+        "//packages/envoy/internal/dispatch/api/platform",
+        "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks",
@@ -407,7 +418,7 @@ postgres_fixture(
     name = "flat_cost_fixture",
     testonly = True,
     archive = "flat_cost_cluster.tar.zst",
-    builder = ":alone_test_inner",
+    builder = ":flat_cost_builder",
     fingerprint = "flat_cost_fingerprint.json",
     runner = "flat-cost-build.sh",
     visibility = ["//bazel/postgres:__pkg__"],
@@ -426,11 +437,16 @@ test_parts(
         "norace_test",
     ],
     part_inputs = {
-        "alone_test": {"race": "off"},
         "norace_test": {
             "data": [":flat_cost_fingerprint.json"],
             "env": {"DISPATCH_FLAT_COST_FINGERPRINT": "$(rlocationpath :flat_cost_fingerprint.json)"},
             "services": ["postgres_dispatch_flat_cost"],
         },
     },
+)
+
+# keep
+go_test_fixture_binary(
+    name = "flat_cost_builder",
+    of = "alone_test",
 )
