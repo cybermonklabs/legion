@@ -46,6 +46,9 @@ const (
 	// with its generation and digest, and a part's Bazel exit.
 	BuildEvidence   = "evidence"
 	BuildMainIntent = "main_intent"
+	// BuildPartsHeld says that the run starts to hold part Jobs back because the tester's running
+	// part Jobs fill MaxRunningParts: the count it read, the cap and the parts left to send.
+	BuildPartsHeld = "parts_held"
 )
 
 // BuildEventKinds is every kind the journal stores, which its column's check lists.
@@ -119,6 +122,14 @@ type BuildEvent struct {
 
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
+
+	// PlanParts, on a part Job's intent, is the number of parts of the plan it belongs to.
+	PlanParts int `json:"plan_parts,omitempty"`
+	// Running, MaxRunningParts and Waiting, on parts_held, are the tester's running part Jobs that
+	// the hold counted, the cap and the run's parts left to send.
+	Running         int `json:"running,omitempty"`
+	MaxRunningParts int `json:"max_running_parts,omitempty"`
+	Waiting         int `json:"waiting,omitempty"`
 }
 
 // ReplayableResult reports whether the event can supply a result for a new decision.

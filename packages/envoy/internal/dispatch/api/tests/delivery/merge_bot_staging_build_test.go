@@ -121,6 +121,41 @@ func TestMergeBotStagingShowsARefusedJobAsLost(t *testing.T) {
 	}
 }
 
+// TestMergeBotStagingShowsAHeldBuildRun: a build run shows held, with the count of the tester's
+// running part Jobs, the cap and the parts left, from its last parts_held event until a later part
+// Job's intent or the run's result.
+func TestMergeBotStagingShowsAHeldBuildRun(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	plan := mergebot.BuildEvent{Kind: mergebot.BuildJobIntent, Job: "plan", Token: "t", Role: mergebot.BuildRolePlan, Arch: "amd64"}
+	held := mergebot.BuildEvent{Kind: mergebot.BuildPartsHeld, Running: 2, MaxRunningParts: 2, Waiting: 2, RecordedAt: at}
+	part := mergebot.BuildEvent{Kind: mergebot.BuildJobIntent, Job: "part-1", Token: "t1", Role: mergebot.BuildRolePart, Part: 1, Arch: "amd64"}
+	later := held
+	later.Waiting, later.RecordedAt = 1, at.Add(time.Minute)
+	result := mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "none", Reason: "the staging ended", RecordedAt: at.Add(time.Hour)}
+	for _, row := range []struct {
+		name   string
+		events []mergebot.BuildEvent
+		want   string
+	}{
+		{"held", []mergebot.BuildEvent{plan, held}, `"held":{"at":"2026-12-31T12:00:00Z","running":2,"max_running_parts":2,"waiting":2}`},
+		{"a part sent after the hold", []mergebot.BuildEvent{plan, held, part}, ""},
+		{"held again after a part", []mergebot.BuildEvent{plan, held, part, later}, `"held":{"at":"2026-12-31T12:01:00Z","running":2,"max_running_parts":2,"waiting":1}`},
+		{"a result after the hold", []mergebot.BuildEvent{plan, held, result}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			data, err := json.Marshal(delivery.MergeBotBuildRunOfForTest(row.events, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.want == "" && strings.Contains(string(data), `"held"`) || row.want != "" && !strings.Contains(string(data), row.want) {
+				t.Fatalf("the run projects as %s; want %q in it (none where empty)", data, row.want)
+			}
+		})
+	}
+}
+
 func TestMergeBotStagingProjectsOnlyTheAdmittedWorkerJobAndItsPods(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
