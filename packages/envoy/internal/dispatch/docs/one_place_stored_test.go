@@ -590,6 +590,58 @@ func TestACommentOnADecidedOptionThatComesBackKeepsItsRow(t *testing.T) {
 	}
 }
 
+func TestACommentOnAnOptionsLineThatAnOldPagePastesTwiceStaysOnBothCopies(t *testing.T) {
+	t.Parallel()
+	const words = "Leaves at eight"
+	for _, row := range []struct {
+		name    string
+		deleted bool
+	}{
+		{"the line cut out of its option", false},
+		{"the option deleted", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service := newTestServiceOn(t, storetest.Open(t))
+			createDocument(t, service.store, "# The issue of the comments")
+			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# Parcels")}
+			openParcels(t, service, d.artifactID, parcelsDocument)
+			decideParcels(t, service, d.artifactID, true)
+			settleCurrentGeneration(t, service, d.artifactID)
+			for _, kind := range onePlaceComments {
+				d.anchorOn(t, words, kind)
+			}
+			settleCurrentGeneration(t, service, d.artifactID)
+			d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
+				options := optionsOf(tree)
+				cut := options.Children[0].Children[0]
+				tree.Children = append(tree.Children, copyOfNode(cut), copyOfNode(cut))
+				if row.deleted {
+					options.Children = options.Children[1:]
+				} else {
+					options.Children[0].Children[0] = &pmdoc.Node{Type: "paragraph"}
+				}
+			})
+
+			settleCurrentGeneration(t, service, d.artifactID)
+
+			settled := d.state(t)
+			settleCurrentGeneration(t, service, d.artifactID)
+			if again := d.state(t); again != settled {
+				t.Errorf("a second settlement changed the document or a row:\n%s\nwas\n%s", again, settled)
+			}
+			tree := persistedProofTree(t, service.store, d.artifactID)
+			copies := onePlaceTextblocks(tree)
+			for _, anchor := range d.anchors {
+				drawn, stored := drawPlaces(tree, anchor.mark, anchor.id), d.row(t, anchor)
+				if !slices.Equal(markedBlocks(drawn), []int{len(copies) - 2, len(copies) - 1}) || stored.quote != words || stored.orphaned || stored.block != "" {
+					t.Errorf("%s stands on\n\t%s\nwith the row %s, want it on both copies, and no block in its row", anchor.name, drawn, stored.raw)
+				}
+			}
+		})
+	}
+}
+
 type onePlacePieces struct {
 	name, markdown string
 	blocks         []int
