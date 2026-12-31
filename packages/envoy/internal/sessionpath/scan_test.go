@@ -1,0 +1,268 @@
+package sessionpath_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/sessionpath"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func (h *hub) sides(want map[string]sessionpath.Side) {
+	h.t.Helper()
+	for sessionID, side := range want {
+		require.Equal(h.t, sideNames[side], sideNames[h.Last(sessionID, nil).Side], sessionID)
+	}
+}
+
+func (h *hub) complete(want bool) {
+	h.t.Helper()
+	looked := h.clock.Now()
+	require.Equal(h.t, want, h.Measure().Complete.Equal(looked), "the last complete look was at %s, and the last look at %s\n%s", h.Measure().Complete, looked, h.log)
+}
+
+func TestALookReadsWhatIsNew(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord("ses_a")
+	h.putRecord("ses_b", closed, kept)
+	h.run()
+	require.Equal(t, []string{"ses_a", "ses_b"}, h.changed())
+	h.sides(map[string]sessionpath.Side{"ses_a": sessionpath.NotOld, "ses_b": sessionpath.Old, "ses_none": sessionpath.Old})
+	h.complete(true)
+
+	require.Empty(t, h.look())
+	require.Equal(t, []string{readsInfo, readsValue}, h.requests(), "a look that finds nothing new")
+	h.complete(true)
+
+	h.putRecord("ses_a", closed, kept)
+	h.putRecord("ses_c")
+	require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, "ses_c", nil).Side)
+	require.Equal(t, []string{"ses_a", "ses_c"}, h.look(), "also the record that a request has read first")
+	h.sides(map[string]sessionpath.Side{"ses_a": sessionpath.Old, "ses_c": sessionpath.NotOld})
+	h.complete(true)
+}
+
+func TestTheScanStartsAnewAfterARestore(t *testing.T) {
+	restored := func(id string) func(*hub) {
+		return func(h *hub) {
+			h.makeBucket(id)
+			h.putRecord("ses_a", closed, kept)
+		}
+	}
+	for name, row := range map[string]struct {
+		restore  func(h *hub)
+		anew     bool
+		complete bool
+	}{
+		"another identity": {restored("two"), true, true},
+		"another identity, and as many records": {func(h *hub) {
+			restored("two")(h)
+			for range 3 {
+				h.putRecord("ses_d")
+			}
+		}, true, true},
+		"no identity":                           {restored(""), true, false},
+		"the same identity, and a lower number": {restored("one"), true, false},
+		"another creation time alone": {func(h *hub) {
+			h.set(func() { h.info = func(answer map[string]any) { answer["created"] = "2020-01-01T00:00:00Z" } })
+		}, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHub(t)
+			h.makeBucket("one")
+			h.putRecord("ses_a")
+			h.putRecord("ses_b", closed, kept)
+			h.putRecord("ses_c")
+			h.run()
+			h.complete(true)
+			row.restore(h)
+			changed := h.look()
+			h.complete(row.complete)
+			if !row.anew {
+				require.Empty(t, changed)
+				h.sides(map[string]sessionpath.Side{"ses_a": sessionpath.NotOld, "ses_b": sessionpath.Old, "ses_c": sessionpath.NotOld})
+				return
+			}
+			require.Subset(t, changed, []string{"ses_a", "ses_b", "ses_c"})
+			h.sides(map[string]sessionpath.Side{"ses_a": sessionpath.Old, "ses_b": sessionpath.Old, "ses_c": sessionpath.Old})
+			h.look()
+			h.complete(row.complete)
+			h.fails(down)
+			require.Equal(t, sessionpath.NotKnown, h.Ask(h.ctx, "ses_c", moved("legacy", 0)).Side, "its record was seen before the restore")
+			require.Equal(t, sessionpath.Old, h.Ask(h.ctx, "ses_none", moved("legacy", 0)).Side)
+		})
+	}
+	t.Run("the same identity, once the number has grown past the old one", func(t *testing.T) {
+		h := newHub(t)
+		h.makeBucket("one")
+		h.putRecord("ses_a")
+		h.putRecord("ses_b")
+		h.run()
+		h.makeBucket("one")
+		h.putRecord("ses_a")
+		h.look()
+		h.complete(false)
+		h.putRecord("ses_b")
+		h.look()
+		h.complete(true)
+	})
+}
+
+func TestARecordThatIsNotReturnedHidesNoOther(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord("ses_a", closed, kept)
+	bad := h.putRecord("ses_bad", closed, kept)
+	h.putRecord("ses_c")
+	h.damage(bad)
+	h.run()
+	require.Subset(t, h.changed(), []string{"ses_a", "ses_bad", "ses_c"})
+	h.sides(map[string]sessionpath.Side{"ses_a": sessionpath.Old, "ses_bad": sessionpath.NotKnown, "ses_c": sessionpath.NotOld, "ses_none": sessionpath.NotKnown})
+	h.complete(false)
+
+	h.putRecord("ses_d")
+	require.Contains(t, h.look(), "ses_d")
+	h.complete(false)
+	h.heal()
+	require.Equal(t, []string{"ses_bad"}, h.look())
+	h.sides(map[string]sessionpath.Side{"ses_bad": sessionpath.Old, "ses_none": sessionpath.Old})
+	h.complete(true)
+
+	bad = h.putRecord("ses_a")
+	h.putRecord("ses_e")
+	h.damage(bad)
+	h.look()
+	h.complete(false)
+	h.sides(map[string]sessionpath.Side{"ses_a": sessionpath.NotKnown, "ses_e": sessionpath.NotOld})
+	h.putRecord("ses_a", closed, kept)
+	h.look()
+	h.sides(map[string]sessionpath.Side{"ses_a": sessionpath.Old})
+	h.complete(true)
+}
+
+func TestALastNumberThatNoRecordExplainsIsNoCompleteLook(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord("ses_a")
+	h.run()
+	h.complete(true)
+	h.set(func() {
+		h.info = func(answer map[string]any) { answer["state"].(map[string]any)["last_seq"] = 2 }
+	})
+	for range 2 {
+		h.look()
+		h.complete(false)
+	}
+	h.set(func() { h.info = nil })
+	h.putRecord("ses_b")
+	require.Contains(t, h.look(), "ses_b")
+	h.complete(true)
+}
+
+func TestWhileTheLooksFailTheLastAnswerStands(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord("ses_open")
+	h.putRecord("ses_back", closed, kept)
+	h.run()
+	complete := h.Measure().Complete
+	h.fails(down)
+	for range 2 {
+		require.Empty(t, h.look())
+		h.sides(map[string]sessionpath.Side{"ses_open": sessionpath.NotOld, "ses_back": sessionpath.Old, "ses_none": sessionpath.NotKnown})
+		require.Equal(t, sessionpath.Answer{Side: sessionpath.Old, Unread: true}, h.Last("ses_none", moved("legacy", 0)))
+		require.Equal(t, sessionpath.Answer{Side: sessionpath.Old, Unread: true}, h.Last("ses_none", noToken), "it had one whole scan")
+		require.Equal(t, complete, h.Measure().Complete)
+	}
+	require.Equal(t, 1, h.lines("cannot be read"), h.log)
+	h.fails(nil)
+	h.look()
+	h.complete(true)
+	h.sides(map[string]sessionpath.Side{"ses_none": sessionpath.Old})
+	require.Equal(t, 2, h.lines("every record"), h.log)
+}
+
+func TestAStoreThatWasNeverReadServesAsBefore(t *testing.T) {
+	for name, row := range map[string]struct {
+		prepare  func(h *hub)
+		side     sessionpath.Side
+		noBucket bool
+	}{
+		"no bucket":   {func(*hub) {}, sessionpath.Old, true},
+		"no right":    {func(h *hub) { h.makeBucket("one"); h.fails(denied) }, sessionpath.Old, false},
+		"no answer":   {func(h *hub) { h.makeBucket("one"); h.fails(down) }, sessionpath.NotKnown, false},
+		"no complete": {func(h *hub) { h.makeBucket(""); h.putRecord("ses_a") }, sessionpath.NotKnown, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHub(t)
+			row.prepare(h)
+			h.run()
+			for range 2 {
+				h.sides(map[string]sessionpath.Side{session: row.side})
+				m := h.Measure()
+				require.True(t, m.Complete.IsZero())
+				require.Equal(t, row.noBucket, m.NoBucket)
+				h.look()
+			}
+		})
+	}
+}
+
+func TestEachLookHandsOverTheSessionsWhoseConsumerMayGo(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord("ses_a", deletes)
+	h.putRecord("ses_b")
+	h.run()
+	require.Subset(t, h.changed(), []string{"ses_a", "ses_b"})
+	require.Equal(t, []string{"ses_a"}, h.look())
+	h.fails(down)
+	require.Equal(t, []string{"ses_a"}, h.look())
+	h.fails(nil)
+	h.putRecord("ses_a", closed, went(native.SideNative, morning))
+	h.look()
+	require.Empty(t, h.look())
+}
+
+func TestTheMeasurementsOfMoves(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord("ses_closed", closed, went(native.SideNative, morning))
+	h.run()
+	started := h.Measure().Started
+	require.Equal(t, sessionpath.Measurements{Started: started, Complete: started}, h.Measure())
+
+	h.put("ses_damaged", []byte("{"))
+	h.look()
+	stream, err := h.js.Stream(h.ctx, bucket)
+	require.NoError(t, err)
+	stored, err := stream.GetLastMsgForSubject(h.ctx, keys+"ses_damaged")
+	require.NoError(t, err)
+	require.WithinDuration(t, stored.Time, h.Measure().Oldest, 0, "the stored time of a record that does not decode")
+
+	h.putRecord("ses_open", func(r *native.Transfer) { r.OpenedAt = morning.Add(time.Hour) })
+	h.putRecord("ses_opened_first")
+	h.putRecord("ses_back", closed, went(native.SideLegacy, morning.Add(2*time.Hour)), kept)
+	h.putRecord("ses_back_first", closed, went(native.SideLegacy, morning), kept)
+	h.look()
+	require.WithinDuration(t, morning, h.Measure().Oldest, 0)
+	require.WithinDuration(t, morning.Add(2*time.Hour), h.Measure().WentBack, 0)
+
+	h.putRecord("ses_opened_first", closed, kept)
+	h.look()
+	require.WithinDuration(t, morning.Add(time.Hour), h.Measure().Oldest, 0)
+}
+
+func TestAListenerForgetsWhatAProgramNamedADayAgo(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.run()
+	require.Equal(t, sessionpath.NotOld, h.Last(session, moved("native", 1)).Side)
+	h.lookAfter(23 * time.Hour)
+	h.sides(map[string]sessionpath.Side{session: sessionpath.NotOld})
+	h.lookAfter(2 * time.Hour)
+	h.sides(map[string]sessionpath.Side{session: sessionpath.Old})
+}

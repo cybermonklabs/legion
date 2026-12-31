@@ -1,0 +1,178 @@
+package sessionpath_test
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/sessionpath"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func path(name string) *sessionpath.Told { return &sessionpath.Told{Path: name} }
+
+func moved(name string, times int64) *sessionpath.Told {
+	return &sessionpath.Told{Path: name, Moved: &times}
+}
+
+func tryAgain(told *sessionpath.Told) *sessionpath.Told {
+	told.TryAgain = true
+	return told
+}
+
+var (
+	noRequest *sessionpath.Told
+	noToken   = path("")
+	unknown   = tryAgain(path("unknown"))
+	oldOnly   = &sessionpath.Told{Path: "unknown", TryAgain: true, OldOnly: true}
+)
+
+var sideNames = map[sessionpath.Side]string{sessionpath.NotKnown: "not known", sessionpath.Old: "old", sessionpath.NotOld: "not old"}
+
+type asked struct {
+	name string
+	told *sessionpath.Told
+}
+
+// everyRequest is each kind of what a request can say about the stored path.
+func everyRequest() []asked {
+	return []asked{
+		{"no request at hand", noRequest},
+		{"no token, or a sign-in without paths", noToken},
+		{"legacy, never moved", moved("legacy", 0)},
+		{"legacy, moved twice", moved("legacy", 2)},
+		{"legacy from an older sign-in", path("legacy")},
+		{"none, never moved", moved("none", 0)},
+		{"none from an older sign-in", path("none")},
+		{"none, try again", tryAgain(moved("none", 0))},
+		{"legacy, try again", tryAgain(moved("legacy", 0))},
+		{"native, moved once", moved("native", 1)},
+		{"native, never moved", moved("native", 0)},
+		{"native from an older sign-in", path("native")},
+		{"ended", moved("ended", 3)},
+		{"unknown", unknown},
+		{"unknown, no session can be on the new path", oldOnly},
+		{"a path of a later release", moved("sideways", 0)},
+	}
+}
+
+func decided(t *testing.T, read sessionpath.Read, seen sessionpath.Seen, want map[string]sessionpath.Side, otherwise sessionpath.Side) {
+	t.Helper()
+	named := map[string]bool{}
+	for _, request := range everyRequest() {
+		named[request.name] = true
+		side, listed := want[request.name]
+		if !listed {
+			side = otherwise
+		}
+		require.Equal(t, sideNames[side], sideNames[sessionpath.Decide(read, request.told, seen)], "%s, %+v, %+v", request.name, read, seen)
+	}
+	for name := range want {
+		require.True(t, named[name], "no request is named %q", name)
+	}
+}
+
+var (
+	answered = sessionpath.Seen{Answered: true, Whole: true}
+	recorded = sessionpath.Seen{Answered: true, Whole: true, Record: true}
+)
+
+func TestTheRecordComesBeforeTheStoredPath(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		read sessionpath.Read
+		side sessionpath.Side
+	}{
+		{"a record that says unknown", sessionpath.Read{Found: sessionpath.SaysUnknown}, sessionpath.NotKnown},
+		{"an open record of a first move", sessionpath.Read{Found: sessionpath.Recorded, Open: true}, sessionpath.NotOld},
+		{"an open record after the change", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Change: native.SideNative}, sessionpath.NotOld},
+		{"an open record whose way back has made its first step", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Change: native.SideLegacy}, sessionpath.NotOld},
+		{"an open record that permits the delete", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Delete: true, Change: native.SideNative}, sessionpath.NotOld},
+		{"a closed record on the new side", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideNative}, sessionpath.NotOld},
+		{"a closed record that went back", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideLegacy, Kept: true}, sessionpath.Old},
+	} {
+		t.Run(row.name, func(t *testing.T) { decided(t, row.read, recorded, nil, row.side) })
+	}
+}
+
+func TestWithoutARecordedChangeTheStoredPathDecides(t *testing.T) {
+	served := map[string]sessionpath.Side{
+		"no request at hand":                         sessionpath.Old,
+		"no token, or a sign-in without paths":       sessionpath.Old,
+		"legacy, never moved":                        sessionpath.Old,
+		"legacy from an older sign-in":               sessionpath.Old,
+		"none, never moved":                          sessionpath.Old,
+		"none from an older sign-in":                 sessionpath.Old,
+		"native, moved once":                         sessionpath.NotOld,
+		"native, never moved":                        sessionpath.NotOld,
+		"native from an older sign-in":               sessionpath.NotOld,
+		"ended":                                      sessionpath.NotOld,
+		"unknown, no session can be on the new path": sessionpath.Old,
+	}
+	for _, row := range []struct {
+		name string
+		read sessionpath.Read
+		seen sessionpath.Seen
+	}{
+		{"no record", sessionpath.Read{Found: sessionpath.NoRecord}, answered},
+		{"a move that was given up", sessionpath.Read{Found: sessionpath.Recorded, Kept: true}, recorded},
+		{"the right or the bucket is missing from the start", sessionpath.Read{Found: sessionpath.NoStore}, sessionpath.Seen{}},
+	} {
+		t.Run(row.name, func(t *testing.T) { decided(t, row.read, row.seen, served, sessionpath.NotKnown) })
+	}
+	t.Run("the session's program named another path since", func(t *testing.T) {
+		elsewhere := answered
+		elsewhere.Elsewhere = true
+		require.Equal(t, sessionpath.NotOld, sessionpath.Decide(sessionpath.Read{Found: sessionpath.NoRecord}, nil, elsewhere))
+		require.Equal(t, sessionpath.Old, sessionpath.Decide(sessionpath.Read{Found: sessionpath.NoRecord}, moved("legacy", 0), elsewhere))
+	})
+}
+
+func TestAnUnreadRecordServesOnlyASessionThatNeverMoved(t *testing.T) {
+	byNumber := map[string]sessionpath.Side{
+		"legacy, never moved": sessionpath.Old,
+		"none, never moved":   sessionpath.Old,
+	}
+	byTheScan := map[string]sessionpath.Side{
+		"legacy, never moved":                        sessionpath.Old,
+		"none, never moved":                          sessionpath.Old,
+		"no token, or a sign-in without paths":       sessionpath.Old,
+		"legacy from an older sign-in":               sessionpath.Old,
+		"none from an older sign-in":                 sessionpath.Old,
+		"unknown, no session can be on the new path": sessionpath.Old,
+	}
+	for _, row := range []struct {
+		name string
+		seen sessionpath.Seen
+		want map[string]sessionpath.Side
+	}{
+		{"before the first good read", sessionpath.Seen{}, byNumber},
+		{"without a whole scan", sessionpath.Seen{Answered: true}, byNumber},
+		{"after a whole scan", answered, byTheScan},
+		{"without a whole scan, a record seen", sessionpath.Seen{Answered: true, Record: true}, nil},
+		{"after a whole scan, a record seen", recorded, nil},
+	} {
+		for _, read := range []sessionpath.Read{{Found: sessionpath.Unread}, {Found: sessionpath.NoStore}} {
+			if read.Found == sessionpath.NoStore && !row.seen.Answered {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s, found %d", row.name, read.Found), func(t *testing.T) {
+				decided(t, read, row.seen, row.want, sessionpath.NotKnown)
+			})
+		}
+	}
+}
+
+func TestNotTheOldSideStaysWhileNothingElseIsKnown(t *testing.T) {
+	for _, read := range []sessionpath.Read{{Found: sessionpath.Unread}, {Found: sessionpath.SaysUnknown}, {Found: sessionpath.NoStore}} {
+		stopped := recorded
+		stopped.Last = sessionpath.NotOld
+		decided(t, read, stopped, nil, sessionpath.NotOld)
+		served := recorded
+		served.Last = sessionpath.Old
+		decided(t, read, served, nil, sessionpath.NotKnown)
+	}
+	gaveUp := sessionpath.Read{Found: sessionpath.Recorded, Kept: true}
+	require.Equal(t, sessionpath.Old, sessionpath.Decide(gaveUp, nil, sessionpath.Seen{Last: sessionpath.NotOld, Record: true}))
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -103,12 +104,12 @@ func (r ownReplyRequests) RequestWithContext(ctx context.Context, subject string
 }
 
 // wholeListRequests refuses a leader's list of subjects that holds fewer than the leader counts. ReadSubject would take
-// such a list for one without the answer.
+// such a list for one without the subject.
 type wholeListRequests struct{ ownReplyRequests }
 
 func (r wholeListRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	answer, err := r.ownReplyRequests.RequestWithContext(ctx, subject, data)
-	if err != nil || subject != jsAPI("STREAM.INFO", privacyAnswerStream) {
+	if err != nil || !strings.HasPrefix(subject, jsAPI("STREAM.INFO", "")) {
 		return answer, err
 	}
 	page, err := decodeSubjectsPage(answer.Data)

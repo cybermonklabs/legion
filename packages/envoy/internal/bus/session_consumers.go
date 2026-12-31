@@ -93,7 +93,7 @@ var ErrSessionConsumerNotFound = errors.New("bus: no session consumer")
 
 var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be named after")
 
-var ErrNoStreamID = fmt.Errorf("bus: %s carries no %s metadata", Stream, StreamIDMetadataKey)
+var ErrNoStreamID = errors.New("bus: the stream carries no " + StreamIDMetadataKey + " metadata")
 
 func SessionConsumerName(sessionID string) (string, bool) {
 	if !consumerNameToken(sessionID) {

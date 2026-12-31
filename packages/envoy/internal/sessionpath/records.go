@@ -1,0 +1,245 @@
+package sessionpath
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	recordStream  = "KV_" + native.TransfersBucket
+	recordSubject = "$KV." + native.TransfersBucket + "."
+	reader        = "session-path"
+
+	askLimit       = 2 * time.Second
+	elsewhereLimit = 24 * time.Hour
+)
+
+// Answer is what the listener goes by for one act. Unread says that Side comes from the proof that the
+// session never moved, and not from a record. NoPlace says that the last move ended on the old side and
+// that nobody knows the session's place. Delete says that the session's open record permits the delete
+// of the old consumer.
+type Answer struct {
+	Side    Side
+	Unread  bool
+	NoPlace bool
+	Delete  bool
+}
+
+// Options are what New makes a Records with. API reads the bucket of the records (bus.TransferReads).
+type Options struct {
+	API    bus.JetStreamAPI
+	Clock  clock.Clock
+	Logger *slog.Logger
+}
+
+// Records is what one listener knows of the records of sessions' moves. It keeps no record's topics, since
+// those of all records would not fit in its memory.
+//
+// After a restore a newer record can have a lower sequence than an older one. So Records compares
+// sequences only within one pass, which is a scan from the beginning and all that follows it.
+type Records struct {
+	api     bus.JetStreamAPI
+	clock   clock.Clock
+	logger  *slog.Logger
+	started time.Time
+	scan    scan
+
+	mu              sync.Mutex
+	sessions        map[string]*known
+	learned, pass   uint64
+	answered, whole bool
+	unlisted        Found
+	complete        time.Time
+	noBucket        bool
+}
+
+type known struct {
+	found
+	last        Side
+	elsewhere   bool
+	heard       time.Time
+	learned, in uint64
+}
+
+type found struct {
+	read            Read
+	record          bool
+	seq             uint64
+	since, wentBack time.Time
+}
+
+// New makes a Records that has read nothing yet.
+func New(o Options) *Records {
+	return &Records{
+		api: o.API, clock: o.Clock, logger: o.Logger, started: o.Clock.Now(),
+		scan: scan{next: 1, missing: map[string]struct{}{}}, sessions: map[string]*known{},
+	}
+}
+
+// Ask reads the session's record at the leader of its stream. It waits for two seconds at most, so that an
+// act with a budget of five can go on by the rule for a record that cannot be read.
+func (r *Records) Ask(ctx context.Context, sessionID string, told *Told) Answer {
+	if _, err := native.TransferKey(sessionID); err != nil {
+		return Answer{Side: Decide(Read{Found: NoRecord}, told, Seen{})}
+	}
+	r.mu.Lock()
+	learned, pass := r.learned, r.pass
+	r.mu.Unlock()
+
+	ctx, cancel := clock.WithShownTimeout(r.clock, ctx, askLimit)
+	defer cancel()
+	got, err := r.readOne(ctx, sessionID)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil {
+		return r.answer(sessionID, told, Read{Found: failure(err)})
+	}
+	r.answered = true
+	if held := r.sessions[sessionID]; held != nil && held.learned > learned && held.seq > got.seq {
+		return r.answer(sessionID, told, held.read)
+	}
+	if pass == r.pass {
+		r.take(sessionID, got)
+	}
+	return r.answer(sessionID, told, got.read)
+}
+
+// Last answers from memory and never waits. The last read of the session's record stands while the scan
+// fails.
+func (r *Records) Last(sessionID string, told *Told) Answer {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if held := r.sessions[sessionID]; held != nil && held.record {
+		return r.answer(sessionID, told, held.read)
+	}
+	return r.answer(sessionID, told, Read{Found: r.unlisted})
+}
+
+func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
+	held := r.sessions[sessionID]
+	if held == nil {
+		held = &known{}
+	}
+	seen := Seen{Last: held.last, Elsewhere: held.elsewhere, Record: held.record, Whole: r.whole, Answered: r.answered}
+	side := Decide(read, told, seen)
+	read = read.after(seen)
+	if side != NotKnown {
+		held.last = side
+	}
+	if told != nil {
+		held.heard = r.clock.Now()
+		held.elsewhere = side != Old && (held.elsewhere || side == NotOld && read.noChange())
+	}
+	if held.record || held.elsewhere {
+		r.sessions[sessionID] = held
+	} else {
+		delete(r.sessions, sessionID)
+	}
+	return Answer{
+		Side:    side,
+		Unread:  side == Old && read.Found != NoRecord && read.Found != Recorded,
+		NoPlace: side == Old && read.Found == Recorded && !read.Kept,
+		Delete:  read.Delete,
+	}
+}
+
+func (r *Records) take(sessionID string, got found) {
+	held := r.sessions[sessionID]
+	if !got.record && (held == nil || !held.record) {
+		return
+	}
+	if held == nil {
+		held = &known{}
+		r.sessions[sessionID] = held
+	}
+	got.record = true
+	r.learned++
+	changed := !held.record || held.seq != got.seq || held.read != got.read
+	held.found, held.in, held.learned = got, r.pass, r.learned
+	if !changed {
+		return
+	}
+	held.elsewhere = false
+	if side := Decide(got.read, nil, Seen{Answered: true, Record: true}); side != NotKnown {
+		held.last = side
+	}
+	if state, unsettled := got.unsettled(); unsettled {
+		r.logger.Info("the record of a session's moves holds the session back", "session", sessionID, "record", state, "since", got.since)
+	}
+}
+
+func (f found) notReturned() bool { return f.record && f.seq == 0 }
+
+func (f found) unsettled() (state string, yes bool) {
+	switch {
+	case f.notReturned():
+		return "listed and not returned", true
+	case f.read.Found == Unread:
+		return "damaged", true
+	case f.read.Found == SaysUnknown:
+		return "unknown", true
+	}
+	return "open", f.read.Open
+}
+
+func (r *Records) readOne(ctx context.Context, sessionID string) (found, error) {
+	stored, err := bus.LastValue(ctx, r.api, recordStream, recordSubject+sessionID, reader)
+	if errors.Is(err, bus.ErrUnreadableSubject) {
+		return found{record: true}, nil
+	}
+	if err != nil {
+		return found{}, err
+	}
+	return foundIn(sessionID, stored), nil
+}
+
+func foundIn(sessionID string, stored bus.StreamValue) found {
+	if stored.Seq == 0 || stored.Marker {
+		return found{read: Read{Found: NoRecord}, record: stored.Marker, seq: stored.Seq}
+	}
+	got := found{record: true, seq: stored.Seq, since: stored.Stored}
+	record, err := native.DecodeTransfer(stored.Data)
+	if err != nil || record.SessionID != sessionID {
+		return got
+	}
+	if record.State == native.TransferUnknown {
+		got.read.Found = SaysUnknown
+		return got
+	}
+	got.read = Read{Found: Recorded, Open: record.State == native.TransferOpen, Delete: record.Delete, Kept: record.Kept}
+	switch {
+	case !got.read.Open:
+		got.since = time.Time{}
+	case record.OpenedAt.Before(got.since):
+		got.since = record.OpenedAt
+	}
+	if change := record.Change; change != nil {
+		got.read.Change = change.Side
+		if change.Side == native.SideLegacy {
+			got.wentBack = change.At
+		}
+	}
+	return got
+}
+
+func failure(err error) Found {
+	if errors.Is(err, bus.ErrPublishDenied) || noBucket(err) {
+		return NoStore
+	}
+	return Unread
+}
+
+func noBucket(err error) bool {
+	var refusal *jetstream.APIError
+	return errors.As(err, &refusal) && refusal.ErrorCode == jetstream.JSErrCodeStreamNotFound
+}
