@@ -2912,6 +2912,7 @@ writes again, and a delete or a claim is conditional on the revision it read
 and `Delete` say why each is safe).
 Two writes of a registration are outside that budget.
 Its known-session record write has a bound of its own of one second, so it ends within 4.5 s (`knownRecordWriteTimeout`, `answerRegistration`).
+The last check that the registration's admission still stands, a read of the bucket's leader, has one second of its own too, and ends within the same 4.5 s on the unchanged path and on the full one (`leaderHoldsAdmissionWithinBound`).
 The put of its presence record comes last, with 400 ms of its own that end 4.75 s after the registration began at the latest (`presenceCallTimeout`, `presenceWriteAfterBudget`), so a registration answers within 4.75 s.
 The delete of a stopped process's presence record is outside the budget too, with the same 400 ms of its own (`presenceWriter.stopped`).
 Two gaps can add to each: each read of the connection's state made once a bound has ended can add up to 100 ms (`ConnLockWait`), and a send or subscribe that meets a handshake begun just after its read waits for that attempt.

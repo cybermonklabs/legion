@@ -3811,6 +3811,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			refusals.writeJSON(w, r, refusal.Reason, refusal.status, answer)
 		}
+		final := budgetEnds.Add(knownRecordWriteBound())
 		registered, refusal, err := d.registerUnchanged(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice)
 		unchanged = registered.unchanged
 		if refusal != nil {
@@ -3832,8 +3833,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				answerOutage(rule, unjudgedRoles(renewal))
 				return
 			}
-			if leaderHoldsAdmissionWithinBound(r.Context(), d, body.SessionID, admission) {
-				told := d.tellExpiry(r.Context(), budgetEnds.Add(knownRecordWriteBound()), body, registered.delivery, &answer, logger)
+			if leaderHoldsAdmissionWithinBound(d, r, body.SessionID, admission, final) {
+				told := d.tellExpiry(r.Context(), final, body, registered.delivery, &answer, logger)
 				d.presence.registered(r.Context(), present, budgetEnds)
 				logRegistration(logger, body, true)
 				logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
@@ -3904,9 +3905,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if registered.wroteRow {
 			admission = admission.WroteRow()
 		}
-		admissionCtx, cancelAdmission := boundedUntil(d, r, knownRecordWriteBound(), budgetEnds.Add(knownRecordWriteBound()))
-		admissionAfterRow := leaderHoldsAdmissionWithinBound(admissionCtx, d, record.SessionID, admission)
-		cancelAdmission()
+		admissionAfterRow := leaderHoldsAdmissionWithinBound(d, r, record.SessionID, admission, final)
 		record.Expiry = d.consumers.registeredExpiry(body, registered.delivery)
 		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, admissionAfterRow, record, present, answer, registered.delivery, proof, &body, notice, move, logger)
 		accepted = stored
@@ -3994,8 +3993,8 @@ func requestBoundAtLeast(bound time.Duration) time.Duration {
 	return max(bound, sendRequestBound(bound))
 }
 
-func leaderHoldsAdmissionWithinBound(ctx context.Context, d *listenerDeps, sessionID string, admission session.Admission) bool {
-	bounded, cancel := clock.WithShownTimeout(d.clk(), ctx, knownRecordWriteBound())
+func leaderHoldsAdmissionWithinBound(d *listenerDeps, r *http.Request, sessionID string, admission session.Admission, final time.Time) bool {
+	bounded, cancel := boundedUntil(d, r, knownRecordWriteBound(), final)
 	defer cancel()
 	return d.known.LeaderHoldsAdmission(bounded, sessionID, admission)
 }
