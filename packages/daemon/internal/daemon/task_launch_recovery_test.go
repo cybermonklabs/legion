@@ -20,7 +20,7 @@ func TestTaskLaunchBootAdoptsTheProcessWhoseLocatorWasNotRecorded(t *testing.T) 
 		values ($1, 'LEGION', $1, 'Recover an existing worker', 'testing', 1, 'in_progress', 'A', 1)`, issue); err != nil {
 		t.Fatal(err)
 	}
-	lifecycle, err := st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestTaskLaunchBootAdoptsTheProcessWhoseLocatorWasNotRecorded(t *testing.T) 
 		t.Fatal(err)
 	}
 	const boot = "original-task-process-boot"
-	c := supervise.Claim{Token: token, Project: r.project, Tree: issue, TreeEpoch: lifecycle.Epoch, Issue: issue,
+	c := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue,
 		Role: claim.RoleTester, State: supervise.StateLaunching, Generation: 1, BootTokenHash: supervise.HashBootToken(boot)}
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)

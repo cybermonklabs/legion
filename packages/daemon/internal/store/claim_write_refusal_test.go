@@ -68,9 +68,6 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a generation no bigint holds", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Generation = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
-		{"a tree epoch no bigint holds", func() error {
-			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.TreeEpoch = math.MaxUint64 })))
-		}, supervise.RuleBigintFit},
 		{"a serving generation no bigint holds", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ServingGeneration = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},

@@ -30,7 +30,16 @@ import (
 
 var _ supervise.Store = (*Store)(nil)
 
-const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
+const claimColumnsHead = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, `
+
+// A claim that holds no operator_tree, as each claim of an earlier release does, joined its tree
+// under the tree's current authority.
+const (
+	claimOperatorTree             = `coalesce(c.operator_tree, (select l.authority = 'operator' from tree_lifecycles l where l.project = c.project and l.tree = c.tree), false)`
+	claimOperatorTreeBeforeColumn = `coalesce((select l.authority = 'operator' from tree_lifecycles l where l.project = c.project and l.tree = c.tree), false)`
+)
+
+const claimColumnsTail = `, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
@@ -70,7 +79,9 @@ const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.iss
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
-const claimColumns = claimColumnsBeforeBootRelaunch + `, c.boot_relaunch_owed`
+const claimColumnsBeforeBootRelaunch = claimColumnsHead + claimOperatorTreeBeforeColumn + claimColumnsTail
+
+const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed`
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
@@ -305,7 +316,6 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		value uint64
 	}{
 		{"generation", c.Generation},
-		{"tree epoch", c.TreeEpoch},
 		{"serving generation", c.ServingGeneration},
 		{"handshake's generation", c.Handshake.Generation},
 		{"generation of its resume by Oh My Pi's own lookup", c.AgentResumeGeneration},
@@ -416,7 +426,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	var over bool
 	err = tx.QueryRow(ctx, `with launched as (insert into claim_launches (claim, generation, role_profile)
 		select $1::text, $6::bigint, nullif($87::text, '') where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
-		insert into claims (token, project, tree, issue, role, generation, tree_epoch,
+		insert into claims (token, project, tree, issue, role, generation, operator_tree,
 		session, session_file, locator, state, failure, launch_failures, deaths, prompt_failures, prompt_retires,
 		boot_token_hash, capability_hash, uncertain_streak, last_start_row,
 		serving_generation, given_entry, served_entry, agent_secrets_enrollment, agent_secrets_enrollment_incarnation,
@@ -455,7 +465,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		project = case when claims.project = excluded.project then claims.project else excluded.project end,
 		tree = case when claims.tree = excluded.tree then claims.tree else excluded.tree end,
 		issue = case when claims.issue = excluded.issue then claims.issue else excluded.issue end,
-		role = excluded.role, generation = excluded.generation, tree_epoch = excluded.tree_epoch,
+		role = excluded.role, generation = excluded.generation, operator_tree = excluded.operator_tree,
 		session = case when claims.session = excluded.session then claims.session else excluded.session end,
 		session_file = excluded.session_file,
 		locator = excluded.locator, state = excluded.state, failure = excluded.failure,
@@ -600,7 +610,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 			then null else claims.activity_next_reminder_at end,
 		updated_at = now()
 		returning claims.over`,
-		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), int64(c.TreeEpoch),
+		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.OperatorTree,
 		c.Session, c.SessionFile, locator, string(c.State), c.Failure,
 		c.Budgets.LaunchFailures, c.Budgets.Deaths, c.Budgets.PromptFailures, c.Budgets.PromptRetires,
 		c.BootTokenHash, c.CapabilityHash, c.UncertainStreak, c.LastStartRow, int64(c.ServingGeneration), c.GivenEntry, c.ServedEntry,
@@ -1378,7 +1388,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		token, role, state                                   string
 		cause, pendingCause                                  string
 		failedAt                                             *time.Time
-		generation, treeEpoch                                int64
+		generation                                           int64
 		agentResumeGeneration                                int64
 		reviewLaunchGeneration                               int64
 		locator                                              []byte
@@ -1458,7 +1468,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		wakePlace, answeredModel                             []byte
 		terminalCapabilityGeneration                         int64
 	)
-	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
+	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &c.OperatorTree, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
 		&state, &c.Failure, &c.PodEnd, &cause, &failedAt, &pendingCause, &c.LeakCheckCause,
 		&c.Budgets.LaunchFailures, &c.Budgets.Deaths, &c.Budgets.PromptFailures,
@@ -1532,7 +1542,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), supervise.ClaimState(state)
 	c.FailureCause, c.PendingCause = supervise.FailureCause(cause), supervise.FailureCause(pendingCause)
 	c.FailedAt = orZero(failedAt)
-	c.Generation, c.TreeEpoch, c.ServingGeneration = uint64(generation), uint64(treeEpoch), uint64(servingGeneration)
+	c.Generation, c.ServingGeneration = uint64(generation), uint64(servingGeneration)
 	c.AgentResumeGeneration = uint64(agentResumeGeneration)
 	c.CompletedPhase.Generation, c.CompletedPhase.Phase = uint64(completedGeneration), phase.Phase(completedPhase)
 	c.ReviewLaunchGeneration = uint64(reviewLaunchGeneration)

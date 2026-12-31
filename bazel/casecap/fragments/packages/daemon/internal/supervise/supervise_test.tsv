@@ -440,7 +440,6 @@
 ["TestARetryWhoseTakeBackWriteFailedKeepsItsID"]	300
 ["TestAReviewTaskLeavesTheWorkingCopyUnchanged"]	300
 ["TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget"]	300
-["TestARevivedClaimBindsTheTreesOpenEpochBeforeItLaunches"]	300
 ["TestARevocationTheBrokerRefusesIsNotRetried"]	300
 ["TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled"]	300
 ["TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled"]	300

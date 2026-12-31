@@ -48,7 +48,7 @@ func seedProjectClaim(t *testing.T, st *Store, project, issue string, role claim
 		tree = "LEGION-208"
 	}
 	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: project, Tree: tree, Issue: issue,
-		Role: role, TreeEpoch: 1, Generation: 1, Session: "ses-" + string(token), State: state}); err != nil {
+		Role: role, Generation: 1, Session: "ses-" + string(token), State: state}); err != nil {
 		t.Fatalf("seed the claim %s: %v", token, err)
 	}
 	return token
