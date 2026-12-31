@@ -73,22 +73,21 @@ func Claim(in ClaimInput) ClaimDecision {
 
 func (in ClaimInput) replaces(h *Holder) bool {
 	return h != nil && h.Session == in.Ask.PreviousSessionID && h.Session != in.By.Session &&
-		h.Principal == in.claimant() && in.By.Principal != ""
-}
-
-func (in ClaimInput) claimant() string {
-	if in.By.Principal == "" || !in.By.Ceiling.Known {
-		return in.By.Principal
-	}
-	return digestOf(sha256.New(), append([]string{"envoy-role-claimant-v1", in.By.Principal}, in.By.Ceiling.Projects...)...)
+		in.By.Principal != "" && h.Principal == in.principal()
 }
 
 // principal is the caller's. A claim that names nobody leaves the one that its session had for the role.
 func (in ClaimInput) principal() string {
-	if h := in.Named(); in.By.Principal == "" && h != nil && h.Session == in.By.Session {
-		return h.Principal
+	if in.By.Principal == "" {
+		if h := in.Named(); h != nil && h.Session == in.By.Session {
+			return h.Principal
+		}
+		return ""
 	}
-	return in.claimant()
+	if !in.By.Ceiling.Known {
+		return in.By.Principal
+	}
+	return digestOf(sha256.New(), append([]string{"envoy-role-claimant-v1", in.By.Principal}, in.By.Ceiling.Projects...)...)
 }
 
 func (in ClaimInput) goesOn(h Holder) bool {
