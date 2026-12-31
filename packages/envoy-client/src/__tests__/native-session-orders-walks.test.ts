@@ -303,6 +303,18 @@ const orders = [
     order:
       "a copy is stored, and its live copy is late → a copy comes live → mail is answered by another copy of the service → a late live copy comes with a damaged header → mail is answered from behind",
   },
+  {
+    name: "a gap that the save of a list has told holds no live copy back once the host puts it off",
+    start: "a refused read whose mail has all come",
+    order:
+      "the host changes another topic → the newest list in both are restored → another program follows a topic → list is answered late → an older mail is answered → list gets its late answer → the host puts off the oldest",
+  },
+  {
+    name: "a read asks once more which mailbox stands, where the host puts off a second message while the first such read is out",
+    start: "a refusal beside a mailbox that came and went",
+    order:
+      "a copy comes live → the host puts off the oldest → refuse is answered by another copy of the service → the host puts off the oldest",
+  },
 ];
 
 for (const { name, start, order } of orders) {
