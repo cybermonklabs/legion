@@ -1,0 +1,15 @@
+# nats-kept-role-move-left-out: the tool that moves role groups is denied the kept role messages that it carries over.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestLoginLevelRecordNewest
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -92,7 +92,7 @@
+ 		family(bus.KeptDaemonPrefix+">", writerRoleStorage, writerRoleMove),
+ 		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleMove),
+ 		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
+-		listenerWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
++		listenerWritten(bus.KeptTopicPrefix + "role.>"),
+ 		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),
+ 		listenerWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
+ 		listenerWritten(bus.KeptRoleForSubjects(">")),
