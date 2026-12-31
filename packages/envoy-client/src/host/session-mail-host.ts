@@ -199,6 +199,7 @@ export interface SessionMailHarness {
     result: DeliveryReplyArgs,
     client: DispatchClientOptions
   ): Promise<void>;
+  readonly knowsHandOver?: ((identity: HandledIdentity) => boolean) | undefined;
   mayHaveSeen(identity: HandledIdentity): Promise<boolean>;
   stillHandling(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
   wasRead(row: RowReference): Promise<boolean>;
@@ -1259,7 +1260,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         .findRepeat(earlier.binding, there, now())
         .catch(() => undefined);
       if (row?.kind === "found" && row.seenAt !== undefined) return "shown";
-      const wasBegun = earlier.view.handOvers.some((held) => isSameMessage(held, there));
+      const wasBegun =
+        harness.knowsHandOver?.(identity) !== true &&
+        earlier.view.handOvers.some((held) => isSameMessage(held, there));
       if (row?.kind !== "absent" || wasBegun) fate = "not-known";
     }
     return fate;
@@ -1305,11 +1308,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       (mail.givenAt === undefined &&
         (isOutsideRecord(mail) ||
           mail.isMarkedRepeat ||
-          handOvers.some((begun) =>
-            identity.person === undefined
-              ? isSameMessage(begun, identity)
-              : isSameAttempt(begun, identity)
-          ) ||
+          (harness.knowsHandOver?.(identity) !== true &&
+            handOvers.some((begun) =>
+              identity.person === undefined
+                ? isSameMessage(begun, identity)
+                : isSameAttempt(begun, identity)
+            )) ||
           (held.by === undefined && (await bound(harness.mayHaveSeen(identity), signal)))));
     return { ...held, fate, mayHaveBeenSeen };
   };

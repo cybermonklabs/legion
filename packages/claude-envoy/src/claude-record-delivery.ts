@@ -105,6 +105,7 @@ import type {
 } from "./envoy-channel-server"
 import { passedOver } from "./held-elsewhere"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
+import { ModRequestGoneError } from "./mod-link"
 import { type MessageEnd, MessageStopped, SHOW_TIMEOUT_MS } from "./mod-session"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
@@ -1323,7 +1324,7 @@ export function createClaudeRecordDelivery(
         }
       }
 
-      const writeCard = async (admit: () => void): Promise<ConfirmedOutcome> => {
+      const giveCard = async (admit: () => void): Promise<ConfirmedOutcome> => {
         const whole =
           input.dispatch === undefined
             ? rendered
@@ -1388,6 +1389,15 @@ export function createClaudeRecordDelivery(
           kind: "conversation",
           shown: true,
           effect: await runtime.row(identity, check, undefined, isHeld),
+        }
+      }
+
+      const writeCard = async (admit: () => void): Promise<ConfirmedOutcome> => {
+        try {
+          return await giveCard(admit)
+        } catch (error) {
+          if (error instanceof ModRequestGoneError) runtime.mayHaveShown(identity)
+          throw error
         }
       }
 

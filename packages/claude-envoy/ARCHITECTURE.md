@@ -516,8 +516,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - With host records, a Claude Code session saves that it hands a message over before it writes it: a `hand-over` for a card or a side question, the attempt or the row's name for a person's words.
   The next process reads these at its opening.
   Where no record and no row shows how such a message ended, it comes again with a last line that says that it may be a repeat (`openHandOvers` in `src/claude-record-delivery.ts`).
-  The native path asks the same before it shows a person's message (`mayHaveSeen` in `src/claude-mail-harness.ts`).
+  The native path saves and asks the same (`beginCard` and `mayHaveSeen` in `src/claude-mail-harness.ts`).
   A failed write in a process that lives adds no line, since that process knows that the message was not shown.
+  On the native path that holds for a card after a `/clear` too: the harness keeps the cards that it has begun and not shown for every session of the process (`knowsHandOver`).
+  Where the mod that took a message is gone, no one knows whether it showed, so it comes again with the line in the same process as well.
   A Codex session saves a `hand-over` for a side question only, because the records of its takes decide about each card.
   A comparison of a row with a message's words leaves the line out (`spokenWords` in `src/taken-lines.ts`), because Claude Code can still hold the copy without it.
 

@@ -47,9 +47,13 @@ export interface MailHarnessHost {
 export type MailHarness = (host: MailHarnessHost) => SessionMailHarness
 
 export interface MailHarnessWays
-  extends Pick<SessionMailHarness, "carryOut" | "mayHaveSeen" | "stopWords"> {
+  extends Pick<SessionMailHarness, "carryOut" | "knowsHandOver" | "mayHaveSeen" | "stopWords"> {
   readonly card: (message: HostMessage, text: () => Promise<string>) => Placed<DurableEffect>
-  readonly line: (identity: HandledIdentity, text: () => Promise<string>) => Placed<DurableEffect>
+  readonly line: (
+    identity: HandledIdentity,
+    text: () => Promise<string>,
+    message?: HostMessage,
+  ) => Placed<DurableEffect>
 }
 
 export const isCommand = (text: string): boolean => text.startsWith("/")
@@ -68,7 +72,7 @@ export async function attemptShown(
 
 export function createMailHarness(
   host: MailHarnessHost,
-  { card, carryOut, line, mayHaveSeen, stopWords }: MailHarnessWays,
+  { card, carryOut, knowsHandOver, line, mayHaveSeen, stopWords }: MailHarnessWays,
 ): SessionMailHarness {
   const { dispatch, runtime } = host
   const { sessionId } = runtime.binding
@@ -101,7 +105,9 @@ export function createMailHarness(
   return {
     show(message) {
       const text = () => cardText(message)
-      const placed = message.startsTurn ? card(message, text) : line(message.identity, text)
+      const placed = message.startsTurn
+        ? card(message, text)
+        : line(message.identity, text, message)
       listed(message, placed)
       return placed
     },
@@ -147,6 +153,7 @@ export function createMailHarness(
       }
     },
     post: (delivery, result, client) => host.reply(delivery, result, sessionId, client),
+    knowsHandOver,
     mayHaveSeen,
     stillHandling: (identity) => runtime.stillHandling(identity),
     wasRead: async () => true,
