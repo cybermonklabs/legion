@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -786,6 +787,45 @@ func TestAnEditNoticeAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
 	}
 	if edits := humanEdits(t, service.store, document); len(edits) != 1 {
 		t.Errorf("after the next sweep the document has %d notices, want 1", len(edits))
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnEditNoticeThatAnInstallMeetsWhileItsStepWaitsIsSent(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	ctx := context.Background()
+	service, artifactID := newServiceWithEditNoticeInAnHour(t)
+	if tag, err := service.store.Pool.Exec(ctx, `update document_edit_notices set due_at = now() where artifact_id = $1`, artifactID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("let the notice fall due: %v (rows %d)", err, tag.RowsAffected())
+	}
+	holder, err := service.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner("DOC-1"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	type sweep struct {
+		sent int
+		err  error
+	}
+	swept := make(chan sweep, 1)
+	go func() {
+		sent, err := service.sendDueEditNotices(ctx)
+		swept <- sweep{sent, err}
+	}()
+	if got, early := storetest.AwaitWriterInMemory(t, service.store, "the notice's step", swept); early {
+		t.Fatalf("the sweep ended with %+v while a write held the issue", got)
+	}
+	installRespellingSchema(t)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the sweep to end once the issue is free", swept); got.err != nil || got.sent != 1 {
+		t.Errorf("the sweep ended with %d sent, %v; want the notice sent", got.sent, got.err)
+	}
+	if edits := humanEdits(t, service.store, artifactID); len(edits) != 1 {
+		t.Errorf("the document has %d notices, want 1", len(edits))
 	}
 }
 

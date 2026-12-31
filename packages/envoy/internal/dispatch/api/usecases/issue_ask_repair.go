@@ -121,7 +121,7 @@ func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, re
 			unrepaired = append(unrepaired, issues[index:]...)
 			break
 		}
-		repair, err := s.RepairIssueAsksInBackground(ctx, issueKey)
+		repair, err := s.RepairIssueAsksOf(ctx, issueKey, nil)
 		if errors.Is(err, docs.ErrSchemaChangedDuringWrite) {
 			unrepaired = append(unrepaired, issueKey)
 			continue
