@@ -84,6 +84,7 @@ Each concern goes through one module (paths under `web/src/`):
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
   The hold is about that field, so an answer box that goes holds the keys although its document stays.
   What an act of the person led to excuses a loss, never the time at which it came: the focus moved on while the field still took keys, the person went to another page, or an answer was sent and nothing was written after it.
+  An Enter counts as sent until the field says otherwise with an `input` or an `invalid` event, as the link address box does for an address that it refuses.
   Escape and Tab excuse alone what happens to the cursor in the same task, since they can lead out of a text.
   The router gives a page that a person opens a new number in `history.state` and lets a page that corrects its own address keep the old one, which tells the two apart also where a link opens only after a read, so code that writes the address itself passes `history.state` on.
   The hold lasts until the cursor stands in a document's text that takes keys, or the person presses Control+M and then Tab, opens another page or presses the pointer outside the document.
@@ -95,7 +96,7 @@ Each concern goes through one module (paths under `web/src/`):
   Tab alone is typing, as it is in the editor (`packages/proof-editor/ARCHITECTURE.md`), so it is held too.
   A held key reaches no listener and no focused control, going down or coming up, and a field that a script has focused takes no text, paste or composition either.
   The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.
-  `main.tsx` imports it before every other module, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
+  `main.tsx` imports it before every other module but `first-route.ts`, which adds no listener, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
 
 - The line that the first held key shows: `features/doc/HeldKeysLine.tsx`, where the cursor was, or in view where that is not.
   It says whether the text comes back, waits for a click, stays closed or needs a reload, and how the keyboard gets out.
@@ -105,7 +106,23 @@ Each concern goes through one module (paths under `web/src/`):
   The words follow what the editor takes, not that there is one: the text of the Inbox's reading pane takes no keys, but the box of the question that the person was answering does while that question is open, and so does the reply box of the thread that the pane shows, and a document whose edit the server refused takes none until it is built again.
   It asks for a reload only where the page's build is behind the one that is served (`features/doc/build-behind.ts`), because the server admits a page read-only for other reasons too, as to a plan that Legion has taken over.
   A press on the line ends nothing, so that its own Reload is still there when the click comes.
-  `ProofDocument` tells the hold where the cursor stands before each change that takes the text away (`features/doc/left-cursor.ts`), since nothing on the page shows it afterwards.
+
+- The cursor's return: `features/doc/left-cursor.ts`.
+  `ProofDocument` leaves the cursor's place with the hold before each change that takes the text away, and puts the cursor back once the text takes keys, but only while the hold stands, so a person who has gone elsewhere keeps the focus there.
+  A long document takes keys long before it is drawn to its end, so the cursor comes back with the batch of blocks that draws its place, and the line asks for a click as soon as that place is known to be gone.
+  A selected block, selected cells and a selection of everything come back once the last batch is drawn.
+  It comes back only as what it was, else the line asks for a click: the text's own cursor in the text, that of a question's answer box in that box, and that of any other field nowhere, since the next key would replace words that the person had selected for something else.
+  A hidden copy takes no cursor, and none comes back while a modal dialog is open, since the person may be writing in it: it comes back once the last one has closed and has given the focus back, which the page's own dialogs do up to a frame later (`features/doc/after-dialogs.ts`).
+  A document that was opened by the link of a block goes to that block again when it is built again, but not where the cursor has come back or still waits, since the page would scroll away from the person who types.
+  A link that the person follows after that, while the text is still being drawn, leads to its block once the text is drawn to its end.
+  A Control+M that the hold has heard still leads out where the cursor is back before the Tab, because the line asked for both keys.
+  The page scrolls to the returned cursor only where the cursor was in view as it left, so that somebody who had scrolled away to read, then or since, stays at what they read.
+  A reload that the page starts by itself, or that the line's own Reload starts, keeps the hold and the place in `sessionStorage` for the next load of the same address; that load takes them out, so no later one finds them.
+  They are written as the page goes and not as the reload is asked for, because the person types on in the old page until the server answers; `features/shell/save-before-reload.ts` says that a reload is the page's own.
+  The value goes from an older build to a newer one each time, so the load checks its shape and takes one that does not fit for none.
+  The page that loaded may draw no document, as with a row of an issue's page that nobody edits yet, so `features/shell/hear-keys-first.ts` brings the line at the head of the page along where a hold came over a reload, and imports it after the listeners stand, because a module that it named would run before them.
+  Until the page has read nothing for a while and shows no placeholder, or until the longest time for a first load is over (`lib/read-observation.ts`), the document may still come, and the line says so.
+  From then on the page counts as drawn for that load, whatever it reads later, so a press anywhere ends the hold, as the line says.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
@@ -114,6 +131,7 @@ Each concern goes through one module (paths under `web/src/`):
   A keyed write ends with its callbacks, and its press lasts until Dispatch has answered the reads that they start: each read that its `onSuccess`, `onSettled` or `reread` starts before its first `await`, and its `onError` where the write may have been made (`notingReads` in `api/query-client.ts`).
   What counts is the answer to the write's own read, also where it is queued behind an earlier one that a hidden tab or a lost network has paused, or the next answer where it got none: so the control can be pressed again while a late read can still take it away, and the focus is handed on when it does.
   A send of the composer, a change to the kept edits and an answered pick of an issue's field do not go through `useKeyedWrite`, and keep their press the same way through `pressThroughReads`; so do a `useReadBound` hold (`api/read-bound.ts`) and a press on a list of agents (`useListedWrite`), whose read the write store starts.
+  A press that only reads (`useReadPress`) ends with the promise of its read, answered or not.
   A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
   An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
@@ -154,7 +172,7 @@ Each concern goes through one module (paths under `web/src/`):
 ## Page design
 
 - Give each screen one primary element and place the surrounding controls after it.
-  Use `22px`, `15px`, `text-sm` and `text-xs` for type, and space elements in 4px steps.
+  Use `text-xl`, `text-sm` and `text-xs` (20, 14 and 12 px) for type, and space elements in 4px steps.
   Use colour to indicate state.
 
 - Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.
@@ -180,6 +198,11 @@ The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has
 In Bazel, the route budget reads the production bundle and its Vite manifest; the image packages the same files without the manifest.
 The browser tests use a separate bundle that includes their test hooks.
 In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
+
+The first script runs `web/src/first-route.ts` before any other module.
+It starts the opened page's own scripts, and on a Markdown page the Markdown engine's scripts, with the same `import()` calls that the router and the engine make later, so each script downloads once.
+It imports only the pages' loaders (`web/src/route-loaders.ts`) and the engine's loader, not the route table, so it stays near the start of the first script; `web/src/first-route.test.ts` checks that order and those imports.
+Fetch hints in the page were tried in its place and downloaded each page script twice.
 
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
 Its script has no build-specific imports or data, so the same worker runs through a rolling release.

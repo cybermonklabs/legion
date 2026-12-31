@@ -212,19 +212,19 @@ func (r *sharedReads) awaitSecond() error {
 	return err
 }
 
-func (r *sharedReads) readPage(ctx context.Context, own pgx.Tx, words rankedWords) (pgx.Rows, pgx.Tx, error) {
+func (r *sharedReads) join(ctx context.Context, own pgx.Tx) (page pgx.Tx, err error) {
 	if err := r.awaitSecond(); err != nil {
-		return nil, own, err
+		return own, err
 	}
-	unused, page := r.beside, r.pageTx
-	if page == r.beside {
+	unused := r.beside
+	if r.pageTx == r.beside {
 		unused = own
 	}
-	if err := unused.Rollback(context.WithoutCancel(ctx)); err != nil {
-		return nil, page, err
-	}
-	rows, err := r.run(ctx, r.page, words.with(r.documents).encoded(), r.nearest)
-	return rows, page, err
+	return r.pageTx, unused.Rollback(context.WithoutCancel(ctx))
+}
+
+func (r *sharedReads) readPage(ctx context.Context, words rankedWords) (pgx.Rows, error) {
+	return r.run(ctx, r.page, words.with(r.documents).encoded(), r.nearest)
 }
 
 func (r *sharedReads) end(ctx context.Context) {
@@ -278,6 +278,6 @@ func searchAsOfHeldPageQuery(versions store.TextVersions, kinds SearchKinds) str
 `)
 		}
 	}
-	return searchQOpener(searchOwnKeysParam, true) + searchAsOfTextsOfTheWords(versions, kinds) + held.String() +
+	return searchQOpener(searchOwnKeysParam, true) + searchAsOfMeaningTexts(versions, true, kinds) + held.String() +
 		searchAsOfMeaningPage(searchAsOfLiteral(versions), true, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }

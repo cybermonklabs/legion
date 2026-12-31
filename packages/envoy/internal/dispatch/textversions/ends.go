@@ -98,10 +98,10 @@ type endsResult struct {
 	took        time.Duration
 }
 
-func (r *runner) ends(held context.Context, pass *endsPass, until time.Time) (fillFirst bool, err error) {
+func (r *runner) ends(held context.Context, pass *endsPass, safe int64, until time.Time) (fillFirst bool, err error) {
 	f := r.fill
 	for !pass.done {
-		if fillFirst, err := r.restBeforeEnds(held, pass.restUntil, until); fillFirst || err != nil {
+		if fillFirst, err := r.restBeforeEnds(held, pass.restUntil, safe, until); fillFirst || err != nil {
 			return fillFirst, err
 		}
 		if f.pause != nil {
@@ -147,7 +147,7 @@ func (r *runner) ends(held context.Context, pass *endsPass, until time.Time) (fi
 	return false, nil
 }
 
-func (r *runner) restBeforeEnds(held context.Context, rested, until time.Time) (fillFirst bool, err error) {
+func (r *runner) restBeforeEnds(held context.Context, rested time.Time, safe int64, until time.Time) (fillFirst bool, err error) {
 	now := r.fill.clock.Now()
 	wait := rested.Sub(now)
 	if wait <= 0 {
@@ -156,13 +156,11 @@ func (r *runner) restBeforeEnds(held context.Context, rested, until time.Time) (
 	if !until.IsZero() {
 		wait = min(wait, until.Sub(now))
 	}
-	if wait > 0 && !r.await(held, wait, true) {
+	if wait > 0 && !r.await(held, safe, wait, until, true) {
 		return false, held.Err()
 	}
-	select {
-	case <-r.cfg.Events:
+	if r.signalled(held, safe, until) {
 		return true, nil
-	default:
 	}
 	now = r.fill.clock.Now()
 	return now.Before(rested) || !until.IsZero() && !now.Before(until), nil

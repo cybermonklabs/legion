@@ -28,6 +28,13 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	return searchAsOfMatchedTexts(versions, ranksFirst, kinds) + posts + searchAsOfIssues(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds())
 }
 
+func searchAsOfMeaningTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+	if !ranksFirst {
+		return searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
+	}
+	return "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
+}
+
 func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
 	columns := "v.kind, v.id, "
 	if ranksFirst {
@@ -119,7 +126,7 @@ func searchAsOfRankedTexts(cut string, seen int, depth string, kinds SearchKinds
           offset 0) end)`
 	}
 	standing := func(kind, deleted string) string {
-		arm := `  select v.kind, v.id, v.r
+		arm := `  select v.kind, v.id, v.issue_key, null::timestamptz as created_at, v.r
     from text_matched v
    where v.kind = '` + kind + `' and ` + readable(kind) + `
      and ` + matched + ` is not null`
@@ -145,7 +152,7 @@ func searchAsOfRankedTexts(cut string, seen int, depth string, kinds SearchKinds
 	matchedDocuments, standingDocuments, documentBound := "", "", ""
 	if kinds&(1<<searchDocumentKind) == 0 {
 		matchedDocuments = "document_matched as materialized (\n" + searchAsOfMatchedDocuments(cut) + "\n),\n"
-		standingDocuments = "\n  union all\n  select 'document', d.id::text, d.r from document_matched d"
+		standingDocuments = "\n  union all\n  select 'document', d.id::text, d.issue_key, d.created_at, d.r from document_matched d"
 		documentBound = "\n  union all\n" + bound("document")
 	}
 	return matchedDocuments + `text_standing as materialized (
@@ -195,24 +202,76 @@ const searchWordsDepthParam = "$3"
 func searchAsOfWordsQuery(versions store.TextVersions, kinds SearchKinds) string {
 	documents := "'[]'"
 	if kinds&(1<<searchDocumentKind) == 0 {
-		documents = `(select coalesce(json_agg(d), '[]') from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r)`
+		documents = `(select coalesce(json_agg(d), '[]') from document_matched d where d.id::text in (select w.id from text_kept w where w.kind = 'document'))`
 	}
+	cut, seen := searchAsOfLiteral(versions), 9
 	return searchQOpener(5, true) + searchAsOfMatchedTexts(versions, true, kinds) +
-		searchAsOfRankedTexts(searchAsOfLiteral(versions), 9, searchWordsDepthParam, kinds.candidateKinds()) + `
-select (select coalesce(json_agg(w), '[]') from text_standing w),
+		searchAsOfRankedTexts(cut, seen, searchWordsDepthParam, kinds.candidateKinds()) + ",\n" + searchAsOfTiedTexts(cut, seen, searchWordsDepthParam) + `
+select (select coalesce(json_agg(w), '[]') from text_kept w),
        (select coalesce(json_agg(b), '[]') from text_bounds b where b.r is not null),
-       ` + documents + `
+       ` + documents + `,
+       (select coalesce(json_agg(o), '[]') from (
+          select rest.kind, string_agg(rest.id, ' ') as ids
+            from (select v.kind, v.id from text_visible v where v.r < v.bound
+                  union all
+                  select t.kind, t.id from text_tied t where t.place > ` + searchWordsDepthParam + `) rest
+           group by rest.kind) o)
 `
 }
 
-type rankedWords struct{ standing, bounds, documents json.RawMessage }
+func searchAsOfTiedTexts(cut string, seen int, depth string) string {
+	ofPost := func(column string) string {
+		of := func(kind, posts string) string {
+			return ` when '` + kind + `' then (select post.` + column + ` from ` + posts + ` post where post.id = ` + store.CanonicalUUID("t.id") + `)`
+		}
+		return `case t.kind` + of("comment", "public.comments") +
+			of("ask", askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.CreatedAt))) + of("message", "public.messages") + ` end`
+	}
+	return `text_visible as materialized (
+  select w.kind, w.id, w.issue_key, w.created_at, w.r, b.r as bound
+    from text_standing w join text_bounds b on b.kind = w.kind
+   where ` + refs.VisibleEnd(SearchRowKinds, `case w.kind when 'document' then 'artifact' else w.kind end`, "w.id", false, searchParam(seen)) + `
+),
+text_overfull as materialized (
+  select v.kind from text_visible v where v.r >= v.bound group by v.kind having count(*) > ` + depth + `
+),
+text_tied as materialized (
+  select t.kind, t.id,
+         row_number() over (partition by t.kind order by coalesce(i.updated_at, t.created_at, ` + ofPost("created_at") + `) desc, t.id) as place
+    from (
+      select t.issue_key, array_agg(t.kind) as kinds, array_agg(t.id) as ids, array_agg(t.created_at) as created
+        from (select t.kind, t.id, t.created_at, coalesce(t.issue_key, ` + ofPost("issue_key") + `) as issue_key
+                from text_visible t
+               where t.r = t.bound and t.kind in (select o.kind from text_overfull o)) t
+       group by t.issue_key
+    ) of_issue
+    left join lateral (
+      select i.updated_at
+        from public.issues present_issue` + asof.IssueThen("present_issue", cut, "i", "key", "updated_at") + `
+       where present_issue.key = of_issue.issue_key
+    ) i on true
+    cross join lateral unnest(of_issue.kinds, of_issue.ids, of_issue.created) as t(kind, id, created_at)
+   where i.updated_at is not null or t.kind not in ('issue', 'message')
+),
+text_kept as materialized (
+  select v.kind, v.id, v.r
+    from text_visible v
+   where v.r > v.bound or v.r = v.bound and v.kind not in (select o.kind from text_overfull o)
+  union all
+  select t.kind, t.id, b.r
+    from text_tied t join text_bounds b on b.kind = t.kind
+   where t.place <= ` + depth + `
+)`
+}
+
+type rankedWords struct{ standing, bounds, documents, others json.RawMessage }
 
 func (w rankedWords) with(other rankedWords) rankedWords {
-	return rankedWords{joinedJSON(w.standing, other.standing), joinedJSON(w.bounds, other.bounds), joinedJSON(w.documents, other.documents)}
+	return rankedWords{joinedJSON(w.standing, other.standing), joinedJSON(w.bounds, other.bounds), joinedJSON(w.documents, other.documents), joinedJSON(w.others, other.others)}
 }
 
 func (w rankedWords) encoded() json.RawMessage {
-	return slices.Concat([]byte(`{"standing":`), w.standing, []byte(`,"bounds":`), w.bounds, []byte(`,"documents":`), w.documents, []byte(`}`))
+	return slices.Concat([]byte(`{"standing":`), w.standing, []byte(`,"bounds":`), w.bounds, []byte(`,"documents":`), w.documents, []byte(`,"others":`), w.others, []byte(`}`))
 }
 
 func joinedJSON(a, b json.RawMessage) json.RawMessage {
@@ -238,7 +297,7 @@ func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters Sear
 	batch := &pgx.Batch{}
 	batch.Queue(searchWordsMemory)
 	batch.Queue(searchAsOfWordsQuery(*parameters.Versions, kinds), searchAsOfWordsArguments(parameters)...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&words.standing, &words.bounds, &words.documents)
+		return row.Scan(&words.standing, &words.bounds, &words.documents, &words.others)
 	})
 	batch.Queue(searchWordsMemoryReset)
 	err := s.sendInOneTrip(ctx, tx, batch).Close()
@@ -261,9 +320,12 @@ document_matched as materialized (
 text_bounds as materialized (
   select b.kind, b.r from json_to_recordset(` + searchParam(searchWordsParam) + `::json->'bounds') as b(kind text, r real)
 ),
+text_others as materialized (
+  select o.kind, string_to_table(o.ids, ' ') as id from json_to_recordset(` + searchParam(searchWordsParam) + `::json->'others') as o(kind text, ids text)
+),
 `
 
-var searchAsOfStandingIssues = `  select v.kind, v.id, v.r
+var searchAsOfStandingIssues = `  select v.kind, v.id, v.id, null::timestamptz, v.r
     from text_matched v
    where v.kind = 'issue' and not (v.id = any((select q.own_keys from q)::text[]))
      and (case when exists (select from public.issues standing_issue
@@ -289,7 +351,17 @@ func searchAsOfIssues(cut string, ranksFirst bool, kinds SearchKinds) string {
     from public.issues present_issue` + asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "updated_at") + `
    where present_issue.key in (` + keys + `)
 ),
+text_issues_by_key as materialized (
+  select jsonb_object_agg(i.key, jsonb_build_array(i.project_key, i.title, i.status, i.updated_at)) as issues from text_issues i
+),
 `
+}
+
+func searchAsOfIssueOf(row string) string {
+	return `
+    cross join lateral (select (select k.issues from text_issues_by_key k) -> ` + row + `.issue_key as at_cut offset 0) held
+    cross join lateral (select held.at_cut ->> 0 as project_key, held.at_cut ->> 1 as title, held.at_cut ->> 2 as status,
+                               (held.at_cut ->> 3)::timestamptz as updated_at) i`
 }
 
 func searchAsOfLiteral(versions store.TextVersions) string {
@@ -325,34 +397,28 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds SearchKinds) strin
    where i.key = named.key and v.kind = 'issue' and v.id = i.key and ` + searchOneProject.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
      and ` + searchNamedKeyMeets(`v.search @@ q.tsq`)
-	legs := joinKeywordSearchArms(kinds, [...]string{issue, "\n" + documents, posts[0], posts[1], posts[2]})
-	if ranksFirst {
-		legs = "select * from (" + legs + ") kept\n  union all\n" + searchAsOfBoundedTail
-	}
-	return legs
+	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + documents, posts[0], posts[1], posts[2]})
 }
 
-const (
+var (
 	searchAsOfCommentArm = `  select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, null::uuid, c.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
          false, c.r
-    from text_posts c
-    left join text_issues i on i.key = c.issue_key
+    from text_posts c` + searchAsOfIssueOf("c") + `
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key`
 	searchAsOfAskArm = `  select 'ask' as kind, 'keyword', k.issue_key, null::uuid, null::uuid, k.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, coalesce(i.updated_at, k.created_at),
          false, k.r
-    from text_posts k
-    left join text_issues i on i.key = k.issue_key`
+    from text_posts k` + searchAsOfIssueOf("k")
 	searchAsOfMessageArm = `  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, m.r
-    from text_posts m join text_issues i on i.key = m.issue_key`
+    from text_posts m` + searchAsOfIssueOf("m")
 )
 
 var searchAsOfPostArms = [...]string{
@@ -364,14 +430,14 @@ var searchAsOfPostArms = [...]string{
 		searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskDocumentProject+" is not null)", searchAsOfAskProject, searchAsOfAskDocumentSession) +
 		searchAsOfPostRowFilters("i.status", "k", searchAsOfEditedAt(askrows.Judged(askrows.ID, askrows.EditedAt), "k.id")),
 	"\n" + searchAsOfMessageArm + `, q
-   where m.kind = 'message' and ` + searchOneProject.ofReadable("i.project_key") +
+   where m.kind = 'message' and held.at_cut is not null and ` + searchOneProject.ofReadable("i.project_key") +
 		searchAsOfPostRowFilters("i.status", "m", searchAsOfEditedAt("messages", "m.id")),
 }
 
 var searchAsOfBoundedPostArms = [...]string{
 	"\n" + searchAsOfCommentArm + ` where c.kind = 'comment'`,
 	"\n" + searchAsOfAskArm + ` where k.kind = 'ask'`,
-	"\n" + searchAsOfMessageArm + ` where m.kind = 'message'`,
+	"\n" + searchAsOfMessageArm + ` where m.kind = 'message' and held.at_cut is not null`,
 }
 
 const searchAsOfBoundedTail = `  select w.kind, 'keyword', null::text, null::uuid, null::uuid, w.id, null::text,
@@ -401,13 +467,12 @@ var searchAsOfAskDocumentSession = `(
            select a.session_id from artifacts a
             where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from ` + askrows.Judged(askrows.ID, askrows.BlockArtifactID) + ` b where b.id = k.id)))`
 
-const searchAsOfBoundedDocumentArm = `  select 'document' as kind, 'keyword', d.issue_key, case when d.issue_key is null then d.id else null::uuid end, d.id, d.id::text, null::text,
+var searchAsOfBoundedDocumentArm = `  select 'document' as kind, 'keyword', d.issue_key, case when d.issue_key is null then d.id else null::uuid end, d.id, d.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, d.project_key, d.slug, d.name,
          coalesce(i.updated_at, d.created_at),
          false, d.r
-    from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r
-    left join text_issues i on i.key = d.issue_key`
+    from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r` + searchAsOfIssueOf("d")
 
 func searchAsOfMatchedDocuments(cut string) string {
 	return searchAsOfDocumentsThen(cut, `  select a.id, a.issue_key, a.project_key, a.slug, a.name, v.created_at, `+searchKeywordRank("v.search")+` as r`, "", "", "")
@@ -500,8 +565,12 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds SearchK
 }
 
 func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, inline bool) string {
+	legs := searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds())
+	if ranksFirst {
+		legs = "select * from (" + legs + ") kept\n  union all\n" + searchAsOfBoundedTail
+	}
 	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
-		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
+		searchQueryBodyReading(legs, searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
 func searchAsOfVisibleItem(kind, id string, seen int) string {

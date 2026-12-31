@@ -111,6 +111,9 @@ func (r *preparedResults) Close() error {
 }
 
 func pooledTx(tx pgx.Tx, rules func() error) (pgx.Tx, error) {
+	if turn, ok := tx.(*turnTx); ok {
+		tx = turn.Tx
+	}
 	onLentConnection := false
 	if tracked, ok := tx.(*trackedTx); ok {
 		tx, onLentConnection = tracked.Tx, tracked.releaseConn != nil
