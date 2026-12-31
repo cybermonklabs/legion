@@ -499,7 +499,7 @@ static struct {
 } interpreter[8];
 static int interpreters = -1;
 
-// Functions of Python's stable ABI, found by hook_python.
+// Functions of Python's stable ABI, found by find_python.
 static struct {
     void *(*frame)(void);
     void *(*code_of)(void *);
@@ -517,6 +517,12 @@ static struct {
     int (*lock)(void);
     void (*unlock)(int);
 } running;
+static struct {  // for asked_for_module
+    int (*running)(void);
+    void *(*back)(void *);
+    void *(*variable)(void *, const char *);
+    void *(*item)(void *, const char *);
+} importing;
 
 // Who asks for a listing, by the file of its code: LISTS for the import system, LISTS | PACKAGES for importlib.metadata.
 static unsigned asker(const char *file, size_t size) {
@@ -646,23 +652,40 @@ static int find_interpreter(struct dl_phdr_info *info, size_t size, void *first)
     return 0;
 }
 
+// Python's own functions, where this process has Python.
+static struct {
+    int (*add_hook)(int (*)(const char *, void *, void *), void *);
+    const void *kinds[4];  // of values that have no code of Python
+    void *(*call)(void *, void *const *, size_t, void *);
+    ssize_t (*size_of)(void *);
+} of_python;
+
+static void find_python(void) {
+    of_python.add_hook = (__typeof__(of_python.add_hook))dlsym(RTLD_DEFAULT, "PySys_AddAuditHook");
+    if (!of_python.add_hook) return;
+    __typeof__(python) found = {dlsym(RTLD_DEFAULT, "PyEval_GetFrame"), dlsym(RTLD_DEFAULT, "PyFrame_GetCode"),
+                                dlsym(RTLD_DEFAULT, "PyObject_GetAttrString"), dlsym(RTLD_DEFAULT, "PyUnicode_AsUTF8AndSize"),
+                                dlsym(RTLD_DEFAULT, "Py_DecRef"), dlsym(RTLD_DEFAULT, "PyErr_Occurred"),
+                                dlsym(RTLD_DEFAULT, "PyErr_Clear"), dlsym(RTLD_DEFAULT, "PyTuple_GetItem"),
+                                dlsym(RTLD_DEFAULT, "PyBytes_AsStringAndSize"), dlsym(RTLD_DEFAULT, "PyLong_AsLong"),
+                                dlsym(RTLD_DEFAULT, "_Py_NoneStruct")};
+    if (found.frame && found.code_of && found.attribute && found.text && found.drop && found.failed && found.clear &&
+        found.item && found.bytes && found.number && found.none)
+        python = found;
+    __typeof__(running) lock = {dlsym(RTLD_DEFAULT, "PyGILState_Ensure"), dlsym(RTLD_DEFAULT, "PyGILState_Release")};
+    if (python.clear && lock.lock && lock.unlock) running = lock;
+    __typeof__(importing) asks = {dlsym(RTLD_DEFAULT, "Py_IsInitialized"), dlsym(RTLD_DEFAULT, "PyFrame_GetBack"),
+                                  dlsym(RTLD_DEFAULT, "PyFrame_GetVarString"), dlsym(RTLD_DEFAULT, "PyMapping_GetItemString")};
+    if (asks.running && asks.back && asks.item) importing = asks;
+    static const char *const kinds[] = {"PyUnicode_Type", "PyBytes_Type", "PyLong_Type", "PyBool_Type"};
+    for (int i = 0; i < 4; i++) of_python.kinds[i] = dlsym(RTLD_DEFAULT, kinds[i]);
+    of_python.size_of = (__typeof__(of_python.size_of))dlsym(RTLD_DEFAULT, "PyTuple_Size");
+    of_python.call = (__typeof__(of_python.call))dlsym(RTLD_DEFAULT, "PyObject_Vectorcall");
+}
+
 // The hook, and where the interpreter's code is: in the process of a stage always, in a started program where it is Python.
 static void hook_python(int always) {
-    if (hooked < 0) {
-        int (*add)(int (*)(const char *, void *, void *), void *) = (__typeof__(add))dlsym(RTLD_DEFAULT, "PySys_AddAuditHook");
-        __typeof__(python) found = {dlsym(RTLD_DEFAULT, "PyEval_GetFrame"), dlsym(RTLD_DEFAULT, "PyFrame_GetCode"),
-                                    dlsym(RTLD_DEFAULT, "PyObject_GetAttrString"), dlsym(RTLD_DEFAULT, "PyUnicode_AsUTF8AndSize"),
-                                    dlsym(RTLD_DEFAULT, "Py_DecRef"), dlsym(RTLD_DEFAULT, "PyErr_Occurred"),
-                                    dlsym(RTLD_DEFAULT, "PyErr_Clear"), dlsym(RTLD_DEFAULT, "PyTuple_GetItem"),
-                                    dlsym(RTLD_DEFAULT, "PyBytes_AsStringAndSize"), dlsym(RTLD_DEFAULT, "PyLong_AsLong"),
-                                    dlsym(RTLD_DEFAULT, "_Py_NoneStruct")};
-        if (found.frame && found.code_of && found.attribute && found.text && found.drop && found.failed && found.clear &&
-            found.item && found.bytes && found.number && found.none)
-            python = found;
-        __typeof__(running) lock = {dlsym(RTLD_DEFAULT, "PyGILState_Ensure"), dlsym(RTLD_DEFAULT, "PyGILState_Release")};
-        if (python.clear && lock.lock && lock.unlock) running = lock;
-        hooked = add && add(hear_python, NULL) == 0;
-    }
+    if (hooked < 0) hooked = of_python.add_hook && of_python.add_hook(hear_python, NULL) == 0;
     if (interpreters < 0 && (always || hooked == 1)) {
         int first_one = 1;
         interpreters = 0;
@@ -863,14 +886,6 @@ static long asked_rights(long answer, int rights, int dir, const char *path, con
 // The import system of a started Python asks for the time of each place of sys.path before it uses its list of names there
 // (FileFinder.find_spec calls _path_stat): such a look of a directory is an i for the module that it looks for, the local
 // `fullname` of find_spec. Python is asked with the GIL, and only where it runs and no error was pending.
-static struct {
-    int (*running)(void);
-    void *(*back)(void *);
-    void *(*variable)(void *, const char *);
-    void *(*item)(void *, const char *);
-} importing;
-static _Atomic int importing_found;
-
 static int is_text(void *object, const char *text) {
     ssize_t size = 0;
     const char *got = object ? python.text(object, &size) : NULL;
@@ -943,12 +958,6 @@ static int can_have(int dir, const char *path, const char *module, size_t size) 
 
 static void asked_for_module(int dir, const char *path, const void *from) {
     if (in_stage || !running.lock || !from_interpreter(from) || !listening()) return;
-    if (!atomic_load(&importing_found)) {
-        __typeof__(importing) found = {dlsym(RTLD_DEFAULT, "Py_IsInitialized"), dlsym(RTLD_DEFAULT, "PyFrame_GetBack"),
-                                       dlsym(RTLD_DEFAULT, "PyFrame_GetVarString"), dlsym(RTLD_DEFAULT, "PyMapping_GetItemString")};
-        if (found.running && found.back && found.item) importing = found;
-        atomic_store(&importing_found, 1);
-    }
     if (!importing.running || !importing.running()) return;
     char *room = take_room();
     if (!room) return;
@@ -1770,8 +1779,8 @@ static int before_start(int given, const char *path, char *const argv[], long se
     return verdict;
 }
 
-// The real functions: the next definition after this library, found at the first call. A thread that is finding one, in a
-// dlsym of another library that calls these functions, gets the C library's own, which is not kept.
+// The real functions: the next definition after this library. A thread that is finding one, in a dlsym of another library that
+// calls these functions, gets the C library's own, which is not kept.
 
 static __thread volatile int finding __attribute__((tls_model("initial-exec")));  // dlsym is declared a leaf function
 
@@ -1782,6 +1791,7 @@ static uintptr_t table_address(const struct dl_phdr_info *info, uintptr_t value)
 struct wanted {
     const char *name, *version;
     void *found;
+    int from_the_first;
 };
 
 static int version_named(const char *strings, const ElfW(Verdef) *d, unsigned index, const char *version) {
@@ -1790,12 +1800,18 @@ static int version_named(const char *strings, const ElfW(Verdef) *d, unsigned in
     return 0;
 }
 
-// A function of the C library by its table of hashes (DT_GNU_HASH): the default version, or the one named.
-static int find_in_c_library(struct dl_phdr_info *info, size_t size, void *state) {
+static int is_c_library(const struct dl_phdr_info *info) {
+    const char *name = strrchr(info->dlpi_name, '/');
+    return name && !strcmp(name, "/libc.so.6");
+}
+
+// A function of the C library by its table of hashes (DT_GNU_HASH): the default version, or the one named. Or the first of
+// that name from the program on, as the loader finds it: not the entry of a program that only leads to the one in a library.
+static int find_function(struct dl_phdr_info *info, size_t size, void *state) {
     (void)size;
     struct wanted *w = state;
-    const char *name = strrchr(info->dlpi_name, '/');
-    if (!name || strcmp(name, "/libc.so.6")) return 0;
+    int is_last = is_c_library(info);
+    if (!is_last && !w->from_the_first) return 0;
     const ElfW(Dyn) *dynamic = NULL;
     for (int i = 0; i < info->dlpi_phnum; i++)
         if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) dynamic = (const void *)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
@@ -1807,47 +1823,77 @@ static int find_in_c_library(struct dl_phdr_info *info, size_t size, void *state
         case DT_VERSYM: versions = table_address(info, d->d_un.d_ptr); break;
         case DT_VERDEF: definitions = table_address(info, d->d_un.d_ptr); break;
         }
-    if (!strings || !symbols || !hashes) return 1;
+    if (!strings || !symbols || !hashes) return is_last;
     const uint32_t *h = (const void *)hashes, buckets = h[0], first = h[1], words = h[2], shift = h[3];
     const uint64_t *bloom = (const void *)(h + 4);
     const uint32_t *bucket = (const void *)(bloom + words), *chain = bucket + buckets;
     uint32_t want = 5381;
     for (const unsigned char *c = (const void *)w->name; *c; c++) want = want * 33 + *c;
     uint64_t word = bloom[(want / 64) % words];
-    if (!((word >> (want % 64)) & (word >> ((want >> shift) % 64)) & 1)) return 1;
+    if (!((word >> (want % 64)) & (word >> ((want >> shift) % 64)) & 1)) return is_last;
     for (uint32_t i = bucket[want % buckets]; i && i >= first; i++) {
         uint32_t link = chain[i - first];
         const ElfW(Sym) *s = (const ElfW(Sym) *)symbols + i;
         unsigned version = versions ? ((const uint16_t *)versions)[i] : 1;
         if ((link | 1) == (want | 1) && ELF64_ST_TYPE(s->st_info) == STT_FUNC && s->st_shndx != SHN_UNDEF &&
             !strcmp((const char *)strings + s->st_name, w->name) &&
-            (w->version ? version_named((const char *)strings, (const void *)definitions, version & 0x7fff, w->version)
+            (w->version && definitions ? version_named((const char *)strings, (const void *)definitions, version & 0x7fff, w->version)
                         : !(version & 0x8000))) {
             w->found = (void *)(info->dlpi_addr + s->st_value);
             break;
         }
         if (link & 1) break;
     }
-    return 1;
+    return is_last || w->found;
 }
 
-static void *next_of(const char *name, const char *version, _Atomic(void *) *slot) {
-    struct wanted w = {name, version, NULL};
-    if (finding) return dl_iterate_phdr(find_in_c_library, &w), w.found;
+// The real functions that ours stand in for. To ask the loader for one waits for each thread that loads a library, and what
+// a library does as it is loaded can wait for this thread in turn: for a call of one of our functions, or for Python's lock.
+// So `start` asks for all of them and for Python's own, while this library is loaded itself, and nobody does later. Only a
+// constructor that runs before `start` asks for the one that it calls.
+//
+// A library that was there from the start stands before the others, and gets what comes after it. One that is loaded later
+// gets what the process itself finds first: that can be a function of somebody who stands before the C library as well. It
+// does not where a library like this one was there from the start, which would note each call too.
+struct real {
+    const char *name, *version;
+    _Atomic(void *) found;
+};
+// With its alignment said, the compiler leaves no gap between two.
+#define IS_REAL __attribute__((section("reals"), used, aligned(__alignof__(struct real))))
+extern struct real __start_reals[], __stop_reals[];
+static int came_late, has_asked;
+
+// In the loader's list, what was there from the start comes before the C library, and what was loaded later after it: 1 where
+// this library is the first of the two.
+static int comes_first(struct dl_phdr_info *info, size_t size, void *state) {
+    (void)size, (void)state;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *h = &info->dlpi_phdr[i];
+        if (h->p_type == PT_LOAD && (uintptr_t)comes_first - info->dlpi_addr - h->p_vaddr < h->p_memsz) return 1;
+    }
+    return is_c_library(info) ? 2 : 0;
+}
+
+static void *next_of(struct real *real) {
+    struct wanted w = {real->name, real->version, NULL, came_late};
+    if (finding || has_asked || came_late) dl_iterate_phdr(find_function, &w);
+    void *found = w.found;
+    if (finding || has_asked) return found;
     finding = 1;
-    void *found = version ? dlvsym(RTLD_NEXT, name, version) : dlsym(RTLD_NEXT, name);
+    if (!found) found = real->version ? dlvsym(RTLD_NEXT, real->name, real->version) : dlsym(RTLD_NEXT, real->name);
     finding = 0;
-    if (found) atomic_store_explicit(slot, found, memory_order_relaxed);
+    if (found) atomic_store_explicit(&real->found, found, memory_order_relaxed);
     return found;
 }
 
-#define REAL_IN(slot, name, version, ...) \
-    __typeof__(&name) real_ = (__typeof__(&name))atomic_load_explicit(&slot, memory_order_relaxed); \
-    if (!real_) real_ = (__typeof__(&name))next_of(#name, version, &slot); \
+#define REAL_IN(slot, name, ...) \
+    __typeof__(&name) real_ = (__typeof__(&name))atomic_load_explicit(&slot.found, memory_order_relaxed); \
+    if (!real_) real_ = (__typeof__(&name))next_of(&slot); \
     if (!real_) return errno = ENOSYS, __VA_ARGS__
 #define REAL_OF(name, version, ...) \
-    static _Atomic(void *) found_; \
-    REAL_IN(found_, name, version, __VA_ARGS__)
+    static struct real found_ IS_REAL = {#name, version, NULL}; \
+    REAL_IN(found_, name, __VA_ARGS__)
 #define REAL(name, ...) REAL_OF(name, NULL, __VA_ARGS__)
 
 // The program that a file names to run it: the interpreter of its first line, or the loader of an ELF file. NULL where it
@@ -1903,10 +1949,10 @@ static void not_started(int error, int dir, const char *path) {
     if (error != ENOEXEC) say_whole('U', (struct part){"", 0}, dir, path, NOT_STARTED);
 }
 
-static _Atomic(void *) found_execve;
+static struct real found_execve IS_REAL = {"execve", NULL, NULL};
 
 static int run_execve(const char *path, char *const argv[], char *const envp[]) {
-    REAL_IN(found_execve, execve, NULL, -1);
+    REAL_IN(found_execve, execve, -1);
     int before = errno;
     long me = listening() ? K0(SYS_getpid) : 0;
     int verdict = before_start(-1, path, argv, me);
@@ -3046,12 +3092,19 @@ static struct {
     char room[sizeof WATCH + PATH_MAX];
 } handed;
 
+OUT void watch_note(char kind, const char *text);
+static void (*others_note)(char, const char *);  // of a library like this one that the process had before, or its own
+
 __attribute__((constructor)) static void start(void) {
     int before = errno;
     Dl_info info;
     if (dladdr((void *)start, &info) && info.dli_fname && strlen(info.dli_fname) < sizeof self)
         self_size = strlen(info.dli_fname), memcpy(self, info.dli_fname, self_size + 1);
-    next_of("execve", NULL, &found_execve);
+    find_python();
+    others_note = (__typeof__(others_note))dlsym(RTLD_DEFAULT, "watch_note");
+    if (others_note == watch_note && dl_iterate_phdr(comes_first, NULL) == 2) came_late = 1;
+    for (struct real *real = __start_reals; real < __stop_reals; real++) next_of(real);
+    has_asked = 1;
     char **env = environ, **watch = NULL, **preload = NULL;
     for (size_t i = 0; env && env[i]; i++)
         if (!strncmp(env[i], WATCH, sizeof WATCH - 1)) watch = &env[i];
@@ -3164,23 +3217,17 @@ static void end(void) {
         K6(SYS_mmap, p->notes, p->length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
 }
 
-OUT void watch_note(char kind, const char *text);
-
 // This process is itself a program whose notes somebody reads, and now makes notes of its own, with this library or with
 // another one. From here on they get none of it, and are told so.
 static void leave_others(void) {
     static const char why[] = "it begins to watch programs of its own, and from then on nobody else hears it";
-    static void (*theirs)(char, const char *);
-    // Once, since it waits for a library that another thread loads.
-    if (!theirs) theirs = (__typeof__(theirs))dlsym(RTLD_DEFAULT, "watch_note");
-    if (!theirs) theirs = watch_note;
-    int is_other = theirs != watch_note;
+    int is_other = others_note && others_note != watch_note;
     if (!is_other && atomic_load(&here) != &handed.place) return;
     char text[PATH_MAX + sizeof why + 2];
     long size = K4(SYS_readlinkat, AT_FDCWD, "/proc/self/exe", text, PATH_MAX);
     if (size <= 0) size = 1, text[0] = '?';
     memcpy(text + size, ": ", 2), memcpy(text + size + 2, why, sizeof why);
-    is_other ? theirs('U', text) : watch_note('U', text);
+    is_other ? others_note('U', text) : watch_note('U', text);
 }
 
 /// Makes the notes at `notes` (anew, where a file was there), maps them, and notes from now on in this process and in each
@@ -3265,12 +3312,8 @@ OUT void watch_note(char kind, const char *text) {
 OUT uint64_t watch_looks(void) { return atomic_load(&looks); }
 
 static int is_plain(void *value, const void *entry) {
-    static const void *kinds[4];
-    static const char *const names[] = {"PyUnicode_Type", "PyBytes_Type", "PyLong_Type", "PyBool_Type"};
-    const void *kind = ((void *const *)value)[1];
-    for (int i = 0; i < 4; i++)
-        if (!kinds[i]) kinds[i] = dlsym(RTLD_DEFAULT, names[i]);
-    return value == python.none || kind == entry || kind == kinds[0] || kind == kinds[1] || kind == kinds[2] || kind == kinds[3];
+    const void *kind = ((void *const *)value)[1], *const *plain = of_python.kinds;
+    return value == python.none || kind == entry || kind == plain[0] || kind == plain[1] || kind == plain[2] || kind == plain[3];
 }
 
 /// A function of Python, for `PyMethodDef` (`METH_FASTCALL | METH_KEYWORDS`), made with the type of `os.scandir`'s entries: it
@@ -3278,14 +3321,11 @@ static int is_plain(void *value, const void *entry) {
 /// for that, or they are the watch's own. No code of Python runs meanwhile that could look for something else: where a value
 /// is of a kind that can have some, nobody tells.
 OUT void *watch_told_look(void *entry, void *const *given, ssize_t count, void *names) {
-    static void *(*call)(void *, void *const *, size_t, void *);
-    static ssize_t (*size_of)(void *);
-    if (!call) size_of = (__typeof__(size_of))dlsym(RTLD_DEFAULT, "PyTuple_Size"), call = (__typeof__(call))dlsym(RTLD_DEFAULT, "PyObject_Vectorcall");
     unsigned before = announced;
-    ssize_t all = count + (names ? size_of(names) : 0), plain = 1;
+    ssize_t all = count + (names ? of_python.size_of(names) : 0), plain = 1;
     while (plain < all && is_plain(given[plain], entry)) plain++;
     if (plain == all) announced = before | TOLD;
-    void *answer = call(given[0], given + 1, (size_t)count - 1, names);
+    void *answer = of_python.call(given[0], given + 1, (size_t)count - 1, names);
     announced = before;
     return answer;
 }

@@ -1925,6 +1925,12 @@ static int asks(struct dl_phdr_info *info, size_t size, void *state) {
     return 1;
 }
 void walks(void) { dl_iterate_phdr(asks, NULL); }
+static int is_long(struct dl_phdr_info *info, size_t size, void *state) {
+    SIGNS[0] = 1;
+    usleep(800000);
+    return 1;
+}
+void walks_long(void) { dl_iterate_phdr(is_long, NULL); }
 int waits(void) { return SIGNS[0]; }
 void goes_on(void) { SIGNS[1] = 1; }
 static void *load(void *name) { return dlopen(name, RTLD_NOW); }
@@ -2032,6 +2038,33 @@ def test_who_asks_for_a_function_in_a_walk_over_the_libraries_waits_for_no_stage
         """
     _, said = host(library, tmp_path, stage, itself=True, LD_LIBRARY_PATH=str(tmp_path))
     assert said == "True\n"
+
+
+@uses("watch_begin", "dlsym")
+def test_who_waits_for_a_look_at_the_libraries_hears_that_it_is_over(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """The end of the stage waits for the walk, and who asks for a function waits for the end of the stage. Only after two
+    seconds that one would go on by itself."""
+    stage = f"""
+        import threading, time
+        {loads}
+        loads.may_wait(), loads.begins(b"inner.so", os.RTLD_NOW)
+        ends, waits, ask = lib.watch_end, loads.waits, loads.ask
+        walk, end = threading.Thread(target=loads.walks_long), threading.Thread(target=ends)
+        walk.start()
+        while walk.is_alive() and not waits():
+            pass
+        end.start()
+        time.sleep(0.2)
+        print(walk.is_alive())
+        at = time.monotonic()
+        ask()
+        print(0.2 < time.monotonic() - at < 1.8)
+        end.join(), walk.join()
+        """
+    _, said = host(library, tmp_path, stage, itself=True, LD_LIBRARY_PATH=str(tmp_path))
+    assert said == "True\nTrue\n"
 
 
 @uses("watch_begin", "dlopen", "dlsym")
@@ -2272,6 +2305,155 @@ def test_a_library_that_comes_after_the_first_look_for_it_is_no_stranger(
     notes, lost = read(tmp_path / "second.notes")
     assert ("r", str(tmp_path / "libhalf.so")) in notes and lost == 0
     assert [n for n in notes if n[0] == "U"] == []
+
+
+# What a library does as it is loaded can wait for another thread. So that one waits for nobody who loads a library.
+
+THERE = """
+#define _GNU_SOURCE
+#include <fcntl.h>
+void opens(const char *name) { openat(AT_FDCWD, name, O_RDONLY); }
+"""
+WAITS_FOR_A_THREAD = """
+#include <pthread.h>
+void opens(const char *name);
+static void *work(void *name) { return opens(name), name; }
+__attribute__((constructor)) static void starts(void) {
+    pthread_t thread;
+    pthread_create(&thread, 0, work, "words.txt"), pthread_join(thread, 0);
+}
+"""
+
+
+@pytest.mark.parametrize("where", ["stage", "program"])
+@uses("watch_begin", "dlopen", "openat")
+def test_a_library_can_wait_for_its_own_thread_as_it_is_loaded(
+    where: str, stage: Stage, library: str, tmp_path: pathlib.Path
+):
+    """The thread opens a file by a library that is there already, and is the first to call that function."""
+    (tmp_path / "words.txt").write_text("words")
+    for name, text in (("there", THERE), ("waits", WAITS_FOR_A_THREAD)):
+        (tmp_path / f"{name}.c").write_text(text)
+        compile_c(tmp_path / f"{name}.so", "-shared", "-fPIC", tmp_path / f"{name}.c", "-pthread")
+    code = """
+        import ctypes, faulthandler
+        faulthandler.dump_traceback_later(30, exit=True)
+        ctypes.CDLL("./there.so", mode=ctypes.RTLD_GLOBAL), ctypes.CDLL("./waits.so")
+        """
+    if where == "stage":
+        (notes, _), _ = host(library, tmp_path, code, itself=True)
+    else:
+        stage.run(sys.executable, "-c", textwrap.dedent(code), cwd=tmp_path)
+        notes, _ = stage.read()
+    assert ("r", str(tmp_path / "words.txt")) in notes
+
+
+# The loader has the library open and waits for its text, with its lock, until the end of the code between these two.
+WHILE_ONE_LOADS = """
+import ctypes, errno, faulthandler, os, threading, time
+faulthandler.dump_traceback_later(30, exit=True)
+load = ctypes.CDLL(None).dlopen
+{first}
+thread = threading.Thread(target=load, args=(b"libnever.so", os.RTLD_NOW))
+thread.start()
+while True:
+    try:
+        never = os.open("never/libnever.so", os.O_WRONLY | os.O_NONBLOCK)
+        break
+    except OSError as error:
+        assert error.errno == errno.ENXIO, error
+{then}
+print(thread.is_alive())
+os.close(never), thread.join()
+"""
+
+
+@pytest.fixture
+def never(tmp_path: pathlib.Path) -> dict[str, str]:
+    (tmp_path / "never").mkdir()
+    os.mkfifo(tmp_path / "never/libnever.so")
+    return {"LD_LIBRARY_PATH": str(tmp_path / "never")}
+
+
+STARTS_NOTHING = {
+    "execve": "execve(b'none', None, None)",
+    "execvpe": "execvpe(b'./none', None, None)",
+    "execveat": "execveat(-100, b'none', None, None, 0)",
+    "system": "system(b'true')",
+    "popen": "popen(b'true', b'r')",
+}
+
+
+@pytest.mark.parametrize("itself", [True, False])
+@uses("watch_begin", "watch_told_look", "dlopen")
+def test_no_function_waits_for_who_loads_a_library(
+    itself: bool, library: str, never: dict[str, str], tmp_path: pathlib.Path
+):
+    """Each is called for the first time."""
+    source = PROGRAMS / "calls.c"
+    names = sorted(set(re.findall(r'IS\("(\w+)"\)', source.read_text())))
+    compile_c(tmp_path / "calls.so", "-shared", "-fPIC", "-Dmain=calls", source)
+    by_name = {**STARTS_NOTHING, **{k: v[0] for k, v in INSIDE.items()}, **LOOKS_ITSELF}
+    first = f"""
+calls, c, room = ctypes.CDLL("./calls.so").calls, ctypes.CDLL(None), ctypes.create_string_buffer(99)
+given = [(ctypes.c_char_p * 4)(b"calls", name.encode(), b"file.txt", b"new") for name in {names}]
+for name in {list(by_name)}: getattr(c, name)
+tells, _ = told_look(lib)
+"""
+    calls = "\n".join(f"c.{call}" for call in by_name.values())
+    then = f"""
+for one in given: assert calls(4, one) == 0, one[1]
+{calls}
+tells(os.stat, "never", follow_symlinks=True)
+"""
+    code = WHILE_ONE_LOADS.format(first=first, then=then)
+    more = {"FILE": "never", "LOCPATH": str(tmp_path)}
+    (notes, _), said = host(library, tmp_path, code, itself=itself, **never, **more)
+    assert "True" in said.split("\n") and len(names) > 60
+    assert ("s", str(tmp_path / "file.txt")) in notes
+
+
+@uses("watch_begin", "dlopen")
+def test_an_import_of_a_started_python_waits_for_nobody_who_loads_a_library(
+    stage: Stage, never: dict[str, str], tmp_path: pathlib.Path
+):
+    (tmp_path / "own_module.py").write_text("print('there')")
+    code = WHILE_ONE_LOADS.format(first="", then="import own_module")
+    found = stage.run(sys.executable, "-c", code, cwd=tmp_path, env=never)
+    assert found.stdout == "there\nTrue\n"
+
+
+IN_FRONT = """
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+FILE *fopen(const char *name, const char *mode) {
+    static FILE *(*next)(const char *, const char *);
+    if (!next) next = dlsym(RTLD_NEXT, "fopen");
+    return next(strcmp(name, "of-front") ? name : "words.txt", mode);
+}
+"""
+
+
+@pytest.mark.parametrize("where", ["stage", "program"])
+@uses("watch_begin", "fopen")
+def test_who_stands_before_the_c_library_gets_each_call(
+    where: str, stage: Stage, programs, library: str, tmp_path: pathlib.Path
+):
+    """A library in LD_PRELOAD that gives a file of another name."""
+    (tmp_path / "words.txt").write_text("words")
+    (tmp_path / "front.c").write_text(IN_FRONT)
+    front = compile_c(tmp_path / "front.so", "-shared", "-fPIC", tmp_path / "front.c", "-ldl")
+    if where == "stage":
+        compile_c(tmp_path / "calls.so", "-shared", "-fPIC", "-Dmain=calls", PROGRAMS / "calls.c")
+        code = "ctypes.CDLL('./calls.so').calls(3, (ctypes.c_char_p * 3)(b'', b'fopen', b'of-front'))"
+        _, said = host(library, tmp_path, code, itself=True, LD_PRELOAD=str(front))
+    else:
+        both = {"LD_PRELOAD": f"{library}:{front}"}
+        said = stage.run(programs["calls"], "fopen", "of-front", cwd=tmp_path, env=both).stdout
+    assert said == "0 0\n"
 
 
 # What a program may do to a library that it does not know of.

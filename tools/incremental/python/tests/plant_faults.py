@@ -66,7 +66,7 @@ FAULTS = {
         "what_python_announces",
     ),
     "no audit hook in the stage process": (
-        "hooked = add && add(hear_python, NULL) == 0;",
+        "hooked = of_python.add_hook && of_python.add_hook(hear_python, NULL) == 0;",
         "hooked = 0;",
         "built_into_the_interpreter",
     ),
@@ -198,8 +198,8 @@ FAULTS = {
         "can_not_be_heard",
     ),
     "a function is found again by dlsym while it is being found": (
-        "if (finding) return dl_iterate_phdr(find_in_c_library, &w), w.found;",
-        "",
+        "    if (finding || has_asked) return found;\n",
+        "    if (has_asked) return found;\n",
         "dlsym_opens",
     ),
     "system hands on the preload that it lent first": (
@@ -364,8 +364,8 @@ FAULTS = {
         "somebody_tells_of_it",
     ),
     "who tells of a look tells of all after it": (
-        "    void *answer = call(given[0], given + 1, (size_t)count - 1, names);\n    announced = before;",
-        "    void *answer = call(given[0], given + 1, (size_t)count - 1, names);",
+        "    void *answer = of_python.call(given[0], given + 1, (size_t)count - 1, names);\n    announced = before;",
+        "    void *answer = of_python.call(given[0], given + 1, (size_t)count - 1, names);",
         f"asks_after_python or ({OWN} and after)",
     ),
     "Python announces a look, and all after it": (
@@ -591,7 +591,7 @@ FAULTS = {
     "nobody is told that the next one can look at the libraries": (
         "    K3(SYS_futex, &at_tables, 129, 1);  // FUTEX_WAKE_PRIVATE\n",
         "",
-        "load_libraries_at_once",
+        "hears_that_it_is_over",
     ),
     "a library that the loader still fills is changed too": (
         "    return !info->dlpi_addr || held >= end;",
@@ -648,6 +648,46 @@ FAULTS = {
         "    if (answer) look_at_libraries(LOADED), atomic_store(&is_due, 0);\n",
         "loaded_by_its_path",
     ),
+    "each real function is asked for at its first call": (
+        "    for (struct real *real = __start_reals; real < __stop_reals; real++) next_of(real);\n    has_asked = 1;\n",
+        "",
+        "waits_for_who_loads or for_its_own_thread",
+    ),
+    "a started Python is asked for its functions at an import": (
+        "    if (!importing.running || !importing.running()) return;\n",
+        '    dlsym(RTLD_DEFAULT, "Py_IsInitialized");\n    if (!importing.running || !importing.running()) return;\n',
+        "import_of_a_started_python",
+    ),
+    "a look that is told asks for the types of Python": (
+        "    const void *kind = ((void *const *)value)[1], *const *plain = of_python.kinds;\n",
+        '    dlsym(RTLD_DEFAULT, "PyUnicode_Type");\n    const void *kind = ((void *const *)value)[1], *const *plain = of_python.kinds;\n',
+        "waits_for_who_loads",
+    ),
+    "each stage asks for a library that the process had before": (
+        "    int is_other = others_note && others_note != watch_note;\n",
+        '    int is_other = dlsym(RTLD_DEFAULT, "watch_note") && others_note != watch_note;\n',
+        "comes_after_the_first_look",
+    ),
+    "a library that came late goes past who stands before the C library": (
+        "came_late = 1;",
+        "came_late = 0;",
+        "before_the_c_library_gets",
+    ),
+    "one that was there from the start takes itself for the next": (
+        "dl_iterate_phdr(comes_first, NULL) == 2)",
+        "1)",
+        "before_the_c_library_gets",
+    ),
+    "the entry of a program that leads to a library counts as the function": (
+        "ELF64_ST_TYPE(s->st_info) == STT_FUNC && s->st_shndx != SHN_UNDEF &&",
+        "ELF64_ST_TYPE(s->st_info) == STT_FUNC && s->st_value &&",
+        "waits_for_who_loads",
+    ),
+    "the compiler leaves gaps between the real functions": (
+        ", aligned(__alignof__(struct real))",
+        "",
+        "waits_for_who_loads",
+    ),
     "the end of a stage waits for no thread that loads a library": (
         "    if (in_stage) wait_for_loads();\n",
         "",
@@ -667,11 +707,6 @@ FAULTS = {
         "    if (before == 1) K3(SYS_futex, &loads, 129, INT_MAX);\n",
         "",
         "end_of_a_stage_waits",
-    ),
-    "each stage waits for the loader as it begins": (
-        "    static void (*theirs)(char, const char *);\n",
-        "    void (*theirs)(char, const char *) = NULL;\n",
-        "half_loaded",
     ),
     "what C code loads by a path is not looked at": (
         "if (answer) look_at_libraries(LOADED);",
