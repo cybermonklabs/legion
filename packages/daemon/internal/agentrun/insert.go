@@ -28,6 +28,7 @@ type item struct {
 	sought bool
 	soon   bool
 	absent journal.Window
+	tried  *turn
 	idle   int
 	passed *turn
 }
@@ -297,6 +298,9 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	inside := !errors.Is(err, acpclient.ErrSteerStartedTurn)
+	if it.tried != t {
+		it.tried, it.idle = t, 0
+	}
 	switch {
 	case errors.Is(err, acpclient.ErrIdle) && it.idle < missedLooks:
 		r.notIn(it)
@@ -305,7 +309,7 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 		r.seek(it, func() bool { looks--; return looks < 0 })
 		return
 	case errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrNoSteering), errors.Is(err, acpclient.ErrSteerRefused):
-		it.passed, it.idle = t, 0
+		it.passed = t
 		r.notIn(it)
 		return
 	case err != nil && inside:

@@ -718,12 +718,13 @@ func TestASteeredResultIsHeldUntilTheConversationShowsIt(t *testing.T) {
 func TestAResultGoesIntoATurnThatTheProgramBeginsLate(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		idle, asked int64
-		again       bool
+		idle, asked  int64
+		again, fails bool
 	}{
-		"it says once that no turn runs": {1, 2, false},
-		"it says so four times":          {4, 5, false},
-		"it says so each time":           {100, 6, true},
+		"it says once that no turn runs":            {idle: 1, asked: 2},
+		"it says so four times":                     {idle: 4, asked: 5},
+		"it says so four times, also in a new turn": {idle: 4, asked: 5, fails: true},
+		"it says so each time":                      {idle: 100, asked: 6, again: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -732,18 +733,21 @@ func TestAResultGoesIntoATurnThatTheProgramBeginsLate(t *testing.T) {
 				var asked atomic.Int64
 				r.agent.Steering = true
 				r.agent.Steered = func(string) string {
-					if asked.Add(1) <= tc.idle {
+					if asked.Add(1)%(tc.idle+1) != 0 {
 						return legionacp.OutcomePromptRequired
 					}
 					return legionacp.OutcomeInjected
 				}
 				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					if turn.Text() != "Do it." {
+					if turn.Text() == result {
 						return turn.Reply("Done.")
 					}
 					turn.Show()
 					time.Sleep(2 * time.Minute)
+					if tc.fails && turn.Text() == "Do it." {
+						return agentruntest.Overloaded()
+					}
 					if !tc.again {
 						turn.Write(result)
 						time.Sleep(time.Second)
@@ -757,12 +761,15 @@ func TestAResultGoesIntoATurnThatTheProgramBeginsLate(t *testing.T) {
 				if got := asked.Load(); got != tc.asked {
 					t.Errorf("the launcher sent the result into the turn %d times, want %d", got, tc.asked)
 				}
-				pass(2 * time.Minute)
-				if tc.again {
-					wantPrompts(t, r, "Do it.", result)
-				} else {
-					wantPrompts(t, r, "Do it.")
+				pass(10 * time.Minute)
+				want := []string{"Do it."}
+				if tc.fails {
+					want = append(want, newTry)
 				}
+				if tc.again {
+					want = append(want, result)
+				}
+				wantPrompts(t, r, want...)
 				wantShown(t, r, result, 1)
 				wantHeld(t, r)
 			})
