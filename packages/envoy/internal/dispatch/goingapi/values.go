@@ -15,7 +15,8 @@ import (
 // goes, the member or path parameter it fills, what that holds in a person's words, the value, the
 // value in a person's words where a read of the record it names or its route's Choices give them,
 // the type the route's schema gives it, the values that schema or those Choices allow where they
-// list them, and whether the person may change it at review.
+// list them, whether the person may change it at review, and whether its route's Heading names it,
+// so the row shows it in its head.
 type Value struct {
 	In       string          `json:"in" enum:"path,body,query"`
 	Name     string          `json:"name"`
@@ -25,6 +26,7 @@ type Value struct {
 	Type     string          `json:"type,omitempty" enum:"string,integer,number,boolean,array"`
 	Allowed  []any           `json:"allowed,omitempty"`
 	Editable bool            `json:"editable"`
+	Head     bool            `json:"head,omitempty"`
 }
 
 var (
@@ -53,7 +55,7 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	var values []Value
 	for _, name := range slices.Sorted(maps.Keys(path)) {
 		raw, _ := json.Marshal(path[name])
-		values = append(values, Value{In: "path", Name: name, Label: cmp.Or(operation.Word(name), c.Noun(operation.Pattern, name)), Value: raw, Type: "string"})
+		values = append(values, Value{In: "path", Name: name, Label: cmp.Or(operation.Word(name), c.Noun(operation.Pattern, name)), Value: raw, Type: "string", Head: operation.heads(name)})
 	}
 	var properties map[string]any
 	var schema map[string]any
@@ -62,7 +64,7 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	}
 	for _, name := range slices.Sorted(maps.Keys(call.Body)) {
 		raw, _ := json.Marshal(call.Body[name])
-		value := Value{In: "body", Name: name, Label: operation.Word(name), Value: raw}
+		value := Value{In: "body", Name: name, Label: operation.Word(name), Value: raw, Head: operation.heads(name)}
 		if operation.Edits == EditOps && name == "ops" {
 			value.Shown = opsWords(call.Body[name])
 		}
@@ -176,13 +178,17 @@ func refers(value any) bool {
 	return false
 }
 
-// Said is the row in words: what the operation does, then each value the call gives it by what it
-// holds, a list as its items, a record as its members, an earlier change's record as what that
-// change makes and an absent value as none, so the person reads no JSON.
+// Said is the row in words: what the operation does, or its route's Heading with the values it
+// names, then each other value the call gives it by what it holds, a list as its items, a record as
+// its members, an earlier change's record as what that change makes and an absent value as none, so
+// the person reads no JSON.
 func Said(operation Operation, values []Value) string {
-	said := operation.Head()
+	said, whole := headed(operation, values)
 	parts := make([]string, 0, len(values))
 	for _, value := range values {
+		if value.Head && whole {
+			continue
+		}
 		words := value.Shown
 		if words == "" {
 			words = valueWords(value.Value)
@@ -205,6 +211,9 @@ func Unnamed(says string, values []Value) string {
 	named := make([]string, 0, len(values))
 	plain := make([]string, 0, len(values))
 	for _, value := range values {
+		if value.Head {
+			continue
+		}
 		label := cmp.Or(value.Label, strings.ReplaceAll(value.Name, "_", " "))
 		words := cmp.Or(value.Shown, valueWords(value.Value))
 		named = append(named, label+" "+words)
@@ -254,4 +263,26 @@ func valueWords(raw json.RawMessage) string {
 		return "(" + strings.Join(members, ", ") + ")"
 	}
 	return string(raw)
+}
+
+func (o Operation) heads(name string) bool {
+	return o.Heading != "" && strings.Contains(o.Heading, "{"+name+"}")
+}
+
+func headed(operation Operation, values []Value) (string, bool) {
+	if operation.Heading == "" {
+		return operation.Head(), false
+	}
+	head := operation.Heading
+	for _, value := range values {
+		words := valueWords(value.Value)
+		if value.In != "path" && value.Shown != "" {
+			words = value.Shown
+		}
+		head = strings.ReplaceAll(head, "{"+value.Name+"}", words)
+	}
+	if strings.ContainsAny(head, "{}") {
+		return operation.Head(), false
+	}
+	return head, true
 }

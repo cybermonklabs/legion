@@ -1,0 +1,186 @@
+import { Button } from "@legion/design/ui";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { useNavigate } from "react-router-dom";
+
+import { newSendKey } from "../../../lib/send-key";
+import { textPrimaryOnSurface } from "../../../theme/classes";
+import { borderDefault, surfaceBg, textMutedOnSurface } from "../../../theme/shell-classes";
+import { buildIssuePath } from "../../refs/page-routes";
+import {
+  filedIssue,
+  filedTitle,
+  fileNewIssue,
+  leftOut,
+  unfiledReason,
+} from "../../search/new-issue";
+import { keepAtSide } from "../panel/panel-store";
+import { Spinner } from "../plan-card/plan-parts";
+import { useRun } from "../plan-card/useRun";
+import { type Filing, forgetFiling, keepFiling, keptFiling, subscribeFiling } from "./filing-store";
+
+export const FILED_SHOWN_MS = 10_000;
+
+const CARD = `pointer-events-auto flex w-full max-w-[min(28rem,calc(100vw-2rem))] items-center gap-3 rounded-lg border px-3 py-2 text-sm shadow-lg ${surfaceBg} ${borderDefault} ${textPrimaryOnSurface}`;
+
+function useShownFor(active: boolean, held: boolean, restart: unknown, onEnd: () => void): void {
+  useEffect(() => {
+    void restart;
+    if (!active || held) return;
+    const timer = window.setTimeout(onEnd, FILED_SHOWN_MS);
+    return () => window.clearTimeout(timer);
+  }, [active, held, onEnd, restart]);
+}
+
+function filedWords(issue: string, title: string, notes: readonly string[]): string {
+  const named = title === "" ? `Filed ${issue}.` : `Filed ${issue} “${title}”.`;
+  return [named, ...notes].join(" ");
+}
+
+function Notice({
+  filing,
+  speak,
+}: {
+  readonly filing: Filing;
+  readonly speak: (words: string) => void;
+}): ReactNode {
+  const navigate = useNavigate();
+  const live = useRun(filing.run, filing.login);
+  const [held, setHeld] = useState(false);
+  const [refused, setRefused] = useState<string | undefined>(undefined);
+  const run = live.run;
+  const issue = filedIssue(run);
+  const waiting = run?.state === "waiting" && run.plan?.state === "waiting";
+  const ended = live.ended && run !== undefined;
+  const filed = ended && issue !== "" && !waiting;
+  const undone = live.local.undo !== undefined;
+  const forget = () => forgetFiling(filing.run);
+  useShownFor(filed, held, undone, forget);
+  const reason = refused ?? unfiledReason(run);
+  const said = waiting
+    ? "Nothing is filed yet: a plan waits for your approval."
+    : !ended
+      ? ""
+      : !filed
+        ? reason === undefined
+          ? "Dispatch filed no issue."
+          : `Dispatch filed no issue: ${reason}`
+        : undone
+          ? `Filed ${issue} and closed it again.`
+          : filedWords(issue, filedTitle(run), leftOut(live.local.steps));
+  useEffect(() => {
+    if (said !== "") speak(said);
+  }, [said, speak]);
+  const hold = {
+    onBlur: (event: React.FocusEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeld(false);
+    },
+    onFocus: () => setHeld(true),
+    onMouseEnter: () => setHeld(true),
+    onMouseLeave: () => setHeld(false),
+  };
+  if (!ended && !waiting) {
+    return (
+      <div aria-busy="true" className={CARD} data-filing="working" data-testid="going-filing">
+        <Spinner />
+        <span className="min-w-0 flex-1 truncate">Filing in {filing.project}…</span>
+      </div>
+    );
+  }
+  if (waiting) {
+    return (
+      <div className={CARD} data-filing="waiting" data-testid="going-filing" {...hold}>
+        <span className="min-w-0 flex-1">{said}</span>
+        <Button
+          onClick={() => {
+            if (filing.login !== undefined) {
+              keepAtSide({
+                draft: "",
+                earlier: [],
+                id: filing.run,
+                login: filing.login,
+                place: filing.place,
+                typed: "",
+              });
+            }
+            forget();
+          }}
+          variant="secondary-compact"
+        >
+          Review
+        </Button>
+      </div>
+    );
+  }
+  if (!filed) {
+    return (
+      <div className={CARD} data-filing="failed" data-testid="going-filing">
+        <span className="min-w-0 flex-1">{said}</span>
+        <Button
+          onClick={() => {
+            setRefused(undefined);
+            fileNewIssue({
+              context: filing.context,
+              key: newSendKey(),
+              login: filing.login,
+              words: filing.words,
+            }).then(
+              (started) => keepFiling({ ...filing, run: started.id }),
+              (error: unknown) =>
+                setRefused(
+                  error instanceof Error && error.message !== "" ? error.message : undefined
+                )
+            );
+          }}
+          variant="secondary-compact"
+        >
+          Try again
+        </Button>
+        <button
+          aria-label="Hide this notice"
+          className={`-m-1 min-h-8 rounded px-2 ${textMutedOnSurface}`}
+          onClick={forget}
+          type="button"
+        >
+          ×
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className={CARD} data-filing="filed" data-testid="going-filing" {...hold}>
+      <span className="min-w-0 flex-1">{said}</span>
+      {undone ? null : (
+        <Button
+          onClick={() => {
+            forget();
+            void navigate(buildIssuePath({ key: issue, kind: "issue" }));
+          }}
+          variant="secondary-compact"
+        >
+          Open
+        </Button>
+      )}
+      {undone || run?.undoable !== true ? null : (
+        <Button onClick={live.undoRun} variant="secondary-compact">
+          Undo
+        </Button>
+      )}
+    </div>
+  );
+}
+
+export function FilingNotice({ barOpen }: { readonly barOpen: boolean }): ReactNode {
+  const filing = useSyncExternalStore(subscribeFiling, keptFiling);
+  const [spoken, setSpoken] = useState("");
+  if (filing === undefined && spoken !== "") setSpoken("");
+  return (
+    <>
+      <p aria-live="polite" className="sr-only" data-testid="going-filing-spoken" role="status">
+        {spoken}
+      </p>
+      {filing === undefined || barOpen ? null : (
+        <Notice filing={filing} key={filing.run} speak={setSpoken} />
+      )}
+    </>
+  );
+}

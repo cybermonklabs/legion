@@ -5,7 +5,7 @@ import { phaseOf } from "../plan-card/useRun";
 export type ChipKind = "working" | "approval" | "done" | "failed" | "stopped";
 
 const CHIP_WORDS: Readonly<Record<ChipKind, string>> = {
-  approval: "Needs approval",
+  approval: "Needs you",
   done: "Done",
   failed: "Failed",
   stopped: "Stopped",

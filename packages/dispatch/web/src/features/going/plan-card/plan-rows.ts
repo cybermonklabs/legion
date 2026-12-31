@@ -60,6 +60,7 @@ export interface ValueView {
   readonly before: readonly Part[];
   readonly choices: readonly ValueChoice[];
   readonly chosen: string | undefined;
+  readonly head: boolean;
   readonly input: ValueInput | undefined;
   readonly label: string;
   readonly name: string;
@@ -429,6 +430,7 @@ class RowReader {
       before: changed ? this.callParts(value.name, was) : [],
       choices,
       chosen: choices.find((choice) => choice.key === stable(now))?.key,
+      head: value.head === true,
       input,
       label: FIELD_LABELS[value.name] ?? valueTitle(value),
       name: value.name,
@@ -586,7 +588,8 @@ export function cannotUndo(row: PlanRow): boolean {
 
 function callHead(says: string | undefined, values: readonly PlanValue[]): string | undefined {
   const said = says?.trim() ?? "";
-  const [first] = values;
+  const [first] = values.filter((value) => value.head !== true);
+  if (first === undefined && values.length > 0) return said;
   if (first === undefined) return said;
   const lead = `${first.label ?? valueName(first.name)} `;
   const at = said.indexOf(": ");
@@ -638,12 +641,13 @@ function classView(
     case "call": {
       const values = row.values ?? [];
       const head = callHead(row.says, values);
+      const headed = head !== undefined && values.some((value) => value.head === true);
       const target =
-        head === undefined || row.issue !== undefined
+        head === undefined || headed || row.issue !== undefined
           ? undefined
           : values.find((value) => value.in === "path" && value.shown !== undefined);
       const named =
-        head === undefined
+        head === undefined || headed
           ? []
           : row.issue !== undefined
             ? [reader.issue(row.issue)]
