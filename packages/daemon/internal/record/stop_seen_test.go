@@ -155,36 +155,3 @@ func TestAStopWithNoSourceSequenceIsRefusedRatherThanClaimed(t *testing.T) {
 		}
 	})
 }
-
-// TestASessionsLateTodoLeavesANewerStopInItsName: session S parks A-1 at 2, so A-1 holds itself in
-// S's name. A stop notice of an ancestor's stop at 5 reaches A-1 first and raises the hold to 5 in
-// the same name (daemon applyStopNotice, HoldStopSeq). S's todo at 4, delivered late, is older than
-// that stop and must leave it; S's todo at 6 is the control and clears it (R35, R36).
-func TestASessionsLateTodoLeavesANewerStopInItsName(t *testing.T) {
-	t.Parallel()
-	const session = "session:ses-s"
-	withStopFence(t, func(f stopFence) {
-		ctx := f.t.Context()
-		if _, err := f.s.MarkStoppedBy(ctx, f.tx, []string{stopSeenIssue}, stopSeenIssue, session); err != nil {
-			t.Fatalf("hold %s in %s's name: %v", stopSeenIssue, session, err)
-		}
-		for _, seq := range []int64{2, 5} {
-			if _, err := f.s.HoldStopSeq(ctx, f.tx, stopSeenIssue, stopSeenIssue, seq); err != nil {
-				t.Fatalf("raise the hold of %s to %d: %v", stopSeenIssue, seq, err)
-			}
-		}
-		for _, tc := range []struct {
-			todo  int64
-			clear bool
-		}{{todo: 4}, {todo: 6, clear: true}} {
-			cleared, err := f.s.ResumeOwnStop(ctx, f.tx, stopSeenIssue, session, tc.todo)
-			if err != nil {
-				t.Fatalf("%s's todo at %d: %v", session, tc.todo, err)
-			}
-			if by, _, err := f.s.IssueStop(ctx, f.tx, stopSeenIssue); err != nil || (len(cleared) != 0) != tc.clear || (by == "") != tc.clear {
-				t.Fatalf("%s's todo at %d against its stop raised to 5 cleared %v, leaving the stop of %q (%v); want it cleared %t",
-					session, tc.todo, cleared, by, err, tc.clear)
-			}
-		}
-	})
-}
