@@ -23,6 +23,7 @@ import { observeResourceReads } from "./lib/read-observation";
 import { loadRum, readRumConfig } from "./lib/rum";
 import { routeAt } from "./route-loaders";
 import "./styles.css";
+import "./planted-idle-prefetch";
 
 const notifications = oneTaskNotifications();
 notifyManager.setScheduler(notifications);
