@@ -111,7 +111,6 @@ func (rec *copyRecord) multiplyScrubbed(opts copyOptions, target copyTargetInfo)
 	}
 	scrubbed := rec.StartedAt
 	rec.ScrubStartedAt = &scrubbed
-	rec.StartedAt = copyStart(rec.Clone.RecoveryPoint)
 	rec.TimeShiftSeconds = rec.StartedAt.Sub(rec.Clone.RecoveryPoint).Seconds()
 	rec.Clone.Instance, rec.Clone.Tier, rec.Clone.PostgresVersion = target.Instance, target.Tier, target.PostgresVersion
 	return nil
