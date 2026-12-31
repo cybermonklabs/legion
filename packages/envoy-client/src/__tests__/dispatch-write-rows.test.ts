@@ -277,13 +277,13 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "deliveryReply",
-    route: "POST /api/v1/messages/{id}/reply",
+    route: "POST /api/v2/messages/{id}/replies",
     call: (client) =>
       client.deliveryReply("message", "message-1", { reason: "busy", attempt: 1, actor }),
   },
   {
     method: "deliveryReply",
-    route: "POST /api/v1/comments/{id}/reply",
+    route: "POST /api/v2/comments/{id}/replies",
     call: (client) =>
       client.deliveryReply("comment", "comment-1", { reason: "busy", attempt: 1, actor }),
   },
@@ -302,6 +302,21 @@ const CASES: readonly WriteRowCase[] = [
     method: "renameArtifact",
     route: "PATCH /api/v2/artifacts/{id}",
     call: (client) => client.renameArtifact("doc-1", { name: "Notes.md", actor }),
+  },
+  {
+    method: "deleteArtifact",
+    route: "DELETE /api/v2/artifacts/{id}",
+    call: (client) => client.deleteArtifact("doc-1", actor),
+  },
+  {
+    method: "followAsk",
+    route: "PUT /api/v2/asks/{id}/followers/{session_id}",
+    call: (client) => client.followAsk("ask-1", "session-1", actor),
+  },
+  {
+    method: "unfollowAsk",
+    route: "DELETE /api/v2/asks/{id}/followers/{session_id}",
+    call: (client) => client.unfollowAsk("ask-1", "session-1", actor),
   },
   {
     method: "resolveComment",
@@ -330,7 +345,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "directReply",
-    route: "POST /api/v1/comments/{id}/direct-replies",
+    route: "POST /api/v2/comments/{id}/direct-replies",
     call: (client) =>
       client.directReply("comment-1", { body: "A reply", attempt: 1, actor }, { followUp: true }),
     never: {

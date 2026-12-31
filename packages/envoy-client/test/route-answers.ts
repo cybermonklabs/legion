@@ -11,28 +11,20 @@ interface OpenApiDocument {
       Readonly<
         Record<
           string,
-          { readonly responses: Readonly<Record<string, Schema>>; readonly requestBody?: Schema }
+          {
+            readonly parameters?: readonly { readonly in: string; readonly name: string }[];
+            readonly responses: Readonly<Record<string, Schema>>;
+            readonly requestBody?: Schema;
+          }
         >
       >
     >
   >;
 }
 
-const checkoutDocument = JSON.parse(
+const document = JSON.parse(
   readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
 ) as OpenApiDocument;
-
-const answeredAsACommentReply = checkoutDocument.paths["/api/v1/comments/{id}/reply"];
-if (answeredAsACommentReply === undefined) {
-  throw new Error("the document holds no path /api/v1/comments/{id}/reply");
-}
-const document: OpenApiDocument = {
-  ...checkoutDocument,
-  paths: {
-    "/api/v1/comments/{id}/direct-replies": answeredAsACommentReply,
-    ...checkoutDocument.paths,
-  },
-};
 
 interface Version {
   readonly id: string;
@@ -50,17 +42,30 @@ const V1 = holding("dispatch", document);
 
 let v2: Version | undefined;
 
+function withDirectReplies(checkout: OpenApiDocument): OpenApiDocument {
+  const reply = checkout.paths["/api/v2/comments/{id}/replies"];
+  if (reply === undefined) {
+    throw new Error("the document holds no path /api/v2/comments/{id}/replies");
+  }
+  return {
+    ...checkout,
+    paths: { "/api/v2/comments/{id}/direct-replies": reply, ...checkout.paths },
+  };
+}
+
 function versionOf(route: string): Version {
   const [, path = ""] = route.split(" ");
   if (!path.startsWith("/api/v2/")) return V1;
   v2 ??= holding(
     "dispatch-v2",
-    JSON.parse(
-      readFileSync(
-        new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
-        "utf8"
-      )
-    ) as OpenApiDocument
+    withDirectReplies(
+      JSON.parse(
+        readFileSync(
+          new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
+          "utf8"
+        )
+      ) as OpenApiDocument
+    )
   );
   return v2;
 }
@@ -168,6 +173,12 @@ function answerSchema(route: string, status: number): Schema {
   return schema;
 }
 
+export function readsKey(route: string): boolean {
+  return (operationOf(route).operation.parameters ?? []).some(
+    (parameter) => parameter.in === "header" && parameter.name === "Idempotency-Key"
+  );
+}
+
 function memberBranches(part: Schema, held: OpenApiDocument): Schema[] {
   const schema = resolved(part, held);
   const properties = (schema.properties ?? {}) as Record<string, Schema>;
@@ -198,8 +209,9 @@ export interface DeclaredAnswer {
 export function answersOf(route: string): DeclaredAnswer[] {
   const { document: held } = versionOf(route);
   const out: DeclaredAnswer[] = [];
-  const declared = Object.keys(operationOf(route).operation.responses).filter((status) =>
-    status.startsWith("2")
+  const { responses } = operationOf(route).operation;
+  const declared = Object.keys(responses).filter(
+    (status) => status.startsWith("2") && responses[status]?.content !== undefined
   );
   for (const status of declared.map(Number)) {
     const schema = answerSchema(route, status);

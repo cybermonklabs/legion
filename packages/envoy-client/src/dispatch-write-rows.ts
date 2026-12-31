@@ -168,10 +168,6 @@ const actor = InboundActorSchema;
 
 const STORE_NOTHING = new WeakSet<z.ZodType>();
 
-/** `row`, marked as the row of a route that stores nothing (`rowStores`). Each row is a lazy
- *  schema, built at its route's first answer, and the mark is kept on the value `WRITE_ROWS`
- *  holds, which is the one a caller hands `rowStores`: a mark inside a builder would be on
- *  another object (`@legion/contracts/lazy-schema`). */
 function storesNothing<Row extends z.ZodType>(row: Row): Row {
   STORE_NOTHING.add(row);
   return row;
@@ -180,6 +176,10 @@ function storesNothing<Row extends z.ZodType>(row: Row): Row {
 export function rowStores(row: z.ZodType): boolean {
   return !STORE_NOTHING.has(row);
 }
+
+const emptied = /* @__PURE__ */ lazySchema("emptied", () =>
+  z.union([z.undefined(), writeObject({ value: z.looseObject({}).nullable() })])
+);
 
 const advance = /* @__PURE__ */ lazySchema("advance", () =>
   z.looseObject(issueFields.advances.unwrap().unwrap().element.unwrap().shape)
@@ -387,6 +387,17 @@ export const WRITE_ROWS = {
       }),
     })
   ),
+  reportUnsubscribeRequest: /* @__PURE__ */ lazySchema("WRITE_ROWS.reportUnsubscribeRequest", () =>
+    z.unknown()
+  ),
+  followAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.followAsk", () =>
+    writeObject({ session_id: z.string(), since: z.string() })
+  ),
+  unfollowAsk: emptied,
+  deleteArtifact: emptied,
+  writePersonWait: /* @__PURE__ */ lazySchema("WRITE_ROWS.writePersonWait", () =>
+    writeObject({ id: z.string() })
+  ),
   comment: /* @__PURE__ */ lazySchema("WRITE_ROWS.comment", () =>
     writeObject({ ...documentComment, issue_key: commentFields.issue_key })
   ),
@@ -435,7 +446,9 @@ export const WRITE_ROWS = {
       duplicate: z.boolean().optional(),
     })
   ),
-  deliveryReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.deliveryReply", () => writeObject({})),
+  deliveryReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.deliveryReply", () =>
+    writeObject({ duplicate: z.boolean().optional() })
+  ),
   acceptMessageDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptMessageDelivery", () =>
     writeObject({
       message_id: z.string(),

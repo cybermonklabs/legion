@@ -150,8 +150,13 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The next start sends an answer that is still owed, whether or not its message comes again, and the completion follows once Dispatch has the answer or has refused it for good.
   Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
   Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
-  Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
+  Dispatch's `replies` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
   A follow-up on a message is known by its text: Dispatch stores the same words of the same session under the same answer once.
+  A build of Dispatch that keeps one answer for each attempt refuses the query key `follow_up` at the `replies` route of a comment.
+  There the client sends a follow-up again without the key, under a key of its own that ends in `:plain`, and Dispatch answers it with the first reply.
+  A build that knows follow-ups marks that answer as a duplicate, so on the mark the client asks for the follow-up once more: three requests at most.
+  Every answer goes to `/api/v2` under its key with `:v2` added.
+  Dispatch refuses for good a key that it knows from another route, and an earlier build can have sent a saved answer under the plain key to `/api/v1`.
   Claude Code and Codex save the answer to a side question and the outcome of a command before they send it, as an `owed` record with one idempotency key.
   If the process ends before Dispatch has it, the next one that gets the message sends exactly that text under that key.
   It asks the model nothing again, and it does not say that the outcome is not known.
