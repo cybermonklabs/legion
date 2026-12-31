@@ -119,7 +119,6 @@ export async function attachCodexEnvoyRole(deps: CodexRoleAttachmentDeps): Promi
   const watchingThread = (): boolean =>
     !deps.signal.aborted &&
     !deps.session.stopping() &&
-    !deps.ended() &&
     deps.sessionID() === sessionID
   const active = (): boolean => !signal.aborted && watchingThread()
   let binding: z.output<typeof CodexRoleBinding>

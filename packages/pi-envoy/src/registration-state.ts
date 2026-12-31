@@ -297,7 +297,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     ): Promise<SetRoleResult> => {
       await claimEnded;
       guard();
-      const sent = deps.client().setRole({ ...claim, clientInstanceID, signal: givenUp });
+      const sent = deps.client().setRole({ ...claim, clientInstanceID });
       const ended = (): void => undefined;
       claimEnded = sent.then(ended, ended);
       return sent;
@@ -397,7 +397,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         !result.claimed &&
         !options.soft &&
         result.holder !== id &&
-        askedFor.has(askedKey(role, result.holder))
+        askedFor.has("nobody")
       ) {
         guard();
         await handBackLeftRole(topic, role, result.holder);

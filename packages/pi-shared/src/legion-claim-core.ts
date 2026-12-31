@@ -269,7 +269,7 @@ export function claimAgainReason(error: unknown): "was answered 503" | "did not 
       return answered503(failure) ? "was answered 503" : undefined;
     }
     if (failure.name === "EnvoyCredentialError" || olderCredentialError(failure)) return undefined;
-    if (CLAIMED_AGAIN[failure.name] === true) reason = "did not land";
+    if (CLAIMED_AGAIN[failure.name] === true && !(failure.cause instanceof Error)) reason = "did not land";
   }
   return reason;
 }

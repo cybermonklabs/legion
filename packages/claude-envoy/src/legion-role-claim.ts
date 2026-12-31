@@ -36,7 +36,6 @@ export async function claimLegionRole(deps: {
       retryUnansweredConditionally: true,
       retryState: deps.retryState,
       clientInstanceID: deps.clientInstanceID,
-      signal: deps.signal,
       ...(replaces ? { previousSessionID: replaces } : {}),
     })
     if (!claiming()) return false
