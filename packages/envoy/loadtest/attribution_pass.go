@@ -164,7 +164,7 @@ func stageAttributionRows(ctx context.Context, tx pgx.Tx, repos []string, rows i
 			return "", fmt.Errorf("read the last pull request number of %s: %w", repo, err)
 		}
 		head := repo
-		if repository != nil {
+		if repository != nil && rows < 0 {
 			head += attributionStageFork
 		}
 		if _, err := tx.Exec(ctx, attributionStageInsert, repo, issue, attributionStageTitle, last+1, last+n, head); err != nil {
