@@ -14,6 +14,8 @@ on:
     branches: ['automation/merge-bot/**']
 
 permissions:
+  # The ci job reads the Daemon rollback run of its pull request (daemon-rollback.yaml).
+  actions: read
   contents: read
   id-token: write
 
@@ -864,6 +866,18 @@ jobs:
           ci_bazel_exit "$result" || exit "$result"
 
       - wait: inventory-beside-build
+
+      # A pull request that changes daemon migrations, test-database template setup or the rollback
+      # check passes only with the Daemon rollback run of its head: each job its merge needs passed.
+      # Any other pull request waits for nothing here.
+      - name: Wait for the daemon rollback check
+        if: github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'
+        timeout-minutes: 80
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 -I .github/scripts/ci-daemon-rollback.py wait
 
       - name: Release report disk reserve
         if: always() && steps.package-check.outcome != 'failure'

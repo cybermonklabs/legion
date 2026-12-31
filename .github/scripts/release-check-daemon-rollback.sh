@@ -1,11 +1,37 @@
 #!/usr/bin/env bash
+# The daemon rollback check, with HEAD at the candidate commit. Three uses:
+#   release-check-daemon-rollback.sh VERSION CANDIDATE [RESERVED_TAG]
+#     Release Packages: checks CANDIDATE against the published release legion-vVERSION, with the
+#     replay of that release's database tests.
+#   release-check-daemon-rollback.sh --static VERSION CANDIDATE
+#     Pull request CI (daemon-rollback.yaml): the same check without PostgreSQL. It lists each index
+#     check that only the replay can make, which the replay job then must pass.
+#   release-check-daemon-rollback.sh --previous-commit PREVIOUS CANDIDATE
+#     Pull request CI: the replay with the commit PREVIOUS, not a published release, as the daemon
+#     before CANDIDATE.
 set -euo pipefail
 
-version=${1:?previous published Legion version}
+mode=release
+case ${1:-} in
+  --static) mode=static; shift ;;
+  --previous-commit) mode=commit; shift ;;
+esac
 candidate=${2:?candidate commit}
-reserved=${3:-}
-[[ $# -le 3 && $candidate =~ ^[0-9a-f]{40}$ ]]
-[[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+reserved=
+if [[ $mode == commit ]]; then
+  [[ $# -eq 2 && $1 =~ ^[0-9a-f]{40}$ ]]
+  previous_ref=$1
+else
+  version=${1:?previous published Legion version}
+  [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+  if [[ $mode == release ]]; then
+    reserved=${3:-}
+    [[ $# -le 3 ]]
+  else
+    [[ $# -eq 2 ]]
+  fi
+fi
+[[ $candidate =~ ^[0-9a-f]{40}$ ]]
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 
 if [[ $(git rev-parse HEAD) != "$candidate" ]]; then
@@ -20,18 +46,26 @@ if [[ -n $reserved ]]; then
     exit 1
   fi
 fi
-if [[ $version == 0.0.0 ]]; then
-  echo 'There is no previous published daemon release.'
-  exit 0
-fi
-previous_ref=refs/tags/legion-v$version
-previous_object=$(git show-ref --verify --hash -- "$previous_ref")
-previous=$(git rev-parse --verify "$previous_object^{commit}")
-if ! git merge-base --is-ancestor "$previous" "$candidate"; then
-  remedy=
-  [[ -n $reserved ]] || remedy=' Merge main into its branch, or name a release the commit contains in rollback_target.'
-  echo "Image commit $candidate does not contain the published daemon release legion-v$version ($previous).$remedy" >&2
-  exit 1
+if [[ $mode == commit ]]; then
+  previous=$(git rev-parse --verify "$previous_ref^{commit}")
+  if ! git merge-base --is-ancestor "$previous" "$candidate"; then
+    echo "Candidate $candidate does not contain the previous commit $previous." >&2
+    exit 1
+  fi
+else
+  if [[ $version == 0.0.0 ]]; then
+    echo 'There is no previous published daemon release.'
+    exit 0
+  fi
+  previous_ref=refs/tags/legion-v$version
+  previous_object=$(git show-ref --verify --hash -- "$previous_ref")
+  previous=$(git rev-parse --verify "$previous_object^{commit}")
+  if ! git merge-base --is-ancestor "$previous" "$candidate"; then
+    remedy=
+    [[ $mode == static || -n $reserved ]] || remedy=' Merge main into its branch, or name a release the commit contains in rollback_target.'
+    echo "Image commit $candidate does not contain the published daemon release legion-v$version ($previous).$remedy" >&2
+    exit 1
+  fi
 fi
 
 scratch=$(mktemp -d)
@@ -55,6 +89,10 @@ if [[ -z $added ]]; then
   exit 0
 fi
 
+if [[ $mode == static ]]; then
+  "$scratch/checker" --static "$previous_ref" "$candidate"
+  exit 0
+fi
 if [[ -z ${LEGION_TEST_PG_DSN:-} ]]; then
   image=$(awk '
     /name = "ci_pgvector_textsearch"/ { selected = 1 }
