@@ -361,7 +361,7 @@ func listedTodoResumes(ctx context.Context, issue record.Issue, move intake.Disp
 	if !taskSynchronize {
 		return move.Seq == issue.LastDispatchSeq && authorizedStoppedTodo(issue, move)
 	}
-	return move.Seq > 0 && move.Seq <= issue.LastDispatchSeq && issue.StoppedBy == "" && record.StopClearedInFact(ctx, issue.Key) &&
+	return move.Seq > 0 && move.Seq == issue.LastDispatchSeq && issue.StoppedBy == "" && record.StopClearedInFact(ctx, issue.Key) &&
 		claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Readmittable() && TodoMoveClearsStop(issue, move)
 }
 
