@@ -280,7 +280,7 @@ export const AskCard = memo(function AskCard({
         {body}
         {readNotice}
         {}
-        {outline || displayedAsk.rewrite?.state === "rewritten" ? null : (
+        {outline || displayedAsk.rewrite ? null : (
           <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
         )}
         {outline ? null : referencedByNode}
