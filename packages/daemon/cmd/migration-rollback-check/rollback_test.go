@@ -2078,14 +2078,16 @@ func gitRepositoryOf(t *testing.T, commits ...map[string]fixtureFile) string {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	dir := t.TempDir()
-	run := func(args ...string) {
+	run := func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "user.name=test", "-c", "user.email=test@example.com",
 			"-c", "commit.gpgsign=false"}, args...)...)
 		cmd.Dir = dir
-		if output, err := cmd.CombinedOutput(); err != nil {
+		output, err := cmd.CombinedOutput()
+		if err != nil {
 			t.Fatalf("git %s: %v: %s", args[0], err, output)
 		}
+		return string(output)
 	}
 	run("init", "-q")
 	for i, files := range commits {
@@ -2107,6 +2109,14 @@ func gitRepositoryOf(t *testing.T, commits ...map[string]fixtureFile) string {
 		}
 		run("add", ".")
 		run("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("commit %d", i))
+		for name, file := range files {
+			if !file.executable {
+				continue
+			}
+			if entry := run("ls-tree", "HEAD", "--", name); !strings.HasPrefix(entry, "100755 blob ") {
+				t.Fatalf("commit %d lists %s as %q, want mode 100755", i, name, entry)
+			}
+		}
 	}
 	t.Chdir(dir)
 	return dir
