@@ -49,8 +49,8 @@ func HeldMarkers(markers []string, call SightCall, body string) []string {
 	longestFirst := slices.Clone(call.Sent)
 	slices.SortFunc(longestFirst, func(a, b string) int { return len(b) - len(a) })
 	for _, sent := range longestFirst {
-		if sent != SightHidden && sent != SightSeen && sent != "x" {
-			body = strings.ReplaceAll(body, sent, "")
+		if sent != SightHidden && slices.ContainsFunc(markers, func(marker string) bool { return strings.Contains(sent, marker) }) {
+			body = withoutEcho(body, sent)
 		}
 	}
 	var held []string
@@ -60,6 +60,28 @@ func HeldMarkers(markers []string, call SightCall, body string) []string {
 		}
 	}
 	return held
+}
+
+// withoutEcho takes sent out of body where it stands by itself: in HIDDEN-12 the sent HIDDEN-1 is no echo.
+func withoutEcho(body, sent string) string {
+	continues := func(char byte) bool {
+		return char >= '0' && char <= '9' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
+	}
+	var kept strings.Builder
+	for {
+		at := strings.Index(body, sent)
+		if at < 0 {
+			kept.WriteString(body)
+			return kept.String()
+		}
+		end := at + len(sent)
+		if at > 0 && continues(body[at-1]) || end < len(body) && continues(body[end]) {
+			kept.WriteString(body[:end])
+		} else {
+			kept.WriteString(body[:at])
+		}
+		body = body[end:]
+	}
 }
 
 func LeakedFields(body string, markers []string, call SightCall) []string {
