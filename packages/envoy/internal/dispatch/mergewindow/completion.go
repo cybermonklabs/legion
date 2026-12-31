@@ -55,6 +55,7 @@ type completionIndex struct {
 	viable     []bool
 	firstSeats []bool
 	underCap   bool
+	unplaced   []int
 }
 
 func (w *window) stackFact(i int) bool {
@@ -120,6 +121,22 @@ func (w *window) unstable(i int) bool {
 		w.botUnread(i) != "" || w.priority[i] == rankCarryUnread || w.stackFact(i)
 }
 
+func (w *window) unplacedQueue(i int) bool {
+	p := &w.prs[i]
+	return w.s.QueueCap > 0 && !p.Draft && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) &&
+		w.trunkKnown[i] && w.mayLandOnDefault(i) && !w.subject(i) && !w.recorded(p.Number)
+}
+
+func (w *window) movesWithPlace(i, q int) bool {
+	head := w.prs[q].Head
+	return w.sameStack(i, q) || slices.Contains(w.chain[q], i) || head != "" && head == w.prs[i].Head ||
+		slices.ContainsFunc(w.chain[i], func(layer int) bool { return layer == q || head != "" && w.prs[layer].Head == head })
+}
+
+func queueFactName(number int) string {
+	return fmt.Sprintf("the queue of #%d", number)
+}
+
 func (w *window) completionIndex() completionIndex {
 	x := completionIndex{
 		questions: make([][]question, len(w.prs)), lenders: make([][]int, len(w.prs)),
@@ -147,8 +164,11 @@ func (w *window) completionIndex() completionIndex {
 			}
 		}
 		// A pull request whose queue place is unread may be in the queue, where it takes a place.
-		if !counted && w.queueFact(i) {
+		if !counted && w.queueFact(i) && !w.unplacedQueue(i) {
 			places++
+		}
+		if w.unplacedQueue(i) {
+			x.unplaced = append(x.unplaced, i)
 		}
 		// A layer that the queue holds lends its rank as read now (sources, lend), but one whose
 		// stack is unread lends none there, so it counts here too: it may lend once that stack is read.
@@ -162,7 +182,7 @@ func (w *window) completionIndex() completionIndex {
 			}
 		}
 	}
-	x.underCap = w.s.QueueCap != 0 && places+len(w.s.Queue) > w.s.QueueCap
+	x.underCap = w.s.QueueCap != 0 && places+len(w.s.Queue)+len(x.unplaced) > w.s.QueueCap
 	var mutable = make([]bool, len(w.prs))
 	stacksMove, stackedOn := false, make([][]int, len(w.prs))
 	for i := range w.prs {
@@ -270,7 +290,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	addQueue := func(i int) {
 		if w.queueFact(i) {
 			p := &w.prs[i]
-			add(replayKey{kind: replayQueue, name: fmt.Sprintf("the queue of #%d", p.Number)}, p.UnreadCauses[UnreadQueue], i)
+			add(replayKey{kind: replayQueue, name: queueFactName(p.Number)}, p.UnreadCauses[UnreadQueue], i)
 		}
 	}
 	seen := make([]bool, len(w.prs))
@@ -352,6 +372,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	for _, i := range members {
 		addRun(i)
 	}
+	group := !trackQueueWait && x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })
 	if places && w.s.QueueCap > 0 {
 		// Under a queue cap, the queue place of a pull request at this head decides whether the queue
 		// gives the head its place or the head waits for one of the cap's.
@@ -361,10 +382,13 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			}
 		}
 		// And where the places may run out, a pull request whose queue place is unread may take one
-		// in the queue, so each such queue place decides whether a place is left for this head.
+		// in the queue, so each such queue place decides whether a place is left for this head. Where
+		// the places of others are tried together (group, below), those go there.
 		if x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] || x.firstSeats[i] }) {
 			for i := range w.prs {
-				addQueue(i)
+				if !group || !slices.Contains(x.unplaced, i) {
+					addQueue(i)
+				}
 			}
 		}
 	}
@@ -374,6 +398,29 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 				addRun(i)
 			}
 		}
+	}
+	var grouped []int
+	for _, q := range x.unplaced {
+		if _, known := ids[replayKey{kind: replayQueue, name: queueFactName(w.prs[q].Number)}]; known {
+			continue
+		}
+		switch {
+		case slices.ContainsFunc(members, func(i int) bool { return w.movesWithPlace(i, q) }):
+			addQueue(q)
+		case !group:
+		case slices.ContainsFunc(members, func(i int) bool {
+			return slices.ContainsFunc(w.chain[i], func(layer int) bool { return slices.Contains(x.lenders[layer], q) })
+		}):
+			addQueue(q)
+		default:
+			grouped = append(grouped, q)
+		}
+	}
+	if len(grouped) > 0 {
+		p := &w.prs[grouped[0]]
+		key := replayKey{kind: replayQueue, name: queueFactName(p.Number)}
+		ids[key] = len(facts)
+		facts = append(facts, replayFact{key: key, cause: p.UnreadCauses[UnreadQueue], pull: p.Number, members: grouped})
 	}
 	for k := range facts {
 		f := &facts[k]
@@ -900,8 +947,18 @@ func (w *window) ownStackLayer(i, l int) bool {
 	return i == l || w.prs[i].Head == w.prs[l].Head || slices.Contains(w.chain[l], i) || slices.Contains(w.chain[i], l)
 }
 
-func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []VerdictKind) facts {
+func (w *window) differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []VerdictKind) facts {
 	var unread facts
+	name := func(f replayFact) {
+		if f.key.kind != replayQueue {
+			unread.add(f.key.name, f.cause, f.pull)
+			return
+		}
+		for _, i := range f.members {
+			p := &w.prs[i]
+			unread.add(queueFactName(p.Number), p.UnreadCauses[UnreadQueue], p.Number)
+		}
+	}
 	if len(worlds) != 0 {
 		for k, f := range inputs {
 			decides := false
@@ -918,13 +975,13 @@ func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []Ver
 				}
 			}
 			if decides {
-				unread.add(f.key.name, f.cause, f.pull)
+				name(f)
 			}
 		}
 	}
 	if len(unread.names) == 0 {
 		for _, f := range inputs {
-			unread.add(f.key.name, f.cause, f.pull)
+			name(f)
 		}
 	}
 	slices.SortFunc(unread.names, compareFacts)
@@ -1148,7 +1205,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				agree = agree && classes[k] >= 0 && classes[k] == classes[0]
 			}
 			if !agree {
-				unread := differingReplayFacts(inputs, worlds, classes[:len(worlds)])
+				unread := w.differingReplayFacts(inputs, worlds, classes[:len(worlds)])
 				original := h.judged[m]
 				asked := original.asked
 				if len(worlds) > 0 {
