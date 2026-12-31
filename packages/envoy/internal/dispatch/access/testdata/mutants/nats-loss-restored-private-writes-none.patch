@@ -1,0 +1,46 @@
+# nats-loss-restored-private-writes-none: only a person's switch to private is noted, and not a project that the pass over the bucket makes private again
+# package: ./internal/dispatch/access/
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_public_project_is_restored_as_private
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_lost_project_is_restored_as_private
+--- a/packages/envoy/internal/dispatch/access/store.go
++++ b/packages/envoy/internal/dispatch/access/store.go
+@@ -337,6 +337,12 @@
+ 	if !slices.Contains(model.ProjectVisibilities, visibility) {
+ 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
+ 	}
++	if _, err := tx.Exec(ctx, `
++		insert into access_losses (project)
++		select key from projects where key = $1 and visibility = 'public' and $2 = 'private'
++	`, key, visibility); err != nil {
++		return model.ProjectAccess{}, model.Event{}, err
++	}
+ 	access, event, err := writeVisibility(ctx, tx, ev, key, visibility, by)
+ 	if err != nil {
+ 		return model.ProjectAccess{}, model.Event{}, err
+@@ -354,13 +360,7 @@
+ // writeVisibility also writes a note for the secrets broker where the project turns private. Both parts
+ // of its statement read the project as it was before the update.
+ func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+-	if err := updateProject(ctx, tx, key, `
+-		with noted as (
+-			insert into access_losses (project)
+-			select key from projects where key = $1 and visibility = 'public' and $2 = 'private'
+-		)
+-		update projects set visibility = $2 where key = $1
+-	`, visibility); err != nil {
++	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
+ 		return model.ProjectAccess{}, model.Event{}, err
+ 	}
+ 	return appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)
+--- a/packages/envoy/internal/dispatch/access/privacy.go
++++ b/packages/envoy/internal/dispatch/access/privacy.go
+@@ -197,9 +197,6 @@
+ 			err = lost.restoreSwitches(ctx, tx, ProjectPrivacy{Lost: true})
+ 		}
+ 		if err == nil {
+-			err = noteProjectMadeAgain(ctx, tx, lost.Project)
+-		}
+-		if err == nil {
+ 			err = store.AnnounceAccessChange(ctx, tx)
+ 		}
+ 		if err != nil {
