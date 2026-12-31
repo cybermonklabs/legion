@@ -17,7 +17,7 @@ use crate::Got;
 use crate::answer::{self, Stamp};
 use crate::doings::Doings;
 use crate::mem;
-use crate::name::{How, Names, Place, Swapped, Turn};
+use crate::name::{How, Names, Place, Swapped, There, Turn};
 use crate::races::{BELOW, CONTENT, ENTRY, RIGHTS, Races};
 use crate::span::{By, FILE, LINK, SHARED, right};
 use crate::world::Call;
@@ -158,6 +158,11 @@ pub fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
 impl Owned {
     /// Where a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
+        self.place_with(path, follow).0
+    }
+
+    /// The same, with what [`Names::place_with`] found at the path itself.
+    pub fn place_with(&mut self, path: &[u8], follow: bool) -> (Place, Option<There>) {
         self.names.at(self.races.now.load(Relaxed));
         let place = self.place_now(path, follow);
         self.note_strangers();
@@ -215,16 +220,16 @@ impl Owned {
         self.note_strangers();
     }
 
-    fn place_now(&mut self, path: &[u8], follow: bool) -> Place {
+    fn place_now(&mut self, path: &[u8], follow: bool) -> (Place, Option<There>) {
         // What the work made is no link unless it made one, so nobody has to look.
         // Where it was to be taken away, the kernel can have refused that.
         if follow && self.made.contains_key(path) && !self.links.contains(path) && !self.taken.contains_key(path) {
             let place = self.names.place(path, false);
             if place.name == path && place.by.is_empty() {
-                return place;
+                return (place, None);
             }
         }
-        self.names.place(path, follow)
+        self.names.place_with(path, follow)
     }
 
     /// The call gives the directory at this path other rights or another time.
