@@ -246,9 +246,11 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 		t.Fatalf("the held production claim did not wait for its exact Pod without charging a start: %+v", first)
 	}
 	if fault == nil {
-		// The pod that refused the start is still the issue's pod, so a read of the task before its round
-		// replaces that pod starts nothing; once the pod is replaced, the next read starts the tester there.
-		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		// The pod that refused the start is still the issue's pod, so the reoffered read of the task starts
+		// nothing and keeps its reoffer, for a pod that goes without a round; once the pod is replaced, the next
+		// read starts the tester there.
+		w.taskIssues.retry(ctx)
+		if err := testwait.Receive(t, "the native retry queue to reoffer the held production attempt", offered); err != nil {
 			t.Fatal(err)
 		}
 		if pods.podStarts != 1 || m.View().Claim.State != supervise.StateQueued {

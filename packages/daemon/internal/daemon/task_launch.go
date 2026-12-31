@@ -634,7 +634,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if waitsForTheSamePod(sup.deps.Runtime, m, c) {
 		// The issue's pod refused this start for want of its slot, and only the pod's update round replaces
-		// that pod, so a start now meets the same refusal. The round's end asks for this task again.
+		// that pod, so a start now meets the same refusal. The round's end asks for this task again; the
+		// bounded reoffer stays for a pod that goes without a round.
+		if w.taskIssues != nil {
+			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		}
 		return nil
 	}
 	var recoverNotice func(supervise.Claim) bool
@@ -1026,7 +1030,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
 	if errors.Is(err, runtime.ErrTaskPodHeld) || errors.Is(err, runtime.ErrAwaitingPodRound) {
-		if productionInPod && !outsideTask && w.taskIssues != nil {
+		if (productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound)) && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
 		return nil

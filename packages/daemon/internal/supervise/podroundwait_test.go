@@ -202,6 +202,8 @@ type podRoundAsks struct {
 	mu     sync.Mutex
 	wanted []string
 	due    int
+	// dueWhileWaiting counts the task start asks made while the view still showed the wait for the pod.
+	dueWhileWaiting int
 }
 
 func watchPodRoundAsks(h *harness) *podRoundAsks {
@@ -215,6 +217,9 @@ func watchPodRoundAsks(h *harness) *podRoundAsks {
 		asks.mu.Lock()
 		defer asks.mu.Unlock()
 		asks.due++
+		if awaited, _ := h.m.AwaitsPod(); awaited != nil {
+			asks.dueWhileWaiting++
+		}
 	}
 	return asks
 }
@@ -223,6 +228,10 @@ func (a *podRoundAsks) want(t *testing.T, wanted, due int, when string) {
 	t.Helper()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.dueWhileWaiting != 0 {
+		t.Fatalf("%s the machine asked for its task start %d times while its view still showed the wait for the pod",
+			when, a.dueWhileWaiting)
+	}
 	if len(a.wanted) != wanted || a.due != due {
 		t.Fatalf("%s the machine asked for its pod's round %d times (%v) and for its task start %d times, want %d and %d",
 			when, len(a.wanted), a.wanted, a.due, wanted, due)
@@ -264,8 +273,9 @@ func TestATaskStartThatWaitsForItsPodsRoundAsksForItOnceChargesNothingAndIsDueAt
 	}
 
 	h.openUpdate(testRound, testReasons)
+	asks.want(t, 2, 0, "at the round's opening,")
 	h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
-	asks.want(t, 1, 1, "at the end of the round,")
+	asks.want(t, 2, 1, "at the end of the round,")
 	if awaited, _ := h.m.AwaitsPod(); awaited != nil {
 		t.Fatalf("after the round the claim still waits for %+v", awaited)
 	}
@@ -305,20 +315,23 @@ func TestARelaunchThatWaitsForItsPodsRoundAsksForItOnceAndRunsAtItsEnd(t *testin
 	}
 	h.advance(podRoundRetry)
 	h.wantCalls("Resume", 3)
-	asks.want(t, 1, 0, "after the round,")
+	asks.want(t, 2, 0, "after the round,")
 }
 
-func TestAnAnswerToAPodRoundAsksForTheRound(t *testing.T) {
+func TestARoundOpenedOnAClaimAndItsWorkersAnswerEachAskForTheRound(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	asks := watchPodRoundAsks(h)
 	h.store.PutClaim(h.ctx, queuedClaim())
 	h.start(queuedClaim())
 	h.reach(StateIdle)
+
 	h.openUpdate(testRound, testReasons)
-	asks.want(t, 0, 0, "at the round's opening,")
+	asks.want(t, 1, 0, "at the round's opening, whose ask to the worker the next walk sends,")
+	h.openUpdate(testRound, testReasons)
+	asks.want(t, 1, 0, "at an opening of the round the claim is in,")
 
 	h.signalUpdate("c0ffee")
 
-	asks.want(t, 1, 0, "at the worker's answer,")
+	asks.want(t, 2, 0, "at the worker's answer,")
 }
