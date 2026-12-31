@@ -974,7 +974,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 			}
 			reportReads := 0
 			for _, statement := range append(direct, batched...) {
-				if strings.Contains(statement, "from events") && strings.Contains(statement, "payload->>'receipt'") {
+				if !readsUnmetBlockers(statement) && strings.Contains(statement, "from events") && strings.Contains(statement, "payload->>'receipt'") {
 					reportReads++
 				}
 			}

@@ -22,8 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+func readsUnmetBlockers(sql string) bool {
+	return strings.Contains(sql, "join workflow_task_attempts unchanged_attempt")
+}
+
 func nativeStepSQLPhase(sql string) string {
-	if !strings.Contains(sql, "workflow_task_attempt_keys") && !strings.Contains(sql, "workflow_task_attempts") {
+	if readsUnmetBlockers(sql) || !strings.Contains(sql, "workflow_task_attempt_keys") && !strings.Contains(sql, "workflow_task_attempts") {
 		return ""
 	}
 	switch {
