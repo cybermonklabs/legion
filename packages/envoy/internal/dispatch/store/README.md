@@ -1065,6 +1065,8 @@ Where a table has such a judged trigger, it compares each written row with the r
 After its writes it runs every deferred trigger and compares PostgreSQL's counts of written rows with its own: its table has as many as the batch gave keys, each table that takes keys has as many as the propagations report (`dispatch.keys_passed_<table>`), and every other table has none.
 PostgreSQL keeps what a session's earlier transactions wrote in these counts until the session reports it, so the check compares two readings of one transaction.
 PostgreSQL counts only with `track_counts` on, so the fill refuses to run without it.
+A step that can write `embeddings`, itself or by passing keys on, may add rows to `embeddings_write_counts`: a running server installs triggers on `embeddings` that count each write there.
+No migration makes those triggers, so the guard names them (`serverTriggers`).
 A `NOTIFY` and a step of a sequence are not counted.
 A trigger that logs each changed column of its table therefore has to leave the keys out before the table gets them, as those of `delivery_runs` and `delivery_run_jobs` do not do yet.
 

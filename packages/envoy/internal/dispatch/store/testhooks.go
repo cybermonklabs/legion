@@ -24,6 +24,10 @@ func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
 	return p.Dedicated(ctx, p.applicationName("dispatch-test-hooks"))
 }
 
+// ServerTriggersForTest names the triggers that the key fill knows from a running server alone, by their table, each with the
+// table to which it adds rows.
+func ServerTriggersForTest() map[string]map[string]string { return serverTriggers }
+
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)
 	return counted
