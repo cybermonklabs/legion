@@ -405,8 +405,7 @@ func walkRecorded(ctx context.Context, q Querier, table string, selected []strin
 	borrowText := len(fields) == 4
 	if borrowText {
 		for _, field := range fields[1:] {
-			borrowText = borrowText && field.Format == pgx.TextFormatCode &&
-				(field.DataTypeOID == pgtype.TextOID || field.DataTypeOID == pgtype.VarcharOID)
+			borrowText = borrowText && field.Format == pgx.TextFormatCode
 		}
 	}
 	var version int
