@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -922,7 +923,7 @@ func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T)
 			t.Errorf("the %s row's name_tree is\n\t%s\nwant the tree of its name %q\n\t%s", list.name, got, row.Name, wantTree)
 		}
 	}
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	for _, treePath := range []string{"links.0.name_tree", "linked_from.0.name_tree"} {
 		apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/references", treePath)
