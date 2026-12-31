@@ -491,3 +491,5 @@ func (f *rigPublishes) of(key string) []rigPublish {
 	}
 	return out
 }
+
+var _ = controlOnlyUndefinedUnderE2E
