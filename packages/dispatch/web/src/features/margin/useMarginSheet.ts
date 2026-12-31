@@ -718,7 +718,7 @@ export function useMarginSheet(
       onRetryAction: retryItem,
       onRetryAnsweredAsk: retryAnsweredAsk,
       onRetryComments: retryComments,
-      onRetryIssue: () => void issue.refetch(),
+      onRetryIssue: () => issue.refetch(),
       onToggleResolved: () => setShowResolved((current) => !current),
       onToggleThread,
     },

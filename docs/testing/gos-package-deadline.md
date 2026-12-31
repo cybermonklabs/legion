@@ -19,11 +19,11 @@ In any other package it leaves out the tests in the files that this tag constrai
 
 A Legion issue pod does not run any of these packages whole: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs each of these packages under `-race` as a test binary of its own, in the `test-arm64` legs.
+CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
 The target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` runs the package's first shard, and where the package has more than one, `<subject>_test_shard_2` onwards run the others.
 Each of these shards has a 300-second deadline, set in the package's `BUILD.bazel`, and the targets that run a group of a package's tests have the deadlines that `packages/envoy/internal/dispatch/api/tests/parts.bzl` gives them;
-the source-guard tests (`source_guards_test`, in `issues`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issues`), run by name as targets of their own in the same legs.
-`docs` runs under `-race` in the same legs as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
+the source-guard tests (`source_guards_test`, in `issues`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issues`), run by name as targets of their own.
+`docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one test of these packages by name (`-run`) needs no deadline of its own.
 On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
 together they share one database service and the machine's CPU, and there the API's tests and those of `docs` each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
@@ -99,7 +99,7 @@ its own database (`storetest.Open`), its own NATS server (`testnats.URL`), its o
 A test of the client or of a whole read has a fake daemon or a database of its own, and the rest share nothing.
 So every top-level test but four calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
 The four that stay serial say why in a `//nolint:paralleltest // reason` directive immediately above the function:
-`TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
+`TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
 and the three forced-order tests above, which only forced-order.sh builds (`-tags odatrace`), install the hooked server's process-wide hook (`testnats.Hook`).
 `paralleltest` reports a test with neither `t.Parallel()` nor an explicit exemption.
 

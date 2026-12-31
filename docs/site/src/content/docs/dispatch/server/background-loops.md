@@ -7,6 +7,13 @@ title: Background loops
 Do not block in a handler or callback of a process's shared PostgreSQL listener.
 The goroutine that runs them also reads and pings the listener's connection, so a wait in a handler or in the callback of a new connection delays every notification on every channel of that listener, and a long wait holds off the ping that finds a half-open connection.
 
+Each process reads every 50 ms how far the event log has come, and wakes its own readers of the log.
+A notification can be lost, and every transaction that sends one takes the same lock at its commit, so a reader of the log must not depend on one.
+Register a new reader of the log on the process's shared listener for `events.EventsChannel`, which that wake signals, instead of giving it a listener of its own.
+That wake follows a safe horizon that only the wake reads, so a loop that stores a cursor also asks for another pass itself while `Horizon.HeldBack` says that its own horizon is held back.
+The wake also repeats with nothing new to read, for as long as an open write holds that horizon back or the search queue holds a row, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
+A read that says whether an open write still holds the log back costs PostgreSQL several times what the plain read does, so once a write has held it back for 250 ms, the process makes it every 250 ms only.
+
 A transaction takes an event's id before it commits, so events do not become visible in the order of their ids.
 A loop that follows the event log with a cursor must move it only up to the safe horizon (`events.Horizon`), or it can pass an event that commits later and never read it.
 The horizon is right only if each writer takes its transaction id before its insert draws the event's id, so the migration runner takes one before a transactional migration's first statement.
@@ -55,6 +62,8 @@ Search upkeep is active while `select activated_at from search_upkeep_state` ans
 During a roll to another embedder, the vectors of the earlier one remain until no live process carries it.
 Nothing wakes the coverage loop when the last such process stops, so the loop looks for such vectors again about every `identityRecheckInterval`.
 
+With `DISPATCH_FILE_SEARCH` at `off` or `uploads`, the backlog lane of the file text extractor still reads each text that is owed, and rows left in `file_text_search_owed` do not make it run.
+
 With `DISPATCH_SEARCH_FILL=off`, the boot reads whether the keyword table and its cursor table each hold a row.
 The read can still scan dead rows before it finds a live one, so it runs under a statement timeout as well as a lock timeout.
 PostgreSQL reports a lock timeout of that read as SQLSTATE `55P03` and a statement timeout as `57014`, and the boot goes on after either.
@@ -86,8 +95,12 @@ So a reset of `events` must delete the rows of `issue_facts_cursor`, `issue_fact
 The lock is SHARE ROW EXCLUSIVE, because it must conflict with a reset's delete and with another page's write, and not with the read of `CursorAge`.
 The moment at which a page last found two stamped builds serving is a row too, so that a process that starts later judges its own build's records against the same moment.
 Any event of an issue can move its Legion facts, whatever the type, because the session title that an event's actor carries can decide whether the issue has Legion phase work.
+A pass has PostgreSQL plan the probe for an event that no pass has read each time anew: the plan that a prepared statement settles on expects events above any position, so at the end of the log it would scan the whole log.
 
 The Legion facts and filings write their changes to `delivery_changes_pending` and not to the change log, because an insert into the log holds the log's lock to its commit, and a long write of facts would make the delivery intake wait.
+A move of those changes into the log only tries the log's lock, so that a reader or a start never stands behind the open write of another owner.
+One mover for each process (`delivery.ChangeMover`) then waits for the lock on behalf of all its readers, so that a long write costs one connection and not one for each reader.
+Neither the live pages nor the Legion facts wait for that move.
 
 A missing row of the delivery change log is no proof of a lost change, because retention deletes old rows.
 `delivery.CursorLost` therefore counts a missing row as a loss only when the row was younger than `ChangeRetention`, or when no read has reached the end of the log for longer than that.

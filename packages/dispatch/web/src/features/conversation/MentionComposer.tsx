@@ -63,6 +63,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, uploadFailureNote } from "../artifacts/ArtifactUpload";
+import { useInHeldFoot, useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
@@ -181,6 +182,7 @@ import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "
 import { OutlineKindChips } from "./OutlineKindChips";
 import { OutlineTargetLine } from "./OutlineTargetLine";
 import { ReplyQuote } from "./ReplyQuote";
+import { useUnsentReply } from "./reply-delivery";
 import {
   type Address,
   addressWords,
@@ -423,7 +425,7 @@ function outlineDeafMessage(
 
 export interface OutlineKind {
   readonly kind: Exclude<ComposerKind, "suggestion">;
-  readonly label: ReactNode;
+  readonly label: { readonly mark: string; readonly words: string };
 }
 
 export interface OutlineLook {
@@ -621,9 +623,16 @@ export function MentionComposer({
     () => (hosted ? { anchor, edit, kind, owner, replyTo, statement } : undefined),
     [anchor, edit, hosted, kind, owner, replyTo, statement]
   );
+  const [reply, setReply] = useState<{ readonly answer: unknown; readonly at: number }>({
+    answer: undefined,
+    at: 0,
+  });
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
-    landed: (sent, answer, press) => landed(sent, answer, press),
+    landed: (sent, answer, press) => {
+      setReply({ answer, at: Date.now() });
+      landed(sent, answer, press);
+    },
     refused: (held) =>
       edit !== undefined &&
       held.status === "refused" &&
@@ -675,6 +684,9 @@ export function MentionComposer({
   const replySeeds = useRef<readonly SeededMention[]>(heldSeeds(outgoing.held?.request));
   const hostSeeds = useRef<readonly SeededMention[]>(initial.seeds);
   const [body, setBody] = useState(initial.body);
+  const inHeldFoot = useInHeldFoot();
+  const replySent = useReplySent(body, reply.at, inHeldFoot);
+  const unsentReply = useUnsentReply(reply.answer);
   const reportBody = useRef(hostDraft?.onChange);
   reportBody.current = hostDraft?.onChange;
   useEffect(() => reportBody.current?.(withoutOpeningSeeds(body, hostSeeds.current)), [body]);
@@ -870,7 +882,7 @@ export function MentionComposer({
     lastFocusedFieldRef: lastFocusedField,
     onCancelReply,
     onClose,
-    outline,
+    outline: outline && { aimed: outline.target !== undefined, end: outline.end },
     replacement,
     sendingNow: outgoing.sendingNow,
     setConfirmingDiscard,
@@ -1203,7 +1215,7 @@ export function MentionComposer({
   );
   const inboxReadBack = inInbox ? (
     <>
-      {inboxReadHeld && !outgoing.sending ? (
+      {inboxReadHeld && !outgoing.sending && !inHeldFoot ? (
         <p className={`text-sm ${quietTone}`} role="status">
           Your message is sent.
         </p>
@@ -1283,11 +1295,13 @@ export function MentionComposer({
     onBodyChange,
     pickerIssue,
     pickerProject,
+    replySent,
     sendBusy,
     sendMark: commentAction,
     sending,
     sendState,
     setPickerOpen,
+    unsentReply,
     writes,
   };
   if (dormant) return null;
@@ -1590,10 +1604,12 @@ interface SharedControls {
   readonly pickerIssue: string | undefined;
   readonly pickerProject: string | undefined;
   readonly sendBusy: string | undefined;
+  readonly replySent: boolean;
   readonly sendMark: typeof ISSUE_COMMENT_ACTION | undefined;
   readonly sending: boolean;
   readonly sendState: ReactNode;
   readonly setPickerOpen: (open: boolean) => void;
+  readonly unsentReply: ReturnType<typeof useUnsentReply>;
   readonly writes: DispatchWriting;
 }
 
@@ -1831,7 +1847,6 @@ function renderComposerAskOptionRow(
             optionLabelFields.current[index] = handle;
           }}
           held={sending}
-          inline
           issueKey={pickerIssue}
           label={`Option ${index + 1} label`}
           labelHidden
@@ -1844,18 +1859,19 @@ function renderComposerAskOptionRow(
           }}
           placeholder="Label"
           project={pickerProject}
+          start="line"
           writing={dispatchWritingBox("ask-option-label", "ask")}
         />
         <MentionField
           body={option.description}
           held={sending}
-          inline
           issueKey={pickerIssue}
           label={`Option ${index + 1} description`}
           labelHidden
           onChange={(change) => updateAskOption(index, "description", change.body)}
           placeholder="Description (optional)"
           project={pickerProject}
+          start="line"
           writing={dispatchWritingBox("ask-option-description", "ask")}
         />
       </div>
@@ -1976,10 +1992,9 @@ function ComposerControls({
       ) : null}
       <MentionField
         body={body}
-        fieldClassName={tones.field}
+        className={docked && !compact ? "mb-2" : undefined}
         fieldRef={field}
         held={sending}
-        inline={inline}
         issueKey={pickerIssue}
         label={bodyLabel}
         labelClassName={tones.label}
@@ -1993,6 +2008,7 @@ function ComposerControls({
         onPickerOpenChange={setPickerOpen}
         project={pickerProject}
         readOnly={changed !== undefined || offered !== undefined}
+        start={inline ? "line" : "note"}
         writing={dispatchWritingBox(box, writes)}
       />
       {controls.keptOffers}
@@ -2028,6 +2044,8 @@ function ComposerControls({
         pillsHold={pillsHold}
         sendBusy={controls.sendBusy}
         sendMark={controls.sendMark}
+        sentTone={controls.replySent ? tones.foot : undefined}
+        unsent={controls.unsentReply}
         submitReason={submitReason}
         title={title}
       >

@@ -193,7 +193,7 @@ async function viewRowNames(page: Page): Promise<string[]> {
     [...menu.querySelectorAll('input[type="radio"]')].map((radio) => {
       const choice = radio.closest("label")?.cloneNode(true);
       if (!(choice instanceof Element)) return "";
-      for (const signal of choice.querySelectorAll("[data-preset-signal]")) signal.remove();
+      for (const signal of choice.querySelectorAll("[data-signal]")) signal.remove();
       return (choice.textContent ?? "").trim();
     })
   );
