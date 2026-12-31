@@ -2386,6 +2386,9 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	if left, err := m.startLeftWhileParked(ctx, m.pluginRelaunch.waitsUnder(), again); left {
 		return err
 	}
+	if until, full := m.launchFailuresFull(); true {
+		fmt.Printf("DIAG launch %s childRetry=%t full=%t until=%s now=%s state=%s\n", m.claim.Token, childRetry, full, until.Format(time.RFC3339Nano), m.deps.Clock.Now().Format(time.RFC3339Nano), m.claim.State)
+	}
 	if until, full := m.launchFailuresFull(); full && !(childRetry && !m.deps.Clock.Now().Before(until.Add(-2*time.Minute))) {
 		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
 	}

@@ -3752,6 +3752,10 @@ func (r *outbox) childStartAfterRetry(ctx context.Context, row int64, issue reco
 }
 
 func (r *outbox) failedChildArchitectStart(held supervise.Claim, launch uint64) (bool, error) {
+	if u, w := supervise.LaunchRetryAt(&r.supervisor.deps, held); true {
+		d, dw := supervise.ChildArchitectRetryAt(&r.supervisor.deps, held)
+		fmt.Printf("DIAG gate %s state=%s gen=%d launch=%d stop=%t now=%s clock=%s window=%s/%t delay=%s/%t pending=%t\n", held.Token, held.State, held.Generation, launch, held.StopHolds(), r.now().Format(time.RFC3339Nano), r.supervisor.deps.Clock.Now().Format(time.RFC3339Nano), u.Format(time.RFC3339Nano), w, d.Format(time.RFC3339Nano), dw, held.Pending != nil)
+	}
 	if held.State != supervise.StateFailed || held.Generation != launch || held.StopHolds() {
 		return false, nil
 	}
