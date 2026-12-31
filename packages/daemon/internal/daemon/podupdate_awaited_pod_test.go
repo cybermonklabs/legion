@@ -113,6 +113,9 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	if c := rig.claimOf(claim.RoleImplementer); c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
 		t.Fatalf("after a refused retry the claim is at %+v waiting on %+v, want no process and the same pod", c.Locator, c.AwaitsPod)
 	}
+	if live := rig.clock.liveOfKind(supervise.TimerRelaunch); live != 1 {
+		t.Fatalf("after a refused retry %d relaunch timers are armed, want the one retry of the refused launch", live)
+	}
 	resumes := rig.rt.CallsOf("Resume")
 	refused := resumes[len(resumes)-1].Spec.Generation
 	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
@@ -140,8 +143,12 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 		t.Fatalf("the start at the round's end is at %+v waiting on %+v, want it in the pod %s and waiting on none",
 			c.Locator, c.AwaitsPod, podUpdateReplacementPod)
 	}
+	if live := rig.clock.liveOfKind(supervise.TimerRelaunch); live != 0 {
+		t.Fatalf("after the round's end started the claim %d relaunch timers are still armed, want the refused launch's retry disarmed", live)
+	}
 	rig.registerInto(claim.RoleImplementer, podUpdateReplacementPod)
 	rig.tick()
+	rig.settleAll()
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
 		t.Errorf("a sweep over the pod that replaced the round's own opened round %q, want none: that pod has drifted from nothing", c.UpdateRound)
 	}
