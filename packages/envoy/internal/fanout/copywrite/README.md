@@ -20,7 +20,9 @@ When settlement finds an already stored copy, `At` is that copy's server metadat
 A write or a read that no server answers (`unanswered.Is`) ends no copy: the writer asks again, after a pause that grows from 10 to 250 ms, for as long as it takes.
 Meanwhile the session's next copy waits.
 After each such pause `Owned` says whether the session is still this process's; its error ends the copy with `Unknown` and nothing is written after it.
-A refusal asks `Owned` nothing: the number that it names leads to the copy of another writer.
+A refusal asks `Owned` nothing by itself: the number that it names leads to the copy of another writer, which proves or allows the copy.
+An entry of another log does neither, since two log identities say nothing about which log is the later one.
+So where a read after a write that was not accepted finds one, the writer asks `Owned` once before it judges the copy, and its error ends the copy with `Unknown`.
 Between that look and the write another process can still take the session; the copy's own number then decides.
 `Noted` hears of each request that ended at its limit and of each whole wait.
 
@@ -44,15 +46,19 @@ Of the writes that the server accepted, only a `project_removed` word is kept wi
 `Known` drops all of it: a row can name a number below the entries that were read, and then says nothing of the ones between.
 The next write behind them is refused, and reads them again.
 
-A new owner knows the mailbox's newest number from its row, and nothing about the words below it.
-Before its first `project_removed` word the writer therefore reads down from that number, past gaps and the words of another log, to the first entry that decides.
-No other kind of copy starts this read, and a session does it once for each `Known`.
-A word that stands only in an earlier stay, below that entry, is written once more for the present stay, under the same `message_id`.
+A new owner knows the mailbox's newest number from its row, and nothing about the gaps and words below it: their numbers prove nothing.
+One log entry can owe a gap and several words, and the owner before can have stored some of them and stopped before its row said so.
+Before its first gap or `project_removed` word the writer therefore reads down from that number, that entry included, to the first entry that decides.
+It reads on past gaps and the words of another log, and for a gap also past what stands with its own number or a higher one.
+A read that ended at the proof of one copy goes on from there for the next gap or word; one that ended at an earlier entry is the last for this `Known`.
+No message starts this read.
+A word that stands only in an earlier stay, below the entry that ended the last read, is written once more for the present stay, under the same `message_id`.
 
 A copy whose session already holds an entry of a later stay is not written: another process has moved the session on.
 The writer asks `Owned` once and ends the copy with `Unknown`, with `Owned`'s error too where it gives one.
-For a `project_removed` word it first reads on down to the mailbox's oldest entry: whoever wrote the later stay had settled the word, perhaps by the one of an earlier stay.
-It does so too where another owner wrote a gap, or a word with the same number, of the word's own stay: either can come after the word.
+For a gap or a `project_removed` word it first reads on down to the mailbox's oldest entry: whoever wrote the later stay had settled it, a word perhaps by the one of an earlier stay.
+For a word it does so too where another owner wrote a gap, or a word with the same number, of the word's own stay: either can come after the word.
+What this writer sent itself is no other owner's, also where its answer was lost.
 Written behind such a gap, the word would become the newest entry that a row names, and the next owner would write the gap again.
 
 Each settled request receives one callback.
@@ -100,10 +106,15 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`gap-floor-ignored`: a gap's last lost number proves nothing|`TestRefusalGapFloorCoversWaitingCopies`|
 |`gap-loses-copy-floor`: keeps only the newest entry of a read|`TestNoNumberGapKeepsTheQualifyingCopyFloor`|
 |`gap-told-twice`: a gap never proves itself|`TestAGapStandsOnceForTwoOwners`|
+|`known-gap-not-read`: a gap starts no read below the known number|`TestWhatEntriesOweStandsOnceForTheNextOwner`|
+|`gap-not-looked-for-behind-its-message`: that read ends at an entry with the gap's own number|`TestWhatEntriesOweStandsOnceForTheNextOwner`|
+|`read-ends-at-a-proof`: a read that ended at a proof counts as finished|`TestWhatEntriesOweStandsOnceForTheNextOwner`|
+|`own-word-counts-as-another-owners`: a word whose answer was lost counts as another owner's|`TestAnOwnersOwnWordStartsNoReadToTheEnd`|
 |`removal-floor-by-number`: an entry with the word's own number proves it|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`known-words-not-read`: the words below the known number are not read|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`words-behind-a-gap-not-read`: that read ends at a gap|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`own-word-not-kept`: forgets a word that it wrote itself|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`written-behind-another-owners-gap`: does not read on where another owner wrote a gap or a word of the same number|`TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt`|
 |`written-behind-a-later-stay`: writes a copy behind an entry of a later stay|`TestACopyIsNotWrittenBehindALaterStay`|
+|`written-behind-another-log`: asks nothing where another log's entry stands|`TestOnlyTheSessionsProcessWritesBehindAnotherLog`|
 |`definite-refusal-tried-again`: tries again after an error that decides|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
