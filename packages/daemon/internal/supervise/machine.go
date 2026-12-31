@@ -2562,6 +2562,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		var hold *podHold
 		if granted != nil {
 			token, hold, granted = granted.token, granted.hold, nil
+			m.nameStart()
 		} else {
 			if !l.sessionKept && m.leaving == nil {
 				m.leaving = m.replacedSession(starting, l.exempt)
