@@ -320,7 +320,7 @@ func columnsOff(lines string, columns int) string {
 	var written strings.Builder
 	written.Grow(len(lines))
 	for line := range strings.Lines(lines) {
-		at, column := blankRun(line, 0, 0)
+		at, column := BlankRun(line, 0, 0)
 		writeSpaces(&written, column-columns)
 		quote := column-columns <= 3
 		for {
@@ -331,7 +331,7 @@ func columnsOff(lines string, columns int) string {
 			quote = quote && line[at] == '>'
 			written.WriteString(line[at : at+marker])
 			at, column = at+marker, column+marker
-			end, reached := blankRun(line, at, column)
+			end, reached := BlankRun(line, at, column)
 			if !quote && (end == len(line) || line[end] == '\n' || line[end] == '\r') {
 				break
 			}
@@ -344,7 +344,7 @@ func columnsOff(lines string, columns int) string {
 	return written.String()
 }
 
-func blankRun(line string, at, column int) (end, reached int) {
+func BlankRun(line string, at, column int) (end, reached int) {
 	for ; at < len(line) && (line[at] == ' ' || line[at] == '\t'); at++ {
 		if line[at] == '\t' {
 			column += 4 - column%4
