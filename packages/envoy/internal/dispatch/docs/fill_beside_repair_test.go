@@ -38,8 +38,12 @@ import (
 // newVectorEmbedder answers another vector at every call, so a copy of an earlier vector shows.
 type newVectorEmbedder struct{ calls atomic.Uint64 }
 
-func (*newVectorEmbedder) Identity() string     { return embed.BedrockModel }
-func (*newVectorEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
+func (*newVectorEmbedder) Identity() string { return embed.BedrockModel }
+func (*newVectorEmbedder) Limits() embed.Limits {
+	limits := new(embed.BedrockClient).Limits()
+	limits.BackgroundTokensPerMinute = 1_000_000_000
+	return limits
+}
 
 func (e *newVectorEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
 	call := e.calls.Add(1)
