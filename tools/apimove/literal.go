@@ -93,7 +93,7 @@ func (f *fragmentRewrite) rewriteStructLiteral(lit *ast.CompositeLit) {
 }
 
 func (f *fragmentRewrite) unwrapLiteralServer(field *types.Var, value ast.Expr) bool {
-	if !f.movingServer() || !f.serverPointer(types.Unalias(field.Origin().Type())) ||
+	if !f.serverMethods() || !f.serverPointer(types.Unalias(field.Origin().Type())) ||
 		!f.serverPointer(types.Unalias(f.p.info.TypeOf(value))) || !f.hasWrapper(value, f.pkg) {
 		return false
 	}
