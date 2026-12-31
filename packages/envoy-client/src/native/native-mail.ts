@@ -1,7 +1,7 @@
 import type { RoleReleaseMode } from "@legion/contracts/envoy-native";
 import { LoggableError } from "../errors";
 import { type NativeClock, systemClock } from "./clock";
-import type { MailStatus, RoleName, SessionMailNotice, SessionNotice, TopicChange } from "./host";
+import type { MailStatus, RoleName, SessionNotice, TopicChange } from "./host";
 import { MailHeartbeat } from "./mail-heartbeat";
 import { failureText, logLine } from "./mail-log";
 import type { Ended, NativeMailOptions, RoleHolder } from "./mail-options";
@@ -10,13 +10,18 @@ import { MailWaiters } from "./mail-waiters";
 import { uncovered } from "./mailbox";
 import { END_MS, type EndTimes, endTimes, type RoleEvent } from "./role";
 import type { RoleActor } from "./role-actor";
-import { hasEnded, heartbeatFence, heartbeatMail, type SessionEvent, status } from "./session";
+import {
+  hasEnded,
+  heartbeatFence,
+  heartbeatMail,
+  type SessionEvent,
+  status,
+  TIME_FOR_ENDS_MS,
+} from "./session";
 import { SessionActor } from "./session-actor";
 import type { SessionUnder } from "./session-rights";
 
 export type { Ended, MailWire, NativeMailOptions, RoleHolder } from "./mail-options";
-
-const TIME_FOR_ENDS_MS = 2_000;
 
 export class NativeMail {
   readonly #options: NativeMailOptions;
@@ -70,6 +75,7 @@ export class NativeMail {
         for (const actor of actors) actor.act();
         this.#session?.act();
       },
+      readRoleMail: () => this.#roles.tell({ kind: "read-mail" }),
       tell: (notice) => this.#tellSession(notice),
       log: this.#log,
       moved: () => {
@@ -211,7 +217,7 @@ export class NativeMail {
           : endTimes(this.#clock.now(), Math.max(0, withinMs - TIME_FOR_ENDS_MS));
       actors = this.#roles.hear({ kind: "end" });
     }
-    this.#session?.hear({ kind, withinMs });
+    this.#session?.hear({ kind, withinMs, awaitsRoles: true });
     for (const actor of actors) actor.act();
     this.#session?.act();
     this.#waiters.look();
@@ -220,15 +226,15 @@ export class NativeMail {
   }
 
   async #close(): Promise<void> {
+    const last = () => this.#end?.last ?? 0;
     if (this.#roles.hasRights && this.#heartbeat.state.beats > 0) {
-      const last = () => this.#end?.last ?? 0;
-      await this.#waiters.until(
-        () =>
-          this.#roles.done(!this.#heartbeat.state.up) &&
-          (this.#session === undefined || this.#presenceWanted),
-        () => this.#roleEnd?.last ?? last()
-      );
+      const rolesBy = () => this.#roleEnd?.last ?? last();
+      await this.#waiters.until(() => this.#roles.done(!this.#heartbeat.state.up), rolesBy);
       this.#roles.end();
+      if (this.#session !== undefined) {
+        this.#session.on({ kind: "roles-ended" });
+        await this.#waiters.until(() => this.#presenceWanted, rolesBy);
+      }
       this.#heartbeat.on({ kind: "end" });
       await this.#waiters.until(
         () =>
@@ -237,7 +243,17 @@ export class NativeMail {
         last
       );
     }
+    if (this.#owesHandled && !(await this.#waiters.until(() => !this.#owesHandled, last)))
+      this.#log(
+        "warn",
+        "session mail: the session ended before handledBefore had its answer, so those ids are not passed on"
+      );
     this.crash();
+  }
+
+  get #owesHandled(): boolean {
+    const session = this.#session?.session;
+    return session?.end?.forever === true && session.awaitsHandled === true;
   }
 
   crash(): void {
@@ -264,11 +280,9 @@ export class NativeMail {
     return this.#session;
   }
 
-  #tellSession(notice: SessionNotice | SessionMailNotice): void {
+  #tellSession(notice: SessionNotice): void {
     try {
-      if (this.#options.sessionMail !== undefined) this.#options.host.tellSession(notice);
-      else if (notice.kind.startsWith("presence-") || notice.kind === "no-rights")
-        this.#options.host.tellSession(notice as SessionNotice);
+      this.#options.host.tellSession(notice);
     } catch (error) {
       this.#log("error", `a word to the host failed: ${failureText(error)}`);
     }

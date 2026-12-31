@@ -2,8 +2,8 @@ import { roleServiceSubject } from "./envoy-native-role-service";
 import type { RoleCallVerb } from "./envoy-native-subjects";
 
 /** The header that states what the caller of the role service may see, as `encodeRoleRequestAuthority`
- *  writes it. Every call but `chain` needs it. Without it a `read` of a daemon or of Dispatch is
- *  answered `not_allowed`, and any other call `unavailable`. */
+ *  writes it. Every call but `chain` and a send needs it: a send says it in its body. Without it a
+ *  `read` of a daemon or of Dispatch is answered `not_allowed`, and any other call `unavailable`. */
 export const ROLE_AUTHORITY_HEADER = "Envoy-Role-Authority";
 
 /**
