@@ -127,22 +127,33 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 	})
 }
 
-// GitHub may have taken a stack merge whose answer the bot did not get, and may still run it, so
-// the bot posts nothing on the unit's heads: the landing ends in doubt, which frees the staging.
-func TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown(t *testing.T) {
+// A GitHub fault on a stack's merge-async call is read as a squash's is: where no layer merged, the
+// bot sets merge-bot back to failure on the unit's heads, calls the stack again after the wait, and
+// the landing goes on.
+func TestMergeBotJustInTimeCheckCallsAStackAgainAfterAGitHubFault(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
+	withLandingGit(r, g, nil)
+	readsPulls(g)
 	g.failStack = true
-	holdNewStagings(r)
-	r.landSteps(t, g, 2)
-	for _, head := range []string{"head-2", "head-3"} {
-		if c := g.check(head); c != "success" {
-			t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q, want its success left while GitHub may run the merge; calls=%v", head, c, g.calls)
-		}
+	r.step(t)
+	want := []string{"merge #1 head-1", "merge-async #3 head-3"}
+	if got, failure := g.merges(), landingFailure(t, r); !slices.Equal(got, want) || failure != "" || discarded(t, r) {
+		t.Fatalf("merges = %v, landing failure %q, staging %+v; want the stack's call that ended in a fault, nothing after it, and the landing going on", got, failure, r.first(t))
 	}
-	if landed(t, r) || landingFailure(t, r) == "" || !discarded(t, r) ||
-		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
-		t.Fatalf("unknown stack outcome: merges=%v staging=%+v failure=%q", g.merges(), r.first(t), landingFailure(t, r))
+	call := callIndex(g.calls, "merge-async #3 head-3", 0)
+	if callIndex(g.calls, "read #2", call) < 0 || callIndex(g.calls, "read #3", call) < 0 {
+		t.Fatalf("calls = %v; want the bot to read whether the stack merged after the fault", g.calls)
 	}
+	if g.check("head-2") != "failure" || g.check("head-3") != "failure" {
+		t.Fatalf("after a fault with no layer merged: head-2 merge-bot = %q, head-3 = %q; want failure on both", g.check("head-2"), g.check("head-3"))
+	}
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, want) {
+		t.Fatalf("merges = %v; want no new call before the wait", got)
+	}
+	moveMergeCallEndsBack(t, r, 16)
+	stepUntilLanded(t, r, 3)
+	requireLanded(t, r, g, "merge #1 head-1", "merge-async #3 head-3", "merge-async #3 head-3", "merge #4 head-4")
 }
 
 func TestMergeBotJustInTimeCheckEndsALandingInDoubtAfterARestart(t *testing.T) {

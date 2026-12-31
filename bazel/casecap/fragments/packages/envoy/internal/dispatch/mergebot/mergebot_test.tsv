@@ -55,7 +55,6 @@
 ["TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest"]	300
 ["TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge"]	300
 ["TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge"]	300
-["TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown"]	300
 ["TestMergeBotJustInTimeCheckSweepsAtEachStart"]	300
 ["TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed"]	300
 ["TestMergeBotJustInTimeCheckWaitsForAPendingStackCall"]	300

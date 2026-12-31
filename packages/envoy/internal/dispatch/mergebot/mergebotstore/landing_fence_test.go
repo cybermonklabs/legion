@@ -225,6 +225,27 @@ func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 	}
 }
 
+// The end of a failed call and the end of its stack mark are one write, so no failure between two
+// writes can leave a row whose call ended still marked as a call GitHub may have taken.
+func TestRecordMergeCallEndClearsTheStackCall(t *testing.T) {
+	t.Parallel()
+	s, _, g := passedStaging(t)
+	id, err := s.IntendMerge(t.Context(), g.Repo, g.ID, g.Members, "main-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkStackCall(t.Context(), id, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordMergeCallEnd(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Merges(t.Context(), g.Repo, g.ID)
+	if err != nil || len(rows) != 1 || rows[0].StackCall || rows[0].FailurePlan.CallEndedAt == nil {
+		t.Fatalf("the journal holds %+v, %v; want the call's end recorded and its stack mark cleared", rows, err)
+	}
+}
+
 func TestAFormerLeaseHolderStillRecordsItsDirectSquash(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

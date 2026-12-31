@@ -8,7 +8,7 @@ import (
 
 func TestMergeBotLandingLogsEachFailureWithItsReason(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
-	g.failStack = true
+	r.b.Writes = lostStackAnswer{landingGitHub: g}
 	holdNewStagings(r)
 	r.landSteps(t, g, 2)
 	staging := r.first(t).ID.String()
