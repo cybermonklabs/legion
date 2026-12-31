@@ -107,8 +107,6 @@ func OwnKeyIdentity(getenv func(string) string, program string) (Source, error) 
 	switch kind {
 	case IdentityPane:
 		names = "this tmux pane's own session, whose trade the broker takes only with the key and session the Legion daemon registered for the pane"
-	case IdentityDeviceLogin:
-		names = "this machine's device login, whose trade must be proved with the login's own key"
 	default:
 		return MachineIdentity(getenv)
 	}
