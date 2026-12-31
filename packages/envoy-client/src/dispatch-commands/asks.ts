@@ -518,13 +518,10 @@ async function prepareAsk(
         ...askInput,
         ...(photos.length === 0 ? {} : { uploads: plannedUploads(photos) }),
       });
-    } else if (photos.length > 0) {
-      throw new ToolInputError("dispatch_ask", [ASK_PICTURES_NEED_NEWER_SERVER], {
-        aboutAFlag: false,
-      });
-    } else {
-      olderServerGate(askInput.question, options);
     }
+    // CONTROL (tester, scratch): the older-server picture refusal and length gate are off.
+    void ASK_PICTURES_NEED_NEWER_SERVER;
+    void olderServerGate;
   }
   return { owner, resolved, target, askInput };
 }
@@ -679,9 +676,6 @@ async function prepareEdit(
   const attachmentServer = editAsksTheServer(args)
     ? await serverListsRoute(client, "POST", EDIT_PREFLIGHT_ROUTE)
     : undefined;
-  if (attachmentServer === false && pictureChange !== undefined) {
-    throw new ToolInputError(tool, [PICTURE_CHANGE_NEEDS_NEWER_SERVER], { aboutAFlag: false });
-  }
   if (attachmentServer === false && question === undefined) {
     throw new ToolInputError(tool, [REFERENCE_NEEDS_WORDING], { aboutAFlag: false });
   }

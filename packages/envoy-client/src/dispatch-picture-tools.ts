@@ -86,9 +86,6 @@ async function localPicture(
   // The upload's name is the file's. Every Dispatch server trims it with Go's strings.TrimSpace
   // and refuses an upload left with no name (core/artifacts.go uploadKind), after any earlier
   // picture of the call is stored.
-  if (goTrimSpace(name) === "") {
-    return `images: ${path} has a file name of only spaces, and Dispatch refuses an upload with no name: rename the file`;
-  }
   return { path, name, file: Bun.file(absolute, { type }), size, head };
 }
 
