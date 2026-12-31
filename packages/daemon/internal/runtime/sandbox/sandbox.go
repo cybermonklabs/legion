@@ -891,13 +891,27 @@ func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generat
 	}
 	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, loc.Sandbox.Name, metav1.GetOptions{})
 	if err != nil {
-		return false, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err)
+		return r.recordedPodEnd(ctx, loc, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err))
 	}
 	if string(pod.UID) != loc.Sandbox.PodUID {
-		return false, fmt.Errorf("task %s: pod %s is not the recorded pod %s", loc.Claim, pod.UID, loc.Sandbox.PodUID)
+		return r.recordedPodEnd(ctx, loc, fmt.Errorf("task %s: pod %s is not the recorded pod %s", loc.Claim, pod.UID, loc.Sandbox.PodUID))
 	}
 	status := containerStatus(pod, loc.Sandbox.Container)
 	return terminal(pod) && status != nil && status.State.Terminated != nil, nil
+}
+
+// recordedPodEnd reads the Sandbox's record of a pod that had ended before a launch replaced it
+// (suspendRecordingEnd). A record that names the recorded pod proves the task scope in it ended;
+// with no such record, the refusal stands.
+func (r *Runtime) recordedPodEnd(ctx context.Context, loc runtime.Locator, refused error) (bool, error) {
+	s, err := r.readSandbox(ctx, loc.Sandbox.Name)
+	if err != nil {
+		return false, errors.Join(refused, err)
+	}
+	if endedPod(s, loc) == "" {
+		return false, refused
+	}
+	return true, nil
 }
 
 func (r *Runtime) NativeIssuePod(ctx context.Context, issue string) (string, error) {

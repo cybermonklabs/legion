@@ -2377,6 +2377,14 @@ func (m *Machine) dropsUpdateTask() bool {
 
 func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	ended := ev.(PodUpdateEnded)
+	if m.claim.UpdateRound != ended.Round && m.waitsOnRoundPod(ended.Round) && m.claim.State == StateQueued && m.deps.TaskStartDue != nil {
+		// The start was held for the pod of a round the claim never joined; that round's end is the only
+		// read its start gets.
+		m.awaitsPod = nil
+		m.log.Info(roundEndUnjoinedHeldStartLine, "ended", ended.Round, "round", m.claim.UpdateRound)
+		m.deps.TaskStartDue(m.current())
+		return nil
+	}
 	if m.claim.UpdateRound == "" {
 		m.log.Info("supervise: this claim is in no update round; the end posted for it decides nothing")
 		return nil
@@ -2387,8 +2395,37 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.log.Info("supervise: the update round is over for this claim", "round", m.claim.UpdateRound)
-	return m.leaveRound(ctx)
+	// A task start the runtime held for this pod's round has no timer of its own: the roster reads its
+	// issue again now, once, since only the round's end lets the start go.
+	heldStart := m.claim.State == StateQueued && m.awaitsPod != nil && !m.podRoundWaiting && m.deps.TaskStartDue != nil
+	if m.waitsOnRoundPod(ended.Round) {
+		// The round replaced the pod the start waited for; a start that is read again names the pod it
+		// waits for now, and one that is not read waits for no pod.
+		m.awaitsPod = nil
+	}
+	if err := m.leaveRound(ctx); err != nil {
+		return err
+	}
+	if heldStart {
+		m.log.Info(roundEndHeldStartLine, "round", ended.Round)
+		m.deps.TaskStartDue(m.current())
+	}
+	return nil
 }
+
+// waitsOnRoundPod answers whether the runtime held this claim's start, which has no relaunch timer of its own,
+// for the pod of that round.
+func (m *Machine) waitsOnRoundPod(round string) bool {
+	if m.awaitsPod == nil || m.podRoundWaiting {
+		return false
+	}
+	pod := locatorPod(&m.awaitsPod.pod)
+	return pod != "" && PodRound(pod) == round
+}
+
+const roundEndHeldStartLine = "supervise: the update round that held this claim's task start is over; the roster reads its issue again"
+
+const roundEndUnjoinedHeldStartLine = "supervise: the update round over the pod this claim's task start was held for is over, though the claim was not in it; the roster reads its issue again"
 
 func (m *Machine) leaveRound(ctx context.Context) error {
 	if err := m.dropUpdateTask(ctx); err != nil {

@@ -211,6 +211,9 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	if open != "" {
 		terms, repository := s.roundTerms(group, open), roundRepository(group, open)
 		if replace, decided := s.completePodUpdate(ctx, issue, group, live, open, pod, terms, clock); decided {
+			if replace == nil {
+				s.joinRoundWaiters(told, open, terms, repository)
+			}
 			return replace
 		}
 		s.openPodUpdate(ctx, issue, told, pod, terms, repository, clock)
@@ -382,6 +385,10 @@ func (s *supervision) completePodUpdate(ctx context.Context, issue string, snaps
 		s.log.Info("supervise: every worker of this update round has answered; the replacement waits for the turns still running, or for the round's bound",
 			"issue", issue, "round", round, "working", reading.working)
 		return nil, true
+	case waitsForOutsideTask:
+		s.log.Info("supervise: an outside task's process runs in the pod of this update round; the replacement waits for that process to end, whatever the round's bound",
+			"issue", issue, "round", round, "outside", reading.working)
+		return nil, true
 	case waitsForBackground:
 		s.log.Info("supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound",
 			append([]any{"issue", issue, "round", round}, reading.background.attributes()...)...)
@@ -409,6 +416,7 @@ const (
 	waitsForBackground
 	waitsForPodInFlight
 	waitsForPause
+	waitsForOutsideTask
 	replacementReady
 )
 
@@ -494,6 +502,9 @@ func readReplacement(live []supervise.Claim, round string, clock roundClock) rep
 		}
 		return replacementReading{wait: waitsForPause}
 	}
+	if held := outsideTaskHolds(live, round); len(held) > 0 {
+		return replacementReading{wait: waitsForOutsideTask, working: held}
+	}
 	unanswered, working, background := readRoundEnd(live, round, clock).holding()
 	if len(unanswered) > 0 {
 		return replacementReading{wait: waitsForAnswer, unanswered: unanswered}
@@ -511,6 +522,19 @@ func readReplacement(live []supervise.Claim, round string, clock roundClock) rep
 		return replacementReading{wait: waitsForPodInFlight}
 	}
 	return replacementReading{wait: replacementReady, through: through}
+}
+
+// outsideTaskHolds names the claims whose process in the round's pod runs another tree's task in a
+// team slot (its locator names the task's repository). The outside team keeps working on its attempts,
+// so such a process holds the pod past the round's bound, until it ends.
+func outsideTaskHolds(group []supervise.Claim, round string) []string {
+	var held []string
+	for _, c := range group {
+		if inRoundPod(c, round) && c.Locator.Sandbox.TaskRepository != "" && c.ProcessEndedAt().IsZero() && !supervise.ClaimOver(&c) {
+			held = append(held, roundClaimName(c.Role, c.Token))
+		}
+	}
+	return held
 }
 
 type roundReplacer int
@@ -571,6 +595,10 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	case waitsForTurn:
 		s.log.Info("supervise: a turn of this issue runs now the sweep has reached this update round's replacement, and the round's bound has not come; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod, "working", reading.working)
+		return
+	case waitsForOutsideTask:
+		s.log.Info("supervise: an outside task's process runs in this update round's pod now the sweep has reached its replacement; nothing was replaced and the round stays open",
+			"issue", issue, "round", round, "pod", pod, "outside", reading.working)
 		return
 	case waitsForBackground:
 		s.log.Info("supervise: a role of this issue reports background work now the sweep has reached this update round's replacement, and the round's bound has not come; nothing was replaced and the round stays open",
@@ -892,6 +920,9 @@ func (s *supervision) readReplacementEligibility(ctx context.Context, issue, rou
 	clock := s.roundClockNow()
 	if clock.held() {
 		return replacementEligibility{}, fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
+	}
+	if held := outsideTaskHolds(live, round); len(held) > 0 {
+		return replacementEligibility{}, fmt.Errorf("%w: the outside task process of %s runs in the pod", errReplacementNotDue, strings.Join(held, ", "))
 	}
 	if turned := turnsSince(live, at); len(turned) > 0 {
 		return replacementEligibility{}, fmt.Errorf("%w: %s started a turn after the replacement decision began", errReplacementNotDue, strings.Join(turned, ", "))
@@ -1911,11 +1942,31 @@ func unaskedClaims(group []supervise.Claim, round string, clock roundClock) []su
 func (s *supervision) endPodUpdates(issue string, group []supervise.Claim, round string) {
 	s.forgetLaunchRound(issue, round)
 	s.keepEndedRound(issue, round)
+	posted := map[claim.Token]bool{}
 	for _, c := range group {
 		if !memberOf(c, round) {
 			continue
 		}
+		posted[c.Token] = true
 		s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
+	}
+	// A claim whose start was held for this round's pod after the round's last post is no member of it; the
+	// end is the only news its start gets.
+	for _, m := range s.supervisor.supervised() {
+		c := m.View().Claim
+		if c.Issue == issue && !posted[c.Token] && !memberOf(c, round) && awaitsRoundPod(c, round) {
+			s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
+		}
+	}
+}
+
+// joinRoundWaiters posts the open round to each claim that waits on its pod and is not in it yet: a sweep
+// that holds the replacement does not reach openPodUpdate, which posts the round to such a claim.
+func (s *supervision) joinRoundWaiters(group []supervise.Claim, round, reasons string, repository ghrepo.Repository) {
+	for _, c := range roundPodWaiters(group, round) {
+		if !memberOf(c, round) {
+			s.supervisor.post(c.Token, supervise.PodUpdateOpen{Claim: c.Token, Round: round, Reasons: reasons, Repository: repository})
+		}
 	}
 }
 

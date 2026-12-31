@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -227,5 +228,49 @@ func TestATaskProcessStoppedWithItsLocatorKeptEndsItsSessionOnce(t *testing.T) {
 				wantEvents("a fresh process end before its launch was registered")
 			})
 		}
+	}
+}
+
+func TestATaskStartThatWaitsForItsPodsUpdateRoundSpendsNoLaunchFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := migratedStore(t)
+	recordIssue(t, s, taskClaimIssue, stateProject)
+	openTree(t, s, taskClaimIssue)
+	queued := stateClaim(t, taskClaimIssue, claim.RoleImplementer, supervise.StateQueued)
+	launchTask(t, s, queued)
+	if err := s.AdmitTaskClaim(ctx, queued); err != nil {
+		t.Fatalf("admit the task's claim: %v", err)
+	}
+	pod := runtime.Locator{Sandbox: &runtime.SandboxLocator{PodUID: "uid-pod-built-before-the-task"}}
+	waits := errors.Join(runtime.ErrTaskPodHeld, runtime.AwaitsPodUpdate(pod, taskClaimIssue, "task-slot, the slot of the claim's agent"))
+	const limit = 3
+	rt := fake.NewRuntime()
+	rt.ScriptSpawn(slices.Repeat([]fake.SpawnResult{{Err: waits}}, limit+1)...)
+	m, err := supervise.NewMachine(ctx, supervise.Deps{
+		Runtime: rt, Conns: fake.NewConns(), Store: s, Specs: bareSpecs{}, Clock: stillClock{},
+		Log:    slog.New(slog.DiscardHandler),
+		Limits: supervise.Limits{LaunchFailures: limit, PromptFailures: 3, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second,
+			Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: 1,
+		RefreshGate:    supervise.NewRefreshGate(0),
+		WorkerRelease:  "v1",
+		WorkerEvent:    func(context.Context, workerevent.Event) error { return nil },
+	}, queued)
+	if err != nil {
+		t.Fatalf("new machine: %v", err)
+	}
+	for try := 1; try <= limit+1; try++ {
+		err := m.StartTaskProcess(ctx, "", nil)
+		c := m.Claim()
+		if !errors.Is(err, runtime.ErrTaskPodHeld) || c.State != supervise.StateQueued || c.Budgets.LaunchFailures != 0 ||
+			c.AwaitsPod == nil || c.AwaitsPod.Sandbox == nil || c.AwaitsPod.Sandbox.PodUID != pod.Sandbox.PodUID {
+			t.Fatalf("start %d of a task whose pod waits for its update round: %v; the claim stands %s with %d of %d launch failures and awaits pod %+v, "+
+				"want it queued, charged nothing and waiting for pod %s", try, err, c.State, c.Budgets.LaunchFailures, limit, c.AwaitsPod, pod.Sandbox.PodUID)
+		}
+	}
+	if spawns := len(rt.CallsOf("Spawn")); spawns != limit+1 {
+		t.Fatalf("the runtime saw %d starts, want %d", spawns, limit+1)
 	}
 }
