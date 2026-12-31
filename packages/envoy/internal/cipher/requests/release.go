@@ -1330,8 +1330,8 @@ func (m *Machine) awaitGrantWriters(ctx context.Context, grantID, enrollmentID s
 // unrevoked with a live lease. It writes nothing. The fence can still wait for a connection of the
 // pool, so a caller whose verify reads a clock reads it again once this answers.
 func (m *Machine) AirlockHandoffLive(ctx context.Context, grants map[string]string, verify func(context.Context) error) error {
-	return m.checkThenFence(ctx, grants, nil, verify, func(ctx context.Context, held releaseVersions, deadline time.Time) error {
-		return m.grantsUnheldLive(ctx, grants, held, deadline)
+	return m.checkThenFence(ctx, grants, nil, func(context.Context) error { return nil }, func(ctx context.Context, held releaseVersions, deadline time.Time) error {
+		return m.grantsUnheldLive(ctx, grants, held, deadline, verify)
 	})
 }
 
@@ -1342,7 +1342,7 @@ func (m *Machine) AirlockHandoffLive(ctx context.Context, grants map[string]stri
 // holds answers its busy error, a row that changed since held was read errReleaseMoved, and a
 // COMMIT that answered once deadline, or the end of a grant or of its lease, had passed by the
 // broker's clock errReleaseLate.
-func (m *Machine) grantsUnheldLive(ctx context.Context, grants map[string]string, held releaseVersions, deadline time.Time) error {
+func (m *Machine) grantsUnheldLive(ctx context.Context, grants map[string]string, held releaseVersions, deadline time.Time, verify func(context.Context) error) error {
 	if !m.clock().Now().Before(deadline) {
 		return errReleaseLate
 	}
@@ -1353,6 +1353,9 @@ func (m *Machine) grantsUnheldLive(ctx context.Context, grants map[string]string
 	defer tx.Rollback(ctx)
 	until, err := m.grantsUnheld(ctx, tx, grants, held, deadline)
 	if err != nil {
+		return err
+	}
+	if err := verify(ctx); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
