@@ -2094,9 +2094,6 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	// An architect that starts and then exits with nothing open fails again at its exit, not at its launch; its
 	// count runs on past ready so that the backoff grows and its issue is told at the limit.
 	m.claim.Budgets.LaunchFailures = m.claim.ArchitectExitStreak
-	if m.claim.ArchitectExitStreak == 0 {
-		m.clearLaunchFailures()
-	}
 	if m.claim.ArchitectExitStreak == 0 || m.claim.LastStartFailure != UnproductiveExit {
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	}
