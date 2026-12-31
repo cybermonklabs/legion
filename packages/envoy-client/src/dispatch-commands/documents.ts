@@ -11,6 +11,7 @@ import type {
 } from "@legion/contracts";
 import { uploadStoredName } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
+import type { BunFile } from "bun";
 import { commandName } from "../dispatch-command";
 import {
   type AsOfRead,
@@ -19,7 +20,7 @@ import {
   type DocumentArtifact,
 } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
-import { readPictureHead } from "../dispatch-pictures";
+import { PICTURE_UPLOAD_MAX_BYTES, readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
 import { decisionBlockLines, declinedAskLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
@@ -725,6 +726,23 @@ async function tokenAfterUpload(
   }
 }
 
+async function fileCapRefusal(
+  client: () => DispatchClient,
+  file: BunFile
+): Promise<DispatchServiceError | undefined> {
+  const stats = await file.stat().catch(() => undefined);
+  if (stats === undefined || !stats.isFile() || stats.size <= PICTURE_UPLOAD_MAX_BYTES) {
+    return undefined;
+  }
+  try {
+    const { file_bytes: cap, file_too_large: words } = await client().limits();
+    if (typeof cap !== "number" || typeof words !== "string" || stats.size <= cap) return undefined;
+    return new DispatchServiceError("CAP_EXCEEDED", 413, words);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, issue, newClient } = context;
   const given = optionalNumber(args, "delete_count");
@@ -745,6 +763,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const file = path === undefined ? undefined : uploadedFile(input.cwd, path, name);
   const heldBytes = input.uploadBytes === undefined ? undefined : new Uint8Array(input.uploadBytes);
   const documentBytes = file === undefined ? undefined : await documentFileBytes(file, heldBytes);
+  const askOnce = () => newClient(askOnceWithin(DRY_RUN_DEADLINE_MS));
   const check = artifactTextCheck({
     tool: input.tool,
     name,
@@ -752,12 +771,16 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     bytes: documentBytes,
     replaces,
     textClient: () => client,
-    fileClient: () => newClient(askOnceWithin(DRY_RUN_DEADLINE_MS)),
+    fileClient: askOnce,
   });
   const stored = await check?.();
   if (stored?.kind === "refused") throw stored.refusal;
   if (stored?.kind === "failed") throw storedTextCheckFailed(stored);
   const isDocument = uploadIsDocument(args, input.cwd);
+  if (file !== undefined && documentBytes === undefined) {
+    const refusal = await fileCapRefusal(askOnce, file);
+    if (refusal !== undefined) throw refusal;
+  }
   const held =
     precondition !== undefined ||
     ((path !== undefined || !blank) && (!replaces || (given === undefined && isDocument)))
@@ -862,16 +885,18 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
   const path = optionalString(args, "path");
   let bytes: Uint8Array | undefined;
   if (content === undefined && path !== undefined) {
+    const file = uploadedFile(cwd, path, optionalString(args, "name"));
     try {
-      bytes = await documentFileBytes(
-        uploadedFile(cwd, path, optionalString(args, "name")),
-        uploadBytes
-      );
+      bytes = await documentFileBytes(file, uploadBytes);
     } catch (error) {
       return {
         kind: "refused",
         refusal: error instanceof Error ? error : new Error(messageFor(error)),
       };
+    }
+    if (bytes === undefined) {
+      const refusal = await fileCapRefusal(client, file);
+      if (refusal !== undefined) return { kind: "refused", refusal };
     }
   }
   const check = artifactTextCheck({
