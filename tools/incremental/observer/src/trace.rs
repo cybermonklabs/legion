@@ -127,6 +127,7 @@ impl Behind {
         if let Some(asks) = self.asks {
             world.ended(&asks, None);
         }
+        // This comes last, since the record waits for it alone.
         if let Some(number) = self.does {
             world.doings.ends(number, &self.call, false);
         }
@@ -148,7 +149,8 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
         EVENT_SECCOMP => match stopped_call(tid) {
             Ok(call) => {
                 world.take(&call);
-                let (does, asks) = (world.doings.number(), world.awaits(tid, call.nr));
+                let asks = world.awaits(tid, call.nr);
+                let does = world.doings.number();
                 if does.is_some() || asks.is_some() {
                     behind.insert(tid, Behind { call, asks, does });
                     how = PTRACE_SYSCALL;
@@ -169,10 +171,10 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
                     }
                     None => one.lose(world),
                     gave => {
+                        one.asks.iter().for_each(|asks| world.ended(asks, gave));
                         if let Some(number) = one.does {
                             world.doings.ends(number, &one.call, true);
                         }
-                        one.asks.iter().for_each(|asks| world.ended(asks, gave));
                     }
                 }
             }

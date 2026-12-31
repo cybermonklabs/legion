@@ -2200,12 +2200,14 @@ impl World {
     }
 
     /// The call that [`World::take`] has just read, where what the kernel gives for it counts. If the kernel makes it,
-    /// [`World::ended`] has to hear of that before the thread goes on.
+    /// [`World::ended`] has to hear of that before the thread goes on, and before [`Doings::ends`] has, for which the record waits.
     ///
     /// Whoever waits for it has this alone. Its thread can end with no word, and another one that begins a program then gets the
     /// number, so nothing may be found by that later.
     pub fn awaits(&self, tid: i32, nr: i32) -> Option<Asks> {
-        [SYS_bind, SYS_listen].contains(&nr.into()).then(|| self.state().asks.remove(&tid)).flatten()
+        let asks = [SYS_bind, SYS_listen].contains(&nr.into()).then(|| self.state().asks.remove(&tid)).flatten()?;
+        self.doings.asks(tid, asks.by);
+        Some(asks)
     }
 
     /// The kernel gave up a call that counts as done.

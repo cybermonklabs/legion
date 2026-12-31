@@ -3,12 +3,16 @@
 //! What a call changes is noted before the kernel makes it, and from then on it counts as the unit's own: who of the same unit looks there
 //! has no question for it. But the kernel gives a call up whose thread is killed while the recorder has it. Then what is there is from
 //! before, or somebody else puts something there, and the record has to say so.
+//!
+//! The recorder's own thread says how a call ended ([`Doings::ends`]), and that comes after the answer to the kernel. By then the thread of
+//! the work can be gone, with that call as its last one, and its record be asked for. So a record waits for that word.
 
 use crate::mem;
 use crate::world::Call;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 thread_local! {
     /// The number of what the call changes that this thread of the recorder has taken.
@@ -30,9 +34,22 @@ struct One {
     number: u64,
     tid: i32,
     doing: Doing,
+    /// Whether it counts what the kernel gave for it, which the recorder notes before its word.
+    asks: bool,
     /// The call, once the kernel gave it up.
     lost: Option<Call>,
 }
+
+impl One {
+    /// Whether a record has to wait for the recorder's word about this call: what the kernel gave for it counts, or its thread is through
+    /// with it, as it makes no call any more.
+    fn is_open(&self) -> bool {
+        self.lost.is_none() && (self.asks || mem::is_ending(self.tid) || mem::is_killed(self.tid))
+    }
+}
+
+/// How long a record waits for the word about a call whose thread is gone. The recorder needs a moment of a processor for it.
+const WAITS: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Doings {
@@ -49,7 +66,7 @@ impl Doings {
 
     /// The recorder has taken the next call of this thread. Gives what the one before it was to change, where the kernel gave that up. A
     /// signal that kills nobody can end a call too, and then the kernel makes the very same one again. Of one that nobody saw end, the
-    /// thread is behind it now.
+    /// thread is behind it now. That is all there is to know of it, unless it counts what the kernel gave.
     pub fn comes(&self, call: &Call) -> Option<Doing> {
         self.takes();
         CALL.set(Some(*call));
@@ -57,7 +74,7 @@ impl Doings {
             return None;
         }
         let mut all = self.all();
-        let at = all.iter().position(|one| one.tid == call.tid)?;
+        let at = all.iter().position(|one| one.tid == call.tid && (one.lost.is_some() || !one.asks))?;
         let one = all.swap_remove(at);
         self.count.store(all.len(), SeqCst);
         one.lost.filter(|was| (was.nr, was.args) != (call.nr, call.args)).map(|_| one.doing)
@@ -76,8 +93,15 @@ impl Doings {
         let number = self.next.fetch_add(1, SeqCst);
         DOES.set(Some(number));
         let mut all = self.all();
-        all.push(One { number, tid, doing: Doing { span, at: at.to_vec() }, lost: None });
+        all.push(One { number, tid, doing: Doing { span, at: at.to_vec() }, asks: false, lost: None });
         self.count.store(all.len(), SeqCst);
+    }
+
+    /// It counts what the kernel gives for this call, whether it changes something at a place or not.
+    pub fn asks(&self, tid: i32, span: usize) {
+        self.begins(tid, span, b"");
+        let number = DOES.get();
+        self.all().iter_mut().filter(|one| Some(one.number) == number).for_each(|one| one.asks = true);
     }
 
     /// The number of what the call changes that this thread of the recorder has taken. Then somebody has to say whether the kernel makes it
@@ -104,13 +128,22 @@ impl Doings {
         }
     }
 
-    /// The record of these is made now. Gives what the calls of theirs were to change that the kernel gave up. The recorder may not have
-    /// heard of one yet whose thread is gone.
+    /// The record of these is made now. Gives what the calls of theirs were to change that the kernel gave up, or of which nobody says how
+    /// they ended.
     pub fn lost_of(&self, is_of: impl Fn(usize) -> bool) -> Vec<Doing> {
+        self.lost_within(is_of, WAITS)
+    }
+
+    fn lost_within(&self, is_of: impl Fn(usize) -> bool, waits: Duration) -> Vec<Doing> {
+        let until = Instant::now() + waits;
         let mut all = self.all();
-        let (lost, left) = all.drain(..).partition(|one| {
-            is_of(one.doing.span) && (one.lost.is_some() || (mem::is_ending(one.tid) || mem::is_killed(one.tid)))
-        });
+        while all.iter().any(|one| is_of(one.doing.span) && one.is_open()) && Instant::now() < until {
+            drop(all);
+            std::thread::sleep(Duration::from_micros(100));
+            all = self.all();
+        }
+        let (lost, left) =
+            all.drain(..).partition(|one| is_of(one.doing.span) && (one.lost.is_some() || one.is_open()));
         *all = left;
         self.count.store(all.len(), SeqCst);
         let lost: Vec<One> = lost;
@@ -161,15 +194,54 @@ mod tests {
         assert_eq!(doings.lost_of(|span| span == 8), []);
         assert_eq!(doings.lost_of(|span| span == 7), [doing()]);
         assert_eq!(doings.lost_of(|span| span == 7), [], "it is told once");
-        // The thread is gone, and the recorder is late with its answer.
+    }
+
+    /// The thread is gone, and the recorder has not said yet how its last call ended.
+    #[test]
+    fn a_record_waits_for_the_word_about_the_last_call_of_a_thread_that_is_gone() {
         let mut gone = std::process::Command::new("/bin/true").spawn().unwrap();
         gone.wait().unwrap();
         let gone = gone.id().cast_signed();
-        doings.comes(&call(gone, 1));
-        doings.begins(gone, 7, HERE);
-        assert_eq!(doings.lost_of(|_| true), [doing()]);
-        doings.ends(doings.number().unwrap(), &call(gone, 1), false);
-        assert_eq!(doings.lost_of(|_| true), [], "it is told once");
+        for (is_made, lost) in [(Some(true), vec![]), (Some(false), vec![doing()]), (None, vec![doing()])] {
+            let doings = Doings::default();
+            doings.comes(&call(gone, 1));
+            doings.begins(gone, 7, HERE);
+            let number = doings.number().unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(50));
+                    if let Some(is_made) = is_made {
+                        doings.ends(number, &call(gone, 1), is_made);
+                    }
+                });
+                assert_eq!(doings.lost_within(|span| span == 8, WAITS), [], "that is another unit");
+                let waits = if is_made.is_some() { WAITS } else { Duration::from_millis(100) };
+                assert_eq!(doings.lost_within(|_| true, waits), lost, "{is_made:?}");
+            });
+            doings.ends(number, &call(gone, 1), false);
+            assert_eq!(doings.lost_of(|_| true), [], "it is told once");
+        }
+    }
+
+    /// The thread goes on, and what the kernel gave for its call before is not noted yet.
+    #[test]
+    fn a_record_waits_for_what_the_kernel_gave_for_a_call_though_the_thread_made_another_one() {
+        let (doings, me) = (Doings::default(), std::process::id().cast_signed());
+        doings.comes(&call(me, 1));
+        doings.asks(me, 7);
+        let number = doings.number().unwrap();
+        assert_eq!(doings.comes(&call(me, 2)), None);
+        assert_eq!(doings.lost_within(|span| span == 8, WAITS), []);
+        let noted = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                noted.store(1, SeqCst);
+                doings.ends(number, &call(me, 1), true);
+            });
+            assert_eq!(doings.lost_within(|_| true, WAITS), []);
+            assert_eq!(noted.load(SeqCst), 1, "the record was made before");
+        });
     }
 
     /// Two threads of the recorder can have two calls of one thread at once: the second one comes before the first one heard that its answer
