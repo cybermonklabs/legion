@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `envoy mcp serve` serves each Envoy operation as a Model Context Protocol tool to one client on
+  stdin and stdout, for an agent without a shell: today's eleven tools, plus `envoy_broadcast`,
+  `envoy_session_get`, `envoy_config_get` and `envoy_config_check`. With `ENVOY_AGENT_SOCKET`, the
+  tools act for the session the socket names and keep that session for the server's life. Without
+  it, the server registers nothing, and the six tools that need the local registration refuse with
+  `NO_SOCKET`. The `envoytools` package holds the catalogue, for a harness that serves the tools
+  itself. `envoy slack message send` posts to a Slack channel with the bot token the secrets broker
+  releases to its child, `envoy slack-poster serve`; the poster follows no redirect and makes one
+  post attempt.
+time: 2026-12-31T10:39:16Z
+custom:
+  Issue: INFRA-3469
