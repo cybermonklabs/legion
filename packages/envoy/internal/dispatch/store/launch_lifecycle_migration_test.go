@@ -166,9 +166,12 @@ func launchLifecycleSchema(t *testing.T, ctx context.Context, db *Store) []strin
 func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
+	phase := storeCasePhases(t)
 
 	db := openMigratedTestStore(t, launchLifecycleBefore)
+	phase("historical-fixture")
 	last := launchLifecycleFixture(t, ctx, db)
+	phase("seed-history")
 
 	// A stop of LIFE-1 draws its id and holds its issue row while the migration runs.
 	writer, err := db.Pool.Begin(ctx)
@@ -178,6 +181,7 @@ func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 	defer func() { _ = writer.Rollback(context.Background()) }()
 	inFlightStop := appendTeamEvent(t, ctx, writer, "LIFE-1", "issue.updated", "backlog")
 	drawn, drawnCalled := eventSequence(t, ctx, db)
+	phase("hold-writer")
 	migrated := make(chan error, 1)
 	// The store's own runner, so schema_migrations records what a release's boot records.
 	go func() { migrated <- db.MigrateThrough(ctx, launchLifecycleVersion) }()
@@ -190,6 +194,7 @@ func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 		_ = writer.Rollback(context.Background())
 		t.Fatalf("the migration waited a minute on the open event writer: %v", <-migrated)
 	}
+	phase("migrate-beside-writer")
 	afterSeq, afterCalled := eventSequence(t, ctx, db)
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the stop: %v", err)
@@ -249,11 +254,14 @@ func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 	if !slices.Contains(file.Replaces, earlier) || len(file.Replaces) != 2 || file.Replaces[1] != earlier {
 		t.Fatalf("%s replaces %v, want the first text and then %s", file.Identity(), file.Replaces, earlier)
 	}
+	phase("check-launches-and-load-embedded-set")
 
 	t.Run("a database this text migrated records the text it ran", func(t *testing.T) {
+		phase := storeCasePhases(t)
 		if err := db.Migrate(ctx); err != nil {
 			t.Fatalf("migrate to the newest schema: %v", err)
 		}
+		phase("full-upgrade-from-current-text")
 		row := recordedVersion(t, ctx, db, launchLifecycleVersion)
 		if row.Identity != file.Replaces[0] || row.Applied != file.Checksum {
 			t.Fatalf("schema_migrations records %s applied as %s, want the first identity %s applied as this text %s",
@@ -273,22 +281,29 @@ func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 		if !errors.As(err, &refusal) || !refusal.Text {
 			t.Errorf("the earlier build judges this database's row: %v, want a refusal of the applied text", err)
 		}
+		phase("ledger-and-old-binary-checks")
 	})
 
 	t.Run("a database that ran the earlier text keeps its rows and has the same schema", func(t *testing.T) {
+		phase := storeCasePhases(t)
 		before := openMigratedTestStore(t, launchLifecycleBefore)
+		phase("historical-fixture-second-clone")
 		launchLifecycleFixture(t, ctx, before)
+		phase("seed-history")
 		if err := before.migrate(ctx, migrationsWithText(t, launchLifecycleVersion, launchLifecycleFile, earlierText)); err != nil {
 			t.Fatalf("migrate with the earlier text: %v", err)
 		}
+		phase("migrate-with-earlier-text")
 		ran := recordedVersion(t, ctx, before, launchLifecycleVersion)
 		if ran.Identity != file.Replaces[0] || ran.Applied != earlier.Checksum {
 			t.Fatalf("the earlier text recorded %s applied as %s, want %s applied as %s", ran.Identity, ran.Applied, file.Replaces[0], earlier.Checksum)
 		}
 		kept := launchCutoffs(t, ctx, before)
+		phase("read-earlier-ledger-and-cutoffs")
 		if err := before.Migrate(ctx); err != nil {
 			t.Fatalf("boot this build on the database the earlier text migrated: %v", err)
 		}
+		phase("full-upgrade-from-earlier-text")
 		if row := recordedVersion(t, ctx, before, launchLifecycleVersion); row != ran {
 			t.Errorf("schema_migrations now records %+v, want the earlier text's row %+v", row, ran)
 		}
@@ -300,6 +315,7 @@ func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 		if got, want := launchLifecycleSchema(t, ctx, before), launchLifecycleSchema(t, ctx, db); !slices.Equal(got, want) {
 			t.Errorf("the earlier text's schema\n%q\ndiffers from this text's\n%q", got, want)
 		}
+		phase("compare-schema-and-rows")
 
 		// A database that recorded the first text, whose statements no file now holds, boots too.
 		execFixture(t, ctx, before, "record the first text", `update schema_migrations set applied_checksum = $1 where version = $2`,
@@ -307,5 +323,6 @@ func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 		if err := before.Migrate(ctx); err != nil {
 			t.Errorf("boot this build on a database that recorded the first text: %v", err)
 		}
+		phase("boot-over-first-recorded-text")
 	})
 }

@@ -259,7 +259,9 @@ func TestTheSearchUpkeepsOwnersMigrationRefusesARightToExecuteATriggerFunction(t
 func TestTheSearchUpkeepsDownFilesGiveBackWhatStoodBefore(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
+	phase := storeCasePhases(t)
 	database := openMigratedTestStore(t, migrationBefore(t, searchUpkeepTriggersClosedVersion))
+	phase("historical-fixture")
 	rights := func() string { return publicFunctionRights(t, database, `true`) }
 	var stood []string
 	for _, version := range []int{searchUpkeepTriggersClosedVersion, searchUpkeepClosedVersion, searchUpkeepOwnersVersion} {
@@ -272,31 +274,40 @@ func TestTheSearchUpkeepsDownFilesGiveBackWhatStoodBefore(t *testing.T) {
 		}
 	}
 	owned := rights()
-	down := func(name string) error {
-		return runDownFile(ctx, connectForTest(t, ctx, database), name, readMigrationText(t, name))
+	phase("apply-three-and-compare-rights")
+	down := func(order, name string) error {
+		conn := connectForTest(t, ctx, database)
+		phase("connect-for-" + order + "-" + name)
+		err := runDownFile(ctx, conn, name, readMigrationText(t, name))
+		phase(order + "-" + name)
+		return err
 	}
 	for _, early := range []struct{ down, function string }{{searchUpkeepClosedDown, "search_upkeep_touch_slots"}, {searchUpkeepTriggersClosedDown, "search_upkeep_off"}} {
-		if err := down(early.down); !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), early.function) {
+		if err := down("early", early.down); !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), early.function) {
 			t.Errorf("%s, run while the functions run as their owner, answers %v, want it refused with %s", early.down, err, early.function)
 		}
 		if diff := dbcompare.SchemaDiff(owned, rights()); diff != "" {
 			t.Errorf("the refused %s changed functions:\n%s", early.down, diff)
 		}
+		phase("assert-refusal-and-unchanged-rights-" + early.down)
 	}
 	for _, step := range []struct{ down, want string }{{searchUpkeepOwnersDown, stood[2]}, {searchUpkeepClosedDown, stood[1]}, {searchUpkeepTriggersClosedDown, stood[0]}} {
-		if err := down(step.down); err != nil {
+		if err := down("ordered", step.down); err != nil {
 			t.Fatal(err)
 		}
 		if diff := dbcompare.SchemaDiff(step.want, rights()); diff != "" {
 			t.Errorf("%s does not give back the functions that stood before:\n%s", step.down, diff)
 		}
+		phase("compare-restored-rights-" + step.down)
 	}
 	if err := database.MigrateThrough(ctx, searchUpkeepOwnersVersion); err != nil {
 		t.Fatalf("apply the migrations again after their down files: %v", err)
 	}
+	phase("reapply-three")
 	if diff := dbcompare.SchemaDiff(owned, rights()); diff != "" {
 		t.Errorf("the migrations applied again leave other functions than the first time:\n%s", diff)
 	}
+	phase("compare-reapplied-rights")
 }
 
 func TestTheSearchUpkeepsMigrationsKeepAnotherMigrationsOwnerOfTheIssueText(t *testing.T) {

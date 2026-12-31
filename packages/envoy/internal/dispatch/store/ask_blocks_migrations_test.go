@@ -136,7 +136,9 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 func TestTheAskBlockMigrationsOweEveryStoredAsk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	phase := storeCasePhases(t)
 	store := openMigratedTestStore(t, beforeAskBlocks)
+	phase("historical-fixture")
 	seedBlockIndexIssue(t, store)
 	insertAsk := func(question string) string {
 		return insertReturningID(t, store, `
@@ -144,14 +146,19 @@ func TestTheAskBlockMigrationsOweEveryStoredAsk(t *testing.T) {
 			returning id::text`, question)
 	}
 	olderAsk := insertAsk("Older?")
+	phase("seed-before-upgrade")
 
 	migrateAbove(t, store, beforeAskBlocks, askBlockTables)
+	phase("migration-before-raced-ask")
 	racedAsk := insertAsk("Raced?")
+	phase("seed-raced-ask")
 
 	nameADefaultAssigneeOnEveryProject(t, store)
+	phase("default-assignee-preparation")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	phase("full-upgrade")
 	for _, ask := range []struct{ what, id string }{
 		{"an ask stored before 20261101143211", olderAsk},
 		{"an ask written between 20261101143211 and its trigger", racedAsk},
@@ -160,4 +167,5 @@ func TestTheAskBlockMigrationsOweEveryStoredAsk(t *testing.T) {
 			t.Errorf("%s: revision %d, next_block %d; want 0 and 1", ask.what, state.revision, state.nextBlock)
 		}
 	}
+	phase("owed-row-checks")
 }

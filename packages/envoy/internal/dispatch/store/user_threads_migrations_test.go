@@ -40,7 +40,9 @@ func insertReturningID(t *testing.T, store *Store, query string, args ...any) st
 func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	phase := storeCasePhases(t)
 	store := openMigratedTestStore(t, beforeUserThreads)
+	phase("historical-fixture")
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('CORE', 'Core');
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -81,11 +83,14 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	fileComment := insertReturningID(t, store, `
 		insert into comments (artifact_id, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Nice.')
 		returning id::text`, file)
+	phase("seed-before-upgrade")
 
 	nameADefaultAssigneeOnEveryProject(t, store)
+	phase("default-assignee-preparation")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	phase("full-upgrade")
 
 	for _, want := range []struct{ thread, kind string }{{comment, "comment"}, {ask, "ask"}, {message, "message"}} {
 		row, ok := readUserThread(t, store, "alice", want.thread)
@@ -151,6 +156,7 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	if row, _ := readUserThread(t, store, "alice", ask); row.unread {
 		t.Fatalf("after alice changes her answer: %+v, want read", row)
 	}
+	phase("row-and-trigger-checks")
 }
 
 func TestUserThreadsSeedMergesWithRowsTheTriggerWrote(t *testing.T) {

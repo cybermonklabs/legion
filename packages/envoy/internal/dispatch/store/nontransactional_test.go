@@ -785,6 +785,14 @@ func TestWindowOwnerMigrationDropsAnInvalidLeftoverAndRebuilds(t *testing.T) {
 	}
 }
 
+func storeCasePhases(t *testing.T) func(string) {
+	started := time.Now()
+	return func(phase string) {
+		t.Logf("STORE_OVER60_PHASE case=%q phase=%s seconds=%.9f", t.Name(), phase, time.Since(started).Seconds())
+		started = time.Now()
+	}
+}
+
 // Each race uses its own database. Run them one at a time: concurrent races would add load
 // to the server, and other tests need a step to land inside production's five-second
 // lock_timeout (the callers of watchReadsTheWait in lock_discipline_test.go).
@@ -816,7 +824,9 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 	for attempt := 1; attempt <= bootRaces; attempt++ {
 		t.Run(fmt.Sprintf("boot-race-%d", attempt), func(t *testing.T) {
 			ctx := context.Background()
+			phase := storeCasePhases(t)
 			first := openMigratedTestStore(t, 20261102233625)
+			phase("historical-fixture")
 			leftover := leaveInvalidWindowOwner(t, first)
 			opened, err := Open(ctx, first.Pool.Config().ConnString())
 			if err != nil {
@@ -853,6 +863,7 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 					t.Fatalf("open a transaction older than both boots: %v", err)
 				}
 			}
+			phase("invalid-index-and-connections")
 			// Each boot sends its result on a channel of its own, so the wait for it names
 			// the boot that has not returned.
 			release := make(chan struct{})
@@ -909,6 +920,7 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 				}
 			}
 			receiveEveryRunnerMovingPastTheKeyPauses(t, first, fake, "both boots' migrate to return", boots)
+			phase("both-boots")
 			checkRebuiltWindowOwner(t, first, leftover)
 			var records int
 			if err := first.Pool.QueryRow(ctx, "select count(*) from schema_migrations where version = $1", ownerMigration).Scan(&records); err != nil {
@@ -921,6 +933,7 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 			if held := migrationKeyLocks(t, first); held != 0 {
 				t.Errorf("migration lock leaked: %d advisory locks on the key after two boots", held)
 			}
+			phase("catalog-and-ledger-checks")
 		})
 	}
 }
