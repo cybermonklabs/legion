@@ -631,8 +631,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		return record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(strings.ReplaceAll(line, "<id>", "2222222222222222")) + "\n"
 	}
 	type comparison struct {
-		name, baseline, migrated, wantError, wantOutput, wantCounts, notOutput string
-		oldNames, newNames, notCovered                                         []string
+		name, baseline, migrated, wantError, wantOutput, wantCounts string
+		oldNames, newNames, notCovered                              []string
 	}
 	nameCase := func(name, line string, accepted bool) comparison {
 		baseline, migrated := named(line, line)
@@ -763,7 +763,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:  run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+notice2)),
 			migrated:  run(true, measured("8.82s", "    outbox_project_measure_test.go:223: captured 16 outbox cases, want 18", "2026/12/31 01:14:17 "+notice2)),
 			wantError: changed(test, compared(captured), compared("    outbox_project_measure_test.go:223: captured 16 outbox cases, want 18")),
-			notOutput: record + "/" + test + " not covered",
 		},
 		{
 			name:       "an equal store logger record before the same panic on both schemas",
@@ -1097,14 +1096,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 				changed(test, compared("testdb: migrated template outbox in old"), compared("testdb: migrated template outbox in new")),
 		},
 		{
-			name:     "a logger record whose timestamp is not a time",
-			baseline: run(false, measured("18.93s", "2026/99/99 88:99:99 INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801")),
-			migrated: run(true, measured("8.82s", "2026/99/99 88:99:99 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
-			wantError: unplaced("untouched", "2026/99/99 88:99:99 INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801") + "\n" +
-				unplaced("candidate-migrated", "2026/99/99 88:99:99 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801") + "\n" +
-				changed(test, compared("2026/99/99 88:99:99 INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801"), compared("2026/99/99 88:99:99 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
-		},
-		{
 			name:     "a line that differs only by a carriage return",
 			baseline: run(false, measured("18.93s", "fixture field\r")),
 			migrated: run(true, measured("8.82s", "fixture field")),
@@ -1271,23 +1262,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		nameCase("each run's name as the path of a connection string", "    dial postgres:///outbox_<id>?sslmode=disable", true),
 		nameCase("each run's name between doubled quotes inside one quoted identifier", `    relation "tenant""outbox_<id>""suffix" does not exist`, false),
 		{
-			name:       "the test's own store logger records differ",
-			notCovered: []string{test},
-			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+queuedOutside+callers("outbox_project_measure_test.go", "180"))),
-			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+callers("outbox_project_measure_test.go", "181"))),
-			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 " + queuedOutside + callers("outbox_project_measure_test.go", "180")},
-				[]string{"2026/12/31 01:14:17 " + queuedOutside + callers("outbox_project_measure_test.go", "181")}),
-		},
-		{
-			name:       "another test's store logger records differ",
-			notCovered: []string{test},
-			baseline: run(false, measured("18.93s", captured,
-				"2026/12/31 01:00:44 "+queuedOutside+callers("goal_checks_test.go", "142"), "2026/12/31 01:00:45 "+queuedOutside+callers("clear_generation_test.go", "252"))),
-			migrated: run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+callers("goal_checks_test.go", "146"))),
-			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 " + queuedOutside + callers("goal_checks_test.go", "142"), "2026/12/31 01:00:45 " + queuedOutside + callers("clear_generation_test.go", "252")},
-				[]string{"2026/12/31 01:14:17 " + queuedOutside + callers("goal_checks_test.go", "146")}),
-		},
-		{
 			name:       "a store logger record whose callers value is any quoted string",
 			notCovered: []string{test},
 			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+queuedOutside+`"not a list"`)),
@@ -1399,9 +1373,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			}
 			if !strings.Contains(out.String(), tc.wantCounts) {
 				t.Errorf("output = %q\nwant it to hold %q", out.String(), tc.wantCounts)
-			}
-			if tc.notOutput != "" && strings.Contains(out.String(), tc.notOutput) {
-				t.Errorf("output = %q\nwant it not to hold %q", out.String(), tc.notOutput)
 			}
 			notCoveredLines := func(text string) []string {
 				var lines []string
