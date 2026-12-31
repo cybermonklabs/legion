@@ -644,7 +644,7 @@ The daemon checks the Dispatch consumer's position against that target before re
 If the consumer reports no work but its delivered sequence is short of the target, a leader probe can confirm that no matching message is left before the target.
 A failed probe leaves the hold in place until the consumer reaches the target or a later read confirms coverage.
 With `scoped_nats_intake`, the daemon uses probes scoped to each consumer's filter, and `legion state` can report the age of an event only while the daemon holds it.
-The daemon never asks for the stream's info, although the grant holds `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`.
+The daemon never asks for the stream's info, although the user's grant holds `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`; the grant of a `daemon/-/-` entry does not.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.
 Unset, the daemon connects with its service token when one is set (the paragraph below), else as the pane seed, and with none of them, with no credential.
@@ -752,7 +752,7 @@ Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowled
 A daemon that has no old consumer starts them at the next message.
 Boot then updates the Dispatch filter without changing its position.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
-The grant still allows it to read the info of `ENVOY_NOTIFICATIONS`, which can disclose subject names and which the daemon never asks for, and to publish GitHub rate telemetry.
+The grant also allows the daemon to publish GitHub rate telemetry.
 Before turning private project intake on, move every daemon sharing the account off the `*` grant.
 A daemon still on `*` can read other clients' replies through `_INBOX.>`.
 The listener family retains that access until its account is separate.

@@ -1122,6 +1122,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if err := c.markerUnreadWithin(ctx, conn); err != nil {
 			return nil, err
 		}
+		if !lifeCurrent(life) {
+			return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
+		}
 	}
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)

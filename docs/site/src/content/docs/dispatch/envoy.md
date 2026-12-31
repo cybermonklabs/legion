@@ -1263,7 +1263,8 @@ it names, such as the caller's own; `subagents` and `untitled` take only `true` 
 `exclude_ids` takes the bounds of `ids`. A request that sends `machine`, `subagents`, `untitled`,
 `exclude_ids` or `limit` more than once, or one of them with an escape that does not decode or that
 a semicolon that is not escaped joins to another pair (`title=a;limit=5` is `400` naming `limit`),
-is `400` naming the key, and a query of more than 10,000 parameters is `400`. `machine`, `subagents`,
+is `400` naming the key, and so is an empty `machine` (`machine=`). A query of more than 10,000
+parameters, Go's default bound for a query (`net/url`), is `400`. `machine`, `subagents`,
 `untitled` and `exclude_ids` apply after the caller's own view and the hold on private projects, so
 what they keep or leave out tells nothing of a session the caller may not see. `ids` applies before
 that hold, and `dir` and `title` once it has judged the session's own projects, before its roles and
@@ -1282,6 +1283,11 @@ and the header `Envoy-Total`: how many sessions those kept. An answer holds ever
 selectors keep when it has no `limit`, or when its `Envoy-Total` equals its row count. No answer
 continues another: there is no next link and no token. An empty, malformed or out-of-range `limit`
 is `400` naming `limit`.
+While a listener that is neither an edge nor the one beside Dispatch cannot read which projects are
+private, a request from any caller but Dispatch gets `503` with `Retry-After: 1` and no rows, its
+body's `code` and `reason` both `private_projects_unknown`, once a listed session that `ids`, `dir`
+and `title` keep needs that list to be judged, whatever `limit`, `machine`, `subagents`, `untitled`
+or `exclude_ids` it sends.
 Besides each session's id, title, directory, topics and roles, each answer carries the
 session's `state` and its `last_seen`, and the plugin the
 session registered through, which every registration sends:
@@ -1585,7 +1591,7 @@ matching event is not confirmed, recovery changes nothing and tries again.
 An unanswered probe cannot establish that a quiet consumer reached a hold's target.
 
 The daemon does not ask for the stream's info: `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` is in the
-grant, and no part of the daemon uses it.
+grant, and no part of the daemon uses it. The login of a `daemon/-/-` entry does not hold it.
 
 Once its consumers are open, the daemon requests deletion of its project's retired
 `legion-go-<project>-dispatch-server` consumer.

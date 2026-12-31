@@ -45,7 +45,6 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/envoy-native/fanout.json",
     "fixtures/envoy-native/fanout-numbers.json",
     "fixtures/envoy-native/lane-message-id.json",
-    "fixtures/envoy-native/marks.json",
     "fixtures/envoy-native/role-pass.json",
     "fixtures/envoy-native/role-push.json",
     "fixtures/envoy-native/role-question.json",
@@ -648,15 +647,6 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/agentrun:__pkg__",
         "//packages/envoy/launcherwire:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    ["fixtures/envoy-native/marks.json"],
-    visibility = [
-        "//packages/envoy/internal/fanout/marks:__pkg__",
-        "//packages/envoy/listenerwire/native:__pkg__",
     ],
 )
 

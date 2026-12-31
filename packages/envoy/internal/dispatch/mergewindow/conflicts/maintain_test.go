@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -521,4 +522,61 @@ func rolledPacks(packs map[string]clonePack) map[string]bool {
 		rolled[stem] = true
 	}
 	return rolled
+}
+
+// TestEndMaintenanceEndsAPassWhoseGitWaits: EndMaintenance ends a maintenance pass whose git command
+// waits, here for the lock of the repository's packed refs, so a tool that stops waits for no pass.
+//
+//nolint:paralleltest // it sets the package variable maintainEvery.
+func TestEndMaintenanceEndsAPassWhoseGitWaits(t *testing.T) {
+	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
+		t.Skipf("this test requires Linux process information in /proc: %v", err)
+	}
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	main := o.SHA("main")
+	gitDir := t.TempDir()
+	h := conflicts.NewHandler(gitDir, o.URL(), 1)
+	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	forward := func() {
+		t.Helper()
+		r, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: main, Pairs: []conflicts.ForwardMergePair{{From: main, To: main}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Answers[0].Error != "" {
+			t.Fatalf("pair %s: %s", main, r.Answers[0].Error)
+		}
+	}
+	forward()
+	repository := filepath.Join(gitDir, "o", "r")
+	o.Git(t, repository, "config", "--file", filepath.Join(repository, "config"), "core.packedRefsTimeout", "-1")
+	lock := filepath.Join(repository, "packed-refs.lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(lock) })
+	if err := conflicts.MaintainAfter(h, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	forward()
+	testwait.Until(t, "the pass's git pack-refs, which waits for the lock", func() ([]string, bool) {
+		waiting, _ := processesNaming("pack-refs")
+		return waiting, len(waiting) > 0
+	})
+	conflicts.EndMaintenance(h)
+	ended := make(chan struct{})
+	go func() {
+		conflicts.WaitMaintenance(h)
+		close(ended)
+	}()
+	if _, done := testwait.Within(ended, 30*time.Second); !done {
+		t.Fatal("the maintenance pass, whose git waits for the lock of the packed refs, had not ended 30s after EndMaintenance")
+	}
+	if st, ok := conflicts.Stats(h, "o/r"); !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error == "" {
+		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass that EndMaintenance ended", st.Maintenance, ok)
+	}
 }

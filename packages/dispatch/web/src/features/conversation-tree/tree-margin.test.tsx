@@ -8,7 +8,7 @@ import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { MarginSlotProvider } from "../issue-page/margin-slot";
 import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { useMarginLayout } from "../margin/useMarginLayout";
-import { conversationTreeKey } from "./conversation-wire";
+import { conversationTreeKey } from "./conversation-tree-key";
 import { conversationPage, IDS, KEY, sampleNodes, treeNode } from "./tree-fixtures";
 
 function draws(viewport: number, path: string, client = new QueryClient()): boolean {

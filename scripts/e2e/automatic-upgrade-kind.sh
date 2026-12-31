@@ -61,12 +61,32 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
-  local status=$?
-  docker rm -f -v "$pg" ${driver:+"$driver"} >/dev/null 2>&1 || true
+  local status=$? ended name
+  trap '' INT TERM
+  ended=$(run_status "$status")
+  for name in "$pg" ${driver:+"$driver"}; do
+    if ! kind_sandbox_remove_container "$name" && run_passed "$status"; then
+      check="the removal of container $name"
+      status=1
+    fi
+  done
   kind_broker_logs "$evidence/fake-broker.log"
-  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
-  docker rmi "$new_tag" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  kind_sandbox_deadline 120 docker rmi "$new_tag" >/dev/null 2>&1 || true
+  if ! kind_sandbox_capture 60 docker image ls -q "$new_tag" || [ -n "$kind_sandbox_captured" ]; then
+    echo "image $new_tag may remain; remove it with: docker rmi $new_tag" >&2
+    if run_passed "$status"; then
+      check="the removal of image $new_tag"
+      status=1
+    fi
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "automatic upgrade kind e2e (${runs[*]}): PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "automatic upgrade kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -88,8 +108,9 @@ note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_imag
 head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
-  image=$(kind_sandbox_worker_image "$head") ||
+  kind_sandbox_worker_image "$head" >/dev/null ||
     fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
+  image=$kind_sandbox_image
 fi
 [[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>), got $image"
 note "checkout $head; the image the run starts from is $image; runs: ${runs[*]}"
@@ -218,7 +239,9 @@ for name in "${runs[@]}"; do
 done
 
 begin broker-registrations
-registrations=$(kind_broker_registrations)
+kind_broker_registrations ||
+  fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/fake-broker.log"
+registrations=$kind_broker_registration_count
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"
 pass

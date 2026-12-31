@@ -1692,7 +1692,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 //
 // The first restart of a run the burst of gaining the receive term started has the session's
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
-// (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
+// (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no consumer call before it pulls,
 // and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
 // as well.
 //

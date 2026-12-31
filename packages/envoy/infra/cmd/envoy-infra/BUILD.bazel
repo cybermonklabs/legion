@@ -10,7 +10,6 @@ go_library(
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/census",
-        "//packages/envoy/infra/fanoutcmd",
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/routes",

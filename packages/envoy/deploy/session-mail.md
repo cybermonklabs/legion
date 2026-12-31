@@ -46,8 +46,7 @@ A request with a missing or wrong rights header cannot appear in `reasons`, sinc
 
 | Reason | Meaning and next action |
 | --- | --- |
-| `away` | No heartbeat for 300 seconds and no suspension mark. Without `since`, it stopped by itself or more than an hour ago. Check the runtime that owns the session, then repeat the report after it starts. |
-| `suspended` | The owner's suspension mark stands. Check that owner's state before starting the session. |
+| `away` | No heartbeat for 300 seconds. Without `since`, it stopped by itself or more than an hour ago. Check the runtime that owns the session, then repeat the report after it starts. |
 | `replaced` | Mail goes to the session in `by`; run the report for it. Without `by`, the chain leads nowhere and mail remains here. |
 | `old_path` | This session uses the listener's old delivery path. Use the listener's operating checks. |
 | `moving` | A move is open. The report can show it but this build cannot complete it. |
@@ -106,9 +105,9 @@ Each is judged against present rights when delivered, and can be skipped for its
 A right that cannot be read makes the stretch wait.
 There is no batch size or paging flag.
 
-After `marked`, the command reads a report and prints `given_again.next`, and `away` or `suspended` when either holds.
+After `marked`, the command reads a report and prints `given_again.next`, and `away` when it holds.
 Such a session gets the copies only at its next start while they remain, within the 72-hour retention.
-If that report fails, or presence or the suspension mark could not be read, the successful mark stays in output and the present state is unknown.
+If that report fails, or presence could not be read, the successful mark stays in output and the present state is unknown.
 The command exits with a failed report's error; that error does not undo the mark.
 
 If a give-again request has no answer, it may have taken effect.
@@ -166,8 +165,7 @@ An empty-disk server joins automatically only while both others are up and curre
 2. After a log restore, compare numbers only with that log's identity. The read service writes the newest lists from its copy again. Sessions hear a gap; repeated copies are expected.
 3. After restoring session records, wait for the service to confirm their lists against fan-out. Until then `unknown` or retry is expected. Hosts and libraries restore their replaced-session links, and handled mail may return.
 4. After restoring the private-project list, keep readers out and remove `synced`. Review the whole restored list, add missing private projects, and let Dispatch write the complete list and `synced` last before project mail resumes. A database restore never makes a project public by comparison.
-5. After loss of suspension marks, the store starts empty under a new identity and owners write their marks again. Suspended agents are started after loss of the marks, mailboxes, log or session records according to their runtime's recovery procedure.
-6. Run reports for affected sessions. Check `unread`, store identities, oldest waiting times, gaps and unfinished ids. A copy absent from a read is not proof of expiry or loss. Do not use give-again until the stores are readable and their recovery is complete.
+5. Run reports for affected sessions. Check `unread`, store identities, oldest waiting times, gaps and unfinished ids. A copy absent from a read is not proof of expiry or loss. Do not use give-again until the stores are readable and their recovery is complete.
 
 A session registered after a backup and ended before its restore can disappear from all records.
 Later direct mail to it then has no mailbox and no recipient; a successor can miss it.
