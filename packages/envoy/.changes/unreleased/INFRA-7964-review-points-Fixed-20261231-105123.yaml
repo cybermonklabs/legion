@@ -1,15 +1,20 @@
 kind: Fixed
 body: |-
   A stored GitHub readiness observation no longer keeps its head checks after a newer run of a
-  required check arrives by the CI intake or by the merge window's own read of the CI record.
-  Before, only the listener's checks delivery removed them, so the window could judge a head by a
-  passing run that a newer run had replaced until a later readiness read.
+  required check, or a newer commit status of a required context, arrives by the CI intake or by
+  the merge window's own read of the CI record. Before, only the listener's checks delivery
+  removed them, so the window could judge a head by a passing run that a newer run had replaced
+  until a later readiness read. Such a route now writes its record only together with that
+  removal: where the removal fails, it writes nothing.
   GitHub's error at one pull request's stack in the readiness census now leaves only that pull
-  request uncovered. Before, it stopped the census, so the pull requests on that page and on
-  later pages got no new observation from it.
-  The readiness reader asks GitHub for the App of at most 20 check runs in one pass, and its log
-  counts every run whose App stays unread. Before, it asked for each such run with no bound, and
-  its log kept only the last failed lookup. The census log line now has `run_app_reads`.
+  request's stack unread. Before, it stopped the census, so the pull requests on that page and on
+  later pages got no new observation from it. An error path whose node index is not a whole
+  number no longer marks a pull request.
+  The readiness reader asks GitHub for the App of at most 20 check runs in one pass over a
+  repository, and its log counts every run whose App stays unread. Before, it asked for each such
+  run with no bound, and its log kept only the last failed lookup. The census log line now has
+  `run_app_reads`, and the unread log line of a pull request keeps each distinct earlier cause of
+  a fact in the same pass, under `<fact>_earlier`.
 time: 2026-12-31T10:51:23Z
 custom:
   Issue: INFRA-7964

@@ -186,14 +186,6 @@ func (s windowSettlement) evidence() []cistore.CheckRunRef {
 	return slices.Concat(windowAppRuns(s.Summary), s.RunsWithoutApp)
 }
 
-func windowSettlementAppRuns(settlement []byte) ([]cistore.CheckRunRef, error) {
-	var s windowSettlement
-	if err := json.Unmarshal(settlement, &s); err != nil {
-		return nil, err
-	}
-	return s.evidence(), nil
-}
-
 func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool) []cistore.CheckRunRef {
 	type run struct {
 		name string
@@ -589,22 +581,16 @@ func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Su
 	return settlement, nil
 }
 
+// commitWindowObservation commits tx, an observation's transaction, which holds the head's checks
+// row locked, after then, where one is given, runs in it, so a row then locks is locked after the
+// checks row. A then that fails ends the whole write uncommitted: then drops a stored readiness
+// observation that the write makes stale (invalidateBehindReadiness), so the write must not commit
+// without it.
 func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) error {
-	if then == nil {
-		return tx.Commit(ctx)
-	}
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	if thenErr := then(savepoint); thenErr != nil {
-		if err := savepoint.Rollback(ctx); err != nil {
-			return errors.Join(thenErr, err)
+	if then != nil {
+		if err := then(tx); err != nil {
+			return err
 		}
-		return errors.Join(thenErr, tx.Commit(ctx))
-	}
-	if err := savepoint.Commit(ctx); err != nil {
-		return err
 	}
 	return tx.Commit(ctx)
 }

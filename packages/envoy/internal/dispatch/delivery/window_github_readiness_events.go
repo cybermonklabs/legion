@@ -384,11 +384,19 @@ func (s windowReadinessStatus) answeredBy(set *mergewindow.GitHubReadinessChecks
 }
 
 // invalidateBehindReadiness drops the stored GitHub readiness head checks of repo's pull request
-// number when the window's checks of head now hold a required run newer than those head checks
-// show, as a checks delivery does (invalidateWindowReadiness's "checks" case). Each writer of the
-// window's checks calls it in the transaction of its write, so a newer record that arrives by
-// any route makes the readiness repair read the head again.
+// number when the window's checks of head now hold a required run or status newer than those head
+// checks show, as a checks delivery does (invalidateWindowReadiness's "checks" case). Each writer
+// of the window's checks calls it in the transaction of its write (commitWindowObservation), so a
+// newer record that arrives by any route makes the readiness repair read the head again. It first
+// takes the pull request's facts row, inserting it where none is committed yet, as the readiness
+// census does (storeReadinessSubject): a census that is storing the first observation of the pull
+// request then either commits it before this check reads it, or reads this write's checks after it
+// commits.
 func invalidateBehindReadiness(ctx context.Context, tx pgx.Tx, repo string, number int, head string) error {
+	if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
+		on conflict do nothing`, repo, number, head); err != nil {
+		return err
+	}
 	return invalidateWindowReadiness(ctx, tx, windowSource{repo: repo,
 		p: map[string]string{"kind": "checks", "number": strconv.Itoa(number), "sha": head}})
 }
@@ -572,8 +580,8 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 			var records windowCheckRecords
 			if err := tx.QueryRow(ctx, `select (select settlement from pull_request_window_checks
-				where repo = $1 and number = $2 and head_sha = $3), (select settlement from pull_request_event_window_checks
-				where repo = $1 and number = $2 and head_sha = $3 and (select serving from ci_lane_serving))`,
+				where repo = $1 and number = $2 and head_sha = $3 and not unread), (select settlement from pull_request_event_window_checks
+				where repo = $1 and number = $2 and head_sha = $3 and not unread and (select serving from ci_lane_serving))`,
 				source.repo, h.number, h.head).Scan(&records.settlement, &records.view); err != nil {
 				return err
 			}

@@ -423,11 +423,15 @@ type windowCheckRecords struct {
 	settlement, view []byte
 }
 
+// readinessChecksNotBehind is whether checks, the GitHub head checks of a readiness observation
+// under rules, show each required run and status that records, the window's stored checks of that
+// head, hold, or a newer one. A required run of an App the rules pin to another App, and a status
+// of a context the rules pin to an App, count for nothing.
 func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, records windowCheckRecords) bool {
 	if checks == nil || rules == nil {
 		return true
 	}
-	runs, err := records.runs()
+	runs, statuses, err := records.read()
 	if err != nil {
 		return false
 	}
@@ -446,22 +450,50 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 			return false
 		}
 	}
+	for _, s := range statuses {
+		if !slices.Contains(rules.Required, s.context) || len(rules.Checks.CheckApps[s.context]) > 0 {
+			continue
+		}
+		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
+			if g.Name != s.context || g.Run != 0 {
+				return false
+			}
+			if s.at.IsZero() {
+				return strings.EqualFold(g.State, s.state)
+			}
+			return g.At.After(s.at) || g.At.Equal(s.at) && strings.EqualFold(g.State, s.state)
+		}) {
+			return false
+		}
+	}
 	return true
 }
 
-func (records windowCheckRecords) runs() ([]cistore.CheckRunRef, error) {
+// windowRecordStatus is a commit status that a stored record of a head's checks holds: its
+// context, its state and the time GitHub created it (zero where the record holds none).
+type windowRecordStatus struct {
+	context, state string
+	at             time.Time
+}
+
+func (records windowCheckRecords) read() ([]cistore.CheckRunRef, []windowRecordStatus, error) {
 	var runs []cistore.CheckRunRef
+	var statuses []windowRecordStatus
 	if len(records.settlement) != 0 {
-		held, err := windowSettlementAppRuns(records.settlement)
-		if err != nil {
-			return nil, err
+		var held windowSettlement
+		if err := json.Unmarshal(records.settlement, &held); err != nil {
+			return nil, nil, err
 		}
-		runs = held
+		runs = held.evidence()
+		for _, status := range held.Statuses {
+			at, _ := time.Parse(time.RFC3339, status.CreatedAt)
+			statuses = append(statuses, windowRecordStatus{context: status.Context, state: status.State, at: at})
+		}
 	}
 	if len(records.view) != 0 {
 		var held cievents.WindowChecks
 		if err := json.Unmarshal(records.view, &held); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, run := range held.AppRuns {
 			ref := cistore.CheckRunRef{Name: run.Name, ID: uint64(run.ID), AppID: uint64(run.AppID)}
@@ -470,6 +502,9 @@ func (records windowCheckRecords) runs() ([]cistore.CheckRunRef, error) {
 			}
 			runs = append(runs, ref)
 		}
+		for _, status := range held.Statuses {
+			statuses = append(statuses, windowRecordStatus{context: status.Context, state: status.State, at: status.CreatedAt})
+		}
 	}
-	return runs, nil
+	return runs, statuses, nil
 }

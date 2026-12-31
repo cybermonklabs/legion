@@ -483,11 +483,13 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		if err != nil {
 			return nil, err
 		}
+		if p.StackUnread && p.State == "OPEN" {
+			cost.leftUnread(repo.full, p.Number, p.Causes[mergewindow.UnreadStack], "github_readiness_stack")
+		}
 		if !covered {
 			if observation == nil {
 				incomplete[p.Number] = fmt.Errorf("#%d has no observation for its head and target base", p.Number)
 			} else if p.StackUnread {
-				cost.leftUnread(repo.full, p.Number, p.Causes[mergewindow.UnreadStack], "github_readiness_stack")
 				incomplete[p.Number] = fmt.Errorf("#%d: its stack is unread: %s", p.Number, p.Causes[mergewindow.UnreadStack])
 			} else if p.ReviewsUnread {
 				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, p.Causes[mergewindow.UnreadReviews])

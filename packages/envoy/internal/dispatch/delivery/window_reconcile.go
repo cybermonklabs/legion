@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -157,10 +158,17 @@ type windowPassCost struct {
 	readinessRuleTime                      time.Duration
 }
 
+// windowUnreadCause is why a pass left one fact of a pull request unread: its message and, for a
+// cause with an error, the error's log fields (apirefusal.LogFields). earlier holds each other
+// cause the same pass recorded for that fact before, oldest first, at most windowUnreadEarlier of
+// them, so a later read of the pull request in the pass does not hide what an earlier one met.
 type windowUnreadCause struct {
 	message string
 	fields  []any
+	earlier []windowUnreadCause
 }
+
+const windowUnreadEarlier = 4
 
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {
 	c.keepUnread(repo, number, windowUnreadCause{message: cause}, facts...)
@@ -184,7 +192,15 @@ func (c *windowPassCost) keepUnread(repo string, number int, cause windowUnreadC
 		c.unread[pull] = map[string]windowUnreadCause{}
 	}
 	for _, fact := range facts {
-		c.unread[pull][fact] = cause
+		kept := cause
+		if held, ok := c.unread[pull][fact]; ok {
+			kept.earlier = held.earlier
+			if held.message != cause.message {
+				kept.earlier = append(slices.Clone(held.earlier), windowUnreadCause{message: held.message, fields: held.fields})
+				kept.earlier = kept.earlier[max(0, len(kept.earlier)-windowUnreadEarlier):]
+			}
+		}
+		c.unread[pull][fact] = kept
 	}
 }
 
@@ -213,15 +229,25 @@ func (r *WindowReconcile) logUnread(cost *windowPassCost) {
 		attrs := make([]any, 0, len(facts))
 		for _, fact := range slices.Sorted(maps.Keys(facts)) {
 			cause := facts[fact]
-			if len(cause.fields) == 0 {
-				attrs = append(attrs, slog.String(fact, cause.message))
-			} else {
-				attrs = append(attrs, slog.Group(fact, cause.fields...))
+			attrs = append(attrs, cause.attr(fact))
+			if len(cause.earlier) != 0 {
+				earlier := make([]any, 0, len(cause.earlier))
+				for i, e := range cause.earlier {
+					earlier = append(earlier, e.attr(strconv.Itoa(i+1)))
+				}
+				attrs = append(attrs, slog.Group(fact+"_earlier", earlier...))
 			}
 		}
 		r.logger.Warn("dispatch: merge window reconcile: a pull request's facts are left unread",
 			"repo", pull.Repo, "number", pull.Number, slog.Group("unread", attrs...))
 	}
+}
+
+func (c windowUnreadCause) attr(key string) slog.Attr {
+	if len(c.fields) == 0 {
+		return slog.String(key, c.message)
+	}
+	return slog.Group(key, c.fields...)
 }
 
 const (
@@ -1723,8 +1749,8 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 		case *windowOpenRead:
 			if len(e.Path) >= 4 && e.Path[0] == "repository" && e.Path[1] == "pullRequests" && e.Path[2] == "nodes" &&
 				data.Repository != nil && data.Repository.PullRequests != nil {
-				if i, ok := e.Path[3].(float64); ok && i >= 0 && int(i) < len(data.Repository.PullRequests.Nodes) {
-					pull, refused = &data.Repository.PullRequests.Nodes[int(i)], part(4)
+				if i, ok := windowNodeIndex(e.Path[3], len(data.Repository.PullRequests.Nodes)); ok {
+					pull, refused = &data.Repository.PullRequests.Nodes[i], part(4)
 				}
 			}
 			switch {
@@ -1767,8 +1793,8 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 		case *windowReadinessCensusRead:
 			if len(e.Path) >= 5 && e.Path[0] == "repository" && e.Path[1] == "pullRequests" && e.Path[2] == "nodes" && part(4) == "stack" &&
 				data.Repository != nil && data.Repository.Pulls != nil {
-				if i, ok := e.Path[3].(float64); ok && i >= 0 && int(i) < len(data.Repository.Pulls.Nodes) {
-					pull = &data.Repository.Pulls.Nodes[int(i)]
+				if i, ok := windowNodeIndex(e.Path[3], len(data.Repository.Pulls.Nodes)); ok {
+					pull = &data.Repository.Pulls.Nodes[i]
 				}
 			}
 			if pull == nil || pull.Number <= 0 {
@@ -1781,6 +1807,16 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 		pull.leave(mergewindow.UnreadStack, e.answer())
 	}
 	return nil
+}
+
+// windowNodeIndex is the index of a list of n nodes that v, an element of a GraphQL error's path,
+// names: a whole number from 0 to n-1. Any other value names no node.
+func windowNodeIndex(v any, n int) (int, bool) {
+	f, ok := v.(float64)
+	if !ok || f < 0 || f >= float64(n) || f != math.Trunc(f) {
+		return 0, false
+	}
+	return int(f), true
 }
 
 func (d *windowDirectRepository) refuse(alias, answer string, failure error) {
