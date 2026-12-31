@@ -221,9 +221,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	if build, ok := requests[callerAgentMark]; ok {
 		requests[callerAgentMark] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			made := build(t, w, m)
-			testcleanup.Add(t, func() {
-				apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
-			})
+			takeBackFilledPairs(t, w)
 			return func(t *testing.T) callerBuilt {
 				w.tour.Project(t)
 				built := made(t)
