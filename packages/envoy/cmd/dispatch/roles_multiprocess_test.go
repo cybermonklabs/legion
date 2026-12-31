@@ -1355,7 +1355,7 @@ func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
 	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
 	c := startTaggedRole(t, database, "record-watch-c", "worker", options)
 	c.awaitLoggedLine(t, took)
-	first := rig.holder(ciRecordWatchHold, true)
+	first := rig.holder(ciRecordWatchHold)
 	d := startTaggedRole(t, database, "record-watch-d", "worker", options)
 	d.awaitLoggedLine(t, logLine("dispatch delivery: the CI record watch's hold is held by another process; standing by"))
 	if !workerHoldIs(t, database, ciRecordWatchHold, first) {
@@ -1364,7 +1364,7 @@ func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
 	killed := c.signal(t, syscall.SIGKILL)
 	c.WaitExit(t, "SIGKILL")
 	d.waitForLoggedLine(t, time.Until(killed.Add(frozenHolderTakeOverWithin)), took)
-	second := rig.holder(ciRecordWatchHold, true)
+	second := rig.holder(ciRecordWatchHold)
 	if second == first {
 		t.Fatalf("D logged that it took the CI record watch's hold, which C's %s still holds", first)
 	}
@@ -1476,7 +1476,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.wake != "":
 				rig.wakeAfterPass(c, row)
 			case row.name == takeoverPushHold:
-				testwait.Eventually(t, "C's live push sender hold", func() bool { return rig.holder(takeoverPushHold, true) != "" })
+				testwait.Eventually(t, "C's live push sender hold", func() bool { return rig.holder(takeoverPushHold) != "" })
 			default:
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
 					return c.loggedLine(row.passRan())
@@ -1493,7 +1493,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
-	if rig.pushC = rig.holder(takeoverPushHold, true); rig.pushC == "" {
+	if rig.pushC = rig.holder(takeoverPushHold); rig.pushC == "" {
 		t.Fatal("C, the one worker, holds no live push sender hold")
 	}
 	testwait.Eventually(t, "C's Legion intake to have read the starting state", func() bool {
@@ -1593,7 +1593,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.name == takeoverPushHold:
 				testwait.Eventually(t, "D to send the due push delivery", func() bool { return rig.sqlBool(row.doneSQL) })
 				requireOneDuePush(t, push, rig.pushDevice)
-				if holder := rig.holder(takeoverPushHold, true); holder == "" || holder == rig.pushC {
+				if holder := rig.holder(takeoverPushHold); holder == "" || holder == rig.pushC {
 					t.Fatalf("the live push sender hold after the send is %q, want D's and not C's %q", holder, rig.pushC)
 				}
 				return
@@ -1688,12 +1688,12 @@ func (r *workerTakeoverRig) sqlBool(query string, args ...any) bool {
 	return yes
 }
 
-func (r *workerTakeoverRig) holder(hold string, live bool) string {
+func (r *workerTakeoverRig) holder(hold string) string {
 	r.t.Helper()
 	var holder string
 	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `
-		select coalesce((select holder::text from duty_holds where name = $1 and (not $2 or expires_at > now())), '')
-	`, hold, live).Scan(&holder); err != nil {
+		select coalesce((select holder::text from duty_holds where name = $1 and expires_at > now()), '')
+	`, hold).Scan(&holder); err != nil {
 		r.t.Fatalf("read the holder of %s: %v", hold, err)
 	}
 	return holder
