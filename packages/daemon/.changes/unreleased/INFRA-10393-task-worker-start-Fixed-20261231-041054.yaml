@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An operator's retry of a stopped task worker starts its process again, and so do the relaunch of a task worker retired for prompt failures while it held an operator's task and a start row of a task worker whose task is already reported, such as a production check's look.
+  Before, the daemon answered that the retry restarted a phase, and no process started; the retired worker and the reported worker stayed queued with their task.
+time: 2026-12-31T04:10:54Z
+custom:
+  Issue: INFRA-10393

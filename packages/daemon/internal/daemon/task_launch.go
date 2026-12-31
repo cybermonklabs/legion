@@ -986,14 +986,21 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 	return m.TakeTaskReadmission(ctx, readmitted)
 }
 
-// taskStartDue reads the claim's task issue again: the wake pacing held its task process start
-// (supervise.ErrTaskStartPaced), and its turn has come. The read is offered at once, since the reconcile
-// loop runs a deferred read only at its retry interval, which is longer than a turn of the pacing. It runs
-// on the claim's machine, so it offers the read on its own goroutine and does not wait for it. A read the
-// queue does not take now waits for that retry (deferRead), as the held pod start does.
+// taskStartDue reads the claim's task issue again, so that the roster's pass starts the task process the
+// machine owes the claim (supervise.Deps.TaskStartDue): the wake pacing held its task process start
+// (supervise.ErrTaskStartPaced) and its turn has come, or the machine was asked to start the claim, as an
+// operator's retry of a stopped worker or a start row asks. It records the ask, which the pass answers
+// (answerTaskStarts): a start no slot of the pass serves is the machine's to make. The read is offered at once,
+// since the reconcile loop runs a deferred read only at its retry interval, which is longer than a turn of the
+// pacing. It runs on the claim's machine, so it offers the read on its own goroutine and does not wait for it.
+// A read the queue does not take now waits for that retry (deferRead), as the held pod start does.
 func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
+	if c.Issue == "" {
+		return
+	}
+	w.taskStartAsks.keep(c.Issue, c.Token)
 	q := w.taskIssues
-	if q == nil || c.Issue == "" {
+	if q == nil {
 		return
 	}
 	hint := intake.IssueHint{Issue: c.Issue, Reload: true}
