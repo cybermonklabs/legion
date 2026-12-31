@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -136,6 +138,8 @@ func (o order) impossible() string {
 		return "a reply before the listener's answer is not this rule's"
 	case o.fromListener && (o.try == tryKept || o.try == stoppedKept):
 		return "the listener keeps a post for a role that nobody holds, and a holds this one"
+	case o.fromListener && (o.read == readsNoMode || o.read == readsNobody):
+		return "the listener's way ends a post at a read that finds nobody or no mode, so nothing of it is left to turn"
 	case o.fromListener && o.read != readsHolder && o.try != tryNothing && o.try != stoppedBefore && o.try != stoppedNothing:
 		return "the listener sends to the session that Dispatch read, and to none where it read none"
 	}
@@ -256,9 +260,8 @@ func newOrderWorld(t *testing.T) *orderWorld {
 	listener.took, listener.faultOf, listener.lacksMode = w.listenerTook, w.faultOf, w.lacksMode
 	w.relayRig = newRelayRig(t, listener, func(input *api.DepsInput) { input.Clock = w.clock })
 	_, atService := relayAPI(t, w.database, w.broker, listener.url, func(input *api.DepsInput) { input.Clock, input.RoleSender = w.clock, w })
-	w.published.setRefuse(w.refuse)
-	w.published.setNote(w.note)
 	deps := w.deps(t)
+	deps.Publisher = orderStream{w.published, w}
 	deps.RoleClaims, deps.Sessions = orderHolders{roleresolution.Windows{Now: roleRigNow}, w}, orderHolders{roleresolution.Windows{Now: roleRigNow}, w}
 	w.atWay[false] = deps
 	deps.Intents, deps.Undelivered, deps.RoleSender = atService.RelayIntent, atService.Undelivered, w
@@ -323,23 +326,57 @@ func (w *orderWorld) isCopy(item contracts.Envelope) bool {
 	return item.EventID == envelopeKey(w.event)
 }
 
-func (w *orderWorld) refuse(item contracts.Envelope) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.held && w.isCopy(item) && strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix) {
-		return errHeldBack
-	}
-	return nil
+// orderStream is the stream that Dispatch's outbox publishes to.
+type orderStream struct {
+	*lanePublisher
+	world *orderWorld
 }
 
-func (w *orderWorld) note(session string, item contracts.Envelope) string {
+func (s orderStream) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	return deadlineWindow{Sender: s, deadline: deadline}
+}
+
+// PublishAsync stores a copy for a session on its subject. The stream's id of an event's copy is the event's.
+func (s orderStream) PublishAsync(item contracts.Envelope) <-chan error {
+	session, ofSession := strings.CutPrefix(item.Topic, contracts.AgentTopicPrefix)
+	if !ofSession {
+		return s.lanePublisher.PublishAsync(item)
+	}
+	return answered(s.world.publish(session, bus.StoredMsgID(item), item))
+}
+
+// Request forwards a role's copy to the role's holder, as the outbox does it at listener.
+func (s orderStream) Request(subject string, item contracts.Envelope, options bus.RequestOptions) <-chan error {
+	session, _ := subjectnames.AgentSession(subject)
+	return answered(s.world.publish(session, options.MsgID, item))
+}
+
+// PublishStoredAsync keeps a copy for the next holder of a role that nobody holds.
+func (s orderStream) PublishStoredAsync(subject string, item contracts.Envelope, _ string, identity *bus.KeptCopyIdentity) <-chan error {
+	if identity == nil {
+		return s.PublishAsync(item)
+	}
+	s.world.mu.Lock()
+	defer s.world.mu.Unlock()
+	if s.world.held && s.world.isCopy(item) {
+		return answered(errHeldBack)
+	}
+	s.world.kept = append(s.world.kept, rolesend.Request{Role: identity.Role, PublicationID: subject + identity.LogicalID(), Envelope: item})
+	return answered(nil)
+}
+
+func (w *orderWorld) publish(session, streamID string, item contracts.Envelope) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.isCopy(item) {
-		w.show(session, bus.StoredMsgID(item), item.DedupeKey, true)
-		w.noteCopy(session)
+	if !w.isCopy(item) {
+		return nil
 	}
-	return ""
+	if w.held {
+		return errHeldBack
+	}
+	w.show(session, streamID, item.DedupeKey, true)
+	w.noteCopy(session)
+	return nil
 }
 
 // awaitCopies holds a send of the post until each copy that waits for no answer to it has gone, so that
@@ -577,6 +614,9 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 	w.keys, w.shown, w.dropped = map[string]shown{}, map[string][]shown{}, map[string][][2]shown{}
 	w.kept, w.keptPost, w.changed = nil, nil, make(chan struct{})
 	w.owes, w.named, w.gone, w.stuck, w.aged, w.refused = false, "", false, false, false, nil
+	if o.fromListener && o.read == readsHolder {
+		w.named = w.a
+	}
 	w.listener.answer(w.a, answersStored)
 	w.listener.answer(w.f, answersStored)
 	w.take(w.route, "")
