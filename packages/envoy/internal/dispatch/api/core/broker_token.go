@@ -256,6 +256,7 @@ func CheckBrokerAuthority(fresh, judged model.Actor) error {
 }
 
 func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
+	// refuseLimitedToken holds an approve-only token to the routes whose RouteRow.ApproveOnly is set.
 	oneProject := heldToOneProject(caller)
 	var scopes []string
 	switch {

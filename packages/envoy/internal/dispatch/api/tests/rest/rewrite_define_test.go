@@ -880,10 +880,10 @@ func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 	})
 	options := []map[string]string{apitest.Option("Ship **it**", "Release it `today`."), apitest.Option("Do not file", "Wait for the *green* run.")}
 	id := rig.Ask(apitest.RewriteQuestion, options...)
-	want := map[string]json.RawMessage{"body": apitest.SameShape(t, pmdoc.DisplayJSON(apitest.RewriteQuestion, pmdoc.DisplayLatest))}
+	want := map[string]json.RawMessage{"body": apitest.SameShape(t, pmdoc.DisplayJSONWithout(apitest.RewriteQuestion, pmdoc.DisplayLatest, nil))}
 	for index, written := range options {
-		want[fmt.Sprintf("options.%d.label", index)] = apitest.SameShape(t, pmdoc.DisplayJSON(written["label"], pmdoc.DisplayLatest))
-		want[fmt.Sprintf("options.%d.description", index)] = apitest.SameShape(t, pmdoc.DisplayJSON(written["description"], pmdoc.DisplayLatest))
+		want[fmt.Sprintf("options.%d.label", index)] = apitest.SameShape(t, pmdoc.DisplayJSONWithout(written["label"], pmdoc.DisplayLatest, nil))
+		want[fmt.Sprintf("options.%d.description", index)] = apitest.SameShape(t, pmdoc.DisplayJSONWithout(written["description"], pmdoc.DisplayLatest, nil))
 	}
 	press := func(trees bool) *httptest.ResponseRecorder {
 		t.Helper()
