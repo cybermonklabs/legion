@@ -509,37 +509,90 @@ func TestARowWrittenWhileARunGoesKeepsItsBlocksRows(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples where from_kind = 'block' and from_id = $1 and kind = 'project'`, block).Scan(&left); err != nil || left != held+1 {
 		t.Errorf("the block written meanwhile holds %d project rows (%v), want %d", left, err, held+1)
 	}
+	after, err := copiesRunOf(t, database).Report(t.Context())
+	if err != nil {
+		t.Fatalf("judge the copies after the run: %v", err)
+	}
+	requireCopiesReport(t, "a report after the run", after, plantedCopies{stays: report.Stays})
+	if after.RunStart.IsZero() {
+		t.Error("the report after the run does not say that it judges the rows up to the run's start")
+	}
 }
 
 func TestTheFirstStartWaitsForTheWritesBesideIt(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	planted := plantCopies(t, database)
-	writer, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin a write: %v", err)
+	const openWrite, laterWrite = 98, 99
+	write := func(ctx context.Context, q store.Queryer, event int) error {
+		var seq int64
+		return q.QueryRow(ctx, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('artifact', 'COP-1/case-00', 'supertag', 'value', 'spec ' || $1::bigint, now(), '{"kind":"user","id":"alice"}', $1) returning seq`, event).Scan(&seq)
 	}
-	defer writer.Rollback(context.Background())
-	if _, err := writer.Exec(t.Context(), `
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ('artifact', 'COP-1/case-00', 'supertag', 'value', 'spec', now(), '{"kind":"user","id":"alice"}', 98)`); err != nil {
-		t.Fatalf("write beside the first start: %v", err)
+	begin := func(t *testing.T, database *store.Store, statement string) pgx.Tx {
+		t.Helper()
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("begin a write: %v", err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		if _, err := tx.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return tx
 	}
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ('artifact', 'COP-1/case-00', 'supertag', 'value', 'other', now(), '{"kind":"user","id":"alice"}', 99)`); err != nil {
-		t.Fatalf("commit a later row: %v", err)
-	}
-	run := copiesRunOf(t, database)
-	waits := &committingClock{Clock: clock.Real(), commit: func() error { return writer.Commit(context.Background()) }}
-	run.clock = waits
-	report, err := run.Delete(t.Context())
-	if err != nil {
-		t.Fatalf("a run that starts beside a write: %v", err)
-	}
-	requireCopiesReport(t, "a run that starts beside a write", report, planted)
-	if !waits.committed {
-		t.Error("the first start did not wait for the write beside it")
+	for _, c := range []struct {
+		name string
+		open func(t *testing.T, database *store.Store) (end func() error)
+	}{
+		{"a transaction older than the last one that ended", func(t *testing.T, database *store.Store) func() error {
+			writer := begin(t, database, `select pg_current_xact_id()`)
+			if err := errors.Join(write(t.Context(), writer, openWrite), write(t.Context(), database.Pool, laterWrite)); err != nil {
+				t.Fatal(err)
+			}
+			return func() error { return writer.Commit(context.Background()) }
+		}},
+		{"a transaction younger than the last one that ended", func(t *testing.T, database *store.Store) func() error {
+			older, writer := begin(t, database, `select pg_current_xact_id()`), begin(t, database, `select pg_current_xact_id()`)
+			if err := errors.Join(write(t.Context(), writer, openWrite), write(t.Context(), older, laterWrite), older.Commit(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+			return func() error { return writer.Commit(context.Background()) }
+		}},
+		{"a transaction whose row has its seq before the transaction has an id", func(t *testing.T, database *store.Store) func() error {
+			if _, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
+				create function hold_the_open_write() returns trigger language plpgsql as $$ begin
+					if new.source_event = %d then perform pg_advisory_xact_lock(1); end if;
+					return new;
+				end $$;
+				create trigger hold_the_open_write before insert on graph_tuples for each row execute function hold_the_open_write()`, openWrite)); err != nil {
+				t.Fatalf("hold a write between its seq and its row: %v", err)
+			}
+			holder := begin(t, database, `select pg_advisory_xact_lock(1)`)
+			written := make(chan error, 1)
+			go func() { written <- write(context.Background(), database.Pool, openWrite) }()
+			storetest.WaitForLockWaiters(t, holder, 1)
+			if err := write(t.Context(), database.Pool, laterWrite); err != nil {
+				t.Fatal(err)
+			}
+			return func() error { return errors.Join(holder.Rollback(context.Background()), <-written) }
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			planted := plantCopies(t, database)
+			waits := &committingClock{Clock: clock.Real(), commit: c.open(t, database)}
+			run := copiesRunOf(t, database)
+			run.clock = waits
+			report, err := run.Delete(t.Context())
+			if err != nil {
+				t.Fatalf("a run that starts beside a write: %v", err)
+			}
+			requireCopiesReport(t, "a run that starts beside a write", report, planted)
+			if !waits.committed {
+				t.Error("the first start did not wait for the write beside it")
+			}
+		})
 	}
 }
 

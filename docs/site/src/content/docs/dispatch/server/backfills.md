@@ -166,12 +166,13 @@ The report counts the rows that stay by reason and names one block for each:
 | `two_document_rows_of_the_event` | The document has two rows of the same event. |
 | `document_took_it_back` | The document's row takes the value back. |
 | `copy_takes_it_back` | The block's row takes a value back. |
-| `later_document_value_missing` | The document got a later value that the block never got. |
+| `later_document_value_missing` | The document got a later value that the block never got, or the newest rows of the two differ in value. |
 | `another_row_of_the_block_stays` | The row could go, and another row of the block of the same kind stays. |
-| `written_since_the_start` | The newest row of the block came after the run began. |
+| `written_since_the_start` | The newest row of the block came after the first start of `--delete`. |
 
 A row kept as `written_since_the_start` stays for good, since a run judges each row once.
-Another `--delete` after the last batch only compares, while a later report can count that row as one that would be deleted.
+Another `--delete` after the last batch only compares.
+A report after the first `--delete` judges only the rows up to that start and says so, so after a finished run it finds no row that would go.
 
 Run it in this order, from the image that the servers run:
 
@@ -192,8 +193,8 @@ Run it in this order, from the image that the servers run:
 5. Reconcile its last counts with those of step 2.
    They may differ only by rows that a server wrote between the two commands.
 
-It waits first for each transaction that had written and was still open when it began, in every database of the server.
-It prints nothing while it waits; the lowest `backend_xid` in `pg_stat_activity` is the transaction that holds it.
+The first start waits for each transaction that has written to `graph_tuples` and is still open.
+It prints nothing while it waits; `pg_locks` names the sessions that it can wait for, which hold a `RowExclusiveLock` on that table.
 A stopped run goes on from its last batch when you start it again.
 After the last batch it compares the store with what the first start had counted and with what it had read of up to 200 documents, and starting it again compares once more.
 It leaves out each of these documents that a write has changed meanwhile, and says how many.

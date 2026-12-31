@@ -47,6 +47,7 @@ type sampledDocument struct {
 }
 
 type copiesRecord struct {
+	started time.Time
 	top     int64
 	counted copyTotals
 	place   copyPlace
@@ -57,13 +58,13 @@ type copiesRecord struct {
 }
 
 func (c copiesRecord) report() CopiesReport {
-	return CopiesReport{Batches: c.batches, Goes: c.deleted, Stays: c.kept}
+	return CopiesReport{RunStart: c.started, Batches: c.batches, Goes: c.deleted, Stays: c.kept}
 }
 
 func readCopiesRun(ctx context.Context, q store.Queryer, lock string) (run copiesRecord, err error) {
 	err = q.QueryRow(ctx, `
-		select top_seq, counted, after_id, after_kind, batches, deleted, kept, walked_at is not null
-		from graph_copies_run`+lock).Scan(&run.top, &run.counted, &run.place.id, &run.place.kind, &run.batches, &run.deleted, &run.kept, &run.walked)
+		select started_at, top_seq, counted, after_id, after_kind, batches, deleted, kept, walked_at is not null
+		from graph_copies_run`+lock).Scan(&run.started, &run.top, &run.counted, &run.place.id, &run.place.kind, &run.batches, &run.deleted, &run.kept, &run.walked)
 	if store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		return run, fmt.Errorf("this database lacks graph_copies_run, so apply this build's migrations first: %w", err)
 	}
@@ -118,16 +119,12 @@ func (r *CopiesRun) settledTop(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	var next string
-	if err := r.conn.QueryRow(ctx, `select pg_snapshot_xmax(pg_current_snapshot())::text`).Scan(&next); err != nil {
-		return 0, fmt.Errorf("read which transactions run beside the first start: %w", err)
-	}
+	var writers []string
 	for {
-		var ended bool
-		if err := r.conn.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) >= $1::text::xid8`, next).Scan(&ended); err != nil {
-			return 0, fmt.Errorf("wait for the transactions beside the first start: %w", err)
+		if err := r.conn.QueryRow(ctx, graphTupleWriters, writers).Scan(&writers); err != nil {
+			return 0, fmt.Errorf("wait for the writers of graph_tuples beside the first start: %w", err)
 		}
-		if ended {
+		if len(writers) == 0 {
 			return top, nil
 		}
 		if err := r.clock.Sleep(ctx, copyWritersPoll); err != nil {
@@ -135,6 +132,12 @@ func (r *CopiesRun) settledTop(ctx context.Context) (int64, error) {
 		}
 	}
 }
+
+const graphTupleWriters = `
+	select coalesce(array_agg(distinct virtualtransaction), '{}') from pg_locks
+	where locktype = 'relation' and mode = 'RowExclusiveLock' and granted and relation = 'graph_tuples'::regclass
+	  and database = (select oid from pg_database where datname = current_database())
+	  and ($1::text[] is null or virtualtransaction = any($1))`
 
 func countCopies(ctx context.Context, q store.Queryer, top int64) (copyTotals, error) {
 	totals := copyTotals{Copies: CopyCounts{}}

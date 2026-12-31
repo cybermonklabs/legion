@@ -67,6 +67,7 @@ func TestGraphCopiesDeletesOnlyWhenAsked(t *testing.T) {
 	if left := copies(); left != 2 {
 		t.Fatalf("after the deletion, %d copies are left, want the 2 of no document", left)
 	}
+	require("a report after the deletion", databaseURL, nil, 0, " alone\ngraph-copies: 0 project rows and 0 visibility rows would be deleted, batches: 1\ngraph-copies: "+kept, "")
 	execV1(t, database, "let another person read the project", `
 		insert into projects (key, name, default_assignee) values ('COP', 'Copies', 'alice');
 		insert into project_access (project_key, principal_kind, principal, added_by) values ('COP', 'person', 'bob', '{"kind":"user","id":"alice"}')`)

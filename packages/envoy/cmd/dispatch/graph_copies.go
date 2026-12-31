@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -49,6 +50,9 @@ func graphCopies(ctx context.Context, args []string, databaseURL string, out, er
 		}
 	})
 	report, err := act(run, ctx)
+	if !*remove && !report.RunStart.IsZero() {
+		_, _ = fmt.Fprintf(out, "graph-copies: judges the rows up to the first start of --delete, %s, alone\n", report.RunStart.UTC().Format(time.RFC3339))
+	}
 	writeGraphCopies(out, report, outcome)
 	if err != nil {
 		_, _ = fmt.Fprintf(errOut, "graph-copies: %v\n", err)

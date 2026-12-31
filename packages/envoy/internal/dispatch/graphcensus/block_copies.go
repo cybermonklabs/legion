@@ -45,13 +45,15 @@ type KeptCopies struct {
 	Example string     `json:"example"`
 }
 
-// CopiesReport is what a run found among the project and visibility rows of blocks in graph_tuples.
+// CopiesReport is what a run found among the project and visibility rows of blocks in graph_tuples. RunStart is the first
+// start of the deletion, whose later rows it does not judge; it is zero where no deletion has begun.
 type CopiesReport struct {
-	Batches int64
-	Goes    CopyCounts
-	Stays   map[string]KeptCopies
-	Sampled int
-	LeftOut int
+	RunStart time.Time
+	Batches  int64
+	Goes     CopyCounts
+	Stays    map[string]KeptCopies
+	Sampled  int
+	LeftOut  int
 }
 
 func (r CopiesReport) deleted() (rows int64) {
@@ -87,13 +89,17 @@ func (g copyGroup) document() string {
 	return document
 }
 
-// Report judges every row and changes nothing.
+// Report judges every row, or those up to the first start of Delete once there is one, and changes nothing.
 func (r *CopiesRun) Report(ctx context.Context) (CopiesReport, error) {
 	report := CopiesReport{Goes: CopyCounts{}, Stays: map[string]KeptCopies{}}
-	top, err := highestSeq(ctx, r.conn)
+	run, err := readCopiesRun(ctx, r.conn, "")
+	if errors.Is(err, pgx.ErrNoRows) {
+		run.top, err = highestSeq(ctx, r.conn)
+	}
 	if err != nil {
 		return report, err
 	}
+	report.RunStart = run.started
 	for place, last := (copyPlace{}), false; !last; {
 		if err := pgx.BeginTxFunc(ctx, r.conn, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 			if err := boundCopyBatch(ctx, tx); err != nil {
@@ -103,7 +109,7 @@ func (r *CopiesRun) Report(ctx context.Context) (CopiesReport, error) {
 			if err != nil {
 				return err
 			}
-			if _, err := report.judge(ctx, tx, groups, top); err != nil {
+			if _, err := report.judge(ctx, tx, groups, run.top); err != nil {
 				return err
 			}
 			if last = ends; !last {
