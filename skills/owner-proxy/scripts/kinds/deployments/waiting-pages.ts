@@ -5,7 +5,7 @@ import { unreadable } from "./candidate-gate.ts";
 
 const waitingEndpoint = "/actions/runs?status=waiting&per_page=100";
 
-export type WaitingPage = { cursor: WorkflowCursor; accepted: number[] };
+export type WaitingPage = { cursor: WorkflowCursor; accepted: number[]; counted?: number };
 
 export type WaitingPages = {
   cursor: WorkflowCursor;
@@ -33,21 +33,28 @@ export async function readWaitingPage(
   scan.paused = label;
   try {
     const page = await workflowPage(api, waitingEndpoint, cursor);
+    const expectedTotal = state.cursor.total ?? before.total;
     if (
       canRestart &&
-      before.total !== null &&
+      expectedTotal !== null &&
       typeof page.total === "number" &&
       Number.isSafeInteger(page.total) &&
       page.total >= 0 &&
       page.total < 1000 &&
-      page.total !== before.total
+      page.total !== expectedTotal
     )
       return { runs: [], next: "restart" };
 
     const failedPages = state.failedPages ?? [];
     const saved = failedPages.find(({ cursor }) => cursor.page === pageNumber);
     const accepted = saved?.accepted ?? state.retryIds ?? [];
-    const failures = page.failures.map((failure) => `${label}: ${failure}`);
+    const earlierUnread = failedPages.some(
+      ({ cursor: { page } }) => page !== null && page < pageNumber
+    );
+    const pageFailures = page.failures.filter(
+      (failure) => !earlierUnread || failure !== page.countFailure
+    );
+    const failures = pageFailures.map((failure) => `${label}: ${failure}`);
     const ids = new Set<number>();
     const runs: Run[] = [];
     for (const row of page.entries) {
@@ -66,19 +73,55 @@ export async function readWaitingPage(
         failures.push(unreadable(label, error));
       }
     }
+    state.failedPages = failedPages.filter(({ cursor }) => cursor.page !== pageNumber);
+    state.retryIds = undefined;
+    const advance = cursor.page !== null || pageFailures.length === 0;
+    if (!checkpoint && advance) {
+      state.cursor = cursor;
+      if (cursor.page === null) {
+        state.failedPages = state.failedPages.filter(
+          ({ cursor: { page } }) => page !== null && page <= pageNumber
+        );
+      }
+    } else if (checkpoint && saved?.counted !== undefined) {
+      const repaired = page.entries.length - saved.counted;
+      if (state.cursor.page === null || state.cursor.page > pageNumber)
+        state.cursor.listed += repaired;
+      for (const { cursor } of state.failedPages)
+        if (cursor.page !== null && cursor.page > pageNumber) cursor.listed += repaired;
+    }
+    if (
+      !failures.length &&
+      !state.failedPages.length &&
+      state.cursor.page === null &&
+      state.cursor.total !== null &&
+      state.cursor.listed !== state.cursor.total
+    ) {
+      if (canRestart) return { runs: [], next: "restart" };
+      failures.push(
+        `${label}: GitHub returned ${state.cursor.listed} of ${state.cursor.total} workflow_runs`
+      );
+    }
+    if (failures.length) {
+      state.failedPages.push({
+        cursor: before,
+        accepted: [...new Set([...accepted, ...ids])],
+        ...(((!checkpoint && advance) || saved?.counted !== undefined) && {
+          counted: page.entries.length,
+        }),
+      });
+    }
     scan.failures.push(...failures);
     observe?.({ path, ...(failures.length && { error: failures.join("\n") }) });
-    state.failedPages = failedPages.filter(({ cursor }) => cursor.page !== pageNumber);
-    if (failures.length) {
-      state.failedPages.push({ cursor: before, accepted: [...new Set([...accepted, ...ids])] });
-    }
-    state.retryIds = undefined;
-    if (!checkpoint && !page.failures.length) state.cursor = cursor;
-    return { runs, next: page.failures.length ? "blocked" : "advance" };
+    return { runs, next: advance ? "advance" : "blocked" };
   } catch (error) {
     observeGitHubReadFailure(observe, path, label, error);
     if (error instanceof GitHubSourceDeadline) throw error;
     scan.failures.push(unreadable(label, error));
+    state.failedPages ??= [];
+    if (!state.failedPages.some(({ cursor }) => cursor.page === pageNumber)) {
+      state.failedPages.push({ cursor: before, accepted: state.retryIds ?? [] });
+    }
     return { runs: [], next: "blocked" };
   }
 }

@@ -4,40 +4,15 @@ import {
   type DeploymentReads,
   deploymentRepository,
   deploymentUrl,
-  type PendingGate,
   pendingDeploymentEndpoint,
   pendingEnvironments,
   type Run,
-  type WorkflowCursor,
   workflowCursor,
 } from "./api.ts";
 import { unreadable } from "./candidate-gate.ts";
-import {
-  deploymentRevision,
-  type GateProof,
-  type GateProofProgress,
-  gateProof,
-  gateProofProgress,
-} from "./gate.ts";
-import { readWaitingPage, type WaitingPages } from "./waiting-pages.ts";
-
-type GateWork = { gate: PendingGate; proof?: GateProofProgress };
-type RunWork = {
-  run: Run;
-  pending?: {
-    gates: GateWork[];
-    unreadable?: GateWork[];
-    at: string;
-    refresh: boolean;
-    done: number[];
-  };
-};
-
-export type RepositoryProgress = WaitingPages & {
-  runs: RunWork[];
-  completed?: Record<number, string>;
-  observed?: string[];
-};
+import { deploymentRevision, type GateProof, gateProof, gateProofProgress } from "./gate.ts";
+import type { RepositoryProgress, RunWork } from "./repository-checkpoint.ts";
+import { readWaitingPage } from "./waiting-pages.ts";
 
 export type DeploymentScan = {
   items: Map<string, SourceItem>;
@@ -45,41 +20,6 @@ export type DeploymentScan = {
   gateErrors: Record<string, string>;
   paused?: string;
 };
-
-export function repositoryProgress(): RepositoryProgress {
-  return { cursor: workflowCursor(), seen: [], runs: [] };
-}
-
-export function resumeRepository(value: unknown): RepositoryProgress | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const old = value as {
-    cursor?: WorkflowCursor;
-    seen?: number[];
-    runs?: Run[];
-    pending?: { gates: PendingGate[]; at: string; proof?: GateProofProgress };
-  };
-  if (!old.cursor || !Array.isArray(old.seen) || !Array.isArray(old.runs)) return undefined;
-  const pending = old.pending;
-  return {
-    cursor: old.cursor,
-    seen: old.seen,
-    runs: old.runs.map((run, index) => ({
-      run,
-      ...(index === 0 &&
-        pending && {
-          pending: {
-            gates: pending.gates.map((gate, i) => ({
-              gate,
-              ...(i === 0 && { proof: pending.proof }),
-            })),
-            at: pending.at,
-            refresh: false,
-            done: [],
-          },
-        }),
-    })),
-  };
-}
 
 async function readWaitingRun(
   api: DeploymentReads,
@@ -178,10 +118,10 @@ export async function readWaitingRepository(
   clock: () => Date
 ): Promise<boolean> {
   let index = 0;
-  let readable = true;
   let canRestart = true;
-  let refresh = state.cursor.page === null;
+  let refresh = state.cursor.page !== 1 || state.refreshAfterResume === true;
   let retry = (state.failedPages ?? []).filter(({ cursor }) => cursor.page !== state.cursor.page);
+  const blockedPages = new Set<number>();
   const completed: Record<number, string> = {};
   state.observed ??= [];
   const binding = ({ attempt, head }: Run) => `${attempt}:${head}`;
@@ -198,17 +138,22 @@ export async function readWaitingRepository(
       continue;
     }
     const page = retry.shift();
-    if (!page && (!readable || state.cursor.page === null)) {
-      if (!refresh || (!state.runs.length && !state.failedPages?.length)) break;
+    const position = page?.cursor.page ?? state.cursor.page;
+    if (!page && (position === null || blockedPages.has(position))) {
+      if (
+        !refresh ||
+        (!state.refreshAfterResume && !state.runs.length && !state.failedPages?.length)
+      )
+        break;
       refresh = false;
-      readable = true;
+      state.refreshAfterResume = undefined;
       state.cursor = workflowCursor();
       state.seen = [];
       state.observed = [...scan.items.keys()].filter(
         (item) => deploymentRepository(item) === api.repository
       );
       state.completed = completed;
-      state.failedPages = [];
+      state.retryIds = undefined;
       continue;
     }
     const result = await readWaitingPage(
@@ -222,14 +167,15 @@ export async function readWaitingRepository(
     if (result.next === "restart") {
       canRestart = false;
       refresh = false;
-      readable = true;
+      state.refreshAfterResume = undefined;
       retry = [];
       state.cursor = workflowCursor();
       state.seen = [];
+      state.retryIds = undefined;
       state.failedPages = [];
       continue;
     }
-    if (!page) readable = result.next !== "blocked";
+    if (position !== null && result.next === "blocked") blockedPages.add(position);
     for (const run of result.runs) {
       if (state.completed?.[run.id] === binding(run)) continue;
       const prior = state.runs.findIndex((entry) => entry.run.id === run.id);

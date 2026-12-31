@@ -73,10 +73,12 @@ export async function workflowPage(api: DeploymentReads, endpoint: string, curso
     cursor.total ??= total;
   cursor.listed += entries.length;
   cursor.page = next;
-  if (next === null && cursor.total !== null && cursor.listed !== cursor.total) {
-    failures.push(`GitHub returned ${cursor.listed} of ${cursor.total} workflow_runs`);
-  }
-  return { entries, failures, path, total };
+  const countFailure =
+    next === null && cursor.total !== null && cursor.listed !== cursor.total
+      ? `GitHub returned ${cursor.listed} of ${cursor.total} workflow_runs`
+      : undefined;
+  if (countFailure) failures.push(countFailure);
+  return { entries, failures, countFailure, path, total };
 }
 
 export type Environment = {

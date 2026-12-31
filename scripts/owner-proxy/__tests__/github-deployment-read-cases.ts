@@ -217,11 +217,11 @@ async function checkSlowDiscovery(
   return calls;
 }
 
-const gateReads = [
+const gateReads: readonly [string, string, string] = [
   `${base}/deployments?sha=${olderHead}&environment=sandbox&per_page=100`,
   `${base}/deployments/341/statuses?per_page=100`,
   `${base}/actions/runs/41/attempts/1/jobs?per_page=100`,
-] as const;
+];
 
 async function checkDiscoveryFault(endpoint: string, fault: Fault) {
   const table = discoveryRoutes();
@@ -252,8 +252,14 @@ async function checkDiscoveryFault(endpoint: string, fault: Fault) {
     expect(result.items[1]?.revision).toMatchObject({ job_id: 850 });
     expect(result.partial?.failures?.join("\n")).toContain(nextItem);
     expect(result.partial?.unread).toEqual(result.partial?.failures);
+    const malformedReason = [
+      "GitHub did not return deployments as a list",
+      "GitHub did not return deployment statuses as a list",
+      "GitHub did not enumerate all jobs",
+    ][gateReads.indexOf(endpoint)];
+    const reason = fault === "failure" ? `GitHub ${endpoint} returned HTTP 503` : malformedReason;
     expect(observed.filter(({ path }) => path === endpoint)).toEqual([
-      { path: endpoint, error: result.partial?.failures?.[0] },
+      { path: endpoint, item: nextItem, error: `${nextItem}: ${reason}` },
     ]);
     expect(observed).toContainEqual({ path: waiting });
   }

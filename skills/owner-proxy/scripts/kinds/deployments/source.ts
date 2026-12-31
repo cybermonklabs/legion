@@ -15,18 +15,19 @@ import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type { Source, SourceResult, SourceScope } from "../registry.ts";
 import { configuredDeployments, DeploymentReads, deploymentRepository } from "./api.ts";
 import {
-  type DeploymentScan,
   type RepositoryProgress,
-  readWaitingRepository,
   repositoryProgress,
   resumeRepository,
-} from "./waiting-repository.ts";
+} from "./repository-checkpoint.ts";
+import { type DeploymentScan, readWaitingRepository } from "./waiting-repository.ts";
 
 type ScanProgress = {
   version: 2;
   scope: string;
   repositories: (RepositoryProgress | null)[];
   population: number;
+  completed?: Record<number, number>;
+  cutoff?: { index: number; rotate?: true };
 };
 
 function scanProgress(scope: string, targets: number, value: unknown): ScanProgress {
@@ -53,6 +54,15 @@ function scanProgress(scope: string, targets: number, value: unknown): ScanProgr
   ) {
     const repository = resumeRepository(structuredClone(field(value, "repository")));
     if (repository) {
+      const unread = field(value, "unread");
+      if (Array.isArray(unread) && unread.length > 0) {
+        if (repository.cursor.page !== 1 || repository.runs.length > 0) {
+          repository.refreshAfterResume = true;
+        }
+      } else {
+        progress.repositories.fill(null, 0, target);
+      }
+      progress.cutoff = { index: target };
       progress.repositories[target] = repository;
       progress.population = population;
     }
@@ -83,20 +93,39 @@ export function createDeploymentSource(
       const progress = scanProgress(scopeKey, targets.length, continuation);
       const scopedRead = boundedGitHubSourceRead(read, remainingMs);
       let deadlineFailure: string | undefined;
-      const visited: RepositoryProgress[] = [];
+      const completed = progress.completed ?? {};
+      progress.completed = completed;
+      const previousCutoff = progress.cutoff;
+      progress.cutoff = undefined;
+      const start = previousCutoff
+        ? (previousCutoff.index + (previousCutoff.rotate ? 1 : 0)) % targets.length
+        : 0;
+      let interrupted = start;
       try {
-        for (const [index, { repository, project }] of targets.entries()) {
-          const checkpoint = progress.repositories[index] ?? repositoryProgress();
+        for (let offset = 0; offset < targets.length; offset++) {
+          const index = (start + offset) % targets.length;
+          const { repository, project } = targets[index];
+          const saved = progress.repositories[index];
+          if (!saved && previousCutoff && !previousCutoff.rotate) continue;
+          const checkpoint = saved ?? repositoryProgress();
+          interrupted = index;
           progress.repositories[index] = checkpoint;
-          visited.push(checkpoint);
           const api = new DeploymentReads(scope.config, repository, scopedRead);
           if (await readWaitingRepository(api, scope, project, checkpoint, scan, clock)) {
             progress.repositories[index] = null;
+            completed[index] = checkpoint.observed?.length ?? 0;
           }
         }
         scan.paused = undefined;
       } catch (error) {
         if (!(error instanceof GitHubSourceDeadline)) throw error;
+        progress.cutoff = {
+          index: interrupted,
+          ...((previousCutoff?.rotate ||
+            (previousCutoff?.index === interrupted && error.path !== undefined)) && {
+            rotate: true as const,
+          }),
+        };
         if (scan.paused && error.path !== undefined)
           deadlineFailure = `${scan.paused}: ${error.message}`;
       }
@@ -108,7 +137,11 @@ export function createDeploymentSource(
       const incomplete = progress.repositories.some((checkpoint) => checkpoint !== null);
       const population = Math.max(
         progress.population,
-        visited.reduce((count, checkpoint) => count + (checkpoint.observed?.length ?? 0), 0)
+        progress.repositories.reduce(
+          (count, checkpoint, index) =>
+            count + (checkpoint ? (checkpoint.observed?.length ?? 0) : (completed[index] ?? 0)),
+          0
+        )
       );
       return {
         ok: true,

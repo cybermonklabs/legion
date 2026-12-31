@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createDeploymentSource } from "../../../skills/owner-proxy/scripts/kinds/deployments/source.ts";
+import { GitHubSourceDeadline } from "../../../skills/owner-proxy/scripts/kinds/github/source-deadline.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type {
   SourcePartial,
@@ -79,6 +80,7 @@ async function scan(
       return new Response(null, { status: 404 });
     }
     const body = routes[path];
+    if (body instanceof GitHubSourceDeadline) throw body;
     return body instanceof Response ? body.clone() : Response.json(body);
   };
   const config = {
@@ -132,6 +134,32 @@ test("deployment discovery reads a healthy later page while retaining a malforme
   expect(resumed.partial).toBeUndefined();
 });
 
+test("deployment discovery follows a known next link after an unreadable workflow collection", async () => {
+  const routes = { ...gates, ...fillerRoutes, [waitingTwo]: runs([next], 101) };
+  const first = await scan({
+    ...routes,
+    [waiting]: nextPage({ total_count: 101, workflow_runs: null }, waitingTwo),
+  });
+  expect(first.partial?.failures).toEqual([
+    expect.stringMatching(/page 1.*did not return workflow_runs as a list/i),
+  ]);
+  expect(first.calls).toContain(waitingTwo);
+  expect(first.items).toEqual([proved(41, 851)]);
+
+  const second = await scan(
+    {
+      ...routes,
+      [waiting]: nextPage(runs([originalRun, ...filler], 101), waitingTwo),
+    },
+    checkpoint(first.partial)
+  );
+  expect(second.calls[0]).toBe(waiting);
+  expect(second.calls).not.toContain(waitingTwo);
+  expect(second.items).toEqual([proved(40, 850)]);
+  expect(second.population_count).toBe(2);
+  expect(second.partial).toBeUndefined();
+});
+
 test("deployment discovery recovers when a failed later page returns a changed total", async () => {
   const rows = [originalRun, ...filler];
   const routes = { ...gates, ...fillerRoutes, [waiting]: nextPage(runs(rows, 101), waitingTwo) };
@@ -156,6 +184,88 @@ test("deployment discovery recovers when a failed later page returns a changed t
   const recovered = recovery.flatMap(({ items }) => items);
   expect(recovered).toContainEqual(proved(41, 851));
   expect(recovered).toContainEqual(proved(42, 852));
+});
+
+test("deployment discovery retries page two before finding fresh work on page one", async () => {
+  const routes = { ...gates, ...fillerRoutes, [pendingPath(40)]: [] };
+  const first = await scan({
+    ...routes,
+    [waiting]: nextPage(runs([originalRun, ...filler], 101), waitingTwo),
+    [waitingTwo]: unavailable,
+  });
+  expect(first.items).toEqual([]);
+  expect(first.partial?.failures).toEqual([expect.stringMatching(/page 2.*HTTP 503/i)]);
+
+  const second = await scan(
+    {
+      ...routes,
+      [waiting]: nextPage(runs([next, ...filler], 101), waitingTwo),
+      [waitingTwo]: unavailable,
+    },
+    checkpoint(first.partial)
+  );
+  expect(second.calls[0]).toBe(waitingTwo);
+  expect(second.calls.filter((path) => path === waitingTwo)).toHaveLength(1);
+  expect(second.items).toEqual([proved(41, 851)]);
+  expect(second.partial?.failures).toEqual([expect.stringMatching(/page 2.*HTTP 503/i)]);
+
+  const third = await scan(
+    { ...routes, [waitingTwo]: runs([later], 101) },
+    checkpoint(second.partial)
+  );
+  expect(third.calls[0]).toBe(waitingTwo);
+  expect(third.items).toEqual([proved(42, 852)]);
+  expect(third.partial).toBeUndefined();
+});
+
+test("deployment discovery resumes an interrupted proof before a completed repository can stall", async () => {
+  const status = `${base}/deployments/340/statuses?per_page=100`;
+  const repositories = [otherRepo, repo];
+  const routes = { ...gates, [waiting]: runs([originalRun]) };
+  const first = await scan(
+    {
+      ...routes,
+      [otherWaiting]: runs([]),
+      [status]: new GitHubSourceDeadline(status),
+    },
+    undefined,
+    { repositories }
+  );
+  expect(first.calls.at(-1)).toBe(status);
+  expect(first.items).toEqual([]);
+
+  const second = await scan(
+    {
+      ...routes,
+      [otherWaiting]: new GitHubSourceDeadline(otherWaiting),
+    },
+    checkpoint(first.partial),
+    { repositories }
+  );
+  expect(second.calls[0]).toBe(status);
+  expect(second.items).toEqual([proved(40, 850)]);
+  expect(second.partial).toBeUndefined();
+
+  const repeated = await scan(
+    {
+      ...routes,
+      [otherWaiting]: runs([]),
+      [status]: new GitHubSourceDeadline(status),
+    },
+    checkpoint(first.partial),
+    { repositories }
+  );
+  expect(repeated.calls).toEqual([status]);
+  const rotated = await scan(
+    {
+      ...routes,
+      [otherWaiting]: runs([]),
+    },
+    checkpoint(repeated.partial),
+    { repositories }
+  );
+  expect(rotated.calls.slice(0, 2)).toEqual([otherWaiting, status]);
+  expect(rotated.items).toEqual([proved(40, 850)]);
 });
 
 test.each(["readWaiting", "readFull"] as const)(
@@ -228,6 +338,46 @@ test("deployment discovery does not confirm empty after an earlier repository fa
     expect.stringMatching(/example\/unreadable.*HTTP 503/),
   ]);
   checkpoint(result.partial);
+});
+
+test("deployment migration revisits discarded runs after the legacy target resumes", async () => {
+  const legacy = {
+    version: 1,
+    scope: JSON.stringify(["owner", [{ repository: repo, project }]]),
+    target: 0,
+    repository: {
+      cursor: { page: null, total: 2, listed: 2 },
+      seen: [40, 41],
+      runs: [
+        {
+          id: 41,
+          attempt: 1,
+          number: 10,
+          workflowId: originalRun.workflow_id,
+          workflowFile: originalRun.path,
+          head: olderHead,
+          status: "waiting",
+          event: "",
+          created: originalRun.created_at,
+        },
+      ],
+    },
+    unread: ["pending gates for example/service run 40: GitHub returned HTTP 503"],
+    population: 0,
+  };
+  const result = await scan(
+    {
+      [waiting]: runs([originalRun, next]),
+      [pendingPath(40)]: unavailable,
+      [pendingPath(41)]: [],
+    },
+    legacy
+  );
+  expect(result.calls[0]).toBe(pendingPath(41));
+  expect(result.calls).toContain(pendingPath(40));
+  expect(result.calls.filter((path) => path === pendingPath(41))).toHaveLength(1);
+  expect(result.emptyConfirmed).toBeUndefined();
+  expect(result.partial?.failures).toEqual([expect.stringMatching(/run 40.*HTTP 503/i)]);
 });
 
 test("deployment discovery keeps a gate's proof when its pending row is temporarily malformed", async () => {
