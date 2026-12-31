@@ -2010,7 +2010,7 @@ var taskwayRecord = acceptedMigration{
 // the first published release to ship it, has it (blob 70cf357e): the file whose audit taskwayRecord
 // holds. Since it is a copy, an edit of the embedded migration, such as a comment, does not change the
 // fixture. Do not edit the copy, not even its comments or the link on its line 10 to a page that #19038
-// deletes. An edit of the copy, of the SHA-256 that taskwayRecord holds, of taskwayBlobSHA256 or of
+// deleted. An edit of the copy, of the SHA-256 that taskwayRecord holds, of taskwayBlobSHA256 or of
 // taskwayBlobID fails TestEachShippedRecordMatchesItsMigrationAtThisCommit/the_taskway_record by design,
 // which says which literals to restore or set (taskwayFixtureFixes). An edit of the copy alone or of the
 // record's SHA-256 alone also fails TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_path
@@ -2078,16 +2078,23 @@ func gitBlobID(text string) string {
 }
 
 // taskwayFixtureFixes says which literals to restore or set when sql (taskwaySQL), recordSHA256
-// (taskwayRecord's) and the two names of blob 70cf357e, blobSHA256 and blobID, do not agree, and
-// returns "" when they agree. It takes the copy to be the blob only when the copy's blob ID is the
-// blob's, which it holds in a constant of its own. A copy that is not the blob is to be restored from
-// it, whatever the other three literals hold: they can be checked only against the restored copy, on
+// (taskwayRecord's) and the two names of blob 70cf357e, blobSHA256 and blobID, do not all agree with
+// blob 70cf357e, and returns "" when they do. It takes the copy to be the blob only when the copy's
+// blob ID is the blob's, which it holds in its own constant blob. A copy that is not the blob is to be
+// restored from it, and the advice names nothing else: the two SHA-256 literals can be checked only
+// against the restored copy, and the function checks blobID, too, only once the copy is the blob, on
 // the next run. When the copy is the blob, each of the other three that differs from it is to be set
-// to the copy's value. So for an edit of any one of the four literals, or of any several of them, the
-// advice is right, and no advice leads to accepting an edited copy.
+// to the copy's value. So, while blob holds the ID of blob 70cf357e, for an edit of any one of the four
+// literals, or of any several of them, the advice is right, and no advice leads to accepting an edited
+// copy.
 func taskwayFixtureFixes(sql, recordSHA256, blobSHA256, blobID string) string {
-	// blob is the ID of blob 70cf357e. It is not taken from blobID, so that a copy edited together with
-	// all three other literals is still not the blob.
+	// blob is the ID of blob 70cf357e, the released copy that the fixture pins. It is not taken from
+	// blobID, so that a copy edited together with all three other literals is still not the blob. The
+	// advice is right only while blob holds that ID. Set to another blob's ID, such as main's e16648e2,
+	// the advice restores that blob; with another last character, "git show 70cf357e" changes nothing
+	// and the advice loops; with other first eight characters, git show finds no object. The package
+	// still fails after each such edit: TestTheTaskwayFixtureCheckSaysWhichLiteralToSet checks the copy
+	// with constants of its own.
 	const blob = "70cf357ee072c7dbb2b2b397c6e151bcb33a0807"
 	name := blob[:8]
 	sum, id := fileSum(sql), gitBlobID(sql)
@@ -2329,13 +2336,14 @@ func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 }
 
 // TestTheTaskwayFixtureCheckSaysWhichLiteralToSet runs taskwayFixtureFixes on taskwaySQL, and on a copy
-// with the edit #19038 makes to the migration's line 10, with none, one or several of the other three
+// with the edit #19038 made to the migration's line 10, with none, one or several of the other three
 // literals changed, and wants each message in full. Those three inputs, and each SHA-256 and blob ID
 // the messages hold, are this test's own constants, not taskwayRecord's fileSHA256, taskwayBlobSHA256
 // or taskwayBlobID. That is on purpose: the constants check the copy a second time, so an edit of
 // taskwaySQL fails this test (its count of the link, or its case "all four agree") whatever the
-// fixture's other literals hold. A test that took them from the fixture would lose that check, and no
-// test would fail to show the loss.
+// fixture's other literals hold. With blob in place, a test that took them from the fixture would still
+// fail on an edit of the copy. What these constants add is that their check does not depend on blob,
+// the constant in taskwayFixtureFixes: an edit of blob, alone or with the copy, also fails this test.
 func TestTheTaskwayFixtureCheckSaysWhichLiteralToSet(t *testing.T) {
 	t.Parallel()
 	const (
