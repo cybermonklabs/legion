@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -76,6 +75,12 @@ var documentedCalls = map[string]documentedCall{
 		},
 		refusals: []string{dispatch.IssueNotFound},
 		routes:   []string{"GET /api/v2/issues/{key}"},
+	},
+	"AdmissionBlocks": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.AdmissionBlocks(ctx))
+		},
+		routes: []string{"GET /api/v2/legion/admission-blocks"},
 	},
 	"ArtifactChanges": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -228,14 +233,14 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.ListChildren(ctx, callIssue))
 		},
 		refusals: []string{"PAGE_TOKEN_EXPIRED"},
-		routes:   []string{"GET /api/v2/issues"},
+		routes:   []string{"GET /api/v2/issues", "GET /api/v2/issues"},
 	},
 	"ListIssues": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.ListIssues(ctx, callProject, []string{"todo"}))
 		},
 		refusals: []string{"PAGE_TOKEN_EXPIRED"},
-		routes:   []string{"GET /api/v2/issues"},
+		routes:   []string{"GET /api/v2/issues", "GET /api/v2/issues"},
 	},
 	"NoticeBodiesSince": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -243,7 +248,7 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"items.type": "comment.created", "items.payload": map[string]any{"id": "sample", "body": "s", "body_truncated": true}},
 		refusals: eventRefusals,
-		routes:   []string{"GET /api/v2/comments/{id}", "GET /api/v2/issues/{key}/events"},
+		routes:   []string{"GET /api/v2/issues/{key}/events", "GET /api/v2/comments/{id}"},
 	},
 	"NoticeBodiesSince of a message": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -259,14 +264,14 @@ var documentedCalls = map[string]documentedCall{
 		},
 		fullPage: true,
 		refusals: eventRefusals,
-		routes:   []string{"GET /api/v2/issues/{key}/events"},
+		routes:   []string{"GET /api/v2/issues/{key}/events", "GET /api/v2/issues/{key}/events"},
 	},
 	"ParkedLabelled": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.ParkedLabelled(ctx, callProject))
 		},
 		refusals: []string{"PAGE_TOKEN_EXPIRED"},
-		routes:   []string{"GET /api/v2/issues"},
+		routes:   []string{"GET /api/v2/issues", "GET /api/v2/issues"},
 	},
 	"PlanDocument": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -274,7 +279,7 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"markdown": "x\nx\nx", "blocks.from": 0, "blocks.to": 5},
 		refusals: []string{"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
-		routes:   []string{"GET /api/v2/artifacts/{id}", "GET /api/v2/artifacts/{id}/versions/{number}"},
+		routes:   []string{"GET /api/v2/artifacts/{id}/versions/{number}", "GET /api/v2/artifacts/{id}"},
 	},
 	"ProjectDefaultRepo": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -328,7 +333,7 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"RequestClose": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			return errorOf(c.RequestClose(ctx, callIssue, sampled[dispatch.CloseRequest](d, "IssueCloseInput")))
+			return errorOf(c.RequestClose(ctx, callIssue, dispatch.CloseRequest{RequestID: callUUID, ExpectedRevision: new(int64(1))}))
 		},
 		refusals: []string{dispatch.CloseRevisionStale, "CLOSE_CHILD_OPEN", "CLOSE_PULL_REQUEST_OPEN", "CLOSE_DELIVERY_MISSING",
 			"CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING", "CLOSE_DEFECT_OPEN", "CLOSE_ASK_OPEN"},
@@ -525,7 +530,9 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"CheckPreparedPull": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			return errorOf(c.CheckPreparedPull(ctx, callIssue, sampled[dispatch.PreparedPullCheck](d, "PreparedPullCheckInput")))
+			return errorOf(c.CheckPreparedPull(ctx, callIssue, dispatch.PreparedPullCheck{
+				Repository: "acme/app", Branch: "legion/acme-1", Number: 1, Head: "sample", Task: "build", Generation: 1, Inputs: map[string]string{"plan": "sample"},
+			}))
 		},
 		routes: []string{"POST /api/v2/issues/{key}/workflow/prepared-pull-check"},
 	},
@@ -560,10 +567,15 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"PutTaskLaunchExecution": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutTaskLaunchExecution(ctx, callIssue, callUUID, 1, sampled[report.LaunchExecution](d, "LaunchExecution"))
+		},
+		routes: []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
+	},
+	"PutTaskLaunchExecution of a running launch": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			running := sampled[report.LaunchExecution](d, "LaunchExecution")
-			ended := running
 			running.ScopeEnd = nil
-			return errors.Join(c.PutTaskLaunchExecution(ctx, callIssue, callUUID, 1, running), c.PutTaskLaunchExecution(ctx, callIssue, callUUID, 1, ended))
+			return c.PutTaskLaunchExecution(ctx, callIssue, callUUID, 1, running)
 		},
 		dropsAnswer: true,
 		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
@@ -669,7 +681,6 @@ var rawValues = map[string]reflect.Type{
 	"CommentReadV2.deleted_at":                  reflect.TypeFor[*time.Time](),
 	"LogPageOfEvent.items[]":                    reflect.TypeFor[dispatch.Event](),
 	"PageOfScopedEvent.items[]":                 reflect.TypeFor[dispatch.Event](),
-	"IssueCloseState.close_request_id":          reflect.TypeFor[*string](),
 	"IssueListItemV2.created_at":                timeType,
 	"IssueListItemV2.resolved_priority":         reflect.TypeFor[*int](),
 	"IssueReadV2.created_at":                    timeType,
@@ -712,24 +723,26 @@ var fieldExceptions = map[exception]map[string][]string{
 	leftOut: {
 		"Dispatch leaves out an empty value": {
 			"Actor owner proven",
+			"Admission active blocked cap p0Holders rank trees waiting",
+			"AdmissionRank setting",
 			"ArtifactApprovalWithTrees ask_id at by kind reason seq version waiting_on",
 			"ArtifactBlock attributes block_id",
+			"ArtifactSectionChange after_heading after_occurrence place",
 			"ArtifactV2 approval role",
 			"AskV2 resolution",
 			"AskAnswerWithTrees id",
+			"BlockedIssue blockedBy",
 			"ExternalLink kind",
-			"IssueCloseState close_sequence",
+			"IssueCloseState close_sequence folded_into reason",
 			"IssueListItemV2 cancelled_close_seq rank_revision",
 			patchedIssue + " admission_checked cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
 			"IssueWorkflowSnapshot attempts checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
-			"PreparedPullCheckResult prepared_placement_supported pull",
-			"ProjectV2 default_repository",
+			"ProjectV2 default_assignee default_repository",
 			"WorkflowAskRead waiting_on",
 			"WorkflowAttemptRead check_serial checks_not_passed custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
 			"WorkflowIssueAskRead waiting_on",
 			"WorkflowIssueWaitRead deadline",
-			"WorkflowNotice attempt original_session sequence session source_event_id thread_version",
 			"WorkflowStatus write_id writer_role",
 			"WorkflowWait task_wait",
 			"WorkflowWaitRead acknowledged_event_id attempt deadline disposition task_key task_wait",
@@ -741,8 +754,6 @@ var fieldExceptions = map[exception]map[string][]string{
 		},
 	},
 	nullReadsAsZero: {
-		"no close is refused with an empty code":                             {"IssueCloseRecord code"},
-		"no disposition is empty":                                            {"IssueCloseState disposition"},
 		"no issue has an empty key":                                          {"Event issue_key", "ScopedEvent issue_key"},
 		"no version has the number 0":                                        {"ArtifactV2 latest_version"},
 		"the total is null only for a read with changed_after":               {"IssueListPageV2 total"},
@@ -752,17 +763,17 @@ var fieldExceptions = map[exception]map[string][]string{
 	neverNil: {
 		"the daemon makes the list before it fills it":         {"DeliveryRankRequest returned starting", "TaskOpenInput ended"},
 		"a retained task without inputs is refused beforehand": {"PreparedPullCheckInput inputs"},
+		"the daemon points at the attempt of its own check":    {"PreparedPullCheckInput attempt"},
 	},
 }
 
 const (
-	holdsActor    = "it holds an actor of Dispatch's model"
-	besideActor   = "it holds no actor, and each answer or body that holds it holds one"
-	untilExported = "Dispatch does not export its type yet"
-	joinsAnswers  = "the route answers one of several types, and it reads them all"
+	holdsActor   = "it holds an actor of Dispatch's model"
+	besideActor  = "it holds no actor, and each answer or body that holds it holds one"
+	joinsAnswers = "the route answers one of several types, and it reads each of them"
 )
 
-var ownReasons = []string{besideActor, joinsAnswers, untilExported, holdsActor}
+var ownReasons = []string{besideActor, joinsAnswers, holdsActor}
 
 var documentedCommandReads = map[string]documentedCall{
 	"tree-waits issue": {
@@ -846,50 +857,21 @@ var ownStructs = map[string][]string{
 		"unnamed AskAnswerWithTrees",
 		"unnamed BlockAttributeValue",
 	},
-	untilExported: {
-		"dispatch.Caller",
-		"dispatch.CloseRecord",
-		"dispatch.CloseRequest",
-		"dispatch.CloseState",
-		"dispatch.OutsideTaskGrant",
-		"dispatch.PreparedPull",
-		"dispatch.PreparedPullAnswer",
-		"dispatch.PreparedPullCheck",
-		"dispatch.TaskContinuationReceipt",
-		"dispatch.TaskImportAttempt",
-		"dispatch.TaskImportContinuation",
-		"dispatch.TaskImportLaunch",
-		"dispatch.TaskImportPersonWait",
-		"dispatch.TaskImportPlan",
-		"dispatch.TaskImportWait",
-		"dispatch.TaskWorkflowImport",
-		"dispatch.TaskWorkflowImportReceipt",
-		"dispatch.WorkflowNotice",
-		"dispatch.outageAnswer",
-		"dispatch.outageBody",
-		"dispatch.projectResponse",
-		"unnamed IssueCloseState",
-		"unnamed OutsideTaskGrants",
-		"unnamed ProjectRankOrderAnswer|ProjectRankOrderUnread",
-		"unnamed RunReportReturnInput",
-		"unnamed WorkflowWaitAcknowledgement",
-		"unnamed WorkflowWaitRequest",
-	},
 	joinsAnswers: {
 		"unnamed DeliveryRankDecision|DeliveryRankUnread",
+		"unnamed ProjectRankOrderAnswer|ProjectRankOrderUnread",
 	},
 }
 
 type namedExceptions struct {
-	fields   map[exception]map[string]bool
-	raw      map[string]bool
-	owned    map[string]string
-	exported map[string]bool
+	fields map[exception]map[string]bool
+	raw    map[string]bool
+	owned  map[string]string
 }
 
 func nameExceptions(t *testing.T) *namedExceptions {
 	t.Helper()
-	named := &namedExceptions{fields: map[exception]map[string]bool{}, raw: map[string]bool{}, owned: map[string]string{}, exported: exportedTypes(t)}
+	named := &namedExceptions{fields: map[exception]map[string]bool{}, raw: map[string]bool{}, owned: map[string]string{}}
 	for kind, reasons := range fieldExceptions {
 		named.fields[kind] = map[string]bool{}
 		for _, line := range slices.Concat(slices.Collect(maps.Values(reasons))...) {
@@ -945,10 +927,6 @@ func (n *namedExceptions) own(t reflect.Type, schema, reason string) {
 	if slices.Index(ownReasons, reason) > slices.Index(ownReasons, n.owned[name]) {
 		n.owned[name] = reason
 	}
-}
-
-func (n *namedExceptions) joinsExported(schemas string) bool {
-	return strings.Contains(schemas, "|") && !slices.ContainsFunc(strings.Split(schemas, "|"), func(schema string) bool { return !n.exported[schema] })
 }
 
 func (n *namedExceptions) check(t *testing.T) {
@@ -1009,6 +987,7 @@ type documentedServer struct {
 	placed   map[string]bool
 	declared map[string]bool
 	sent     map[string]bool
+	order    []string
 	dropped  bool
 	filled   bool
 	where    string
@@ -1020,7 +999,11 @@ type documentedServer struct {
 }
 
 func (s *documentedServer) settle() {
-	if s.answered != nil && !s.read {
+	switch {
+	case s.answered == nil:
+	case s.read && s.call.dropsAnswer:
+		s.fault("the call reads the answer, and its row says dropsAnswer")
+	case !s.read:
 		s.dropped = true
 		if !s.call.dropsAnswer {
 			s.fault("the call does not read the answer through the client's decode")
@@ -1030,7 +1013,7 @@ func (s *documentedServer) settle() {
 }
 
 func (s *documentedServer) send(served, refused int) (requests int, err error) {
-	s.filled = false
+	s.filled, s.order = false, nil
 	client := dispatch.New("http://dispatch", 1, roundTripper(func(r *http.Request) *http.Response {
 		requests++
 		s.settle()
@@ -1116,7 +1099,7 @@ func (s *documentedServer) takeBody(operation *apiOperation, r *http.Request) {
 func (s *documentedServer) serve(path string, operation *apiOperation) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.where, s.answered = r.Method+" "+path, nil
-		s.sent[s.where] = true
+		s.sent[s.where], s.order = true, append(s.order, s.where)
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			s.fault("the query %q cannot be read: %v", r.URL.RawQuery, err)
@@ -1196,7 +1179,7 @@ func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		server.where = r.Method + " " + r.URL.Path
-		server.sent[server.where] = true
+		server.sent[server.where], server.order = true, append(server.order, server.where)
 		if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
 			server.fault("the document has no such route")
 		}
@@ -1211,11 +1194,8 @@ func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call
 	if err != nil {
 		t.Errorf("the call failed: %v", err)
 	}
-	if requests == 0 {
-		t.Error("the call sent no request")
-	}
-	if call.fullPage && requests < 2 {
-		t.Error("the call does not go on after a full page")
+	if requests == 0 || !slices.Equal(server.order, call.routes) {
+		t.Errorf("the call sends its requests to %q in this order, and its routes are %q", server.order, call.routes)
 	}
 	server.sendRefused(requests)
 	for at := range call.answer {
@@ -1228,11 +1208,13 @@ func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call
 			t.Errorf("no route of this call refuses with %s", code)
 		}
 	}
-	if sent := slices.Sorted(maps.Keys(server.sent)); !slices.Equal(sent, slices.Sorted(slices.Values(call.routes))) {
-		t.Errorf("the call sends its requests to %q, and its routes are %q", sent, call.routes)
+	for _, sent := range slices.Sorted(maps.Keys(server.sent)) {
+		if !slices.Contains(call.routes, sent) {
+			t.Errorf("after a refusal, the call sends a request to %q, and its routes are %q", sent, call.routes)
+		}
 	}
 	if call.dropsAnswer && !server.dropped {
-		t.Error("the call reads each answer: delete its dropsAnswer")
+		t.Error("no request of the call has an answer to read: delete its dropsAnswer")
 	}
 	for _, message := range slices.Sorted(maps.Keys(server.faults)) {
 		t.Error(message)

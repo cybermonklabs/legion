@@ -39,11 +39,11 @@ func TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting(t *testing.T) {
 	apitest.SetBoardRank(t, rig.Database, p1, "b")
 	request := issueswire.DeliveryRankRequest{Returned: []string{newer, older}, Starting: []string{p1, p3}}
 	beforeSeq := func() issueswire.RankReadSet {
-		issues := map[string]int64{}
+		sequences := map[string]int64{}
 		for _, issue := range []string{p1, p3, older, newer} {
-			issues[issue] = int64(apitest.IssueLastSeq(t, rig.Database, issue))
+			sequences[issue] = int64(apitest.IssueLastSeq(t, rig.Database, issue))
 		}
-		return issueswire.RankReadSet{Issues: issues, Projects: map[string]int64{key: rankProjectSeq(t, rig.Database, key)}}
+		return issueswire.RankReadSet{Issues: sequences, Projects: map[string]int64{key: rankProjectSeq(t, rig.Database, key)}}
 	}
 	before := beforeSeq()
 	var eventCount int

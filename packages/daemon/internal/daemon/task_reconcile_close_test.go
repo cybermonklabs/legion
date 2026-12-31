@@ -89,7 +89,7 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 			w.WriteHeader(closeStatus)
 			if closeStatus == http.StatusOK {
 				_ = json.NewEncoder(w).Encode(dispatch.CloseRecord{Issue: issue, RequestID: request.RequestID,
-					ExpectedRevision: request.ExpectedRevision, Outcome: "closed", Revision: request.ExpectedRevision + 1})
+					ExpectedRevision: orZero(request.ExpectedRevision), Outcome: "closed", Revision: orZero(request.ExpectedRevision) + 1})
 			} else {
 				_ = json.NewEncoder(w).Encode(map[string]string{"code": closeCode, "error": "Dispatch fixture refusal"})
 			}
@@ -207,7 +207,8 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		t.Fatalf("read Dispatch's committed close: %v", err)
 	}
 	got := requests()
-	if len(got) != 4 || got[0].ExpectedRevision != 10 || got[0] != got[1] || got[2].ExpectedRevision != 12 || got[3].ExpectedRevision != 13 ||
+	revision := func(at int) int64 { return orZero(got[at].ExpectedRevision) }
+	if len(got) != 4 || revision(0) != 10 || revision(1) != 10 || revision(2) != 12 || revision(3) != 13 || got[0].RequestID != got[1].RequestID ||
 		got[0].RequestID == got[2].RequestID || got[2].RequestID == got[3].RequestID || got[0].RequestID == got[3].RequestID {
 		t.Fatalf("close requests %+v, want a stable retry at 10 and new IDs at 12 and 13", got)
 	}
@@ -233,7 +234,7 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = requests()
-	if len(got) != 6 || got[4].ExpectedRevision != 15 || got[5].ExpectedRevision != 16 || got[4].RequestID == got[5].RequestID {
+	if len(got) != 6 || revision(4) != 15 || revision(5) != 16 || got[4].RequestID == got[5].RequestID {
 		t.Fatalf("close requests after all tasks were cancelled = %+v, want one at each of the new evidence revisions", got)
 	}
 	for i, completed := range []bool{true, false} {
@@ -489,7 +490,7 @@ func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testin
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if len(requests) != 1 || requests[0].ExpectedRevision != 10 || requests[0].RequestID == "" {
+			if len(requests) != 1 || orZero(requests[0].ExpectedRevision) != 10 || requests[0].RequestID == "" {
 				t.Errorf("close requests = %+v, want only the in-flight request at revision 10", requests)
 			}
 		})

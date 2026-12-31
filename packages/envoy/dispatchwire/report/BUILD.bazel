@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "report",
     srcs = [
+        "import.go",
+        "people.go",
+        "prepared_pull.go",
         "report.go",
         "run_writes.go",
         "task_workflow.go",

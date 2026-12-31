@@ -41,6 +41,15 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issues.RankReadSet{}): "ReadSet",
 	reflect.TypeOf(issues.RankUnread{}):  "Unread",
 
+	reflect.TypeOf(issues.CloseActor{}):          "IssueCloseActor",
+	reflect.TypeOf(issues.CloseBlocker{}):        "IssueCloseBlocker",
+	reflect.TypeOf(issues.CloseInput{}):          "IssueCloseInput",
+	reflect.TypeOf(issues.CloseRecord{}):         "IssueCloseRecord",
+	reflect.TypeOf(issues.CloseState{}):          "IssueCloseState",
+	reflect.TypeOf(legionwire.AdmissionBlocks{}): "LegionAdmissionBlocksResponse",
+	reflect.TypeOf(legionwire.OutageInput{}):     "LegionOutageInput",
+	reflect.TypeOf(legionwire.OutageRecord{}):    "LegionOutageRecord",
+
 	reflect.TypeOf(core.IssueSummary{}):                  "IssueReferenceSummary",
 	reflect.TypeOf(askroutes.OpenAskOwner{}):             "OpenAskItemOwner",
 	reflect.TypeOf(displaymodel.MyAnswerV2{}):            "MyAnswerRow",

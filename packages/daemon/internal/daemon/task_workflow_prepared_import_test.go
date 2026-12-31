@@ -173,7 +173,7 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 					}
 					w.Header().Set("Content-Type", "application/json")
 					answer := dispatch.PreparedPullAnswer{Reason: "prepared", PreparedPlacementSupported: !tc.unsupported,
-						Pull: &dispatch.PreparedPull{Repository: repo, Branch: branch, Number: 47, Head: head, Base: "main"}}
+						Pull: &dispatch.PreparedPull{Repository: repo, Branch: branch, Number: 47, Head: head, BaseRef: "main"}}
 					if requested := check.Inputs["work:a"]; requested != "" {
 						switch {
 						case tc.provedWorkHead == "":

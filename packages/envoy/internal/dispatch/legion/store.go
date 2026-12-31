@@ -464,9 +464,9 @@ type Queryer interface {
 
 // AdmissionBlock is the newest admission block of a configured project, or nil if it has none.
 type AdmissionBlock struct {
-	Project    string     `json:"project"`
-	Admission  *Admission `json:"admission"`
-	ObservedAt *time.Time `json:"observed_at"`
+	Project    string
+	Admission  *Admission
+	ObservedAt *time.Time
 }
 
 // ListAdmissionBlocks reads the same projects as ListSettings and only their admission rows.

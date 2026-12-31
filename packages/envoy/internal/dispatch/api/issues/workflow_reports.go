@@ -34,9 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-type runReportReturnInput struct {
-	Reason string `json:"reason" required:"true"`
-}
+type runReportReturnInput = report.RunReportReturnInput
 
 type runLaunchBindingQuery struct {
 	ReportWriteRoute *string `query:"report_write_route" enum:"reports"`

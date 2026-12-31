@@ -9,29 +9,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type issueCloseRefusalBody struct {
-	core.IssueCloseRecord `dispatch:"private"`
-	Outcome               string `json:"outcome" enum:"refused"`
-	Code                  string `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
-	Error                 string `json:"error"`
+	issues.CloseRecord `dispatch:"private"`
+	Outcome            string `json:"outcome" enum:"refused"`
+	Code               string `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
+	Error              string `json:"error"`
 }
 
-type issueCloseState struct {
-	Issue          string                   `json:"issue"`
-	Revision       int64                    `json:"revision" minimum:"0"`
-	State          string                   `json:"state" enum:"open,closed"`
-	Blockers       []core.IssueCloseBlocker `json:"blockers" nullable:"false"`
-	Disposition    *string                  `json:"disposition" enum:"verified,ordinary,cancelled"`
-	CloseRequestID *string                  `json:"close_request_id" format:"uuid"`
-	CloseSequence  int64                    `json:"close_sequence,omitempty" minimum:"1"`
-	FoldedInto     string                   `json:"folded_into,omitempty"`
-	Reason         string                   `json:"reason,omitempty"`
-	Request        *core.IssueCloseRecord   `json:"request"`
-}
+type issueCloseState = issues.CloseState
 
 var (
 	closeInputRefusal        = apicode.Refusal{Condition: apicode.CloseInputInvalid, Code: apicode.CloseInput}
@@ -47,7 +37,7 @@ var (
 	closeAskRefusal          = apicode.Refusal{Condition: apicode.CloseAskNotSettled, Code: apicode.CloseAskOpen}
 )
 
-func (s *Server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record core.IssueCloseRecord) {
+func (s *Server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record issues.CloseRecord) {
 	if wrapped, ok := w.(*core.WriteRecipientWriter); ok {
 		w = wrapped.Unwrap()
 	}
@@ -57,7 +47,7 @@ func (s *Server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record
 	}
 	code, _ := apicode.ByName(*record.Code)
 	core.WriteBody(w, r, code, 0, func(name string) any {
-		return issueCloseRefusalBody{IssueCloseRecord: record, Outcome: record.Outcome, Code: name, Error: record.Reason}
+		return issueCloseRefusalBody{CloseRecord: record, Outcome: record.Outcome, Code: name, Error: record.Reason}
 	})
 }
 

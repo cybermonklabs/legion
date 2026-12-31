@@ -45,14 +45,14 @@ var checkPending = dispatch.Error{Status: http.StatusConflict, Code: "CLOSE_CHEC
 
 func (c *dispatchCloses) request(_ context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 	c.sent = append(c.sent, request)
-	answer := dispatch.CloseRecord{Issue: issue, RequestID: request.RequestID, ExpectedRevision: request.ExpectedRevision, Revision: c.board.issue.LastSeq}
+	answer := dispatch.CloseRecord{Issue: issue, RequestID: request.RequestID, ExpectedRevision: orZero(request.ExpectedRevision), Revision: c.board.issue.LastSeq}
 	repeated := slices.IndexFunc(c.records, func(kept dispatch.CloseRecord) bool { return kept.RequestID == request.RequestID })
 	switch {
 	case repeated >= 0:
 		answer = c.records[repeated]
 	case c.refusals > 0:
 		c.refusals--
-		answer.Outcome, answer.Code, answer.Reason = "refused", checkPending.Code, checkPending.Message
+		answer.Outcome, answer.Code, answer.Reason = "refused", &checkPending.Code, checkPending.Message
 	case c.board.issue.Status == record.DoneStatus || c.other:
 		c.board.issue.Status = record.DoneStatus
 		answer.Outcome = "already_closed"
@@ -67,7 +67,7 @@ func (c *dispatchCloses) request(_ context.Context, issue string, request dispat
 		c.answered()
 	}
 	if answer.Outcome == "refused" {
-		return dispatch.CloseRecord{}, &dispatch.Error{Status: checkPending.Status, Code: answer.Code, Message: answer.Reason}
+		return dispatch.CloseRecord{}, &dispatch.Error{Status: checkPending.Status, Code: orZero(answer.Code), Message: answer.Reason}
 	}
 	if c.lose && answer.Outcome == closedOutcome {
 		return dispatch.CloseRecord{}, errors.New("read the answer of POST /api/v2/issues/" + issue + "/close: unexpected EOF")
@@ -78,7 +78,7 @@ func (c *dispatchCloses) request(_ context.Context, issue string, request dispat
 func (c *dispatchCloses) state(_ context.Context, issue string) (dispatch.CloseState, error) {
 	state := dispatch.CloseState{Issue: issue, Revision: c.board.issue.LastSeq, State: "open"}
 	if c.board.issue.Status == record.DoneStatus {
-		state.State, state.Disposition = "closed", "verified"
+		state.State, state.Disposition = "closed", new("verified")
 	}
 	if n := len(c.records); n > 0 {
 		state.Request = &c.records[n-1]

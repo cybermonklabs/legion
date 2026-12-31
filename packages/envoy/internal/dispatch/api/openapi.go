@@ -37,11 +37,11 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -506,7 +506,7 @@ func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (b
 	if goType.Kind() != reflect.Struct || e.requestBodies[goType] {
 		return false, nil
 	}
-	if openAPIMarshalsItself(goType) && goType != reflect.TypeFor[legion.Admission]() {
+	if openAPIMarshalsItself(goType) || goType == reflect.TypeFor[legionwire.AdmissionRank]() {
 		return false, nil
 	}
 	closed := false

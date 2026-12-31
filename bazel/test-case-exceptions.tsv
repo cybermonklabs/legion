@@ -3727,7 +3727,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTheClientReadsTheLinksOfAnIssueFromItsDetail"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTheDaemonCallsDispatchWithItsOwnBrokerToken"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTheDispatchClientsErrorHoldsNoTailOfThePassword"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes"]	300	-
+//packages/daemon/internal/dispatch:dispatch_test	go	["TestTheKeyedVerdictOfEachAnswer"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestTransportFailureClassifiesEachRealServerShape"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestUnreachableClassifiesEachErrorShape"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug"]	300	-

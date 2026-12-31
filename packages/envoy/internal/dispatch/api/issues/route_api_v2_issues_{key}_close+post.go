@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -47,7 +48,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).closeIssue, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueCloseInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.IssueCloseRecord{},
+			Status: http.StatusOK, Response: issues.CloseRecord{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: issueCloseRefusalBody{}},
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
@@ -75,7 +76,7 @@ func (s *Server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if request.Record != nil {
-		s.writeCloseRecord(w, r, *request.Record)
+		s.writeCloseRecord(w, r, request.Record.CloseRecord)
 		return
 	}
 	inclusions, err := s.readCloseMergeInclusions(ctx, key, request.Expected)
@@ -96,5 +97,5 @@ func (s *Server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, errors.New("the close wrote no record of its request"))
 		return
 	}
-	s.writeCloseRecord(w, r, *request.Record)
+	s.writeCloseRecord(w, r, request.Record.CloseRecord)
 }

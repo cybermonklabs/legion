@@ -3,26 +3,16 @@ package workflowstore
 import (
 	"context"
 	"fmt"
-	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// WorkflowNotice names an outstanding delivery attempt, Inbox thread or wait answer.
-type WorkflowNotice struct {
-	ID              string    `json:"id"`
-	Kind            string    `json:"kind" enum:"message,comment,thread,wait_answer"`
-	Recipient       string    `json:"recipient"`
-	Session         string    `json:"session,omitempty"`
-	OriginalSession string    `json:"original_session,omitempty"`
-	Attempt         int       `json:"attempt,omitempty"`
-	SourceID        string    `json:"source_id"`
-	SourceEvent     *int64    `json:"source_event_id,omitempty"`
-	Sequence        *int64    `json:"sequence,omitempty"`
-	OwedAt          time.Time `json:"owed_at"`
-	State           string    `json:"state" enum:"pending,queued,sent,unread"`
-	ThreadVersion   *int64    `json:"thread_version,omitempty"`
+type WorkflowNotice = report.WorkflowNotice
+
+type owedNotice struct {
+	WorkflowNotice
 	intentAddressee string
 	keptForRole     bool
 }
@@ -30,27 +20,27 @@ type WorkflowNotice struct {
 // ForRecipient keeps the notices the caller can receive for this issue.
 func (p WorkflowPeople) ForRecipient(person, session, issueRoleRoute string, architect bool) WorkflowPeople {
 	visible := make([]WorkflowNotice, 0)
-	for _, notice := range p.Notices {
+	for _, notice := range p.owed {
 		switch {
 		case notice.Kind == "wait_answer":
 			if architect {
-				visible = append(visible, notice)
+				visible = append(visible, notice.WorkflowNotice)
 			}
 		case notice.Kind == "thread":
 			if person != "" && notice.Recipient == "user:"+model.CanonicalLogin(person) {
-				visible = append(visible, notice)
+				visible = append(visible, notice.WorkflowNotice)
 			}
 		case session != "" && notice.Session == session && !notice.keptForRole:
 			// A kept receipt can still name the session resolved before the role moved.
-			visible = append(visible, notice)
+			visible = append(visible, notice.WorkflowNotice)
 		case session != "" && notice.Session == "" && notice.State == "pending" &&
 			notice.Recipient == "session:"+session && notice.intentAddressee == session:
-			visible = append(visible, notice)
+			visible = append(visible, notice.WorkflowNotice)
 		case issueRoleRoute != "" && notice.Session == "" && notice.Recipient == issueRoleRoute:
-			visible = append(visible, notice)
+			visible = append(visible, notice.WorkflowNotice)
 		}
 	}
-	p.Notices = visible
+	p.Notices, p.owed = visible, nil
 	return p
 }
 
@@ -89,15 +79,15 @@ const workflowNotices = `
 	) owed
 	order by owed_at, kind, id, recipient, attempt`
 
-func workflowNoticesOf(ctx context.Context, q store.Queryer, issue string) ([]WorkflowNotice, error) {
+func workflowNoticesOf(ctx context.Context, q store.Queryer, issue string) ([]owedNotice, error) {
 	rows, err := q.Query(ctx, workflowNotices, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read notices owed on %s: %w", issue, err)
 	}
 	defer rows.Close()
-	notices := []WorkflowNotice{}
+	var notices []owedNotice
 	for rows.Next() {
-		var notice WorkflowNotice
+		var notice owedNotice
 		if err := rows.Scan(&notice.ID, &notice.Kind, &notice.Recipient, &notice.Session, &notice.Attempt,
 			&notice.SourceID, &notice.SourceEvent, &notice.Sequence, &notice.OwedAt, &notice.State,
 			&notice.ThreadVersion, &notice.intentAddressee, &notice.keptForRole); err != nil {

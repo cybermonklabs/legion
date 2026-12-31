@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/dispatchwire/identity"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/httpoutage"
@@ -543,11 +544,7 @@ func artifactNotFound(refusal *Error) bool {
 	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
 }
 
-type Caller struct {
-	Session *string `json:"session"`
-	Project *string `json:"project"`
-	Person  *string `json:"person"`
-}
+type Caller = identity.MeV2
 
 type Error struct {
 	Status   int

@@ -3281,7 +3281,7 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 	request := dispatch.CloseRequest{
 		RequestID:        uuid.NewSHA1(closeRequestNamespace, fmt.Appendf(nil, "task/%s/%d", snapshot.Issue, snapshot.Revision)).String(),
-		ExpectedRevision: snapshot.Revision,
+		ExpectedRevision: new(snapshot.Revision),
 	}
 	_, err := w.requestClose(ctx, snapshot.Issue, request)
 	if err == nil {

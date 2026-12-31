@@ -54,7 +54,7 @@ func TestTheBootActsOnACheckStateDispatchRecordedWhileTheDaemonWasDown(t *testin
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(dispatch.CloseRecord{Issue: key, RequestID: request.RequestID,
-				ExpectedRevision: request.ExpectedRevision, Outcome: "closed", Revision: request.ExpectedRevision + 1})
+				ExpectedRevision: orZero(request.ExpectedRevision), Outcome: "closed", Revision: orZero(request.ExpectedRevision) + 1})
 			return
 		case req.Method == http.MethodGet && key != "" && strings.HasPrefix(req.URL.Path, "/api/v2/issues/"+key+"/events"):
 			mu.Lock()
@@ -79,7 +79,7 @@ func TestTheBootActsOnACheckStateDispatchRecordedWhileTheDaemonWasDown(t *testin
 			"Dispatch recorded while the daemon was down (check unit passed at %s, revision 12) honoured through the workflow read",
 			passed, bootCheckStateHead)
 	}
-	if got := closesOf(passed)[0].ExpectedRevision; got != 12 {
+	if got := orZero(closesOf(passed)[0].ExpectedRevision); got != 12 {
 		t.Fatalf("the close of %s expects revision %d, want 12, the workflow revision that holds the passed check", passed, got)
 	}
 	if testwait.Holds(5*time.Second, testwait.Poll, func() bool { return len(closesOf(pending)) > 0 }) {

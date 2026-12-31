@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
+func TestTheKeyedVerdictOfEachAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name             string

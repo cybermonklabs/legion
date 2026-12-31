@@ -131,3 +131,8 @@ type PlanTaskTransfer struct {
 	Task    string `json:"task" required:"true"`
 	Binding string `json:"binding" required:"true"`
 }
+
+// RunReportReturnInput says why the daemon does not take a report.
+type RunReportReturnInput struct {
+	Reason string `json:"reason" required:"true"`
+}

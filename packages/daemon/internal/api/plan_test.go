@@ -56,13 +56,6 @@ func taskBlock(id, steps string) dispatch.DocumentBlock {
 	return dispatch.DocumentBlock{ID: id, Type: plan.TaskBlockType, Attributes: attributes, Text: "Do the change."}
 }
 
-func needsOf(stated *[]string) []string {
-	if stated == nil {
-		return nil
-	}
-	return *stated
-}
-
 func planHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, adjust...)

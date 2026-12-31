@@ -11,6 +11,7 @@ depends_on:
   daemon-supervision: build
   dispatch-documents: build
   dispatch-github: build
+  dispatch-identity: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build

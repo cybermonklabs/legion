@@ -96,12 +96,7 @@ func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *texttree
 	return read
 }
 
-type workflowWaitAcknowledgement struct {
-	AnswerEvent   int64                 `json:"answer_event_id,omitempty" minimum:"1"`
-	DeadlineEvent int64                 `json:"deadline_event_id,omitempty" minimum:"1"`
-	Disposition   string                `json:"disposition,omitempty" enum:"received,superseded"`
-	TaskWait      *report.TaskWaitProof `json:"task_wait,omitempty"`
-}
+type workflowWaitAcknowledgement = report.WorkflowWaitAcknowledgement
 
 var errWorkflowWaitAuthority = core.Errorf(apicode.RoleHolderForbidden, "writing this wait requires the issue's current architect with a proven session and a daemon-proven assignment")
 

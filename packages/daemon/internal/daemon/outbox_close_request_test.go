@@ -104,7 +104,7 @@ func TestACloseRowAsksDispatchsVerifiedCloseAndWritesNoStatus(t *testing.T) {
 	if len(board.statuses) != 0 {
 		t.Fatalf("Dispatch status writes = %q, want none: Dispatch alone commits done", board.statuses)
 	}
-	if len(closes.sent) != 1 || closes.sent[0].ExpectedRevision != 4 || closes.sent[0].RequestID == "" {
+	if len(closes.sent) != 1 || orZero(closes.sent[0].ExpectedRevision) != 4 || closes.sent[0].RequestID == "" {
 		t.Fatalf("close requests = %+v, want one at the revision read (4) with a request ID", closes.sent)
 	}
 	if len(board.messages) != 0 {
@@ -140,7 +140,7 @@ func TestACloseRequestAtAStaleRevisionIsAskedAgainAtTheNewRevisionUnderANewReque
 		t.Fatalf("run the close request: %v", err)
 	}
 	if len(closes.sent) != 2 || closes.sent[0].RequestID == closes.sent[1].RequestID ||
-		closes.sent[0].ExpectedRevision != 4 || closes.sent[1].ExpectedRevision != 6 {
+		orZero(closes.sent[0].ExpectedRevision) != 4 || orZero(closes.sent[1].ExpectedRevision) != 6 {
 		t.Fatalf("close requests = %+v, want a new request ID at the revision read after the stale refusal", closes.sent)
 	}
 	if got := outboxRows(t, runner.pool); got != 0 {

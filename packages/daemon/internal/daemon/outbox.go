@@ -1357,7 +1357,7 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status, "closed_by_this_row", closed)
 			return r.closeTaken(row, payload, closed)
 		}
-		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
+		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: new(issue.LastSeq)}
 		answer, err := r.requestClose(ctx, row.Issue, request)
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) && refusal.Code == dispatch.CloseRevisionStale {

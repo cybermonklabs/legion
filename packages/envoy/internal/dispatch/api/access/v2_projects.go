@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"slices"
 
-	"time"
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/projects"
@@ -41,16 +39,7 @@ type projectListV2Query struct {
 	Include        []string `query:"include,comma" enum:"default_assignee"`
 }
 
-type projectV2 struct {
-	Key               string    `json:"key"`
-	Name              string    `json:"name"`
-	OpenAsks          int       `json:"open_asks"`
-	GatedSteps        []string  `json:"gated_steps"`
-	DefaultRepository *string   `json:"default_repository,omitempty"`
-	ProvenSessions    bool      `json:"proven_sessions"`
-	CreatedAt         time.Time `json:"created_at"`
-	DefaultAssignee   *string   `json:"default_assignee,omitempty"`
-}
+type projectV2 = projects.ProjectV2
 
 var projectV2Select = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee

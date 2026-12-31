@@ -42,6 +42,7 @@ go_library(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/github",
+        "//packages/envoy/dispatchwire/identity",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/posts",
@@ -50,6 +51,11 @@ go_library(
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
     ],
+)
+
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//:__pkg__"],
 )
 
 exports_files(
@@ -143,6 +149,7 @@ go_test_part(
         "//packages/envoy/dispatchwire/documents:go_files",
         "//packages/envoy/dispatchwire/events:go_files",
         "//packages/envoy/dispatchwire/github:go_files",
+        "//packages/envoy/dispatchwire/identity:go_files",
         "//packages/envoy/dispatchwire/invocations:go_files",
         "//packages/envoy/dispatchwire/issues:go_files",
         "//packages/envoy/dispatchwire/legion:go_files",

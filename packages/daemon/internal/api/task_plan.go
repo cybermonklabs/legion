@@ -182,7 +182,7 @@ func (s *server) planChanges(r *http.Request, current dispatch.WorkflowSnapshot,
 	if len(refusals) != 0 {
 		return nil
 	}
-	next := make(map[string]dispatch.WorkflowTask, len(tasks))
+	next := make(map[string]report.PlanTaskInput, len(tasks))
 	for _, task := range tasks {
 		next[task.ID] = task
 	}
@@ -195,12 +195,21 @@ func (s *server) planChanges(r *http.Request, current dispatch.WorkflowSnapshot,
 	return changed
 }
 
-// sameTaskDefinition reports whether two tasks run the same way, whatever their document text.
-func sameTaskDefinition(a, b dispatch.WorkflowTask) bool {
-	return a.Role == b.Role && a.Type == b.Type && a.Agent == b.Agent && a.Model == b.Model &&
-		slices.Equal(a.Needs, b.Needs) && a.ChildIssue == b.ChildIssue && slices.Equal(a.Attests, b.Attests) &&
-		equalPointed(a.Workspace, b.Workspace) && equalPointed(a.Merges, b.Merges) &&
-		a.Repository == b.Repository && a.PullRequest == b.PullRequest
+// sameTaskDefinition reports whether a selected task and an authored one run the same way, whatever
+// their document text. A task that states no needs has none.
+func sameTaskDefinition(held dispatch.WorkflowTask, authored report.PlanTaskInput) bool {
+	return held.Role == authored.Role && held.Type == authored.Type && held.Agent == authored.Agent && held.Model == authored.Model &&
+		slices.Equal(needsOf(held.Needs), needsOf(authored.Needs)) && held.ChildIssue == authored.ChildIssue &&
+		slices.Equal(held.Attests, authored.Attests) &&
+		equalPointed(held.Workspace, authored.Workspace) && equalPointed(held.Merges, authored.Merges) &&
+		held.Repository == authored.Repository && held.PullRequest == authored.PullRequest
+}
+
+func needsOf(stated *[]string) []string {
+	if stated == nil {
+		return nil
+	}
+	return *stated
 }
 
 func equalPointed[T comparable](a, b *T) bool {

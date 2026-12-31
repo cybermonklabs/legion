@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const apiDocumentDir = "../../../contracts/schemas/dispatch-openapi-v2"
@@ -82,6 +83,29 @@ type apiSchema struct {
 	Minimum    *float64              `json:"minimum"`
 	Maximum    *float64              `json:"maximum"`
 	Pattern    string                `json:"pattern"`
+	MinLength  int                   `json:"minLength"`
+	MaxLength  *int                  `json:"maxLength"`
+	unread     []string
+}
+
+var schemaNotes = []string{"default", "description"}
+
+func (s *apiSchema) UnmarshalJSON(raw []byte) error {
+	type plain apiSchema
+	if err := json.Unmarshal(raw, (*plain)(s)); err != nil {
+		return err
+	}
+	var keywords map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keywords); err != nil {
+		return err
+	}
+	read := jsonFields(reflect.TypeFor[apiSchema]())
+	for _, keyword := range slices.Sorted(maps.Keys(keywords)) {
+		if !slices.ContainsFunc(read, func(field jsonField) bool { return field.name == keyword }) && !slices.Contains(schemaNotes, keyword) {
+			s.unread = append(s.unread, keyword)
+		}
+	}
+	return nil
 }
 
 type apiTypes []string
@@ -303,7 +327,10 @@ func decodeNumbers(t *testing.T, raw []byte) any {
 var apiUUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 func (s resolvedSchema) allowsText(value string) bool {
+	length := utf8.RuneCountInString(value)
 	switch {
+	case length < s.MinLength, s.MaxLength != nil && length > *s.MaxLength:
+		return false
 	case s.Format == "uuid" && !apiUUID.MatchString(value), s.Pattern != "" && !regexp.MustCompile(s.Pattern).MatchString(value):
 		return false
 	case s.Format == "date-time":
@@ -315,6 +342,9 @@ func (s resolvedSchema) allowsText(value string) bool {
 
 func (d *apiDocument) checkValue(value any, schema *apiSchema, at string, fault func(string, ...any)) {
 	s := d.resolve(schema, at)
+	for _, keyword := range slices.Concat(schema.unread, s.unread) {
+		fault("%s has the keyword %s in the document, and this check does not read it", at, keyword)
+	}
 	if len(s.Enum) > 0 && !slices.ContainsFunc(s.Enum, func(allowed any) bool { return fmt.Sprint(allowed) == fmt.Sprint(value) }) {
 		fault("%s is %v, which is none of %v", at, value, s.Enum)
 	}
@@ -337,7 +367,7 @@ func (d *apiDocument) checkValue(value any, schema *apiSchema, at string, fault 
 	case string:
 		kind = "string"
 		if !s.allowsText(value) {
-			fault("%s is %q, which the document does not allow: format %q, pattern %q", at, value, s.Format, s.Pattern)
+			fault("%s is %q, which the document does not allow: format %q, pattern %q, or its length", at, value, s.Format, s.Pattern)
 		}
 	case json.Number:
 		kind = "number"
@@ -422,11 +452,10 @@ type jsonField struct {
 	name      string
 	typ       reflect.Type
 	omitempty bool
-	exported  bool
+	declared  string
 }
 
 func jsonFields(t reflect.Type) []jsonField {
-	exported := strings.HasPrefix(t.PkgPath(), envoyModule+"/")
 	var fields, promoted []jsonField
 	for field := range t.Fields() {
 		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
@@ -442,7 +471,7 @@ func jsonFields(t reflect.Type) []jsonField {
 			if name == "" {
 				name = strings.ToLower(field.Name)
 			}
-			fields = append(fields, jsonField{name: name, typ: field.Type, omitempty: strings.Contains(options, "omit"), exported: exported})
+			fields = append(fields, jsonField{name: name, typ: field.Type, omitempty: strings.Contains(options, "omit"), declared: t.PkgPath()})
 		}
 	}
 	for _, field := range promoted {
@@ -545,16 +574,16 @@ func (g goTypes) compare(t reflect.Type, schema *apiSchema, at string, omitted b
 }
 
 func (g goTypes) own(t reflect.Type, s resolvedSchema, actor bool) {
-	reason := untilExported
 	switch {
 	case actor:
-		reason = holdsActor
-	case g.named.joinsExported(s.name):
-		reason = joinsAnswers
+		g.named.own(t, s.name, holdsActor)
+	case strings.Contains(s.name, "|"):
+		g.named.own(t, s.name, joinsAnswers)
 	case g.actor:
-		reason = besideActor
+		g.named.own(t, s.name, besideActor)
+	default:
+		g.fault("%s is %s in Go, and it stands beside no actor: use the type that Dispatch's route declares", s.name, t)
 	}
-	g.named.own(t, s.name, reason)
 	for field := range t.Fields() {
 		embedded := field.Type
 		if field.Anonymous && embedded.Kind() == reflect.Pointer {
@@ -589,7 +618,7 @@ func (g goTypes) compareFields(t reflect.Type, s resolvedSchema) {
 			}
 			continue
 		}
-		madeFromTheType := exported && field.omitempty
+		madeFromTheType := field.omitempty && field.declared == envoyModule+"/dispatchwire/report"
 		if !g.write && !madeFromTheType && !slices.Contains(s.Required, field.name) {
 			switch include := g.named.include(at); {
 			case include != "" && !slices.Contains(strings.Split(g.query.Get("include"), ","), include):
@@ -598,7 +627,7 @@ func (g goTypes) compareFields(t reflect.Type, s resolvedSchema) {
 				g.fault("the document does not require %s: name why it may be absent", at)
 			}
 		}
-		g.exported = field.exported || exported
+		g.exported = strings.HasPrefix(field.declared, envoyModule+"/") || exported
 		g.compare(field.typ, property, at, field.omitempty)
 	}
 	if !g.write {

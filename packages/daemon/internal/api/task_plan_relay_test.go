@@ -299,7 +299,7 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 	// selected plan loses h, the child's changes work and loses f1, the unheld child's changes work,
 	// and the unheld parent's plan has no task to change.
 	selectedTasks := map[string][]dispatch.WorkflowTask{
-		parent:      {{ID: "h", Role: "implementer", Needs: []string{"work"}}},
+		parent:      {{ID: "h", Role: "implementer", Needs: &[]string{"work"}}},
 		child:       {{ID: "work", Role: "reviewer"}, {ID: "f1", Role: "implementer"}},
 		unheldChild: {{ID: "work", Role: "reviewer"}},
 	}

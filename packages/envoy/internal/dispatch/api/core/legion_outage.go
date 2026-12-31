@@ -7,27 +7,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type LegionOutageInput struct {
-	Action    string `json:"action" required:"true"`
-	Item      int64  `json:"item" required:"true"`
-	Effect    int64  `json:"effect" required:"true"`
-	Kind      string `json:"kind"`
-	Subject   string `json:"subject"`
-	Episode   int64  `json:"episode"`
-	LastError string `json:"last_error"`
-}
-
-type LegionOutageRecord struct {
-	Project string `json:"project"`
-	Item    int64  `json:"item"`
-	Issue   string `json:"issue"`
-	Ended   bool   `json:"ended"`
-}
+type (
+	LegionOutageInput  = legionwire.OutageInput
+	LegionOutageRecord = legionwire.OutageRecord
+)
 
 type OutageRecovery struct {
 	Answer LegionOutageRecord `json:"answer"`

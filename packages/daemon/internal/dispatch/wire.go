@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-type projectResponse struct {
-	Key         string `json:"key"`
-	DefaultRepo string `json:"default_repository"`
-}
-
 type issueSummaryResponse struct {
 	Key               string            `json:"key"`
 	Title             string            `json:"title"`

@@ -879,8 +879,8 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 			board.ServeHTTP(w, r)
 			return
 		}
-		var proof dispatch.PreparedPullCheck
-		if err := json.NewDecoder(r.Body).Decode(&proof); err != nil {
+		proof, err := readPreparedPullCheck(r.Body)
+		if err != nil {
 			t.Errorf("decode the prepared pull check: %v", err)
 			http.Error(w, "bad prepared pull check", http.StatusBadRequest)
 			return
@@ -918,7 +918,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 		if answer.Reason == "" {
 			answer.Reason = "prepared"
 			answer.Pull = &dispatch.PreparedPull{
-				Repository: startedAgainRepo, Branch: proof.Branch, Number: 47, Head: joinedPullHead, Base: "main",
+				Repository: startedAgainRepo, Branch: proof.Branch, Number: 47, Head: joinedPullHead, BaseRef: "main",
 			}
 			switch {
 			case c.pull == pullPreparedClosed:
@@ -1016,7 +1016,7 @@ func (c joinedCase) assertPreparedObservation(t *testing.T, b *joinedUpgradeBoar
 			t.Fatalf("check for the closed pull = %+v, want exactly #47 at %s even though #48 has the same head", observed.check, joinedPullHead)
 		}
 		if c.prepared {
-			want := dispatch.PreparedPull{Repository: startedAgainRepo, Number: 47, Branch: observed.check.Branch, Head: joinedPullHead, Base: "main"}
+			want := dispatch.PreparedPull{Repository: startedAgainRepo, Number: 47, Branch: observed.check.Branch, Head: joinedPullHead, BaseRef: "main"}
 			if observed.answer.Pull == nil || *observed.answer.Pull != want {
 				t.Fatalf("prepared answer = %+v, want %+v", observed.answer.Pull, want)
 			}

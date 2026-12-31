@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `legion rank-readers` reads Dispatch's admission blocks through the daemon's own Dispatch client. It
+  waits 10 seconds for the answer, in place of 15; what it prints and its exit codes are the same. Where
+  a proxy answers a saved run report with a page that is not JSON, the daemon's log and its error give
+  the status alone, and none of the page.
+time: 2026-12-31T16:30:00Z
+custom:
+  Issue: INFRA-10463

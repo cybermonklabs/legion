@@ -63,7 +63,7 @@
 ["TestTheClientReadsTheLinksOfAnIssueFromItsDetail"]	300
 ["TestTheDaemonCallsDispatchWithItsOwnBrokerToken"]	300
 ["TestTheDispatchClientsErrorHoldsNoTailOfThePassword"]	300
-["TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes"]	300
+["TestTheKeyedVerdictOfEachAnswer"]	300
 ["TestTransportFailureClassifiesEachRealServerShape"]	300
 ["TestUnreachableClassifiesEachErrorShape"]	300
 ["TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug"]	300

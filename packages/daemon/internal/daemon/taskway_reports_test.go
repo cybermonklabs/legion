@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -52,17 +53,22 @@ type reportTaker struct {
 	snapshotReads int
 }
 
-func (r *reportTaker) SubmitRunReportBody(_ context.Context, issue, run, key string, body []byte) (dispatch.ReportAnswer, error) {
+func (r *reportTaker) SubmitRunReportBody(ctx context.Context, issue, run, key string, body []byte) (dispatch.ReportAnswer, error) {
 	r.sent = append(r.sent, sentBody{issue, run, key, string(body)})
-	answer := r.answer
-	if answer.Status/100 == 2 {
-		_ = json.Unmarshal(answer.Body, &answer.Receipt)
-	} else {
-		var said struct{ Code, Error string }
-		_ = json.Unmarshal(answer.Body, &said)
-		answer.Refusal = &dispatch.Error{Status: answer.Status, Code: said.Code, Message: said.Error}
+	return dispatch.New("http://dispatch.test", dispatchtest.Contract, r).SubmitRunReportBody(ctx, issue, run, key, body)
+}
+
+func (r *reportTaker) RoundTrip(request *http.Request) (*http.Response, error) {
+	if r.err != nil {
+		return nil, r.err
 	}
-	return answer, r.err
+	answer := httptest.NewRecorder()
+	if r.answer.Echoed {
+		answer.Header().Set(dispatch.IdempotencyKeyHeader, request.Header.Get(dispatch.IdempotencyKeyHeader))
+	}
+	answer.WriteHeader(r.answer.Status)
+	_, _ = answer.Write(r.answer.Body)
+	return answer.Result(), nil
 }
 
 func (r *reportTaker) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -218,10 +224,10 @@ func TestASavedReportWithoutAFinalAnswerComesAgain(t *testing.T) {
 		"Dispatch cannot be reached": {send: away, says: "connection refused"},
 		"the record cannot be read":  {read: away, says: "connection refused"},
 		"Dispatch has an outage": {
-			answer: dispatch.ReportAnswer{Status: http.StatusBadGateway, Body: []byte("<html>")}, says: "502", level: "WARN",
+			answer: dispatch.ReportAnswer{Status: http.StatusBadGateway, Body: []byte("<html>private</html>")}, says: "502", level: "WARN",
 		},
 		"something before Dispatch refuses": {
-			answer: dispatch.ReportAnswer{Status: http.StatusForbidden, Body: []byte("<html>")}, says: "403", level: "WARN",
+			answer: dispatch.ReportAnswer{Status: http.StatusForbidden, Body: []byte("<html>private</html>")}, says: "403", level: "WARN",
 		},
 		"Dispatch refuses the login": {
 			answer: dispatch.ReportAnswer{Status: http.StatusUnauthorized, Body: []byte(`{"code":"UNAUTHORIZED","error":"no such login"}`)},
@@ -245,6 +251,9 @@ func TestASavedReportWithoutAFinalAnswerComesAgain(t *testing.T) {
 			}
 			if tc.level != "" && !strings.Contains(rig.logged.String(), `"level":"`+tc.level+`"`) {
 				t.Fatalf("the log is %s, want a line of the level %s", rig.logged, tc.level)
+			}
+			if strings.Contains(err.Error()+rig.logged.String(), "private") {
+				t.Errorf("the page of a proxy is in the error %q or in the log %s", err, rig.logged)
 			}
 		})
 	}

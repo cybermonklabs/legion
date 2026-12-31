@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -102,6 +103,18 @@ func TestEachStatusOfARawReportIsAnAnswer(t *testing.T) {
 			}
 			if asked != 1 {
 				t.Fatalf("one send made %d requests, want one: a report follows no redirect", asked)
+			}
+			if want.Status == http.StatusOK {
+				if got.Refusal != nil {
+					t.Fatalf("a receipt is the refusal %v", got.Refusal)
+				}
+				return
+			}
+			if got.Refusal == nil || got.Refusal.Status != want.Status || got.Refusal.Echoed != want.Echoed || got.Refusal.Replayed != want.Replayed {
+				t.Fatalf("got the refusal %+v, want the status and the two headers of %+v", got.Refusal, want)
+			}
+			if !json.Valid(want.Body) && strings.Contains(got.Refusal.Message, string(want.Body)) {
+				t.Errorf("the refusal %q holds the words of a proxy", got.Refusal)
 			}
 		})
 	}

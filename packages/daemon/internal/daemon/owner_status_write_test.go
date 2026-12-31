@@ -119,12 +119,12 @@ func (d *issueLogDispatch) requestClose(_ context.Context, issue string, req dis
 	if issue != ownerMoveChild || req.RequestID == "" {
 		return dispatch.CloseRecord{}, fmt.Errorf("unexpected verified close of %s: %+v", issue, req)
 	}
-	if req.ExpectedRevision != d.last().seq {
+	if orZero(req.ExpectedRevision) != d.last().seq {
 		return dispatch.CloseRecord{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.CloseRevisionStale}
 	}
 	d.closeRequests++
 	entry := d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issue)}, record.DoneStatus)
-	return dispatch.CloseRecord{Issue: issue, RequestID: req.RequestID, ExpectedRevision: req.ExpectedRevision,
+	return dispatch.CloseRecord{Issue: issue, RequestID: req.RequestID, ExpectedRevision: orZero(req.ExpectedRevision),
 		Outcome: closedOutcome, Revision: entry.seq}, nil
 }
 
