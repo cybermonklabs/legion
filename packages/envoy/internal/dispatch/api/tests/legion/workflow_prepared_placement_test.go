@@ -5,6 +5,7 @@ package legion_test
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -123,9 +124,16 @@ func (f preparedPlacementFixture) binding(t *testing.T) report.Binding {
 
 func (f preparedPlacementFixture) observePull(t *testing.T, repository, head, state string, owner *string, attributed bool) {
 	t.Helper()
+	repositoryID, pullID := apitest.TestPullIDs(apitest.PreparedFixtureRepo, preparedPlacementNumber)
+	f.observePullWithIDs(t, repository, head, state, owner, attributed, repositoryID, pullID)
+}
+
+func (f preparedPlacementFixture) observePullWithIDs(t *testing.T, repository, head, state string, owner *string, attributed bool, repositoryID, pullID int64) {
+	t.Helper()
 	at := time.Now().UTC()
 	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, nil, delivery.PullRequestHead{
 		Repo: apitest.PreparedFixtureRepo, Number: preparedPlacementNumber, HeadSHA: head, HeadRef: "legion/" + f.Issue.Key + ".d",
+		PullRepositoryID: repositoryID, PullRequestID: pullID,
 		BaseRef: "main", State: state, IssueKey: owner, AttributionComplete: attributed, AttributionSource: "branch",
 		VerifiedHeadRepository: repository, EventAt: &at, CheckedAt: &at, URL: "https://github.com/acme/widgets/pull/47",
 	}); err != nil {
@@ -485,7 +493,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 		{name: "observation supplies a missing pull ID", imported: repositoryAlone, observed: whole, want: whole, recheck: true},
 		{name: "observation supplies a missing repository ID", imported: pullAlone, observed: whole, want: whole, recheck: true},
 		{name: "observation supplies both missing IDs", observed: whole, want: whole, recheck: true},
-		{name: "renamed observation supplies a missing repository ID", imported: pullAlone, observed: whole, want: whole, renamed: true},
+		{name: "renamed observation supplies a missing repository ID", imported: pullAlone, observed: whole, want: whole, recheck: true, renamed: true},
 		{name: "partial import without a repository ID waits", imported: pullAlone, refusal: pending},
 		{name: "observed repository conflicts with the import", imported: identity{repository: repositoryID + 1}, observed: whole, refusal: conflict},
 		{name: "observed pull conflicts with the import", imported: identity{pull: pullID + 1}, observed: whole, refusal: conflict},
@@ -501,14 +509,46 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			f.queued["prepared_placement"] = prepared
 			f.importWorkflow(t, 1)
 			binding := f.binding(t)
+			observedRepo := apitest.PreparedFixtureRepo
 			store := func(id identity) {
 				t.Helper()
-				apitest.SeedExec(t, f.Database, "store the pull's IDs", `update pull_request_heads set pull_repository_id = $3, pull_request_id = $4
-					where repo = $1 and number = $2`, apitest.PreparedFixtureRepo, preparedPlacementNumber, id.repository, id.pull)
+				apitest.SeedExec(t, f.Database, "seed the historical observation's IDs", `update pull_request_heads
+					set pull_repository_id = nullif($4::bigint, 0), pull_request_id = nullif($5::bigint, 0),
+						verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null
+					where repo = $1 and number = $2 and issue_key = $3`,
+					observedRepo, preparedPlacementNumber, f.Issue.Key, id.repository, id.pull)
+			}
+			checkObservation := func(step string, id identity) {
+				t.Helper()
+				if got := apitest.CountRows(t, f.Database, `select count(*) from pull_request_heads
+					where repo = $1 and number = $2 and issue_key = $3 and head_sha = $4
+					  and state = 'open' and attribution_complete
+					  and pull_repository_id is not distinct from nullif($5::bigint, 0)
+					  and pull_request_id is not distinct from nullif($6::bigint, 0)`,
+					observedRepo, preparedPlacementNumber, f.Issue.Key, preparedFixtureHead, id.repository, id.pull); got != 1 {
+					t.Fatalf("%s: found %d matching observations of %s#%d with IDs %+v, want one",
+						step, got, observedRepo, preparedPlacementNumber, id)
+				}
+			}
+			observe := func(id identity, fromEvent bool) {
+				t.Helper()
+				at := time.Now().UTC()
+				head := delivery.PullRequestHead{
+					Repo: observedRepo, Number: preparedPlacementNumber, HeadSHA: preparedFixtureHead, HeadRef: "legion/" + f.Issue.Key + ".d",
+					PullRepositoryID: id.repository, PullRequestID: id.pull, FromEvent: fromEvent,
+					BaseRef: "main", State: "open", IssueKey: &f.Issue.Key, AttributionComplete: true, AttributionSource: "branch",
+					VerifiedHeadRepository: observedRepo, EventAt: &at, URL: fmt.Sprintf("https://github.com/%s/pull/%d", observedRepo, preparedPlacementNumber),
+				}
+				if !fromEvent {
+					head.CheckedAt = &at
+				}
+				if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, nil, head); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.observed != (identity{}) {
-				f.observePull(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true)
-				store(tc.observed)
+				observe(tc.observed, false)
+				checkObservation("before confirming the prepared launch", tc.observed)
 			}
 			ask := func() *httptest.ResponseRecorder {
 				t.Helper()
@@ -525,6 +565,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 				apitest.SeedExec(t, f.Database, "record that same pull ID at the assigned number", `
 					update pull_request_heads set number = $2::integer, url = format('https://github.com/%s/pull/%s', repo, $2::integer)
 					where repo = $1 and number = $2 + 1`, renamed, preparedPlacementNumber)
+				observedRepo = renamed
 			}
 			confirm := func(step string, accepted bool) {
 				t.Helper()
@@ -554,13 +595,108 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			worker := f.Worker(t, "session-prepared-identity")
 			binding.Session = worker.Token
 			confirm("attach the session", true)
-			store(identity{repositoryID, pullID + 1})
-			confirm("repeat it once the number names another pull", false)
-			store(identity{repositoryID + 1, pullID})
-			confirm("repeat it once the name is another repository's", false)
+			observe(identity{}, false)
+			checkObservation("after the writer receives no IDs", identity{})
+			confirm("repeat the same binding while the stored pull has no IDs", tc.imported == identity{} || tc.renamed)
+			savedBinding := binding.BindingID
+			binding.BindingID = uuid.NewString()
+			confirm("refuse a different binding while the stored pull has no IDs", false)
+			binding.BindingID = savedBinding
 
-			store(whole)
-			confirm("repeat it with the original pull observation", true)
+			facts := report.Facts{
+				Summary: "Finished the prepared task", Commit: preparedFixtureHead, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: apitest.PreparedFixtureRepo, Number: preparedPlacementNumber,
+					RepositoryID: repositoryID, PullID: pullID},
+			}
+			submit := func(key string) *httptest.ResponseRecorder {
+				t.Helper()
+				return f.Serve(f.ReportRequest(t, f.attempt, worker, report.Submission{Launch: 1, BindingID: binding.BindingID, Facts: facts}, key))
+			}
+			checkReportEffects := func(step string, want int64) {
+				t.Helper()
+				var receipts, acceptances int64
+				err := f.Database.Pool.QueryRow(t.Context(), `select count(distinct r.id), count(a.receipt_id)
+					from workflow_run_reports r left join workflow_run_report_acceptances a on a.receipt_id = r.id
+					where r.issue_key = $1 and r.run_id = $2`, f.Issue.Key, f.attempt).Scan(&receipts, &acceptances)
+				if err != nil {
+					t.Fatalf("%s: read prepared report effects: %v", step, err)
+				}
+				if receipts != want || acceptances != want {
+					t.Fatalf("%s left %d receipts and %d durable acceptances, want %d each", step, receipts, acceptances, want)
+				}
+				t.Logf("%s: receipts=%d durable_acceptances=%d", step, receipts, acceptances)
+			}
+			checkOldNameAbsent := func(step string) {
+				t.Helper()
+				if tc.renamed && apitest.CountRows(t, f.Database, `select count(*) from pull_request_heads
+					where lower(repo) = lower($1) and number = $2`, apitest.PreparedFixtureRepo, preparedPlacementNumber) != 0 {
+					t.Fatalf("%s: renamed pull acquired an observation under the old repository name", step)
+				}
+			}
+			key := uuid.NewString()
+			expectPending := func(step string) {
+				t.Helper()
+				answer := submit(key)
+				apitest.RequireRefusedNaming(t, step, answer, http.StatusServiceUnavailable, pending)
+				if apitest.Replayed(answer) {
+					t.Fatalf("%s replayed an earlier refusal", step)
+				}
+				checkReportEffects(step, 0)
+			}
+			expectPending("report while the observation has no IDs")
+			if tc.imported == pullAlone {
+				observe(repositoryAlone, false)
+				checkObservation("after the writer receives only a repository ID", identity{})
+				store(repositoryAlone)
+				checkObservation("seeded historical repository-only observation", repositoryAlone)
+				expectPending("report while the historical observation has only the repository ID")
+			}
+
+			wrongPull := identity{repositoryID, pullID + 1}
+			store(wrongPull)
+			checkObservation("wrong pull control", wrongPull)
+			if !tc.renamed {
+				confirm("repeat it once the number names another pull", false)
+			}
+			apitest.RequireRefused(t, submit(uuid.NewString()), http.StatusConflict, conflict)
+			checkReportEffects("report for the wrong pull", 0)
+			store(identity{repositoryID + 1, pullID})
+			if tc.renamed {
+				expectPending("report while the renamed observation has a different repository ID")
+			} else {
+				confirm("repeat it once the name is another repository's", false)
+			}
+
+			if tc.imported == pullAlone {
+				store(repositoryAlone)
+				checkObservation("historical observation before the matching event", repositoryAlone)
+			} else {
+				store(identity{})
+			}
+			observe(whole, true)
+			checkObservation("after the matching pull event", whole)
+			confirm("repeat the same binding when the event supplies both IDs", true)
+			checkReportEffects("matching event before retry", 0)
+			checkOldNameAbsent("matching event before retry")
+
+			response := apitest.WantStatus(t, "accept the same pending report after the matching event", submit(key), http.StatusOK)
+			receipt := apitest.DecodeBody[report.Receipt](t, response)
+			if pull := receipt.PullRequest; apitest.Replayed(response) || receipt.Status != report.Accepted || pull == nil ||
+				pull.RepositoryID != repositoryID || pull.PullID != pullID {
+				t.Fatalf("the prepared report is %+v, want a new acceptance with both IDs", receipt)
+			}
+			if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_reports
+				where id = $1 and pull_repository_id = $2 and pull_request_id = $3`, receipt.ID, repositoryID, pullID); got != 1 {
+				t.Fatalf("receipt %s did not store the exact original pair", receipt.ID)
+			}
+			checkReportEffects("acceptance of the pending prepared report", 1)
+			checkOldNameAbsent("acceptance of the pending prepared report")
+			replay := apitest.WantStatus(t, "replay the accepted prepared report", submit(key), http.StatusOK)
+			if got := apitest.DecodeBody[report.Receipt](t, replay); !apitest.Replayed(replay) || got.ID != receipt.ID {
+				t.Fatalf("retry returned receipt %s (replayed %t), want %s replayed", got.ID, apitest.Replayed(replay), receipt.ID)
+			}
+			checkReportEffects("replay of the accepted prepared report", 1)
+			checkOldNameAbsent("replay of the accepted prepared report")
 		})
 	}
 }
