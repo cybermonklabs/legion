@@ -161,11 +161,10 @@ func TestAWorkerlessListingDoesNotReadmitOnAnOldTodo(t *testing.T) {
 	}
 }
 
-func (d *droppingDispatch) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if err := d.logErrs[key]; err != nil {
+func (d *droppingDispatch) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	events, err := d.EventsAfter(ctx, key, after)
+	if err != nil {
 		return dispatch.EventPage{}, err
 	}
-	return storedEventsPage(key, after, d.logs[key])
+	return storedEventsPage(key, after, events)
 }
