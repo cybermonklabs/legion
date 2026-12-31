@@ -111,10 +111,7 @@ func TestARestartThatHangsDuringAMoveMakesNoConsumer(t *testing.T) {
 	at := time.Now()
 
 	run := m.start(t)
-	testwait.Until(t, "the command to permit the delete", func() (int, bool) {
-		writes := m.writes()
-		return len(writes), len(writes) > 0 && writes[len(writes)-1].Delete
-	})
+	m.awaitPermission(t)
 	if err := m.JS.DeleteConsumer(bus.Stream, stood.Name); err != nil {
 		t.Fatal(err)
 	}
@@ -136,11 +133,15 @@ func TestARestartThatHangsDuringAMoveMakesNoConsumer(t *testing.T) {
 	}
 }
 
+func standOnThreeServers(t *testing.T) (*testnats.Cluster, *stand) {
+	t.Helper()
+	cluster := testnats.StartClusterConfig(t, 3, livetest.Config(t, ""))
+	return cluster, newStandAt(t, cluster.URL(), consumernames.ModeFixed, nil, bus.ReplicasEnvVar+"=3")
+}
+
 func TestAMoveOnThreeServers(t *testing.T) {
 	t.Parallel()
-	cluster := testnats.StartClusterConfig(t, 3, livetest.Config(t, ""))
-	s := newStandAt(t, cluster.URL(), consumernames.ModeFixed, nil, bus.ReplicasEnvVar+"=3")
-
+	_, s := standOnThreeServers(t)
 	old := s.mover(t, "had no mail for three days")
 	old.isServed(t, listenertest.Done, old.Follows)
 	confirmed := old.mail(t, old.Follows, "first")
@@ -158,7 +159,11 @@ func TestAMoveOnThreeServers(t *testing.T) {
 	old.requireMoved(t, moveCase{set: func(*testing.T, *mover) started {
 		return started{source: native.StartSourceLogEnd, topics: []string{old.Follows}}
 	}})
+}
 
+func TestAMoveSkipsNoMessageThatAServersCopyLacks(t *testing.T) {
+	t.Parallel()
+	cluster, s := standOnThreeServers(t)
 	const tries = 3
 	for try := 1; !movesPastACopyHeldBack(t, s, cluster, try); try++ {
 		if try == tries {
@@ -192,21 +197,21 @@ func movesPastACopyHeldBack(t *testing.T, s *stand, cluster *testnats.Cluster, t
 		missed = ack.Sequence
 	}
 	run := m.start(t)
-	testwait.Until(t, "the record to hold the place", func() (int, bool) {
-		writes := m.writes()
-		return len(writes), len(writes) > 0 && writes[len(writes)-1].Delete
-	})
+	m.awaitPermission(t)
 	info, err := there.JS.ConsumerInfo(bus.Stream, stood.Name)
 	held = err == nil && info.Cluster.Leader == stood.Cluster.Leader && info.NumPending == 0 && info.Delivered.Stream < missed
 	thaw()
+	if !held {
+		m.kill()
+		run.end(t)
+		return false
+	}
 	if result, code := run.end(t); code != sessionmove.ExitDone {
 		t.Fatalf("the move ended with %d and\n%s", code, result)
 	}
-	if held {
-		m.requireStart(t, started{source: native.StartSourceServer, from: first, below: missed, topics: []string{m.Follows}})
-	}
+	m.requireStart(t, started{source: native.StartSourceServer, from: first, below: missed, topics: []string{m.Follows}})
 	m.requireHandedOver(t, stood)
-	return held
+	return true
 }
 
 func (m *mover) requireMoved(t *testing.T, tc moveCase) {

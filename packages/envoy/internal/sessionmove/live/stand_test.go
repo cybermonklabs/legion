@@ -414,6 +414,14 @@ func (m *mover) writes() []written {
 	return slices.Clone(m.records[m.ID])
 }
 
+func (m *mover) awaitPermission(t testing.TB) {
+	t.Helper()
+	testwait.Until(t, "the command to permit the delete", func() (int, bool) {
+		writes := m.writes()
+		return len(writes), len(writes) > 0 && writes[len(writes)-1].Delete
+	})
+}
+
 func (m *mover) record(t testing.TB) (native.Transfer, uint64) {
 	t.Helper()
 	stored, err := m.Bucket(t, native.TransfersBucket).Get(m.ID)

@@ -79,18 +79,20 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 	stays := s.mover(t, "stays")
 	stays.isServed(t, listenertest.Done, stays.Follows)
 
-	whole := s.mover(t, "is not killed")
-	want := whole.owesOneToItsClient(t)
-	stood := whole.consumer(t)
-	whole.moves(t)
-	whole.requireStart(t, want)
-	whole.requireHandedOver(t, stood)
-	writes, requests := len(whole.writes()), whole.requests
-	if writes < 4 || requests < 3 {
-		t.Fatalf("a move has %d writes and %d requests", writes, requests)
-	}
-
+	const writes, requests = 5, 4
 	t.Run("killed", func(t *testing.T) {
+		t.Run("not at all", func(t *testing.T) {
+			t.Parallel()
+			m := s.mover(t, "is not killed")
+			want := m.owesOneToItsClient(t)
+			stood := m.consumer(t)
+			m.moves(t)
+			m.requireStart(t, want)
+			m.requireHandedOver(t, stood)
+			if len(m.writes()) != writes || m.requests != requests {
+				t.Errorf("a move has %d writes and %d requests, and the cases below kill it at %d and at %d", len(m.writes()), m.requests, writes, requests)
+			}
+		})
 		for _, after := range []bool{false, true} {
 			when := map[bool]string{false: "before", true: "after"}[after]
 			for number := range writes {
@@ -191,9 +193,10 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 		t.Run("back with its consumer", func(t *testing.T) {
 			t.Parallel()
 			m := s.mover(t, "goes back with its consumer")
-			m.owesOneToItsClient(t)
+			unread := m.owesOneToItsClient(t).below
 			stood := m.consumer(t)
 			m.killedAtRequest(t, 1, true)
+			m.mail(t, m.Follows, "while the move was open")
 			m.stores(t, m.Follows, "notifications.github.example.app.ci.>")
 			result, code := m.start(t).end(t)
 			if !strings.HasPrefix(result, "went back: legacy serves "+m.ID+", change 2\n  reason: only_old_path: ") || code != sessionmove.ExitRefused {
@@ -203,13 +206,13 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 			if record.State != native.TransferClosed || record.Change.Side != native.SideLegacy || !record.Kept || m.service.Path != string(native.SideLegacy) {
 				t.Errorf("the record is %+v, and the sign-in says %s", record, m.service.Path)
 			}
-			if now := m.consumer(t); now == nil || !now.Created.Equal(stood.Created) || now.NumAckPending+int(now.NumPending) == 0 {
+			if now := m.consumer(t); now == nil || !now.Created.Equal(stood.Created) || now.AckFloor.Stream >= unread {
 				t.Errorf("the consumer was %+v and is %+v", stood, now)
 			}
 			if answer := m.registers(t, m.Follows); answer.status != http.StatusOK || answer.Delivery == nil || answer.Delivery.Gap != nil && *answer.Delivery.Gap {
 				t.Errorf("the registration after the way back answered %d %s", answer.status, answer.body)
 			}
-			m.hears(t, "unread")
+			m.hears(t, "while the move was open")
 			m.mail(t, m.Follows, "after the way back")
 			m.hears(t, "after the way back")
 		})
@@ -252,7 +255,14 @@ func TestAMoveGoesOnThoughTheFirstDeleteFails(t *testing.T) {
 	want := m.owesOneToItsClient(t)
 	stood := m.consumer(t)
 	relay.Arm(1)
-	m.moves(t)
+	run := m.start(t)
+	m.awaitPermission(t)
+	if answer := m.registers(t, m.Follows, m.Follows+".too"); !answer.elsewhere() {
+		t.Errorf("the registration that has the listener ask at once answered %d %s", answer.status, answer.body)
+	}
+	if result, code := run.end(t); code != sessionmove.ExitDone {
+		t.Fatalf("the move ended with %d and\n%s", code, result)
+	}
 	if relay.Sent() < 2 {
 		t.Errorf("the listener asked for the delete %d times", relay.Sent())
 	}
