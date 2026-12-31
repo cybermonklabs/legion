@@ -199,20 +199,18 @@ func LaunchRetryAt(deps *Deps, c Claim) (time.Time, bool) {
 	return launchFailuresFullAt(c.LaunchFailureTimes, deps.Limits.LaunchFailures, deps.Clock.Now())
 }
 
+// ChildArchitectRetryWindow is how far back the failures that lengthen a child architect's retry delay count.
+const ChildArchitectRetryWindow = launchFailureWindow
+
 // ChildArchitectRetryAt reports when the automatic retry of a failed child architect becomes due. The delay
-// is the launch backoff, doubled until it covers the time the claim spent failing since it was last ready,
-// and capped where the launch backoff stops doubling.
-func ChildArchitectRetryAt(deps *Deps, c Claim) (time.Time, bool) {
+// is the launch backoff, doubled for each earlier failure of the claim within ChildArchitectRetryWindow, and
+// capped where the launch backoff stops doubling.
+func ChildArchitectRetryAt(deps *Deps, c Claim, earlierFailures int) (time.Time, bool) {
 	base := deps.Timeouts.LaunchBackoff
 	if base <= 0 || c.FailedAt.IsZero() {
 		return time.Time{}, false
 	}
-	down := c.FailedAt.Sub(c.LastReady)
-	failures := 1
-	for backoff.Step(base, failures) < down && backoff.Step(base, failures+1) > backoff.Step(base, failures) {
-		failures++
-	}
-	due := c.FailedAt.Add(backoff.Step(base, failures))
+	due := c.FailedAt.Add(backoff.Step(base, earlierFailures+1))
 	return due, deps.Clock.Now().Before(due)
 }
 

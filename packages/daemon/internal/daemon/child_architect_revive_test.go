@@ -292,6 +292,75 @@ func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {
 	}
 }
 
+func TestAChildArchitectThatFailsAgainAfterItsRetryWaitsTwiceAsLong(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		ready bool
+	}{
+		{name: "the retry fails before the architect is ready"},
+		{name: "the retry fails soon after the architect is ready", ready: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, clock := newChildArchitectRetryRig(t)
+			clock.advance(30 * time.Second)
+			base := rig.sup.deps.Timeouts.LaunchBackoff
+			tooLarge := &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 22, Frame: 1 << 23}
+			machine := admitChildForArchitectRetry(rig)
+			failAfterReady := func() supervise.Claim {
+				t.Helper()
+				clock.advance(500 * time.Microsecond)
+				before := machine.Claim()
+				if before.State != supervise.StateReady || before.Locator == nil {
+					t.Fatalf("the architect before its failure = %+v, want it ready", before)
+				}
+				rig.rt.ScriptResume(fake.SpawnResult{Err: tooLarge})
+				_ = machine.Handle(rig.ctx, supervise.RuntimeObservation{
+					Observation: runtime.Observation{Locator: *before.Locator, Kind: runtime.Gone, At: clock.Now()},
+				})
+				testwait.Returns(t, "the architect's failure", machine.Wait)
+				failed := machine.Claim()
+				if failed.State != supervise.StateFailed || len(failed.LaunchFailureTimes) != 0 {
+					t.Fatalf("the architect after its process died and its resume was refused = %+v, want failed with no launch failure charged", failed)
+				}
+				rig.drain()
+				return failed
+			}
+			stillFailed := func(failed supervise.Claim, at time.Time) bool {
+				t.Helper()
+				drainChildArchitectRetry(rig, clock, at)
+				got := machine.Claim()
+				return got.State == supervise.StateFailed && got.Generation == failed.Generation
+			}
+			first := failAfterReady()
+			if !stillFailed(first, first.FailedAt.Add(base-time.Microsecond)) {
+				t.Fatalf("the first retry started before its delay of %s: %+v", base, machine.Claim())
+			}
+			if !tc.ready {
+				rig.rt.ScriptResume(fake.SpawnResult{Err: tooLarge})
+			}
+			if stillFailed(first, first.FailedAt.Add(base)) {
+				t.Fatalf("the first retry did not start at its delay of %s: %+v", base, machine.Claim())
+			}
+			second := machine.Claim()
+			if tc.ready {
+				rig.boot(doorChild, claim.RoleArchitect, childRetrySession)
+				rig.drain()
+				second = failAfterReady()
+			} else if second.State != supervise.StateFailed || second.Generation == first.Generation {
+				t.Fatalf("the retry whose resume was refused = %+v, want a second failure", second)
+			}
+			if !stillFailed(second, second.FailedAt.Add(2*base-time.Microsecond)) {
+				t.Fatalf("the second failure's retry started before %s, twice the first delay: %+v", 2*base, machine.Claim())
+			}
+			if stillFailed(second, second.FailedAt.Add(2*base)) {
+				t.Fatalf("the second failure's retry did not start at %s, twice the first delay: %+v", 2*base, machine.Claim())
+			}
+		})
+	}
+}
+
 type childArchitectRetryClock struct{ *heldClock }
 
 func (c *childArchitectRetryClock) AfterFuncKind(kind supervise.TimerKind, delay time.Duration, f func()) supervise.Cancel {

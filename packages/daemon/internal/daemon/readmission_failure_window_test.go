@@ -844,19 +844,26 @@ func TestAStartThatCarriesWorkRelaunchesAFailedChildArchitectWithTaskLaunchHisto
 
 func TestAFailedChildArchitectWhoseFailureChargedNoLaunchFailureIsRetriedAfterAnIncreasingDelay(t *testing.T) {
 	t.Parallel()
+	const tooLarge = "launch refused, charged no launch failure: the architect's system prompt is too large"
+	const provider = "a provider error that cannot clear ended the turn: invalid_api_key"
 	for _, tc := range []struct {
 		name      string
 		cause     supervise.FailureCause
 		failure   string
-		readyFor  time.Duration
+		failedAgo []time.Duration
 		wantDelay time.Duration
 	}{
-		{name: "a system prompt too large to launch, never ready", cause: supervise.CauseLaunchRefused,
-			failure: "launch refused, charged no launch failure: the architect's system prompt is too large", wantDelay: 64 * time.Second},
-		{name: "a permanent provider error, ready a second before it", cause: supervise.CauseProviderError,
-			failure: "a provider error that cannot clear ended the turn: invalid_api_key", readyFor: time.Second, wantDelay: 2 * time.Second},
-		{name: "a permanent provider error, ready five seconds before it", cause: supervise.CauseProviderError,
-			failure: "a provider error that cannot clear ended the turn: invalid_api_key", readyFor: 5 * time.Second, wantDelay: 8 * time.Second},
+		{name: "a system prompt too large to launch, no failure before it", cause: supervise.CauseLaunchRefused,
+			failure: tooLarge, wantDelay: 2 * time.Second},
+		{name: "a permanent provider error, one failure in the hour before it", cause: supervise.CauseProviderError,
+			failure: provider, failedAgo: []time.Duration{-time.Minute}, wantDelay: 4 * time.Second},
+		{name: "a permanent provider error, three failures in the hour before it", cause: supervise.CauseProviderError,
+			failure: provider, failedAgo: []time.Duration{-50 * time.Minute, -10 * time.Minute, -time.Second}, wantDelay: 16 * time.Second},
+		{name: "a system prompt too large to launch, seven failures in the hour before it", cause: supervise.CauseLaunchRefused,
+			failure: tooLarge, failedAgo: []time.Duration{-7 * time.Minute, -6 * time.Minute, -5 * time.Minute, -4 * time.Minute,
+				-3 * time.Minute, -2 * time.Minute, -time.Minute}, wantDelay: 64 * time.Second},
+		{name: "a permanent provider error, its failures an hour or more before it", cause: supervise.CauseProviderError,
+			failure: provider, failedAgo: []time.Duration{-2 * time.Hour, -time.Hour}, wantDelay: 2 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -873,12 +880,17 @@ func TestAFailedChildArchitectWhoseFailureChargedNoLaunchFailureIsRetriedAfterAn
 			failed := supervise.Claim{Token: mustClaimToken(t, child.Key, claim.RoleArchitect), Project: "legion", Tree: root.Key,
 				Issue: child.Key, Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 2,
 				Failure: tc.failure, FailureCause: tc.cause, FailedAt: failedAt}
-			if tc.readyFor != 0 {
-				failed.LastReady = failedAt.Add(-tc.readyFor)
-			}
 			machine, _, err := createPinnedForTest(t, rig.sup, rig.ctx, failed)
 			if err != nil {
 				t.Fatal(err)
+			}
+			for i, ago := range tc.failedAgo {
+				earlier := failed
+				earlier.Generation = uint64(10 + i)
+				if _, err := rig.pool.Exec(rig.ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)`,
+					terminalSource, terminalEventID(earlier, supervise.StateFailed), failedAt.Add(ago)); err != nil {
+					t.Fatalf("record the earlier failure at %s: %v", ago, err)
+				}
 			}
 			applyFact(t, rig.pool, terminalSource, terminalEventID(failed, failed.State),
 				intake.ClaimFailedOf(failed, rig.sup.deps.Limits), rig.engine)

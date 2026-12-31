@@ -416,6 +416,18 @@ func (c *unstartedOwnerLaunchClient) EndTaskCheckoutMismatch(_ context.Context, 
 
 func TestAFailedChildArchitectsUnstartedTaskLaunchIsRetiredAsAnEndedLaunch(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		ownTree bool
+	}{{name: "the parent's tree"}, {name: "the child's own tree, as an earlier daemon wrote it", ownTree: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			retireUnstartedChildArchitectLaunch(t, tc.ownTree)
+		})
+	}
+}
+
+func retireUnstartedChildArchitectLaunch(t *testing.T, ownTree bool) {
 	ctx := t.Context()
 	client := &unstartedOwnerLaunchClient{}
 	task := newLocalOwnerAloneTask(t, &client.localOwnerAloneLaunchClient)
@@ -432,6 +444,24 @@ func TestAFailedChildArchitectsUnstartedTaskLaunchIsRetiredAsAnEndedLaunch(t *te
 	launch, found, err := task.st.LatestTaskLaunch(ctx, task.member.Key, task.slot.Key, task.attempt.ID)
 	if err != nil || !found || launch.EndedAt != nil || launch.ProcessLocator != nil || launch.Session != "" {
 		t.Fatalf("the refused task launch = %+v, found %t, error %v, want an open launch whose process never started", launch, found, err)
+	}
+	if ownTree {
+		if _, err := task.st.Pool().Exec(ctx, `update claims set tree = $2 where token = $1`, string(task.architect), task.member.Key); err != nil {
+			t.Fatalf("store the failed claim in the child's own tree: %v", err)
+		}
+		if machine, release, found, err := task.rig.sup.MachineOf(ctx, task.architect); err == nil && found {
+			release()
+			task.rig.sup.evict(machine)
+		}
+		machine, release, found, err := task.rig.sup.MachineOf(ctx, task.architect)
+		if err != nil || !found {
+			t.Fatalf("load the stored claim: found %t, %v", found, err)
+		}
+		tree := machine.Claim().Tree
+		release()
+		if tree != task.member.Key {
+			t.Fatalf("the loaded claim is in tree %s, want the child's own tree %s", tree, task.member.Key)
+		}
 	}
 	if err := task.work.launchSelectedTask(ctx, client.snapshot, task.slot); err != nil {
 		t.Fatalf("the roster pass over the failed child architect's task: %v", err)

@@ -633,3 +633,164 @@ func TestAFailedChildArchitectClaimAnEarlierDaemonWroteInTheChildsOwnTreeIsRetri
 		})
 	}
 }
+
+func newStoredChildArchitectRig(t *testing.T) (*todoMoveRig, record.Issue, record.Issue, *heldClock, *store.Store) {
+	t.Helper()
+	root := record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Admitted, Status: "in_progress", Rank: "U", Generation: 1}
+	child := root
+	child.Key, child.Parent, child.Rank = "LEGION-2", new(root.Key), "V"
+	rig := newTodoMoveRig(t, root, child).onTheStore()
+	outboxTreeStore(t, rig.pool, child.Key)
+	clock := &heldClock{at: time.Now().UTC().Add(10 * time.Second).Truncate(time.Microsecond)}
+	rig.runner.now, rig.sup.deps.Clock = clock.Now, clock
+	rig.sup.deps.Timeouts.LaunchBackoff = 2 * time.Second
+	holds := openOutboxStore(t, rig.pool)
+	rig.sup.deps.ChildArchitectRetryHolds = func(ctx context.Context, c supervise.Claim, generation uint64) error {
+		return childArchitectRetryHolds(ctx, holds, c, generation)
+	}
+	rig.sup.deps.TaskClaim = func(ctx context.Context, token claim.Token) (bool, error) {
+		return store.TaskClaimHeld(ctx, rig.pool, token)
+	}
+	return rig, root, child, clock, holds
+}
+
+func failedChildArchitectClaim(t *testing.T, child, tree string, at time.Time) supervise.Claim {
+	return supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Project: "legion", Tree: tree,
+		Issue: child, Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 2,
+		Failure: "launch refused", FailureCause: supervise.CauseLaunchRefused, FailedAt: at,
+		Session: "ses_child_architect", SessionFile: "/sessions/child-architect.jsonl"}
+}
+
+func TestAFailedChildArchitectClaimStoredInTheChildsOwnTreeIsRelaunchedInItsParentsTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		ownTree, live bool
+	}{
+		{name: "the parent's tree, a failure an earlier daemon applied"},
+		{name: "the child's own tree, a failure an earlier daemon applied", ownTree: true},
+		{name: "the parent's tree, a failure this daemon applies", live: true},
+		{name: "the child's own tree, a failure this daemon applies", ownTree: true, live: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, root, child, clock, holds := newStoredChildArchitectRig(t)
+			rig.sup.store = holds
+			tree := root.Key
+			if tc.ownTree {
+				tree = child.Key
+			}
+			failedAt := clock.Now()
+			failed := failedChildArchitectClaim(t, child.Key, tree, failedAt)
+			if _, err := holds.PutClaim(rig.ctx, failed); err != nil {
+				t.Fatal(err)
+			}
+			machine, release, found, err := rig.sup.MachineOf(rig.ctx, failed.Token)
+			if release != nil {
+				t.Cleanup(release)
+			}
+			if err != nil || !found {
+				t.Fatalf("load the stored claim: found %t, %v", found, err)
+			}
+			if got := machine.Claim(); got.Tree != tree || got.State != supervise.StateFailed {
+				t.Fatalf("the loaded claim is %s in tree %s, want failed in tree %s", got.State, got.Tree, tree)
+			}
+			fact := intake.ClaimFailedOf(failed, rig.sup.deps.Limits)
+			if tc.live {
+				applyFact(t, rig.pool, terminalSource, terminalEventID(failed, failed.State), fact, rig.engine)
+			} else {
+				applyFact(t, rig.pool, terminalSource, terminalEventID(failed, failed.State), fact, &outboxFactHandler{})
+				w := &workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, handlers: []intake.Handler{rig.engine},
+					bootStore: holds, log: quietLogger(), limits: rig.sup.deps.Limits}
+				if err := w.replayTerminal(rig.ctx, []supervise.Claim{failed}, bootTimeout); err != nil {
+					t.Fatalf("replay the stored failure: %v", err)
+				}
+			}
+			drain := func(at time.Time) {
+				t.Helper()
+				clock.advance(at.Sub(clock.Now()))
+				if drained, _ := rig.runner.drain(rig.ctx, child.Key, record.LaneKinds(record.LaneLifecycle)); !drained {
+					t.Fatalf("the child's lifecycle lane did not drain at %s", at)
+				}
+				testwait.Returns(t, "the architect's decisions", machine.Wait)
+			}
+			due := failedAt.Add(rig.sup.deps.Timeouts.LaunchBackoff)
+			drain(due.Add(-time.Microsecond))
+			if got := machine.Claim(); got.State != supervise.StateFailed || len(launchesSince(rig.rt, failed.Token, 0)) != 0 {
+				t.Fatalf("before its delay the architect is %s with launches %+v, want still failed", got.State, launchesSince(rig.rt, failed.Token, 0))
+			}
+			drain(due)
+			if got := machine.Claim(); got.State != supervise.StateLaunching || got.Tree != root.Key || got.Generation != failed.Generation+1 ||
+				got.Locator == nil || len(launchesSince(rig.rt, failed.Token, 0)) != 1 {
+				t.Fatalf("after its delay the architect stored in tree %s = %+v with launches %+v, want one launch in tree %s at generation %d",
+					tree, got, launchesSince(rig.rt, failed.Token, 0), root.Key, failed.Generation+1)
+			}
+		})
+	}
+}
+
+func TestABootRetriesAFailedTaskCustodyChildArchitectInEitherTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		ownTree, applied bool
+	}{
+		{name: "the parent's tree, a failure no daemon applied"},
+		{name: "the child's own tree, a failure no daemon applied", ownTree: true},
+		{name: "the parent's tree, a failure an earlier daemon applied", applied: true},
+		{name: "the child's own tree, a failure an earlier daemon applied", ownTree: true, applied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, root, child, clock, holds := newStoredChildArchitectRig(t)
+			tree := root.Key
+			if tc.ownTree {
+				tree = child.Key
+			}
+			failed := failedChildArchitectClaim(t, child.Key, tree, clock.Now())
+			if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, child.Key); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run, ended_at)
+					select $1, 'owner', gen_random_uuid(), 1, $2, team_run, now() from task_issue_custody where issue = $1`, child.Key, string(failed.Token))
+				return err
+			}); err != nil {
+				t.Fatalf("seed the ended task launch: %v", err)
+			}
+			if held, err := holds.TaskClaimsHeld(rig.ctx, []claim.Token{failed.Token}); err != nil || !held[failed.Token] {
+				t.Fatalf("the claim's task custody is %v, %v; want held", held, err)
+			}
+			machine, _, err := createPinnedForTest(t, rig.sup, rig.ctx, failed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.applied {
+				applyFact(t, rig.pool, terminalSource, terminalEventID(failed, failed.State), intake.ClaimFailedOf(failed, rig.sup.deps.Limits), &outboxFactHandler{})
+			}
+			w := &workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, handlers: []intake.Handler{rig.engine},
+				bootStore: holds, log: quietLogger(), limits: rig.sup.deps.Limits}
+			for range 2 {
+				if err := w.replayTerminal(rig.ctx, []supervise.Claim{failed}, bootTimeout); err != nil {
+					t.Fatalf("replay the stored failure: %v", err)
+				}
+			}
+			starts := roleStartRows(t, rig.pool, child.Key, claim.RoleArchitect)
+			if len(starts) != 1 || starts[0].request.RetryFailedLaunch == nil || starts[0].request.Tree != root.Key {
+				t.Fatalf("the boot queued the architect starts %+v for the failed task-custody child architect in tree %s, want one retry in tree %s",
+					starts, tree, root.Key)
+			}
+			clock.advance(time.Minute)
+			if drained, _ := rig.runner.drain(rig.ctx, child.Key, record.LaneKinds(record.LaneLifecycle)); !drained {
+				t.Fatal("the child's lifecycle lane did not drain")
+			}
+			testwait.Returns(t, "the architect's decisions", machine.Wait)
+			if got := machine.Claim(); got.State != supervise.StateLaunching || got.Tree != root.Key || got.Generation != failed.Generation+1 ||
+				len(launchesSince(rig.rt, failed.Token, 0)) != 1 {
+				t.Fatalf("after its delay the task-custody architect = %+v with launches %+v, want one launch in tree %s",
+					got, launchesSince(rig.rt, failed.Token, 0), root.Key)
+			}
+		})
+	}
+}

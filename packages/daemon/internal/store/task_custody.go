@@ -530,6 +530,20 @@ func TaskClaimHeld(ctx context.Context, pool *Pool, token claim.Token) (bool, er
 	})
 }
 
+// ChildArchitectFailuresBefore counts the failures of the claim, other than its failure at launch, whose
+// terminal facts were applied in the window before failedAt.
+func ChildArchitectFailuresBefore(ctx context.Context, pool *Pool, token claim.Token, launch uint64, failedAt time.Time, window time.Duration) (int, error) {
+	return ReadOnly(ctx, pool, "count the child architect's earlier failures", func(ctx context.Context, tx pgx.Tx) (int, error) {
+		prefix := "supervise:" + string(token) + ":"
+		var failures int
+		err := tx.QueryRow(ctx, `select count(*) from processed_events
+			where source = 'supervise' and processed_at > $1
+				and left(event_id, length($2)) = $2 and event_id like '%:failed' and event_id <> $3`,
+			failedAt.Add(-window), prefix, fmt.Sprintf("%s%d:failed", prefix, launch)).Scan(&failures)
+		return failures, err
+	})
+}
+
 // TaskClaimsHeld reads which of tokens hold task custody, as HasTaskClaim reads one.
 func (s *Store) TaskClaimsHeld(ctx context.Context, tokens []claim.Token) (map[claim.Token]bool, error) {
 	names := make([]string, len(tokens))

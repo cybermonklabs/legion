@@ -3354,7 +3354,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					return wait.Routine(wait.New("the child architect's retry has not recorded its process yet"))
 				}
 				recoverRetry = true
-			} else if retry, err := r.failedChildArchitectStart(held, *payload.RetryFailedLaunch); err != nil || !retry {
+			} else if retry, err := r.failedChildArchitectStart(ctx, held, *payload.RetryFailedLaunch); err != nil || !retry {
 				return err
 			}
 		} else if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
@@ -3765,14 +3765,18 @@ func (r *outbox) childStartAfterRetry(ctx context.Context, row int64, issue reco
 	return true, wait.Routine(wait.New("the child architect's start waits for its failed claim to recover"))
 }
 
-func (r *outbox) failedChildArchitectStart(held supervise.Claim, launch uint64) (bool, error) {
+func (r *outbox) failedChildArchitectStart(ctx context.Context, held supervise.Claim, launch uint64) (bool, error) {
 	if held.State != supervise.StateFailed || held.Generation != launch || held.StopHolds() {
 		return false, nil
 	}
 	if until, waits := supervise.LaunchRetryAt(&r.supervisor.deps, held); waits {
 		return false, wait.Routine(wait.Until(until, "the child architect's launch failures still fill its retry window"))
 	}
-	if until, waits := supervise.ChildArchitectRetryAt(&r.supervisor.deps, held); waits {
+	earlier, err := store.ChildArchitectFailuresBefore(ctx, r.pool, held.Token, launch, held.FailedAt, supervise.ChildArchitectRetryWindow)
+	if err != nil {
+		return false, err
+	}
+	if until, waits := supervise.ChildArchitectRetryAt(&r.supervisor.deps, held, earlier); waits {
 		return false, wait.Routine(wait.Until(until, "the child architect's retry waits out its retry delay"))
 	}
 	if held.Pending != nil && held.Pending.TaskLaunch != nil {
