@@ -69,3 +69,18 @@ func ReadRoomHead(ctx context.Context, q store.Queryer, artifactID string) (Room
 		return RoomHead{Generation: generation, Head: storedHead}, nil
 	}
 }
+
+// ResidentRoomHead is the latest stored head of artifactID that its room in this process has heard
+// of, and false where this process holds no room of it. Recorded and Removed are always false.
+func (s *Service) ResidentRoomHead(artifactID string) (RoomHead, bool) {
+	live := s.srv.GetDoc(artifactID)
+	if live == nil {
+		return RoomHead{}, false
+	}
+	instance := s.instanceOf(live)
+	if instance == nil {
+		return RoomHead{}, false
+	}
+	generation, head := instance.committed.read()
+	return RoomHead{Generation: generation, Head: head}, true
+}
