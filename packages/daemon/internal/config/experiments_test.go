@@ -298,6 +298,27 @@ func TestAVariantNamesHowItsIssuesAreDone(t *testing.T) {
 	}
 }
 
+func TestTheReferenceOfAVariantsPlanNamesEachPlanTheLoaderTakes(t *testing.T) {
+	t.Parallel()
+	const path, name = "projects.<KEY>.experiments.<NAME>.variants[]", "plan"
+	var row *ConfigNestedKey
+	for _, entry := range ConfigReference() {
+		for i, nested := range entry.Nested {
+			if nested.Path == path && nested.Name == name {
+				row = &entry.Nested[i]
+			}
+		}
+	}
+	if row == nil {
+		t.Fatalf("the config reference has no row for %s.%s", path, name)
+	}
+	for _, group := range planGroups {
+		if !strings.Contains(row.Description, "`"+string(group)+"`") {
+			t.Errorf("the config reference describes %s.%s as %q, which names no `%s`, a plan the loader takes", path, name, row.Description, group)
+		}
+	}
+}
+
 func TestThePlanOfAVariantIsRefused(t *testing.T) {
 	cases := []struct{ name, block, fixed, want string }{
 		{name: "a word that is none of the three",
