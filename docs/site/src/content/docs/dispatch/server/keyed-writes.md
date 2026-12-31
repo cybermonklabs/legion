@@ -79,7 +79,9 @@ A replayed issue or status change leaves out a parent or a priority source that 
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
-A replay of a stored issue create asks again whether the caller may create in the issue's project, and answers 404 `NOT_FOUND` where it may not, for the same reason.
+A replay of a stored issue create asks again whether the caller still sees the issue's project, and answers 404 `NOT_FOUND` where it does not, for the same reason.
+It does not ask whether the caller may still create issues there, such as where the `issue-create` scope of its credential is bound to another project.
+Where `DISPATCH_ISSUE_CREATE_SCOPE` is on, a credential that holds neither the `person` nor the `issue-create` scope gets 403 `ISSUE_CREATE_SCOPE_REQUIRED` before Dispatch looks its key up.
 A replay of a status change leaves out of `changed` each issue that the present caller may not see and each issue below one of those, as a first request by that caller does, because a token for fewer projects can repeat the write of its person.
 A replayed refusal of a write that answers an issue keeps its code.
 Where it names an issue that the present caller may not see, `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` list the other issues, `POSSIBLE_DUPLICATE` lists the other candidates, and each other code comes with no reason: the same request under a new key gives the reason that this caller may read.
@@ -135,7 +137,7 @@ An id used again after that starts a new invocation, which cannot reach the step
 A refused step names every other step of its invocation that was answered with success, computations included, and every step that may have landed.
 Each has the state that the read gives it.
 The list is never cut.
-They are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
+The steps are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
 Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
 A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.

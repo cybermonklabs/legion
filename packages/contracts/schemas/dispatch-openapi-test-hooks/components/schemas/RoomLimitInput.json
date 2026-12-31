@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "full": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "full"
+  ],
+  "type": "object"
+}
