@@ -31,18 +31,42 @@ type AnchorRig struct {
 
 func NewAnchorRig(t *testing.T, options TestServerOptions, markdown string) *AnchorRig {
 	t.Helper()
+	return NewAnchorServer(t, options).Rig(t, markdown)
+}
+
+func NewPeerAnchorRig(t *testing.T, markdown string) *AnchorRig {
+	t.Helper()
+	return NewPeerAnchorServer(t).Rig(t, markdown)
+}
+
+const anchorProject = "ANCH"
+
+type AnchorServer struct {
+	handler   http.Handler
+	database  *store.Store
+	documents *docs.Service
+}
+
+func NewAnchorServer(t *testing.T, options TestServerOptions) *AnchorServer {
+	t.Helper()
 	handler, database, deps := NewTestServer(t, options)
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's document service is %T, want *docs.Service", deps.Docs)
 	}
-	issue := apitest.CreateInteractionIssue(t, handler, "ANCH", "Anchor placement", markdown)
-	return &AnchorRig{Handler: handler, Database: database, Documents: documents, Key: issue.Key, Spec: issue.PrimaryArtifactID}
+	apitest.CreateTestProject(t, handler, anchorProject)
+	return &AnchorServer{handler: handler, database: database, documents: documents}
 }
 
-func NewPeerAnchorRig(t *testing.T, markdown string) *AnchorRig {
+func NewPeerAnchorServer(t *testing.T) *AnchorServer {
 	t.Helper()
-	return NewAnchorRig(t, TestServerOptions{Settle: time.Hour, DocumentSocket: true}, markdown)
+	return NewAnchorServer(t, TestServerOptions{Settle: time.Hour, DocumentSocket: true})
+}
+
+func (s *AnchorServer) Rig(t *testing.T, markdown string) *AnchorRig {
+	t.Helper()
+	issue := apitest.CreateSpecIssue(t, s.handler, anchorProject, markdown)
+	return &AnchorRig{Handler: s.handler, Database: s.database, Documents: s.documents, Key: issue.Key, Spec: issue.PrimaryArtifactID}
 }
 
 func (r *AnchorRig) Comment(t *testing.T, body, quote string, occurrence *int) model.Comment {
