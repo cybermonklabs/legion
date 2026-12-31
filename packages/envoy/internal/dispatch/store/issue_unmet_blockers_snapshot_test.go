@@ -5,6 +5,7 @@ package store
 import (
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -51,9 +52,32 @@ func TestTheUnmetBlockersAreJudgedInOneSnapshot(t *testing.T) {
 		}
 		next = slices.DeleteFunc(next, func(name string) bool { return reached[name] })
 	}
-	for _, rule := range []string{"issue_unmet_blockers", "issue_planned_blocker_delivery_enabled", "issue_unmet_planned_blockers"} {
+	for _, rule := range []string{"issue_unmet_blockers", "issue_planned_blocker_delivery_enabled", "issue_unmet_planned_blockers", "issue_blocker_deliveries"} {
 		if !reached[rule] {
 			t.Errorf("the walk from IssueUnmetBlockersOf did not reach %s", rule)
 		}
+	}
+}
+
+// TestTheDeliveryFunctionJudgesByTheSharedMergeTarget: issue_blocker_deliveries holds a copy of
+// AttributedPullRequestMergeTargetJoin, which task readiness and the finalized writer read in Go. A
+// blocker and a task that waits on it would settle at different merges where the two differ. The
+// function is stable: it reads tables, so an immutable one could answer from an earlier state.
+func TestTheDeliveryFunctionJudgesByTheSharedMergeTarget(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	var stable bool
+	var body string
+	if err := database.Pool.QueryRow(t.Context(), `select provolatile = 's', prosrc from pg_proc where oid = 'issue_blocker_deliveries(text[])'::regprocedure`).
+		Scan(&stable, &body); err != nil {
+		t.Fatal(err)
+	}
+	if !stable {
+		t.Error("issue_blocker_deliveries is not STABLE")
+	}
+	words := func(text string) string { return strings.Join(strings.Fields(text), " ") }
+	if !strings.Contains(words(body), words(AttributedPullRequestMergeTargetJoin)) {
+		t.Errorf("issue_blocker_deliveries follows a merge by another rule than AttributedPullRequestMergeTargetJoin: "+
+			"replace the function in a new migration with this join in it:\n%s", AttributedPullRequestMergeTargetJoin)
 	}
 }
