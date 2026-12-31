@@ -2229,11 +2229,10 @@ for (const { action, place, fits } of [
       questionOf(PARAGRAPHS),
       otherDecision + (fits ? "" : INTERRUPTION_LEAD)
     );
-    const companion = {
-      ...seeded,
-      askId: (await indexedBlockAsk(seeded.issueKey, OTHER_DECISION)).id,
-    };
-    const paneItem = place === "reading pane" ? companion : seeded;
+    const paneItem =
+      place === "reading pane"
+        ? { ...seeded, askId: (await indexedBlockAsk(seeded.issueKey, OTHER_DECISION)).id }
+        : seeded;
     const added = fits
       ? Array.from({ length: 9 }, () => PARAGRAPHS[1]).join("\n\n")
       : `${PARAGRAPHS[1]}\n\n${PARAGRAPHS[2]}`;
@@ -2403,11 +2402,21 @@ for (const { action, place, fits } of [
       for (const text of PARAGRAPHS) await expect(content).toContainText(text);
       expect((await getArtifactText(seeded.artifactId)).markdown).not.toContain(MARKER);
 
+      const scrollHost = place === "reading pane" ? PANE_SCROLLER : "body";
+      const spacer = page.locator(
+        `${scrollHost} > div[aria-hidden="true"][style*="overflow-anchor: none"]`
+      );
+      await expect(spacer, "the held offset needs a temporary scroll spacer").toHaveCount(1);
+      expect(await spacer.evaluate((node) => node.getBoundingClientRect().height)).toBeGreaterThan(
+        0
+      );
+
       await markMountedRewrite(page, "measure the natural range after scrolling back");
       await wheelMountedDecision(page, place, -10_000);
       await expect
         .poll(() => page.evaluate(() => window.__mountedRewrite?.frames.at(-1)?.scrollTop))
         .toBe(0);
+      await expect(spacer, `${action} releases the temporary scroll range`).toHaveCount(0);
       const natural = await settledValue(`${place} range after teardown`, async () => {
         const current = await page.evaluate(() => window.__mountedRewrite?.frames.at(-1));
         if (current?.mounted !== true || current.scrollMax === null) {
@@ -2430,31 +2439,25 @@ for (const { action, place, fits } of [
           },
           place === "reading pane" ? PANE_SCROLLER : null
         );
-      const settledReader = await alice.newPage();
-      let settledRange: number;
-      try {
-        await openSurface(
-          settledReader,
-          place === "reading pane" ? "reading pane" : "decision block",
-          companion
-        );
-        await settledReader.setViewportSize({ ...BLOCK_VIEWPORT, height: fits ? 1_800 : 1_400 });
-        const settledBlock = settledReader.locator(mountedBlock(place));
-        const settledQuestion = settledBlock.locator(":scope > [data-proof-block-content]");
-        await expect(settledQuestion).toBeVisible();
-        await expect(settledBlock.locator(BLOCK_QUESTION)).toHaveCount(0);
-        for (const text of PARAGRAPHS) await expect(settledQuestion).toContainText(text);
-        settledRange = await settledValue(`${place} range in a new reader after teardown`, () =>
-          rangeOf(settledReader)
-        );
-      } finally {
-        await settledReader.close();
+      if (fits) {
+        const settledReader = await alice.newPage();
+        try {
+          await openSurface(settledReader, "reading pane", paneItem);
+          await settledReader.setViewportSize({ ...BLOCK_VIEWPORT, height: 1_800 });
+          const settledBlock = settledReader.locator(mountedBlock(place));
+          const settledQuestion = settledBlock.locator(":scope > [data-proof-block-content]");
+          await expect(settledQuestion).toBeVisible();
+          await expect(settledBlock.locator(BLOCK_QUESTION)).toHaveCount(0);
+          for (const text of PARAGRAPHS) await expect(settledQuestion).toContainText(text);
+          const settledRange = await settledValue("range in a fresh reader after Close", () =>
+            rangeOf(settledReader)
+          );
+          expect(settledRange, "the settled fixture fits the reading pane").toBe(0);
+          expect(Math.abs(natural - settledRange)).toBeLessThanOrEqual(STILL_PX);
+        } finally {
+          await settledReader.close();
+        }
       }
-      if (fits) expect(settledRange, "the settled fixture fits the reading pane").toBe(0);
-      expect(
-        Math.abs(natural - settledRange),
-        `${action} releases the temporary scroll range`
-      ).toBeLessThanOrEqual(STILL_PX);
       expect(await rangeOf(page), "the original scroller keeps the settled range").toBe(natural);
       expectMeasured(transition, transition.length - 1);
       for (const frame of transition.slice(1)) {
