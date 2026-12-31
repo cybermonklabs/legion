@@ -68,8 +68,8 @@ func TestNativeControllerStatusParksAndResumesAVerifyingChild(t *testing.T) {
 						return
 					}
 					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []json.RawMessage{events[id]}))
-				case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues" && req.URL.Query().Get("parent") == child:
-					_ = json.NewEncoder(w).Encode([]any{})
+				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && req.URL.Query().Get("parent") == child:
+					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []any{}))
 				default:
 					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL)
 					w.WriteHeader(http.StatusNotFound)
