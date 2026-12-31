@@ -231,8 +231,14 @@ func BuiltV2IssueListTexts(served any) map[string]string {
 // test of the binary that is ready to run, and the time of the test above it counts that wait.
 func SideBySide(t *testing.T) (run func(name string, test func(*testing.T)), wait func()) {
 	t.Helper()
+	return SideBySideAtMost(t, 4)
+}
+
+// SideBySideAtMost is SideBySide with atOnce subtests at a time.
+func SideBySideAtMost(t *testing.T, atOnce int) (run func(name string, test func(*testing.T)), wait func()) {
+	t.Helper()
 	var running sync.WaitGroup
-	slots := make(chan struct{}, 4)
+	slots := make(chan struct{}, atOnce)
 	return func(name string, test func(*testing.T)) {
 		slots <- struct{}{}
 		running.Go(func() {

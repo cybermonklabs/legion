@@ -335,6 +335,24 @@ func settleWalkTwin(t testing.TB, served *api.ServerForTest, deps core.Deps, dat
 	apitest.DrainSearchItems(t, t.Context(), database)
 }
 
+func (w *walkTwinWorld) deleteMessage(t *testing.T, what, id string) {
+	t.Helper()
+	copies := func() (n int) {
+		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from meaning_vectors where kind = 'message_block' and owner_id = $1`, id).Scan(&n); err != nil {
+			t.Fatalf("%s: count the copies of %s: %v", w.side, what, err)
+		}
+		return n
+	}
+	if copies() == 0 {
+		t.Fatalf("%s: %s has no copy in meaning_vectors before its delete, so its delete removes none", w.side, what)
+	}
+	apitest.WantStatus(t, w.side+": delete "+what, apitest.DispatchRequest(t, w.production, http.MethodDelete, "/api/v1/messages/"+id, nil, "alice"), http.StatusOK)
+	w.settle(t)
+	if n := copies(); n != 0 {
+		t.Errorf("%s: %s keeps %d copies in meaning_vectors after its delete, want none", w.side, what, n)
+	}
+}
+
 func (w *walkTwinWorld) takeCut(t *testing.T) {
 	t.Helper()
 	testserver.AwaitBackgroundWrites(t, w.served)
@@ -693,16 +711,14 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 			where i.project_key = 'HOME' and m.body = 'Meridian log entry 1.'`).Scan(&id); err != nil {
 			t.Fatalf("%s: find the readable message to delete: %v", w.side, err)
 		}
-		apitest.WantStatus(t, w.side+": delete the same readable message", apitest.DispatchRequest(t, w.production, http.MethodDelete, "/api/v1/messages/"+id, nil, "alice"), http.StatusOK)
-		w.settle(t)
+		w.deleteMessage(t, "the same readable message", id)
 	}
 	var hidden string
 	if err := fixture.database.Pool.QueryRow(t.Context(), `select m.id::text from messages m join issues i on i.key = m.issue_key
 		where i.project_key = 'PRIV' and m.body = 'Concealed meridian log 1.'`).Scan(&hidden); err != nil {
 		t.Fatalf("find the hidden message to delete: %v", err)
 	}
-	apitest.WantStatus(t, "delete the hidden message", apitest.DispatchRequest(t, fixture.production, http.MethodDelete, "/api/v1/messages/"+hidden, nil, "alice"), http.StatusOK)
-	fixture.settle(t)
+	fixture.deleteMessage(t, "the hidden message", hidden)
 	t.Run("after the deletes", func(t *testing.T) { compareWalkTwinsAfterDeletes(t, fixture, twin) })
 	for _, w := range []*walkTwinWorld{fixture, twin} {
 		vacuumMeaningCopies(t, w.database)
@@ -712,7 +728,7 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 
 func compareWalkTwins(t *testing.T, sharedFixture, sharedTwin *walkTwinWorld) {
 	t.Helper()
-	run, wait := apitest.SideBySide(t)
+	run, wait := apitest.SideBySideAtMost(t, 6)
 	compare := func(name string, read func(t *testing.T, fixture, twin *walkTwinWorld)) {
 		run(name, func(t *testing.T) { read(t, sharedFixture.beside(t), sharedTwin.beside(t)) })
 	}
