@@ -57,9 +57,12 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "CommentWriteResponse.body",
   "Decision.text",
   "DecisionEntry.answer",
+  "DecisionEntry.selected",
   "DecisionEntry.text",
+  "DecisionReading.text",
   "GraphExcerptWithTrees.text",
   "GraphNodeRead.text",
+  "GraphNodeWithTrees.text",
   "IssueMessageResponse.body",
   "ItemBlock.text",
   "LensFinding.text",
@@ -144,6 +147,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "CommentThreadLogItemV2.body",
   "CommentWriteResponseWithWriteAdvice.body",
   "GoingRequest.words",
+  "GoingRunWithPlan.words",
   "IssueMessageResponseWithWriteAdvice.body",
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
@@ -163,7 +167,17 @@ const TREE_PAIRS = {
 };
 
 const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
-  "ReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
+  "ReferenceTarget.name": [
+    "ask",
+    "comment",
+    "constraint",
+    "interaction",
+    "lens",
+    "lens_kind",
+    "message",
+    "result",
+    "risk",
+  ],
 };
 
 const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {

@@ -1011,7 +1011,11 @@ function markedReferenceLink(row: ReferenceLink, post: CorrectedPost): Reference
   if (node === undefined) {
     return undefined;
   }
-  return post.mark.kind === "edited" ? { ...row, node } : { ...row, name: "", node };
+  if (post.mark.kind === "edited") {
+    return { ...row, node };
+  }
+  const { name_tree: _tree, ...kept } = row;
+  return { ...kept, name: "", node };
 }
 
 function markedGraphNode(
@@ -1057,7 +1061,7 @@ function markedNamesRead(
 }
 
 function deletedTarget(target: ReferenceTarget, deleted: PostDeletion): ReferenceTarget {
-  const { deleted_by: _by, text_tree: _tree, ...kept } = target;
+  const { deleted_by: _by, name_tree: _name, text_tree: _tree, ...kept } = target;
   return {
     ...kept,
     ...deletionMarks(deleted),

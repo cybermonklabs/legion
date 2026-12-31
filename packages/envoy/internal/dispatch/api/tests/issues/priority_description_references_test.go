@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,15 +20,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	cited := apitest.CreateInteractionIssue(t, handler, "CORE", "The issue the description cites", "A spec.\n")
+	handler, _ := testserver.BlockIndexHandler(t)
+	const blockTail = "The final words are outside the name excerpt."
+	blockText := strings.Repeat("The block keeps its full text. ", 24) + "**" + blockTail + "**"
+	cited := apitest.CreateInteractionIssue(t, handler, "CORE", "The issue the description cites", blockText+"\n")
+	blockID := testserver.BlockIDsByText(t, handler, cited.PrimaryArtifactID)[blockText]
+	if blockID == "" {
+		t.Fatal("the spec lists no block for its paragraph")
+	}
+	blockRef := "dispatch://" + cited.Key + "/spec#b-" + text.EncodeBlockID(blockID)
 	named := createPriorityCitedIssue(t, handler, "The issue the description names by its key")
 	ask := apitest.CreateIssueAsk(t, handler, cited.Key, "Which order do the priorities take?")
 	comment := apitest.CreateThreadComment(t, handler, cited.Key, map[string]any{"body": "The brief holds the order."}, "alice")
@@ -35,14 +45,15 @@ func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) 
 	commentRef := "dispatch://" + cited.Key + "/comment/" + comment.ID
 	description := fmt.Sprintf("The method is the item (%[1]s), and the order follows %[2]s (%[3]s).\n\n"+
 		"The order of the week is dispatch://%[4]s, and %[1]s again. `%[3]s` is code, "+
-		"dispatch://person/alice@example.com is a person, and dispatch://CORE-99 names no issue.",
-		askRef, named, commentRef, cited.Key)
+		"dispatch://person/alice@example.com is a person, and dispatch://CORE-99 names no issue. "+
+		"The full block is %[5]s.",
+		askRef, named, commentRef, cited.Key, blockRef)
 	priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
 		map[string]any{"id": "cites", "title": "Cites", "description": description}, http.StatusCreated)
 	priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
 		map[string]any{"id": "plain", "title": "Plain", "description": "No reference here."}, http.StatusCreated)
 
-	want := []string{askRef, "dispatch://" + named, commentRef, "dispatch://" + cited.Key, "dispatch://CORE-99"}
+	want := []string{askRef, "dispatch://" + named, commentRef, "dispatch://" + cited.Key, "dispatch://CORE-99", blockRef}
 	check := func(t *testing.T, version string, rows []displaymodel.PriorityRow) {
 		t.Helper()
 		row := priorityRowOf(t, rows, "cites")
@@ -69,6 +80,14 @@ func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) 
 		if member := members[4]; member.Kind != "issue" || !member.Gone {
 			t.Errorf("%s: the key no issue holds reads %+v, want it gone", version, member)
 		}
+		block := members[5]
+		if block.Kind != "block" || block.Gone {
+			t.Fatalf("%s: the block reads %+v, want the cited block", version, block)
+		}
+		if block.Name == "" || len(block.Name) >= len(blockText) || strings.Contains(block.Name, blockTail) {
+			t.Fatalf("%s: the block's name is %q, want an excerpt without the final words", version, block.Name)
+		}
+		apitest.RequireTreeOf(t, version+": the description's cited block", json.RawMessage(block.TextTree), blockText, pmdoc.DisplayLatest)
 		if plain := priorityRowOf(t, rows, "plain"); plain.DescriptionReferences != nil {
 			t.Errorf("%s: a description that cites nothing carries %+v, want no member", version, plain.DescriptionReferences)
 		}
@@ -86,6 +105,7 @@ func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) 
 		if strings.Contains(plain.Body.String(), `"description_references"`) {
 			t.Errorf("GET %s with no Dispatch-Trees carries description_references: %.500s", target, plain.Body.String())
 		}
+		apitest.RequireNoTrees(t, "GET "+target, plain)
 	}
 }
 

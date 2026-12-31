@@ -43,9 +43,8 @@ const (
 	agentReadTokenColumns = `id::text, name, prefix, scopes, '{}'::text[], created_at, last_used_at, revoked_at, expires_at`
 )
 
-// Each statement of the mint and of a token's last use names its table in its own text and takes
-// what follows the table from one of these. A read-only token's mint takes no list, so each
-// table has its own; a token's last use is one text for the two tables:
+// Each statement of the mint names its table in its own text and takes what follows the table from
+// one of these. A read-only token's mint takes no list, so each table has its own:
 //
 //   - agentTokenInsert and agentReadTokenInsert are the mint of a body that names no expires_at:
 //     its columns, their values and the row it answers (createAgentTokenFrom). They name no
@@ -57,10 +56,6 @@ const (
 //     366 days after it, so the database's one clock judges the time whichever process mints. 366
 //     days to the microsecond is inside the bound. Its values are a select, whose parameters take
 //     no type from the columns, so each is cast.
-//   - agentTokenUse is a token's last use, written at most once a minute, and never to a token
-//     past its expiry (lookUpPersonalToken). Its minute, and the select's that says the use is
-//     due, are identity.TokenUseInterval, the minute in which each process sends a token's use at
-//     most once (identity.Cache.TakeTokenUse): change the three together.
 const (
 	agentTokenInsert = `(owner, name, token_hash, prefix, scopes, projects)
 		values ($1, $2, $3, $4, $5, $6)

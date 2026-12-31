@@ -231,6 +231,7 @@ const ACCEPTED_DELETE = correction("comment", POST, false, {
 const referenceRow = (issue: string, node: ReferenceLink["node"], name = OLD_WORDS) => ({
   kinds: ["mentions"],
   name,
+  ...(name === OLD_WORDS ? { name_tree: WORDS_TREE } : {}),
   node,
   via: { id: issue, kind: "issue" },
 });
@@ -556,7 +557,13 @@ const ROWS: readonly WriteRow[] = [
   {
     answer: {
       targets: [
-        { gone: false, kind: "comment", name: OLD_WORDS, ref: `dispatch://CORE-1/comment/${POST}` },
+        {
+          gone: false,
+          kind: "comment",
+          name: OLD_WORDS,
+          name_tree: WORDS_TREE,
+          ref: `dispatch://CORE-1/comment/${POST}`,
+        },
         {
           gone: false,
           kind: "block",
