@@ -9,11 +9,13 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchlog"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -175,6 +177,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 	logPhase := experimentPhaseLog(t, start)
 	defer t.Cleanup(func() { logPhase("body done") })
 	r := newPersonHandoverRig(t, len(experimentTitles))
+	reportExperimentDispatchRequests(r, start)
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
 	var workers sync.Map
@@ -263,6 +266,7 @@ func childrenUnder(t *testing.T, declared config.Experiment, start time.Time) []
 	logPhase := experimentPhaseLog(t, start)
 	defer t.Cleanup(func() { logPhase("body done") })
 	r := newPersonHandoverRig(t, len(experimentTitles)+1)
+	reportExperimentDispatchRequests(r, start)
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: []config.Experiment{declared}}
 	r.experimentSource = seeded(11)
 	logPhase("fixture created")
@@ -305,6 +309,37 @@ func experimentPhaseLog(t *testing.T, start time.Time) func(string) {
 	logPhase("start")
 	t.Cleanup(func() { logPhase("cleanup done") })
 	return logPhase
+}
+
+func reportExperimentDispatchRequests(r *personHandoverRig, start time.Time) {
+	t := r.t
+	t.Cleanup(func() {
+		var requests, missingTiming int
+		for _, line := range dispatchlog.ServerLines(r.scratch.output.String()) {
+			if line.Message != "dispatch: request" {
+				continue
+			}
+			requests++
+			rawTime, _ := line.Field("time")
+			completed, err := time.Parse(time.RFC3339Nano, rawTime)
+			elapsed, hasElapsed := line.Field("elapsed_ms")
+			route, hasRoute := line.Field("route")
+			method, hasMethod := line.Field("method")
+			if err != nil || !hasElapsed || !hasRoute || !hasMethod {
+				missingTiming++
+				continue
+			}
+			agent, _ := line.Field("user_agent")
+			status, _ := line.Field("status")
+			db, _ := line.Field("db_ms")
+			dbCalls, _ := line.Field("db_calls")
+			dbWait, _ := line.Field("db_wait_ms")
+			t.Logf("experiment Dispatch %s %s %q daemon=%t status=%s end=%dns elapsed_ms=%s db_ms=%q db_calls=%q db_wait_ms=%q",
+				t.Name(), method, route, strings.HasPrefix(agent, "legion-daemon"), status,
+				completed.Sub(start).Nanoseconds(), elapsed, db, dbCalls, dbWait)
+		}
+		t.Logf("experiment Dispatch %s access requests=%d missing_timing=%d", t.Name(), requests, missingTiming)
+	})
 }
 
 func (r *personHandoverRig) waitForExperimentRecord(key string) {
