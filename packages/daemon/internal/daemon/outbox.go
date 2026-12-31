@@ -3739,7 +3739,7 @@ func (r *outbox) childStartAfterRetry(ctx context.Context, row int64, issue reco
 	switch {
 	case held.State == supervise.StateFailed:
 		queued = func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return queuedFailedChildArchitectRetry(ctx, tx, r.records, issue, held)
+			return true, nil
 		}
 	case held.LastStartRow > row && childArchitectRetryOwesProcess(held, held.LastStartRow, issue.Generation):
 		queued = func(ctx context.Context, tx pgx.Tx) (bool, error) {
