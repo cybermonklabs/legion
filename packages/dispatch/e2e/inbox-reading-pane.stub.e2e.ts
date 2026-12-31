@@ -12,7 +12,7 @@
 import { expect, type Page } from "@playwright/test";
 
 import { peekTrigger } from "./inbox-drawer";
-import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
+import { expectMarkSquare, inboxList, inboxPane, selectedRow } from "./inbox-pane";
 import {
   ADDED_WORD,
   ANCHOR_QUOTE,
@@ -172,41 +172,6 @@ async function belowTheSplitWidth(page: Page, scene: Seed): Promise<void> {
   await expect(diff.locator('[data-change="removed"] del')).toHaveText([RETIRED_BLOCK]);
 }
 
-async function markSquare(page: Page, askId: string) {
-  return page
-    .locator(`[data-inbox-row="${askId}"] [role="checkbox"]`)
-    .evaluate((box: HTMLElement) => {
-      box.scrollIntoView({ block: "center" });
-      const label = box.closest("label");
-      const rect = box.getBoundingClientRect();
-      const x = Math.round(rect.left + rect.width / 2);
-      const y = Math.round(rect.top + rect.height / 2);
-      const takes = (atX: number, atY: number) => {
-        const hit = document.elementFromPoint(atX, atY);
-        return hit !== null && label?.contains(hit) === true;
-      };
-      if (!takes(x, y)) return { covered: false, height: 0, width: 0 };
-      const reach = (dx: number, dy: number) => {
-        let step = 0;
-        while (step < 60 && takes(x + (step + 1) * dx, y + (step + 1) * dy)) step += 1;
-        return step;
-      };
-      const left = reach(-1, 0);
-      const right = reach(1, 0);
-      const up = reach(0, -1);
-      const down = reach(0, 1);
-      let covered = true;
-      for (let column = 0; column <= 4; column += 1) {
-        for (let line = 0; line <= 4; line += 1) {
-          const atX = x - left + ((left + right) * column) / 4;
-          const atY = y - up + ((up + down) * line) / 4;
-          covered &&= takes(Math.round(atX), Math.round(atY));
-        }
-      }
-      return { covered, height: up + down + 1, width: left + right + 1 };
-    });
-}
-
 async function markSquares(page: Page, scene: Seed): Promise<void> {
   for (const size of [
     { height: 900, width: 1440 },
@@ -215,10 +180,7 @@ async function markSquares(page: Page, scene: Seed): Promise<void> {
     await page.setViewportSize(size);
     await page.goto(INBOX);
     await expect(page.locator(`[data-inbox-row="${scene.plainAskId}"]`)).toBeVisible();
-    const square = await markSquare(page, scene.plainAskId);
-    expect(square.width, `the square's width at ${size.width} px`).toBeGreaterThanOrEqual(44);
-    expect(square.height, `the square's height at ${size.width} px`).toBeGreaterThanOrEqual(44);
-    expect(square.covered, `every point of the square at ${size.width} px`).toBe(true);
+    await expectMarkSquare(page, scene.plainAskId, `at ${size.width} px`);
   }
 }
 
