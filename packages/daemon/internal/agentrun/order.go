@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -188,7 +189,8 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	defer r.mu.Unlock()
 	r.countEarly(t)
 	if !t.stopped {
-		clear(r.gave)
+		// The program can still begin a message that was stopped before this one.
+		maps.DeleteFunc(r.gave, func(_ string, sent *turn) bool { return !sent.stopped })
 		r.halted = false
 	}
 	if t.resulted && r.work == t {

@@ -661,7 +661,11 @@ func TestStoppedWorkOfClaudeCodeDoesNotStartAgain(t *testing.T) {
 // already.
 func TestAMessageAfterAStopIsNotTakenForTheStoppedOne(t *testing.T) {
 	t.Parallel()
+	const last = "Claude Code begins the stopped one after the whole turn of the later one"
 	for name, works := range map[string]func(first, second said) []map[string]any{
+		last: func(_, second said) []map[string]any {
+			return append(second.begins(), second.completes(2))
+		},
 		"Claude Code never got the stopped one": func(_, second said) []map[string]any {
 			return append(second.begins(), second.completes(2))
 		},
@@ -699,9 +703,15 @@ func TestAMessageAfterAStopIsNotTakenForTheStoppedOne(t *testing.T) {
 					pass(time.Millisecond)
 				}
 				answers[1](acp.StopReasonEndTurn)
+				ends := []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted}
+				if name == last {
+					pass(time.Second)
+					r.agent.Raw(append(messages[0].begins(), messages[0].fails(3), claudeRests)...)
+					ends = append(ends, launcherwire.EndReasonStopped)
+				}
 				pass(time.Hour)
 				wantPrompts(t, r, "Begin.", "Do this instead.")
-				wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted)
+				wantReasons(t, r, ends...)
 			})
 		})
 	}
