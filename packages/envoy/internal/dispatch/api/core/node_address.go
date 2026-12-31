@@ -65,7 +65,7 @@ const BlockIndexOwedRetryAfter = int(docs.BlockIndexReconcileInterval / time.Sec
 // say what a request sent again under the same Idempotency-Key gets on the route that ctx mounts.
 func BlockIndexOwed(ctx context.Context, document, block string, version int) error {
 	retry := "as a new request: a write sent again under the same Idempotency-Key gets this answer again"
-	if route, mounted := MountedRoute(ctx); mounted && !route.KeepsRefusals() {
+	if route, mounted := MountedRoute(ctx); mounted && route.ReleasesRefusals() {
 		retry = "under the same Idempotency-Key or a new one: this answer is not kept, so the request runs again"
 	}
 	refusal := Errorf(apicode.BlockIndexOwed,

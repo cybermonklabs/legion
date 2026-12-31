@@ -69,7 +69,7 @@ func keyedAnswerPost(stored []byte) string {
 func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := core.PatternWildcards(pattern)
-	keepsAnswer, keepsRefusals := !mounted.AnswerHoldsSecret, mounted.KeepsRefusals()
+	keepsAnswer, releasesRefusals := !mounted.AnswerHoldsSecret, mounted.ReleasesRefusals()
 	run := s.slowed(handler)
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {
@@ -220,7 +220,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			answer.ReplaceBody(refusal)
 		}
 		s.settleRequestKey(detached, r, claim, answer, keySettlement{
-			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (keepsRefusals || answer.FinalStatus()/100 != 4),
+			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
 			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
 			OutsideMayStand:         outsideMayStand.Load(),
 		})
@@ -751,22 +751,13 @@ func (s *server) claimRequestKey(
 			lost.NoteChargedSession(r.Context())
 			return claim, true
 		}
-		held, found, err := s.readHeldRequestKey(ctx, login, claim.Key)
+		held, found, err := s.readHeldRequestKey(ctx, login, claim.Key, r.Method, r.URL.Path, mounted.ReleasesRefusals())
 		if err != nil {
 			s.RefuseKeyed(w, r, route, err, nil)
 			lost.NoteChargedSession(r.Context())
 			return claim, true
 		}
 		if !found {
-			lost = core.HeldRequestKey{}
-			continue
-		}
-		released, err := s.releaseUnkeptRefusal(ctx, mounted, login, claim.Key, held)
-		if err != nil {
-			s.RefuseKeyed(w, r, route, err, nil)
-			return claim, true
-		}
-		if released {
 			lost = core.HeldRequestKey{}
 			continue
 		}
@@ -816,30 +807,23 @@ func (s *server) claimRequestKey(
 	return claim, true
 }
 
-func (s *server) releaseUnkeptRefusal(ctx context.Context, mounted core.ApiRoute, login, key string, held core.HeldRequestKey) (bool, error) {
-	if mounted.KeepsRefusals() || held.Status == nil || *held.Status/100 != 4 {
-		return false, nil
-	}
-	released, err := s.Deps.Store.Pool.Exec(ctx, `
-		delete from request_keys
-		where login = $1 and idempotency_key = $2 and created_at = $3
-		  and status between 400 and 499 and recovery is null and committed_at is null
-	`, login, key, held.CreatedAt)
-	if err != nil {
-		return false, fmt.Errorf("release a refusal an idempotency key keeps: %w", err)
-	}
-	return released.RowsAffected() == 1, nil
-}
+const releasedRefusal = `$5::boolean and method = $6 and path = $7 and status between 400 and 499
+	and recovery is null and committed_at is null`
 
-func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (held core.HeldRequestKey, found bool, err error) {
+func (s *server) readHeldRequestKey(
+	ctx context.Context, login, key, method, path string, releasesRefusals bool,
+) (held core.HeldRequestKey, found bool, err error) {
 	err = s.Deps.Store.Pool.QueryRow(ctx, `
+		with released as (
+			delete from request_keys where login = $1 and idempotency_key = $2 and `+releasedRefusal+`
+		)
 		select request_digest, method, path, attempt, created_at, status, headers, response,
 		       response is not null, `+apiissues.RecoveryPointRead+`, coalesce((recovery->>'`+apiissues.PointFinished+`')::boolean, false),
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
 		       `+platform.RequestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check
-		from request_keys where login = $1 and idempotency_key = $2
-	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
+		from request_keys where login = $1 and idempotency_key = $2 and not coalesce(`+releasedRefusal+`, false)
+	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), releasesRefusals, method, path).Scan(
 		&held.Digest, &held.Method, &held.Path, &held.Attempt, &held.CreatedAt, &held.Status, &held.Headers,
 		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Committed, &held.Lapsed, &held.Expired,
 		&held.ChargedSession, &held.AnsweredBeforeReadCheck,
@@ -1001,18 +985,10 @@ func (s *server) answerFromKeyAlone(
 	key.Echo(w)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
 	defer cancel()
-	held, found, err := s.readHeldRequestKey(ctx, prepared.login, prepared.storageKey)
+	held, found, err := s.readHeldRequestKey(ctx, prepared.login, prepared.storageKey, r.Method, r.URL.Path, mounted.ReleasesRefusals())
 	if err != nil {
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
-	}
-	if found {
-		var released bool
-		if released, err = s.releaseUnkeptRefusal(ctx, mounted, prepared.login, prepared.storageKey, held); err != nil {
-			s.RefuseKeyed(w, r, route, err, nil)
-			return
-		}
-		found = !released
 	}
 	if found {
 		state := held.State(prepared.digest, route)

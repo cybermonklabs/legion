@@ -12,9 +12,9 @@ body: |-
   of the key may not read: a repeat of a refused request runs again as its caller's own request,
   answers what a fresh request answers, and still names its key. So a repeat after a refusal may
   succeed, and a different body under the same key runs. A 4xx that an earlier build kept under such
-  a key, for a request that committed nothing, is dropped when a repeat next finds it. Their
-  `BLOCK_INDEX_OWED` refusal no longer says that the same key gets it again, and
-  `envoy-dispatch route-declarations` marks them `keeps_no_refusal`. This covers the lens routes of
+  a key, for a request to the same method and path that committed nothing, is dropped when a repeat
+  next finds it. Their `BLOCK_INDEX_OWED` refusal no longer says that the same key gets it again, and
+  `envoy-dispatch route-declarations` marks them `releases_refusals`. This covers the lens routes of
   /api/v1 and /api/v2, and the risk, constraint, finding, pointer, node state, settle and pre-mortem
   conversion routes.
 time: 2026-12-31T12:00:00Z

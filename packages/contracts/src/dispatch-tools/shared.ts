@@ -1343,7 +1343,7 @@ const BLOCK_INDEX_OWED_RULE =
   "If the newest version still needs indexing, a block reference without @vN can return BLOCK_INDEX_OWED, naming the document and version. " +
   "A visible decision or reading resolves if its state is not gone. Every other block ID returns BLOCK_INDEX_OWED, including hidden and unknown IDs. " +
   "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind. " +
-  "A write retried under the same Idempotency-Key returns the same refusal";
+  "The refusal is not kept, so a write retried under the same Idempotency-Key runs again, as one under a new key does";
 
 const NODE_UNDER_ISSUE =
   "the dispatch:// address of a node of the issue you may see: the issue itself " +

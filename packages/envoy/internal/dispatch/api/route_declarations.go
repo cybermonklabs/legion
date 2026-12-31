@@ -12,14 +12,14 @@ type RouteDeclaration struct {
 	NoRequestKey        bool   `json:"no_request_key"`
 	CallerIntrospection bool   `json:"caller_introspection"`
 	AnswersAsOf         bool   `json:"answers_as_of"`
-	KeepsNoRefusal      bool   `json:"keeps_no_refusal"`
+	ReleasesRefusals    bool   `json:"releases_refusals"`
 }
 
 // RouteDeclarations is each route /api/v2 serves on a server without test hooks, read from the
 // table alone, in the order GET /api/v2 lists them. `envoy-dispatch route-declarations` prints it,
 // so the docs site's API reference names the routes that take no Idempotency-Key, the
-// caller-introspection routes, the routes that answer as_of and the routes whose key keeps no 4xx
-// answer from the table rather than from a list of its own.
+// caller-introspection routes, the routes that answer as_of and the routes whose key releases each
+// 4xx answer from the table rather than from a list of its own.
 func RouteDeclarations() []RouteDeclaration {
 	served := servedAt(core.ApiV2, (&server{Server: &core.Server{}}).routes())
 	declarations := make([]RouteDeclaration, len(served))
@@ -30,7 +30,7 @@ func RouteDeclarations() []RouteDeclaration {
 			NoRequestKey:        route.NoRequestKey,
 			CallerIntrospection: route.CallerIntrospection,
 			AnswersAsOf:         route.Read.AsOf == core.AsOfAnswersForAPI,
-			KeepsNoRefusal:      !route.KeepsRefusals(),
+			ReleasesRefusals:    route.ReleasesRefusals(),
 		}
 	}
 	return declarations

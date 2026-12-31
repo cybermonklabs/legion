@@ -74,11 +74,12 @@ func (row RouteRow) Keyed() KeyedRoute {
 	}
 }
 
-// KeepsRefusals is whether a request key of the route keeps a 4xx answer. A route that withholds a
-// kept success from a caller who may not read what it names keeps none, since a refusal can name
-// such a node too: a repeat of a refused request runs again as its own caller's.
-func (row RouteRow) KeepsRefusals() bool {
-	return row.WithholdsStoredSuccess == nil
+// ReleasesRefusals is whether the route withholds a kept success from a caller who may not read
+// what it names, and so its request key keeps no 4xx answer and releases one that an earlier build
+// kept, since a refusal can name such a node too: a repeat of a refused request runs again as its
+// own caller's.
+func (row RouteRow) ReleasesRefusals() bool {
+	return row.WithholdsStoredSuccess != nil
 }
 
 // JudgesStoredSuccess is whether the route itself decides who gets this kept success.
