@@ -6028,7 +6028,7 @@
       "event_type": "controller.feed",
       "source_path": "packages/envoy/internal/dispatch/model/posts_model.go",
       "source_symbol": "ControllerFeedEventPayload",
-      "detail": "No current production constructor was found at base. Six fixtures use ControllerFeedEventPayload, ControllerFeedWrite and ControllerFeedChange; null/empty changes are struct serialization states, not observed writes."
+      "detail": "The production writer is the SQL trigger public.events_controller_feed (store migration 20261231044551_controller_feeds), not a Go constructor. Six fixtures use ControllerFeedEventPayload, ControllerFeedWrite and ControllerFeedChange; null/empty changes are struct serialization states, not observed writes."
     },
     {
       "event_type": "role.undelivered",

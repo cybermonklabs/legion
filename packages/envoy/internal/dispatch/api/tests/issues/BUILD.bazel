@@ -13,6 +13,7 @@ go_test(
         "chosen_label_trees_test.go",
         "close_checks_test.go",
         "closed_issue_writes_test.go",
+        "controller_feed_test.go",
         "display_trees_routes_seed_test.go",
         "display_trees_routes_test.go",
         "display_trees_test.go",
