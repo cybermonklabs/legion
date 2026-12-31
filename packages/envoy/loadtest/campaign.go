@@ -45,6 +45,8 @@ const (
 	campaignPreparedPart    = "prepared-"
 	campaignCopyStands      = 26 * time.Hour
 	campaignKeptCopyStands  = 38 * time.Hour
+	campaignAfterMultiply   = 10 * time.Hour
+	campaignIndexAllowance  = 15 * time.Hour
 	campaignCloneLife       = 12 * time.Hour
 	campaignFetchReads      = 10
 	campaignDelayFault      = "GET /api/v1/search=2s"
@@ -131,6 +133,8 @@ type campaignConfig struct {
 	JobDeadline         campaignDuration  `json:"job_deadline"`
 	CopyLife            campaignDuration  `json:"copy_life,omitempty"`
 	M1Life              campaignDuration  `json:"m1_life,omitempty"`
+	AfterMultiply       campaignDuration  `json:"after_multiply,omitempty"`
+	IndexAllowance      campaignDuration  `json:"index_allowance,omitempty"`
 	RunLife             campaignDuration  `json:"run_life,omitempty"`
 	UpArgs              []string          `json:"up_args"`
 	ReplayArgs          []string          `json:"replay_args"`
@@ -2827,7 +2831,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
 	"--headroom", "--headroom-duration", "--connection-memory-split", "--prewarm", "--prewarm-past-search-limit", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-claim", "--dump-prefix", "--accept-dump", "--accept-dump-reason", "--public-projects", "--title-check-accept", "--seed-manifest", "--seed-issue",
-	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
+	"--before-multiply-sql", "--multiply-end-by", "--index-allowance", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
 	"--production-env", "--graph-kinds", "--production-flags", "--production-flags-no-record",
 	"--sql-proxy-image", "--sql-proxy-service-account", "--sql-proxy-admin-address", "--driver-sql-proxy-cpu", "--driver-sql-proxy-memory"}
@@ -2880,6 +2884,21 @@ func (cfg campaignConfig) runLife(shape tableShape) time.Duration {
 	return cmp.Or(time.Duration(shape.RunLife), time.Duration(cfg.RunLife), campaignDeleteAfter)
 }
 
+// multiplyEndArgs bounds a prepared copy's multiply by the hours that its runs and prepare's later steps need. A life
+// with no room for them all, such as a rehearsal's, gets no bound, which would stop its multiply after one replica.
+func (c *campaign) multiplyEndArgs(cp *campaignCopy) []string {
+	cfg, stands := c.st.Config, campaignCopyStands
+	if c.keptCopy(cp) {
+		stands = campaignKeptCopyStands + campaignLifeMargin
+	}
+	allowance := cmp.Or(time.Duration(cfg.IndexAllowance), campaignIndexAllowance)
+	left := c.preparedLife(cp) - stands - cmp.Or(time.Duration(cfg.AfterMultiply), campaignAfterMultiply)
+	if left <= allowance {
+		return nil
+	}
+	return []string{"--multiply-end-by", c.deleteAfter(left), "--index-allowance", strconv.FormatInt(int64(allowance/time.Minute), 10) + "m"}
+}
+
 func (c *campaign) deleteAfter(life time.Duration) string {
 	return stampUTC(c.now().Add(life).Truncate(time.Second))
 }
@@ -2926,6 +2945,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		"--tier", cp.Tier, "--edition", tableEditionEnterprise, "--zonal", "--storage-type", cp.DiskType,
 		"--storage-gb", strconv.FormatInt(cfg.CopyStorageGB, 10)}
 	args = append(args, diskArgs(cp.DiskType, c.copyIOPS(cp), c.copyThroughput(cp))...)
+	args = append(args, c.multiplyEndArgs(cp)...)
 	args = append(args, c.toolArgs()...)
 	if d.SeedManifest != "" {
 		args = append(args, "--seed-manifest", d.SeedManifest, "--seed-issue", d.SeedIssue)
@@ -8491,6 +8511,8 @@ A common defect stays held until -first-passed.`)
 	jobDeadline := fs.Duration("job-deadline", 36*time.Hour, "each Job's activeDeadlineSeconds, which every pod of a copy's or a run's Job takes and which must outlast a run's instance (-run-life); a prepare's Job takes at least 85 hours, so that it outlasts each prepared copy")
 	copyLife := fs.Duration("copy-life", campaignCopyDeleteAfter, "how long after its create the sweeper deletes a copy's instance: what a copy costs at most is this time at its price. The campaign deletes a prepared copy itself, 26 hours after it is ready or sooner. The one copy that -keep-copy names lives 84 hours whatever this is; a copy made from a prepared one lives 35 hours at most")
 	m1Life := fs.Duration("m1-life", campaignCloneLife, "the preparation's 1x clone's life, in whole minutes or hours from 30m, capped at the copy's delete time; a graph build still running five minutes before that time stops preparation")
+	afterMultiply := fs.Duration("after-multiply", campaignAfterMultiply, "the time that prepare's own steps after the multiply may take, in whole minutes or hours: the multiply stops after a replica whose forecast leaves less than this and the hours of the copy's runs before its delete time (prepare's --multiply-end-by)")
+	indexAllowance := fs.Duration("index-allowance", campaignIndexAllowance, "the time that the multiply's own steps after its last replica may take, in whole minutes or hours, which that forecast adds")
 	runLife := fs.Duration("run-life", campaignDeleteAfter, "how long after its create a run's instance is deleted, and 20 minutes later whatever is left of the run: what a run costs at most is this time at its price; a life too short for a shape's planned steps is refused")
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
 	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required). "+
@@ -9075,7 +9097,7 @@ A common defect stays held until -first-passed.`)
 				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, RecallHost: *recallHost, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				FirstAuto: *firstAuto, FirstCutoff: firstCutoffAt,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
-				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline), CopyLife: campaignDuration(*copyLife), M1Life: campaignDuration(*m1Life), RunLife: campaignDuration(*runLife),
+				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline), CopyLife: campaignDuration(*copyLife), M1Life: campaignDuration(*m1Life), AfterMultiply: campaignDuration(*afterMultiply), IndexAllowance: campaignDuration(*indexAllowance), RunLife: campaignDuration(*runLife),
 				NeighbourTier: *neighbourTier, NeighbourTierRuling: *neighbourTierRuling, NeighbourReleases: *neighbourReleases, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
 				HeadroomDuration: campaignDuration(*headroomDuration), MemorySplit: *memorySplit, PrewarmDuration: campaignDuration(*prewarmDuration),
@@ -9282,6 +9304,14 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	}
 	if cfg.M1Life < campaignDuration(30*time.Minute) || cfg.M1Life%campaignDuration(time.Minute) != 0 {
 		return fmt.Errorf("-m1-life %s must be whole minutes or hours, at least 30m", time.Duration(cfg.M1Life))
+	}
+	for _, d := range []struct {
+		flag string
+		v    campaignDuration
+	}{{"after-multiply", cfg.AfterMultiply}, {"index-allowance", cfg.IndexAllowance}} {
+		if d.v <= 0 || d.v%campaignDuration(time.Minute) != 0 {
+			return fmt.Errorf("-%s %s must be whole minutes or hours above 0", d.flag, time.Duration(d.v))
+		}
 	}
 	if life := cfg.copyLife(); life <= campaignLifeMargin || life > campaignCopyDeleteAfter {
 		return fmt.Errorf("-copy-life %s is not over %s, which the campaign leaves free at an instance's end, and at most %s, the longest life of a prepared copy", life, campaignLifeMargin, campaignCopyDeleteAfter)
