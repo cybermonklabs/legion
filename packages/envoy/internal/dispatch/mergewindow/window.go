@@ -723,6 +723,10 @@ func (w *window) stackMates(i, j int) bool {
 	return slices.Contains(w.stackRun(i), j) || slices.Contains(w.stackRun(j), i)
 }
 
+func counts(q, x DeliveryRank) bool {
+	return !q.Known || !x.Known || compareEffective(q, x) == Above
+}
+
 type question struct {
 	x, q      int
 	key       ConflictKey
