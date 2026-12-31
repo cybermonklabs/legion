@@ -336,7 +336,8 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 
 type LiveSocketSet struct {
 	Serving duty.Work `json:"-" dispatch:"private"`
-	hooks   openSocketsTestHooks
+
+	hooks openSocketsTestHooks
 }
 
 func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
