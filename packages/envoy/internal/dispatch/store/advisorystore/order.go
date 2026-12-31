@@ -409,8 +409,8 @@ func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string,
 // locks (boardrank.TryRankKeys),
 // which a try may do, since it waits for nothing; and the priority members' lock comes after every
 // lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
-// it at the commit and each boot fill's batch takes no other, but for the meaning vectors' owner
-// lock that a hiding trigger of the same commit takes after it (below). A duty lease comes first: a pass
+// it at the commit, but for the meaning vectors' owner lock that a deferred trigger of the same
+// commit can take after it (below). A duty lease comes first: a pass
 // holds its duty lease on its lease connection across every lock it takes there and only ever
 // tries it, as a unit of a duty that tries it for its transaction alone does first
 // (duty.TryTransactionLease). The migration runner's key comes next: the runner holds it,
@@ -425,9 +425,9 @@ func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string,
 // (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
 // lock before the lock of a person's runs, which a create takes first in a transaction of its own
 // (goingrun). A run's reversal takes its reviewed writes' lock
-// (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its deploy,
+// (core.LockGoingWrites, in going's undoGoingEffect) before its deploy,
 // dependency, rank and owner locks; an approved call holds it in a separate guard transaction
-// around its canonical write route (api.callApprovedRow). A deploy write takes its repository's
+// around its canonical write route (core's callApprovedRow). A deploy write takes its repository's
 // program set, shared, and then its program's lock, first in its own transaction
 // (delivery.RecordDeploy, delivery.RecordProductionDeploys); a close takes the program set
 // exclusive, or the locks of the programs it checks shared, after a reversal's reviewed writes'
@@ -448,28 +448,27 @@ func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string,
 // (legion.RaiseFence); the registration of a process of a build that does not check the fence takes
 // the activation lock exclusive, in SQL, after the process registry's lock; and a daemon write takes
 // its project's gate shared in the step before its commit (legion.TransactionStep), after every lock
-// it took while it wrote. The meaning vectors' owner lock is among those: a write that deletes an
-// item's embedding windows, as the delete of a post does (refs.TombstoneItem), takes it shared in the
-// trigger of that delete (meaning_vectors_embedding_delete_stmt). Only the deferred triggers of the
-// write's commit take an advisory lock after the gate: the priority members' lock, and the owner lock
-// of each item that the write hid, which meaning_vectors_owner_hidden takes exclusive to delete the
-// item's copies (meaning_vectors_delete_copies). Postgres fires the deferred triggers in the order of
-// their row events, and those of one row in name order, so that owner take can come after the
-// priority members' lock too: an issue's delete fires issues_priority_members_delete, which takes the
-// priority members' lock shared, before meaning_vectors_issue_hidden_delete. So the exclusive owner
-// take runs against this order twice, and neither edge can deadlock. Every daemon write holds the gate
-// shared, and a raise holds it exclusive and takes no owner lock. So a write that holds an owner lock
-// waits for the gate only behind a raise: a raise that holds the gate and waits for no owner lock, or
-// a raise that waits, behind which the write's shared request is queued. Where that wait closes a
-// cycle, Postgres moves the write's request ahead of the raise after deadlock_timeout; otherwise the
-// write waits for the raise to commit, and the raise's own lock_timeout (legion.RaiseLockTimeout)
-// bounds that wait. Every transaction that holds an owner lock and then takes the priority members'
-// lock at its commit is a write of that owner's item, which first takes the owner lock of the item's
-// issue or document (as lockedComment does), and so does the hiding write; so the two take turns
-// before either commits. The embed worker, the block index's window arm (docs' windowItem), the fill,
-// the owner repair, the repeat pass, the stale sweep, the marking of repeats and a move of a
-// project's vectors hold owner locks and take no priority members' lock, and a boot fill's batch
-// takes the priority members' lock with no other.
+// it took while it wrote; legion.FenceGateNamespace says how that gate and a raise wait on each
+// other. An item's meaning vectors' owner lock is among those locks: a write that deletes the item's
+// embedding windows, as the delete of a post does (refs.TombstoneItem), takes it shared in the
+// trigger of that delete (meaning_vectors_embedding_delete_stmt) where a deleted window had an
+// embedding. Only the deferred triggers of the write's commit take an advisory lock after the gate:
+// priority_members_recompute and issue_resolved_recompute, which their deferred triggers call, the
+// triggers that update priority_members' stored values, and events_session_title take the priority
+// members' lock, and meaning_vectors_owner_hidden and meaning_vectors_document_marked take,
+// exclusive, the meaning vectors' owner lock of an item that the write hid or a document that it
+// marked deleted (meaning_vectors_delete_copies). Postgres fires the deferred triggers in the order
+// their row events were queued, and those of one row in name order, so such an owner take follows
+// the priority members' lock only where a trigger that takes that lock was queued before the
+// hide's: an issue's delete fires issues_priority_members_delete before
+// meaning_vectors_issue_hidden_delete. Only test code deletes an issue or sets a document's deleted
+// mark (artifact_deletions.deleted_at); the routes that hide a comment, a message or a document
+// write the hide before they append their event. Every other holder of an item's meaning vectors'
+// owner lock either first takes the owner lock of the item's issue or document, as those routes do
+// (conversations' lockOwnerOfComment, core's LockIssue, documents' openArtifactWrite), so that two
+// of them take turns before either commits, or takes no priority members' lock, as the embed
+// worker, the passes over the vectors and the block index's window arm (docs' windowItem and
+// windowDocument) do.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
