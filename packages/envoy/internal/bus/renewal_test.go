@@ -253,3 +253,47 @@ func TestAGatedCallAfterAPlannedRenewalWaitsForTheMarkerAndOneAfterAnotherReconn
 		}
 	}
 }
+
+func TestAKeepUnderTheSessionsLockAfterAPlannedRenewalAnswersAtOnceWhileTheConnectionIsDown(t *testing.T) {
+	t.Parallel()
+	srv, uri := testnats.Start(t)
+	ctx := testwait.Context(t)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithReconnectWait(10*time.Millisecond))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	consumers.GateOnMarker(nil)
+	if err := consumers.ReadMarker(ctx); err != nil {
+		t.Fatalf("the start's read of the marker: %v", err)
+	}
+	conn := consumers.client.Connection()
+	srv.Stop(t)
+	renewing, stopRenewal := context.WithCancel(ctx)
+	renewed := make(chan bool, 1)
+	go func() { renewed <- natscred.Renew(renewing, conn) }()
+	t.Cleanup(func() {
+		stopRenewal()
+		<-renewed
+	})
+	testwait.Until(t, "the planned renewal to be under way while the server is down", func() (string, bool) {
+		renewal := natscred.Renewals(conn)
+		return fmt.Sprintf("renewals %+v", renewal), renewal.Pending
+	})
+
+	const budget = 2 * time.Second
+	call, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	began := time.Now()
+	_, _, err = consumers.KeepListed(WithLockHeld(call), "ses_held_keep", []string{contracts.LegacyAgentSubject("ses_held_keep")}, nil)
+	took := time.Since(began)
+
+	if !errors.Is(err, ErrMarkerUnread) || took > budget/2 {
+		t.Fatalf("a keep under the session's lock, after a planned renewal while the connection is down, answered %v after %s; want ErrMarkerUnread well inside its budget of %s, without waiting for the connection", err, took, budget)
+	}
+}

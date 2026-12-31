@@ -1065,7 +1065,10 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 // sequence (ackFloor plus one) is not past the sequence after the stream's last. It then returns
 // the start RestartAtFloor's keep returns (the sequence after the floor, that floor as the
 // start's AckFloor, the stream's identity, gap and last sequence, from a stream read shared as
-// streamState shares it, and info as the prior consumer) and true, with no API call of its own.
+// streamState shares it, and info as the prior consumer) and true, with no consumer API call of its
+// own. Where a planned renewal of its connection's login (natscred.Renewals) shut the cutover
+// marker's gate, it first reads the marker once, and under a lock its caller holds (WithLockHeld)
+// it answers ErrMarkerUnread at once rather than wait for the connection.
 // Otherwise it returns false and the caller restarts the consumer (RestartAtFloor), which creates
 // a consumer past the stream's end again at that next sequence, and create clamps that start to
 // the stream's first sequence.

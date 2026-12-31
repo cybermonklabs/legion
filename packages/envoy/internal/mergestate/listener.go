@@ -45,8 +45,9 @@ type FormPublisher interface {
 // each confirmed conflict to each subscribed session. With Forms, it stores each copy on the
 // merge-state form for its session (native.MergeStateSubject). Without it, Publisher publishes the
 // copy on the session's agent subject. With Client, the client that Bucket reads and writes on, Run
-// makes a scan that a planned renewal of Client's login cut once more on the new connection, within
-// the scan's interval (bus.OnceMoreAfterRenewal).
+// makes a scan that a planned renewal of Client's login cut once more on the new connection, where
+// that connection is back within the scan's interval (bus.OnceMoreAfterRenewal); the second scan
+// keeps the scan's own bounds.
 type Listener struct {
 	Bucket      Bucket
 	Subscribers Subscribers

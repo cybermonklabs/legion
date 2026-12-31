@@ -176,25 +176,35 @@ func (c *Client) markerUnreadAfterRenewal(ctx context.Context) error {
 	if !c.markerReadAfterRenewal(ctx, gate, conn, err) {
 		return err
 	}
-	return gate.admits(conn)
+	return c.gateWithin(ctx, gate, conn)
 }
 
 func (c *Client) markerReadAfterRenewal(ctx context.Context, gate *markerGate, conn *nats.Conn, err error) bool {
-	return errors.Is(err, ErrMarkerUnread) && ctx.Err() == nil && gate.shutByRenewal(conn) && c.OpenMarker(ctx) == nil
+	return errors.Is(err, ErrMarkerUnread) && ctx.Err() == nil && gate.shutByRenewal(conn) && c.openMarker(ctx, c.lockHeld(ctx)) == nil
 }
 
 func (c *Client) OpenMarker(ctx context.Context) error {
+	return c.openMarker(ctx, false)
+}
+
+func (c *Client) openMarker(ctx context.Context, held bool) error {
 	gate := c.marker.Load()
 	if gate == nil {
 		return nil
 	}
+	connected := c.ensureConnWithContext
+	if held {
+		connected = c.connForRequest
+	}
 	var last *markerRead
 	for {
 		conn, waited := c.Connection(), last
-		state, answered := readWithin(ctx, func() markerState { return gate.stateOn(conn, waited) })
+		state, answered := readHeldWithin(ctx, held, conn, func() markerState { return gate.stateOn(conn, waited) })
 		switch {
-		case !answered:
+		case !answered && ctx.Err() != nil:
 			return fmt.Errorf("%w: %w", ErrMarkerUnread, ctx.Err())
+		case !answered:
+			return ErrMarkerUnread
 		case state == markerOpen:
 			return nil
 		case state == markerLeftShut:
@@ -203,7 +213,7 @@ func (c *Client) OpenMarker(ctx context.Context) error {
 			}
 			return ErrMarkerUnread
 		}
-		if err := c.ensureConnWithContext(ctx); err != nil {
+		if err := connected(ctx); err != nil {
 			return fmt.Errorf("%w: %w", ErrMarkerUnread, err)
 		}
 		last = gate.join(c)

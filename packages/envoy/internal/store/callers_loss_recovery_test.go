@@ -297,3 +297,19 @@ func TestAnAdoptionLostWithItsConnectionRefusesNothingItsRequestStated(t *testin
 		})
 	}
 }
+
+func TestAStatementJudgedByALaterRenewalKeepsAnEarlierRenewalsWriteAndItsRolesOnRecord(t *testing.T) {
+	t.Parallel()
+	const role = "judged-twice"
+	adopted := RoleClaim{HolderSessionID: "ses_judged_twice", ClientInstanceID: roleClaimInstance, ClaimedAt: 1, GrantID: formatEpochGrantID(8, "0123456789abcdef0123456789abcdef")}
+	stated := NewHolderStatement(HolderEpochs{role: 7}, nil).OnRecord([]string{role})
+
+	judged := stated.JudgedBy(RoleRenewal{sent: map[string]RoleClaim{role: adopted}}).JudgedBy(RoleRenewal{})
+
+	if of := judged.of(role); !of.sent(adopted) || of.supersededBy(context.Background(), adopted) {
+		t.Errorf("after a later renewal that wrote nothing of %s, the statement refuses the earlier renewal's adoption %+v as superseded", role, adopted)
+	}
+	if !judged.of(role).onRecord {
+		t.Errorf("after two renewals the statement no longer keeps %s on record", role)
+	}
+}

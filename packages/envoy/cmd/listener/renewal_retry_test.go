@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +88,43 @@ func TestARegistrationWhoseKnownSessionReadAPlannedRenewalCutsIsAnsweredAndOneCu
 	}
 }
 
+func relayedRoleRenewalRig(t *testing.T) (*listenerRelay, *bus.Client, *roleClaimRenewalRig) {
+	t.Helper()
+	relay := startListenerRelay(t, testnats.URL(t))
+	client := setupPublishTestClientOn(t, relay.relayed)
+	clock := &listenerClock{now: time.Now()}
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the listener's registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the registry's caches: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)),
+		session.WithSessionClock(clock.Now))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the session registry's cache: %v", err)
+	}
+	rig := roleClaimRenewalRigOver(t, client, registry, sessions)
+	rig.clock = clock
+	return relay, client, rig
+}
+
+func (r *roleClaimRenewalRig) subscribeAsync(body string) <-chan *httptest.ResponseRecorder {
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		r.subscribe.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		answers <- recorder
+	}()
+	return answers
+}
+
 func TestARoleRenewalAPlannedRenewalCutsRenewsTheClaimAndOneCutOtherwiseLeavesItUnrenewed(t *testing.T) {
 	t.Parallel()
 	for _, cut := range renewalCuts {
@@ -96,40 +134,13 @@ func TestARoleRenewalAPlannedRenewalCutsRenewsTheClaimAndOneCutOtherwiseLeavesIt
 				role      = "legion-controller"
 				sessionID = "ses_role_renewal_cut"
 			)
-			relay := startListenerRelay(t, testnats.URL(t))
-			client := setupPublishTestClientOn(t, relay.relayed)
-			clock := &listenerClock{now: time.Now()}
-			registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
-			if err != nil {
-				t.Fatalf("open the listener's registry: %v", err)
-			}
-			t.Cleanup(registry.StopWatch)
-			if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
-				t.Fatalf("wait for the registry's caches: %v", err)
-			}
-			sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)),
-				session.WithSessionClock(clock.Now))
-			if err != nil {
-				t.Fatalf("open the session registry: %v", err)
-			}
-			t.Cleanup(sessions.StopWatch)
-			if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
-				t.Fatalf("wait for the session registry's cache: %v", err)
-			}
-			rig := roleClaimRenewalRigOver(t, client, registry, sessions)
-			rig.clock = clock
-			seeded := rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, clock.Now()))
-			clock.Advance(contracts.SessionHeartbeat)
-			registered := clock.Now().UnixMilli()
+			relay, client, rig := relayedRoleRenewalRig(t)
+			seeded := rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, rig.clock.Now()))
+			rig.clock.Advance(contracts.SessionHeartbeat)
+			registered := rig.clock.Now().UnixMilli()
 
 			relay.arm("$KV."+bus.RoleClaimBucket+"."+role, 1)
-			answers := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
-				body := fmt.Sprintf(`{"session_id":%q,"topics":["notifications.team.heartbeat"],"delivery":{"consumer":true,"epoch":"e"},"client_instance_id":%q}`, sessionID, holdingProcess)
-				recorder := httptest.NewRecorder()
-				rig.subscribe.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
-				answers <- recorder
-			}()
+			answers := rig.subscribeAsync(fmt.Sprintf(`{"session_id":%q,"topics":["notifications.team.heartbeat"],"delivery":{"consumer":true,"epoch":"e"},"client_instance_id":%q}`, sessionID, holdingProcess))
 			testwait.Receive(t, "the renewal's read of the role's claim to reach the silent relay", relay.swallowed)
 			relay.arm("", 0)
 			cut.cut(t, client)
@@ -149,5 +160,47 @@ func TestARoleRenewalAPlannedRenewalCutsRenewsTheClaimAndOneCutOtherwiseLeavesIt
 					claim.RenewedAt, seeded.RenewedAt, rig.logs.String())
 			}
 		})
+	}
+}
+
+func TestARoleAdoptionWhoseAnswerAPlannedRenewalCutIsNotRefusedAsSupersededByTheRetry(t *testing.T) {
+	t.Parallel()
+	const (
+		role      = "legion-controller"
+		sessionID = "ses_adoption_answer_cut"
+	)
+	relay, client, rig := relayedRoleRenewalRig(t)
+	seeded := mustGrantEpochRole(t, rig.registry, sessionID, "", role)
+	if seeded.HolderEpoch() == 0 || seeded.ClientInstanceID != "" {
+		t.Fatalf("UNKNOWN: the grant left %+v, not a claim with an epoch that names no process, so no renewal adopts it", seeded)
+	}
+	testwait.Until(t, role+"'s claim to reach the role claim view", func() (string, bool) {
+		held, err := rig.registry.RolesHeldBy(sessionID)
+		return fmt.Sprintf("%s holds %v (%v)", sessionID, held, err), err == nil && slices.Contains(held, role)
+	})
+	rig.clock.Advance(contracts.SessionHeartbeat)
+	registered := rig.clock.Now().UnixMilli()
+
+	reached, release := relay.holdClientWrite(client.Conn.Opts.Name, `"stream":"KV_`+bus.RoleClaimBucket+`"`)
+	t.Cleanup(release)
+	answers := rig.subscribeAsync(fmt.Sprintf(`{"session_id":%q,"topics":["notifications.team.heartbeat"],"delivery":{"consumer":true,"epoch":"e"},"client_instance_id":%q,"holder_epochs":{%q:%d}}`,
+		sessionID, holdingProcess, role, seeded.HolderEpoch()))
+	testwait.Receive(t, "the adoption's write of the role's claim to land and its answer to reach the held relay", reached)
+	if !natscred.Renew(testwait.Context(t), client.Connection()) {
+		t.Fatal("the planned renewal never read its connection connected again")
+	}
+	release()
+	recorder := testwait.Receive(t, "the registration's answer", answers)
+
+	claim := rig.stored(role)
+	if claim.HolderEpoch() <= seeded.HolderEpoch() || claim.ClientInstanceID != holdingProcess {
+		t.Fatalf("UNKNOWN: the claim is %+v after the cut, want the adoption by %q, which raises the epoch past %d, to have landed", claim, holdingProcess, seeded.HolderEpoch())
+	}
+	if recorder.Code != http.StatusOK || strings.Contains(recorder.Body.String(), supersededReason) {
+		t.Fatalf("the registration whose adoption's answer the planned renewal cut answered %d %s; want 200 refusing nothing: the retry's read finds the request's own adoption, and the route logged:\n%s",
+			recorder.Code, recorder.Body.String(), rig.logs.String())
+	}
+	if claim.RenewedAt != registered {
+		t.Fatalf("the adopted claim was renewed at %d, want %d", claim.RenewedAt, registered)
 	}
 }

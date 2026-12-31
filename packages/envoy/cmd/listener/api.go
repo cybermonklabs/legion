@@ -3720,7 +3720,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			stated = stated.JudgedBy(renewal)
 		}
 		if !admission.ClearTried() {
-			d.checkCounters.Registrations.Inc([2]string{"path", "full"})
+			countFull()
 		}
 		generation := uint64(0)
 		if d.consumers != nil {
