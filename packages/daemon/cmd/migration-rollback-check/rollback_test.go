@@ -258,6 +258,12 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"update ends existing pauses", "update project_pauses set ended_at = began_at, ended_by_kind = 'operator', ended_by_session = '' where ended_at is null;", "cannot classify migration statement: update project_pauses set ended_at"},
 		{"delete existing retained state", "delete from project_pauses where ended_at is null;", "cannot classify migration statement: delete from project_pauses"},
 		{"insert can change existing state on conflict", "insert into project_pauses (project) values ('LEGION') on conflict (project) do update set ended_at = null;", "cannot classify migration statement: insert into project_pauses"},
+		{"column of a type in another schema, which can be a domain", "alter table issues add column x public.positive_int default 0;", "adds public.issues.x of type public.positive_int, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
+		{"column of an information_schema domain", "alter table issues add column x information_schema.cardinal_number default -1;", "adds public.issues.x of type information_schema.cardinal_number, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
+		{"column with no default of a type without a schema that PostgreSQL does not define", "alter table issues add column x positive_int;", "adds public.issues.x of type positive_int, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
+		{"column of a built-in type name after a domain of that name in pg_temp", "create domain pg_temp.int8 as bigint check (value > 0); alter table claims add column n int8 default 0;", "adds public.claims.n of type int8, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
+		{"two columns of such types in one statement", "alter table issues add column x positive_int, add column y retained_progress;", "adds public.issues.x of type positive_int, public.issues.y of type retained_progress, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
+		{"control: columns of built-in types, arrays and a composite type the migration creates", "create type probe_pair as (a integer, b integer); alter table issues add column x jsonb default '{}', add column y uuid, add column z text[] default '{}', add column w pg_catalog.varchar(5) default 'abc', add column v probe_pair, add column u positive_int[];", ""},
 		{"add-only migration", "alter table outbox add column refusals integer not null default 0; alter table answer_questions add column forward_refusals integer not null default 0;", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2328,6 +2334,53 @@ func TestARecordAcceptsACheckOnAnIdentityOrGeneratedColumnByItsStatementsFinding
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("check = %v, want the refusal %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding runs check on a candidate
+// that adds a column of a type the check cannot show is free of domain constraints. PostgreSQL checks
+// a column's default against its type when it adds the column, except a domain's constraints, which
+// it checks only against the rows the table holds, so the refusal has the statement's finding, which
+// a record's audit of the type can accept. A type change of a column the candidate adds stays a
+// refusal no record can accept, whatever the column's default.
+func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *testing.T) {
+	const domain = "alter table issues add column links_seq public.positive_int default 0;"
+	const narrow = "alter table issues alter column links_seq type varchar(2);"
+	for _, tc := range []struct {
+		name, sql string
+		findings  []string
+		want      string
+	}{
+		{"a column of a type that can be a domain, with no record", domain, nil,
+			"adds public.issues.links_seq of type public.positive_int, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it\nrecord finding: ALTER TABLE sha256:" + fileSum(domain)},
+		{"a column of a type that can be a domain, under a record of its finding", domain, []string{"ALTER TABLE sha256:" + fileSum(domain)}, ""},
+		{"a type change of a column the candidate adds, which makes its default too long", "alter table issues add column links_seq varchar(5) default 'abc';\n" + narrow, []string{"ALTER TABLE sha256:" + fileSum(narrow)},
+			"changes the type of public.issues.links_seq"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
+			if tc.findings != nil {
+				useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
+					findings: tc.findings, reason: "the probe's audit"})
+			}
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			if tc.want == "" {
+				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
+					t.Errorf("check = %v with output %q, want the record to accept the migration", err, out.String())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want the refusal %q", err, tc.want)
+			}
+			if tc.findings != nil && err != nil && strings.Contains(err.Error(), "record finding:") {
+				t.Errorf("check = %v, want no record finding", err)
+			}
+			if strings.Contains(out.String(), "accepted by record") {
+				t.Errorf("output = %q, want no refusal accepted", out.String())
 			}
 		})
 	}
