@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
+import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
@@ -152,6 +153,7 @@ function followSaveHeldUntilTheStop(directory: string, topic: string) {
     preload,
     `import { writeFileSync } from "node:fs"
 import { open } from "node:fs/promises"
+import { setTimeout as delay } from "node:timers/promises"
 const stopping = Promise.withResolvers()
 const { fetch } = globalThis
 globalThis.fetch = Object.assign((input, init) => {
@@ -170,6 +172,7 @@ handles.write = async function (bytes, ...rest) {
   if (isHeld) {
     writeFileSync(${JSON.stringify(reached)}, "")
     await stopping.promise
+    await delay(${2 * SHUTDOWN_SETTLE_MS})
   }
   return await write.call(this, bytes, ...rest)
 }
@@ -178,7 +181,7 @@ handles.write = async function (bytes, ...rest) {
   return { preload, isReached: () => existsSync(reached) }
 }
 
-test("a follow that waits behind a running save as the server stops holds at the next start", async () => {
+test("a follow that waits behind a slow save as the server stops holds at the next start", async () => {
   useRowGuard(ROW_MS)
   const run = openConversation(THREAD)
   const journal = run.rollout({ made: 1 })
