@@ -767,8 +767,8 @@ func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[broadcastsV2Query](r).PageQuery
-	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select count(*) from broadcasts`).Scan(&total); err != nil {
+	total, err := s.countBroadcasts(r.Context())
+	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("count the broadcasts: %w", err))
 		return
 	}
@@ -796,7 +796,7 @@ func (s *server) getHandoffV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.HandoffNotFound, missing)
 		return
 	}
-	s.WriteHandoff(w, r, missing, handoffByIDQuery, id)
+	s.writeHandoffByID(w, r, id, missing)
 }
 
 func handoffListOrder(sort core.QuerySort) string {
