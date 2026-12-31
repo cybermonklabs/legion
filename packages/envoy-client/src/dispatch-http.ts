@@ -686,8 +686,8 @@ export interface ArtifactListOptions {
 
 export type DocumentArtifact = Artifact | ArtifactV2;
 
-function newestVersionsOf(read: AsOfRead): { readonly versions?: "latest" } {
-  return read.asOf === undefined ? { versions: "latest" } : {};
+function newestVersionsOf(_read: AsOfRead): { readonly versions?: "latest" } {
+  return { versions: "latest" };
 }
 
 export interface ProjectDocumentListOptions extends ArtifactListOptions {
