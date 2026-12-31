@@ -51,7 +51,7 @@ A repeat after a lost answer is that replay too, and not `409 KEY_COMMITTED`.
 There is one exception, for a broadcast or a message to a session while any project is private.
 Dispatch stores who sent the first request only with its answer, so after a lost answer a personal token gets `409 KEY_COMMITTED` for its own broadcast or message, and so does any other agent of the person.
 
-A repeat of a `POST /api/v1/definitions` that stored its definition answers with that definition as it stands now.
+A repeat of a `POST /api/v2/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
 
 `POST /api/v1/issues/{key}/status-change` keeps a recovery point too.
