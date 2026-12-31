@@ -333,7 +333,12 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	checksTestCIRecord(options.checksTestOptions, database)
 	if options.Tracer != nil {
-		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
+		tracer := options.Tracer
+		const repeatCase = "TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden"
+		if t.Name() == repeatCase || strings.HasPrefix(t.Name(), repeatCase+"/") {
+			tracer = store.WithRequestTimeForTest(tracer)
+		}
+		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 		traced.FileSearch = database.FileSearch
 		database = traced
 	}
