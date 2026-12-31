@@ -338,7 +338,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     It then takes out what held the link back.
     In `pmdoc` that is `dropNewImageLinks` with its calls, its count (`WriteBudget.DroppedImageLinks`, `WrittenReadBack.DroppedImageLinks`), and the branches of `isImageLink` in `manifest.go`.
     In `docs` it is `stagedLinks` and `logStagedImageLinks`.
-    In the editor it is `createsImageLinks`, `withoutImageLinks` and `withoutImageLinkRules`, with what `packages/proof-editor/docs/copied-files.md` says of them.
+    In the editor it is `createsImageLinks`, `withoutImageLinks` and `withoutImageLinkRules`, with what `packages/proof-editor/ARCHITECTURE.md` says of them.
     For tests it is `pmdoc.CreateImageLinksForTest` and `createsImageLinks` with their calls, and the `image_links_only` member of the test hook.
     In the guides it is what [the plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) and [a role of its own](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own) say of the held fields, and what [documents](/legion/dispatch/documents/) says of a new picture.
     It also takes out `DISPATCH_CREATE_HELD_PLAN_FIELDS` with `pmdoc.CreateHeldPlanFields`, their files and their tests, and names the setting in `retiredSettings`, so that `envoy-dispatch config check` still knows it where a deployment sets it.
