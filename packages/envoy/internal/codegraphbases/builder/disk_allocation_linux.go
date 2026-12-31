@@ -48,22 +48,32 @@ type diskProcessFiles struct {
 }
 
 func readDiskProcess(pid int) (diskProcess, error) {
-	body, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	fields, err := readDiskProcessStat(pid)
 	if err != nil {
 		return diskProcess{}, err
-	}
-	text := string(body)
-	end := strings.LastIndexByte(text, ')')
-	if end < 0 {
-		return diskProcess{}, errors.New("invalid process stat")
-	}
-	fields := strings.Fields(text[end+1:])
-	if len(fields) < 20 {
-		return diskProcess{}, errors.New("incomplete process stat")
 	}
 	parent, parentErr := strconv.Atoi(fields[1])
 	start, startErr := strconv.ParseUint(fields[19], 10, 64)
 	return diskProcess{pid: pid, parent: parent, start: start}, errors.Join(parentErr, startErr)
+}
+
+// readDiskProcessStat returns the fields of /proc/<pid>/stat after the command
+// name: fields[0] is the state, fields[1] the parent, fields[19] the start time.
+func readDiskProcessStat(pid int) ([]string, error) {
+	body, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return nil, err
+	}
+	text := string(body)
+	end := strings.LastIndexByte(text, ')')
+	if end < 0 {
+		return nil, errors.New("invalid process stat")
+	}
+	fields := strings.Fields(text[end+1:])
+	if len(fields) < 20 {
+		return nil, errors.New("incomplete process stat")
+	}
+	return fields, nil
 }
 
 func openDiskAllocation(scratch string) (int64, bool) {
@@ -187,7 +197,7 @@ func (process diskProcess) openFiles(prefix string) ([]diskDescriptor, bool) {
 	directory := filepath.Join("/proc", strconv.Itoa(process.pid), "fd")
 	entries, err := readDiskDescriptorDirectory(directory)
 	if err != nil {
-		return nil, true
+		return nil, !process.exited(err)
 	}
 	var files []diskDescriptor
 	var incomplete bool
@@ -200,6 +210,23 @@ func (process diskProcess) openFiles(prefix string) ([]diskDescriptor, bool) {
 		}
 	}
 	return files, incomplete
+}
+
+// exited reports whether a process whose descriptor directory could not be
+// read holds no open files: it is gone (ENOENT, ESRCH), or it has exited and
+// waits to be reaped (state Z or X). procfs denies a non-root reader the
+// descriptor directory of an exited, unreaped child, such as a command its
+// shell has not yet waited for. Any other unreadable descriptor directory
+// belongs to a live process that may hold scratch files.
+func (process diskProcess) exited(readErr error) bool {
+	if !diskReadUnavailable(readErr) {
+		return true
+	}
+	fields, err := readDiskProcessStat(process.pid)
+	if err != nil {
+		return !diskReadUnavailable(err)
+	}
+	return fields[0] == "Z" || fields[0] == "X"
 }
 
 func inspectDiskFile(path, prefix string) (diskFile, error) {
