@@ -1245,3 +1245,44 @@ test("a person who scrolls away while the text is gone stays at what they read w
     inView: false,
   });
 });
+
+function boxInTheInboxPane(place?: HTMLElement): HTMLElement {
+  const pane = document.createElement("section");
+  pane.id = "inbox-pane";
+  if (place !== undefined) pane.append(place);
+  const foot = pane.appendChild(document.createElement("div"));
+  document.body.append(pane);
+  return field("textarea", foot);
+}
+
+test("a box beside the document that the Inbox's pane draws holds the keys once it goes", async () => {
+  const box = boxInTheInboxPane(documentPlace());
+  box.focus();
+  write(box, "a");
+  expect(press("a"), "while the box stands").toEqual(free);
+  box.remove();
+  await settled();
+  expect(press("j")).toEqual(held);
+  expect(heldKeysNow()?.document).toBe("artifact-1");
+});
+
+test("a box beside the document that a press opened at a new address holds the keys once it goes", async () => {
+  const box = boxInTheInboxPane(documentPlace());
+  box.focus();
+  box.blur();
+  window.history.pushState({ idx: 2 }, "", "/?item=2");
+  pointAt(box);
+  box.focus();
+  box.remove();
+  await settled();
+  expect(press("j")).toEqual(held);
+});
+
+test("a box in a pane of the Inbox that draws no document holds nothing", async () => {
+  const box = boxInTheInboxPane();
+  box.focus();
+  write(box, "a");
+  box.remove();
+  await settled();
+  expect(press("j")).toEqual(free);
+});

@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -13,6 +14,7 @@ import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { holdKeysOfALostText } from "../shell/typing-hold";
 import {
   installInboxApiMocks,
   installInboxIssueAskReads,
@@ -248,13 +250,30 @@ test("bringing the mark into view moves no focus", async () => {
 
 const ANCHORED_REPLY = "Three is enough.";
 
+let hosts = 0;
+
 function drawAnchoredBlock(inner: CreateEditor): CreateEditor {
   return async (root, options) => {
-    const handle = await inner(root, { ...options, anchoredBlock: undefined });
-    root.innerHTML = DRAWN_DOCUMENT;
+    const { anchoredBlock } = options;
     const slot = document.createElement("div");
+    slot.dataset.testid = "anchored-slot";
+    const handle = await inner(root, {
+      ...options,
+      anchoredBlock: undefined,
+      onConstructed: (construction) =>
+        options.onConstructed?.({
+          ...construction,
+          destroy: async () => {
+            slot.remove();
+            anchoredBlock?.onHostChange(undefined);
+            await construction.destroy();
+          },
+        }),
+    });
+    root.innerHTML = DRAWN_DOCUMENT;
     root.append(slot);
-    options.anchoredBlock?.onHostChange({ blockId: "budget", key: 1, slot });
+    hosts += 1;
+    anchoredBlock?.onHostChange({ blockId: "budget", key: hosts, slot });
     return handle;
   };
 }
@@ -377,5 +396,57 @@ test("the pane's editor draws a requirement with no slot", async () => {
     expect(drawn?.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
   } finally {
     view.unmount();
+  }
+});
+
+function aKeyActs(key: string): boolean {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+  return (document.activeElement ?? document.body).dispatchEvent(event);
+}
+
+async function writeAReply(createEditor: (inner: CreateEditor) => CreateEditor) {
+  getComment.mockResolvedValue(anchoredRead());
+  const user = userEvent.setup();
+  const pane = renderPane(issueThread(), createEditor);
+  await waitFor(() => expect(pane.runtime.connections).toHaveLength(1));
+  act(() => pane.runtime.sync());
+  const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+  await user.click(box);
+  await user.keyboard("Three is");
+  return {
+    ...pane,
+    box,
+    async returnsAs(editors: number) {
+      await waitFor(() => expect(pane.runtime.connections).toHaveLength(editors));
+      act(() => pane.runtime.sync());
+      await waitFor(() => expect(pane.runtime.editors).toHaveLength(editors));
+      await act(async () => {});
+    },
+    user,
+  };
+}
+
+test("the keys after a reply's document came back without its block act on nothing until a press", async () => {
+  const stop = holdKeysOfALostText();
+  let built = 0;
+  const { box, returnsAs, runtime, view } = await writeAReply((inner) => async (root, options) => {
+    built += 1;
+    if (built === 1) return drawAnchoredBlock(inner)(root, options);
+    const handle = await inner(root, { ...options, anchoredBlock: undefined });
+    root.innerHTML = '<h2 data-block-id="rollout">Rollout</h2>';
+    return handle;
+  });
+  try {
+    await act(async () => runtime.refuse());
+    await returnsAs(2);
+    await waitFor(() => expect(box.isConnected).toBe(false));
+    const again = await screen.findByRole("textbox", { name: "Reply" });
+    expect(again).toHaveValue("Three is");
+    expect(aKeyActs("j"), "a key after the box has gone").toBe(false);
+    again.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    expect(aKeyActs("j"), "a key after a press").toBe(true);
+  } finally {
+    view.unmount();
+    stop();
   }
 });

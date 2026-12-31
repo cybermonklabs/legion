@@ -10,6 +10,7 @@ import type { Y } from "@legion/proof-editor/sync-wire";
 import {
   answerAsk,
   createArtifactComment,
+  createAsk,
   createComment,
   createIssue,
   createNamedVersion,
@@ -19,6 +20,7 @@ import {
   editArtifact,
   getArtifact,
   getArtifactText,
+  getAsk,
   getIssue,
   listPriorities,
   patchIssue,
@@ -51,15 +53,16 @@ import {
 } from "./editor";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
-import { inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import { inboxPane, readingViewOf, selectedRow, selectRow } from "./inbox-pane";
 import { INBOX, seedInbox } from "./inbox-reading-pane";
-import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
+import { asSession, replyRowId } from "./inbox-threads";
 import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { issueHeader } from "./issue-page-p";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
+import { hasReadingPane } from "./reading-pane";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -665,34 +668,122 @@ test("the first key after the person sent a reply and its document has gone acts
   await expect(heldLine(page)).toHaveCount(0);
 });
 
-// SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and the connection closes.
-test("a key after a reply in the reading pane went as the connection closed and was refused moves nothing in the Inbox", async ({
-  browser,
-}) => {
+const LEDGER = "The mirror replays the ledger.";
+
+async function seedAThreadBetweenQuestions() {
   await createProject({ key: "CORE", name: "Core" });
   const { artifact } = await createProjectDocument("CORE", {
-    content: "# Runbook\n\nThe mirror replays the ledger.\n",
+    content: `# Runbook\n\n${LEDGER}\n`,
     name: "runbook.md",
   });
+  const asks: string[] = [];
+  const question = async (title: string, priority: 0 | 3) => {
+    const { key } = await createIssue({ project: "CORE", title });
+    await patchIssue(key, { priority });
+    const options = [{ label: "Ship" }, { label: "Hold" }, { label: "Wait" }];
+    asks.push((await createAsk(key, { options, question: `${title}?` }, asSession())).id);
+    return key;
+  };
+  const key = await question("Before", 0);
   const root = await createArtifactComment(artifact.id, {
     anchor: { artifact: artifact.slug, quote: "replays the ledger" },
     body: "How far back?",
   });
   await createArtifactComment(artifact.id, { body: "One hour.", reply_to: root.id }, asSession());
-  const { key } = await createIssue({ project: "CORE", title: TITLE });
-  await seedCommentThread(key, "Is the canary ready?", "The canary is ready.");
+  await question("After", 3);
+  return { artifactId: artifact.id, asks, key, thread: replyRowId(root.id) };
+}
+
+async function replyInThePane(page: Page, thread: string): Promise<Locator> {
+  await page.goto("/");
+  await selectRow(page, thread);
+  const box = inboxPane(page)
+    .locator("[data-held-foot]")
+    .getByRole("textbox", { exact: true, name: "Reply" });
+  await box.click();
+  await page.keyboard.type("It is ");
+  return box;
+}
+
+async function actsOnNothingInTheInbox(
+  page: Page,
+  { asks, key, thread }: { asks: readonly string[]; key: string; thread: string }
+): Promise<void> {
+  await changesNothing(page, key, async () => {
+    await page.keyboard.type("just 1 hour, not 2");
+    await page.keyboard.press("Control+Enter");
+  });
+  if (hasReadingPane(page)) {
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", thread);
+  } else {
+    await expect(readingViewOf(page, thread)).toBeVisible();
+  }
+  for (const id of asks) expect((await getAsk(id)).ask.state).toBe("open");
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and the connection closes.
+  test(`a reply typed on and sent after its document in the reading pane is gone answers no question of the Inbox and moves nothing, ${width} px wide`, async ({
+    browser,
+  }) => {
+    const seeded = await seedAThreadBetweenQuestions();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width });
+      const transport = await documentTransport(page);
+      const box = await replyInThePane(page, seeded.thread);
+      transport.hold();
+      await switchTheSchema(transport);
+      await expect(box).toHaveCount(0);
+      await actsOnNothingInTheInbox(page, seeded);
+      await expectLine(page, lineWords.coming);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and somebody else edits it.
+test("a reply typed on and sent after somebody else deleted its paragraph answers no question of the Inbox, and a click into the box goes on with it", async ({
+  browser,
+}) => {
+  const seeded = await seedAThreadBetweenQuestions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const box = await replyInThePane(page, seeded.thread);
+    const first = await box.elementHandle();
+    await editArtifact(
+      seeded.artifactId,
+      { ops: [{ find: LEDGER, op: "delete" }] },
+      { as: "agent" }
+    );
+    await expect.poll(() => first?.evaluate((element) => element.isConnected)).toBe(false);
+    await actsOnNothingInTheInbox(page, seeded);
+    await expect(heldLine(page)).toHaveCount(1);
+    await box.click();
+    await expect(heldLine(page)).toHaveCount(0);
+    await page.keyboard.press("End");
+    await page.keyboard.type("one hour");
+    await expect(box).toHaveValue("It is one hour");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and the connection closes.
+test("a key after a reply in the reading pane went as the connection closed and was refused moves nothing in the Inbox", async ({
+  browser,
+}) => {
+  const seeded = await seedAThreadBetweenQuestions();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const transport = await documentTransport(page);
-    await page.goto("/");
-    await selectRow(page, replyRowId(root.id));
-    const box = inboxPane(page)
-      .locator("[data-dispatch-thread-anchor]")
-      .getByRole("textbox", { exact: true, name: "Reply" });
-    await box.click();
-    await page.keyboard.type("Both of them");
+    const box = await replyInThePane(page, seeded.thread);
     const sent = await holdFirstRequest(page, /\/api\/v1\/artifacts\/[^/]+\/comments$/u, {
       method: "POST",
     });
@@ -704,13 +795,7 @@ test("a key after a reply in the reading pane went as the connection closed and 
     const refused = page.waitForResponse((response) => response.request() === route.request());
     await route.fulfill(REFUSED_WRITE);
     await refused;
-    await nextFrames(page);
-    const at = (await selectedRow(page).getAttribute("data-inbox-row")) ?? "";
-    await page.keyboard.press("j");
-    await page.keyboard.press("k");
-    await page.keyboard.press("j");
-    await nextFrames(page);
-    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", at);
+    await actsOnNothingInTheInbox(page, seeded);
     await expect(heldLine(page)).toHaveCount(1);
   } finally {
     await alice.close();

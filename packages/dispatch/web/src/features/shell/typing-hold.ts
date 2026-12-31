@@ -14,6 +14,7 @@ const RELOAD_COMES_WITHIN_MS = 30_000;
 
 const EDITOR = ".ProseMirror";
 const LINK_BOX = ".proof-link-box";
+const INBOX_PANE = "#inbox-pane";
 const CONTROL = "a, button, input, label, select, summary, textarea";
 const TAKES_FOCUS = `${CONTROL}, [contenteditable], [tabindex]`;
 const NATIVE_MODAL = "dialog[open]";
@@ -153,13 +154,21 @@ function wentElsewhere(text: Element): boolean {
   return then !== undefined && now.address !== then.address && now.entry !== then.entry;
 }
 
+function textAround(element: Element): Element | null {
+  return element.closest(EDITOR) ?? element.closest(INBOX_PANE);
+}
+
+function placeOf(text: Element): HTMLElement | undefined {
+  const shown = `[${DOCUMENT_PLACE}]`;
+  return text.closest<HTMLElement>(shown) ?? text.querySelector<HTMLElement>(shown) ?? undefined;
+}
+
 function typingAt(field: Element | null): Typing | undefined {
   if (field === null || !takesText(field)) return undefined;
   const box = field.closest(LINK_BOX);
-  const text = box ?? field.closest(EDITOR);
+  const text = box ?? textAround(field);
   if (text === null) return undefined;
-  const place =
-    box === null ? (text.closest<HTMLElement>(`[${DOCUMENT_PLACE}]`) ?? undefined) : lastPlace;
+  const place = box === null ? placeOf(text) : lastPlace;
   if (box === null && place === undefined) return undefined;
   lastPlace = place;
   if (!pages.has(text)) pages.set(text, pageNow());
@@ -375,7 +384,7 @@ function onPress(event: MouseEvent): void {
   pressing = true;
   const lost = held();
   if (!(event.target instanceof Element)) return;
-  const text = event.target.closest(EDITOR);
+  const text = textAround(event.target);
   if (text !== null) pages.set(text, pageNow());
   if (typing === undefined || (lost && modalOver(event.target) === "native")) return;
   const { field, place } = typing;
