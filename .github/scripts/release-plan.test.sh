@@ -622,6 +622,18 @@ no_published_release_gives_the_rollback_check_none() {
     fail 'expected no published release to give version 0.0.0, which the rollback check passes'
 }
 
+# widget-v1.10.0 is newer than widget-v1.9.0, though it sorts first as text.
+the_rollback_target_check_compares_versions_by_number() {
+  remote "1.9.0:$older:public" "1.10.0:$newer:public"
+  rollback_target_of_source_at "$newer" "$older"
+  [ "$status" -ne 0 ] && [ ! -s "$work/output" ] && grep -Fq 'does not contain widget-v1.10.0' <<< "$result" &&
+    grep -Fq 'Set rollback_target to widget-v1.9.0' <<< "$result" ||
+    fail 'expected a source at older, with widget-v1.9.0 alone, to be refused for lacking widget-v1.10.0 of the workflow checkout at newer'
+  rollback_target_of_source_at "$older" "$newer"
+  [ "$status" -eq 0 ] && [ "$(< "$work/output")" = version=1.9.0 ] ||
+    fail 'expected a source at newer, with widget-v1.9.0 and widget-v1.10.0, to be compared with widget-v1.9.0 of the workflow checkout at older'
+}
+
 scenarios=("$@")
 if [ "$#" -eq 0 ]; then
   scenarios=(
@@ -630,6 +642,7 @@ if [ "$#" -eq 0 ]; then
     a_test_image_names_its_rollback_target
     a_source_with_a_newer_release_is_compared_with_the_workflow_release
     no_published_release_gives_the_rollback_check_none
+    the_rollback_target_check_compares_versions_by_number
     only_a_public_release_ships_an_older_source
     superseded_plugin_has_no_resolved_version
     unrelated_release_reads_are_required
