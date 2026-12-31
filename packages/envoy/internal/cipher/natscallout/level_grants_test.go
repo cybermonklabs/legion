@@ -34,12 +34,12 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCaptureRead: "CaptureRead", config.NATSAuditRead: "AuditRead",
 		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
 		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSRoleStorage: "kind:" + natsgrant.KindRoleStorage,
-		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "CatchupStore", config.NATSCatchupAnswer: "CatchupAnswer",
+		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "kind:" + natsgrant.KindCatchupStore, config.NATSCatchupAnswer: "CatchupAnswer",
 		config.NATSSessionMove:   "SessionMove",
 		config.NATSConnectionCut: "ConnectionCut",
 	}
 	unissued := []string{
-		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost",
+		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession",
 		"RoleDispatch", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}
 	type grant struct {
