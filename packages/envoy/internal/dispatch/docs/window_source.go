@@ -164,7 +164,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	if source.readable {
 		source.judged = judgeLive(source.live, source.stored, source.renderer, source.declared, source.settling)
 	}
-	if source.judged != liveIsAhead {
+	if source.judged >= liveIsLatest {
 		if source.replaced, err = documentReplaced(ctx, source.tx, artifactID, read); err != nil || source.replaced {
 			return source, err
 		}
