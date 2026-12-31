@@ -336,6 +336,9 @@ func (s *podUpdateSeeds) open(t *testing.T, root record.Issue, claims []supervis
 		seeded = podUpdateSeedRows(t, st.Pool())
 	})
 	st := openPodUpdateStore(t, clone(t))
+	if _, err := st.Pool().Exec(t.Context(), "select setval('outbox_id_seq', 42)"); err != nil {
+		t.Fatalf("plant the clone's changed sequence: %v", err)
+	}
 	if restored := podUpdateSeedRows(t, st.Pool()); !slices.Equal(restored, seeded) {
 		t.Fatal("the pod update clone does not carry its seed's rows and sequences")
 	}
