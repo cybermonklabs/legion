@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const duplicateTitleWordsSQL = `  cross join lateral (
@@ -97,8 +98,8 @@ func duplicateUntakenIssuesSQL(candidate string) string {
 }
 
 func duplicateLatestDocumentVectorSQL(id string) string {
-	return `(select search_vector('', search_document_text(v.markdown)) from artifact_versions v
-            where v.artifact_id = ` + id + ` and v.markdown is not null order by v.number desc limit 1)`
+	return `(select search_vector('', search_document_text(` + versions.TextOf("v") + `)) from artifact_versions v
+            where v.artifact_id = ` + id + ` and ` + versions.IsDocument("v") + ` order by v.number desc limit 1)`
 }
 
 func duplicateCandidateSQL(visible, readable string) string {
@@ -224,7 +225,7 @@ func storedMarkdown(text string) string {
 	if strings.TrimSpace(text) == "" {
 		return ""
 	}
-	tree, _, err := pmdoc.ParseWritten(text, nil)
+	tree, _, _, err := pmdoc.ParseWritten(text, nil)
 	if err != nil {
 		return text
 	}

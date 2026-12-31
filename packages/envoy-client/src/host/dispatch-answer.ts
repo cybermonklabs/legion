@@ -1,13 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
 import {
+  answeredByOlderBuild,
   DISPATCH_WRITE_RETRY,
   type DispatchClientOptions,
-  DispatchNoRouteError,
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
-  isNoRoute,
   refusedForGood,
   signInNotAccepted,
   writeOutcomeUnknown,
@@ -51,7 +50,7 @@ export type DispatchAnswerEnd =
   | { readonly kind: "refused"; readonly error: DispatchServiceError };
 
 function waitCause(error: unknown): AnswerWaitCause | undefined {
-  if (isNoRoute(error) || error instanceof DispatchNoRouteError) return { kind: "older-build" };
+  if (answeredByOlderBuild(error)) return { kind: "older-build" };
   return signInNotAccepted(error) ? { kind: "sign-in", error: messageFor(error) } : undefined;
 }
 

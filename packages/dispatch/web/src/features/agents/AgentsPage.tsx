@@ -39,10 +39,12 @@ import {
   type WritePress,
 } from "../../components/focus-place";
 import { armHeldClick, heldPress } from "../../components/held-press";
+import { KeptSelection } from "../../components/KeptSelection";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
@@ -60,6 +62,7 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearanceCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -118,8 +121,13 @@ import { compositionDelivery, useBroadcastComposition } from "./broadcast-compos
 import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
-import { KeptSelection } from "./KeptSelection";
-import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
+import {
+  AGENT_LIST_SELECTOR,
+  AGENT_ROW_SELECTOR,
+  foldToggleOf,
+  leaveAgentComposer,
+  useAgentsKeymap,
+} from "./keyboard";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
 import { BroadcastFoot } from "./ui/BroadcastFoot";
@@ -191,27 +199,6 @@ function AgentExchangeReply({
     <ReplyTurn
       at={reply.created_at}
       author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
-          }
-        >
-          <div className={textPrimaryOnCanvas}>
-            <PostBody
-              taskComments={WHOLE_TEXT}
-              deleted={postDeletion(reply)}
-              markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
-              surface="agents-row-reply"
-              tree={reply.body_tree}
-              wholeText
-            />
-          </div>
-        </QuotableText>
-      }
       delivery={
         (reply.deliveries ?? []).length === 0
           ? undefined
@@ -239,7 +226,8 @@ function AgentExchangeReply({
                 "message",
                 parent.id,
                 parent.issue_key,
-                parent.question_document
+                parent.question_document,
+                parent.author.kind
               ),
               ...(parent.issue_key === null
                 ? {}
@@ -250,7 +238,33 @@ function AgentExchangeReply({
       }
       replyDisabled={replyDisabled}
       turnID={`message:${reply.id}`}
-    />
+    >
+      <QuotableText
+        onQuote={
+          onQuoteReply === undefined || postDeletion(reply) !== null
+            ? undefined
+            : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
+        }
+      >
+        <div className={textPrimaryOnCanvas}>
+          <PostBody
+            taskComments={WHOLE_TEXT}
+            deleted={postDeletion(reply)}
+            markdown={reply.body}
+            source={textSourceOf(
+              "message",
+              reply.id,
+              reply.issue_key,
+              reply.question_document,
+              reply.author.kind
+            )}
+            surface="agents-row-reply"
+            tree={reply.body_tree}
+            wholeText
+          />
+        </div>
+      </QuotableText>
+    </ReplyTurn>
   );
 }
 
@@ -295,7 +309,8 @@ function AgentTargetedMessage({
                   "message",
                   read.message.id,
                   read.message.issue_key,
-                  read.message.question_document
+                  read.message.question_document,
+                  read.message.author.kind
                 )}
                 surface="agents-row-message"
                 tree={read.message.body_tree}
@@ -671,7 +686,10 @@ function AgentRow({
       hidden={hidden}
       tabIndex={-1}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
+      <div
+        // biome-ignore lint/plugin/literal-style: the row keeps the 6 px over and under its line that it has with a mouse; the added class only sets its lines apart by touch.
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${pressClearanceCompact}`}
+      >
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
           <input
             aria-label={`Select ${label} for broadcast`}
@@ -1039,6 +1057,7 @@ function AgentFilterBar({
     <ControlRow
       chips={chosen}
       className="mb-3"
+      keyScope="agents"
       search={{
         "data-testid": "agents-filter-search",
         label: "Search agents",
@@ -1847,10 +1866,7 @@ export function AgentsPage(): ReactNode {
       }
       ref={listRef}
     >
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          Agents
-        </h1>
+      <PageHeader title="Agents">
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
           <span>Live Envoy sessions and their Dispatch activity.</span>
           <Link className={`${linkText} ${linkHoverText}`} to="/agents/broadcasts">
@@ -1860,7 +1876,7 @@ export function AgentsPage(): ReactNode {
             Machines
           </Link>
         </p>
-      </header>
+      </PageHeader>
       {refilling ? (
         <AgentListRefilling className={`mb-3 text-sm ${textSecondaryOnCanvas}`} />
       ) : isError ? (
@@ -1910,7 +1926,7 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <KeptSelection within="[data-agents-list]">
+          <KeptSelection within={AGENT_LIST_SELECTOR}>
             <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
           </KeptSelection>
         </>

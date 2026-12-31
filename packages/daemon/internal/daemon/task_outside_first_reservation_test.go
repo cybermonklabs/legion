@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -284,7 +285,7 @@ func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, admission: admission, engine: engine,
 		dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {
@@ -333,7 +334,7 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 	switch r.Method + " " + r.URL.Path {
 	case "GET /api/v1/issues":
 		writeOutsideTaskTestJSON(t, w, []dispatch.IssueSummary{})
-	case "GET /api/v1/issues/" + custodyTestIssue + "/events":
+	case "GET /api/v2/issues/" + custodyTestIssue + "/events":
 		query := r.URL.Query()
 		after, err := strconv.Atoi(cmp.Or(query.Get("after"), "0"))
 		limit, limitErr := strconv.Atoi(cmp.Or(query.Get("limit"), "200"))
@@ -349,7 +350,7 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 			switch {
 			case requestedID != "" && requestedID != strconv.FormatInt(event.id, 10):
 				continue
-			case requestedID == "" && (seq <= after || len(page) == limit):
+			case requestedID == "" && seq <= after:
 				continue
 			}
 			payload := map[string]any{"key": custodyTestIssue, "status": event.status}
@@ -361,7 +362,7 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 				"actor": map[string]string{"kind": "user", "id": "alice"}, "payload": payload,
 			})
 		}
-		writeOutsideTaskTestJSON(t, w, page)
+		writeOutsideTaskTestJSON(t, w, dispatchtest.Page(r.URL.Query(), page))
 	case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
 		writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{
 			Issue: custodyTestIssue, Project: "LEGION", Revision: int64(len(history)), Open: true,
@@ -397,7 +398,7 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
 	var applied atomic.Int32
-	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error {
 		applied.Add(1)
 		return nil
 	})
@@ -424,8 +425,9 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	check(custodyTestIssue, 1)
 	resumed.Store(true)
 	before := sourceReads.Load()
-	if err := read(3, outsideResumeTodoEventID); err == nil || sourceReads.Load() <= before {
-		t.Fatalf("resume with the recorded outside take still held before first reservation returned %v after %d source reads, want a refusal after reading the source",
+	if err := read(3, outsideResumeTodoEventID); err == nil || err.Error() != "resume of "+custodyTestIssue+" waits for its task custody to be released" ||
+		sourceReads.Load() <= before {
+		t.Fatalf("resume with the recorded outside take still held before first reservation returned %v after %d source reads, want a custody refusal after reading the source",
 			err, sourceReads.Load()-before)
 	}
 	check(custodyTestIssue, 1)
@@ -623,7 +625,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return work.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {

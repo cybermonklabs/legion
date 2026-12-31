@@ -186,7 +186,7 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 func readDirectSendRecord[T any](ctx context.Context, read func(context.Context, string) (StoredMessage, error), subject string) (T, bool, error) {
 	var value T
 	stored, err := read(ctx, subject)
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		return value, false, nil
 	}
 	if err != nil {

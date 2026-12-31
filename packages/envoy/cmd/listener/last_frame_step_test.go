@@ -102,6 +102,12 @@ func TestACutThatFailsCostsThatEventAlone(t *testing.T) {
 	if lines := linesIn(rig.harness.logs.String(), line, map[string]any{"level": "ERROR", "session_id": payloadSession, "event_id": "41", "event_type": "comment.created"}); len(lines) != 1 {
 		t.Errorf("the listener logged %v of the failure, want one line with the event's id and type", lines)
 	}
+	worded := bytes.Replace(stored, []byte(`\"id\":41`), []byte(`\"id\":{\"text\":\"`+logTextWords+`\"}`), 1)
+	worded = bytes.Replace(worded, []byte(`\"type\":\"comment.created\"`), []byte(`\"type\":\"`+logTextWords+`\"`), 1)
+	lastFrameStep(cutFrame(frameprojects.Read(worded), failing), worded, true, payloadSession, rig.harness.config.logger)
+	if lines := linesIn(rig.harness.logs.String(), line, map[string]any{"level": "ERROR", "session_id": payloadSession, "event_id": "not-a-number", "event_type": "not-a-known-type"}); len(lines) != 1 {
+		t.Errorf("the listener logged %v of the failure of an event with text for its id and its type, want one line that names neither", lines)
+	}
 	if next := lastFrameStep(cutFrame(frameprojects.Read(data), failing), data, true, payloadSession, rig.harness.config.logger); next.action != framePass {
 		t.Errorf("the next event: action %d (%q), want it passed", next.action, next.reason)
 	}

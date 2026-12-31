@@ -9,6 +9,7 @@ import {
   type FoundRow,
   type HostRead,
   type HostRecord,
+  type HostWrite,
   projectRecords,
   type RowReference,
   sameBinding,
@@ -179,6 +180,19 @@ export function deterministicStore(seed = true) {
     },
     confirmedAt: T0,
   });
+  const append = async (
+    requested: Binding,
+    records: readonly HostRecord[]
+  ): Promise<HostWrite> => {
+    calls.push("append");
+    if (!addressed(requested) || outage === "append")
+      return { kind: "unavailable", reason: "record append not confirmed" };
+    const encoded = records.map((record) => JSON.stringify(record));
+    const projected = projectRecords(requested, [...listed(requested), ...encoded]);
+    if (projected.kind !== "found") return { kind: "unavailable", reason: "invalid record batch" };
+    raw.push(...encoded);
+    return { kind: "committed", receipt: RECEIPT };
+  };
   const open = (activeOnly = false): ConfirmedHostRecords => ({
     capability: "confirmed",
     ...reader(activeOnly),
@@ -191,24 +205,25 @@ export function deterministicStore(seed = true) {
       if (!row.confirmed) return { kind: "unavailable", reason: "row not saved" };
       return { kind: "found", value: { ...effectFor(row.row), seenAt: row.at } };
     },
-    async append(requested, records) {
-      calls.push("append");
-      if (!addressed(requested) || outage === "append")
-        return { kind: "unavailable", reason: "record append not confirmed" };
-      const encoded = records.map((record) => JSON.stringify(record));
-      const projected = projectRecords(requested, [...listed(requested), ...encoded]);
-      if (projected.kind !== "found")
-        return { kind: "unavailable", reason: "invalid record batch" };
-      raw.push(...encoded);
-      return { kind: "committed", receipt: RECEIPT };
+    append,
+    async appendIf(requested, records, may) {
+      calls.push("read");
+      const view = projectRecords(requested, listed(requested));
+      if (outage === "read" || view.kind !== "found")
+        return { kind: "unavailable", reason: "record store unavailable" };
+      return may(view.value) ? await append(requested, records) : { kind: "refused" };
     },
   });
   const openUnconfirmed = (): UnconfirmedHostRecords => ({
     capability: "unconfirmed-host",
     ...reader(false),
     async append(requested, records) {
-      const result = await open().append(requested, records);
+      const result = await append(requested, records);
       return result.kind === "unavailable" ? result : { kind: "written" };
+    },
+    async appendIf(...start) {
+      const result = await open().appendIf(...start);
+      return result.kind === "committed" ? { kind: "written" } : result;
     },
   });
   return {

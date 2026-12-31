@@ -27,10 +27,10 @@ type standInReader struct {
 }
 
 func (r *standInReader) StoredCopyAt(ctx context.Context, seq uint64, _ ...string) (bus.StoredMessage, error) {
-	return r.NextStoredMessage(ctx, "", seq)
+	return r.StoredMessageAt(ctx, "", seq)
 }
 
-func (r *standInReader) NextStoredMessage(ctx context.Context, _ string, _ uint64) (bus.StoredMessage, error) {
+func (r *standInReader) StoredMessageAt(ctx context.Context, _ string, _ uint64) (bus.StoredMessage, error) {
 	r.reads++
 	if r.stored != nil {
 		return *r.stored, nil
@@ -158,4 +158,22 @@ func cutTheDuplicateWindow(js natsgo.JetStreamContext, config natsgo.StreamConfi
 		}
 	}
 	return nil
+}
+
+func TestAStoredDuplicateRefusesForgedFrames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, subject, data string }{
+		{"agent_names_role", "notifications.agent.INFRA.ses_duplicate", `{"topic":"notifications.role.INFRA.reviewer","dedupe_key":"duplicate"}`},
+		{"team_unreadable_role", "notifications.team.a", `{"topic":"notifications.team.b","role":7,"dedupe_key":"duplicate"}`},
+		{"team_doubled_topic", "notifications.team.a", `{"topic":"notifications.team.a","Topic":"notifications.role.INFRA.reviewer","dedupe_key":"duplicate"}`},
+		{"team_doubled_dedupe_key", "notifications.team.a", `{"topic":"notifications.team.a","dedupe_key":"another","dedupe_key":"duplicate"}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reader := &standInReader{stored: &bus.StoredMessage{Subject: row.subject, Sequence: 7, Data: []byte(row.data)}}
+			held, _, err := storedCopy(t.Context(), reader, row.subject, contracts.Envelope{DedupeKey: "duplicate"}, 7)
+			if !errors.Is(err, errStoredCopyUnread) || !strings.Contains(err.Error(), "forged_topic") || held.DedupeKey != "" {
+				t.Fatalf("stored duplicate door: got %+v, %v; want errStoredCopyUnread naming forged_topic and no envelope", held, err)
+			}
+		})
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/stretchr/testify/require"
 )
@@ -29,11 +30,7 @@ func fixtureBody(t *testing.T) string {
 }
 
 func framed(body string) string {
-	var compressed bytes.Buffer
-	zw := gzip.NewWriter(&compressed)
-	_, _ = zw.Write([]byte(body))
-	_ = zw.Close()
-	return "census-gzip-base64 begin\n" + base64.StdEncoding.EncodeToString(compressed.Bytes()) + "\ncensus-gzip-base64 end lines=1\nverdict session-user FAIL\nverdict static-users FAIL\n"
+	return censusfixturetest.FramedLog(body, "FAIL")
 }
 
 func fixtureReading(t *testing.T) Reading {

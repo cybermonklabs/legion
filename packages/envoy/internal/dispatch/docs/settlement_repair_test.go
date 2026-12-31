@@ -103,8 +103,8 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 		}
 		setSettleFailures(service, room, maxSettleFailures-1)
 		go func() { _ = service.srv.Server.CloseRoom(room, true) }()
-		if !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return service.srv.GetDoc(room) != held }) {
-			t.Error("the room was never closed")
+		if err := testwait.InHelper(t.Name(), "the room to close", func() bool { return service.srv.GetDoc(room) != held }); err != nil {
+			t.Error(err)
 		}
 	}
 	waitForLandedAppends(t, service, artifactID)
@@ -423,7 +423,7 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	settled := settleUnderPause(t, service, pause, artifactID, generation)
 	service.failRoom(artifactID, errors.New("injected room failure"))
 	waitFor(t, 10*time.Second, "the failed room's eviction to retire its worker or wait for the repair's commit", func() bool {
-		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_xact_lock(%") > 0
+		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, documentRoomTransactionLockWait) > 0
 	})
 	pause.let()
 	testcleanup.Add(t, func() {
@@ -490,7 +490,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 				writeErr = crdt.ApplyUpdateV1(held, update, "peer")
 			}()
 			waitFor(t, 10*time.Second, "the second writer's commit to reach the room's persistence", func() bool {
-				return goroutinesIn("consumeSuppressedPersistence") > 0
+				return len(goroutinetest.Running("consumeSuppressedPersistence")) > 0
 			})
 			pause.let()
 			for _, step := range []struct {
@@ -604,7 +604,7 @@ func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan st
 			t.Fatal("the room's close returned without waiting for the repair's commit")
 		default:
 		}
-		waiting := closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_xact_lock(%") > 0
+		waiting := closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, documentRoomTransactionLockWait) > 0
 		return fmt.Sprintf("close waits for repair: %t", waiting), waiting
 	})
 }

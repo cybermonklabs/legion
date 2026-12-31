@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -97,7 +99,7 @@ func (w runIDWorld) searchV2(t *testing.T, query url.Values) displaymodel.Search
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/search-results?%s: status=%d body=%s", query.Encode(), response.Code, response.Body)
 	}
-	answer := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
 	if answer.Degraded != "" {
 		t.Fatalf("%v answered degraded %q, so its meaning list decides nothing", query, answer.Degraded)
 	}
@@ -816,6 +818,37 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 	})
 }
 
+func TestABareRunIDLeadsWithAnUploadedFileThatHoldsIt(t *testing.T) {
+	t.Parallel()
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	w := runIDWorld{handler: handler, names: map[string]string{}}
+	host := apitest.CreateInteractionIssue(t, handler, "FILES", "Harbour logbook", "Daily entries.").Key
+	upload := func(name, body string) {
+		id, _ := testserver.UploadFileVersion(t, handler, host, name, "text/plain", []byte(body))
+		w.names[id] = name
+	}
+	upload("holds-it.log", "The crew signed the log.\nRun "+searchedRunID+" passed.\n")
+	upload("links-to-it.log", "See https://ci.example.org?run="+searchedRunID+" for the crew's log.\n")
+	near := searchIssueMessage(t, handler, host, "alice", "The quay is quiet.")
+	w.names[near] = "meaning alone"
+	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+near, apitest.AngledVector(0.99, 2))
+	apitest.ProcessAllPending(t, database, embedder)
+
+	query := url.Values{"q": {searchedRunID}, "kind": {"issue", "document", "comment", "ask", "message"}}
+	control := w.named(w.search(t, query))
+	if at := slices.Index(control, "meaning alone"); at < 0 || slices.Index(control, "holds-it.log") <= at {
+		t.Fatalf("explicitly named kinds = %q, want meaning alone before the file that holds the number", control)
+	}
+	delete(query, "kind")
+	answer := w.search(t, query)
+	want := append([]string{"holds-it.log"}, slices.DeleteFunc(slices.Clone(control), func(name string) bool { return name == "holds-it.log" })...)
+	if got := w.named(answer); !slices.Equal(got, want) {
+		t.Errorf("results = %q, want %q", got, want)
+	}
+	requireCounts(t, answer, 3)
+}
+
 func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
@@ -1083,4 +1116,83 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 			trace.require(t, row.wants)
 		})
 	}
+}
+
+// TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem holds a search for a run id that asks for
+// the vector arms (core.MeaningVectorArmsHeader), with and without a filter, to the order such a
+// search has without them: each item that holds the number before the item that meaning alone finds.
+// Items of a private project hold the number too and stand nearer, and a reader who may not read
+// that project is answered none of them, in the results or in the counts.
+func TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem(t *testing.T) {
+	t.Parallel()
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	w := runIDWorld{names: map[string]string{}}
+	post := func(issue, name, body string) string {
+		t.Helper()
+		id := apitest.SearchComment(t, rig.Handler, issue, "alice", body)
+		w.names[id] = name
+		return id
+	}
+	embed := func(comment string, vector []float32) {
+		t.Helper()
+		apitest.EmbedWindowsAs(t, rig.Database, embedder, "comment_block", "comment/"+comment, vector)
+	}
+	open := rig.Issue(t, apitest.BrokerTestProject, "Harbour logbook", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private crew notes", nil)
+	post(open, "receipt", "The owner signed this receipt for run "+searchedRunID+" after a long night of repeated attempts at the quay.")
+	post(open, "mention", "`"+searchedRunID+"` passed: "+searchedRunID+".")
+	embed(post(open, "near", "The quay is quiet."), apitest.AngledVector(0.95, 3))
+	embed(post(hidden, "hidden mention", searchedRunID+" passed, and "+searchedRunID+" again."), apitest.AngledVector(0.99, 4))
+	embed(post(hidden, "hidden near", "The crew is asleep."), apitest.AngledVector(0.97, 5))
+	apitest.ProcessAllPending(t, rig.Database, embedder)
+	graphs(t, rig.Database)
+	rig.MakePrivate(t)
+	apitest.DrainSearchItems(t, t.Context(), rig.Database)
+
+	search := func(t *testing.T, request *http.Request) displaymodel.SearchResponse {
+		t.Helper()
+		request.Header.Set(core.MeaningVectorArmsHeader, "on")
+		response := rig.Serve(request)
+		apitest.RequireTaken(t, "search for a run id", response, http.StatusOK)
+		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+		api.ServerDetachedForTest(rig.Served).Wait()
+		shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape
+		if answer.Degraded != "" || !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+			t.Fatalf("the search ran as %q, marked %q; want the vector arms and no mark", shape, answer.Degraded)
+		}
+		return answer
+	}
+	for _, row := range []struct {
+		name   string
+		filter url.Values
+	}{
+		{name: "with no filter"},
+		{name: "in one project", filter: url.Values{"project": {apitest.BrokerTestProject}}},
+		{name: "by one author", filter: url.Values{"author": {"alice"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			query := url.Values{"q": {searchedRunID}}
+			maps.Copy(query, row.filter)
+			path := "/api/v1/search/results?" + query.Encode()
+			answer := search(t, rig.Caller.Presenting(t, http.MethodGet, path, apitest.ScopedToken, nil))
+			if got, want := w.named(answer), []string{"mention", "receipt", "near"}; !slices.Equal(got, want) {
+				t.Errorf("a reader of %s alone is answered %q, want %q", apitest.BrokerTestProject, got, want)
+			}
+			requireCounts(t, answer, 3)
+		})
+	}
+	t.Run("control: a reader of both projects finds the items of each", func(t *testing.T) {
+		request := apitest.BrokerRequest(t, http.MethodGet, "/api/v1/search/results?q="+searchedRunID, nil, "", "")
+		answer := search(t, apitest.WithPerson(request, apitest.BrokerTestPerson))
+		names := w.named(answer)
+		if len(names) != 5 {
+			t.Fatalf("results = %q, want the five comments", names)
+		}
+		holders, others := slices.Sorted(slices.Values(names[:3])), slices.Sorted(slices.Values(names[3:]))
+		if !slices.Equal(holders, []string{"hidden mention", "mention", "receipt"}) || !slices.Equal(others, []string{"hidden near", "near"}) {
+			t.Errorf("results = %q, want the three holders before the two found by meaning alone", names)
+		}
+		requireCounts(t, answer, 5)
+	})
 }

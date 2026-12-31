@@ -112,10 +112,10 @@ type indexedLink struct {
 	named     bool
 }
 
-// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links read with
-// the predicate the reconciling delete visits them by, each with the block types it points at, so
-// a plan can tell a link whose attribute now names other types, and the version its blocks stand
-// at, all in the read phase of the write that plans the indexing (PlanBlocks).
+// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links,
+// each with the block types it points at, so a plan can tell a link whose attribute now names other
+// types, and the version its blocks stand at, all in the read phase of the write that plans the
+// indexing (PlanBlocks).
 func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
 	blocks, respellable, err := storedBlocks(ctx, q, artifactID)
 	if err != nil {
@@ -383,7 +383,8 @@ type BlockIndexing struct {
 	rehomed []indexedLink
 	// copied is each surviving null-stamped link that took its newest tuple's positive
 	// publication position, which queueCopied writes into its row.
-	copied []indexedLink
+	copied  []indexedLink
+	dropped []blockPair
 	// planned is each pair's link as planBlockRefs leaves it, in the order of pairs: the
 	// created_at and source_seq queueBlockRefs writes for each row it inserts.
 	planned []indexedLink
@@ -1373,13 +1374,13 @@ type blockState struct {
 // stand, and an owner left with no block loses every window it had.
 //
 // One statement writes every window, sent with its locks before it and the delete of the owner's
-// queued windows after it, so a document of fifty windows costs one round trip, and the marker that
-// listed the owner is settled in that same round trip, an item's and a document's alike
-// (clearItemWindowsOwed, WriteDocumentWindows). The owner's slot (takeWindowSlot) goes before the
-// rows (lockWindows), the order that the embedder and the activation of search upkeep take them in.
-// These are the last statements of the transaction that sends them, and everything they write was
-// decided before the locks, so the transaction takes its transaction id here and holds it only to
-// the commit (WriteDocumentWindows, WriteItemWindows).
+// queued windows after it, once the first lock's lift has run (store.WriteBatch.Send), so a document
+// of fifty windows costs two round trips, and the marker that listed the owner is settled with the
+// write, an item's and a document's alike (clearItemWindowsOwed, WriteDocumentWindows). The owner's
+// slot (takeWindowSlot) goes before the rows (lockWindows), the order that the embedder and the
+// activation of search upkeep take them in. These are the last statements of the transaction that
+// sends them, and everything they write was decided before the locks, so the transaction takes its
+// transaction id here and holds it only to the commit (WriteDocumentWindows, WriteItemWindows).
 //
 // The state query, the stamp of what it returns and the delete are common table expressions, and
 // Postgres runs a data-modifying one exactly once and to completion whether or not the select reads
@@ -1766,8 +1767,8 @@ func (p blockPair) key() blockPairKey {
 	return blockPairKey{blockID: p.blockID, kind: p.kind, target: p.target}
 }
 
-// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs,
-// queueBlockRefs): those of the tuple kinds kinds held by the blocks blocks, which are sorted.
+// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs):
+// those of the tuple kinds kinds held by the blocks blocks, which are sorted.
 type pairScope struct {
 	kinds, blocks []string
 }
@@ -2136,6 +2137,7 @@ func BlockTargets(
 }
 
 func issueNeedTargets(ctx context.Context, q store.Queryer, actor model.Actor, issues []string, found map[string]pmdoc.BlockTarget) error {
+	defer access.Span(ctx)()
 	viewer, err := access.Resolve(ctx, q, actor)
 	if err != nil {
 		return err

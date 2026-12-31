@@ -220,6 +220,13 @@ function surfaceFor(tool: string): CommandSurface {
   return surface;
 }
 
+function fileTwin(flags: ReadonlyMap<string, FlagEntry>, field: string): string | undefined {
+  for (const [flag, entry] of flags) {
+    if (entry.field === field && entry.action === "file") return flag;
+  }
+  return undefined;
+}
+
 function fieldKinds(spec: DispatchToolSpec): ReadonlyMap<string, FieldInfo> {
   const schema = z.toJSONSchema(dispatchToolSchema(spec, realZodSchemaApi)) as JsonSchemaNode;
   const required = new Set(schema.required ?? []);
@@ -333,6 +340,7 @@ function shapeLines(node: JsonSchemaNode, indent: string): string[] {
 }
 
 function singular(field: string): string {
+  if (field === "serves") return field;
   return field.endsWith("s") ? field.slice(0, -1) : field;
 }
 
@@ -513,7 +521,7 @@ export function parseCommand(
     if (!positionalRefused) problems.push(reason);
     positionalRefused = true;
   };
-  const bareDashes = new Set<string>();
+  const stdinLiterals = new Set<string>();
   let help = false;
   let dryRun = false;
   let stdinReader: string | undefined;
@@ -585,7 +593,7 @@ export function parseCommand(
         if (sawFlag || field === undefined) {
           refusePositional(surface.positional.refusal);
         } else if (token === "-") {
-          bareDashes.add(`<${field}>`);
+          stdinLiterals.add(`<${field}>`);
           problems.push(literalDashRefusal(`<${field}>`));
         } else {
           args[field] = token;
@@ -663,13 +671,21 @@ export function parseCommand(
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
         if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
-        if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
-          bareDashes.add(flag);
+        if (info.kind === "string" && value === STDIN && !isLocalFile && !stdinLiterals.has(flag)) {
+          stdinLiterals.add(flag);
           problems.push(
             surface.positional?.literalFlags.includes(field)
               ? literalDashRefusal(flag)
               : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
           );
+        } else if (STDIN_PATHS.has(value) && !isLocalFile && !stdinLiterals.has(flag)) {
+          const twin = fileTwin(surface.flags, field);
+          if (twin !== undefined) {
+            stdinLiterals.add(flag);
+            problems.push(
+              `${flag} ${value} sends the text "${value}", not what stdin holds. ${twin} - reads ${flag} from stdin.`
+            );
+          }
         }
         break;
       }
@@ -736,7 +752,7 @@ export function parseCommand(
   }
   if (help) return { kind: "help", tool };
   if (problems.length > 0) {
-    return problems.length === bareDashes.size
+    return problems.length === stdinLiterals.size
       ? { kind: "refused", tool, problems, aboutAFlag: false }
       : { kind: "refused", tool, problems };
   }

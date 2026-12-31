@@ -13,6 +13,7 @@ import {
   encodeRecords,
   type HostRecord,
   hostRecord,
+  InvalidRecordError,
   type PersonRowAttribution,
   projectRecords,
   receiptCoversRow,
@@ -40,6 +41,13 @@ describe("a new record", () => {
     const made = (id?: string) => hostRecord(BINDING, "completion", passedOver, T0, id);
     expect(made("done")).toEqual(completion(PERSON, outcome, "done"));
     expect(made().id).not.toBe(made().id);
+  });
+
+  test("is not made where its schema refuses it", () => {
+    const follows = (topic: string) => () =>
+      hostRecord(BINDING, "follow-change", { operation: "replace", topics: [topic] }, T0);
+    expect(follows("notifications.team.alpha")).not.toThrow();
+    expect(follows("")).toThrow(InvalidRecordError);
   });
 
   test("lets a build that does not know its kind pass over it only where nothing is lost by that", () => {
