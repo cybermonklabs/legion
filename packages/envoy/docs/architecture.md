@@ -4386,7 +4386,9 @@ After a lost answer a session can have a mention that its attempt does not name 
 The mention's intent keeps that cause in `last_error` however it ends, beside what its attempt says of the end (`lastingError`), unless the role service itself says how the post ended (`ended`).
 The cause also stays in the row while a later try is on its way, since a batch can decide another copy of the comment meanwhile (`stampTry`).
 Where no earlier answer was lost, a try that is on its way has no cause in its row, and neither has one that Dispatch stopped before its record: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
+A read at `listener` that then finds nobody is written on the attempt, and with it the cause of such a stopped try: beside that read, the row would say that nothing was sent (`RecordCommentIntentResolution`).
 Each other copy of that comment therefore goes out under the mention's key, to whichever session it is bound: a session that has the mention drops the copy, and one that has not gets it once (`decideRoleIntentCopy`, `decidePostIntentCopy`).
+At `service` the copy for the session that holds the role waits while an attempt of the role is pending, whomever that attempt names, since the role service takes the next try to that session (`copyWaitsForIntentAttempt`).
 That holds for a mention of the copy's own event alone, since an edit's copy has another text.
 While the role service keeps a mention, the session that holds the role and takes its mode gets no copy of its own, since the mention comes to it (`keptMentionComesTo`).
 The copy for the issue's role still goes, under its own key: that session may never be back, and kept mail has an order within one role alone.

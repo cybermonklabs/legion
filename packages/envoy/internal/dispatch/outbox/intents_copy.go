@@ -38,9 +38,9 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 //   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
 //     (the session already got the comment through the mention);
 //   - if one of them is still pending for sessionID and the relay's to send before this copy
-//     (copyWaitsForIntentAttempt) - an attempt naming it, or an unpinned attempt of a role target
-//     this session may hold - returns errIntentCopyWaits, so the copy waits for the mention's
-//     outcome rather than going under the event's own key;
+//     (copyWaitsForIntentAttempt) - an attempt naming it, or one of a role that this session may
+//     hold, where it names nobody or goes through the role service - returns errIntentCopyWaits, so
+//     the copy waits for the mention's outcome rather than going under the event's own key;
 //   - if an attempt of a role's mention of this event (ofEventSQL) had a try whose answer was lost
 //     (mayHaveArrived), returns that mention's key, whichever session the attempt names now;
 //   - if, of the attempts it read that are of this event, the newest for one of those
