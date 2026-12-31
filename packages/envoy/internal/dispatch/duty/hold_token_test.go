@@ -276,8 +276,10 @@ func TestATakeStoppedWhileItWaitsForAConnectionSendsNothing(t *testing.T) {
 	stopping, stop := context.WithCancel(context.Background())
 	defer stop()
 	waiting, answered := make(chan struct{}), make(chan error, 1)
+	// The pool reads Done once to see whether the context has ended, and again as it waits for a connection.
+	taking := testwait.WaitedOnRead(stopping, 2, func() { close(waiting) })
 	go func() {
-		_, err := duty.TryHold(testwait.WaitedOn(stopping, func() { close(waiting) }), pool, holdName, uuid.New(), tokenHoldOptions(""))
+		_, err := duty.TryHold(taking, pool, holdName, uuid.New(), tokenHoldOptions(""))
 		answered <- err
 	}()
 	testwait.Receive(t, "the take to wait for the connection", waiting)
@@ -361,6 +363,66 @@ func TestATakeWhoseAnswerIsLostAfterItsContextEndedSaysThatItsRowCanLast(t *test
 	}
 	if !strings.Contains(logs.String(), "can last until the TTL") || !strings.Contains(logs.String(), io.ErrUnexpectedEOF.Error()) {
 		t.Fatalf("no line says that the row can outlive the take, and why:\n%s", logs.String())
+	}
+}
+
+type stoppedOnAnswer struct {
+	duty.Holds
+	stop context.CancelFunc
+}
+
+func (s stoppedOnAnswer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return stoppingRow{s.Holds.QueryRow(ctx, sql, args...), s.stop}
+}
+
+type stoppingRow struct {
+	pgx.Row
+	stop context.CancelFunc
+}
+
+func (s stoppingRow) Scan(dest ...any) error {
+	defer s.stop()
+	return s.Row.Scan(dest...)
+}
+
+func TestAGiveBackWithNoAnswerEndsAtItsBoundAndSaysThatItsRowCanLast(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, giveBack string
+		compareToken   bool
+	}{{"release", duty.ReleaseHold, false}, {"lapse", duty.LapseHold, true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			db := newLateStatement(t, database.Pool, row.giveBack)
+			var logs logtest.Buffer
+			fake := clocktest.New(tickDue)
+			opts := tokenHoldOptions("given back")
+			opts.Clock, opts.CompareToken, opts.Logger = fake, row.compareToken, slog.New(slog.NewTextHandler(&logs, nil))
+			stopping, stop := context.WithCancel(context.Background())
+			defer stop()
+			answered := make(chan error, 1)
+			go func() {
+				_, err := duty.TryHoldOn(stopping, stoppedOnAnswer{db, stop}, holdName, uuid.New(), opts)
+				answered <- err
+			}()
+			testwait.Receive(t, "the give-back to reach the wrapper", db.reached)
+			fake.AwaitArmedAt(t, "the bound of the give-back's answer", tickDue.Add(duty.TakeAnswerBound))
+			fake.Set(tickDue.Add(duty.TakeAnswerBound))
+			if err := testwait.Receive(t, "the take to answer at the give-back's bound", answered); !errors.Is(err, context.Canceled) {
+				t.Fatalf("the take answered %v, want its context's %v", err, context.Canceled)
+			}
+			if _, token, _ := holdRow(t, database.Pool); token != "given back" {
+				t.Fatalf("control: the row holds %q, want the take's, whose give-back got no answer", token)
+			}
+			if !strings.Contains(logs.String(), "can last until the TTL") {
+				t.Fatalf("no line says that the row can outlive the take:\n%s", logs.String())
+			}
+			db.letGo()
+			if err := testwait.Receive(t, "the given-up give-back to reach the database", db.landed); err != nil {
+				t.Fatalf("the late give-back: %v", err)
+			}
+		})
 	}
 }
 
