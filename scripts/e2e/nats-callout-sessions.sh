@@ -433,7 +433,7 @@ broker_env=(
   AGENT_SECRETS_MACHINE_TOKEN_FILE="$DEV_STACK_EXCHANGE_TOKEN_FILE"
 )
 if [ "$hosts" = plugins ]; then
-  printf '%s\n' 'globalThis[Symbol.for("legion.test.nats-broker-redial-wait")] = () => 250;' \
+  printf '%s\n' 'globalThis[Symbol.for("legion.test.nats-broker-redial-wait")] = (wait) => process.env.ROLE_TAKEOVER_CLIENT_LOG && wait === 1 ? 65_000 : 250;' \
     >"$stack_tmp/client-redial.js"
   broker_env+=(BUN_OPTIONS="--preload=$stack_tmp/client-redial.js")
 fi
