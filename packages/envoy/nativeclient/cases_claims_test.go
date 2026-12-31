@@ -66,7 +66,7 @@ func tenureReleased(t *testing.T, r *rig, role nativeclient.Role, want ...uint64
 	}
 }
 
-func tenureClaim(t *testing.T, r *rig, role nativeclient.Role, byForce bool) {
+func tenureClaim(t testing.TB, r *rig, role nativeclient.Role, byForce bool) {
 	t.Helper()
 	if err := r.Claim(role, byForce); err != nil {
 		t.Fatal(err)

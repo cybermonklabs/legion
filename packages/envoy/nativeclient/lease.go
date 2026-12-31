@@ -9,6 +9,7 @@ import (
 
 const (
 	leaseMargin    = 10 * time.Second
+	leaseSettles   = 5 * time.Second
 	leaseEndRepeat = time.Second
 	leaseWhole     = 1_000_000
 )
@@ -115,6 +116,9 @@ type leaseWord struct {
 	over   moment
 	isLost bool
 	lost   leaseLoss
+
+	isGranted bool
+	returned  moment
 }
 
 type leaseLoss struct {

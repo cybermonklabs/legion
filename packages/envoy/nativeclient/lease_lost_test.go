@@ -18,13 +18,17 @@ type lostCheck struct {
 	last                      string
 
 	top, over  uint64
-	who        lostWho
+	who, named lostWho
 	holder     lostHolder
 	keeps      bool
 	asked      int
+	settled    time.Time
 	learned    int
 	stateAsked int
 	read       int
+	heldAt     int
+	backAt     int
+	twinAt     int
 	since      time.Time
 	sinceOrder int
 	isUnheard  bool
@@ -70,6 +74,7 @@ type lostCall struct {
 	waits       bool
 	isByLast    bool
 	isOvertaken bool
+	isKept      bool
 }
 
 type lostAnswer struct {
@@ -104,7 +109,7 @@ func (l *lostCheck) tick(now time.Time) {
 func (l *lostCheck) says(now time.Time, claims, byForce bool) {
 	l.tick(now)
 	l.word, l.isOpen, l.isForce, l.isDenied, l.isTold = l.order, claims, byForce, false, false
-	l.found, l.isBlind, l.isServed, l.findsFrom = 0, false, false, l.order
+	l.found, l.isBlind, l.isServed, l.findsFrom, l.heldAt, l.backAt, l.twinAt = 0, false, false, l.order, 0, 0, 0
 	if !claims || l.last == "lost" || l.last == "pending" {
 		l.last = ""
 	}
@@ -188,7 +193,7 @@ func (l *lostCheck) answered(now time.Time, c *lostCall, a lostAnswer) {
 		till := now.Add(min(a.wait+a.wait/4, 24*time.Hour))
 		switch c.verb {
 		case "claim":
-			l.claimTill = lostMax(l.claimTill, till)
+			l.claimTill, c.waits = lostMax(l.claimTill, till), true
 		case "read":
 			l.readTill = lostMax(l.readTill, till)
 		case "release":
@@ -197,14 +202,23 @@ func (l *lostCheck) answered(now time.Time, c *lostCall, a lostAnswer) {
 		l.weighs()
 		return
 	}
-	if c.answered = true; c.verb == "claim" || c.verb == "release" {
+	switch c.answered = true; {
+	case c.verb == "claim", c.verb == "release":
 		l.moves()
+	case c.verb == "read":
+		l.settled = lostMax(l.settled, c.at)
+		if who := l.names(a); a.result != "not_allowed" && who != l.named {
+			l.named = who
+			l.moves()
+		}
 	}
 	switch {
 	case a.result == "not_allowed":
 		l.isDenied, l.isForce, l.who, l.holder, l.keeps, l.isUnheard = true, false, lostUnknown, lostHolder{}, false, false
 	case c.verb == "claim" && a.result == "held":
-		l.isServed = l.isServed || c.word == l.word
+		if l.isServed = l.isServed || c.word == l.word; c.word == l.word {
+			l.heldAt = l.order
+		}
 		if a.epoch > l.top || a.epoch == l.top && a.epoch > l.over {
 			l.top = a.epoch
 			l.learns(c, lostMe, l.me, false)
@@ -233,6 +247,13 @@ func (l *lostCheck) answered(now time.Time, c *lostCall, a lostAnswer) {
 
 func (l *lostCheck) isRefused(c *lostCall, a lostAnswer, isLast bool) {
 	who := l.names(a)
+	switch {
+	case c.word != l.word || who == lostMe:
+	case a.handedBack:
+		l.backAt = l.order
+	case who == lostTwin:
+		l.twinAt = l.order
+	}
 	if who == lostMe || !isLast {
 		return
 	}
@@ -245,6 +266,7 @@ func (l *lostCheck) isRefused(c *lostCall, a lostAnswer, isLast bool) {
 		c.isByLast = l.isPrevious(a.holder)
 		keeps = !(a.handedBack && a.isLive) && !isFirst
 	}
+	c.isKept = keeps
 	switch c.isOvertaken = c.knewTop != l.top; {
 	case c.knewTop == l.top && (a.holder == lostHolder{} || a.holder != c.knewHolder || c.order > l.asked && !(l.who == lostNobody && l.learned > c.order)):
 		l.learns(c, who, a.holder, keeps)
@@ -314,6 +336,9 @@ func (l *lostCheck) mayEnd() bool {
 	claim := l.lastClaim()
 	isAnswered := claim != nil && claim.answered || l.isServed
 	isPassed := claim != nil && claim.isHard && claim.epoch == 0 && l.read > claim.order
+	if l.isTooEarly() || l.isBack() {
+		return false
+	}
 	switch {
 	case l.who == lostUnknown:
 		return (claim == nil || isAnswered && (claim == nil || !claim.isOvertaken) || isPassed) && l.isUnheard && !l.now.Before(l.since.Add(lostPlace-lostSlack))
@@ -328,7 +353,25 @@ func (l *lostCheck) mayEnd() bool {
 	case claim != nil && claim.isHard && claim.epoch != 0:
 		return l.top > claim.epoch
 	}
-	return claim == nil || !l.now.After(l.claimTill)
+	return claim == nil || !l.isClaimOut() && !l.now.After(l.claimTill)
+}
+
+func (l *lostCheck) isTooEarly() bool {
+	claim := l.lastClaim()
+	return l.heldAt == 0 && l.isClaimOut() && !(claim != nil && claim.isKept && !claim.isOvertaken)
+}
+
+func (l *lostCheck) isBack() bool {
+	hasAskedAgain := slices.ContainsFunc(l.calls, func(c *lostCall) bool {
+		return c.verb == "read" && c.order > l.twinAt && !l.now.Before(c.at.Add(lostPlace-lostSlack))
+	})
+	return l.asked < l.backAt || l.asked < l.twinAt && !hasAskedAgain
+}
+
+func (l *lostCheck) isClaimOut() bool {
+	return slices.ContainsFunc(l.calls, func(c *lostCall) bool {
+		return c.verb == "claim" && c.word == l.word && !c.answered && !c.waits && l.settled.Before(c.at.Add(lostPlace)) && (!c.isHard || c.epoch == 0 && l.read < c.order)
+	})
 }
 
 func lostMax(a, b time.Time) time.Time {
@@ -352,7 +395,7 @@ func (l *lostCheck) hears(now time.Time, word string) {
 		l.last = word
 	case "lost":
 		l.last, l.isTold = word, true
-		if l.isOpen && !l.isEnding && last == "pending" && !l.mayEnd() {
+		if l.isOpen && !l.isEnding && (last == "pending" && !l.mayEnd() || last == "" && l.isTooEarly()) {
 			l.isOpen, l.wrong = false, append(l.wrong, lostAtOnce)
 			return
 		}
