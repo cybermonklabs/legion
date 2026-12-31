@@ -235,7 +235,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 	ctx := t.Context()
 	rig := newReleaseDeliveryRig(t)
 	rig.runner.taskStore = rig.st
-	keys := []string{"LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212", "LEGION-213", "LEGION-214"}
+	keys := []string{"LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212", "LEGION-213", "LEGION-214", "LEGION-215"}
 	board := releaseBootDispatch{
 		bootClaimDispatch: &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, shown: map[string]dispatch.Issue{}},
 		work:              map[string]dispatch.WorkflowSnapshot{},
@@ -258,6 +258,11 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 		board.shown[key] = dispatch.Issue{Key: key, Project: root.Project, Status: root.Status, HandedOver: true, LastSeq: 1}
 		owner := stoppedByRelease(t, claim.RoleArchitect)
 		owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, key, claim.RoleArchitect), key, key
+		if i == 7 {
+			// A person stopped the architect after its last start: the roster relaunches its task no more until an
+			// asked retry, a reopen or a new task lifts the stop.
+			owner.LastStartRow, owner.StoppedStartRow = 3, 7
+		}
 		if _, err := rig.st.PutClaim(ctx, owner); err != nil {
 			t.Fatalf("store %s as the release left it: %v", owner.Token, err)
 		}
@@ -320,7 +325,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 		}
 	}
 	wantedStarts := map[string]bool{keys[0]: false, keys[1]: true, keys[2]: true, keys[3]: false, keys[4]: false, keys[5]: true,
-		keys[6]: false}
+		keys[6]: false, keys[7]: false}
 	// The forecast resolves each ready task's worker from the attempt Dispatch opens, so no line says the start is not
 	// known.
 	unknown := ""
@@ -369,7 +374,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 			t.Fatalf("apply boot %s: %v", id, err)
 		}
 	}
-	for _, key := range []string{keys[0], keys[2], keys[3], keys[4], keys[5], keys[6]} {
+	for _, key := range []string{keys[0], keys[2], keys[3], keys[4], keys[5], keys[6], keys[7]} {
 		if starts := startRequestsOf(t, rig.pool, key); len(starts) != 0 {
 			t.Errorf("boot queued %+v for %s, whose owner token belongs to task custody", starts, key)
 		}
