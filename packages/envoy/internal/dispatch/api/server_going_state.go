@@ -17,9 +17,6 @@ func registerGoingState(s *server, routes []core.ApiRoute) {
 	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
 		going, err := buildGoingCatalogue(routes, version)
 		if err != nil {
-			// A catalogue entry naming a row this table does not hold at its version or does not
-			// class as a write, a placeholder no argument of the tool fills, or a relation named in
-			// neither edge family, is refused rather than mounted (going_catalogue.go).
 			panic("api.Register: the route table holds a row the going catalogue cannot hold: " + err.Error())
 		}
 		if version == core.ApiV2 {
@@ -30,6 +27,14 @@ func registerGoingState(s *server, routes []core.ApiRoute) {
 	}
 }
 
+func registerGoingAPI(s *server, v2Routes []core.ApiRoute) {
+	catalogue, err := buildGoingAPI(v2Routes)
+	if err != nil {
+		panic("api.Register: the route table holds a row the command bar's catalogue cannot hold: " + err.Error())
+	}
+	s.GoingAPI, s.GoingMounts = catalogue, catalogue.Mounts()
+}
+
 func registerGoingAgentReads(s *server) *http.ServeMux {
 	agentReads := http.NewServeMux()
 	s.AgentReads, s.AgentReadRoutes = agentReads, agentReads
@@ -37,8 +42,8 @@ func registerGoingAgentReads(s *server) *http.ServeMux {
 	return agentReads
 }
 
-func registerGoingAgentRead(agentReads *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
+func registerGoingAgentRead(mounts map[[2]string]bool, agentReads *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
+	if route.Method == http.MethodGet && mounts[[2]string{route.Method, route.Pattern}] {
 		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
 	}
 }
@@ -51,8 +56,11 @@ func registerGoingWrites(s *server) *http.ServeMux {
 	return goingWrites
 }
 
-func registerGoingWrite(goingWrites *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if goingWriteRoute(route.Method, route.Pattern) {
+func registerGoingWrite(mounts map[[2]string]bool, goingWrites *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
+	if route.Method == http.MethodGet {
+		return
+	}
+	if mounts[[2]string{route.Method, route.Pattern}] {
 		goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
 	}
 }

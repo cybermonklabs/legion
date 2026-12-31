@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -17,6 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"live session, an unresponsive one last seen 20 minutes ago or less (or never dated), or a person, whose " +
 			"claim has no session to end; force true takes it anyway, which needs a credential holding the person scope " +
 			"(403 OAUTH_SCOPE_REQUIRED otherwise). 409 ISSUE_CLOSED on a closed issue, 404 ISSUE_NOT_FOUND.",
+		Going:    goingapi.Declared{Kept: goingapi.KeptClaim, Auto: true},
 		Handler:  (&server{Server: s}).claimIssueV2,
 		Resource: "claim", Kind: core.KindSingletonForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: claimIssueInput{}},

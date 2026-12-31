@@ -169,5 +169,5 @@ func (s askServer) RestoreRefusal(ctx context.Context, tx pgx.Tx, askID string, 
 }
 
 func (s askServer) Advise(ctx context.Context, tx pgx.Tx, issue string, who model.Actor, askID, status string) *displaymodel.WriteAdvice {
-	return s.WriteAdvice(ctx, tx, RouteName(ctx), issue, who, adviceAsks{excluded: []string{askID}}, status, "ask.opened", true)
+	return s.WriteAdvice(ctx, tx, RouteName(ctx), issue, who, AdviceAsks{excluded: []string{askID}}, status, "ask.opened", true)
 }

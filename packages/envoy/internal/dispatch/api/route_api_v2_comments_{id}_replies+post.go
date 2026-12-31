@@ -3,14 +3,17 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/comments/{id}/replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden}, Versions: core.OnlyV2ForAPI,
+		Going: goingapi.Declared{LeftOut: "only a session of its own may reply in a comment thread"},
 		Sight: core.SightPathForAPI,
 		Description: "The mentioned session's answer to one delivery attempt of a comment, " +
 			"under a bearer credential: the session names itself in actor, and the " +

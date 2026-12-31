@@ -5,28 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type PlanBackend struct {
 	server        *Server
+	person        model.Actor
 	Q             Queryer `json:"-" dispatch:"private"`
 	viewer        model.Viewer
 	visibility    []byte
@@ -80,158 +74,26 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 	if err != nil {
 		return nil, err
 	}
-	b := &PlanBackend{server: s, Q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
+	b := &PlanBackend{server: s, person: person, Q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
 		Writer: IssueWriter{Actor: person, Credential: credential}, issues: make(map[string]model.Issue)}
-	b.Lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID}, SessionID: credential.Session,
-		Read: b.read, Document: b.documentIDs}
+	b.Lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID},
+		Read: b.read, Catalogue: &s.GoingAPI, Get: b.Get}
 	return b, nil
 }
 
+func (b *PlanBackend) Get(ctx context.Context, target string) (int, json.RawMessage, string, error) {
+	answer := b.server.ServeAgentRead(ctx, ResolvedCaller{Actor: b.person, Human: b.person.Credential == PersonCredential}, target)
+	if answer.Cut {
+		return 0, nil, "", fmt.Errorf("the read of a change's target ran past %d bytes", agentwire.CallBodyLimit)
+	}
+	return answer.Status, answer.Body, answer.ETag, nil
+}
+
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
-	var args struct {
-		Issue    string `json:"issue"`
-		Artifact string `json:"artifact"`
-		Project  string `json:"project"`
-		Ask      string `json:"ask"`
-		Release  bool   `json:"release"`
-		Priority *int   `json:"priority"`
-		Parent   string `json:"parent"`
+	if goingplan.IsCall(change.Tool) {
+		return nil
 	}
-	if err := json.Unmarshal(change.Arguments, &args); err != nil {
-		return goingplan.Refusal{Reason: "the change's arguments do not match its operation"}
-	}
-	switch change.Tool {
-	case "dispatch_issue":
-		project, err := b.project(ctx, args.Project)
-		if err != nil {
-			return err
-		}
-		if err := refuseIssueCreateWithoutScope(b.server.Deps.IssueCreateScope, b.Writer, project, false, false, false); err != nil {
-			return goingPlanPermission(err)
-		}
-		if _, err := refuseP0WithoutScope(ctx, b.Q, b.Writer, project, args.Priority, nil); err != nil {
-			return goingPlanPermission(err)
-		}
-		if args.Priority == nil && args.Parent != "" && !b.Writer.Credential.Holds(model.ScopeP0) {
-			parent, err := b.priorityParent(ctx, args.Parent, earlier)
-			if err != nil {
-				return err
-			}
-			if parent != "" {
-				_, err = refuseNewChildP0WithoutScope(ctx, b.Q, b.Writer, project, parent)
-				return goingPlanPermission(err)
-			}
-		}
-	case "dispatch_follow", "dispatch_unfollow":
-		if b.Lookups.SessionID == "" {
-			return goingplan.Refusal{Reason: "following an ask needs the caller's bound session"}
-		}
-		_, err := b.ask(ctx, args.Ask)
-		return err
-	case "dispatch_suggest", "dispatch_doc_edit":
-		issue, _, err := b.Document(ctx, args.Issue, args.Artifact)
-		if err != nil {
-			return err
-		}
-		if issue.ClosedAt != nil {
-			return goingplan.Refusal{Reason: "a closed issue's document cannot be changed"}
-		}
-	case "dispatch_issue_update", "dispatch_issue_blocker_add", "dispatch_issue_blocker_remove", "dispatch_claim":
-		issue, err := b.IssueForAPI(ctx, args.Issue)
-		if err != nil {
-			return err
-		}
-		if change.Tool == "dispatch_claim" {
-			err := b.claimPermitted(ctx, issue, args.Release)
-			if errors.Is(err, ErrHolderUnjudged) && b.Holders != nil {
-				if !slices.ContainsFunc(b.Unjudged, func(claim PlanClaim) bool { return claim.issue == issue.Key }) {
-					b.Unjudged = append(b.Unjudged, PlanClaim{issue: issue.Key, holder: *issue.Claim})
-				}
-				return nil
-			}
-			return err
-		}
-		if change.Tool == "dispatch_issue_update" && !b.Writer.Credential.Holds(model.ScopeP0) {
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(change.Arguments, &fields); err != nil {
-				return err
-			}
-			write := p0Write{priority: args.Priority}
-			_, write.namesPriority = fields["priority"]
-			_, write.namesParent = fields["parent"]
-			if args.Parent != "" {
-				parent, err := b.priorityParent(ctx, args.Parent, earlier)
-				if err != nil {
-					return err
-				}
-				if parent != "" {
-					write.parent = &parent
-				}
-			}
-			if isPriorityZero(write.priority) || write.movesOrClears() {
-				move, err := readPriorityMove(ctx, b.Q, issue.Key, write)
-				if err != nil {
-					return err
-				}
-				_, err = decidePatchP0(ctx, b.Q, b.Writer, issue.Project, issue.Key, write, issue.Priority, move)
-				return goingPlanPermission(err)
-			}
-		}
-	default:
-		return goingplan.Refusal{Reason: "the operation has no plan authority check"}
-	}
-	return nil
-}
-
-func (b *PlanBackend) priorityParent(ctx context.Context, parent string, earlier []goingplan.Row) (string, error) {
-	for _, row := range earlier {
-		if parent != fmt.Sprintf("$%d", row.Number) {
-			continue
-		}
-		var before struct {
-			Priority *int   `json:"priority"`
-			Parent   string `json:"parent"`
-		}
-		if err := json.Unmarshal(row.Arguments, &before); err != nil {
-			return "", err
-		}
-		if before.Priority != nil {
-			if isPriorityZero(before.Priority) {
-				return "", goingplan.Refusal{Reason: "moving under a new priority-zero issue needs the p0 scope"}
-			}
-			return "", nil
-		}
-		if before.Parent == "" {
-			return "", nil
-		}
-		return b.priorityParent(ctx, before.Parent, earlier[:row.Number])
-	}
-	issue, err := b.IssueForAPI(ctx, parent)
-	return issue.Key, err
-}
-
-func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, release bool) error {
-	if !release && issue.ClosedAt != nil {
-		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
-	}
-	rule := PersonRule{Forcible: !release, Override: release && b.Writer.Credential.Holds(model.ScopePerson)}
-	judge := Judgement{Holder: issue.Claim}
-	err := ClaimBlockedBy(issue.Claim, b.Writer.Actor, rule, judge, time.Now())
-	if errors.Is(err, ErrHolderUnjudged) {
-		if b.Holders == nil {
-			judge.Live, err = b.server.FetchHolderLiveness(ctx, *issue.Claim)
-		} else if held, read := b.Holders[issue.Key]; read && sameHolder(held.judged.Holder, issue.Claim) {
-			judge, err = held.judged, held.err
-		}
-		if err == nil {
-			err = ClaimBlockedBy(issue.Claim, b.Writer.Actor, rule, judge, time.Now())
-		}
-	}
-	var conflict *claimConflict
-	if errors.As(err, &conflict) {
-		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
-	}
-	return err
+	return goingplan.Refusal{Reason: "the operation has no plan authority check"}
 }
 
 func goingPlanPermission(err error) error {
@@ -243,12 +105,9 @@ func goingPlanPermission(err error) error {
 }
 
 func (b *PlanBackend) Observe(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
-	if change.Tool == "dispatch_doc_edit" || change.Tool == "dispatch_suggest" {
-		return b.observeDocument(ctx, change)
-	}
-	shown, err := goingplan.Observe(ctx, b.Lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs}, nil)
-	if err != nil {
-		return goingplan.Observation{}, err
+	shown, err := goingplan.Observe(ctx, b.Lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs})
+	if err != nil || shown.Keeps == "" {
+		return shown, err
 	}
 	if err := shown.FilterRelationships(ctx, b.VisibleIssues); err != nil {
 		return goingplan.Observation{}, err
@@ -256,117 +115,7 @@ func (b *PlanBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 	return shown, nil
 }
 
-func (b *PlanBackend) documentIDs(ctx context.Context, issue, artifact string) (string, string, error) {
-	target, document, err := b.Document(ctx, issue, artifact)
-	return target.Key, document.ID, err
-}
-
-func (b *PlanBackend) Document(ctx context.Context, issueRef, artifactRef string) (issue model.Issue, artifact model.Artifact, err error) {
-	if issueRef == "" {
-		artifact, err = LoadLiveArtifactRowByID(ctx, b.Q, artifactRef)
-		if err != nil {
-			var refused *apicode.Refused
-			if errors.As(err, &refused) || errors.Is(err, pgx.ErrNoRows) {
-				return issue, artifact, PlanTargetRefusal()
-			}
-			return issue, artifact, err
-		}
-		if artifact.IssueKey == nil {
-			return issue, artifact, PlanTargetRefusal()
-		}
-		issueRef = *artifact.IssueKey
-	}
-	issue, err = b.IssueForAPI(ctx, issueRef)
-	if err != nil {
-		return issue, artifact, err
-	}
-	if artifact.ID == "" {
-		if artifactRef == "" {
-			artifactRef = issue.PrimaryArtifactID
-		}
-		artifact, err = LiveArtifact(b.server.ReadAnchorArtifact(ctx, b.Q, IssueOwner(issue.Key), artifactRef))
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return issue, artifact, PlanTargetRefusal()
-			}
-			return issue, artifact, goingPlanPermission(err)
-		}
-	}
-	if artifact.Kind != "doc" || artifact.Retired {
-		return issue, artifact, PlanTargetRefusal()
-	}
-	return issue, artifact, nil
-}
-
-type goingDocumentBase struct {
-	Token   string `json:"token"`
-	Version int    `json:"version"`
-}
-
-func (b *PlanBackend) observeDocument(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
-	var shown goingplan.Observation
-	var args struct {
-		EditArtifactInput `dispatch:"private"`
-		Issue             string `json:"issue"`
-		Artifact          string `json:"artifact"`
-		Quote             string `json:"quote"`
-		Occurrence        *int   `json:"occurrence"`
-		ReplaceWith       string `json:"replace_with"`
-		Body              string `json:"body"`
-	}
-	if err := json.Unmarshal(change.Arguments, &args); err != nil {
-		return shown, goingplan.Refusal{Reason: "invalid document operation arguments"}
-	}
-	issue, artifact, err := b.Document(ctx, args.Issue, args.Artifact)
-	if err != nil {
-		return shown, err
-	}
-	heads, err := ReadArtifactHeads(ctx, b.Q, []string{artifact.ID})
-	if err != nil {
-		return shown, err
-	}
-	base := goingDocumentBase{Version: heads[artifact.ID].newest()}
-	if base.Version == 0 {
-		return shown, goingplan.Refusal{Reason: "the document has no version to review"}
-	}
-	var before, after string
-	summary := args.Summary
-	descriptor := "Edit " + artifact.Name + " directly"
-	if change.Tool == "dispatch_suggest" {
-		descriptor, summary = "Suggest an edit of "+artifact.Name, args.Body
-		before, after, base.Token, err = b.server.Deps.Docs.PreviewSuggestion(ctx, artifact.ID, args.Quote, args.ReplaceWith, args.Occurrence)
-	} else {
-		if args.Precondition == nil {
-			return shown, goingplan.Refusal{Reason: "a direct document edit needs a precondition"}
-		}
-		if err := replaceFieldsRefusal(args.Ops, change.Arguments); err != nil {
-			return shown, goingPlanPermission(err)
-		}
-		before, after, base.Token, err = b.server.Deps.Docs.PreviewEdit(ctx, artifact.ID, args.Ops, *args.Precondition)
-	}
-	if err != nil {
-		if docs.IsProposalRefusal(err) {
-			return shown, goingplan.Refusal{Reason: err.Error()}
-		}
-		return shown, err
-	}
-	if before == after {
-		return shown, goingplan.Refusal{Reason: "the operation does not change the document"}
-	}
-	shown.Item, shown.Issue = artifact.ID, issue.Key
-	shown.Fields = []string{string(goingtools.DocumentEdit)}
-	if issue.Claim != nil {
-		shown.Claim = &goingplan.Holder{Kind: issue.Claim.Actor.Kind, ID: issue.Claim.Actor.ID}
-	}
-	shown.Before = GoingValue(base)
-	shown.After = GoingValue(struct {
-		Title   string `json:"title"`
-		Summary string `json:"summary"`
-		Diff    string `json:"diff"`
-	}{descriptor, summary, text.UnifiedDiff(before, after)})
-	return shown, nil
-}
-func (b *PlanBackend) ReleaseForAPI(ctx context.Context, plan *goingplan.Plan) error {
+func (b *PlanBackend) Release(ctx context.Context, plan *goingplan.Plan) error {
 	for i := range plan.Rows {
 		if err := b.ReleaseRow(ctx, &plan.Rows[i]); err != nil {
 			return err
@@ -389,45 +138,6 @@ func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error 
 	return row.FilterRelationships(ctx, b.VisibleIssues)
 }
 
-func (b *PlanBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {
-	issue, err := b.IssueForAPI(ctx, opts.Issue)
-	if err != nil {
-		return nil, err
-	}
-	change, err := ParseStatusChange(StatusChangeInput{Status: opts.Status, IncludeChildren: opts.IncludeChildren,
-		UnlinkChildren: opts.UnlinkChildren})
-	if err != nil {
-		return nil, goingPlanPermission(err)
-	}
-	read, err := ReadStatusChange(ctx, b.Q, issue.Key, change)
-	if err != nil {
-		return nil, err
-	}
-	visible, err := b.VisibleIssues(ctx, read.Walked())
-	if err != nil {
-		return nil, err
-	}
-	if !visible[issue.Key] {
-		return nil, PlanTargetRefusal()
-	}
-	leftOut := read.LeftOut(func(key string) bool { return !visible[key] })
-	var steps []goingplan.StatusStep
-	for _, step := range read.Steps(change) {
-		if leftOut[step.Key] {
-			continue
-		}
-		shown := goingplan.StatusStep{Issue: step.Key}
-		if step.ParentBefore != nil && visible[*step.ParentBefore] {
-			shown.ParentBefore = *step.ParentBefore
-		}
-		if step.StatusAfter != nil {
-			shown.Status = *step.StatusAfter
-		}
-		steps = append(steps, shown)
-	}
-	return steps, nil
-}
-
 func PlanTargetRefusal() goingplan.Refusal {
 	return goingplan.Refusal{Reason: "the target does not exist or is not available to this person"}
 }
@@ -435,7 +145,7 @@ func PlanTargetRefusal() goingplan.Refusal {
 func (b *PlanBackend) read(ctx context.Context, kind, ref string) (json.RawMessage, error) {
 	switch kind {
 	case "issue":
-		issue, err := b.IssueForAPI(ctx, ref)
+		issue, err := b.Issue(ctx, ref)
 		if err != nil {
 			return nil, err
 		}
@@ -448,21 +158,6 @@ func (b *PlanBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 		return json.Marshal(struct {
 			Key string `json:"key"`
 		}{key})
-	case "ask", "ask_followers":
-		ask, err := b.ask(ctx, ref)
-		if err != nil {
-			return nil, err
-		}
-		if kind == "ask" {
-			return json.Marshal(ask)
-		}
-		followers, err := asks.FollowersUnchecked(ctx, b.Q, ask.ID)
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(struct {
-			Followers []model.AskFollower `json:"followers"`
-		}{followers})
 	default:
 		return nil, fmt.Errorf("unknown plan lookup %q", kind)
 	}
@@ -504,7 +199,7 @@ var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
 	issueRowColumnsAfterProgress + `, ` + IssueRowLinksColumn + issueRowFrom + issueRowJoins +
 	`i.key = $1 and ` + access.IssueProjectClause("i.key", "$2") + "\n\t"
 
-func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue, error) {
+func (b *PlanBackend) Issue(ctx context.Context, ref string) (model.Issue, error) {
 	if issue, ok := b.issues[ref]; ok {
 		return issue, nil
 	}
@@ -538,33 +233,4 @@ func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue,
 	}
 	b.issues[ref], b.issues[issue.Key] = issue, issue
 	return issue, nil
-}
-
-type goingPlanAsk struct {
-	ID       string  `json:"id"`
-	IssueKey *string `json:"issue_key"`
-}
-
-func (b *PlanBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error) {
-	id, whole := access.CanonicalID(ref)
-	if !whole {
-		viewer := refs.Viewer{Human: true, Session: b.Lookups.SessionID, Origins: b.server.Deps.Origins, Projects: b.viewer}
-		candidate, err := refs.ResolvePrefix(ctx, b.Q, b.Writer.Actor.Recorded(), "ask", refs.Scope{}, ref, viewer)
-		var ambiguous *refs.ErrPrefixAmbiguous
-		if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &ambiguous) {
-			return goingPlanAsk{}, PlanTargetRefusal()
-		}
-		if err != nil {
-			return goingPlanAsk{}, err
-		}
-		id = candidate.ID
-	}
-	defer AuthTimeOf(ctx).Span()()
-	var ask goingPlanAsk
-	err := b.Q.QueryRow(ctx, `select a.id::text, a.issue_key from `+askrows.Seen("$2", askrows.ID, askrows.IssueKey)+` a
-		where a.id = $1::uuid`, id, b.visibility).Scan(&ask.ID, &ask.IssueKey)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return goingPlanAsk{}, PlanTargetRefusal()
-	}
-	return ask, err
 }

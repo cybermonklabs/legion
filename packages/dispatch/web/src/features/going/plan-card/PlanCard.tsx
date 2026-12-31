@@ -1,5 +1,19 @@
 import type { UndoField } from "@legion/contracts/dispatch-api-v2";
-import { Button, Checkbox, DisclosureButton, Field, Input, Textarea } from "@legion/design/ui";
+import {
+  Button,
+  Checkbox,
+  DisclosureButton,
+  Field,
+  Icon,
+  Input,
+  Label,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  Textarea,
+} from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -40,6 +54,7 @@ import { PlainText } from "../../refs/plain-text";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AnswerBlock } from "../blocks/AnswerBlock";
 import { HISTORY_LABEL } from "../history/history-route";
+import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
 import {
   CHIP,
@@ -73,6 +88,7 @@ import {
   type RowView,
   rowView,
   type ValueChange,
+  type ValueView,
 } from "./plan-rows";
 import {
   APPROVAL_KEPT,
@@ -146,10 +162,12 @@ export interface RunModel {
   readonly writing: string | undefined;
   readonly approve: () => void;
   readonly edit: (row: number, words: string) => void;
+  readonly editValue: (row: number, name: string, value: unknown) => void;
   readonly reject: () => void;
   readonly toBox: () => void;
   readonly toggle: (row: number, tick: boolean) => void;
   readonly undoRun: () => void;
+  readonly values: ValueEdits;
 }
 
 const LEFT_OUT = /^Left out:/u;
@@ -328,18 +346,20 @@ function NewIssueFields({
 function BodyBlock({
   body,
   editable,
+  error,
   onEdit,
   readOnly,
 }: {
   readonly body: RowBody;
   readonly editable: boolean;
+  readonly error?: string;
   readonly onEdit: (words: string) => void;
   readonly readOnly: boolean;
 }): ReactNode {
   if (editable) {
     const lines = body.text.split("\n").length + Math.floor(body.text.length / 72);
     return (
-      <Field label={body.label}>
+      <Field error={error} label={body.label}>
         <Textarea
           onChange={(event) => onEdit(event.target.value)}
           readOnly={readOnly}
@@ -358,6 +378,156 @@ function BodyBlock({
         {body.text}
       </p>
     </figure>
+  );
+}
+
+function ValueLine({ value }: { readonly value: ValueView }): ReactNode {
+  if (value.before.length > 0) {
+    return (
+      <ChangeLine
+        change={{ after: value.parts, before: value.before, field: value.name, label: value.label }}
+      />
+    );
+  }
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+      <span className={textMutedOnSurfaceMuted}>{value.label}</span>
+      <span className={`min-w-0 break-words ${textPrimaryOnSurface}`}>
+        <Parts parts={value.parts} />
+      </span>
+    </span>
+  );
+}
+
+function ValueChoice({
+  onEdit,
+  readOnly,
+  value,
+}: {
+  readonly onEdit: (next: unknown) => void;
+  readonly readOnly: boolean;
+  readonly value: ValueView;
+}): ReactNode {
+  const id = useId();
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <Label htmlFor={id}>{value.label}</Label>
+      <Select<string>
+        items={value.choices.map((choice) => ({ label: choice.words, value: choice.key }))}
+        onValueChange={(key) => {
+          const picked = value.choices.find((choice) => choice.key === key);
+          if (picked !== undefined) onEdit(picked.value);
+        }}
+        readOnly={readOnly}
+        value={value.chosen ?? null}
+      >
+        <SelectTrigger id={id}>
+          <SelectValue placeholder={partsText(value.parts)} />
+          <Icon name="chevron-down" />
+        </SelectTrigger>
+        <SelectPopup align="start" aria-label={value.label}>
+          {value.choices.map((choice) => (
+            <SelectItem key={choice.key} value={choice.key}>
+              {choice.words}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    </div>
+  );
+}
+
+function ValueEditor({
+  onEdit,
+  readOnly,
+  value,
+}: {
+  readonly onEdit: (next: unknown) => void;
+  readonly readOnly: boolean;
+  readonly value: ValueView;
+}): ReactNode {
+  switch (value.input) {
+    case "check":
+      return (
+        <Checkbox
+          checked={value.now === true}
+          label={value.label}
+          onCheckedChange={(checked) => onEdit(checked)}
+          readOnly={readOnly}
+        />
+      );
+    case "choice":
+      return <ValueChoice onEdit={onEdit} readOnly={readOnly} value={value} />;
+    case "lines":
+      return (
+        <Field description="One on each line." error={value.problem} label={value.label}>
+          <Textarea
+            onChange={(event) => onEdit(event.target.value)}
+            readOnly={readOnly}
+            rows={Math.min(8, Math.max(2, value.text.split("\n").length))}
+            value={value.text}
+          />
+        </Field>
+      );
+    case "number":
+    case "text":
+      return (
+        <Field error={value.problem} label={value.label}>
+          <Input
+            inputMode={value.input === "number" ? "decimal" : undefined}
+            onChange={(event) => onEdit(event.target.value)}
+            readOnly={readOnly}
+            step={value.input === "number" ? "any" : undefined}
+            type={value.input}
+            value={value.text}
+          />
+        </Field>
+      );
+    default:
+      return (
+        <BodyBlock
+          body={{ label: value.label, text: value.text }}
+          editable={value.input === "prose"}
+          error={value.problem}
+          onEdit={onEdit}
+          readOnly={readOnly}
+        />
+      );
+  }
+}
+
+function CallValues({
+  editable,
+  onEdit,
+  readOnly,
+  values,
+}: {
+  readonly editable: boolean;
+  readonly onEdit: (name: string, next: unknown) => void;
+  readonly readOnly: boolean;
+  readonly values: readonly ValueView[];
+}): ReactNode {
+  const open = (value: ValueView) => editable && value.input !== undefined;
+  const lines = values.filter((value) => !value.prose && !open(value));
+  const blocks = values.filter((value) => value.prose || open(value));
+  return (
+    <>
+      {lines.length === 0 ? null : (
+        <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 text-xs" data-plan-values="">
+          {lines.map((value) => (
+            <ValueLine key={`${value.where}:${value.name}`} value={value} />
+          ))}
+        </div>
+      )}
+      {blocks.map((value) => (
+        <ValueEditor
+          key={`${value.where}:${value.name}`}
+          onEdit={(next) => onEdit(value.name, next)}
+          readOnly={readOnly}
+          value={open(value) ? value : { ...value, input: undefined }}
+        />
+      ))}
+    </>
   );
 }
 
@@ -416,6 +586,7 @@ type MarkKind =
   | "running"
   | "skipped"
   | "undone"
+  | "unknown"
   | "waiting";
 
 type Glyph = keyof typeof MARK_PATHS | "dash" | "spinner";
@@ -430,6 +601,7 @@ const MARKS: Readonly<
   running: { glyph: "spinner", tone: textSecondaryOnSurface, words: "Making" },
   skipped: { glyph: "dash", tone: textMutedOnSurface, words: "Skipped" },
   undone: { glyph: "undone", tone: textMutedOnSurface, words: "Undone" },
+  unknown: { glyph: "waiting", tone: inlineWarningText, words: "May have been made" },
   waiting: { glyph: "waiting", tone: textMutedOnSurface, words: "Waiting" },
 };
 
@@ -523,7 +695,7 @@ function PlanRowItem({
   readonly row: PlanRow;
   readonly running: number | undefined;
 }): ReactNode {
-  const view = rowView(row, plan, model.edits);
+  const view = rowView(row, plan, model.edits, model.values);
   const reviewing = model.phase === "review" && inReview(row);
   const reversal = reversalOf(row, plan, model.undo);
   const kind = markOf(row, model, running, reversal);
@@ -631,6 +803,14 @@ function PlanRowItem({
             readOnly={model.busy === "approve"}
           />
         )}
+        {view.values.length === 0 ? null : (
+          <CallValues
+            editable={reviewing}
+            onEdit={(name, next) => model.editValue(row.row, name, next)}
+            readOnly={model.busy === "approve"}
+            values={view.values}
+          />
+        )}
         {view.summary === undefined && view.diff.length === 0 ? null : (
           <DocumentChange view={view} />
         )}
@@ -690,7 +870,7 @@ function PlanFoot({
             refused={
               busy && model.busy !== "approve"
                 ? "Dispatch is answering."
-                : (approveHeld(rows, model.ticks, model.edits) ??
+                : (approveHeld(rows, model.ticks, model.edits, model.values) ??
                   (model.readable
                     ? undefined
                     : model.reading

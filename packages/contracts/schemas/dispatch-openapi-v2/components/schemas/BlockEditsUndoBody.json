@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "edits": {
+      "items": {
+        "$ref": "#/components/schemas/BlockEditInput"
+      },
+      "type": "array"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "edits"
+  ],
+  "type": "object"
+}

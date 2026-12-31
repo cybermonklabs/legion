@@ -126,24 +126,21 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 	}
 }
 
-func TestAToolOfARunNamesOnlyAnIssueItsPersonSees(t *testing.T) {
+func TestTheDispatchToolOfARunReadsOnlyAnIssueItsPersonSees(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue of a private project", nil)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
 	rig.MakePrivate(t)
-	asOwner := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
-		return apitest.DispatchRequest(t, rig.Handler, r.Method, r.URL.RequestURI(), nil, apitest.BrokerTestPerson).Result(), nil
-	})
 	for login, want := range map[string]int{apitest.ListedPerson: http.StatusOK, apitest.UnlistedPerson: http.StatusNotFound} {
 		run := apitest.StartCommandBarRun(t, rig.Handler, login)
 		caller, err := api.ServerGoingGrantCallerOnForTest(rig.Served, t.Context(), rig.Database.Pool, run, time.Now().Add(time.Hour), false)
 		if err != nil {
 			t.Fatalf("resolve the caller of %s's run: %v", login, err)
 		}
-		answer, err := api.ServerGoingCandidateReadForTest(rig.Served, t.Context(), asOwner, *core.ResolvedCallerActorForTest(&caller), "dispatch_read", json.RawMessage(`{"issue":"`+issue+`"}`))
-		if err != nil || answer.Status != want {
-			t.Errorf("a tool of %s's run names the issue: %d %s, %v, want %d", login, answer.Status, answer.Body, err, want)
+		answer := api.ServerServeAgentReadForTest(rig.Served, t.Context(), caller, "/api/v2/issues/"+issue)
+		if answer.Status != want {
+			t.Errorf("the dispatch tool of %s's run reads the issue: %d %s, want %d", login, answer.Status, answer.Body, want)
 		}
 	}
 }

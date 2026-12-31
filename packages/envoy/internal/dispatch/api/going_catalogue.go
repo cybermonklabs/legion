@@ -495,16 +495,6 @@ func buildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 	return catalogue, nil
 }
 
-type goingCatalogueBody struct {
-	Total   int                `json:"total"`
-	Actions []core.GoingAction `json:"actions"`
-}
-
-func (s *server) getGoingCatalogue(w http.ResponseWriter, r *http.Request) {
-	actions := s.Going.Actions()
-	core.WriteJSON(w, http.StatusOK, goingCatalogueBody{Total: len(actions), Actions: actions})
-}
-
 func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {
 	actions := make([]core.GoingActionV2, len(catalogue.ActionsForAPI))
 	for index, action := range catalogue.ActionsForAPI {
