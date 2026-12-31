@@ -204,6 +204,7 @@ func (r *isolationRig) requireIsolated(active *child, probe reportProbe, auxilia
 // watchedProcess observes one process through a process descriptor, so a reused number is never read
 // as the same process.
 type watchedProcess struct {
+	t   *testing.T
 	pid int
 	fd  int
 }
@@ -217,7 +218,7 @@ func watchProcess(t *testing.T, pid int) *watchedProcess {
 	if err != nil {
 		t.Fatalf("watch process %d: %v", pid, err)
 	}
-	w := &watchedProcess{pid: pid, fd: fd}
+	w := &watchedProcess{t: t, pid: pid, fd: fd}
 	t.Cleanup(func() {
 		_ = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
 		_ = unix.Close(fd)
@@ -225,10 +226,25 @@ func watchProcess(t *testing.T, pid int) *watchedProcess {
 	return w
 }
 
+// alive reports whether the process still runs: its descriptor is not yet readable. An interrupted
+// poll is asked again, and any other answer fails the case, so neither reads as the process's end.
 func (w *watchedProcess) alive() bool {
-	fds := []unix.PollFd{{Fd: int32(w.fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(fds, 0)
-	return err == nil && n == 0
+	w.t.Helper()
+	for {
+		fds := []unix.PollFd{{Fd: int32(w.fd), Events: unix.POLLIN}}
+		n, err := unix.Poll(fds, 0)
+		switch {
+		case errors.Is(err, unix.EINTR):
+			continue
+		case err != nil:
+			w.t.Fatalf("whether process %d still runs cannot be read: %v", w.pid, err)
+		case n == 0:
+			return true
+		case fds[0].Revents&unix.POLLIN == 0:
+			w.t.Fatalf("process %d's descriptor answered %#x, which tells neither its end nor its run", w.pid, fds[0].Revents)
+		}
+		return false
+	}
 }
 
 func requireAlive(t *testing.T, what string, w *watchedProcess) {
