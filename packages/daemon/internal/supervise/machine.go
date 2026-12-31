@@ -43,11 +43,12 @@ const (
 	StateWorking       ClaimState = "working"
 	StateIdle          ClaimState = "idle"
 	StateFailed        ClaimState = "failed"
+	StateExhausted     ClaimState = "exhausted"
 )
 
 var allStates = []ClaimState{
 	StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady,
-	StateWorking, StateIdle, StateFailed,
+	StateWorking, StateIdle, StateFailed, StateExhausted,
 }
 
 func States() []ClaimState {
@@ -442,37 +443,37 @@ type Deps struct {
 	// PodRoundWanted asks the daemon to decide the update round of the issue's pod now rather than at its next
 	// sweep: a start of the claim waits for that round, or the claim answered it. It runs on the machine, so it
 	// must not wait for the decision. Nil leaves rounds to the sweep.
-	PodRoundWanted          func(issue string)
-	HeldRefreshPending      func(context.Context, string) (bool, error)
-	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
-	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
-	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
-	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
-	PluginContract          int
-	PluginRelaunchable      bool
-	NoPluginInstall         func(c Claim) bool
-	RefreshHeld             func(ctx context.Context, c Claim, contract int, since time.Time) error
-	ProjectReleaseHolds     func() bool
-	PaneDataDirs            func(c Claim) []string
-	TaskConfirmed           func(c Claim)
-	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
-	LaunchStarted           func(c Claim) bool
-	SessionLost             func(c Claim, cause SessionLoss, detail string)
-	SessionStoreFault       func(c Claim, detail string)
-	SessionGone             func(session string)
-	RoleHolder              func(ctx context.Context, role string) (notify.Holder, error)
-	ProviderErrorRunReached func(c Claim, reason string)
-	PromptAnswersReached    func(ctx context.Context, c Claim, reason string) (bool, error)
-	ClaimWriteRefused       func(WriteRefusal)
-	Paused                  func() (int64, bool)
-	PausedController        func() (int64, bool)
-	PauseStands             func(ctx context.Context, pause int64) error
-	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
-	Worker                  func(context.Context) context.Context
-	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
-	BeforeStartCut          func(ctx context.Context, request RequestEnd)
-	BeforeProcessStart      func(ctx context.Context, c Claim)
+	PodRoundWanted           func(issue string)
+	RetireBoundReports       func(context.Context, Claim) (ReportRetirement, error)
+	ReadReportRetryStart     func(context.Context, Claim) (StartWork, error)
+	WorkingCopy              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	TreeClosable             func(ctx context.Context, c Claim) (bool, error)
+	ClaimActivity            func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	PluginContract           int
+	PluginRelaunchable       bool
+	NoPluginInstall          func(c Claim) bool
+	RefreshHeld              func(ctx context.Context, c Claim, contract int, since time.Time) error
+	ProjectReleaseHolds      func() bool
+	PaneDataDirs             func(c Claim) []string
+	TaskConfirmed            func(c Claim)
+	RecordStartFailure       func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
+	LaunchStarted            func(c Claim) bool
+	SessionLost              func(c Claim, cause SessionLoss, detail string)
+	SessionStoreFault        func(c Claim, detail string)
+	SessionGone              func(session string)
+	RoleHolder               func(ctx context.Context, role string) (notify.Holder, error)
+	ProviderErrorRunReached  func(c Claim, reason string)
+	ArchitectLaunchesFailing func(c Claim)
+	PromptAnswersReached     func(ctx context.Context, c Claim, reason string) (bool, error)
+	ClaimWriteRefused        func(WriteRefusal)
+	Paused                   func() (int64, bool)
+	PausedController         func() (int64, bool)
+	PauseStands              func(ctx context.Context, pause int64) error
+	PauseLaunchOwed          func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
+	Worker                   func(context.Context) context.Context
+	BoundWrite               func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	BeforeStartCut           func(ctx context.Context, request RequestEnd)
+	BeforeProcessStart       func(ctx context.Context, c Claim)
 	// StopRow takes an outbox row id of its own when a person or the controller stops a claim. The stop writes
 	// it as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
 	// Nil takes no row: the mark then holds back only rows up to the claim's own last start row.
@@ -1103,7 +1104,7 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 	if err := m.withheld(); err != nil {
 		return err
 	}
-	if m.claim.Locator != nil || (!m.claim.UnfinishedLaunch() && m.claim.State != StateFailed) ||
+	if m.claim.Locator != nil || (!m.claim.UnfinishedLaunch() && !IsGone(m.claim.State)) ||
 		m.claim.Generation != generation || m.claim.Token != loc.Claim {
 		return errors.New("the claim moved before its task process could be adopted")
 	}
@@ -1163,7 +1164,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	if matches != nil && !matches(m.claim) {
 		return nil
 	}
-	if m.claim.State == StateFailed || ClaimOver(&m.claim) || m.claim.UnfinishedLaunch() {
+	if IsGone(m.claim.State) || ClaimOver(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
 	}
 	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
@@ -1276,7 +1277,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
-		return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
+		return m.exhaustLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
 	}
 	if checkoutUnavailable {
 		m.claim.State = StateQueued
@@ -1339,7 +1340,7 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 		m.markObservedProcessEnd(observed)
 	}
 	m.finishTaskProcessEnd()
-	if m.claim.State == StateFailed {
+	if IsGone(m.claim.State) {
 		return m.persist(ctx)
 	}
 	return m.queueEndedTaskProcess(ctx)
@@ -2721,8 +2722,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		m.credentialSince = time.Time{}
 		m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch failed", err,
 			"generation", m.claim.Generation, "launchFailures", m.claim.Budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures)
-		if m.launchExhausted(starting, spent) {
-			return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
+		if spent {
+			return m.exhaustLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
 		}
 		if until, full := m.launchFailuresFull(); full {
 			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt))
@@ -2829,6 +2830,14 @@ func (m *Machine) promptRefused(ctx, starting context.Context, refusal error) er
 }
 
 func (m *Machine) failLaunch(ctx context.Context, err error, detail string) error {
+	return errors.Join(err, m.fail(ctx, m.launchFailureCause(err), detail))
+}
+
+func (m *Machine) exhaustLaunch(ctx context.Context, err error, detail string) error {
+	return errors.Join(err, m.exhaust(ctx, m.launchFailureCause(err), detail))
+}
+
+func (m *Machine) launchFailureCause(err error) FailureCause {
 	cause := m.claim.PendingCause
 	var moved *AssignedHeadMoved
 	switch {
@@ -2837,7 +2846,7 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 	case cause == "":
 		cause = failureCause(runtime.OutcomeLaunchFailed)
 	}
-	return errors.Join(err, m.fail(ctx, cause, detail))
+	return cause
 }
 
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
@@ -3500,7 +3509,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		m.sessionEnded(diedEnding(slices.Contains(unready, m.claim.State), m.claim.LastDeathCause))
 	}
 	if m.chargeDeath(o) {
-		return m.fail(ctx, failureCause(o), "deaths with work outstanding ran out")
+		return m.exhaust(ctx, failureCause(o), "deaths with work outstanding ran out")
 	}
 	if Charges(o) {
 		m.claim.PendingCause = ""
@@ -3516,7 +3525,7 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
 		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
-			return m.persistFailedClaim(ctx, CauseDied, "deaths with work outstanding ran out")
+			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 		}
 	}
 	return m.queueEndedTaskProcess(ctx)
@@ -3696,6 +3705,14 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 }
 
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {
+	return m.endClaim(ctx, StateFailed, cause, why)
+}
+
+func (m *Machine) exhaust(ctx context.Context, cause FailureCause, why string) error {
+	return m.endClaim(ctx, StateExhausted, cause, why)
+}
+
+func (m *Machine) endClaim(ctx context.Context, state ClaimState, cause FailureCause, why string) error {
 	why = storetext.FarSideError(why)
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, endFailed(why))
@@ -3703,20 +3720,20 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 		after.stops = []processStop{{loc: loc}}
 	}
 	m.awaitRecord(after)
-	return m.persistFailedClaim(ctx, cause, why)
+	return m.persistEndedClaim(ctx, state, cause, why)
 }
 
-func (m *Machine) persistFailedClaim(ctx context.Context, cause FailureCause, why string) error {
-	m.claim.State, m.claim.Failure = StateFailed, why
+func (m *Machine) persistEndedClaim(ctx context.Context, state ClaimState, cause FailureCause, why string) error {
+	m.claim.State, m.claim.Failure = state, why
 	m.claim.BootRelaunchOwed = false
 	m.claim.FailureCause, m.claim.FailedAt = cause, m.deps.Clock.Now()
 	m.claim.PendingCause = ""
 	m.claim.endSignOffMark()
-	m.log.Error("supervise: claim failed", "cause", string(cause), "why", why,
+	m.log.Error("supervise: claim "+string(state), "cause", string(cause), "why", why,
 		"launchFailures", m.claim.Budgets.LaunchFailures,
 		"deaths", m.claim.Budgets.Deaths, "promptFailures", m.claim.Budgets.PromptFailures,
 		"promptRetires", m.claim.Budgets.PromptRetires)
-	return m.durableWrite(ctx, StateFailed, m.persist)
+	return m.durableWrite(ctx, state, m.persist)
 }
 
 const farSideErrorInFull = "supervise: a far side's error in full; the line it is of keeps its start"
@@ -4428,7 +4445,7 @@ func HoldsCapability(state ClaimState) bool {
 
 func HoldsRole(state ClaimState) bool {
 	switch state {
-	case "", StateFailed:
+	case "", StateFailed, StateExhausted:
 		return false
 	}
 	return true
