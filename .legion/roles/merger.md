@@ -13,6 +13,12 @@
   If the rules read fails, tell the architect what the read showed and end the turn.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
+- **A base merge into an approved pull request, on every route below.**
+  After you push a merge of `main` or of a stack's lower layer, read `reviewDecision` at that head.
+  If it is `APPROVED` and the earlier approval still covers the pull request's own changes, ask no one for a new approval.
+  If you resolved a conflict by hand, give the architect the pull request and the exact head. Wait for a passing review of that resolution before you enqueue or submit the head. If the reviewer finds a defect, fix it and get the resolution checked at the next head.
+  If GitHub requires a new approval, or the pull request holds changes that the earlier review did not cover, follow the ordinary review procedure.
+
 - **Choose the route from those rules before handling an open pull request, including one from a fork.**
   If `main` requires `merge-bot`, alone or beside the merge window’s check (`Legion merge order` or `merge-window`), Dispatch’s merge bot merges: select it without looking up or contacting the train.
   Otherwise the train merges: call `envoy_role_get` with `{"role":"_.infra-7964-train"}` alone, and wait for its answer before any other call.
