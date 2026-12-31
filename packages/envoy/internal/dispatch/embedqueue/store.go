@@ -312,6 +312,13 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 			return err
 		}
 		taken := keepOnly(rows, took)
+		defer deps.unrecorded.forget(func(yield func(pendingKey) bool) {
+			for _, row := range taken {
+				if !yield(row.key()) {
+					return
+				}
+			}
+		})
 		kinds, ids, hashes := itemKeys(taken)
 		if permanent {
 			if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
@@ -368,7 +375,7 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		}
 		return nil, true
 	}
-	deps.unrecorded.forget(maps.Keys(written))
+	_ = maps.Keys(written)
 	for _, key := range dead {
 		slog.Error("dispatch embedqueue: row reached the dead-letter threshold, no further automatic retry", "kind", key.kind, "id", key.id, "confirmedFailures", retry.DeadLetterAttempts)
 	}
