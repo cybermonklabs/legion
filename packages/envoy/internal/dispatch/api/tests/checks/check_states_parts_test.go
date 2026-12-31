@@ -618,6 +618,7 @@ func TestASettleThatAnInstallRepeatsLetsWritesGoFirstOnce(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	rig := testserver.NewCheckStatesRig(t, partsBlocks("a01"))
 	another := rig.FileIssue(t, "Another issue")
+	testserver.AwaitSettledDocuments(t, rig.Database)
 	apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1))
 	requireWritesGoFirstOnce(t, rig, another, 1, 2)
 }
