@@ -31,7 +31,7 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 			rig.report(waitChild, check.Looks, "pending", "the requirement is still unobserved", nil)
 		}},
 		{name: "its checker's claim fails", ends: checkerClaimFails, told: (*waitRig).workerDied},
-		{name: "its checker's start is held", ends: checkerStartHeld, told: (*waitRig).heldNotices},
+		{name: "its checker's start is held", ends: checkerStartHeld},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,6 +51,9 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 					t.Fatalf("the notice of %s's last look that ended while parked = %q, want it to say the look starts again at the resume, not that the check closes as not run or retries at its past bound %s",
 						waitChild, told, bound)
 				}
+			}
+			if held := rig.controllerNotices(waitChild, string(record.ProductionCheckHeldNotice)); held != 0 {
+				t.Fatalf("the end of %s's last look queued %d %s controller notices, want none", waitChild, held, record.ProductionCheckHeldNotice)
 			}
 			looks := len(rig.lookStarts(waitChild))
 			rig.controllerMoves("todo", 3)
@@ -516,10 +519,4 @@ func (r *waitRig) workerDied() string {
 		return ""
 	}
 	return notices[len(notices)-1].Reason
-}
-
-func (r *waitRig) heldNotices() string {
-	r.t.Helper()
-	return strings.Join(outboxStrings(r.t, r.pool, `select payload->>'reason' from outbox where kind = 'controller_notice' and issue = $1
-		and payload->>'kind' = '`+string(record.ProductionCheckHeldNotice)+`' order by id`, waitChild), "\n")
 }
