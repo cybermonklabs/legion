@@ -1,6 +1,9 @@
 # Which tests a CI job ran
 
 On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
+When the workflow receives the repository's `BUILD_SERVICE` secret, it also runs `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test` on every pull request that is not a draft, as `.github/workflows/ci.yaml` lists them, since their inputs reach most of the repository.
+Without the secret, as on a pull request from a fork or from Dependabot, the job has no cache for those inputs and the workflow adds none of them; a change in `docs/site` still selects that package's small tests, the typecheck and the tag test among them, and the docs workflow on `main` runs the build after the merge.
+The merge bot's staging pushes do not add them.
 A build or test failure stops that job's remaining tests.
 On a split pull request, the other groups continue.
 Only tests that finish have results.
@@ -15,7 +18,8 @@ The check fails if the package list is empty or either command fails.
 Remove a label from `KNOWN_FAILURES` with its repair.
 The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
-The check reports removed or renamed tests without blocking the change.
+The check reports removed or renamed tests without blocking the change, except the two broker checks that `BROKER_LABELS` in the comparison base's `.github/scripts/ci-required.py` lists.
+The selector runs those two for changes in other packages, so removing or renaming one fails the check as a demotion does; first merge a selector that no longer names it, or get a `DEMOTION_EXCEPTIONS` entry.
 When the change selects `//:gazelle_test`, the check fails if that label is missing.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
