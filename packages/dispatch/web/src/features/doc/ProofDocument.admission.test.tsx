@@ -1618,23 +1618,25 @@ test("a pane draws neither prompt for a blocked admission and reports it to its 
 test("a pane tells its host of a busy answer until it draws the document, then says so itself", async () => {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const releaseBuild = fake.holdBuilds();
-  const reported: string[] = [];
+  let reports = 0;
   const { sync, view } = renderProofDocument({
     fake,
-    onUnavailable: (reason) => reported.push(reason),
+    onBusy: () => {
+      reports += 1;
+    },
     surface: "pane",
   });
   try {
     await sync();
     act(() => fake.callbacks[0]?.onBusy(true));
-    expect(reported).toEqual([DISPATCH_BUSY]);
+    expect(reports).toBe(1);
     expect(screen.queryByText(DISPATCH_BUSY)).not.toBeInTheDocument();
 
     releaseBuild();
     await waitFor(() => expect(fake.editors[0]?.revealed).toBe(true));
     act(() => fake.callbacks[0]?.onBusy(true));
     expect(screen.getByText(DISPATCH_BUSY)).toBeInTheDocument();
-    expect(reported).toHaveLength(1);
+    expect(reports).toBe(1);
   } finally {
     view.unmount();
   }

@@ -204,12 +204,11 @@ func (r *roomReread) perform(ctx context.Context, key roomWorkKey, work roomWork
 		service.issueOpenChanged(ctx, key.issue)
 		return
 	}
-	current := true
 	if work.behind {
 		service.noteOwnedUpdates(key.room, work.head)
-		current = service.catchUps.catchUpFor(ctx, key.room, catchUpSwept)
+		service.catchUps.catchUpFor(ctx, key.room, catchUpSwept)
 	}
-	if work.folded && current {
+	if work.folded {
 		service.reviseRoomCharge(ctx, key.room)
 	}
 	if work.removed {

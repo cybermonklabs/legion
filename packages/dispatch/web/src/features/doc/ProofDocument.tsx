@@ -92,7 +92,7 @@ import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
 import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
-import { DISPATCH_BUSY, DispatchBusy } from "./DispatchBusy";
+import { DispatchBusy } from "./DispatchBusy";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
@@ -229,6 +229,7 @@ export interface ProofDocumentProps {
   owner: MarginOwner;
   showDiff: boolean;
   onAskAnswered?: AskAnswered;
+  onBusy?(): void;
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
@@ -320,6 +321,7 @@ export function ProofDocument({
   isClosed,
   owner,
   onAskAnswered,
+  onBusy,
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
@@ -357,6 +359,8 @@ export function ProofDocument({
   onEditorConstructedRef.current = onEditorConstructed;
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
+  const onBusyRef = useRef(onBusy);
+  onBusyRef.current = onBusy;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
@@ -1058,7 +1062,7 @@ export function ProofDocument({
             onBusy: (refused) => {
               if (!mounted || currentSync !== sync) return;
               if (refused && !page && editor === undefined) {
-                onUnavailableRef.current?.(DISPATCH_BUSY);
+                onBusyRef.current?.();
                 return;
               }
               setBusy(refused);

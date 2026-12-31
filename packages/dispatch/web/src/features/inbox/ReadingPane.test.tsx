@@ -2378,6 +2378,27 @@ test("a document the editor is refused admission to leaves the column on the car
   }
 });
 
+test("a question whose document Dispatch is too busy to open keeps its card, and the next one opens its document", async () => {
+  const { opened, rerender, runtime, view } = renderPane({
+    ask: decisionAsk({ id: "ask-1" }),
+    seed: (client) => seedDocument(client, document()),
+  });
+
+  try {
+    await waitFor(() => expect(runtime.callbacks).toHaveLength(1));
+    expect(screen.queryByRole("article", { name: "Urgency: Medium" })).not.toBeInTheDocument();
+    act(() => runtime.callbacks[0]?.onBusy(true));
+    expect(screen.getByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    expect(runtime.connections[0]?.destroyed).toBe(true);
+
+    rerender(decisionAsk({ id: "ask-2" }));
+    await waitFor(() => expect(opened).toEqual(["artifact-1", "artifact-1"]));
+    expect(screen.queryByRole("article", { name: "Urgency: Medium" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a selection changed twice inside the settle opens the second document alone", async () => {
   jest.useFakeTimers();
   const { opened, rerender, runtime, view } = renderPane({

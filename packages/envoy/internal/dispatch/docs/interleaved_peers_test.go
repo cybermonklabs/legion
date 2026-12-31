@@ -296,7 +296,7 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	now.Transact(func(txn *crdt.Transaction) { nowText.Insert(txn, 0, "now", nil) })
 	integrates := crdt.EncodeStateAsUpdateV1(now, nil)
 	other := crdt.New(crdt.WithClientID(8))
-	otherText := other.GetText("b")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
 	predecessor := crdt.EncodeStateAsUpdateV1(other, nil)
 	atBase := other.StateVector()
@@ -338,11 +338,8 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	if err := crdt.ApplyUpdateV1(restarted, predecessor, nil); err != nil {
 		t.Fatalf("send the predecessor after the restart: %v", err)
 	}
-	if got := restarted.GetText(marksMapName).ToString(); got != "now" {
-		t.Fatalf("the restarted room's integrated edit = %q, want %q", got, "now")
-	}
-	if got := restarted.GetText("b").ToString(); got != "base later" {
-		t.Fatalf("the restart then predecessor holds %q, want the parked edit too", got)
+	if got, want := restarted.GetText(marksMapName).ToString(), "nowbase later"; got != want {
+		t.Fatalf("after a restart and the predecessor, the document holds %q, want %q: the edit that the room took in, and the parked one", got, want)
 	}
 	assertStoredOrder(t, service, artifactID)
 }

@@ -183,6 +183,9 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 		}
 		return
 	}
+	if stored.generation != instance.cursor.historyGeneration() || instance.cursor.heldInDocument() < stored.stamp.Version {
+		return
+	}
 	charge := foldedRoomCharge(stored.bytes+unstored, live.StructCount())
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()

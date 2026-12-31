@@ -32,12 +32,19 @@ const (
 type rowFetchGate struct {
 	mu      sync.Mutex
 	release chan struct{}
+	held    int
 }
 
 func (g *rowFetchGate) hold() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.release = make(chan struct{})
+	g.release, g.held = make(chan struct{}), 0
+}
+
+func (g *rowFetchGate) holds() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.held
 }
 
 func (g *rowFetchGate) open() {
@@ -55,6 +62,7 @@ func (g *rowFetchGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data
 	}
 	g.mu.Lock()
 	release := g.release
+	g.held++
 	g.mu.Unlock()
 	if release != nil {
 		<-release
@@ -275,8 +283,7 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 	f.gate.hold()
 	beside := readBig()
 	testwait.Eventually(t, "reads of the big rooms to hold every document-checks connection", func() bool {
-		stat, open := f.documentChecks()
-		return open && stat.AcquiredConns() == documentChecksConnections
+		return f.gate.holds() == documentChecksConnections
 	})
 	full, _ := f.documentChecks()
 	type started struct {

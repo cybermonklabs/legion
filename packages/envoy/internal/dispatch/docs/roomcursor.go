@@ -42,6 +42,7 @@ type roomLoad struct {
 	size         int
 	stored       storedLog
 	rendered     admissionRendering
+	refused      []crdt.ID
 }
 
 type loadReservation struct {
@@ -132,10 +133,21 @@ func (load *roomLoad) resolve(reservation *loadReservation, stored bool) {
 	resolveInFlight(reservation.cursor, reservation.versions, inFlightUnpublished.ifStored(stored))
 }
 
-func (load *roomLoad) start(deletes int64) *roomInstance {
+func (load *roomLoad) refuse(items []crdt.ID) *roomInstance {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	if load.instance == nil {
+		load.refused = append(load.refused, items...)
+	}
+	return load.instance
+}
+
+func (load *roomLoad) start(counted *residentLoad, clients *roomClients, deletes int64) *roomInstance {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	load.instance = &roomInstance{
+		resident:  counted,
+		clients:   weak.Make(clients),
 		hold:      roomHold{loaded: load.head},
 		cursor:    roomCursor{through: load.head, generation: load.generation, deletes: deletes},
 		committed: roomHeadWatermark{generation: load.generation, head: load.head},
@@ -181,11 +193,13 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 		value = s.beginRoomLoad(room)
 	}
 	load := value.(*roomLoad)
-	instance := load.start(deletes)
-	instance.resident, instance.clients = counted, weak.Make(clients)
+	instance := load.start(counted, clients, deletes)
 	instance.resyncs.resync = s.srv.ResyncPeer
 	listResident(&s.clients, live, clients)
 	listResident(&s.instances, live, instance)
+	for _, id := range load.refused {
+		s.refuseSuffix(instance, id.Client, id.Clock)
+	}
 	owner, record := weak.Make(s), weak.Make(load)
 	runtime.AddCleanup(live, func(struct{}) {
 		if s, l := owner.Value(), record.Value(); s != nil && l != nil {
