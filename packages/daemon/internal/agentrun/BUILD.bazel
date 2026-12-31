@@ -41,6 +41,7 @@ go_test(
         "failure_test.go",
         "kill_test.go",
         "late_test.go",
+        "new_try_count_test.go",
         "order_test.go",
         "refused_test.go",
         "restart_test.go",

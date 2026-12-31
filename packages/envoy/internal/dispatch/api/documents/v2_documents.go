@@ -149,8 +149,16 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	reads, err := s.ReadsRow(r.Context(), core.ProjectPathSessionForAPI, r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var list core.ArtifactList
 	list.Where("session_id = " + list.Argument(session))
+	if !reads {
+		list.Where("false")
+	}
 	if query.Slug != "" {
 		list.Where("slug = " + list.Argument(query.Slug))
 	}
@@ -356,44 +364,40 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
 	trees := texttrees.Wanted(r)
-	cut, atCut := asof.CutFrom(r.Context())
-	var basis core.CommentListBasis
-	var kept core.ListAnswerKey
-	if !atCut {
-		if basis, err = s.ReadCommentListBasis(r.Context(), owner); err != nil {
+	page := func() (any, error) {
+		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.CommentsAtTheCut(r.Context(), listed.Items, asof.ElementsOf("/items"), trees); err != nil {
+			return nil, err
+		}
+		reader := s.ReadDisplayTrees(r.Context(), trees)
+		reads := texttrees.ShapedComments(listed.Items, reader)
+		reader.Resolve()
+		return core.NewPage(reads, listed.Total, query), nil
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		past, err := page()
+		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-		if core.AnswerNotModified(w, r, etag) {
+		encoded, err := core.EncodeListAnswer(past)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		kept = core.ListAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
-		if s.ListAnswers.Answer(w, kept) {
-			return
-		}
-	}
-	listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
-	if err == nil {
-		_, err = s.CommentsAtTheCut(r.Context(), listed.Items, asof.ElementsOf("/items"), trees)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader := s.ReadDisplayTrees(r.Context(), trees)
-	reads := texttrees.ShapedComments(listed.Items, reader)
-	reader.Resolve()
-	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if atCut {
 		s.WritePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+	basis, err := s.ReadCommentListBasis(r.Context(), owner)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
+	s.AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, page)
 }
 
 func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -550,8 +554,8 @@ type artifactSubscribersV2Query struct {
 }
 
 func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[artifactSubscribersV2Query](r)
-	if err := query.CheckPosition(); err != nil {
+	position, err := core.V2Query[artifactSubscribersV2Query](r).Position()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -563,7 +567,7 @@ func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, query.SessionListQuery, func(row core.Subscriber) string { return row.SessionID }))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {

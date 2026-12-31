@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
@@ -436,7 +437,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	}
 	defer func() {
 		if err := form.RemoveAll(); err != nil {
-			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
+			slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
 		}
 	}()
 	body, err := decodeUploadForm(d.bodyType, form.Value)

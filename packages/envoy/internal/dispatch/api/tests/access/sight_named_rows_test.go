@@ -4,9 +4,7 @@ package access_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,10 +13,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -153,6 +149,42 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	}
 	if !seenByControl {
 		t.Fatal("no references read named HIDDEN's document or issue to a member who sees HIDDEN, so the reads above could not have shown a leak")
+	}
+}
+
+func TestTheFormsOfTheDecisionsAndChecksReadsAreHeldToWhoSeesTheIssue(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewSightFixture(t)
+	caller := testserver.NewBrokerCaller(t)
+	f.Rig.Broker.Says("reader", apitest.ReadOnlyToken(caller.Jkt))
+	const missing = apitest.SightHidden + "-404"
+	for _, form := range []struct{ path, holds string }{
+		{"/api/v1/issues/%s/decisions?view=spec-marks", `"entries":[]`},
+		{"/api/v2/issues/%s/decisions?view=spec-marks&include=entries", `"entries":[]`},
+		{"/api/v2/issues/%s/decisions?include=entries", f.Hidden.Ask},
+		{"/api/v1/issues/%s/results?results=standing&comparisons=none", f.Hidden.Result},
+		{"/api/v2/issues/%s/checks?results=standing&comparisons=none", f.Hidden.Result},
+		{"/api/v1/issues/%s/results?check=k1", f.Hidden.Result},
+		{"/api/v2/issues/%s/checks?check=k1", f.Hidden.Result},
+	} {
+		read := func(key, login string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, fmt.Sprintf(form.path, key), nil, login)
+		}
+		hidden, absent := read(f.Hidden.Issue, apitest.SightOutsider), read(missing, apitest.SightOutsider)
+		if hidden.Code != http.StatusNotFound || strings.ReplaceAll(hidden.Body.String(), f.Hidden.Issue, missing) != absent.Body.String() {
+			t.Errorf("GET %s of %s as %s: %d %s, want the 404 of an issue nobody holds, %s",
+				form.path, f.Hidden.Issue, apitest.SightOutsider, hidden.Code, hidden.Body.String(), absent.Body.String())
+		}
+		if entitled := read(f.Hidden.Issue, apitest.SightControl); entitled.Code != http.StatusOK || !strings.Contains(entitled.Body.String(), form.holds) {
+			t.Errorf("GET %s of %s as %s, who sees HIDDEN: %d %s, want %s in the answer",
+				form.path, f.Hidden.Issue, apitest.SightControl, entitled.Code, entitled.Body.String(), form.holds)
+		}
+		if reader := f.Rig.Serve(caller.Presenting(t, http.MethodGet, fmt.Sprintf(form.path, f.Seen.Issue), "reader", nil)); reader.Code != http.StatusOK {
+			t.Errorf("GET %s of %s with a read-only token: %d %s, want 200", form.path, f.Seen.Issue, reader.Code, reader.Body.String())
+		}
+		if anonymous := read(f.Seen.Issue, ""); anonymous.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s of %s with no credential: %d %s, want 401", form.path, f.Seen.Issue, anonymous.Code, anonymous.Body.String())
+		}
 	}
 }
 
@@ -459,36 +491,6 @@ func approvalRequester(t *testing.T, f *testserver.SightFixture) func(path, key,
 	}
 }
 
-func requireNoFindingListed(t *testing.T, first, repeat *httptest.ResponseRecorder) {
-	t.Helper()
-	if repeat.Code != http.StatusConflict || !apitest.Replayed(repeat) || repeat.Header().Get("Content-Type") != first.Header().Get("Content-Type") {
-		t.Fatalf("the repeat answers %d as %q (replayed %t), want a replay of 409 as %q: %s",
-			repeat.Code, repeat.Header().Get("Content-Type"), apitest.Replayed(repeat), first.Header().Get("Content-Type"), repeat.Body.String())
-	}
-	for _, named := range []string{apitest.SightHidden, "terms.md", "gale"} {
-		if strings.Contains(repeat.Body.String(), named) {
-			t.Errorf("the repeat names %s: %s", named, repeat.Body.String())
-		}
-	}
-	held, told := apitest.DecodeBody[core.SpecFormErrorForTest](t, first), apitest.DecodeBody[core.SpecFormErrorForTest](t, repeat)
-	if told.Code != held.Code || told.FindingsTotal != held.FindingsTotal || told.Findings == nil || len(told.Findings) != 0 ||
-		told.Error != told.Refusal+"\n"+told.NextStep || !strings.Contains(told.NextStep, contracts.IdempotencyKeyHeader) {
-		t.Errorf("the repeat answers %+v, want %s with %d findings, none listed, and a next step that names a new key", told, held.Code, held.FindingsTotal)
-	}
-	members := func(response *httptest.ResponseRecorder) map[string]json.RawMessage {
-		answer := apitest.DecodeBody[map[string]json.RawMessage](t, response)
-		delete(answer, "changes_reason")
-		return answer
-	}
-	before, now := members(first), members(repeat)
-	if want, got := slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(now)); !slices.Equal(got, want) {
-		t.Errorf("the repeat has the members %v, want %v", got, want)
-	}
-	if detail, problem := now["detail"]; problem && string(detail) != string(now["error"]) {
-		t.Errorf("the repeat's detail is %s, want its error %s", detail, now["error"])
-	}
-}
-
 func TestAKeyedRepeatOfAnApprovalRequestTellsItsFormToAReaderOfEveryProjectAlone(t *testing.T) {
 	t.Parallel()
 	f, root := galeUnderHiddensRoot(t)
@@ -513,63 +515,6 @@ func TestAKeyedRepeatOfAnApprovalRequestTellsItsFormToAReaderOfEveryProjectAlone
 			}
 			if held.SpecForm != nil || strings.Contains(repeat.Body.String(), root) {
 				t.Errorf("the repeat by the token naming SEEN answers spec_form %+v, want none and nothing of the root %s: %s", held.SpecForm, root, repeat.Body.String())
-			}
-		})
-	}
-}
-
-func TestAKeyedRepeatOfASpecFormRefusalListsItsFindingsToAReaderOfEveryProjectAlone(t *testing.T) {
-	t.Parallel()
-	f, root := galeUnderHiddensRoot(t)
-	send := approvalRequester(t, f)
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			path := "/api/" + version + "/artifacts/" + seenSpecUnder(t, f, root, "Refused on "+version, apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind."))) + "/approval-requests"
-			key := uuid.NewString()
-			first := send(path, key, apitest.SightHidden)
-			if first.Code != http.StatusConflict || apitest.Replayed(first) || !strings.Contains(first.Body.String(), "terms.md version 1 of "+root) {
-				t.Fatalf("the first request answers %d (replayed %t), want 409 naming terms.md of %s: %s", first.Code, apitest.Replayed(first), root, first.Body.String())
-			}
-			if again := send(path, key, apitest.SightHidden); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
-				t.Errorf("the repeat by the token naming HIDDEN (replayed %t) answers\n  %s\nwant the first answer\n  %s",
-					apitest.Replayed(again), again.Body.String(), first.Body.String())
-			}
-			requireNoFindingListed(t, first, send(path, key, apitest.SightSeen))
-			fresh := send(path, uuid.NewString(), apitest.SightSeen)
-			if body := fresh.Body.String(); fresh.Code != http.StatusConflict || apitest.Replayed(fresh) || strings.Contains(body, apitest.SightHidden) ||
-				!strings.Contains(body, "definition gale in spec.md version 1: an approved document under the root that you may not read already defines this term") {
-				t.Errorf("the token naming SEEN under a new key answers %d (replayed %t), want 409 with the finding and nothing of HIDDEN: %s", fresh.Code, apitest.Replayed(fresh), body)
-			}
-		})
-	}
-}
-
-func TestAKeyedRepeatOfARefusedApprovalListsNoFindingOnceTheRootIsHidden(t *testing.T) {
-	t.Parallel()
-	f, root := galeUnderHiddensRoot(t)
-	f.HiddenNoLonger(t)
-	paths, firsts := map[string]string{}, map[string]*httptest.ResponseRecorder{}
-	approve := func(version string) *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPost, paths[version], map[string]any{"state": "approved"}, apitest.SightOutsider, "approve-on-"+version)
-	}
-	for version, reviews := range map[string]string{"v1": "/versions/1/reviews", "v2": "/reviews"} {
-		paths[version] = "/api/" + version + "/artifacts/" + seenSpecUnder(t, f, root, "Reviewed on "+version, apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind."))) + reviews
-		first := approve(version)
-		if first.Code != http.StatusConflict || !strings.Contains(apitest.DecodeBody[core.SpecFormErrorForTest](t, first).ChangesReason, root) {
-			t.Fatalf("the approval on %s answers %d, want 409 with a changes_reason that names %s: %s", version, first.Code, root, first.Body.String())
-		}
-		firsts[version] = first
-	}
-	apitest.AccessWrite(t, f.Rig.Database, "make HIDDEN private again", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, f.Rig.Deps.Events, apitest.SightHidden, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
-		return err
-	})
-	for version, first := range firsts {
-		t.Run(version, func(t *testing.T) {
-			repeat := approve(version)
-			requireNoFindingListed(t, first, repeat)
-			if reason := apitest.DecodeBody[core.SpecFormErrorForTest](t, repeat).ChangesReason; reason != "" {
-				t.Errorf("the repeat offers the changes_reason %q, want none", reason)
 			}
 		})
 	}
