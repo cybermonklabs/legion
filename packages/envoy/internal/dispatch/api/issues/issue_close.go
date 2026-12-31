@@ -15,6 +15,8 @@ import (
 
 type issueCloseRefusalBody struct {
 	core.IssueCloseRecord `dispatch:"private"`
+	Outcome               string `json:"outcome" enum:"refused"`
+	Code                  string `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
 	Error                 string `json:"error"`
 }
 
@@ -55,8 +57,7 @@ func (s *Server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record
 	}
 	code, _ := apicode.ByName(*record.Code)
 	core.WriteBody(w, r, code, 0, func(name string) any {
-		record.Code = &name
-		return issueCloseRefusalBody{IssueCloseRecord: record, Error: record.Reason}
+		return issueCloseRefusalBody{IssueCloseRecord: record, Outcome: record.Outcome, Code: name, Error: record.Reason}
 	})
 }
 

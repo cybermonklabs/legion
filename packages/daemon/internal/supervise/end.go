@@ -39,6 +39,7 @@ func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
 
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
+	m.askEnd(askedEnd(request))
 	if endFenced(m.claim, request) || m.endNamesAnotherStart(request) {
 		return nil
 	}
@@ -179,6 +180,9 @@ func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error 
 
 func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error {
 	cause := kind.cause()
+	if asked := m.endCauseOf(kind); asked != nil {
+		m.recordEndCause(*asked)
+	}
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
 	after := m.letGo(ctx, cause)
 	if loc != nil || stops == releaseAfter {
@@ -414,6 +418,7 @@ func (m *Machine) endOverADeadProcess(ctx context.Context, kind endKind) error {
 
 func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestFreshSession)
+	m.askEnd(askedEnd(request))
 	if err := askedBy(m, "fresh session", request.By); err != nil {
 		return err
 	}

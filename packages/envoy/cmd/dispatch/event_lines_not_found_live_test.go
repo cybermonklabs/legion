@@ -27,8 +27,12 @@ func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]i
 	byKind := map[lineKind][]keptLine{}
 	for _, line := range notFoundOf(lines[:min(at, len(lines))]) {
 		kind := kindOf(line)
-		if line.fields["family"] != familyOf(kind.caller) || !slices.Contains(callers, kind.caller) {
+		removal := kind == lineKind{jobRemovalCaller, consumerNotFound}
+		if line.fields["family"] != familyOf(kind.caller) || !removal && !slices.Contains(callers, kind.caller) {
 			failures = append(failures, unknownNotFoundLine(line))
+			continue
+		}
+		if removal {
 			continue
 		}
 		byKind[kind] = append(byKind[kind], line)
@@ -187,6 +191,7 @@ func TestEachClickHouseReadAnsweredBeforeTheBoundHasOneLine(t *testing.T) {
 	answered := infoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second), required: true}
 	late := infoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second)}
 	read, unknown := notFoundLine(t, clickHouseReadCaller, consumerNotFound, 5), notFoundLine(t, "Client.OtherRead", consumerNotFound, 5)
+	removal := notFoundLine(t, jobRemovalCaller, consumerNotFound, 5)
 	for _, row := range []struct {
 		name  string
 		held  []infoRequest
@@ -200,6 +205,7 @@ func TestEachClickHouseReadAnsweredBeforeTheBoundHasOneLine(t *testing.T) {
 		{"an answer after the bound and its line", []infoRequest{late}, []keptLine{read}, nil},
 		{"a line and no answer", nil, []keptLine{read}, []string{unansweredNotFoundLine(read)}},
 		{"a line of a caller the check does not read", nil, []keptLine{unknown}, []string{unknownNotFoundLine(unknown)}},
+		{"the line of a reconcile pass that finds the older build's job consumer gone", nil, []keptLine{removal}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
