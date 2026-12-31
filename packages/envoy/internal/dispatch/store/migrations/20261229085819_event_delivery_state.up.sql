@@ -156,7 +156,6 @@ begin
     elsif (select max(id) from public.events) is not null then
         return null;
     end if;
-    update public.event_delivery_rollout set cursor_id = 0, through_id = 0 where one and not seeded;
     return null;
 end
 $$;
