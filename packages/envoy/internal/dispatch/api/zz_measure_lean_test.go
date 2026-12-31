@@ -15,10 +15,11 @@ import (
 )
 
 func init() {
-	leanSummary = func(s *server, issue string) http.HandlerFunc {
+	leanSummary = func(s *server) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			issue := r.URL.Query().Get("issue")
 			ctx := r.Context()
-			who, err := s.graphReader(ctx, model.Actor{Kind: "user", ID: "alice"})
+			who, err := s.graphReader(ctx, model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: model.Scopes}})
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return

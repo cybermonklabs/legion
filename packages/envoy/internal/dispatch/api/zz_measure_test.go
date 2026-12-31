@@ -31,7 +31,7 @@ import (
 
 const measuredHub = "MEASURED HUB"
 
-var leanSummary func(s *server, issue string) http.HandlerFunc
+var leanSummary func(s *server) http.HandlerFunc
 
 func measuredStore(t *testing.T) *store.Store {
 	t.Helper()
@@ -202,14 +202,13 @@ func TestMeasure(t *testing.T) {
 			}
 		})
 	}
-	issue := strings.TrimSpace(string(hub))
 	serve := func(on *store.Store) http.Handler {
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: on, settle: 24 * time.Hour})
 		served.referencesBound = 5 * time.Minute
 		if leanSummary == nil {
 			return handler
 		}
-		lean := leanSummary(served, issue)
+		lean := leanSummary(served)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/lean" {
 				lean(w, r)
@@ -219,6 +218,14 @@ func TestMeasure(t *testing.T) {
 		})
 	}
 	plain, watched := serve(database), serve(explained)
+	usual := measuredPick(t, database, `select issue_key from comments where issue_key is not null group by issue_key order by abs(count(*) - 20), issue_key limit 1`)[0]
+	for _, issue := range []string{strings.TrimSpace(string(hub)), usual} {
+		t.Logf("issue %s", issue)
+		measureIssue(t, plain, watched, times, issue, issue != usual, runs)
+	}
+}
+
+func measureIssue(t *testing.T, plain, watched http.Handler, times *statementTimes, issue string, isHub bool, runs int) {
 	v1, v2 := "/api/v1/issues/"+issue+"/references", "/api/v2/issues/"+issue+"/references"
 	for _, form := range []struct{ name, target string }{
 		{"whole read, latest versions (dispatch read today)", v1 + "?versions=latest"},
@@ -232,9 +239,9 @@ func TestMeasure(t *testing.T) {
 		{"v2 members, 50 at 0", v2 + "?relation=members&limit=50"},
 		{"summary", v1 + "?versions=latest&form=summary"},
 		{"newest mentions in, 200 at 0", v1 + "?versions=latest&direction=in&kind_class=mentions&order=newest&limit=200"},
-		{"summary-lean prototype", "/lean"},
+		{"summary-lean prototype", "/lean?issue=" + issue},
 	} {
-		if form.target == "/lean" && leanSummary == nil {
+		if strings.HasPrefix(form.target, "/lean") && leanSummary == nil {
 			continue
 		}
 		if strings.Contains(form.target, "form=") || strings.Contains(form.target, "kind_class=") {
@@ -281,10 +288,10 @@ func TestMeasure(t *testing.T) {
 			names = append(names, name)
 		}
 		slices.SortFunc(names, func(left, right string) int { return int(parts[right]*1000) - int(parts[left]*1000) })
-		for _, name := range names[:min(6, len(names))] {
+		for _, name := range names[:min(5, len(names))] {
 			t.Logf("    part %8.1f ms  %s", parts[name], name)
 		}
-		if strings.HasPrefix(form.name, "summary") || strings.HasPrefix(form.name, "counts") {
+		if isHub && (strings.HasPrefix(form.name, "summary") || strings.HasPrefix(form.name, "counts")) {
 			path := os.Getenv("MEASURE_OUT") + "-" + strings.NewReplacer("=", "-", " ", "-").Replace(form.name)
 			if err := os.WriteFile(path+".json", response.Body.Bytes(), 0o644); err != nil {
 				t.Fatal(err)
