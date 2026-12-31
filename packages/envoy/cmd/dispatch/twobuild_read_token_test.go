@@ -42,13 +42,13 @@ func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
 		Scopes []string `json:"scopes"`
 	}
 	var ownWhoami whoamiScopes
-	own := current.send(t, http.MethodGet, "/api/v1/whoami", "", bearer)
+	own := current.send(t, http.MethodGet, "/api/v2/me", "", bearer)
 	if own.status != http.StatusOK || json.Unmarshal(own.body, &ownWhoami) != nil || !slices.Contains(ownWhoami.Scopes, model.ScopeRead) {
 		t.Fatalf("the %s's whoami of its own read-only token: %s, want 200 naming read", builds.currentName(), own)
 	}
 
 	const comment = "Written under a read-only token through the previous build."
-	asked := previous.send(t, http.MethodGet, "/api/v1/whoami", "", bearer)
+	asked := previous.send(t, http.MethodGet, "/api/v2/me", "", bearer)
 	read := previous.send(t, http.MethodGet, "/api/v1/issues/"+issue, "", bearer)
 	write := previous.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", jsonBody(t, map[string]any{
 		"body": comment, "actor": map[string]string{"kind": "session", "id": "twobuild-reader"},

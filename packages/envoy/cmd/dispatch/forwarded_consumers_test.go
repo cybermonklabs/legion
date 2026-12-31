@@ -27,7 +27,7 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 	t.Run("the previous-token line's address", func(t *testing.T) {
 		before := len(logtest.JSONLines(t, rig.logged.String()))
 		if response := whoamiThrough(proxiedClient, "Bearer old-token"); !answersSharedToken(response) {
-			t.Fatalf("GET /api/v1/whoami with the previous shared token answered %d %s, want 200 naming the shared token", response.Code, response.Body.String())
+			t.Fatalf("GET /api/v2/me with the previous shared token answered %d %s, want 200 naming the shared token", response.Code, response.Body.String())
 		}
 		const message = "dispatch: request authenticated with a previous shared agent token"
 		line, found := logtest.LineWhere(logtest.JSONLines(t, rig.logged.String())[before:], func(line map[string]any) bool { return line["msg"] == message })

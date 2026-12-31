@@ -202,7 +202,7 @@ test("a person's read trade signs its DPoP proof with the box key, sends a DPoP-
   expect(client.key.publicJwk).toEqual(holderJwk);
   const proof = await client.key.proof({
     method: "GET",
-    url: "http://dispatch.test/api/v1/whoami",
+    url: "http://dispatch.test/api/v2/me",
     accessToken: token.accessToken,
   });
   const header = JSON.parse(Buffer.from(proof.split(".")[0] ?? "", "base64url").toString("utf8"));

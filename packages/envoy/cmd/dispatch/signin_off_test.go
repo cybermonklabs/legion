@@ -19,7 +19,7 @@ func TestABootWithNoSignInServesAgentsAndRefusesBrowserSignIn(t *testing.T) {
 
 	handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
 	if response := whoamiAs(handler, "agent-token", ""); !answersSharedToken(response) {
-		t.Errorf("GET /api/v1/whoami with the agent token answered %d %s, want 200 naming an agent", response.Code, response.Body.String())
+		t.Errorf("GET /api/v2/me with the agent token answered %d %s, want 200 naming an agent", response.Code, response.Body.String())
 	}
 
 	signIn := httptest.NewRecorder()
@@ -43,10 +43,10 @@ func TestABootWithNoSignInRefusesACookieIssuedWhileSignInWasOn(t *testing.T) {
 	}
 
 	handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
-	request := signedIn(t, httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil), "someone@example.com")
+	request := signedIn(t, httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v2/me", nil), "someone@example.com")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusUnauthorized || errorCode(response) != "NO_IDENTITY" {
-		t.Errorf("GET /api/v1/whoami with a cookie signed by the deployment's own key answered %d %s, want 401 NO_IDENTITY", response.Code, response.Body.String())
+		t.Errorf("GET /api/v2/me with a cookie signed by the deployment's own key answered %d %s, want 401 NO_IDENTITY", response.Code, response.Body.String())
 	}
 }

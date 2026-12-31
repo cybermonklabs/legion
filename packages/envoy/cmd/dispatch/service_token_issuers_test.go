@@ -105,7 +105,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 	whoami := func(t *testing.T, settings map[string]string, token string) (int, string) {
 		t.Helper()
 		boot := resolveWith(t, settings)
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 		request.Header.Set("Authorization", "Bearer "+token)
 		response := httptest.NewRecorder()
 		routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}).ServeHTTP(response, request)
@@ -115,13 +115,13 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		settings := map[string]string{"DISPATCH_OIDC_ISSUER": "cipher=" + cipher.URL() + ",dispatch=" + dispatch.URL(), "DISPATCH_OIDC_AUDIENCE": audience}
 		for name, token := range map[string]string{"the cipher cluster's": fromCipher, "the dispatch cluster's": fromDispatch} {
 			if status, code := whoami(t, settings, token); status != http.StatusUnauthorized || code != "UNAUTHORIZED" {
-				t.Errorf("GET /api/v1/whoami with %s token answered %d %s, want 401 UNAUTHORIZED", name, status, code)
+				t.Errorf("GET /api/v2/me with %s token answered %d %s, want 401 UNAUTHORIZED", name, status, code)
 			}
 		}
 	})
 	t.Run("the control: one bare issuer URL and no list", func(t *testing.T) {
 		if status, code := whoami(t, map[string]string{"DISPATCH_OIDC_ISSUER": cipher.URL(), "DISPATCH_OIDC_AUDIENCE": audience}, fromCipher); status != http.StatusOK {
-			t.Errorf("GET /api/v1/whoami answered %d %s, want 200, the unscoped caller of one issuer", status, code)
+			t.Errorf("GET /api/v2/me answered %d %s, want 200, the unscoped caller of one issuer", status, code)
 		}
 	})
 }

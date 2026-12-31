@@ -44,8 +44,7 @@ type refsCensusCandidate struct {
 
 type refsCensusReader struct {
 	Kind         string   `json:"kind"`
-	Login        string   `json:"login,omitempty"`
-	Owner        string   `json:"owner,omitempty"`
+	Person       string   `json:"person,omitempty"`
 	Service      string   `json:"service,omitempty"`
 	Session      string   `json:"session,omitempty"`
 	Project      string   `json:"project,omitempty"`
@@ -350,7 +349,7 @@ func (c *refsCensusClient) edges(ctx context.Context, address string, statuses m
 
 func (c *refsCensusClient) ordinary(ctx context.Context, draws []refsCensusDraw, n int) (censusDistribution, refsCensusReport, error) {
 	report := refsCensusReport{Reads: make(map[string]map[string]int, len(draws))}
-	status, err := c.get(ctx, "/api/v1/whoami", "", &report.Reader)
+	status, err := c.get(ctx, "/api/v2/me", "", &report.Reader)
 	if err != nil {
 		return censusDistribution{}, report, fmt.Errorf("ordinary references census incomplete: read whoami: %w", err)
 	}

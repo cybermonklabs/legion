@@ -106,28 +106,28 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 	}); status != http.StatusServiceUnavailable || errorCodeOf(answer) != "SIGNIN_UNAVAILABLE" {
 		t.Fatalf("/auth/whoami past the hour while the token endpoint answers 503: %d %s, want 503 SIGNIN_UNAVAILABLE", status, answer)
 	}
-	if answer, status := cookieGet(t, process, "/api/v1/whoami", session); status != http.StatusServiceUnavailable || errorCodeOf(answer) != "SIGNIN_UNAVAILABLE" {
-		t.Fatalf("/api/v1/whoami past the hour while the token endpoint answers 503: %d %s, want 503 SIGNIN_UNAVAILABLE", status, answer)
+	if answer, status := cookieGet(t, process, "/api/v2/me", session); status != http.StatusServiceUnavailable || errorCodeOf(answer) != "SIGNIN_UNAVAILABLE" {
+		t.Fatalf("/api/v2/me past the hour while the token endpoint answers 503: %d %s, want 503 SIGNIN_UNAVAILABLE", status, answer)
 	}
 	signInIssuer.FailToken(0, "")
 	if answer, status := whoami(t, process, session); status != http.StatusOK || !strings.Contains(answer, cookiePerson) {
 		t.Fatalf("/auth/whoami with the same cookie once the issuer answers: %d %s, want 200 naming %s", status, answer, cookiePerson)
 	}
-	if answer, status := cookieGet(t, process, "/api/v1/whoami", session); status != http.StatusOK || !strings.Contains(answer, cookiePerson) {
-		t.Fatalf("/api/v1/whoami with the same cookie once the issuer answers: %d %s, want 200 naming %s", status, answer, cookiePerson)
+	if answer, status := cookieGet(t, process, "/api/v2/me", session); status != http.StatusOK || !strings.Contains(answer, cookiePerson) {
+		t.Fatalf("/api/v2/me with the same cookie once the issuer answers: %d %s, want 200 naming %s", status, answer, cookiePerson)
 	}
 }
 
 func bearerWhoami(t *testing.T, p *dispatchProcess, token string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url("/api/v1/whoami"), nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url("/api/v2/me"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		t.Fatalf("GET /api/v1/whoami: %v", err)
+		t.Fatalf("GET /api/v2/me: %v", err)
 	}
 	defer response.Body.Close()
 	body, _ := io.ReadAll(response.Body)

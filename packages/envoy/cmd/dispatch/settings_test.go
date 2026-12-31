@@ -817,7 +817,7 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 }
 
 func whoamiAs(handler http.Handler, token, forwardedFor string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	if forwardedFor != "" {
 		request.Header.Set("X-Forwarded-For", forwardedFor)
@@ -829,11 +829,11 @@ func whoamiAs(handler http.Handler, token, forwardedFor string) *httptest.Respon
 
 func answersSharedToken(response *httptest.ResponseRecorder) bool {
 	var caller struct {
-		Kind  string  `json:"kind"`
-		Owner *string `json:"owner"`
+		Kind   string  `json:"kind"`
+		Person *string `json:"person"`
 	}
 	return response.Code == http.StatusOK && json.Unmarshal(response.Body.Bytes(), &caller) == nil &&
-		caller.Kind == "agent" && caller.Owner == nil
+		caller.Kind == "agent" && caller.Person == nil
 }
 
 func sharedAgentTokenListReachesTheAPI(t *testing.T) {
@@ -857,11 +857,11 @@ func sharedAgentTokenListReachesTheAPI(t *testing.T) {
 
 	for _, token := range []string{"new-token", "old-token"} {
 		if response := whoamiAs(handler, token, "198.51.100.9, 203.0.113.7"); !answersSharedToken(response) {
-			t.Errorf("GET /api/v1/whoami with %s answered %d %s, want 200 naming the shared token", token, response.Code, response.Body.String())
+			t.Errorf("GET /api/v2/me with %s answered %d %s, want 200 naming the shared token", token, response.Code, response.Body.String())
 		}
 	}
 	if response := whoamiAs(handler, "third-token", "203.0.113.7"); response.Code != http.StatusUnauthorized {
-		t.Errorf("GET /api/v1/whoami with a value the setting does not list answered %d %s, want 401", response.Code, response.Body.String())
+		t.Errorf("GET /api/v2/me with a value the setting does not list answered %d %s, want 401", response.Code, response.Body.String())
 	}
 
 	whoamiAs(handler, "old-token", "203.0.113.7")
@@ -869,7 +869,7 @@ func sharedAgentTokenListReachesTheAPI(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("previous-token log lines = %v, want one for the API caller", lines)
 	}
-	for key, value := range map[string]any{"entry": float64(2), "address": "203.0.113.7", "path": "/api/v1/whoami"} {
+	for key, value := range map[string]any{"entry": float64(2), "address": "203.0.113.7", "path": "/api/v2/me"} {
 		if lines[0][key] != value {
 			t.Errorf("the previous-token log line's %s = %v, want %v (line %v)", key, lines[0][key], value, lines[0])
 		}

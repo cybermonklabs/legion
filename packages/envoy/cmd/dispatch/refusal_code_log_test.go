@@ -48,7 +48,7 @@ func TestARealServerLogsTheRefusalCode(t *testing.T) {
 			return rig.through("DPoP a-token-the-broker-does-not-hold")
 		})
 		if response.Code != http.StatusUnauthorized || errorCode(response) != "BROKER_TOKEN_NOT_ACTIVE" {
-			t.Fatalf("GET /api/v1/whoami with an unknown broker token answered %d %s, want 401 BROKER_TOKEN_NOT_ACTIVE", response.Code, response.Body.String())
+			t.Fatalf("GET /api/v2/me with an unknown broker token answered %d %s, want 401 BROKER_TOKEN_NOT_ACTIVE", response.Code, response.Body.String())
 		}
 		if line["code"] != "BROKER_TOKEN_NOT_ACTIVE" || line["status"] != float64(http.StatusUnauthorized) {
 			t.Errorf("the request's line is %v, want status 401 and code BROKER_TOKEN_NOT_ACTIVE", line)
@@ -60,7 +60,7 @@ func TestARealServerLogsTheRefusalCode(t *testing.T) {
 			return rig.through("Bearer agent-token")
 		})
 		if !answersSharedToken(response) {
-			t.Fatalf("GET /api/v1/whoami with the shared token answered %d %s, want 200 naming it", response.Code, response.Body.String())
+			t.Fatalf("GET /api/v2/me with the shared token answered %d %s, want 200 naming it", response.Code, response.Body.String())
 		}
 		if code, has := line["code"]; has {
 			t.Errorf("the request's line is %v, want no code beside the 200 (code %v)", line, code)

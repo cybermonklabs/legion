@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-const probeRead = "/api/v1/whoami"
+const probeRead = "/api/v2/me"
 
 type commitReader func(ctx context.Context, nonce int64, markers []int64) ([]commitRow, error)
 

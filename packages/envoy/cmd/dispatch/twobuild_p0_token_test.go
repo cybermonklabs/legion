@@ -87,7 +87,7 @@ func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
 				}{
 					{http.MethodGet, "/api/v1/inbox", "", http.StatusOK},
 					{http.MethodPost, "/api/v1/artifacts/" + documents[process.name+"\x00"+token.id] + "/reviews", `{"state":"approved"}`, http.StatusCreated},
-					{http.MethodGet, "/api/v1/whoami", "", http.StatusOK},
+					{http.MethodGet, "/api/v2/me", "", http.StatusOK},
 				} {
 					if answer := process.process.send(t, request.method, request.path, request.body, bearer); answer.status != request.status {
 						t.Errorf("%s %s: %s, want %d", request.method, request.path, answer, request.status)
