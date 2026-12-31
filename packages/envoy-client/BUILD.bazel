@@ -683,3 +683,31 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_process_stays",
+    size = "small",
+    srcs = ["src/host/records-projection.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/records-projection.test.ts", "-t", "'when a Stop takes back its start'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "process-stays"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_older_process",
+    size = "small",
+    srcs = ["src/host/records-projection.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/records-projection.test.ts", "-t", "'where an older record names it'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "older-process"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

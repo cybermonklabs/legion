@@ -894,3 +894,68 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_back_silent",
+    size = "small",
+    srcs = ["tests/claude-stop-told.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'leave one line in the log'"],
+    env = {"LEGION_CONTROL": "back-silent", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_late_request",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'only after the session was left'"],
+    env = {"LEGION_CONTROL": "late-request", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_back_silent_0",
+    size = "small",
+    srcs = ["tests/codex-record-delivery.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'while Dispatch refuses its sign-in'"],
+    env = {"LEGION_CONTROL": "back-silent"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_back_each_1",
+    size = "small",
+    srcs = ["tests/codex-record-delivery.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'while Dispatch refuses its sign-in'"],
+    env = {"LEGION_CONTROL": "back-each"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_back_each_2",
+    size = "small",
+    srcs = ["tests/claude-stop-told.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'leave one line in the log'"],
+    env = {"LEGION_CONTROL": "back-each", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)

@@ -3178,7 +3178,7 @@ function installRelay(
           error instanceof TakeUnansweredError ||
           (error instanceof StopUnreadError && !error.refused)
         ) {
-          wentBack(owner.sessionID, error)
+          if (!(process.env["LEGION_CONTROL"] === "back-silent")) wentBack(owner.sessionID, error)
           frame.nak("other")
           return
         }

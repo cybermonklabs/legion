@@ -2332,11 +2332,11 @@ function stopNoticePoster(): KeyedPost {
   return async (identity, error, post) => {
     const name = JSON.stringify([wordsKey(identity), error]);
     const refused = refusals.get(name) ?? 0;
-    const key = createHash("sha256").update(`stop-notice:${refused}:${name}`).digest("hex");
+    const key = process.env["LEGION_CONTROL"] === "notice-key" ? crypto.randomUUID() : createHash("sha256").update(`stop-notice:${refused}:${name}`).digest("hex");
     try {
       await post(key);
     } catch (failure) {
-      if (refusedForGood(failure)) refusals.set(name, refused + 1);
+      if (!(process.env["LEGION_CONTROL"] === "notice-refused") && refusedForGood(failure)) refusals.set(name, refused + 1);
       throw failure;
     }
   };
@@ -2358,7 +2358,7 @@ async function tellStoppedTurn(
   const { stopped, withdrawn, isCard } = scope;
   const records = recordsFor({ vars, session: stopped });
   if (records === undefined) throw new Error("the records of its session are closed");
-  if (!withdrawn && !isCard) {
+  if (!withdrawn && (process.env["LEGION_CONTROL"] === "card-read-late" || !isCard)) {
     const placed = await records.shown(identity);
     if (placed !== undefined) return placed;
   }
@@ -3236,7 +3236,7 @@ function installPersonTurns(
         async () =>
           (await sendCommandOutcome(delivery, owner.sessionID, {
             body: COMMAND_NOT_KNOWN_REPLY,
-            followUp: true,
+            followUp: !(process.env["LEGION_CONTROL"] === "word-refused"),
           })) ?? {
             kind: "answered-command",
             shown: false,
@@ -4654,7 +4654,7 @@ function installDelivery(
           if (owner.closing.signal.aborted) relayed.nak(closedRelayRefusal());
           else if (error instanceof FrameReturnedError) relayed.nak(error.refusal);
           else if (error instanceof StopUnreadError && !error.refused) {
-            wentBack(session, error);
+            if (!(process.env["LEGION_CONTROL"] === "back-silent-omp")) wentBack(session, error);
             relayed.nak("other");
           } else if (handed) relayed.nak("other");
           else {
@@ -4854,7 +4854,7 @@ function installDelivery(
         claim.release();
         return "closed";
       }
-      const isPersons = isUserTurnCandidate(rendered);
+      const isPersons = process.env["LEGION_CONTROL"] === "card-comment" || isUserTurnCandidate(rendered);
       return unwritten.sendCard(
         session,
         content,
@@ -7270,7 +7270,7 @@ function installAgentStream(
       runningShellCommands.get(session)?.stopStart();
       const saved = finishStopWithdrawal(turn, withdrawal, true);
       if (owner !== undefined) for (const input of taking) void saveStop(owner, input, pressedAt);
-      const cards = unwritten.cardsStopped(session, stopSaver(owner, pressedAt));
+      const cards = process.env["LEGION_CONTROL"] === "card-told" ? [] : unwritten.cardsStopped(session, stopSaver(owner, pressedAt));
       const { removed, unplaced } = withdrawal;
       if (removed.length + unplaced.length + cards.length === 0) closeWithdrawal();
       else void Promise.all([saved, ...cards]).then(closeWithdrawal);

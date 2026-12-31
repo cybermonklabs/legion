@@ -73,7 +73,7 @@ export function returnsLog(
   return (sessionId, { cause }) => {
     if (!(cause instanceof Error)) return;
     const key = JSON.stringify([sessionId, causeKind(cause)]);
-    if (logged.has(key)) return;
+    if (!(process.env["LEGION_CONTROL"] === "back-each") && logged.has(key)) return;
     logged.add(key);
     log(
       `a person's message of session ${sessionId} went back to the listener, since Dispatch did not answer: ` +

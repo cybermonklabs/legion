@@ -233,7 +233,7 @@ export class UnwrittenFrames {
       const { identity, claim, delivery } = card;
       if (card.sessionID !== sessionID || !card.isPersons || card.isStopped) return [];
       if (delivery === undefined) return [];
-      card.isStopped = true;
+      card.isStopped = !(process.env["LEGION_CONTROL"] === "card-twice");
       const frame: StoppedFrame = {
         sessionID,
         identity,
@@ -307,7 +307,7 @@ export class UnwrittenFrames {
           this.#cards.find(({ identity }) => repeats(heldAs(identity, STILL_HELD), card, 0)));
     if (waiting !== undefined) {
       this.#stopAwaitingWrite(waiting);
-      if (!waiting.isStopped) await this.#settleWritten(waiting);
+      if (process.env["LEGION_CONTROL"] === "card-outcome" || !waiting.isStopped) await this.#settleWritten(waiting);
     }
     if (this.#turns.size === 0) return;
     const messageID = this.#host.matchTurn(message);
@@ -480,7 +480,7 @@ export class UnwrittenFrames {
   ): Promise<void> {
     try {
       const outcome = await this.#reportStop(turn, withdrawn);
-      if (turn.isCard !== true) this.#host.turnWithdrawn(turn.sessionID, messageID);
+      if (process.env["LEGION_CONTROL"] === "card-retry" || turn.isCard !== true) this.#host.turnWithdrawn(turn.sessionID, messageID);
       await turn.claim.settle(outcome);
     } catch (error) {
       if (this.#host.sessionID() === turn.sessionID) keep();

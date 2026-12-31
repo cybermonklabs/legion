@@ -506,3 +506,146 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_card_told",
+    size = "small",
+    srcs = ["src/host-records-stops.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'over two Stops and a kill'"],
+    env = {"LEGION_CONTROL": "card-told"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_card_twice",
+    size = "small",
+    srcs = ["src/unwritten-frames.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'keeps the message.s typed Retry'"],
+    env = {"LEGION_CONTROL": "card-twice"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_card_read_late",
+    size = "small",
+    srcs = ["src/host-records-stops.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'reads the card before the Stop is saved'"],
+    env = {"LEGION_CONTROL": "card-read-late"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_card_outcome",
+    size = "small",
+    srcs = ["src/host-records-stops.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'reads the card before the Stop is saved'"],
+    env = {"LEGION_CONTROL": "card-outcome"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_card_comment",
+    size = "small",
+    srcs = ["src/host-records-stops.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'comment on an issue waits as a card'"],
+    env = {"LEGION_CONTROL": "card-comment"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_card_retry",
+    size = "small",
+    srcs = ["src/unwritten-frames.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'keeps the message.s typed Retry'"],
+    env = {"LEGION_CONTROL": "card-retry"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_notice_key",
+    size = "small",
+    srcs = ["src/host-records-stops.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'killed while the notice is on its way'"],
+    env = {"LEGION_CONTROL": "notice-key"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_notice_refused",
+    size = "small",
+    srcs = ["src/host-records-stops.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'sent again under a new key'"],
+    env = {"LEGION_CONTROL": "notice-refused"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_word_refused",
+    size = "small",
+    srcs = ["src/host-records-shell.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'made by an edit is not known'"],
+    env = {"LEGION_CONTROL": "word-refused"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_back_each",
+    size = "small",
+    srcs = ["src/host-records-stop-returns.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'leave one line in the log'"],
+    env = {"LEGION_CONTROL": "back-each"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_back_silent_omp",
+    size = "small",
+    srcs = ["src/host-records-stop-returns.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'leave one line in the log'"],
+    env = {"LEGION_CONTROL": "back-silent-omp"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)

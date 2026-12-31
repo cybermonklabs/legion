@@ -582,7 +582,7 @@ export const CommandPayloadSchema = z.discriminatedUnion("state", [
       command: text,
       state: z.enum(["queued", "result-not-known"]),
     })
-    .passthrough(),
+    [process.env["LEGION_CONTROL"] === "older-process" ? "strict" : "passthrough"](),
   z
     .object({
       identity: HandledIdentitySchema,
@@ -1046,7 +1046,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     if (outcome.kind === "withdrawn" && earlier?.state === "started") {
       const isItsStart = words !== undefined && wordsKey(earlier.identity) === words;
       const { identity: started, command } = earlier;
-      if (isItsStart) commands.set(key, { identity: started, command, state: "queued" });
+      if (isItsStart) commands.set(key, process.env["LEGION_CONTROL"] === "process-stays" ? { ...earlier, state: "queued" } : { identity: started, command, state: "queued" });
     }
     if (outcome.kind !== "answered-command") return;
     setCommand({
