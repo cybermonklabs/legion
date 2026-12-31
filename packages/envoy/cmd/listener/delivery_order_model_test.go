@@ -358,7 +358,7 @@ type orderFrame struct {
 	delivered          uint64
 	framed, sent       int
 	published          bool
-	answered           bool
+	answered, heard    bool
 	retired, forgotten bool
 	probed             bool
 	probeReply         string
@@ -368,6 +368,7 @@ type orderTokenRecord struct {
 	state    orderTokenState
 	publish  orderTokenPublish
 	answered bool
+	heard    bool
 	entry    int
 	naked    bool
 	pending  bool
@@ -800,14 +801,26 @@ func (o *orderOracle) answered(e orderEvent) error {
 	if live {
 		frame.answered = true
 	}
+	edge := e.withheld == orderWithheldAnswer || e.withheld == orderWithheldMark && reply != bus.RelayReplyReceived
+	settling := reply == bus.RelayReplyDone || reply == bus.RelayReplyNak
+	switch {
+	case edge && settling && (live && frame.heard || !live && record.heard):
+		if refusal, refuses := orderRefusalOf(e); refuses && o.counting() {
+			o.refuse(refusal)
+		}
+		return nil
+	case edge:
+	case live:
+		frame.heard = true
+	default:
+		record.heard = true
+	}
 	if reply == bus.RelayReplyProgress {
 		if live && !frame.probed {
 			o.counts.inProgress++
 		}
 		return nil
 	}
-	edge := e.withheld == orderWithheldAnswer || e.withheld == orderWithheldMark && reply != bus.RelayReplyReceived
-	settling := reply != bus.RelayReplyReceived
 	if settling {
 		record.pending = false
 	}
@@ -1073,7 +1086,7 @@ func (o *orderOracle) forgetToken(token orderToken) {
 	case o.dropped || record.publish == orderTokenUnsent:
 		record.state = orderTokenDropped
 	default:
-		record.state = orderTokenForgotten
+		record.state, record.heard = orderTokenForgotten, o.frames[token.frame].heard
 		if record.publish == orderTokenPublished {
 			o.forgotten = append(o.forgotten, token)
 		}
@@ -1201,7 +1214,8 @@ func (o *orderOracle) gauged() orderCounts {
 }
 
 // Hand-worked orders must independently agree with the client model and oracle on which copy
-// settles the entry, including a new delivery after a notice's done and unknown reply tokens.
+// settles the entry, including a new delivery after a notice's done and unknown reply tokens, and
+// that a socket's withheld answer to a copy the host has answered counts at most its refusal.
 func TestTheOrderModelGivesTheRulingsCountsOnHandWorkedOrders(t *testing.T) {
 	t.Parallel()
 	const age = time.Hour
@@ -1212,6 +1226,9 @@ func TestTheOrderModelGivesTheRulingsCountsOnHandWorkedOrders(t *testing.T) {
 	}
 	published := func(i int) orderEvent { return orderEvent{kind: orderPublished, copy: i} }
 	tooLarge := func(i int) orderEvent { return orderEvent{kind: orderTooLarge, copy: i} }
+	receivedThen := func(withheld orderEvent) []orderEvent {
+		return []orderEvent{framed(0, 1), published(0), replyTo(0, false, bus.RelayReplyReceived), withheld}
+	}
 	for _, row := range []struct {
 		name   string
 		copies []orderCopy
@@ -1253,6 +1270,46 @@ func TestTheOrderModelGivesTheRulingsCountsOnHandWorkedOrders(t *testing.T) {
 				)
 			},
 			want: orderCounts{sent: 2, redelivered: 1, handoverReceipts: 1, done: 1, refused: 1, refusal: refusalTooLarge, roleReceipts: 1, acks: 2},
+		},
+		{
+			name:   "received, a withheld done, then the host's nak",
+			copies: []orderCopy{{frame: 0}, {frame: 1}},
+			events: func([]orderCopy, *orderClient) []orderEvent {
+				return append(receivedThen(withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld)), replyTo(0, false, bus.RelayReplyNak), framed(1, 2), published(1))
+			},
+			want: orderCounts{sent: 2, received: 1, refused: 1, refusal: withheldProjectNotHeld, nak: 1, consumerNaks: 1, openReceipts: 1, oldestOwed: age},
+		},
+		{
+			name:   "received, a withheld done, then no word of the host",
+			copies: []orderCopy{{frame: 0}, {frame: 1}},
+			events: func([]orderCopy, *orderClient) []orderEvent {
+				return append(receivedThen(withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld)), framed(1, 2), published(1))
+			},
+			want: orderCounts{sent: 2, redelivered: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, openReceipts: 1, oldestOwed: age},
+		},
+		{
+			name:   "received, a withheld done, then the host's done",
+			copies: []orderCopy{{frame: 0}},
+			events: func([]orderCopy, *orderClient) []orderEvent {
+				return append(receivedThen(withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld)), replyTo(0, false, bus.RelayReplyDone))
+			},
+			want: orderCounts{sent: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, done: 1, roleReceipts: 1, acks: 1},
+		},
+		{
+			name:   "received, a withheld nak, then the host's done",
+			copies: []orderCopy{{frame: 0}},
+			events: func([]orderCopy, *orderClient) []orderEvent {
+				return append(receivedThen(withheldTo(0, bus.RelayReplyNak, withheldNotInProject)), replyTo(0, false, bus.RelayReplyDone))
+			},
+			want: orderCounts{sent: 1, received: 1, refused: 1, refusal: withheldNotInProject, done: 1, roleReceipts: 1, acks: 1},
+		},
+		{
+			name:   "received, a nak that carries the bare mark, then the host's done",
+			copies: []orderCopy{{frame: 0}},
+			events: func([]orderCopy, *orderClient) []orderEvent {
+				return append(receivedThen(markedTo(0, bus.RelayReplyNak)), replyTo(0, false, bus.RelayReplyDone))
+			},
+			want: orderCounts{sent: 1, received: 1, done: 1, roleReceipts: 1, acks: 1},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

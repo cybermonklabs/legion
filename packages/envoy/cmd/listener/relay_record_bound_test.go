@@ -25,7 +25,7 @@ func newUnfinishedRig(t *testing.T, edge bool, credit int) *unfinishedRig {
 	user := newSessionUser(t, "ses_record_bound_")
 	rig, answers := newGrantedOutcomeRig(t, user, edge)
 	rig.relays.delivery.consumers.SetMaxAckPending(credit)
-	rig.relays.receiptWait = time.Hour
+	rig.relays.receiptWait, rig.relays.nakDelay = time.Hour, 20*time.Millisecond
 	rig.relays.setOwned(true)
 	return newUnfinishedSession(t, rig, answers, user.id)
 }
@@ -83,23 +83,29 @@ type leftOpen struct {
 	settle          func()
 }
 
-func (r *unfinishedRig) leaveOpenAtAnEdge(t *testing.T, _, items []contracts.Envelope) leftOpen {
+func (r *unfinishedRig) leaveOpenAtAnEdge(t *testing.T, _, items []contracts.Envelope) *leftOpen {
 	t.Helper()
-	withhold := func(frame relayedFrame) {
+	withheldThenReceived := func(frame relayedFrame) {
 		r.session.replyMarked(t, frame, bus.RelayReplyDone, map[string]string{relayHeaderAnswer: relayAnswerWithheld, relayHeaderAnswerReason: withheldProjectNotHeld})
+		r.session.reply(frame, bus.RelayReplyReceived)
 	}
-	frames := make([]relayedFrame, len(items))
-	for i, item := range items {
-		frames[i] = r.session.next(t, item)
-		r.session.reply(frames[i], bus.RelayReplyReceived)
-		if i > 0 {
-			withhold(frames[i])
-		}
+	first := r.session.next(t, items[0])
+	r.session.reply(first, bus.RelayReplyReceived)
+	for _, item := range items[1:] {
+		withheldThenReceived(r.session.next(t, item))
 	}
-	return leftOpen{client: frames[0], unnaked: frames[0], settle: func() { withhold(frames[0]) }}
+	left := &leftOpen{client: first, unnaked: first}
+	left.settle = func() {
+		t.Helper()
+		r.session.reply(first, bus.RelayReplyNak)
+		again := r.session.next(t, items[0])
+		withheldThenReceived(again)
+		left.client, left.unnaked = again, again
+	}
+	return left
 }
 
-func (r *unfinishedRig) leaveOpenPlainly(t *testing.T, before, items []contracts.Envelope) leftOpen {
+func (r *unfinishedRig) leaveOpenPlainly(t *testing.T, before, items []contracts.Envelope) *leftOpen {
 	t.Helper()
 	received := seriesValue(t, r.met, receivedOutcome)
 	frames, again := make([]relayedFrame, len(items)), make([]relayedFrame, len(items))
@@ -118,7 +124,7 @@ func (r *unfinishedRig) leaveOpenPlainly(t *testing.T, before, items []contracts
 	for _, frame := range again[1:] {
 		r.session.reply(frame, bus.RelayReplyDone)
 	}
-	return leftOpen{client: frames[0], unnaked: again[0], settle: func() {
+	return &leftOpen{client: frames[0], unnaked: again[0], settle: func() {
 		t.Helper()
 		third := r.sendsAllAgain(t, len(before)+len(items))
 		requireFrames(t, third, append(slices.Clone(before), items...)...)
@@ -191,7 +197,7 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 		name      string
 		edge      bool
 		credit    int
-		leaveOpen func(*unfinishedRig, *testing.T, []contracts.Envelope, []contracts.Envelope) leftOpen
+		leaveOpen func(*unfinishedRig, *testing.T, []contracts.Envelope, []contracts.Envelope) *leftOpen
 	}{
 		{"an edge on its grant", true, relayEdgeInFlight, (*unfinishedRig).leaveOpenAtAnEdge},
 		{"a session on its own grant", false, 2 * kept, (*unfinishedRig).leaveOpenPlainly},

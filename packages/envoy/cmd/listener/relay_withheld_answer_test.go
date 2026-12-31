@@ -199,10 +199,10 @@ func (r *markedRig) answerAsTheEdge(t *testing.T, mark withheldMark) {
 	t.Helper()
 	item, seq := storeAs(t, r.relayRig, r.sessionID, "mark-")
 	frame := r.session.next(t, item)
-	r.session.replyMarked(t, frame, bus.RelayReplyReceived, nil)
 	r.session.replyMarked(t, frame, bus.RelayReplyDone, mark.headers)
+	r.session.replyMarked(t, frame, bus.RelayReplyReceived, nil)
 	awaitAcked(t, r.consumers, r.sessionID, seq)
-	requireCounts(t, r.met, outcomeCounts{receivedOutcome: 1, doneOutcome: 0, refusedOutcome: 1, refusalSeries(mark.reason): 1, openReceiptsMetric: 1})
+	awaitCounts(t, r.met, outcomeCounts{receivedOutcome: 1, doneOutcome: 0, refusedOutcome: 1, refusalSeries(mark.reason): 1, openReceiptsMetric: 1})
 	r.awaitRelay(t, r.sessionID, "keep the message whose client entry is open", func(view relayView) bool {
 		return slices.Equal(view.kept, []uint64{seq})
 	})
@@ -212,6 +212,33 @@ func (r *markedRig) answerAsTheEdge(t *testing.T, mark withheldMark) {
 	r.session.replyMarked(t, frame, bus.RelayReplyDone, nil)
 	r.awaitRelay(t, r.sessionID, "drop the message its client completed late", relayView.empty)
 	requireCounts(t, r.met, outcomeCounts{receivedOutcome: 1, doneOutcome: 1, refusedOutcome: 1, openReceiptsMetric: 0})
+
+	refused := 1.0
+	for i, withheld := range []string{bus.RelayReplyDone, bus.RelayReplyNak} {
+		item, seq := storeAs(t, r.relayRig, r.sessionID, "mark-")
+		frame := r.session.next(t, item)
+		var answers probeTerminalAnswers
+		withHeldRelayFrame(t, r.relayRig, frame, func(held *relayFrame) { answers.SessionAcker, held.acker = held.acker, &answers })
+		r.session.replyMarked(t, frame, bus.RelayReplyReceived, nil)
+		r.session.replyMarked(t, frame, withheld, mark.headers)
+		if withheld == bus.RelayReplyDone || mark.headers[relayHeaderAnswer] != "" {
+			refused++
+			awaitCounts(t, r.met, outcomeCounts{refusedOutcome: refused, openReceiptsMetric: 1})
+			live, _ := r.tokenHeld(frame)
+			if acks, naks := answers.acks.Load(), answers.naks.Load(); !live || acks+naks != 0 {
+				t.Fatalf("after the edge's withheld %s to a copy the host had answered, the reply token is live %t and the consumer heard %d acks and %d naks, want it live and none", withheld, live, acks, naks)
+			}
+		}
+		r.session.replyMarked(t, frame, bus.RelayReplyDone, nil)
+		awaitAcked(t, r.consumers, r.sessionID, seq)
+		r.awaitRelay(t, r.sessionID, "drop the message its client completed", relayView.empty)
+		messages := float64(i + 2)
+		requireCounts(t, r.met, outcomeCounts{sentOutcome: messages, receivedOutcome: messages, doneOutcome: messages,
+			refusedOutcome: refused, nakOutcome: 0, redeliveredOutcome: 0, openReceiptsMetric: 0})
+		if acks, naks := answers.acks.Load(), answers.naks.Load(); acks != 1 || naks != 0 {
+			t.Fatalf("a withheld %s between the host's received and done sent the consumer %d acks and %d naks, want one ack, at the host's done", withheld, acks, naks)
+		}
+	}
 }
 
 func newGrantedOutcomeRig(t *testing.T, session *sessionUser, edge bool) (rig *outcomeRig, answers *natsgo.Conn) {
