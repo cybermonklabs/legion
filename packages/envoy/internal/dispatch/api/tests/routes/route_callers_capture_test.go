@@ -523,11 +523,7 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 //
 // Each part (compareCallerPart) sends its own mounts to a world of its own, in the table's order,
 // since a write's answer and the order a later request finds it in decide what a caller after it
-// is answered. A mount's answer must not hang on which mounts share its world, though, since a
-// route that comes or goes moves the others to other worlds. So the ties of sessions to people that
-// a mount's sends make are taken back after it (returnTies), and a request that names no project is
-// sent for one that is not callerOtherProject (latestProject). Each pass is then a subtest of the
-// part:
+// is answered. Each pass is then a subtest of the part:
 //
 //   - (a) Each answer's status, code, WWW-Authenticate, Connection and Cache-Control, whether it
 //     names the request's Idempotency-Key back and whether it names a personal token's expiry
@@ -595,7 +591,6 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						for at := lane; at < len(sent); at += lanes {
 							mount := sent[at]
 							t.Run(mount.Name(), func(t *testing.T) {
-								world.returnTies(t)
 								run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
 							})
 						}

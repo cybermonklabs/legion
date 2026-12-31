@@ -680,9 +680,7 @@ func (w *callerWorld) latestProject(t *testing.T) string {
 	}
 	made := w.strings(t, `select key from projects where key <> $1 order by created_at desc, key desc limit 1`, callerOtherProject)
 	if len(made) == 0 {
-		key := w.tour.Project(t)
-		w.privatize(t)
-		return key
+		return callerOtherProject
 	}
 	return made[0]
 }

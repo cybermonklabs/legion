@@ -1487,7 +1487,6 @@ func compareCallerPart(t *testing.T) {
 	for _, mount := range part.sends(mounts) {
 		sent[callerMounted{part.server, mount.Name()}] = true
 		t.Run(mount.Name(), func(t *testing.T) {
-			world.returnTies(t)
 			run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
 		})
 	}
