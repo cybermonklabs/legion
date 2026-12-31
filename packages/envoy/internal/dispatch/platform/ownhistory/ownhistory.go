@@ -72,6 +72,9 @@ const V2QueryDescription = "project is repeatable and matches any named project,
 	"A blank project, a through_token that is neither true nor false, a malformed or repeated bound, and from after " +
 	"to are 400 INVALID_QUERY."
 
+// V2FiltersRefusal is what V2Query.Filters refuses. A route that reads a V2Query declares it.
+var V2FiltersRefusal = apicode.Refusal{Condition: apicode.OwnHistoryFiltersInvalid, Code: apicode.InvalidQuery}
+
 // Filters are the filters that the query names.
 func (query V2Query) Filters() (Filters, error) {
 	if err := requireProjectKeys(query.Project); err != nil {

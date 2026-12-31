@@ -33,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:       ownhistory.V2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.MyAnswerV2]{}},
 		List:        core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
-		Refusals:    core.ListRefusals(),
+		Refusals:    core.ListRefusals(ownhistory.V2FiltersRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })
