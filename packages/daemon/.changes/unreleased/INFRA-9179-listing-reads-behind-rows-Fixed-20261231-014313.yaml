@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A native root gets a pull request link whose only notification was lost. The issue reconcile's
+  gap listing now reads the Dispatch row of each issue whose record is behind Dispatch, as the
+  legacy reconcile does, and no longer only the rows of issues that the listing moves. The read
+  gives the issue the row's links. Before, a running root whose link notification was lost, with no
+  give-up record, did not get the link until a later event about it. Each listing reads the row of
+  each record behind Dispatch once, and reads no row of a record level with Dispatch.
+time: 2026-12-31T01:43:13Z
+custom:
+    Issue: INFRA-9179
