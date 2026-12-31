@@ -145,7 +145,7 @@ function goOperation(methodTokens: string[], routeTokens: string[], file: string
 function readDispatchMounts(): Operation[] {
   const file =
     process.env.OWNER_PROXY_CHECKS_MOUNTED_PATHS ??
-    resolve("scripts/owner-proxy-checks", "dispatch-mounted-paths.json");
+    join(checkout, "scripts/owner-proxy-checks", "dispatch-mounted-paths.json");
   let mounts: unknown;
   try {
     mounts = JSON.parse(readFileSync(file, "utf8"));

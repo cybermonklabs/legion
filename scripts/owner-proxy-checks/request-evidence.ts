@@ -48,7 +48,7 @@ interface Route {
   item?: string;
   revision?: string;
   repository?: string;
-  redactQuery?: true;
+  queryProjection?: "dispatch-filters";
 }
 
 const dispatchCredentialEndpoints = new Set([
@@ -148,12 +148,12 @@ function pathLiterals(path: string) {
 
 function dispatchCredentialRoute(path: string): Route | undefined {
   const normalized = pathLiterals(path);
-  if (dispatchCredentialEndpoints.has(normalized)) return { path: normalized, redactQuery: true };
+  if (dispatchCredentialEndpoints.has(normalized)) return { path: normalized };
   const snippet = /^(\/api\/v[12]\/repositories)\/[^/]+\/[^/]+\/snippet$/.exec(normalized);
-  if (snippet) return { path: `${snippet[1]}/{owner}/{repo}/snippet`, redactQuery: true };
+  if (snippet) return { path: `${snippet[1]}/{owner}/{repo}/snippet` };
   for (const pattern of dispatchCredentialIdRoutes) {
     const matched = pattern.exec(normalized);
-    if (matched) return { path: `${matched[1]}/{id}${matched[2] ?? ""}`, redactQuery: true };
+    if (matched) return { path: `${matched[1]}/{id}${matched[2] ?? ""}` };
   }
 }
 
@@ -170,11 +170,21 @@ export function routeFor(service: Service, path: string, names: EvidenceNames): 
         "/api/v1/projects",
       ].includes(path)
     )
-      return { path };
+      return { path, queryProjection: "dispatch-filters" };
     const event = /^\/api\/v2\/events\/([0-9]+)$/.exec(path);
-    if (event) return { path: "/api/v2/events/{id}", item: id(event[1]) };
+    if (event)
+      return {
+        path: "/api/v2/events/{id}",
+        item: id(event[1]),
+        queryProjection: "dispatch-filters",
+      };
     const ask = /^\/api\/(v[12])\/asks\/([^/]+)(\/answer)?$/.exec(path);
-    if (ask) return { path: `/api/${ask[1]}/asks/{id}${ask[3] ?? ""}`, item: id(ask[2]) };
+    if (ask)
+      return {
+        path: `/api/${ask[1]}/asks/{id}${ask[3] ?? ""}`,
+        item: id(ask[2]),
+        queryProjection: "dispatch-filters",
+      };
     const artifact =
       /^\/api\/(v[12])\/artifacts\/([^/]+)(?:\/versions\/([0-9]+)(\/reviews)?)?$/.exec(path);
     if (artifact)
@@ -182,6 +192,7 @@ export function routeFor(service: Service, path: string, names: EvidenceNames): 
         path: `/api/${artifact[1]}/artifacts/{id}${artifact[3] ? "/versions/{version}" : ""}${artifact[4] ?? ""}`,
         item: id(artifact[2]),
         revision: id(artifact[3]),
+        queryProjection: "dispatch-filters",
       };
   }
   if (service === "github") {
@@ -235,53 +246,52 @@ export function routeFor(service: Service, path: string, names: EvidenceNames): 
   return { path: "other" };
 }
 
-export function queryFor(service: Service, url: URL, names: EvidenceNames, redactQuery = false) {
-  if (redactQuery) return { params: {}, redactedQueryCount: url.searchParams.size };
+export function queryFor(url: URL, names: EvidenceNames, route: Route) {
+  if (route.queryProjection !== "dispatch-filters")
+    return { params: {}, redactedQueryCount: url.searchParams.size };
   const query: Record<string, string[]> = {};
   let redacted = 0;
   for (const [key, value] of url.searchParams) {
-    if (service === "dispatch") {
-      let safe: string | undefined;
-      switch (key) {
-        case "kind":
-          safe = kind(value);
-          break;
-        case "assignee":
-          safe = value === "me" || value === "unassigned" ? value : "other";
-          break;
-        case "waiting_on":
-          safe = ["human", "agent"].includes(value) ? value : "other";
-          break;
-        case "view":
-          safe = ["ids", "keys", "full"].includes(value) ? value : "other";
-          break;
-        case "confirm_empty":
-          safe = value === "true" || value === "false" ? value : "other";
-          break;
-        case "projection":
-          safe = ["ids-and-types", "keys-and-revisions", "full"].includes(value) ? value : "other";
-          break;
-        case "project":
-        case "exclude_project":
-          safe = names.projects.has(value) ? value : "other";
-          break;
-        case "exclude_question_prefix":
-          safe = "redacted";
-          break;
-        case "after":
-        case "before":
-        case "limit":
-        case "offset":
-          safe = decimal.test(value) ? value : "other";
-          break;
-      }
-      if (safe !== undefined) {
-        query[key] ??= [];
-        query[key].push(safe);
-        continue;
-      }
+    let safe: string | undefined;
+    switch (key) {
+      case "kind":
+        safe = kind(value);
+        break;
+      case "assignee":
+        safe = value === "me" || value === "unassigned" ? value : "other";
+        break;
+      case "waiting_on":
+        safe = ["human", "agent"].includes(value) ? value : "other";
+        break;
+      case "view":
+        safe = ["ids", "keys", "full"].includes(value) ? value : "other";
+        break;
+      case "confirm_empty":
+        safe = value === "true" || value === "false" ? value : "other";
+        break;
+      case "projection":
+        safe = ["ids-and-types", "keys-and-revisions", "full"].includes(value) ? value : "other";
+        break;
+      case "project":
+      case "exclude_project":
+        safe = names.projects.has(value) ? value : "other";
+        break;
+      case "exclude_question_prefix":
+        safe = "redacted";
+        break;
+      case "after":
+      case "before":
+      case "limit":
+      case "offset":
+        safe = decimal.test(value) ? value : "other";
+        break;
     }
-    redacted++;
+    if (safe !== undefined) {
+      query[key] ??= [];
+      query[key].push(safe);
+    } else {
+      redacted++;
+    }
   }
   return { params: query, redactedQueryCount: redacted };
 }

@@ -10,9 +10,9 @@ _TESTS = glob(["**/*.test.ts"])
 
 genrule(
     name = "dispatch_mounted_paths",
+    srcs = ["//packages/envoy/cmd/dispatch"],
     outs = ["dispatch-mounted-paths.json"],
     cmd = "\"$(location //packages/envoy/cmd/dispatch:dispatch)\" mounted-paths > \"$@\"",
-    tools = ["//packages/envoy/cmd/dispatch"],
 )
 
 bun_test(

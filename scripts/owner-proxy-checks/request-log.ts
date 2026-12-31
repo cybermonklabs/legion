@@ -145,7 +145,7 @@ function serverFor(config: RequestConfig, fd: number) {
         item: route.item,
         revision: route.revision,
         repository: route.repository,
-        ...queryFor(service, target, config.names, route.redactQuery),
+        ...queryFor(target, config.names, route),
       };
       const requestIdHeader = { "x-request-log-id": fields.id };
       function log(phase: string, details?: Record<string, unknown>) {

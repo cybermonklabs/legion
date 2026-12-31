@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFileSync, watch } from "node:fs";
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
@@ -7,6 +8,7 @@ import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { declaredOperations } from "./declared-operations";
+import { recordsBody } from "./request-evidence";
 import { requestLogFetch } from "./request-log";
 
 const keyA = "fixture-private-ingress-a";
@@ -123,9 +125,12 @@ function credentialCases(service: "dispatch" | "broker") {
   const ordinary = new Set(nonCredentialOperations[service]);
   const declared = declaredOperations(service);
   const operations = new Set(declared.map(({ method, route }) => `${method} ${route}`));
-  expect([...ordinary].filter((operation) => !operations.has(operation))).toEqual([]);
+  assert.deepEqual(
+    [...ordinary].filter((operation) => !operations.has(operation)),
+    []
+  );
   const credentials = declared.filter(({ method, route }) => !ordinary.has(`${method} ${route}`));
-  expect(credentials.length).toBeGreaterThan(0);
+  assert(credentials.length > 0, `No protected ${service} operations`);
   return credentials.flatMap(({ method, route }) => {
     const carriesReceiptId =
       service === "broker" &&
@@ -151,16 +156,24 @@ function credentialCases(service: "dispatch" | "broker") {
   });
 }
 
-test.each(["dispatch", "broker"] as const)(
-  "CLI names %s credential routes without retaining their inputs",
-  async (service) => {
-    const cases = credentialCases(service);
+const requestsPerBatch = 12;
+const credentialBatches = (["dispatch", "broker"] as const).flatMap((service) => {
+  const cases = credentialCases(service);
+  return Array.from({ length: Math.ceil(cases.length / requestsPerBatch) }, (_, index) => {
+    const start = index * requestsPerBatch;
+    return [service, index + 1, cases.slice(start, start + requestsPerBatch)] as const;
+  });
+});
+
+test.each(credentialBatches)(
+  "CLI names %s credential routes without retaining their inputs (batch %d)",
+  async (service, _batch, cases) => {
     const numericCode = "97412345678913";
     const query = `?code=${queryToken}&after=${numericCode}`;
     const responseBody = JSON.stringify({ state: "pending", private: responsePayload });
     const pending = new Set(cases.map(({ method, path }) => `${method} ${path}${query}`));
     const ordinaryPath = "/unrelated-fixture-path";
-    pending.add(`GET ${ordinaryPath}`);
+    pending.add(`GET ${ordinaryPath}${query}`);
     const upstream = Bun.serve({
       ...loopback,
       fetch(request) {
@@ -186,7 +199,7 @@ test.each(["dispatch", "broker"] as const)(
           return response.headers.get("x-request-log-id");
         })
       );
-      const ordinary = await through(url, keyA, `/${service}${ordinaryPath}`);
+      const ordinary = await through(url, keyA, `/${service}${ordinaryPath}${query}`);
       expect(ordinary.status).toBe(200);
       await ordinary.text();
       const ordinaryReceipt = ordinary.headers.get("x-request-log-id");
@@ -201,7 +214,12 @@ test.each(["dispatch", "broker"] as const)(
         expected: route,
         actual: rows.find((row) => row.phase === "response" && row.id === receipts[index])?.route,
       }));
-      expect(names.filter(({ expected, actual }) => expected !== actual)).toEqual([]);
+      const exemptions =
+        service === "dispatch" ? "non-credential-dispatch-operations.txt" : "request-log.test.ts";
+      expect(
+        names.filter(({ expected, actual }) => expected !== actual),
+        `Name credential routes in request-evidence.ts. List non-credential ${service} operations in ${exemptions}.`
+      ).toEqual([]);
       for (const [index, { method, route }] of cases.entries()) {
         const recorded = rows.filter((row) => row.id === receipts[index]);
         expect(recorded.map((row) => row.phase)).toEqual([
@@ -222,9 +240,7 @@ test.each(["dispatch", "broker"] as const)(
           expect(row.params).toEqual({});
           expect(row.item).toBeUndefined();
         }
-        const brokerRequest =
-          service === "broker" && (route === "/v1/requests" || route === "/v1/requests/{id}");
-        if (brokerRequest) {
+        if (service === "broker" && recordsBody(service, route, 200)) {
           expect(recorded.at(-1)?.reply).toMatchObject({
             schema: "broker-request",
             state: "pending",
@@ -240,6 +256,8 @@ test.each(["dispatch", "broker"] as const)(
       ).toMatchObject({
         version: 2,
         route: "other",
+        params: {},
+        redactedQueryCount: 2,
       });
       for (const secret of [
         credentialId,
@@ -258,8 +276,7 @@ test.each(["dispatch", "broker"] as const)(
       await run?.cli.exited;
       upstream.stop(true);
     }
-  },
-  30_000
+  }
 );
 
 test.each([
