@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "routes_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "api_codes_test.go",
         "api_version_test.go",
@@ -119,6 +120,7 @@ go_test(
         "routes_v2_tour_hooks_test.go",
         "routes_v2_tour_index_test.go",
         "routes_v2_tour_issues_test.go",
+        "routes_v2_tour_legion_outages_test.go",
         "routes_v2_tour_logs_test.go",
         "routes_v2_tour_me_test.go",
         "routes_v2_tour_misc_test.go",
@@ -155,6 +157,7 @@ go_test(
         "v2_cut_root_chains_test.go",
         "v2_declared_refusals_hooks_test.go",
         "v2_declared_refusals_test.go",
+        "v2_decode_cap_plain_test.go",
         "v2_document_list_texts_test.go",
         "v2_event_pages_test.go",
         "v2_every_create_stores_its_node_test.go",
@@ -177,6 +180,7 @@ go_test(
         "v2_route_status_snapshot_test.go",
         "v2_sign_in_required_test.go",
         "v2_status_change_fields_test.go",
+        "v2_status_change_not_kept_test.go",
         "v2_status_option_false_test.go",
         "v2_step_experiment_test.go",
         "v2_upload_precondition_test.go",
@@ -196,9 +200,10 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -208,6 +213,8 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
         "//packages/envoy/going/agentwire",

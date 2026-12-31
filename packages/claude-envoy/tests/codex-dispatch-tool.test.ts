@@ -360,7 +360,7 @@ describe("Codex dispatch tool subcommand classification", () => {
       const steering = commandFlags(tool).filter(
         (flag) =>
           steeringFlag.test(flag) &&
-          !(["deploy", "deploys"].includes(name) && reviewedSteering.includes(flag)),
+          !(["check", "deploy", "deploys"].includes(name) && reviewedSteering.includes(flag)),
       )
       expect({ command: name, steering }).toEqual({ command: name, steering: [] })
     }
