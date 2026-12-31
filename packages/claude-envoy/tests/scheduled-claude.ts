@@ -80,6 +80,7 @@ interface ScheduledClaude {
     options?: { readonly offset?: number; readonly records?: false },
   ) => ClaudeProcess
   readonly kill: (process: ClaudeProcess) => void
+  readonly records: (sessionID: string) => HostRecord[]
   readonly saved: (sessionID: string) => SavedFollows
 }
 
@@ -424,6 +425,7 @@ export function useScheduledClaude(): (
       scheduler,
       start,
       kill: ({ process }) => scheduler.kill(process),
+      records: (sessionID) => storeOf(sessionID).saved,
       saved: (sessionID) =>
         savedFollows({ records: storeOf(sessionID).saved.map((record) => ({ raw: "", record })) }),
     }
