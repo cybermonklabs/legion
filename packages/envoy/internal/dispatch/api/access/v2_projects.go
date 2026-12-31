@@ -146,15 +146,15 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[PatchProjectV2Input](r)
-	covers, scoped, err := s.CallerProject(r)
+	covers, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if scoped && len(body.DefaultRepository) > 0 {
+	if covers.Tied() && len(body.DefaultRepository) > 0 {
 		core.WriteError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
-			"this request's credential names project %s, and a project's default_repository belongs to the deployment rather than to a project",
-			covers))
+			"this request's credential names %s, and a project's default_repository belongs to the deployment rather than to a project",
+			covers.Named()))
 		return
 	}
 	repo, repoNamed, err := core.ParseIssueRepo(body.DefaultRepository, "default_repository", apicode.InvalidProject)
@@ -230,6 +230,7 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 			events = append(events, *event)
 		}
 	}
+	var changedRepo *string
 	if repoNamed {
 		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
 		if err != nil {
@@ -238,6 +239,7 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if event != nil {
 			events = append(events, *event)
+			changedRepo = repo
 		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -245,9 +247,7 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(r.Context(), events...)
-	if repoNamed {
-		s.recordProjectRepository(r.Context(), repo)
-	}
+	s.recordProjectRepository(r.Context(), changedRepo)
 	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

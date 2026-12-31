@@ -18,6 +18,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 
 	"github.com/sjawhar/envoy/githubrate"
 
@@ -36,6 +37,8 @@ import (
 )
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+var checkResultRequest = regexp.MustCompile(`^(step|delivery)/[A-Za-z0-9._:-]{1,128}$`)
 
 var switchedRunBranchPrefix = regexp.MustCompile(`^git[ \t]+switch[ \t]+([[:alnum:]][[:alnum:]_./-]*)[ \t]*(?:&&|$)`)
 
@@ -61,6 +64,8 @@ type CheckResultInput struct {
 	Skipped         int          `json:"skipped"`
 	Excluded        int          `json:"excluded"`
 	Screenshots     []string     `json:"screenshots"`
+	RequestID       string       `json:"request_id"`
+	Ran             *bool        `json:"ran"`
 }
 
 type ResultWrite struct {
@@ -80,6 +85,7 @@ type ResultsView struct {
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
 	QueueWriters  bool   `json:"-" dispatch:"private"`
+	EveryResult   bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -153,6 +159,7 @@ func (s *Server) discoverIssueChecks(
 		checks[index].Results = results
 	}
 	var reader *ComparisonReader
+	compared := make([]comparison, len(checks))
 	if !atCut {
 		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
@@ -186,9 +193,14 @@ func (s *Server) discoverIssueChecks(
 		}
 		reader.headCI = headCI
 		for index := range checks {
-			if err := reader.answer(ctx, &checks[index]); err != nil {
+			if compared[index], err = reader.answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
 			}
+		}
+	}
+	if !view.EveryResult {
+		for index := range checks {
+			withholdUnseenResults(ctx, &checks[index], compared[index])
 		}
 	}
 	if view.Check != "" {
@@ -332,6 +344,14 @@ func (input CheckResultInput) Refusal() error {
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return InputErrorf("verdict", apicode.ResultInput, "verdict is pass or fail")
+	}
+	if input.RequestID != "" && !checkResultRequest.MatchString(input.RequestID) {
+		return InputErrorf("request_id", apicode.ResultInput,
+			"request_id is optional, and names the request the attempt answered: step/<Legion step record id> or delivery/<delivery id>, the id 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and -")
+	}
+	if input.Ran != nil && !*input.Ran && input.Verdict != "fail" {
+		return Errorf(apicode.ResultContradicts,
+			"a check that did not run (ran false) proves nothing, so its verdict is fail; this one is %s", input.Verdict)
 	}
 	if !commitid.Valid(input.Commit) {
 		return InputErrorf("commit", apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
@@ -497,7 +517,7 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + keyshape.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 
@@ -594,7 +614,7 @@ func SessionOf(actor model.Actor) string {
 }
 
 func (s *Server) ReadIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader) (IssueCheckResults, *ComparisonReader, error) {
-	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{})
+	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{EveryResult: true})
 }
 
 func (s *Server) RequireIssueExists(ctx context.Context, key string) error {

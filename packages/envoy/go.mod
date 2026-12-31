@@ -202,9 +202,9 @@ require (
 
 // The fork of ygo keeps the upstream module path. Consume its published tag through a remote
 // versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
-// release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, and never on a
-// personal account. RELEASE_NOTES.md in the tagged fork lists the current members and describes
-// their features.
+// release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, or
+// v1.55.1-legion.<n>.<m> for a repair of that release alone, and never on a personal account.
+// RELEASE_NOTES.md in the tagged fork lists the current members and describes their features.
 //
 // This fork requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix
 // for GO-2026-6278), so the replacement below holds it even though require selects a later version.
@@ -245,11 +245,17 @@ require (
 //   holds a commit whose observer events could not be built, marked LoggedUpdate.Unobserved: no
 //   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
 //   (internal/dispatch/docs/websocket.go, classifyDrained).
+// - What a cut leaves of a text or an array holds about twice its own size at most, and a map holds
+//   room only for its own entries. So the limit on open documents counts a document's items and
+//   stored rows, and no deleted text (internal/dispatch/docs/roomlimit.go).
+// - The rest of a struct that a document holds in part takes the parent of the part it holds, so an
+//   open document and a reader of its stored state hold each block in the same place
+//   (internal/dispatch/docs/block_rest_page_test.go).
 //
 // packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold this replace for their
 // builds with no workspace; moving the fork's version changes all four lines: Go refuses a
 // workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.36
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.37.1
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the

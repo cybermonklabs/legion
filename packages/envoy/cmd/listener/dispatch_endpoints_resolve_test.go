@@ -342,6 +342,171 @@ func TestTheSendRouteAndTheResolveDecideOneSendAlike(t *testing.T) {
 	}
 }
 
+func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) {
+	t.Parallel()
+	const limit, project = sizedCap + native.OriginHeaderRoomBytes, "INFRA"
+	item := func(t *testing.T, sessionID, source, sourceSession, text string) contracts.Envelope {
+		sent := contracts.AgentSendEnvelope(sessionID, uuid.NewString(), contracts.Message{Source: source, SourceSession: sourceSession, Text: text})
+		_, topic, err := contracts.DispatchSessionCopyNames(project, sessionID)
+		if err != nil && !isTaskSubagentAddress(sessionID) {
+			t.Fatalf("name the topic of %s in %s: %v", sessionID, project, err)
+		}
+		sent.Topic = topic
+		return sent
+	}
+	leaving := func(free int) func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+		return func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+			text := bandText(t, func(text string) int {
+				sent := item(t, sessionID, "dispatch", "", text)
+				return storedBytes(nats.Header{nats.MsgIdHdr: {bus.KeyedMsgID(sent, contracts.LegacyAgentSubject(sessionID))}}, marshalListenerEnvelope(t, sent))
+			}, limit-free)
+			return item(t, sessionID, "dispatch", "", text), map[string]any{"message": text, "source": "dispatch", "project": project}
+		}
+	}
+	from := func(sourceSession string) func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+		return func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+			return item(t, sessionID, "dispatch", sourceSession, "a message"), map[string]any{"message": "a message", "source": "dispatch", "project": project, "source_session": sourceSession}
+		}
+	}
+	by := func(source string) func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+		return func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+			return item(t, sessionID, source, "", "a message"), map[string]any{"message": "a message", "source": source}
+		}
+	}
+	marked := func(role string) func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+		return func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+			sent, fields := from("")(t, sessionID)
+			sent.Role, fields["role"] = role, role
+			return sent, fields
+		}
+	}
+	inProject := func(send func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any), named string) func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+		return func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+			sent, fields := send(t, sessionID)
+			fields["project"] = named
+			return sent, fields
+		}
+	}
+	const noRole, noKey = "envelope.role is refused: no send for a role goes through this endpoint", "infra"
+	for _, row := range []struct {
+		name           string
+		sourceCheck    bool
+		refused, taken func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any)
+		status         int
+		// words are the endpoint's own, where it refuses more than the route does.
+		words string
+		// project is what the refused request to the endpoint names, and toSubagent whether both of the refused
+		// go to a task subagent of the session.
+		project    any
+		toSubagent bool
+	}{
+		{"no room for the origin header", true, leaving(native.OriginHeaderRoomBytes - 1), leaving(native.OriginHeaderRoomBytes), http.StatusRequestEntityTooLarge, "", nil, false},
+		{"a publisher named as its sender", true, from("github"), from("ses_first_sender"), http.StatusBadRequest, "", nil, false},
+		{"a publisher named as its source with the source check off", false, by("github"), by("agent"), http.StatusBadRequest, "", nil, false},
+		{"a task subagent as the sender of a message of Dispatch", false, from(contracts.TaskSubagentPrefix + "ses_first_sender~1"), from("ses_first_sender"), http.StatusForbidden, "", nil, false},
+		{"a task subagent as the target", false, from(""), from(""), http.StatusForbidden, "", nil, true},
+		{"a blank sender", false, from("  "), from("ses_first_sender"), http.StatusBadRequest, "", nil, false},
+		{"a project that is no key", false, inProject(from(""), noKey), from(""), http.StatusBadRequest, "", noKey, false},
+		{"a project on a message of an agent", false, inProject(by("agent"), project), by("agent"), http.StatusBadRequest, "", project, false},
+		{"a role that no claim can name", false, marked("no.role"), from(""), http.StatusBadRequest, noRole, nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const stopped, agent = "ses_first_stopped", "ses_first_agent"
+			rig := newEndpointsRig(t, bus.WithMaxPayloadCap(limit), bus.WithSourceCheck(row.sourceCheck))
+			withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
+			rig.register(t, stopped, deliveryModes(nil))
+			rig.stop(t, stopped)
+			rig.serve(t)
+			route := func(sessionID string, fields map[string]any) *httptest.ResponseRecorder {
+				sent := maps.Clone(fields)
+				sent["target_session"], sent["idempotency_key"] = sessionID, uuid.NewString()
+				return inventoryMessageCall(t, rig.mux, "send", sent, true, testDispatchPrincipal)
+			}
+			resolve := func(t *testing.T, sent contracts.Envelope, sessionID string, project any) map[string]any {
+				subject, _, _ := contracts.DispatchSessionCopyNames("INFRA", sessionID)
+				return rig.resolve(t, resolveRequest(sent, sessionID, map[string]any{"subject": subject, "project": project}))
+			}
+			for _, sessionID := range []string{stopped, agent} {
+				target := sessionID
+				if row.toSubagent {
+					target = contracts.TaskSubagentPrefix + sessionID + "~1"
+				}
+				refused, fields := row.refused(t, target)
+				answer := route(target, fields)
+				var told listenerwire.APIError
+				if err := json.Unmarshal(answer.Body.Bytes(), &told); err != nil || answer.Code != row.status {
+					t.Fatalf("the route answers a send to %s %d %.300s (%v), want %d", sessionID, answer.Code, answer.Body, err, row.status)
+				}
+				got := resolve(t, refused, target, row.project)
+				requireRefusal(t, "the resolve of the same send to "+sessionID, got, listenerwire.DispatchOutcomeBadRequest, "")
+				if want := cmp.Or(row.words, told.Error); got["error"] != want {
+					t.Errorf("the resolve of a send to %s says %q, want %q", sessionID, got["error"], want)
+				}
+				if row.words != "" {
+					sent, _ := marked("legion-infra-planner")(t, sessionID)
+					requireRefusal(t, "the resolve of a send to "+sessionID+" for a role that a claim can name", resolve(t, sent, sessionID, nil), listenerwire.DispatchOutcomeBadRequest, "")
+				}
+				requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, sessionID)
+			}
+			rig.requireHandoffs(t, agent, 0)
+
+			for sessionID, outcome := range map[string]string{stopped: listenerwire.DispatchOutcomeStopped, agent: listenerwire.DispatchOutcomeHandedOff} {
+				taken, fields := row.taken(t, sessionID)
+				if answer := route(sessionID, fields); answer.Code != http.StatusOK {
+					t.Errorf("control: the route answers a send to %s %d %.300s, want 200", sessionID, answer.Code, answer.Body)
+				}
+				if got := resolve(t, taken, sessionID, nil); got["outcome"] != outcome {
+					t.Errorf("control: the resolve of a send to %s is answered %v, want %s", sessionID, got, outcome)
+				}
+			}
+			rig.requireHandoffs(t, agent, 2)
+		})
+	}
+}
+
+func TestTheResolveRefusesTheSendersThatTheSendRouteRefuses(t *testing.T) {
+	t.Parallel()
+	const agent = "ses_refused_sender_agent"
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprintf("source_check_%t", on), func(t *testing.T) {
+			t.Parallel()
+			rig := newEndpointsRig(t, bus.WithSourceCheck(on))
+			withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
+			rig.serve(t)
+			handed := uint64(0)
+			for _, row := range []struct {
+				source, session, project string
+				refused                  bool
+			}{
+				{source: "agent"},
+				{source: "dispatch", project: "INFRA"},
+				{source: "dispatch", refused: true},
+				{source: "slack", refused: true},
+				{source: "agent", session: "Slack", refused: true},
+				{source: "dispatch", session: "slack", project: "INFRA", refused: true},
+			} {
+				what := fmt.Sprintf("a send of %+v", row)
+				item := contracts.AgentSendEnvelope(agent, "", contracts.Message{Source: row.source, SourceSession: row.session, Text: "the words of this message"})
+				subject, topic, err := contracts.DispatchSessionCopyNames(row.project, agent)
+				if err != nil {
+					t.Fatalf("name the subject of %s: %v", what, err)
+				}
+				item.Topic = topic
+				fields := resolveRequest(item, agent, map[string]any{"subject": subject})
+				if on && row.refused {
+					requireRefusal(t, what, rig.resolve(t, fields), listenerwire.DispatchOutcomeBadRequest, "")
+				} else {
+					rig.requireOutcome(t, what, fields, listenerwire.DispatchOutcomeHandedOff)
+					handed++
+				}
+				rig.requireHandoffs(t, agent, handed)
+			}
+			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, agent)
+		})
+	}
+}
+
 func TestAPrivateItemNeedsATokenOfItsProject(t *testing.T) {
 	t.Parallel()
 	const project = "PRIV"
