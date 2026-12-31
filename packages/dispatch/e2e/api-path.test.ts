@@ -51,13 +51,7 @@ test("a path of either version is one of the API's, and no other path is", () =>
     expect(apiPath(`/api/${version}/me/inbox`)).toBe("me/inbox");
     expect(isApiPath(`/api/${version}/issues/CORE-1`)).toBe(true);
   }
-  for (const path of [
-    "/api/v3/issues",
-    "/api/v1",
-    "/api/github/rest/user",
-    "/auth/whoami",
-    "/",
-  ]) {
+  for (const path of ["/api/v3/issues", "/api/v1", "/api/github/rest/user", "/auth/whoami", "/"]) {
     expect(isApiPath(path), path).toBe(false);
   }
 });

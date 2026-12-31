@@ -33,8 +33,7 @@ function answered(method: string, path: string, body?: string): HarEntry {
 
 function routedPage(origin: string, har: Har = { log: { entries: [] } }) {
   type Handler = (route: Route) => Promise<unknown>;
-  const handlers: { readonly handler: Handler; readonly matches: (url: string) => boolean }[] =
-    [];
+  const handlers: { readonly handler: Handler; readonly matches: (url: string) => boolean }[] = [];
   const matching = (url: unknown) => (href: string) =>
     url instanceof RegExp ? url.test(href) : (url as (address: URL) => boolean)(new URL(href));
   const page = {
