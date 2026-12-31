@@ -19,15 +19,20 @@ import (
 // session's agent subject.
 type Envoy struct {
 	URL     string
-	Account ciphertoken.Account
+	Account account
 	HTTP    *http.Client
 }
 
-// NewEnvoy returns the Envoy for the listener at url. It reads the broker's account token from tokenFile,
-// the file that setting names, for each wake: a repeat after a 401 must not present the token that the
-// listener refused.
+type account interface {
+	ciphertoken.Account
+	Forget()
+}
+
+// NewEnvoy returns the Envoy for the listener at url. It presents the broker's account token from
+// tokenFile, the file that setting names, and drops a token that the listener answered 401, so the repeat
+// reads the file again.
 func NewEnvoy(url, setting, tokenFile string) *Envoy {
-	return &Envoy{URL: url, Account: &ciphertoken.AccountToken{Setting: setting, Path: tokenFile}, HTTP: newHTTPClient()}
+	return &Envoy{URL: url, Account: ciphertoken.NewAccountToken(setting, tokenFile), HTTP: newHTTPClient()}
 }
 
 // newHTTPClient returns the client that sends a wake to the listener. It closes an idle connection
@@ -78,6 +83,9 @@ func (e *Envoy) send(ctx context.Context, owed owedWake) (eventID string, err er
 		return "", fmt.Errorf("send to the listener: %w", redact.Error(err, e.URL))
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		e.Account.Forget()
+	}
 	switch code := resp.StatusCode; {
 	case code >= 400 && code < 500 && code != http.StatusUnauthorized && code != http.StatusForbidden && !listenerwire.Outage(code):
 		return "", refusedError{fmt.Errorf("the listener answered status %d", code)}
