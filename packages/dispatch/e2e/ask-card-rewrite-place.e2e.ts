@@ -2229,10 +2229,11 @@ for (const { action, place, fits } of [
       questionOf(PARAGRAPHS),
       otherDecision + (fits ? "" : INTERRUPTION_LEAD)
     );
-    const paneItem =
-      place === "reading pane"
-        ? { ...seeded, askId: (await indexedBlockAsk(seeded.issueKey, OTHER_DECISION)).id }
-        : seeded;
+    const companion = {
+      ...seeded,
+      askId: (await indexedBlockAsk(seeded.issueKey, OTHER_DECISION)).id,
+    };
+    const paneItem = place === "reading pane" ? companion : seeded;
     const added = fits
       ? Array.from({ length: 9 }, () => PARAGRAPHS[1]).join("\n\n")
       : `${PARAGRAPHS[1]}\n\n${PARAGRAPHS[2]}`;
@@ -2432,11 +2433,17 @@ for (const { action, place, fits } of [
       const settledReader = await alice.newPage();
       let settledRange: number;
       try {
-        const same = await openPlace(settledReader, place, seeded, paneItem);
+        await openSurface(
+          settledReader,
+          place === "reading pane" ? "reading pane" : "decision block",
+          companion
+        );
         await settledReader.setViewportSize({ ...BLOCK_VIEWPORT, height: fits ? 1_800 : 1_400 });
-        await expect(same.frame.locator(":scope > [data-proof-block-content]")).toBeVisible();
-        await expect(same.frame.locator(BLOCK_QUESTION)).toHaveCount(0);
-        for (const text of PARAGRAPHS) await expect(same.question).toContainText(text);
+        const settledBlock = settledReader.locator(mountedBlock(place));
+        const settledQuestion = settledBlock.locator(":scope > [data-proof-block-content]");
+        await expect(settledQuestion).toBeVisible();
+        await expect(settledBlock.locator(BLOCK_QUESTION)).toHaveCount(0);
+        for (const text of PARAGRAPHS) await expect(settledQuestion).toContainText(text);
         settledRange = await settledValue(`${place} range in a new reader after teardown`, () =>
           rangeOf(settledReader)
         );
