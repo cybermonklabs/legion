@@ -1471,7 +1471,7 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 			}
 			return false, err
 		}
-		if actor != "" {
+		if actor == "-" {
 			change.Actor = actor
 		}
 	}
@@ -1511,7 +1511,7 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 		hint := intake.IssueHint{Issue: snapshot.Issue, Kind: "issue.updated", Event: source.EventID, Revision: source.Sequence, Lifecycle: true}
 		change, fact, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
 		named := intake.TaskStopEvent{Hint: hint, Change: change, Issue: fact}
-		if err != nil || !provenParentPark(named, snapshot.Status) {
+		if err != nil || !provenParentPark(named, snapshot.Status) || fact.ActorSession != source.Actor.ID {
 			return nil, "", err
 		}
 		park, after = &named, source.Sequence
