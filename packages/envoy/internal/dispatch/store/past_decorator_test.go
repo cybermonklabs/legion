@@ -20,7 +20,7 @@ func (c pastConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	}
 	tx, err := c.Conn.BeginRead(ctx)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return pastRow{Row: tx.QueryRow(ctx, sql, args...), ctx: ctx, tx: tx}
 }

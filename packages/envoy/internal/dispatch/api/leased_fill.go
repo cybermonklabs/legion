@@ -38,7 +38,6 @@ func keyFillWait(share float64, walBytesPerSecond int64, elapsed time.Duration, 
 type fillLoop struct {
 	fill                                 func(context.Context) (int64, error)
 	done                                 func(context.Context) (bool, error)
-	retry                                time.Duration
 	again                                bool
 	gone                                 error
 	table                                string
@@ -46,51 +45,62 @@ type fillLoop struct {
 	failedLine, doneFailedLine, goneLine string
 }
 
-func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, fill fillLoop) {
+func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, retry time.Duration, fill fillLoop) {
 	for {
-		finished, gone := false, false
-		duty.Exclusive(ctx, nil, leases, lease, time.Time{}, 0, func(ctx context.Context) {
-			rows, err := fill.fill(ctx)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				if gone = fill.progressRowGone(err); gone {
-					return
-				}
-				if !errors.Is(err, fill.expectedRetry) {
-					slog.Error(fill.failedLine, "error", err, "rows", rows)
-				}
-				return
-			}
-			finished = true
-		})
+		finished, gone := tryLeasedFill(ctx, leases, lease, fill)
 		if gone || finished && !fill.again || ctx.Err() != nil {
 			return
 		}
-		if fill.waitUntilOwed(ctx, c) {
+		if !fill.waitUntilOwed(ctx, c, retry) {
 			return
 		}
 	}
 }
 
-func (fill fillLoop) waitUntilOwed(ctx context.Context, c clock.Clock) (ended bool) {
+func (fill fillLoop) waitUntilOwed(ctx context.Context, c clock.Clock, retry time.Duration) bool {
 	for {
-		if c.Sleep(ctx, duty.Jittered(fill.retry)) != nil {
-			return true
-		}
-		done, err := fill.done(ctx)
-		switch {
-		case err == nil && done && fill.again:
-		case err == nil:
-			return done
-		case ctx.Err() != nil || fill.progressRowGone(err):
-			return true
-		default:
-			slog.Error(fill.doneFailedLine, "error", err)
+		if c.Sleep(ctx, duty.Jittered(retry)) != nil {
 			return false
 		}
+		owed, gone := fill.owed(ctx)
+		if owed || gone || !fill.again || ctx.Err() != nil {
+			return owed
+		}
 	}
+}
+
+func tryLeasedFill(ctx context.Context, leases duty.Leases, lease string, fill fillLoop) (finished, gone bool) {
+	duty.Exclusive(ctx, nil, leases, lease, time.Time{}, 0, func(ctx context.Context) {
+		rows, err := fill.fill(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if gone = fill.progressRowGone(err); gone {
+				return
+			}
+			if !errors.Is(err, fill.expectedRetry) {
+				slog.Error(fill.failedLine, "error", err, "rows", rows)
+			}
+			return
+		}
+		finished = true
+	})
+	return finished, gone
+}
+
+func (fill fillLoop) owed(ctx context.Context) (owed, gone bool) {
+	done, err := fill.done(ctx)
+	switch {
+	case err == nil:
+		return !done, false
+	case ctx.Err() != nil:
+		return false, false
+	case fill.progressRowGone(err):
+		return false, true
+	}
+	slog.Error(fill.doneFailedLine, "error", err)
+	return true, false
 }
 
 func (fill fillLoop) progressRowGone(err error) bool {
