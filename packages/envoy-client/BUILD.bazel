@@ -683,3 +683,23 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_renumbered",
+    size = "small",
+    srcs = ["src/host/records-outage.test.ts"],
+    api = True,
+    bun_args = [
+        "--timeout",
+        "45000",
+        "-t",
+        "'each line names its outage'",
+        "./src/host/records-outage.test.ts",
+    ],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    env = {"LEGION_CONTROL": "renumbered"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

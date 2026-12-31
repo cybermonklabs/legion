@@ -92,7 +92,7 @@ export function recordsOutage({
       return;
     }
     told = advice;
-    outage ??= began;
+    outage = process.env["LEGION_CONTROL"] === "renumbered" ? now() : (outage ?? began);
     show(outageText(last.answer, last.place, advice), false, outage);
   };
   const note = (answer: Unavailable, place: string, askedAt = now()): void => {

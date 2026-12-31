@@ -24,7 +24,7 @@ export function inboundUnavailableWithTopics(
   let ended: InboundOutage[] = []
   let began: number | undefined
   const say = (outage: InboundOutage): void => {
-    began ??= now()
+    began = process.env["LEGION_CONTROL"] === "listener_renumbered" ? now() : (began ?? now())
     tell(outage, began)
   }
   const tracker = inboundUnavailable(say, {
@@ -55,7 +55,7 @@ export function inboundUnavailableWithTopics(
         ended.push(github)
       }
       if (began === undefined || ended.length === 0) return
-      const over = began
+      const over = process.env["LEGION_CONTROL"] === "listener_end_alone" ? now() : began
       began = undefined
       for (const outage of ended) restored?.(outage, over)
     },

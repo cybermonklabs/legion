@@ -894,3 +894,211 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_renumbered_server",
+    size = "small",
+    srcs = ["tests/codex-new-thread.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=60000", "-t", "'has read that its records are damaged'"],
+    env = {"LEGION_CONTROL": "renumbered"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_listener_renumbered",
+    size = "small",
+    srcs = ["tests/envoy-channel-consumer.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'an outage of the listener has one number'"],
+    env = {"LEGION_CONTROL": "listener_renumbered"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_listener_end_alone",
+    size = "small",
+    srcs = ["tests/envoy-channel-registry.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'both status lines of an outage of the listener'"],
+    env = {"LEGION_CONTROL": "listener_end_alone"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_withdrawal_ends",
+    size = "small",
+    srcs = ["tests/codex-delivery.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'is told to a session that has read of it'"],
+    env = {"LEGION_CONTROL": "withdrawal_ends"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_unread_end",
+    size = "small",
+    srcs = ["tests/codex-delivery.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'is not told to a session that lost the line'"],
+    env = {"LEGION_CONTROL": "unread_end"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_any_kind",
+    size = "small",
+    srcs = ["tests/codex-delivery.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'takes the place of the one before it that no hook has shown'"],
+    env = {"LEGION_CONTROL": "any_kind"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_lost_comes_back",
+    size = "small",
+    srcs = ["tests/codex-hook-take.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'after a hook is killed with a line about an outage'"],
+    env = {"LEGION_CONTROL": "lost_comes_back"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_lost_counts_as_read",
+    size = "small",
+    srcs = ["tests/codex-new-thread.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=60000", "-t", "'leaves there the end of an outage'"],
+    env = {"LEGION_CONTROL": "lost_counts_as_read"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_every_end_stays",
+    size = "small",
+    srcs = ["tests/codex-new-thread.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=60000", "-t", "'leaves there the end of an outage'"],
+    env = {"LEGION_CONTROL": "every_end_stays"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_placed_where_it_runs",
+    size = "small",
+    srcs = ["tests/codex-delivery.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'has left before it is placed'"],
+    env = {"LEGION_CONTROL": "placed_where_it_runs"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_leave_withdraws",
+    size = "small",
+    srcs = ["tests/codex-delivery.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'stays with its session when the person leaves'"],
+    env = {"LEGION_CONTROL": "leave_withdraws"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_leave_withdraws_server",
+    size = "small",
+    srcs = ["tests/codex-new-thread.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=60000", "-t", "'a notice that waits for the end of a turn stays'"],
+    env = {"LEGION_CONTROL": "leave_withdraws"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_unmarked",
+    size = "small",
+    srcs = ["tests/codex-delivery.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'a killed hook had taken during a turn stays'"],
+    env = {"LEGION_CONTROL": "unmarked"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_no_deferral",
+    size = "small",
+    srcs = ["tests/codex-delivery.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'is tried again, and a message fails'"],
+    env = {"LEGION_CONTROL": "no_deferral"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_notice_forgets",
+    size = "small",
+    srcs = ["tests/envoy-channel-refused-topics.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'a notice that waits for the transcript names'"],
+    env = {"LEGION_CONTROL": "notice_forgets"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_waits_for_nobody",
+    size = "small",
+    srcs = ["tests/directory-processes.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'the wait for the processes of a directory'"],
+    env = {"LEGION_CONTROL": "waits_for_nobody"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)

@@ -2728,7 +2728,7 @@ function installChannelSetup<Host extends object, Mod>(
   ): Promise<void> => {
     while (!vars.shuttingDown) {
       try {
-        return await delivery.notice(notice, addressed, undefined, session)
+        return await delivery.notice(notice, addressed, undefined, process.env["LEGION_CONTROL"] === "notice_forgets" ? identity.id : session)
       } catch (error) {
         if (!(error instanceof StartupDeferral)) throw error
       }

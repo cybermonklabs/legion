@@ -281,7 +281,7 @@ async function outageLines(
     names.map(async (name) => {
       const item = await readKeptFile(join(place, name), asItem).catch(() => undefined)
       const line = item?.line
-      return line?.of === of && line.session === session ? [{ name, line }] : []
+      return (process.env["LEGION_CONTROL"] === "any_kind" || line?.of === of) && line?.session === session ? [{ name, line }] : []
     }),
   )
   return lines.flat()
@@ -327,7 +327,7 @@ async function returnLostLines(directory: string): Promise<void> {
       const takes = await hookTakes(directory, lost.name)
       const ended = await Promise.all(takes.map(({ hook }) => hasProcessEnded(hook)))
       if (ended.length === 0 || !ended.every(Boolean)) continue
-      if (!(await dropWhereOver(directory, lost))) retryHookTake(directory, lost.name)
+      if (process.env["LEGION_CONTROL"] === "lost_comes_back" || !(await dropWhereOver(directory, lost))) retryHookTake(directory, lost.name)
     }
   } catch (error) {
     sayUnread(join(directory, "takes"), error)
@@ -374,11 +374,11 @@ export async function discardWaiting(
 }
 
 export async function discardStatusLines(directory: string): Promise<void> {
-  await returnLostLines(directory)
+  if (!(process.env["LEGION_CONTROL"] === "lost_counts_as_read")) await returnLostLines(directory)
   await discardWaiting(directory, async (name) => {
     const item = await readWaiting(directory, name).catch(() => undefined)
     if (item?.status !== true) return true
-    return item.line?.isOver === true && (await hasReadOutage(directory, item.line))
+    return item.line?.isOver === true && (process.env["LEGION_CONTROL"] === "every_end_stays" || (await hasReadOutage(directory, item.line)))
   })
 }
 

@@ -20,6 +20,7 @@ import {
   retryHookTake,
   returnServerTake,
   takeInbox,
+  waitingItems,
   withdrawUnreadLines,
   withdrawWaiting,
   withRepeatOf,
@@ -266,9 +267,9 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       if (managed) await handoffs?.confirm(handoff)
       return settle()
     }
-    if (answer === "leave" && waiter.isNotice) {
+    if (!(process.env["LEGION_CONTROL"] === "leave_withdraws") && answer === "leave" && waiter.isNotice) {
       if (lane === "hook") {
-        markPossibleRepeat(directory, name)
+        if (!(process.env["LEGION_CONTROL"] === "unmarked")) markPossibleRepeat(directory, name)
         retryHookTake(directory, name)
       }
       waiter.ended.resolve("free")
@@ -343,7 +344,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       () => undefined,
     )
     const bindingCurrent = await ready
-    if (about !== undefined && about !== options.sessionId()) {
+    if (!(process.env["LEGION_CONTROL"] === "placed_where_it_runs") && about !== undefined && about !== options.sessionId()) {
       requireOpen(about)
       const move = options.move()
       if (move === "wait") {
@@ -469,8 +470,9 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   const placeStatusLine = async (directory: string, item: CodexInboxItem): Promise<void> => {
     const { line } = item
     if (line !== undefined && line.of !== "listener") {
+      const had = process.env["LEGION_CONTROL"] === "withdrawal_ends" && (await waitingItems(directory)).length > 0
       await withdrawUnreadLines(directory, line)
-      if (line.isOver && !(await hasReadOutage(directory, line))) return
+      if (line.isOver && (had || (!(process.env["LEGION_CONTROL"] === "unread_end") && !(await hasReadOutage(directory, line))))) return
     }
     await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
   }
@@ -491,7 +493,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         requireOpen(about)
         await place(item, deliveryKey, about, earlier, placed.resolve)
       } catch (error) {
-        if (about === undefined || !(error instanceof SessionLeftError)) throw error
+        if (process.env["LEGION_CONTROL"] === "no_deferral" || about === undefined || !(error instanceof SessionLeftError)) throw error
         throw new StartupDeferral(error.message)
       } finally {
         placed.resolve()
