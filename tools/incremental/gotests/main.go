@@ -96,7 +96,9 @@ type plugin struct {
 	// last is the newest analysis of each test binary, for as long as it holds, and looking is held while one of them is made.
 	last    map[string]*analysed
 	looking map[string]*sync.Mutex
-	runs    int
+	// summedAs is the last answer about each go.sum (sums.go).
+	summedAs map[string]any
+	runs     int
 	// turns are of each test binary.
 	turns map[string]*turn
 	// built are the directories in which each test binary was built.

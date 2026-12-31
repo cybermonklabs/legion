@@ -724,6 +724,31 @@ func TestDoubtAModuleThatSomebodyEditedInTheCache(t *testing.T) {
 	}.run(t)
 }
 
+// The go command compares it with go.sum, and then no test of the module runs any more.
+func TestDoubtAGoModOfAModuleThatSomebodyEditedInTheCache(t *testing.T) {
+	doubt{
+		files: map[string]string{
+			"go.mod":    module + "\nrequire example.com/other v1.0.0\n",
+			"p_test.go": "package project\n\nimport (\n\t\"testing\"\n\n\t\"example.com/other\"\n)\n\nfunc TestAnswer(t *testing.T) {\n\tif other.Answer() != 42 {\n\t\tt.Fatal()\n\t}\n}\n",
+		},
+		make: func(h *host) {
+			h.proxy("example.com/other", "v1.0.0", map[string]string{
+				"go.mod": "module example.com/other\n\ngo 1.24\n", "other.go": "package other\n\nfunc Answer() int { return 42 }\n",
+			})
+			h.goTest("TestAnswer")
+		},
+		test: "TestAnswer",
+		sees: editing("p_test.go", "42", "43"),
+		miss: func(h *host) {
+			file := filepath.Join(h.variable("GOMODCACHE"), "cache/download/example.com/other/@v/v1.0.0.mod")
+			if err := os.Chmod(file, 0o644); err != nil {
+				h.t.Fatal(err)
+			}
+			replaced(h.t, file, "go 1.24", "go 1.23")
+		},
+	}.run(t)
+}
+
 func TestDoubtAFileOfGosOwnTreeThatSomebodyEdited(t *testing.T) {
 	doubt{
 		files: map[string]string{

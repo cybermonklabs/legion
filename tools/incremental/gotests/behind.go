@@ -393,8 +393,8 @@ var elsewhere = []string{"HOME", "XDG_CONFIG_HOME"}
 // restsOn lists what the analysis of a binary looked at, and says why the list is not complete, where it is
 // not. A file that a build constraint leaves out is on it, because an edit can bring it in, and so is
 // the directory of each package, because a new file can. Of the test files that the build does not compile it rests on their
-// heads alone (heads). The files of the module cache and of the standard
-// library are fixed by the sums of go.sum and by the version of Go.
+// heads alone (heads). Which modules there are is fixed by go.sum, as long as nobody edits their go.mod files in the cache (sums). The
+// other files of the module cache and of the standard library have questions of their own (importedBy).
 func restsOn(ctx context.Context, root string, b *analysis.Binary, settings map[string]string) (rests []question, complete any, err error) {
 	seen := map[question]bool{}
 	rest := func(q question) {
@@ -435,6 +435,9 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary, settings map[
 	}
 	for _, file := range b.Versions {
 		add("file", file)
+		if strings.HasSuffix(file, ".sum") && exists(file) {
+			rest(own(kindSums, within(root, file)))
+		}
 		if filepath.Base(file) == "modules.txt" {
 			// Without that file too, the go command takes all modules from a vendor directory once there is one.
 			add("file", filepath.Dir(file))

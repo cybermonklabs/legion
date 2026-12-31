@@ -37,6 +37,7 @@ import (
 //	paths    the directories with which the paths in the binary begin
 //	programs the directory of the go command, which comes first in the PATH of a test
 //	imported what is in a directory outside the project, without those below it, from which a binary takes packages or tools
+//	sums     whether the module cache has the go.mod files that a go.sum names, as it says
 //	limit    how long one process may take, and -parallel where the user gave it, which a test can ask for
 const (
 	kindBinary     = "binary"
@@ -47,6 +48,7 @@ const (
 	kindPackages   = "packages"
 	kindHeads      = "heads"
 	kindImported   = "imported"
+	kindSums       = "sums"
 	kindNames      = "names"
 	kindProcessors = "processors"
 	kindTotal      = "total"
@@ -101,10 +103,11 @@ type answering struct {
 	values map[question]json.RawMessage
 	got    map[string]*analysed
 	code   map[string]*analysis.Use
+	sums   map[string]full
 }
 
 func (p *plugin) answer(ctx context.Context, questions []question, asker *string, values []handed) error {
-	a := answering{plugin: p, ctx: ctx, values: map[question]json.RawMessage{}, got: map[string]*analysed{}}
+	a := answering{plugin: p, ctx: ctx, values: map[question]json.RawMessage{}, got: map[string]*analysed{}, sums: map[string]full{}}
 	if asker != nil {
 		a.asker = *asker
 	}
@@ -119,6 +122,10 @@ func (p *plugin) answer(ctx context.Context, questions []question, asker *string
 		switch {
 		case q.kind == "own" && q.of == kindImported:
 			imported = append(imported, q.name)
+		case q.kind == "own" && q.of == kindSums:
+			if err := a.summed(q.name); err != nil {
+				return err
+			}
 		case q.kind == "own" && (q.of == kindBinary || q.of == kindBytes):
 			of = q.name
 		case q.kind == "own" && (q.of == kindCode || q.of == kindPlace):
@@ -145,6 +152,26 @@ func (p *plugin) answer(ctx context.Context, questions []question, asker *string
 		}
 	}
 	return p.say.tell("answers", answers)
+}
+
+// summed answers about a go.sum. An analysis from before another answer holds no more, though no file of the project changed.
+func (a *answering) summed(name string) error {
+	settings, err := a.settings()
+	if err != nil {
+		return err
+	}
+	now := sums(a.root, name, settings["GOMODCACHE"])
+	a.sums[name] = now
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if was, known := a.summedAs[name]; known && was != now.Answer {
+		clear(a.last)
+	}
+	if a.summedAs == nil {
+		a.summedAs = map[string]any{}
+	}
+	a.summedAs[name] = now.Answer
+	return nil
 }
 
 // unitName is "<test binary> <test>". The name of a binary holds no space.
@@ -178,6 +205,8 @@ func (a *answering) one(q question) (any, error) {
 		return heads(a.root, q.name), nil
 	case kindImported:
 		return a.imports.answer(q.name), nil
+	case kindSums:
+		return a.sums[q.name], nil
 	case kindNames:
 		return names(a.ctx, q.name), nil
 	case kindBinary:

@@ -67,6 +67,7 @@ If there is a third program between the two, nobody sees it, and a change of tha
 `go test` sees such an edit, so each test rests on the content of the directories there from which its binary takes something (`imported.go`): its packages, what they embed and include, and Go's programs and headers.
 The plug-in reads all of it once, and after that it looks only at what the file system says of each file.
 With `-keep` it remembers the result between runs.
+The `go.mod` files in the cache are compared with `go.sum` alone (`sums.go`): the go command refuses to build where one of them is another.
 If one of these directories changes during a recorded run, no test that ran from a binary with it is kept from that run.
 A prepared binary says nothing of this: there, whoever prepares it has to hold Go and the modules fixed.
 
