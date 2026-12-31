@@ -298,11 +298,16 @@
 #                 generator needs, so its step is judged though it was set aside, and report.md says
 #                 so; such a step on which every rule holds is no control (4).
 #                 Part 2 runs TestEachV1ListEndsWholeWithNoStatistics and part 3
-#                 TestNoV1ListTakesMoreDatabaseTimeThanTheBase of cmd/dispatch against the Job's own
-#                 PostgreSQL 18 (start_test_pg, as check-stream's), with servers built at the head
-#                 and, for part 3, at the base; they write no-statistics.md and pairs.md. Part 3's
-#                 servers reach PostgreSQL through loadgen's latency proxy, 1 ms a round trip as in
-#                 load's stack, and pairs.md counts the round trips of each list.
+#                 TestNoV1ListTakesMoreDatabaseTimeThanTheBase, at 30,000 issues, and
+#                 TestNoV1TenfoldListTakesMoreDatabaseTimeThanTheBase of cmd/dispatch against the
+#                 Job's own PostgreSQL 18 (start_test_pg, as check-stream's), with servers built at
+#                 the head and, for part 3, at the base; they write no-statistics.md, pairs.md and
+#                 pairs-tenfold.md. Part 3's servers reach PostgreSQL through loadgen's latency
+#                 proxy, 1 ms a round trip as in load's stack, and its reports count the round trips
+#                 of each list. The two tests at ten times the data run last, at
+#                 max_locks_per_transaction = 256 (raise_test_pg_locks), since each writes that
+#                 corpus in one transaction, which holds one lock for each issue. Each report names
+#                 the value it ran at, and times taken at two values are not comparable.
 #   check-stream  c-stream. Builds the D/api/tests/issues test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
@@ -533,6 +538,7 @@ loadtest_rel=packages/envoy/loadtest
 dispatch_rel=packages/envoy/cmd/dispatch
 v1_statistics_test=TestEachV1ListEndsWholeWithNoStatistics
 v1_pairs_test=TestNoV1ListTakesMoreDatabaseTimeThanTheBase
+v1_tenfold_pairs_test=TestNoV1TenfoldListTakesMoreDatabaseTimeThanTheBase
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 note() { printf 'issue-list-run: %s\n' "$*" >&2; }
@@ -846,6 +852,12 @@ copy_logs() {
 }
 
 
+raise_test_pg_locks() {
+  LOCPATH=$work/locale "$pg_bin/pg_ctl" -D "$test_pgdata" -m fast -o "$test_pg_options -c max_locks_per_transaction=256" \
+    -l "$work/testpg/postgres.log" -w -t 120 restart >/dev/null ||
+    fail "the Job's Postgres did not restart with room for the locks of the tenfold corpus (testpg/postgres.log)"
+}
+
 stop_test_pg() {
   [ -n "${test_pgdata:-}" ] || return 0
   "$pg_bin/pg_ctl" -D "$test_pgdata" -m fast -w stop >/dev/null 2>&1 || true
@@ -967,6 +979,7 @@ start_test_pg() {
   options=$(bash "$ci" --command) || fail "$ci --command printed no command line"
   [[ $options == "postgres -c "* ]] || fail "$ci --command printed '$options', not a postgres command line"
   options=${options#postgres }
+  test_pg_options=$options
   test_pgdata=$work/testpg/data
   mkdir -p -- "$work/testpg" "$work/locale"
   localedef -i en_US -f UTF-8 "$work/locale/en_US.UTF-8" >"$work/testpg/localedef.log" 2>&1 ||
@@ -3805,6 +3818,11 @@ build_v1_program() {
     fail "the program $3 did not build ($3.build.log)"
 }
 
+v1_pairs() {
+  DISPATCH_V1_TENFOLD_BASE_SERVER=$work/bin/dispatch-base DISPATCH_V1_TENFOLD_LOADGEN=$work/bin/loadgen \
+    run_tests "$work/bin/dispatch.test" "$src/$dispatch_rel" "$1" "$2"
+}
+
 run_v1_tests() {
   local t got
   start_test_pg
@@ -3812,15 +3830,17 @@ run_v1_tests() {
   build_test_binary "$src" "$dispatch_rel" "$work/bin/dispatch.test" dispatch-test || fail "the cmd/dispatch test binary did not build at $head_commit (dispatch-test.build.log)"
   build_v1_program "$src" "$work/bin/dispatch-head" head ./cmd/dispatch
   export DISPATCH_V1_TENFOLD_HEAD_SERVER=$work/bin/dispatch-head DISPATCH_V1_TENFOLD_OUT=$out
-  [ "$v1_part" = 3 ] || run_tests "$work/bin/dispatch.test" "$src/$dispatch_rel" part-2 "$v1_statistics_test"
   if [ "$v1_part" != 2 ]; then
     fetch_commit "$base_commit"
     export_base "$work/base-tree"
     build_v1_program "$work/base-tree" "$work/bin/dispatch-base" base ./cmd/dispatch
     build_v1_program "$src" "$work/bin/loadgen" loadgen ./loadtest
-    DISPATCH_V1_TENFOLD_BASE_SERVER=$work/bin/dispatch-base DISPATCH_V1_TENFOLD_LOADGEN=$work/bin/loadgen run_tests "$work/bin/dispatch.test" "$src/$dispatch_rel" part-3 "$v1_pairs_test"
+    v1_pairs part-3 "$v1_pairs_test"
   fi
-  for t in no-statistics.md pairs.md; do [ ! -f "$out/$t" ] || upload "$out/$t"; done
+  raise_test_pg_locks
+  [ "$v1_part" = 3 ] || run_tests "$work/bin/dispatch.test" "$src/$dispatch_rel" part-2 "$v1_statistics_test"
+  [ "$v1_part" = 2 ] || v1_pairs part-3-tenfold "$v1_tenfold_pairs_test"
+  for t in no-statistics.md pairs.md pairs-tenfold.md; do [ ! -f "$out/$t" ] || upload "$out/$t"; done
   while IFS=$'\t' read -r _ t got; do
     case $got in
       PASS) ;;
