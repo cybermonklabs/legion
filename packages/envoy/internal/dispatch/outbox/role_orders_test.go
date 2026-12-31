@@ -185,8 +185,9 @@ var impossibleOrders = []impossibleOrder{
 	{"f does not hold the role, so it has no post to reply to", orderCounts{}, func(o order) bool {
 		return o.next == nextAnswered && (o.then == thenStays || o.then == thenLeaves || o.then == thenAway)
 	}},
-	{"while the first attempt waits, a Retry waits for the comment's own event, so copies that are still owed go before it, as where they go during the second try", orderCounts{}, func(o order) bool {
-		return o.next == nextRetry && o.copies == copiesLast && !o.ends()
+	{"while the first attempt's intent waits, a Retry waits for the comment's own event, so copies that are still owed go before it, as where they go during the second try", orderCounts{}, func(o order) bool {
+		// A reply ends the attempt, and its intent waits on where the answer to the send was lost.
+		return o.next == nextRetry && o.copies == copiesLast && (!o.ends() || o.try == repliedLost)
 	}},
 	{"an order that stays at listener is not this rule's", orderCounts{}, func(o order) bool {
 		return o.fromListener && !o.turns()
@@ -264,8 +265,8 @@ var orderLimits = []struct {
 			has = "f"
 		}
 		mayRepeat := slices.Contains([]orderTry{tryLost, stoppedDelivered, stoppedKept}, o.try)
-		return o.turns() && (o.try == tryKept || mayRepeat) && wrong == has+" is shown the comment again as a copy" ||
-			o.turns() && mayRepeat && wrong == has+" is shown the post twice"
+		again := wrong == has+" is shown the comment again as a copy" || o.then == thenAway && shownBoth(wrong)
+		return o.turns() && (o.try == tryKept || mayRepeat) && again || o.turns() && mayRepeat && wrong == has+" is shown the post twice"
 	}},
 	{"after a lost answer and a turn to listener only the session that may have the post is asked, and a comment says that Dispatch does not know", orderCounts{}, func(o order, wrong string) bool {
 		return !o.fromListener && o.turns() && o.try == tryVanished && o.read == readsHolder && o.then == thenReplaced && strings.HasPrefix(wrong, "nobody has the post")
