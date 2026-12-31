@@ -333,11 +333,12 @@ func TestNativeChildRestoringItsParentReadsTheTodoEventOnce(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reconcile the restoring edit: %v", err)
 			}
-			if got := readIssue(t, pool, nativeParkChild); got == nil || got.Priority != record.P1 || !got.Resolved.Known || got.Resolved.Priority != record.P1 {
+			got := readIssue(t, pool, nativeParkChild)
+			if got == nil || got.Priority != record.P1 || !got.Resolved.Known || got.Resolved.Priority != record.P1 {
 				t.Fatalf("child after reconciling the restoring edit = %+v, want own and resolved priority P1", got)
 			}
-			if !queue.work.priorityReads.newerThan(nativeParkChild, hint.Revision-1) {
-				t.Errorf("priority processing did not record revision %d for %s", hint.Revision, nativeParkChild)
+			if got.PrioritySeq != hint.Revision {
+				t.Errorf("%s holds the priority of revision %d, want %d", nativeParkChild, got.PrioritySeq, hint.Revision)
 			}
 			requireQueuedRootWake(t, queue, queued)
 		})
@@ -383,14 +384,19 @@ func TestNativeReconciliationSharesTheTriageLabelAndParentEvent(t *testing.T) {
 		},
 	}}}
 
-	var applied intake.DispatchIssue
-	capture := taskLifecycleFactWrite(func(_ context.Context, _ pgx.Tx, fact intake.Fact) error {
-		applied, _ = fact.(intake.DispatchIssue)
-		return nil
-	})
 	pool, records := isolatedOutboxPool(t), record.NewStore()
+	var applied intake.DispatchIssue
+	recordRoot := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
+		applied, _ = fact.(intake.DispatchIssue)
+		_, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Status: "todo",
+			Generation: 1, Rank: "A", LastDispatchSeq: 1, HandedOver: true}, phase.Admitted)
+		return err
+	})
 	seedQueuedRootBelow(t, pool, records, queued, key)
-	queue := nativeStopQueue(t, pool, records, board, capture)
+	queue := nativeStopQueue(t, pool, records, board, recordRoot)
+	queue.work.engine = workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
+		quietLogger(), workflowtest.Core)
 	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Status: "triage", Labeled: true, Revision: 2}
 	queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
 	if err := queue.reconcile(t.Context(), hint); err != nil {
@@ -400,8 +406,8 @@ func TestNativeReconciliationSharesTheTriageLabelAndParentEvent(t *testing.T) {
 		t.Errorf("applied issue = %+v, want the triage root with the person's label", applied)
 	}
 	requireQueuedRootWake(t, queue, queued)
-	if !queue.work.priorityReads.newerThan(key, hint.Revision-1) {
-		t.Errorf("priority processing did not record revision %d for %s", hint.Revision, key)
+	if got := readIssue(t, pool, key); got == nil || got.Priority != record.P1 || got.PrioritySeq != hint.Revision {
+		t.Errorf("%s after the pass = %+v, want P1 of revision %d", key, got, hint.Revision)
 	}
 	if board.reads != 1 {
 		t.Errorf("lookups by ID of the triage label and parent edit = %d, want 1", board.reads)
