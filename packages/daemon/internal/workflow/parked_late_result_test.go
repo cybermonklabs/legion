@@ -284,6 +284,15 @@ func TestARecordedVerificationStopRetainsAResultUntilAuthorizedTodo(t *testing.T
 			}
 			rig.now = *before.WakeAt
 			rig.fact(intake.CheckWakeDue{Issue: waitChild, OpenedAt: before.OpenedAt, Look: before.Looks, WakeAt: *before.WakeAt, Reason: parkedPending})
+			if tc.kind == "issue.closed" {
+				rig.stands(waitChild, phase.Done, "done")
+				if got := rig.check(waitChild); !got.Open() || !got.LookOpen || got.Looks != before.Looks+1 ||
+					got.ResultFloor != before.ResultFloor || got.LastWakeKind != wakeNamed || got.LastWakeDetail != parkedPending ||
+					len(superviseRowsOf(t, rig.pool, waitChild, "start")) != starts+1 {
+					t.Fatalf("check after a person's close = %+v, want exactly one look for its retained result", got)
+				}
+				return
+			}
 			if got := len(superviseRowsOf(t, rig.pool, waitChild, "start")); got != starts {
 				t.Fatalf("starts after %s = %d, want %d while the stop holds", tc.name, got, starts)
 			}
@@ -341,6 +350,15 @@ func TestARecordedVerificationStopHoldsALateResultUntilAuthorizedTodo(t *testing
 				Rank: "V", ActorSession: tc.session, PersonActor: tc.person, StatusChanged: true})
 			if got := rig.issue(waitChild); got.StoppedBy != waitChild {
 				t.Fatalf("%s after %s is stopped by %q, want the child's stop retained", waitChild, tc.name, got.StoppedBy)
+			}
+			if tc.kind == "issue.closed" {
+				rig.stands(waitChild, phase.Done, "done")
+				if got := rig.check(waitChild); !got.Open() || !got.LookOpen || got.Looks != before.Looks+1 ||
+					got.RelookSeq != before.RelookSeq || got.LastWakeKind != wakeResult || got.LastWakeDetail != before.LastWakeDetail ||
+					len(superviseRowsOf(t, rig.pool, waitChild, "start")) != starts+1 {
+					t.Fatalf("check after a person's close = %+v, want exactly one look for its retained late result", got)
+				}
+				return
 			}
 			if got := len(superviseRowsOf(t, rig.pool, waitChild, "start")); got != starts {
 				t.Fatalf("starts after %s = %d, want %d while the stop holds", tc.name, got, starts)

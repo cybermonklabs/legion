@@ -141,12 +141,14 @@ func TestBootRecoversAnOverdueCheckOfAnIssueThatClosedWhileStopped(t *testing.T)
 			}
 			check := openCheck(issue, "a1b2c3d4")
 			check.Generation, check.LookOpen = issue.Generation, false
+			bootAt := check.BoundAt.Add(time.Second)
 			if tc.last {
 				check.Last, check.LastWakeKind, check.LastWakeDetail = true, "bound", "the look reached its bound"
+				bootAt = check.BoundAt.Add(-time.Second)
 			}
 			putProductionCheck(t, pool, records, check)
 
-			bootOpenChecks(t, pool, records, check.BoundAt.Add(time.Second), issue.Key)
+			bootOpenChecks(t, pool, records, bootAt, issue.Key)
 			got := readCheckOpenedAt(t, pool, records, check)
 			starts := startRequestsOf(t, pool, issue.Key)
 			if tc.status == "in_progress" {
@@ -154,7 +156,7 @@ func TestBootRecoversAnOverdueCheckOfAnIssueThatClosedWhileStopped(t *testing.T)
 					t.Fatalf("after boot a check of the stopped open issue is %+v with %d starts, want look 1 still waiting", got, len(starts))
 				}
 			} else if !got.Open() || !got.LookOpen || got.Looks != 2 || !got.Last || len(starts) != 1 || starts[0].CheckLook != 2 {
-				t.Fatalf("after boot the overdue check of the closed issue is %+v with %d starts, want the final look open with one start", got, len(starts))
+				t.Fatalf("after boot the check of the closed issue is %+v with %d starts, want the final look open with one start", got, len(starts))
 			}
 		})
 	}

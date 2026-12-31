@@ -404,18 +404,22 @@ func TestTheNextBootStartsTheCheckerAProjectReleaseStoppedOnAnOpenLookOnlyWhereT
 	for _, tc := range []struct {
 		name                    string
 		parked, stops, noLookID bool
-		starts                  bool
+		stoppedOpen, starts     bool
 	}{
 		{name: "a closed issue's open look", starts: true},
 		{name: "an open look an older daemon opened with no look id", noLookID: true, starts: true},
 		{name: "a look of an issue parked in verification", parked: true},
-		{name: "a look of a stopped issue", stops: true},
+		{name: "a look of a stopped closed issue", stops: true, starts: true},
+		{name: "a look of a stopped issue still open", stops: true, stoppedOpen: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			closed := checkRoot()
 			if tc.parked {
 				closed.Phase, closed.Status, closed.LingerUntil = phase.Verifying, "backlog", nil
+			}
+			if tc.stoppedOpen {
+				closed.Status, closed.DispatchStatus = "in_progress", "in_progress"
 			}
 			r := newRetroOutboxRig(t, []record.Issue{closed})
 			if tc.stops {
@@ -487,6 +491,11 @@ func TestTheNextBootStartsTheCheckerAProjectReleaseStoppedOnAnOpenLookOnlyWhereT
 			}
 			if tc.noLookID && (got.Pending == nil || got.Pending.LookID != start.LookID) {
 				t.Fatalf("the implementer's task after the boot's start = %+v, want the new task of look id %s", got.Pending, start.LookID)
+			}
+			if tc.stops {
+				if issue := readIssue(t, r.pool, closed.Key); issue.StoppedBy != closed.Key {
+					t.Fatalf("checker start left %s stopped by %q, want the original stop", closed.Key, issue.StoppedBy)
+				}
 			}
 		})
 	}
