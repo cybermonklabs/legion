@@ -42,6 +42,12 @@ func (answer Answer) Named(origins text.Origins) threads.Parties {
 // Answer answers an open ask, or replaces the person's own answer. The answer to an approval
 // request is also a review of each document that the request names.
 func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack) (Written, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
+		return a.answer(ctx, askID, answer, who, read)
+	})
+}
+
+func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
 	var appended []*model.Event
 	named := answer.Named(a.Origins)
@@ -139,6 +145,14 @@ func (a *Asks) Decline(ctx context.Context, askID, note string, who model.Actor,
 }
 
 func (a *Asks) close(
+	ctx context.Context, askID string, who model.Actor, read ReadBack, refuse func(asks.Ask) error, resolve func(now time.Time) model.AskResolution,
+) (Written, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
+		return a.closeOnce(ctx, askID, who, read, refuse, resolve)
+	})
+}
+
+func (a *Asks) closeOnce(
 	ctx context.Context, askID string, who model.Actor, read ReadBack, refuse func(asks.Ask) error, resolve func(now time.Time) model.AskResolution,
 ) (Written, error) {
 	var written Written

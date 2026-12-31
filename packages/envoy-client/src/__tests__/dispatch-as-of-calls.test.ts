@@ -536,7 +536,7 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
   { routes: ["GET /api/v1/references"], kind: "no history" },
   {
-    routes: ["GET /api/v1/artifacts/{id}/reviews"],
+    routes: ["GET /api/v2/artifacts/{id}/reviews"],
     kind: "no history",
     calledAtThePresentBy: ["doc-read: --version"],
   },
@@ -547,7 +547,11 @@ const TABLE: readonly TableRow[] = [
     kind: "no history",
     calledAtThePresentBy: ["read: an issue a session claims and routes"],
   },
-  { routes: ["GET /api/v1/credential-requests"], kind: "no history" },
+  {
+    routes: ["GET /api/v2/credential-requests"],
+    kind: "no history",
+    calledAtThePresentBy: ["inbox: the person's Inbox"],
+  },
   { routes: ["GET /api/v1/search/coverage", "GET /api/v1/me/inbox"], kind: "no history" },
 ];
 
@@ -867,8 +871,10 @@ function answerFor(
       }
       return NOT_FOUND();
     }
-    case "GET /api/v1/artifacts/{id}/reviews":
-      return DOCUMENTS.has(id) ? Response.json([]) : NOT_FOUND();
+    case "GET /api/v2/artifacts/{id}/reviews":
+      return DOCUMENTS.has(id)
+        ? Response.json({ items: [], limit: 200, offset: 0, total: 0 })
+        : NOT_FOUND();
     case "GET /api/v1/issues/{key}/artifacts/{slug}/blocks":
       return Response.json([SPEC_BLOCK]);
     case "GET /api/v1/projects/{key}/artifacts/{slug}/blocks":
@@ -905,8 +911,8 @@ function answerFor(
       return Response.json(coverageBody());
     case "GET /api/v2/agents/states":
       return Response.json(pageOf(query.getAll("id").includes(HOLDER) ? [HOLDER_AGENT] : []));
-    case "GET /api/v1/credential-requests":
-      return Response.json({ pending: [] });
+    case "GET /api/v2/credential-requests":
+      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
   }
   return Response.json({ error: `the stand-in serves no answer on ${route}` }, { status: 500 });
 }
