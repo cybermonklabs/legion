@@ -131,12 +131,13 @@ impl Names {
 
     /// The place to which a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
-        self.place_with(path, follow).0
+        self.place_with(path, follow, None).0
     }
 
-    /// The same, and what is at the path itself, where that took a look. So who asks for that next needs no other one.
-    pub fn place_with(&mut self, path: &[u8], follow: bool) -> (Place, Option<There>) {
-        let mut found = None;
+    /// The same, and what is at the path itself, where that took a look. So who asks for that next needs no other one. `there` is what
+    /// somebody found at the path already.
+    pub fn place_with(&mut self, path: &[u8], follow: bool, there: Option<There>) -> (Place, Option<There>) {
+        let mut found = there;
         // Nearly every path has no link on its way. Then the closest directory that is there says so by its text.
         if !path.split(|byte| *byte == b'/').any(|name| name == b"..") {
             let (mut up, mut rest) = (split(path).0, path);
@@ -149,10 +150,12 @@ impl Names {
             };
             let goes_on = follow || rest.len() < path.len();
             let mut is_link = || {
-                let there = answer::stat(rest, false);
-                let is_link = there.is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK);
-                found = (rest.len() == path.len()).then_some(there);
-                is_link
+                let is_whole = rest.len() == path.len();
+                let there = found.filter(|_| is_whole).unwrap_or_else(|| answer::stat(rest, false));
+                if is_whole {
+                    found = Some(there);
+                }
+                there.is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK)
             };
             if is_plain && !(goes_on && is_link()) {
                 // Where a directory on the way is missing, or no directory, what is made there makes another answer below.
