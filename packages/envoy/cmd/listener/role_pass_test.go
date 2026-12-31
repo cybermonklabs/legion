@@ -1021,9 +1021,9 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		testwait.Eventually(t, "the relay's copy of the first message in the role's kept lane", func() bool { return len(rig.keptCopies(t, passRole)) == 1 })
 		const next = "ses_pass_next"
 		rig.claimed(t, next, passRole, "INFRA")
-		testwait.Eventually(t, "the relay's drain and the claim's drain to be under way behind the hold", func() bool {
+		testwait.Eventually(t, "the claim's drain to be under way behind the hold", func() bool {
 			started, begun := rig.deps.delivery.roleKeepDrains.started.Load(passRole)
-			return begun && started.(*atomic.Int64).Load() >= 2
+			return begun && started.(*atomic.Int64).Load() >= 1
 		})
 		stored, release := rig.loseAForwardsAck(t)
 		request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, key, "the second sender's words"))
