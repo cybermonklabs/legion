@@ -167,6 +167,7 @@ test("tree-line-person: a row whose save got no answer and a draft never sent ar
     await openRowAfter(page, top);
     await page.keyboard.type(ALICES);
     await page.keyboard.press("Escape");
+    await expect(treeOf(page).locator(":focus")).toContainText(ALICES);
     await expect.poll(() => logins.length).toBeGreaterThan(0);
     await openRowAfter(page, top);
     await page.keyboard.type(DRAFT);

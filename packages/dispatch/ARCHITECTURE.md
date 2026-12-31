@@ -203,7 +203,8 @@ Each concern goes through one module (paths under `web/src/`):
   An approval request that is drawn as a question's card (`AskCard` or `DashboardAskBody`), as on the Dashboard, in the Conversation, in the margin or in the Inbox drawer, does not read its document, so it still sends; Dispatch refuses a reader who lost access.
   Request changes in the Inbox also waits for the visible text, and sends nothing while a read of any document of its request is old, failed or refused.
   In the card, that holds its first press, Send request for changes in the foot, and the Retry of a request for changes that has stopped; none of the three waits for the first read of another document of the request.
-  A kept review keeps its document read, other covered documents and shown text with it, so Retry in the corner notice is held while one of those reads is old or refused, also after the document's controls have gone or the page has loaded again.
+
+- A kept review keeps its document read, other covered documents and shown text with it, so Retry in the corner notice is held while one of those reads is old or refused, also after the document's controls have gone or the page has loaded again.
   A review beside a title names the version that its reader saw, so Dispatch refuses its Retry once a newer one is saved; the row then offers no Retry and keeps the reason until the next review of that document.
   Request changes in the Inbox names no version, so its Retry can send it for a newer one than its reader saw.
   Retry of a stopped review waits until those reads are loaded; the corner notice tells the reader to open its page, and Discard stays available.
