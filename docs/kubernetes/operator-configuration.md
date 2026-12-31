@@ -77,9 +77,9 @@ each issue's pod (every role of it alike) and the image probe's.
   `PI_CONFIG_FILES` and `OTEL_RESOURCE_ATTRIBUTES` are composed here rather than refused, and a launch spec may set neither (`Env sets <name>, which the runtime sets itself`).
   A kept pod uses its recorded overlays, subject to the mount checks below.
   For `OTEL_RESOURCE_ATTRIBUTES` the operator sets the attributes their deployment's spend is billed under (`acme.project=widgets`), and each launch carries them with its own `legion.issue` and `legion.role` after them, last, since the agent's OpenTelemetry detector assigns last-wins.
-  A spend row names an arm (`legion.arms`, below), an issue or a role where the collector keeps it.
+  A spend row names an arm (`legion.arms`, below), an issue, a role or a repository where the collector keeps it.
   The project controller's pod serves no issue and carries the role alone, and the image probe's container, which runs no role either, keeps the operator's value as the operator wrote it.
-  The value is read for its content as well as its name: load refuses a member the agent's detector would throw on — one that does not split on `=` into one key and one value, one with an empty key, one whose key or value does not percent-decode or runs past 255 characters once decoded, and one naming `legion.issue`, `legion.role` or `legion.arms`, which the runtime writes itself — naming that one member by its place among the value's comma-separated members (`its member 2 …`) and what is wrong with it, never a member as written: the member refused fits no grammar of the variable and can be a credential pasted there, and the rest of the value is nobody's business.
+  The value is read for its content as well as its name: load refuses a member the agent's detector would throw on — one that does not split on `=` into one key and one value, one with an empty key, one whose key or value does not percent-decode or runs past 255 characters once decoded, and one naming `legion.issue`, `legion.role`, `legion.repository` or `legion.arms`, which the runtime writes itself — naming that one member by its place among the value's comma-separated members (`its member 2 …`) and what is wrong with it, never a member as written: the member refused fits no grammar of the variable and can be a credential pasted there, and the rest of the value is nobody's business.
   One such member costs the launch every attribute of the variable, the operator's own project attribute among them, because the detector's caller catches the throw with an empty hand, and `legion config check` gives boot's verdict before a restart.
   Like every `pod.env` variable, the attributes reach a role with the start command of its next generation, in no pod specification, so no pod is replaced.
   [`deploy/kubernetes/operator-route/`](../../deploy/kubernetes/operator-route/README.md) is an example of one, the one the Go live harnesses run on:
@@ -133,10 +133,13 @@ each issue's pod (every role of it alike) and the image probe's.
   Each of these brings the worker back in the session the claim kept.
 
 - **The daemon's alert topic.**
-  `LEGION_ALERT_TOPIC` in the daemon's environment names a Pub/Sub topic by its full name, `projects/<project>/topics/<topic>`, and the daemon publishes each of its alerts there beside its `legion alert` log line ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) says what an alert is, what the message carries and what a malformed value does).
-  The daemon publishes as its own Google identity, through Application Default Credentials: in the cluster, the Workload Identity principal of the daemon pod's ServiceAccount, which needs `roles/pubsub.publisher` on the topic.
+  Set `LEGION_ALERT_TOPIC` to the full Google Pub/Sub topic name, `projects/<project>/topics/<topic>`, or `LEGION_ALERT_SNS_TOPIC_ARN` to the Amazon Resource Name (ARN) of a standard Amazon Simple Notification Service topic.
+  On Google Kubernetes Engine, the daemon publishes through Application Default Credentials as the Workload Identity principal of the daemon pod's Kubernetes ServiceAccount.
+  Grant that principal `roles/pubsub.publisher` on the Google topic.
+  For Amazon Simple Notification Service, grant the daemon's AWS identity `sns:Publish` on the named topic.
+  [Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) describes the message and how the daemon handles publish errors.
   The daemon never tells the controller an alert.
-  With the variable unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`), so set the variable before upgrading.
+  With both variables unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`).
   Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
   If you roll back, roll back the worker plugin before the daemon.
   A rollback past the release that records each launch's role profile deletes the queued `architect-escalation` and `stall-stopped` notices, which the release before refuses.
@@ -527,8 +530,8 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner`'s issues take the plan their owner gives with `register_plan`, `default`'s issues normally run the project's `default_steps`, and an `owner-alone` issue is done by its owner alone, as both its implementer and its acceptance.
-  The owner of a `default` or `owner-alone` issue can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
-  `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it for the experiment group, the reason is "the recorded plan experiment allows only the default work task's text to change".
+  Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
+  `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it, the answer gives Dispatch's reason.
   The first step passes over an earlier plan without implementation work.
   If that would drop unmerged work, it keeps the plan instead.
   The `plan-not-taken` notice explains the choice.
@@ -536,8 +539,14 @@ each issue's pod (every role of it alike) and the image probe's.
   the loader refuses an arm that names none beside one that does, such an experiment at `unit: tree`, a second experiment of the project that sets it, and a word other than those three.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life, whatever the file says later.
 
+- **Which repository each model call worked in.**
+  A launch of an issue's role carries `legion.repository` in `OTEL_RESOURCE_ATTRIBUTES` after its role: the repository of the launch's task, or the issue's for a launch without a task, as `owner/name` (`legion.repository=acme/widgets` once decoded).
+  The value is in lower case, whatever case GitHub gives the name: an issue's record holds GitHub's spelling and a task's placement Dispatch's lower case, and one repository is one value.
+  After a configured rename (`repository_renames`), the rename pass leaves an issue's record on the old name while the runtime keeps its pod or volume, and the launch still works the checkout under that name; a task's placement names the old name for as long as Dispatch does.
+  The value names the new one once the rename pass's own reading confirms that GitHub serves the repository under it; until then it names the old one.
+
 - **Which arm each model call ran in.**
-  A launch in an arm of a declared experiment carries `legion.arms` in `OTEL_RESOURCE_ATTRIBUTES`, after `legion.issue` and `legion.role`: one `<experiment>:<variant>` for each arm whose every overlay it runs with, comma-joined in the order the project's file declares the experiments (`legion.arms=memory:memory,plan-length:long` once decoded).
+  A launch in an arm of a declared experiment carries `legion.arms` in `OTEL_RESOURCE_ATTRIBUTES`, after `legion.issue`, `legion.role` and `legion.repository`: one `<experiment>:<variant>` for each arm whose every overlay it runs with, comma-joined in the order the project's file declares the experiments (`legion.arms=memory:memory,plan-length:long` once decoded).
   A launch that keeps a pod and is not told every file of an arm names that arm nowhere: it starts with the arm's files that pod holds, some or none, and its one line for what it leaves out names the arm in `notCarried` ("The line a kept launch writes for what it leaves out" above).
   The arm's instructions still end that launch's prompt, since the daemon writes them, so such a launch runs with part of its arm and is named in none.
   A role an experiment's `roles` leaves out names none of its arms, and a launch in no arm carries no such pair.

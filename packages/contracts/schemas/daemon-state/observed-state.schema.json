@@ -980,8 +980,7 @@
           "type": "string"
         },
         "blocker_merge_ends_wait": {
-          "const": true,
-          "type": "boolean"
+          "const": true
         },
         "capabilities": {
           "$ref": "#/definitions/ApiCapabilitiesSettings"
@@ -1131,8 +1130,7 @@
           ]
         },
         "review_round_cap": {
-          "const": 3,
-          "type": "integer"
+          "const": 3
         },
         "role_config_files": {
           "additionalProperties": {
