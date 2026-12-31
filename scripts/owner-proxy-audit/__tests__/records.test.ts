@@ -44,8 +44,9 @@ test("each check reads its entries from a day document", async () => {
   });
   expect(expected.output).toContain("expect: PASS");
   expect(expected.code).toBe(0);
-  expect(expected.calls[0]).toBe(`GET /api/v1/projects/REC/artifacts/${recordSlug("2026-12-10")}`);
-  expect(expected.calls[1]).toMatch(/^GET \/api\/v1\/artifacts\/[0-9a-f-]+\/text\?blocks=true$/);
+  expect(expected.calls[0]).toBe(
+    `GET /api/v2/projects/REC/artifacts?issue=none&slug=${recordSlug("2026-12-10")}&include=text,blocks`
+  );
 });
 
 test.each([

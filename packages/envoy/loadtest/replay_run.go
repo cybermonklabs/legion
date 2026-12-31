@@ -237,7 +237,7 @@ func (rr *replayRun) readBaseTexts(ctx context.Context, a *api) error {
 			rec.Unread++
 			continue
 		}
-		res := a.callRetry(ctx, "GET", "/api/v1/artifacts/"+url.PathEscape(local)+"/text", who{}, nil)
+		res := a.callRetry(ctx, "GET", "/api/v2/artifacts/"+url.PathEscape(local)+"?include=text", who{}, nil)
 		var got struct {
 			Markdown string `json:"markdown"`
 		}

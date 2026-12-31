@@ -351,7 +351,7 @@ query C2 "read that comment through DATABASE_URL" \
 pass C2 "DATABASE_URL is the database the server serves"
 
 readonly census_role="graph-sizing-reader"
-send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg s "$session" --arg key "$key" \
+send POST "/api/v2/issues/$key/artifacts" "$(jq -cn --arg s "$session" --arg key "$key" \
   '{name: "sizing-cites.md", content: ("# Cites\n\nThe block reference of this run, to " + $key + ".\n"), actor: {kind: "session", id: $s}}')"
 want_status 201 C2 "write a document of $key that cites it"
 send PATCH "/api/v1/issues/$key" "$(jq -cn --arg r "role:$census_role" --arg s "$session" \
@@ -489,7 +489,7 @@ for index in $(seq 1 "$drain_documents"); do
 done
 write_started="$(date +%s.%N)"
 for index in $(seq 1 "$drain_documents"); do
-  send POST "/api/v1/issues/$key/artifacts" "@$work/drain-$index.json"
+  send POST "/api/v2/issues/$key/artifacts" "@$work/drain-$index.json"
   want_status 201 C10 "write document $index of the corpus"
 done
 write_seconds="$(since "$write_started")"
@@ -580,7 +580,7 @@ pass C12 "the loop drains no slower than deferred work arrives: $drain_rate docu
 
 inline_started="$(date +%s.%N)"
 for index in $(seq 1 "$drain_documents"); do
-  send POST "/api/v1/issues/$key/artifacts" "@$work/inline-$index.json"
+  send POST "/api/v2/issues/$key/artifacts" "@$work/inline-$index.json"
   want_status 201 C13 "write document $index of the in-request corpus"
 done
 inline_seconds="$(since "$inline_started")"
