@@ -9,6 +9,8 @@ import { watchForRow } from "./host-records-kill-at-the-row";
 import { type Json, record, until } from "./host-records-runtime";
 
 const QUEUE_RUN_MS = 30_000;
+/** How long after its save a queue run can still name its line: the run itself, and ten seconds for the save. */
+const RUN_NAMES_MS = QUEUE_RUN_MS + 10_000;
 const QUEUE_LIMIT = 100;
 
 function companion(
@@ -55,7 +57,7 @@ async function behindLongTurn(
   host.control("after-confirmRow");
   signal(run.pid, "SIGCONT");
   await host.queues.ended(run, QUEUE_RUN_MS);
-  await Bun.sleep(QUEUE_RUN_MS + 5_000);
+  await Bun.sleep(RUN_NAMES_MS + 5_000);
   assert.equal(host.shown(words).length, 0, "Codex took the message before its long turn ended");
   model.release(turn);
   const [row] = await scenarios.shown(host, words);
@@ -78,7 +80,7 @@ async function behindLongTurn(
     messageRow: row.row.payload.id,
   });
   assert(
-    taken - queued > QUEUE_RUN_MS,
+    taken - queued > RUN_NAMES_MS,
     `The message waited only ${taken - queued} ms, so its take time would match its run too`
   );
   assert.equal(scenarios.completions(host, delivery).length, 0);
@@ -118,6 +120,13 @@ export async function delayedPerson(scenarios: CodexScenarios, dir: string): Pro
   });
 }
 
+/** Codex wrote both rows before it could be stopped, so the attempt shows nothing about the first row alone. */
+class FirstRowMissed extends Error {
+  constructor() {
+    super("Codex wrote the companion row before it stopped, so this run shows no first-row-only state");
+  }
+}
+
 async function killAtFirstRow(
   host: CodexHost,
   words: string,
@@ -146,10 +155,7 @@ async function killAtFirstRow(
     end: row.end,
     companionWritten: missed,
   });
-  assert(
-    !missed,
-    "Codex wrote the companion row before it stopped, so this run shows no first-row-only state"
-  );
+  if (missed) throw new FirstRowMissed();
   await host.capture(`first-row-${host.generation}`);
   await host.kill();
   return row;
@@ -172,7 +178,20 @@ async function recordedRow(host: CodexHost, messageId: string): Promise<Json> {
   return completion.payload.outcome.effect.row.location;
 }
 
+const FIRST_ROW_ATTEMPTS = 5;
+
 export async function firstRowOnly(scenarios: CodexScenarios, dir: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await firstRowAttempt(scenarios, join(dir, `attempt-${attempt}`));
+      return;
+    } catch (error) {
+      if (!(error instanceof FirstRowMissed) || attempt === FIRST_ROW_ATTEMPTS) throw error;
+    }
+  }
+}
+
+async function firstRowAttempt(scenarios: CodexScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
 
   const equal = await scenarios.started(join(dir, "oldest-of-equal"));
