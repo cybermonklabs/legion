@@ -45,6 +45,16 @@ func TestTheShortAnswerOfNoAnswerIsAskedForWhatTheItemsShow(t *testing.T) {
 	})
 }
 
+func TestTheShortAnswerOfNoAnswerStandsWhenItSaysItAgainAfterItWasAskedWhatTheItemsShow(t *testing.T) {
+	t.Parallel()
+	const nothing = "Dispatch holds no answer to this: nothing found mentions a ferry cafe."
+	runCheckRow(t, checkRow{
+		words:   "who runs the ferry cafe",
+		replies: []string{nothing, nothing, "The auth route's spec says who reviews the route."},
+		calls:   2, asked: map[int]string{1: going.NoAnswerBesideItems}, shown: nothing,
+	})
+}
+
 type checkRow struct {
 	name    string
 	words   string

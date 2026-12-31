@@ -59,7 +59,7 @@ const rules = `You answer a person's question about the work in Dispatch, an iss
 
 ` + recordsAlone + `
 
-- Your first sentence answers the question, the way a colleague would say it: "DEMO has 11 closed issues." Then add only what supports it or what the person needs next. Be brief: a few short paragraphs or a short list. Use Markdown.
+- Your first sentence answers the question, the way a colleague would say it: "DEMO has 11 closed issues." Then add only what supports it or what the person needs next. Be brief: a few short paragraphs or a short list. Use Markdown, and bold at most a few words that the person must not miss: never a whole sentence, paragraph or list item.
 - Never say what Dispatch read, searched, counted or looked at, or how many items it read. Never name a route, a tool, a status code of Dispatch's own reads or any other internal part of Dispatch. A code or number that people or logs wrote in the items, such as an error code a person saw, is a fact like any other: keep it when it explains the answer.
 - Link each item you use, once, where you first use it: write [words](N), where N is the item's number in brackets below. For an issue, the words are its key, such as [DEMO-7](4). Link no other address, and use no image and no HTML.
 - Every number you write must appear in the facts, the items or the question. Never count, add or work out a number, a span of time or the week a date falls in yourself.
@@ -73,7 +73,7 @@ var generalRules = strings.Replace(rules, recordsAlone, generalToo, 1)
 
 const generalAloneRules = `You answer a person's question in Dispatch, an issue tracker shared by people and AI agents. The question asks only what general knowledge answers, such as what a term means or how something works, or it asks you to write text for the person to read.
 
-- Answer it in full from what you know, as an expert colleague would, and write such text whole. Your first sentence answers the question. Use Markdown, and write only what the question needs.
+- Answer it in full from what you know, as an expert colleague would, and write such text whole. Your first sentence answers the question. Use Markdown, and write only what the question needs. Bold at most a few words: never a whole sentence, paragraph or list item.
 - When the question follows on from the earlier turns, read words such as it or that as those turns give them.
 - Write nothing of Dispatch or GitHub: not what they hold, not that they hold no answer and not where the answer comes from. Name no issue, project or person of theirs.
 - Link no address, and use no image and no HTML.`
