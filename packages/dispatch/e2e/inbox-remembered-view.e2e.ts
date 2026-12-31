@@ -213,7 +213,9 @@ test("the remembered Inbox view stays with its login in the same browser", async
   const browserWithView = await asUser(browser, "alice", { viewport });
   const freshBrowser = await browser.newContext({ viewport });
   try {
+    await browserWithView.addInitScript(observeSignOutChannel);
     const page = await browserWithView.newPage();
+    reportSignOutChannel(page, "remembered-login-main");
     await page.goto("/");
     await chooseView(page, "Group by", "project");
     await shutDisplayMenu(page);
@@ -221,6 +223,7 @@ test("the remembered Inbox view stays with its login in the same browser", async
     await page.goto("/");
     await expect.poll(() => viewOf(page).group).toBe("project");
     const sibling = await browserWithView.newPage();
+    reportSignOutChannel(sibling, "remembered-login-sibling");
     await sibling.goto("/");
     await expect.poll(() => viewOf(sibling).group).toBe("project");
     await expect.poll(() => new URL(sibling.url()).searchParams.get("item")).toBe(ask.id);
