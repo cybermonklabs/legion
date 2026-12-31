@@ -73,7 +73,7 @@ func NewPrivateDocumentRig(t *testing.T, serving TestServerOptions, options ...f
 func (rig *PrivateDocumentRig) Place(t *testing.T, project string) DocumentPlace {
 	t.Helper()
 	key := rig.Issue(t, project, "The documents of "+project, map[string]any{"spec": "# Spec\n\nThe spec of " + project + ".\n"})
-	issue := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+key, nil, apitest.BrokerTestPerson)
+	issue := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+key, nil, apitest.BrokerTestPerson)
 	apitest.RequireTaken(t, "read "+key, issue, http.StatusOK)
 	spec := apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
 		"/api/v1/artifacts/"+apitest.DecodeBody[struct {

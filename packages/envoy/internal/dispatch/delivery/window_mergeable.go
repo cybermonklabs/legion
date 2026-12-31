@@ -170,9 +170,8 @@ func (r *WindowReconcile) readUncomputedMergeability(ctx context.Context, repo w
 					left = append(left, target)
 					continue
 				}
-				p := windowGitHubPull{Number: target.number, State: "OPEN", Head: target.head, BaseRef: target.base, Mergeable: a.mergeable}
-				if answered.owed[target.number].canReuseMergeability(p) {
-					answered.record(repo, p, a.readAt)
+				if a.mergeable == "MERGEABLE" || a.mergeable == "CONFLICTING" {
+					answered.record(repo, windowGitHubPull{Number: target.number, State: "OPEN", Head: target.head, BaseRef: target.base, Mergeable: a.mergeable}, a.readAt)
 				}
 			}
 		}

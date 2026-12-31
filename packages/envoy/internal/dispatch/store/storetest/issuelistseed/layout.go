@@ -913,8 +913,9 @@ func (l *layout) nameTrees(roles map[string][]int, largest []int) {
 }
 
 const (
-	accessTreeIssues = 900
-	accessChainDepth = 32
+	accessTreeIssues      = 900
+	smallAccessTreeIssues = 400
+	accessChainDepth      = 32
 )
 
 const (
@@ -934,11 +935,11 @@ const (
 	accessStatingChildPriority = int16(1)
 )
 
-func accessTreeLayout() *layout {
+func accessTreeLayout(profile Profile, issues int) *layout {
 	projects := []project{{key: "PA", defaultRepo: "example-org/pa"}, {key: "PB"}}
 	b := &builder{projects: projects}
 	numbers := make([]int, len(projects))
-	for position := 0; position <= accessTreeIssues; position++ {
+	for position := 0; position <= issues; position++ {
 		parent, depth := -1, 0
 		if position > 0 {
 			parent = (position - 1) / 3
@@ -980,7 +981,7 @@ func accessTreeLayout() *layout {
 		b.order = append(b.order, index)
 		b.issues[index].open = spread(index, open, len(b.issues))
 	}
-	const eventless = 899
+	eventless := issues - 2
 	b.issues[eventless].eventless = true
 	l, _ := b.finish([]priority{
 		{id: "access-01", title: "Priority 01 of the access-tree corpus", roots: []int{accessAboveHidden, accessPriorityTop, restatingChild}},
@@ -1002,7 +1003,7 @@ func accessTreeLayout() *layout {
 	}
 	l.access = &access{project: "PB", owner: Login(0), member: Login(1), outsider: Login(2)}
 	l.corpus = Corpus{
-		Profile:              AccessTree.String(),
+		Profile:              profile.String(),
 		LargestProject:       "PA",
 		Root:                 l.issues[0].key,
 		DeepTree:             l.issues[0].key,

@@ -70,6 +70,7 @@ type repository struct {
 	maintainAt       atomic.Int64
 	maintaining      atomic.Bool
 	maintenance      sync.WaitGroup
+	maintenanceEnd   context.Context
 	dir              string
 	scratch          string
 	home             string
@@ -308,6 +309,7 @@ func (h *handler) repositoryByIdentity(repo string, identity int64) (*repository
 		httpOrigin:       strings.HasPrefix(h.origin, "http://"),
 		stall:            h.stall,
 		relay:            h.relay,
+		maintenanceEnd:   h.maintenanceEnd,
 		haveCommits:      make(map[string]bool),
 		landings:         newMemoCache[landingKey, landing](landingCacheSize),
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
@@ -665,6 +667,7 @@ func (r *repository) startMaintenance(ctx context.Context) {
 		defer r.maintaining.Store(false)
 		maintainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintainTimeout)
 		defer cancel()
+		defer context.AfterFunc(r.maintenanceEnd, cancel)()
 		held, droppedStore, err := r.maintain(maintainCtx)
 		pass := MaintenancePass{Started: started, HeldSeconds: held.Seconds(), TotalSeconds: time.Since(started).Seconds(), DroppedStore: droppedStore}
 		if err != nil {
