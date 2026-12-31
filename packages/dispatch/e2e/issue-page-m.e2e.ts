@@ -2308,7 +2308,7 @@ test("a pointer press of Show more, as Safari makes it, while its page is read k
     const reading = historyPanel(page).locator('button[aria-busy="true"]');
     await expect(reading, "Show more lost the focus while its page was read").toBeFocused();
 
-    await safariPress(reading);
+    await safariPress(reading, { force: true });
     await expect(
       historyPanel(page),
       "Safari's press of Show more left the focus off the history's box"
@@ -3413,8 +3413,8 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         `/api/v1/issues/${seeded.key}/events`,
         `/api/v1/issues/${seeded.key}/collaborators`,
         "/api/v1/references",
-        "/api/v1/reference-rows",
-        "/api/v1/reference-row-count",
+        "/api/v2/reference-rows",
+        "/api/v2/reference-row-count",
       ]) {
         expect(read, `the page read ${path} with Details shut`).not.toContain(path);
       }

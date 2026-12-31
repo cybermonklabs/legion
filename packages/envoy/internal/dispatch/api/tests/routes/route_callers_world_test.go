@@ -62,6 +62,7 @@ const (
 	callerOutsider     = "outsider@example.com"
 	callerOtherProject = "OTHER"
 	callerOtherSession = "ses_caller_other0001"
+	callerSentSession  = "ses_caller_sent00001"
 )
 
 const callerArchRepo = "callers/arch"
@@ -215,6 +216,9 @@ const callerRosterService = "roster-reader"
 
 var callerExclusionRosterReaders = map[string]string{apitest.DriveProject: callerRosterService}
 
+var callerReadsSessions = strings.TrimSuffix(apitest.DriveSessionsJSON, "]") + `,{"session_id":"` + callerSentSession +
+	`","title":"The session of the broadcast","roles":[],"capabilities":["btw"],"state":"live","last_seen":1763600000000}]`
+
 func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP) *callerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -240,7 +244,7 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 		GithubAPIBase:            callerReadsGitHub(t, githubBase),
 		Identity:                 signIn,
 		GithubOAuth:              githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, githubBase, githubBase),
-		EnvoyURL:                 testserver.DriveListener(t, apitest.DriveSessionsJSON, map[string][]string{apitest.DriveSession: {"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}}),
+		EnvoyURL:                 testserver.DriveListener(t, callerReadsSessions, map[string][]string{apitest.DriveSession: {"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}}),
 		MergeWindowRepos:         []string{apitest.DriveWindowRepo},
 		MergeWindowQueueCaps:     mergewindow.QueueCaps{apitest.DriveWindowRepo: apitest.DriveWindowCap},
 		DashboardAssets:          testserver.HoldingSourceMap(apitest.DriveSourceMap),
@@ -265,6 +269,14 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	apitest.SeedPeople(t, raw, apitest.DrivePerson)
 	drive.MintTokens(t)
 	drive.Seed(t)
+	sent := apitest.PostBroadcast(t, drive.Rig.Handler, map[string]any{
+		"body": "Report your state.", "delivery": "btw", "session_ids": []string{callerSentSession},
+	}, apitest.DrivePerson)
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("send the broadcast the callers read: status=%d body=%s", sent.Code, apitest.CutBody(sent.Body.String()))
+	}
+	testserver.AwaitBackgroundWrites(t, drive.Rig.Served)
+	drive.Values["broadcast"] = testserver.IdOf(t, "broadcast the callers read", sent)
 	drive.SeedReportReads(t)
 	apitest.SeedAsksAtOdds(t, drive.Rig.Handler, raw, apitest.DriveProject)
 	testserver.AwaitSettledDocuments(t, raw)
@@ -291,6 +303,7 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 		server: server, handler: drive.Rig.Handler, database: raw, deps: drive.Rig.Deps, served: drive.Rig.Served,
 		broker: drive.Rig.Broker, key: drive.Caller, session: apitest.DriveSession, drive: drive, registry: registry,
 	}
+	world.placeSession(t, callerSentSession, apitest.DriveProject)
 	world.equip(t, service, iap)
 	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
 	apitest.SeedExec(t, raw, "tie the agent of the history read to alice",
@@ -566,6 +579,20 @@ func (w *callerWorld) privatize(t *testing.T) []string {
 		})
 	}
 	return keys
+}
+
+func (w *callerWorld) placeSession(t *testing.T, session, project string) {
+	t.Helper()
+	apitest.SeedExec(t, w.database, "place "+session+" in "+project+" alone", `
+		with filled as (
+			insert into session_projects_filled default values on conflict do nothing
+		), left_before as (
+			delete from session_projects where session_id = $1 and project_key <> $2
+		)
+		insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, project)
+	if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+		t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
+	}
 }
 
 func (w *callerWorld) strings(t *testing.T, statement string, args ...any) []string {

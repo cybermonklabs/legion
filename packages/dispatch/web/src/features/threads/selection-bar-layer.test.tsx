@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 
 import { type QuoteTarget, useQuoteTarget } from "./quote-reply";
@@ -11,9 +12,15 @@ afterEach(() => {
   cleanup();
 });
 
-function Quotable({ children }: { children: ReactNode }): ReactNode {
+function Quotable({
+  children,
+  onQuote = () => {},
+}: {
+  children: ReactNode;
+  onQuote?: () => void;
+}): ReactNode {
   const ref = useRef<HTMLDivElement>(null);
-  const target: QuoteTarget = { quote: () => {} };
+  const target: QuoteTarget = { quote: onQuote };
   useQuoteTarget(ref, target);
   return (
     <div data-testid="words" ref={ref}>
@@ -65,4 +72,25 @@ test("the bar over words in a package dialog stands above it, and keeps the page
     </>
   );
   expect(await barLayer()).toContain("z-(--layer-popup-in-modal)");
+});
+
+test("a held Enter on Quote reply quotes the words once", async () => {
+  let quotes = 0;
+  render(
+    <>
+      <Quotable
+        onQuote={() => {
+          quotes += 1;
+        }}
+      >
+        <p>Ship it.</p>
+      </Quotable>
+      <SelectedWordsBar />
+    </>
+  );
+  await barLayer();
+  const quote = screen.getByRole("button", { name: /^Quote reply/ });
+  act(() => quote.focus());
+  await userEvent.keyboard("{Enter>4/}");
+  expect(quotes).toBe(1);
 });
