@@ -173,7 +173,17 @@ test("the priorities read holds a priority that is added between the count and t
   expect(asked.map((query) => query.get("offset"))).toEqual(["0", "199", "0", "199", "0", "199"]);
 });
 
-test("the priorities read fails when a priority moves up between the pages of each of its three walks", async () => {
+test("the priorities read holds the list as it stands after one change during its second walk", async () => {
+  const stood = Array.from({ length: 230 }, (_, index) => row(index));
+  const asked = servePriorities(stood, (rows, request) => (request === 3 ? rows.slice(1) : rows));
+
+  const read = await queryClient().fetchQuery(prioritiesQuery());
+
+  expect(read.items?.map(({ id }) => id)).toEqual(stood.slice(1).map(({ id }) => id));
+  expect(asked).toHaveLength(8);
+});
+
+test("the priorities read fails when a priority moves up between the pages of each of its walks", async () => {
   const stood = Array.from({ length: 230 }, (_, index) => row(index));
   const asked = servePriorities(stood, (rows, request) => [
     ...rows.slice(1, 100),
@@ -186,7 +196,7 @@ test("the priorities read fails when a priority moves up between the pages of ea
   await expect(queryClient().fetchQuery(prioritiesQuery())).rejects.toThrow(
     "The priorities kept changing while they were read. Try again."
   );
-  expect(asked).toHaveLength(6);
+  expect(asked).toHaveLength(8);
 });
 
 test("the priorities read fails when the list changes in each of its three walks", async () => {
