@@ -173,7 +173,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		st = openPodUpdateStore(t, dsn)
 	} else {
 		st = opts.seeds.open(t, root, claims)
-		pool = st.Pool()
+		pool = store.NewPool(testpg.OpenPool(t, st.Pool().Config().ConnString()))
+		pool.UseProject(testpg.Project)
 	}
 	clock := &heldClock{at: podUpdateStart}
 	rt := fake.NewRuntime()

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -311,19 +312,21 @@ type podUpdateSeeds struct {
 }
 
 type podUpdateSeed struct {
+	root   record.Issue
 	claims []supervise.Claim
 	clone  func(testing.TB) string
 }
 
 func (s *podUpdateSeeds) open(t *testing.T, root record.Issue, claims []supervise.Claim) *store.Store {
 	t.Helper()
+	testdb.RequireUnderBazel(t)
 	for _, fixture := range s.fixtures {
-		if reflect.DeepEqual(fixture.claims, claims) {
+		if reflect.DeepEqual(fixture.root, root) && reflect.DeepEqual(fixture.claims, claims) {
 			return openPodUpdateStore(t, fixture.clone(t))
 		}
 	}
 	var seeded []string
-	clone := testpg.SeededCloner(s.owner, "legion_pod_update", func(dsn string) {
+	clone := testpg.SeededCloner(t, s.owner, "legion_pod_update", func(dsn string) {
 		st, err := testpg.OpenStore(t.Context(), dsn)
 		if err != nil {
 			t.Fatal(err)
@@ -336,7 +339,7 @@ func (s *podUpdateSeeds) open(t *testing.T, root record.Issue, claims []supervis
 	if restored := podUpdateSeedRows(t, st.Pool()); !slices.Equal(restored, seeded) {
 		t.Fatal("the pod update clone does not carry its seed's rows and sequences")
 	}
-	s.fixtures = append(s.fixtures, podUpdateSeed{claims: slices.Clone(claims), clone: clone})
+	s.fixtures = append(s.fixtures, podUpdateSeed{root: root, claims: slices.Clone(claims), clone: clone})
 	return st
 }
 

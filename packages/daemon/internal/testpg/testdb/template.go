@@ -48,7 +48,7 @@ const spareMakers = templateAdminConns / 2
 
 func (s *Template) Clone(t testing.TB, prefix string) string {
 	t.Helper()
-	return s.clone(t, prefix, "")
+	return s.clone(t, t, prefix, "")
 }
 
 // PreparedName returns the immutable database that Main drops after the run.
@@ -64,13 +64,13 @@ func (s *Template) ClonePrepared(t testing.TB, prefix, name string) string {
 	if name == "" {
 		t.Fatal("testdb: no prepared template name")
 	}
-	return s.clone(t, prefix, name)
+	return s.clone(t, t, prefix, name)
 }
 
-// SeededCloner prepares an immutable fixture whose clones keep their own database and connections.
-func (s *Template) SeededCloner(t testing.TB, prefix string, seed func(string)) func(testing.TB) string {
+// SeededCloner prepares an immutable fixture and drops it with owner.
+func (s *Template) SeededCloner(t, owner testing.TB, prefix string, seed func(string)) func(testing.TB) string {
 	t.Helper()
-	dsn := s.Clone(t, prefix)
+	dsn := s.clone(t, owner, prefix, "")
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func (s *Template) SeededCloner(t testing.TB, prefix string, seed func(string)) 
 	return func(child testing.TB) string {
 		child.Helper()
 		name, err := s.newCloneFrom(prefix, source)
-		return s.cloneDSN(child, name, err)
+		return s.cloneDSN(child, child, name, err)
 	}
 }
 
@@ -105,7 +105,7 @@ func (s *Template) prepareFor(t testing.TB, borrowed string) {
 	}
 }
 
-func (s *Template) clone(t testing.TB, prefix, borrowed string) string {
+func (s *Template) clone(t, owner testing.TB, prefix, borrowed string) string {
 	t.Helper()
 	s.prepareFor(t, borrowed)
 	var made spareClone
@@ -123,15 +123,15 @@ func (s *Template) clone(t testing.TB, prefix, borrowed string) string {
 	} else {
 		made.name, made.err = s.newClone(prefix)
 	}
-	return s.cloneDSN(t, made.name, made.err)
+	return s.cloneDSN(t, owner, made.name, made.err)
 }
 
-func (s *Template) cloneDSN(t testing.TB, name string, err error) string {
+func (s *Template) cloneDSN(t, owner testing.TB, name string, err error) string {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.dropInBackground(name) })
+	owner.Cleanup(func() { s.dropInBackground(name) })
 	clone, err := DatabaseURL(s.server, name)
 	if err != nil {
 		t.Fatal(err)
