@@ -1,14 +1,11 @@
 package omprpc
 
 import (
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -30,30 +27,16 @@ const inputHold = `export default function (pi) {
 func TestAPromptTheRealOMPDropsRanNoTurn(t *testing.T) {
 	t.Parallel()
 	omp := testbin.OMP(t)
-	requested := make(chan struct{}, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
-			http.NotFound(w, r)
-			return
-		}
-		if text := string(body); strings.Contains(text, "Take a long turn.") && !strings.Contains(text, "Another message.") {
-			select {
-			case requested <- struct{}{}:
-			default:
-			}
-			<-r.Context().Done()
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m1","choices":[{"index":0,"delta":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
-	}))
-	t.Cleanup(server.Close)
+	provider := modelfake.Start(t, modelfake.Options{})
+	provider.Script(
+		modelfake.Rule{Contains: []string{"Another message."}, Turn: modelfake.Turn{Text: "done"}},
+		modelfake.Rule{Contains: []string{"Take a long turn."}, Turn: modelfake.Turn{Hold: "the long turn"}},
+	)
 	dir := testbin.OMPDirForChild(t)
 	home, hook := filepath.Join(dir, "home"), filepath.Join(dir, "hold.js")
 	testbin.OMPHome(t, omp, home)
-	testbin.WriteOMPProfile(t, home, "providers:\n  fake:\n    baseUrl: "+server.URL+"/v1\n    api: openai-completions\n    apiKey: a-key\n"+
-		"    models:\n      - id: m1\n        contextWindow: 200000\n        maxTokens: 4096\n", "")
+	testbin.WriteOMPProfile(t, home, "providers:\n  fake:\n    baseUrl: "+provider.BaseURL(modelfake.Chat, "")+"\n    api: openai-completions\n    apiKey: a-key\n"+
+		"    models:\n      - id: m1\n        reasoning: false\n        contextWindow: 200000\n        maxTokens: 4096\n", "")
 	if err := os.WriteFile(hook, []byte(inputHold), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +70,7 @@ func TestAPromptTheRealOMPDropsRanNoTurn(t *testing.T) {
 	if _, err := c.Prompt(ctx, "Take a long turn."); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Receive(t, "the long turn's model request", requested)
+	testwait.Eventually(t, "the long turn's model request", func() bool { return provider.Held("the long turn") == 1 })
 	if _, err := c.Call(ctx, "steer", struct {
 		Message string `json:"message"`
 	}{"Another message."}); err != nil {
