@@ -1019,6 +1019,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The start of a command run has one, because a run can be about a project: its repeat gets the kept answer only while its caller can read the run (`RequireStartedRun`).
   Where the answer also holds the run's plan, its route judges the kept answer itself (`AuthorizeStoredSuccess`).
   An answer that names no project, and a kept refusal of a write whose path names no row, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
+  A repeated write of marks is asked first what a first write is asked about each target, before any of these rules, and whether its kept answer is a success or a refusal; both ask it through one function (`requestedMarks` in `internal/dispatch/api/inbox/v2_me.go`), because any difference between the two would tell a hidden target from a missing one.
   While any project is private, the kept refusal of a broadcast that reaches nobody goes back to nobody, because it lists sessions by title.
   Any other kept refusal of a write whose path names a row keeps its status and its code alone for a caller who does not see every project (`projectKeptRefusal`).
   No rule looks for hidden names in its words: they can quote what the request sent, so the sender would learn from the difference which names exist.

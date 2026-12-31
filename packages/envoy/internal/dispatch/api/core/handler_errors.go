@@ -585,6 +585,7 @@ func init() {
 		(*Server).logHandlerError,
 		(*Server).WriteAuthenticationError,
 		writeSignInUnavailable,
+		WriteSignInRefusal,
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).WriteUploadDocumentError,

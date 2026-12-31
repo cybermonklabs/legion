@@ -84,10 +84,11 @@
 # GET /api/v2/agents: 152.2, the roster of 22,890 sessions that the front answers: 151.2 over the
 # first, the middle and the last page of a whole read, and 1 for the line that the table counted at
 # /api/v2, over the same three pages of the default order. A whole read goes by session_id, and each
-# next page names the last id it was answered: ses-list-<n> is the padded roster's session n
+# next page names the last id it was answered. ses-list-<n> is session n of the padded roster, which
+# holds the step's own 1,000 sessions too, so its last one is ses-list-21889.
 50.4 browser person GET /api/v2/agents?limit=200&sort=session_id
-50.4 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-11399
-50.4 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-22799
+50.4 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-10944
+50.4 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-21689
 0.34 browser person GET /api/v2/agents?limit=200
 0.33 browser person GET /api/v2/agents?limit=200&offset=11400
 0.33 browser person GET /api/v2/agents?limit=200&offset=22800
