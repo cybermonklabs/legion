@@ -167,6 +167,7 @@ func SpokeInDirectConversation(ctx context.Context, q Queryer, owner, head, sess
 }
 
 func (s *Server) InDirectConversation(r *http.Request, owner, head, session string) (in, successor bool, err error) {
+	defer AuthTimeOf(r.Context()).Span()()
 	if spoke, err := SpokeInDirectConversation(r.Context(), s.Database(), owner, head, session); err != nil || spoke {
 		return spoke, false, err
 	}
