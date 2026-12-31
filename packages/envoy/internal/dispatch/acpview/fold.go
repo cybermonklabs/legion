@@ -396,10 +396,15 @@ func (f *fold) messageState(l line) {
 	r.touch(l)
 }
 
+func (f *fold) dropSent(id string) {
+	sent := f.sent[id]
+	delete(f.sent, id)
+	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return r == sent })
+}
+
 func (f *fold) shell(l line) {
 	u := l.update
-	begun := f.sent[u.MessageID]
-	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return r == begun })
+	f.dropSent(u.MessageID)
 	text := "!" + u.Command
 	if u.Kind == legionacp.UpdateShellEnded {
 		text = u.Report(text)
