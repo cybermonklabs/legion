@@ -511,6 +511,8 @@ struct Drive<'a, 'b> {
     /// maker took it away, maybe after a unit had read what it made.
     named: BTreeSet<String>,
     open: HashMap<u64, Open>,
+    /// How many units it decides at most the next time ([`FIRST_PORTION`]).
+    portion: usize,
     /// Whether a unit made something anew that the load of the project had read, or another run something on which this pass
     /// rests. What this pass decides after that can rest on the old one, so it starts nothing more.
     is_late: bool,
@@ -541,6 +543,14 @@ const ASKS_AGAIN: Duration = Duration::from_millis(500);
 /// How many units it decides at a time while others run. An end is heard between two portions, so what waits for that end
 /// waits no longer than one takes.
 const PORTION: usize = 256;
+
+/// How many units it decides first where something changed, so where one of them probably starts: that one waits for no more
+/// than these. Each portion after it is [`PORTION_GROWS`] times as large, so where none of the first ones starts after all,
+/// the others are decided in a few portions and not in hundreds.
+const FIRST_PORTION: usize = 2;
+
+/// How many times as large as the one before it each portion is.
+const PORTION_GROWS: usize = 64;
 
 /// What the last round of [`Drive::list_again`] held back. A round that holds back the same units, for the same reasons, as
 /// the round before it, where nothing started and nothing was put back in between, sees the project as that one saw it: so
@@ -596,6 +606,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             lists: BTreeMap::new(),
             named: BTreeSet::new(),
             open: HashMap::new(),
+            portion: usize::MAX,
             is_late: false,
             busy: Vec::new(),
             ask_at: Instant::now(),
@@ -621,6 +632,9 @@ impl<'a, 'b> Drive<'a, 'b> {
         // asked for here, where every unit of the project is in the plan and nothing has run.
         let changed = self.engine.what_changed(self.plan.needed())?;
         self.plan.expect(&changed);
+        if !changed.is_empty() {
+            self.portion = FIRST_PORTION;
+        }
         loop {
             if self.waits_for_others() && self.ask_at <= Instant::now() && self.engine.can_ask() {
                 self.claim_busy()?;
@@ -839,11 +853,12 @@ impl<'a, 'b> Drive<'a, 'b> {
             self.plan.settle(&maker, true)?;
             return Ok(true);
         }
-        let most = if self.open.is_empty() { usize::MAX } else { PORTION };
+        let most = if self.open.is_empty() { self.portion } else { self.portion.min(PORTION) };
         let ready = self.plan.take(self.open.is_empty() && self.queue.is_empty() && self.busy.is_empty(), most);
         if ready.is_empty() {
             return Ok(false);
         }
+        self.portion = self.portion.saturating_mul(PORTION_GROWS);
         let mut units = Vec::with_capacity(ready.len());
         for unit in ready {
             self.decided.insert(unit.unit.clone(), self.count);
