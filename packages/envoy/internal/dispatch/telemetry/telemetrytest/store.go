@@ -474,6 +474,9 @@ func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "sto
 func (s *Store) StopServerAfterDraining(t testing.TB, name string) {
 	t.Helper()
 	began := time.Now()
+	defer func() {
+		t.Logf("%s: graceful stop path took %s", name, time.Since(began).Round(time.Millisecond))
+	}()
 	for _, peer := range s.servers {
 		if peer.Name != name && !s.down[peer.Name] {
 			resume := s.PauseFetches(t, peer.Name)
@@ -482,7 +485,6 @@ func (s *Store) StopServerAfterDraining(t testing.TB, name string) {
 	}
 	s.DropConnections(t, name)
 	s.StopServer(t, name)
-	t.Logf("%s: drained connections and stopped in %s", name, time.Since(began).Round(time.Millisecond))
 }
 
 // DropConnections readies a graceful stop of the store's server name that should not wait out idle

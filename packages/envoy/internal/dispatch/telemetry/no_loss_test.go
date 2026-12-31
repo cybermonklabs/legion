@@ -355,23 +355,17 @@ func (s sample) describe(n int) string {
 
 func (b noLossBatch) within(t *testing.T, store *telemetrytest.Store, server string, n int, deadline time.Time) sample {
 	t.Helper()
-	read, cancel := b.readUntil(t, store, server, n, deadline)
-	defer cancel()
-	return testwait.Until(t, fmt.Sprintf("%s: %s to hold seq 1 to %d whole by %s", b.name, server, n, deadline.Format(time.RFC3339)), read)
-}
-
-func (b noLossBatch) readUntil(t *testing.T, store *telemetrytest.Store, server string, n int, deadline time.Time) (func() (sample, bool), context.CancelFunc) {
-	t.Helper()
 	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
 	var good holding
-	return func() (sample, bool) {
+	return testwait.Until(t, fmt.Sprintf("%s: %s to hold seq 1 to %d whole by %s", b.name, server, n, deadline.Format(time.RFC3339)), func() (sample, bool) {
 		held, err := b.read(ctx, t, store, server)
 		if err == nil {
 			good = held
 		}
 		s := sample{held: good, at: time.Now(), err: err}
 		return s, s.inTime(n, deadline) || !s.at.Before(deadline)
-	}, cancel
+	})
 }
 
 func (p phase) await(t *testing.T, store *telemetrytest.Store, b noLossBatch, server string, n int, began time.Time) (time.Duration, holding) {
@@ -696,14 +690,6 @@ func TestNoLossControls(t *testing.T) {
 	store := twoReplicaStore(t, liveMigration)
 	servers := store.Servers()
 	down, up := servers[1], servers[0]
-	late := newBatch("control last message after the bound", oneDownBatch)
-	lateBegan := time.Now()
-	lateDeadline := lateBegan.Add(oneDownBound)
-	late.publishRange(t, store, 1, late.n-1)
-	prefix := phase{name: "control: the late batch's prefix", deadline: lateDeadline}
-	prefix.await(t, store, late, up, late.n-1, lateBegan)
-	store.SettleBy(t, lateDeadline)
-
 	store.StopReader(t)
 	store.StopServerAfterDraining(t, down)
 
@@ -715,23 +701,7 @@ func TestNoLossControls(t *testing.T) {
 	began := time.Now()
 	deadline := began.Add(oneDownBound)
 	alone.publishAll(t, store)
-	// The two clocks can run together once the shipped reader has stored the late batch's prefix.
-	readAlone, cancelAlone := alone.readUntil(t, store, up, alone.n, deadline)
-	defer cancelAlone()
-	readLate, cancelLate := late.readUntil(t, store, up, late.n, lateDeadline)
-	defer cancelLate()
-	var s, bounded sample
-	var aloneDone, lateDone bool
-	testwait.Until(t, "both one-replica controls' reads to finish", func() (bool, bool) {
-		if !lateDone {
-			bounded, lateDone = readLate()
-		}
-		if !aloneDone {
-			s, aloneDone = readAlone()
-		}
-		done := aloneDone && lateDone
-		return done, done
-	})
+	s := alone.within(t, store, up, alone.n, deadline)
 	after := readDurable(t, store)
 	stored, err := alone.read(t.Context(), t, store, up)
 	if err != nil {
@@ -797,20 +767,22 @@ func TestNoLossControls(t *testing.T) {
 	store.SettleBy(t, drain.deadline)
 
 	lateControl := newPhase(t, "control: the last message after the 60-second bound", controlBudget)
-	if bounded.at.Before(lateDeadline) {
-		t.Errorf("control: the check of the late batch returned before the bound at %s: %s", lateDeadline.Format(time.RFC3339Nano), bounded.describe(late.n))
-	}
+	late := newBatch("control last message after the bound", oneDownBatch)
+	began = time.Now()
+	deadline = began.Add(oneDownBound)
+	late.publishRange(t, store, 1, late.n-1)
+	bounded := late.within(t, store, up, late.n, deadline)
 	lastAt := time.Now()
 	late.publish(t, store, late.n)
-	_, held := lateControl.await(t, store, late, up, late.n, lateBegan)
+	_, held := lateControl.await(t, store, late, up, late.n, began)
 	whole := sample{held: held, at: time.Now()}
 	switch {
-	case !lastAt.After(lateDeadline):
-		t.Fatalf("control: the last message was published at %s, before its bound at %s", lastAt.Format(time.RFC3339Nano), lateDeadline.Format(time.RFC3339Nano))
-	case bounded.inTime(late.n, lateDeadline) || whole.inTime(late.n, lateDeadline):
+	case !lastAt.After(deadline):
+		t.Fatalf("control: the check of the late batch returned at %s, before its bound at %s, without the last message", lastAt.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano))
+	case bounded.inTime(late.n, deadline) || whole.inTime(late.n, deadline):
 		t.Errorf("control: with the last of %d messages published after the %s bound, the check passed: by the bound %s; after it %s", late.n, oneDownBound, bounded.describe(late.n), whole.describe(late.n))
 	default:
-		t.Logf("control: with the last of %d messages published %s after the %s bound, the check fails: its reads ended at the bound (%s), and a whole read made after it (%s) counts for nothing", late.n, lastAt.Sub(lateDeadline).Round(time.Millisecond), oneDownBound, bounded.describe(late.n), whole.describe(late.n))
+		t.Logf("control: with the last of %d messages published %s after the %s bound, the check fails: its reads ended at the bound (%s), and a whole read made after it (%s) counts for nothing", late.n, lastAt.Sub(deadline).Round(time.Millisecond), oneDownBound, bounded.describe(late.n), whole.describe(late.n))
 	}
 
 	drop := newPhase(t, "control: drop fallback with both servers stopped", controlBudget)
