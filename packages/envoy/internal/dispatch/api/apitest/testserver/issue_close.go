@@ -30,12 +30,25 @@ type CloseRig struct {
 
 func NewCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+	return newCloseRig(t, project, closeRigOptions(t))
+}
+
+// NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
+func NewRuledCloseRig(t *testing.T, project string) CloseRig {
+	t.Helper()
+	options := closeRigOptions(t)
+	options.ParentStatusRuleProjects = []string{project}
+	return newCloseRig(t, project, options)
+}
+
+func closeRigOptions(t *testing.T) TestServerOptions {
+	t.Helper()
+	return ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
 		}
 		return http.StatusOK, "diverged"
-	}))
+	})
 }
 
 // NewCloseRigWithNoGitHubReader is NewCloseRig on a server that holds no GitHub reader: neither an
