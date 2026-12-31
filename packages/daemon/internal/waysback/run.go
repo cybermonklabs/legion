@@ -24,12 +24,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// The exit codes of legiond ways-back.
+// The exit codes of legiond ways-back. ExitError says that no write of the run committed: the run
+// ended before its transaction began, or its transaction rolled back, or PostgreSQL said that it did
+// not commit. ExitOutcomeUnknown says that the reply to the run's commit was lost and PostgreSQL
+// could not say whether the transaction committed.
 const (
-	ExitDone    = 0
-	ExitError   = 1
-	ExitUsage   = 2
-	ExitRefused = 3
+	ExitDone           = 0
+	ExitError          = 1
+	ExitUsage          = 2
+	ExitRefused        = 3
+	ExitOutcomeUnknown = 4
 )
 
 // dropOutboxKinds is 20261207062440_drop_outbox_kinds, whose way back puts back the table of the
@@ -39,7 +43,8 @@ const dropOutboxKinds = 20261207062440
 type Options struct {
 	DSN      string
 	Manifest Manifest
-	// Plan reads and prints what a run would do, in a read-only transaction that takes no lock.
+	// Plan reads and prints what a run would do, in a read-only transaction that takes no advisory
+	// lock, only the read locks of its queries.
 	Plan bool
 	// Projects names the projects that roll back where no migration's way back runs.
 	Projects []string
@@ -77,7 +82,9 @@ type ProcedureRun struct {
 }
 
 type procedure struct {
-	file, feature, text string
+	file, feature string
+	// statements are the procedure's statements, <PROJECT> still in them.
+	statements []string
 }
 
 var projectKey = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
@@ -94,8 +101,12 @@ type runner struct {
 	procedures []procedure
 	kinds      []kindPlan
 	refusals   []string
+	// sequences are the sequences a statement of the run can change.
+	sequences []sequence
 	// step names what the run sends now, for the notices the server sends back.
 	step atomic.Pointer[string]
+	// wrote is set once the run sends its first write.
+	wrote bool
 	// committing is set once the transaction's work is done, so an error after it is the commit's.
 	committing bool
 }
@@ -209,7 +220,9 @@ func (r *runner) run(ctx context.Context) int {
 		return code
 	case errors.Is(err, pg.ErrCommitOutcomeUnknown):
 		_, _ = fmt.Fprintln(r.out, "the reply to the commit was lost, and the store cannot say whether the run committed: read what the store holds now with legiond ways-back --plan and the same target before anything else runs on it")
-		return r.fail(err)
+		r.result.Err = err
+		_, _ = fmt.Fprintf(r.out, "error: %v\n", err)
+		return ExitOutcomeUnknown
 	case r.committing && errors.As(err, &pgErr):
 		r.refusedBy("the commit", err)
 		_, _ = fmt.Fprintln(r.out, "the transaction rolled back: the run changed nothing, and this release can start again")
@@ -217,7 +230,7 @@ func (r *runner) run(ctx context.Context) int {
 	case err != nil:
 		return r.fail(fmt.Errorf("the transaction rolled back, so the run changed nothing: %w", err))
 	}
-	if len(r.result.Selected)+len(r.result.Procedures)+len(r.result.Deleted) > 0 {
+	if r.wrote {
 		_, _ = fmt.Fprintln(r.out, "committed")
 	}
 	return ExitDone
@@ -252,11 +265,12 @@ func (r *runner) checkFiles() {
 		case answer.Feature != feature.Commit:
 			r.refuse("the target manifest answers for %s with the feature commit %s, and this release names %s: build it with this release's legiond ways-back manifest", name, answer.Feature, feature.Commit)
 		case answer.Applies:
-			if _, refusal := checkProcedure(r.o.SQLFiles[name], "LEGION"); refusal != "" {
+			statements, refusal := prepare(r.o.SQLFiles[name], true)
+			if refusal != "" {
 				r.refuse("the procedure %s cannot run inside the runner's transaction: %s", name, refusal)
 				continue
 			}
-			r.procedures = append(r.procedures, procedure{file: name, feature: feature.Commit, text: r.o.SQLFiles[name]})
+			r.procedures = append(r.procedures, procedure{file: name, feature: feature.Commit, statements: statements})
 		}
 	}
 	for _, feature := range Features {
@@ -274,6 +288,9 @@ func (r *runner) checkFiles() {
 func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bool) (int, error) {
 	if write {
 		if _, err := tx.Exec(ctx, `select set_config('application_name', 'legion ways-back', true)`); err != nil {
+			return 0, err
+		}
+		if err := r.lockLedger(ctx, tx); err != nil {
 			return 0, err
 		}
 	}
@@ -346,6 +363,17 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 			deletable = append(deletable, k.Kind)
 		}
 	}
+	if err := r.checkCrossings(ctx, tx, steps, scope); err != nil {
+		return 0, err
+	}
+	if r.sequences, err = readSequences(ctx, tx); err != nil {
+		return 0, err
+	}
+	for _, s := range r.sequences {
+		if !s.altered {
+			r.refuse("sequence %s belongs to role %s, of which the run's role is no member, so the run cannot take back what a statement does to it: run legiond ways-back as that role", s.name, s.owner)
+		}
+	}
 	if !shared && len(r.o.Projects) == 0 && len(r.procedures)+len(deletable) > 0 {
 		var work []string
 		for _, p := range r.procedures {
@@ -371,8 +399,16 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 	if !write {
 		return ExitDone, nil
 	}
-	if len(steps)+len(r.procedures)+len(deletable) == 0 {
+	switch {
+	case len(steps)+len(r.procedures)+len(deletable) == 0:
 		_, _ = fmt.Fprintln(r.out, "nothing to do: the store holds no migration the target lacks, and no procedure or delete applies")
+		return ExitDone, nil
+	case !shared && len(r.procedures)+len(deletable) == 0:
+		for _, s := range steps {
+			r.result.Kept = append(r.result.Kept, s.Migration.Version)
+			_, _ = fmt.Fprintf(r.out, "stays recorded: %d\n", s.Migration.Version)
+		}
+		_, _ = fmt.Fprintln(r.out, "nothing to write: each migration the target lacks carries no way back and stays recorded, and no procedure or delete applies")
 		return ExitDone, nil
 	}
 	return r.write(ctx, tx, steps, keys, scope, deletable, held)
@@ -443,12 +479,81 @@ func (r *runner) checkDaemons(ctx context.Context, tx *pg.MigrationTx, projects 
 	return nil
 }
 
+// lockLedger takes schema_version for the run's transaction, without waiting, in the mode that keeps
+// every other session from reading it. A daemon's boot reads the ledger before its first write, after
+// it takes its project's hold, so a daemon of any project that starts while the run holds the ledger
+// waits for the run to end and reads the ledger the run leaves; one that started before is a hold
+// session the census and the recheck read. A session that holds a lock on schema_version now
+// refuses the run, by name.
+func (r *runner) lockLedger(ctx context.Context, tx *pg.MigrationTx) error {
+	exists, err := pg.SchemaVersionExists(ctx, tx)
+	if err != nil || !exists {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `savepoint ways_back_ledger`); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `lock table schema_version in access exclusive mode nowait`)
+	var pgErr *pgconn.PgError
+	switch {
+	case err == nil:
+		_, err = tx.Exec(ctx, `release savepoint ways_back_ledger`)
+		return err
+	case !errors.As(err, &pgErr) || pgErr.Code != "55P03":
+		return fmt.Errorf("lock schema_version: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `rollback to savepoint ways_back_ledger`); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `select distinct format('pid %s, application_name %L', a.pid, a.application_name)
+		from pg_locks l join pg_stat_activity a on a.pid = l.pid
+		where l.locktype = 'relation' and l.relation = 'schema_version'::regclass and l.pid <> pg_backend_pid() order by 1`)
+	if err != nil {
+		return err
+	}
+	holders, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	who := "a session that ended before the run read who"
+	if len(holders) > 0 {
+		who = strings.Join(holders, "; ")
+	}
+	r.refuse("another session holds a lock on schema_version (%s): a daemon's boot reads it before its first write, and the run must hold it alone so that no daemon starts on the ledger it takes back; stop every daemon of the database and run again", who)
+	return nil
+}
+
+// checkCrossings refuses each project that rolls back and that the crossing of a selected migration
+// keeps on this release: every project where scope is nil, else the projects of scope.
+func (r *runner) checkCrossings(ctx context.Context, tx *pg.MigrationTx, steps []step, scope []string) error {
+	for _, s := range steps {
+		cross, ok := crossings[s.Migration.Version]
+		if !ok {
+			continue
+		}
+		staying, err := cross(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, project := range slices.Sorted(maps.Keys(staying)) {
+			if len(scope) > 0 && !slices.Contains(scope, project) {
+				continue
+			}
+			r.refuse("project %s cannot go back past %s: %s", project, migrationName(s.Migration), staying[project])
+		}
+	}
+	return nil
+}
+
 func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, keys, scope, deletable, held []string) (int, error) {
+	r.wrote = true
+	if code, err := r.holdSequences(ctx, tx); err != nil || code != ExitDone {
+		return code, err
+	}
 	for _, p := range r.procedures {
 		for _, key := range keys {
 			r.at(fmt.Sprintf("%s for %s", p.file, key))
-			statements, _ := checkProcedure(p.text, key)
-			for _, sql := range statements {
+			for _, sql := range forProject(p.statements, key) {
 				if _, err := tx.ExecStatement(ctx, sql); err != nil {
 					return r.refusedBy(fmt.Sprintf("the procedure %s for project %s", p.file, key), err)
 				}
@@ -501,8 +606,9 @@ func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, ke
 
 // recheck reads, just before the commit, what may have changed while the ways back ran: a daemon's
 // hold session, a project the census did not hold, and each lock the run took and must still hold.
-// A session that starts between this read and the commit is not seen; the locks the run holds keep
-// a daemon of each project it read from starting until the commit.
+// A session that starts between this read and the commit is not seen here: the run's lock on
+// schema_version (lockLedger) keeps its boot from reading the ledger, and so from its first write,
+// until the run ends.
 func (r *runner) recheck(ctx context.Context, tx *pg.MigrationTx, held []string) (int, error) {
 	before := len(r.refusals)
 	holders, err := tx.DaemonHolders(ctx, held)

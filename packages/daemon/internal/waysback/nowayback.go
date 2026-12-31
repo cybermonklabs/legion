@@ -204,7 +204,7 @@ var NoWayBack = map[int]Keeping{
 	20261224171038: Kept,    // review_heads_sha256
 	20261226063429: Kept,    // agent_conversations_codex
 	20261228153357: Kept,    // role_epochs
-	20261228153458: Kept,    // task_workflow_imports
+	20261228153458: Kept,    // task_workflow_imports; crossings refuses a project whose work it staged
 	20261228153502: Kept,    // task_launch_custody
 	20261228153505: Kept,    // outside_task_custody
 	20261228153507: Kept,    // task_take_basis

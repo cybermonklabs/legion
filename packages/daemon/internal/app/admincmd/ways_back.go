@@ -22,31 +22,40 @@ In one transaction it runs, in this order: each procedure of packages/daemon/int
 feature commit the target lacks, once for each project; the delete of the queued outbox rows of
 kinds the target does not decode, by each kind's rule in waysback.OutboxRules; and the way back of
 each migration that the store recorded and the target does not hold, newest first by what the store
-recorded. A refusal of a way back, of a procedure or of the commit rolls the whole transaction back,
-so this release can start again. Where the reply to the commit is lost, it says that the outcome is
-unknown and exits 1: run --plan with the same target to read the store. It prints each notice the
-server sends.
+recorded. Where only migrations that stay recorded remain, and no procedure or delete applies, it
+writes nothing. A refusal of a way back, of a procedure or of the commit rolls the whole
+transaction back, what its statements did to a sequence included, so this release can start again.
+Where the reply to the commit is lost, it asks the server whether the transaction committed; where
+the server cannot say, it says that the outcome is unknown and exits 4: run --plan with the same
+target to read the store. It prints each notice the server sends.
 
 It refuses before any write: a daemon that runs on the database (a session named as a daemon's hold,
-or one that holds a project's daemon lock or leader gate, or the claim index build's lock); a way
-back that holds <PROJECT>, an optional block, more than one transaction or a statement that runs
-only outside one; a migration that carries no way back and that waysback.NoWayBack does not name
-Kept; a file of packages/daemon/internal/store with no rule; and a queued outbox row of a kind with
-no rule, or whose rule names a procedure that does not apply. A run holds the daemon lock and the
-leader gate of every project of the database, and the claim index build's lock, until its commit.
+or one that holds a project's daemon lock or leader gate, or the claim index build's lock); another
+session that holds a lock on schema_version; a way back that holds <PROJECT>, an optional block,
+more than one transaction or a statement that runs only outside one; a migration that carries no way
+back and that waysback.NoWayBack does not name Kept; a project that rolls back past
+20261228153458_task_workflow_imports with work staged for Dispatch's task workflow; a sequence that
+the run's role cannot alter; a file of packages/daemon/internal/store with no rule; and a queued
+outbox row of a kind with no rule, or whose rule names a procedure that does not apply. A run holds,
+until it ends, schema_version, which a daemon's boot reads before its first write, the daemon lock
+and the leader gate of every project of the database, the claim index build's lock, and each
+sequence its statements can change, so a daemon that starts during the run waits for its end.
 
-Where a migration's way back runs, every project of the database rolls back, so leave --project
-out. Where none runs, it takes the rows of the projects --project names alone.
+Where a migration's way back runs, every project of the database rolls back: leave --project out,
+or name every project of the database. Where none runs, it takes the rows of the projects --project
+names alone.
 
 Name the target by a checkout (--repository DIR --target REV, a commit or a tag) or by the manifest
 'legiond ways-back manifest' printed from one (--target-manifest FILE). --plan reads and prints what
-a run would do in a read-only transaction that takes no lock, so it is safe while daemons run; it
-refuses a daemon it finds, as a run does. A plan cannot predict a refusal that a way back raises from
-the rows it reads.
+a run would do in a read-only transaction that takes no advisory lock and no lock of its own, only
+the read locks of its queries, so it is safe while daemons run; it refuses a daemon it finds, as a
+run does. A plan cannot predict a refusal that a way back raises from the rows it reads.
 
-Exit codes: 0 done, or nothing to do; 1 an error, such as a database it cannot reach, a manifest it
-cannot read or a commit whose outcome is unknown; 2 a usage error; 3 a refusal, which changed nothing
-(with --plan: a run would refuse).`
+Exit codes: 0 done, or nothing to do; 1 an error after which the store holds no write of the run,
+such as a database it cannot reach, a manifest it cannot read, or a transaction that rolled back or
+that the server says did not commit; 2 a usage error; 3 a refusal, which changed nothing (with
+--plan: a run would refuse); 4 a commit whose outcome the server could not say: the store holds all
+of the run's writes or none of them, and --plan with the same target reads which.`
 
 func newWaysBackCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{

@@ -240,7 +240,8 @@ func optionList(w []string) (rest []string, concurrent bool) {
 }
 
 // outsideATransaction names what of the statement PostgreSQL runs only outside a transaction block,
-// or what of it a rollback of the runner's transaction does not undo.
+// or what of it the runner's protocol does not carry. What a statement does to a sequence the
+// runner takes back itself (holdSequences), so a sequence function stays allowed.
 func outsideATransaction(w []string) string {
 	at := func(i int, word string) bool { return len(w) > i && w[i] == word }
 	switch {
@@ -283,11 +284,6 @@ func outsideATransaction(w []string) string {
 		}
 		if len(rest) == 0 {
 			return "CLUSTER of every table"
-		}
-	}
-	for i := range len(w) - 1 {
-		if w[i] == "setval" && w[i+1] == "(" {
-			return "setval, whose change of a sequence a rollback does not undo"
 		}
 	}
 	return ""
@@ -377,10 +373,16 @@ func checkProcedure(text, project string) (statements []string, refusal string) 
 	if refusal != "" {
 		return nil, refusal
 	}
-	for i := range statements {
-		statements[i] = strings.ReplaceAll(statements[i], "<PROJECT>", project)
+	return forProject(statements, project), ""
+}
+
+// forProject returns statements with project's key in place of each <PROJECT>.
+func forProject(statements []string, project string) []string {
+	out := make([]string, len(statements))
+	for i, sql := range statements {
+		out[i] = strings.ReplaceAll(sql, "<PROJECT>", project)
 	}
-	return statements, ""
+	return out
 }
 
 var (

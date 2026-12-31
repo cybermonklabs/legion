@@ -7,8 +7,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/waysback"
 )
@@ -283,5 +288,223 @@ func TestTheRunnerRefusesACommitThatPostgreSQLRefuses(t *testing.T) {
 	}
 	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
 		t.Fatalf("a refused commit kept a change of the run: extra %q; missing %q", extra, missing)
+	}
+}
+
+// newProjectBoot is the boot of a project the run's census never read, in the order of daemon.Run:
+// the project's hold, the migrations, the leader epoch.
+type newProjectBoot struct {
+	reached atomic.Pointer[string]
+	done    chan bootEnd
+}
+
+type bootEnd struct {
+	applied int
+	epoch   int64
+	err     error
+}
+
+func startNewProjectBoot(t *testing.T, dsn, project string) *newProjectBoot {
+	t.Helper()
+	b := &newProjectBoot{done: make(chan bootEnd, 1)}
+	b.at("the store's open")
+	go func() {
+		ctx := t.Context()
+		newcomer, err := OpenGated(ctx, dsn, pg.Gate{Project: project}, nil)
+		if err != nil {
+			b.done <- bootEnd{err: err}
+			return
+		}
+		defer newcomer.Close()
+		b.at("the project's hold")
+		hold, err := newcomer.TakeProject(ctx, project, ProjectLockOptions{})
+		if err != nil {
+			b.done <- bootEnd{err: err}
+			return
+		}
+		defer func() { _ = hold.Release(context.Background()) }()
+		b.at("the migrations")
+		applied, err := newcomer.Migrate(ctx)
+		if err != nil {
+			b.done <- bootEnd{err: err}
+			return
+		}
+		b.at("the leader epoch")
+		epoch, err := newcomer.PG().TakeEpoch(ctx)
+		b.done <- bootEnd{applied: applied, epoch: epoch.Epoch, err: err}
+	}()
+	return b
+}
+
+func (b *newProjectBoot) at(step string) { b.reached.Store(&step) }
+
+func TestTheRunnerKeepsTheBootOfAProjectItNeverReadOffTheLedgerUntilItCommits(t *testing.T) {
+	t.Parallel()
+	t.Run("a project whose daemon starts after the run's last read", func(t *testing.T) {
+		t.Parallel()
+		st := migratedStore(t)
+		execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1)`)
+		dsn := st.Pool().Config().ConnString()
+		proxied, fault := testdb.CommitFaults(t, dsn)
+		held, release := fault.HoldCommit("legion ways-back")
+		type ran struct {
+			result waysback.Result
+			out    string
+		}
+		done := make(chan ran, 1)
+		go func() {
+			result, out := runTheRunner(t, st, waysback.Options{DSN: proxied,
+				Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != claimsBootRelaunchOwedVersion }))})
+			done <- ran{result, out}
+		}()
+		testdb.Met(t, held)
+		boot := startNewProjectBoot(t, dsn, "NEWP")
+		var early *bootEnd
+		testwait.Until(t, "the boot of NEWP to end, or to wait on the run's transaction", func() (bool, bool) {
+			select {
+			case end := <-boot.done:
+				early = &end
+				return true, true
+			default:
+			}
+			waiting := rowsAsText(t, st, `select w.pid::text from pg_stat_activity w join pg_stat_activity r on r.pid = any(pg_blocking_pids(w.pid))
+				where r.application_name = 'legion ways-back' and r.datname = current_database()`)
+			return true, len(waiting) > 0
+		})
+		if early != nil {
+			release()
+			got := testwait.Receive(t, "the runner's result", done)
+			t.Fatalf("while the run's commit waited, the boot of NEWP read the ledger, applied %d migrations and took leader epoch %d (%v); the run then exited %d: a daemon that starts before the commit writes on the ledger the run takes back",
+				early.applied, early.epoch, early.err, got.result.Code)
+		}
+		t.Logf("while the run's commit waits, the boot of NEWP waits on the run at %s", *boot.reached.Load())
+		if rows := rowsAsText(t, st, `select epoch::text from leader where project = 'NEWP'`); len(rows) > 0 {
+			t.Fatalf("while the run's commit waited, the store holds NEWP's leader epoch %q", rows)
+		}
+		release()
+		if got := testwait.Receive(t, "the runner's result", done); got.result.Code != waysback.ExitDone {
+			t.Fatalf("the runner exited %d, want 0: the boot of NEWP took its hold after the run's last read", got.result.Code)
+		}
+		end := testwait.Receive(t, "the end of the boot of NEWP", boot.done)
+		if end.err != nil {
+			t.Fatalf("the boot of NEWP after the run's commit: %v", end.err)
+		}
+		if end.applied != 1 {
+			t.Errorf("the boot of NEWP applied %d migrations after the run's commit, want 1, the one the run took back: it read the ledger before that commit", end.applied)
+		}
+	})
+
+	t.Run("a session that holds a lock on the ledger", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		st := migratedStore(t)
+		reader := sideSession(t, st, "a reader of the ledger")
+		tx, err := reader.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, err := tx.Exec(ctx, `select count(*) from schema_version`); err != nil {
+			t.Fatal(err)
+		}
+		before := databaseState(t, st)
+		result, out := runTheRunner(t, st, waysback.Options{
+			Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != claimsBootRelaunchOwedVersion }))})
+		if result.Code != waysback.ExitRefused || !strings.Contains(out, "a reader of the ledger") || !strings.Contains(out, "schema_version") {
+			t.Fatalf("with a session that holds a lock on schema_version the runner exited %d, want 3 and a refusal that names schema_version and the session", result.Code)
+		}
+		if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+			t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+		}
+	})
+}
+
+// sequenceStates reads the state of each sequence of the store's schema.
+func sequenceStates(t *testing.T, st *Store) []string {
+	t.Helper()
+	var states []string
+	for _, name := range rowsAsText(t, st, `select relname::text from pg_class where relkind = 'S' and relnamespace = current_schema()::regnamespace order by 1`) {
+		states = append(states, rowsAsText(t, st, `select $1::text || ' ' || last_value || ' ' || is_called from `+pgx.Identifier{name}.Sanitize(), name)...)
+	}
+	if len(states) == 0 {
+		t.Fatal("UNKNOWN: the store holds no sequence, so the test reads nothing")
+	}
+	return states
+}
+
+func TestTheRunnerTakesBackWhatItsStatementsDidToASequenceWhereItRefuses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refuses bool
+	}{
+		{name: "a way back that refuses after them", refuses: true},
+		{name: "control: a way back that commits them"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			execAll(t, st, `create sequence runner_probe`, `select setval('runner_probe', 8)`,
+				`create table runner_serial (id bigserial primary key, note text)`, `insert into runner_serial (note) values ('before the run')`,
+				`create table runner_identity (id bigint generated always as identity, note text)`, `insert into runner_identity (note) values ('before the run')`)
+			statements := []string{
+				`select pg_catalog."setval"('runner_probe', 9);`,
+				`select "nextval"('runner_probe');`,
+				`select nextval('runner_probe');`,
+				`insert into runner_serial (note) values ('the way back');`,
+				`insert into runner_identity (note) values ('the way back');`,
+			}
+			if tc.refuses {
+				statements = append(statements, `do $$ begin raise exception using errcode = 'LGW96', message = 'the way back refuses'; end $$;`)
+			}
+			set := plantMigrations(t, st, plantWithTable(plantedVersion+1, "sequences", "runner_sequenced", 1, statements...))
+			sequences, before := sequenceStates(t, st), databaseState(t, st)
+			result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)), Migrations: set})
+			if !tc.refuses {
+				if result.Code != waysback.ExitDone {
+					t.Fatalf("the runner exited %d, want 0", result.Code)
+				}
+				got := slices.DeleteFunc(sequenceStates(t, st), func(s string) bool { return !strings.HasPrefix(s, "runner_") })
+				if want := []string{"runner_identity_id_seq 2 true", "runner_probe 11 true", "runner_serial_id_seq 2 true"}; !slices.Equal(got, want) {
+					t.Fatalf("after a committed run the sequences stand at %q, want %q: the way back's statements ran on them", got, want)
+				}
+				return
+			}
+			if result.Code != waysback.ExitRefused || !strings.Contains(out, "LGW96") {
+				t.Fatalf("the runner exited %d, want 3 and the way back's refusal LGW96", result.Code)
+			}
+			if got := sequenceStates(t, st); !slices.Equal(got, sequences) {
+				t.Errorf("a refused run left the sequences at %q, want %q as before it", got, sequences)
+			}
+			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+				t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+			}
+		})
+	}
+}
+
+// admissionBlockersVersion carries no way back, and NoWayBack keeps it.
+const admissionBlockersVersion = 20261229081038
+
+func TestTheRunnerWritesNothingWhereEachMigrationItSelectsStaysRecorded(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	execAll(t, st, `insert into leader (project, epoch, boot) values ('LEGION', 4, 41), ('OTHER', 2, null)`)
+	before := databaseState(t, st)
+	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != admissionBlockersVersion }))})
+	if result.Code != waysback.ExitDone {
+		t.Fatalf("the runner exited %d, want 0", result.Code)
+	}
+	if got := selectedNames(result); !slices.Equal(got, []string{"20261229081038_admission_blockers"}) || len(result.Procedures)+len(result.Deleted) > 0 {
+		t.Fatalf("UNKNOWN: the run selected %q with procedures %v and deletes %v, want 20261229081038_admission_blockers alone: the test's premise does not hold", got, result.Procedures, result.Deleted)
+	}
+	if !slices.Equal(result.Kept, []int{admissionBlockersVersion}) {
+		t.Errorf("the run reports %v as staying recorded, want [%d]", result.Kept, admissionBlockersVersion)
+	}
+	if strings.Contains(out, "committed") {
+		t.Errorf("the output says the run committed, though it had nothing to write")
+	}
+	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+		t.Fatalf("a run with nothing to write changed the store: extra %q; missing %q", extra, missing)
 	}
 }

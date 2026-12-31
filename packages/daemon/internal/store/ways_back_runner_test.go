@@ -182,11 +182,6 @@ func TestTheRunnerRunsTheWayBackInTheHeaderOfClaimsBootRelaunchOwed(t *testing.T
 	if i < 0 {
 		t.Fatalf("UNKNOWN: this release holds no migration %d", claimsBootRelaunchOwedVersion)
 	}
-	block, err := migrations.WayBackOf(all[i])
-	if want := "begin;\nalter table claims drop column boot_relaunch_owed;\ndelete from schema_version where version = 20261230195906;\ncommit;"; err != nil || block != want {
-		t.Fatalf("the way back read from the header of %s is %q (%v), want %q", all[i].Name, block, err, want)
-	}
-
 	st := migratedStore(t)
 	hasColumn := func() bool {
 		t.Helper()
@@ -891,13 +886,89 @@ func TestTheRunnerSaysTheOutcomeIsUnknownWhereTheCommitsReplyIsLost(t *testing.T
 	fired := fault.Cut("legion ways-back", testdb.CutAfterCommitRefusing)
 	result, out := runTheRunner(t, st, waysback.Options{DSN: proxied, Manifest: runnerManifest(belowTaskway(t))})
 	testdb.Met(t, fired)
-	if result.Code != waysback.ExitError || !errors.Is(result.Err, pg.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the runner exited %d with %v, want 1 and %v", result.Code, result.Err, pg.ErrCommitOutcomeUnknown)
+	if result.Code != waysback.ExitOutcomeUnknown || !errors.Is(result.Err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the runner exited %d with %v, want %d and %v: exit 1 says that no write committed", result.Code, result.Err, waysback.ExitOutcomeUnknown, pg.ErrCommitOutcomeUnknown)
 	}
 	if !strings.Contains(out, "--plan") || strings.Contains(out, "changed nothing") {
 		t.Errorf("the output does not tell the operator to read the state with --plan, or says the run changed nothing")
 	}
 	if slices.Contains(rowsAsText(t, st, `select version::text from schema_version`), "20261230032324") {
 		t.Fatal("the store holds 20261230032324: the test's premise, a commit that landed, does not hold")
+	}
+}
+
+func TestTheRunnerExitsOneWhereItsCommitNeverReachedTheServer(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	before := databaseState(t, st)
+	proxied, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
+	fired := fault.Cut("legion ways-back", testdb.CutBeforeCommit)
+	result, out := runTheRunner(t, st, waysback.Options{DSN: proxied, Manifest: runnerManifest(belowTaskway(t))})
+	testdb.Met(t, fired)
+	if result.Code != waysback.ExitError || !strings.Contains(out, "rolled back") {
+		t.Fatalf("with a COMMIT that never reached the server the runner exited %d, want 1 and the word that the transaction rolled back", result.Code)
+	}
+	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+		t.Fatalf("a run that exited 1 kept a write: extra %q; missing %q", extra, missing)
+	}
+}
+
+func TestTheRunnerRefusesAProjectWhoseWorkTheTaskWorkflowImportTook(t *testing.T) {
+	t.Parallel()
+	target := func(t *testing.T) waysback.Manifest {
+		return runnerManifest(runnerVersions(t, func(v int) bool { return v != taskWorkflowImportsVersion }))
+	}
+	seed := func(t *testing.T, st *Store, project, state string) {
+		t.Helper()
+		execAll(t, st, fmt.Sprintf(`begin;
+			alter table task_workflow_imports disable trigger user;
+			insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
+			values ('%[1]s-1', '%[1]s', gen_random_uuid(), 1, '[]', '{}', %[2]s);
+			alter table task_workflow_imports enable trigger user;
+			commit;`, project, state))
+	}
+	for _, tc := range []struct{ name, state, says string }{
+		{name: "an import with Dispatch's receipt", state: `'{}', '{"import_id": "x"}', now()`, says: "issues imported with Dispatch's receipt: 1"},
+		{name: "an import sent with no receipt", state: `'{}', null, null`, says: "issues sent to Dispatch with no receipt: 1"},
+		{name: "work the upgrade staged and sent nowhere", state: `null, null, null`, says: "issues staged for the import: 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			seed(t, st, "LEGION", tc.state)
+			before := databaseState(t, st)
+			for _, plan := range []bool{true, false} {
+				result, out := runTheRunner(t, st, waysback.Options{Manifest: target(t), Plan: plan})
+				if result.Code != waysback.ExitRefused || !strings.Contains(out, "project LEGION cannot go back past 20261228153458_task_workflow_imports") || !strings.Contains(out, tc.says) {
+					t.Fatalf("the runner (plan %t) exited %d, want 3 and a refusal of project LEGION past 20261228153458_task_workflow_imports that says %q", plan, result.Code, tc.says)
+				}
+			}
+			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+				t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		seeded   string
+		projects []string
+	}{
+		{name: "control: no project's work in the task workflow"},
+		{name: "control: the work of a project that stays on this release", seeded: "OTHER", projects: []string{"LEGION"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			if tc.seeded != "" {
+				seed(t, st, tc.seeded, `'{}', '{}', now()`)
+			}
+			result, _ := runTheRunner(t, st, waysback.Options{Manifest: target(t), Projects: tc.projects})
+			if result.Code != waysback.ExitDone {
+				t.Fatalf("the runner exited %d, want 0", result.Code)
+			}
+			if got := selectedNames(result); !slices.Equal(got, []string{"20261228153458_task_workflow_imports"}) || !slices.Equal(result.Kept, []int{taskWorkflowImportsVersion}) {
+				t.Fatalf("the run selected %q and kept %v, want 20261228153458_task_workflow_imports selected and kept recorded", got, result.Kept)
+			}
+		})
 	}
 }

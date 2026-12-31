@@ -23,8 +23,8 @@ func (p *Pool) WaysBack(ctx context.Context, fn func(ctx context.Context, tx *Mi
 	return session.MigrateUngated(ctx, fn)
 }
 
-// ReadWaysBack runs fn in a read-only repeatable-read transaction that takes no lock: the plan of a
-// rollback, which is safe while daemons run.
+// ReadWaysBack runs fn in a read-only repeatable-read transaction that takes no advisory lock, only
+// the read locks of its queries: the plan of a rollback, which is safe while daemons run.
 func (p *Pool) ReadWaysBack(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
 	ctx = InClass(ctx, ClassBoot)
 	return TransactRaw(ctx, begins{p}, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

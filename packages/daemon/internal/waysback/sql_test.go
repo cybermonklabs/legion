@@ -93,6 +93,11 @@ func TestTheRunnerTakesTheBeginAndCommitOffAWayBackAndKeepsEachStatement(t *test
 			[]string{"create sequence notes_mark;", "alter table notes add column mark bigint not null default nextval('notes_mark');"},
 		},
 		{
+			"a sequence set and drawn from, which the run takes back where it refuses",
+			"select pg_catalog.\"setval\"('notes_mark', 9);\nselect setval('notes_mark', 10);\nselect nextval('notes_mark');",
+			[]string{"select pg_catalog.\"setval\"('notes_mark', 9);", "select setval('notes_mark', 10);", "select nextval('notes_mark');"},
+		},
+		{
 			"a reindex of one table and a cluster of one table",
 			"reindex table notes;\ncluster notes using notes_pkey;",
 			[]string{"reindex table notes;", "cluster notes using notes_pkey;"},
@@ -133,7 +138,6 @@ func TestTheRunnerRefusesAWayBackItCannotRunInsideOneTransaction(t *testing.T) {
 		{"the system altered", "alter system set work_mem = '4MB';", "ALTER SYSTEM"},
 		{"a subscription", "create subscription notes connection 'dbname=notes' publication notes;", "SUBSCRIPTION"},
 		{"a copy", "copy notes from stdin;", "COPY"},
-		{"a sequence set", "select setval('outbox_id_seq', 1);", "setval"},
 		{"a second transaction", "begin;\ndelete from notes;\ncommit;\nbegin;\ndelete from schema_version where version = 7;\ncommit;", "transaction"},
 		{"a begin that names a mode", "begin isolation level serializable;\ndelete from notes;\ncommit;", "BEGIN"},
 		{"a commit and chain", "begin;\ndelete from notes;\ncommit and chain;", "COMMIT"},

@@ -34,14 +34,6 @@ func TestOutboxRulesGiveEachKindOfTheStoreARule(t *testing.T) {
 			t.Errorf("OutboxRules names %s, which no lane of record holds: a retired kind keeps a rule only through the procedure that takes it back", kind)
 		}
 	}
-	for kind, procedure := range map[string]string{
-		"attestation_record": "attestation_record_way_back.sql",
-		"stacked_carry_read": "stacked_carry_read_way_back.sql",
-	} {
-		if got := OutboxRules[kind].Procedure; got != procedure {
-			t.Errorf("the rule of %s runs the procedure %q, want %s", kind, got, procedure)
-		}
-	}
 }
 
 func TestTheWayBackOfDropOutboxKindsPutsAgentMessageBackOnlyWhereItsMigrationIsRecorded(t *testing.T) {

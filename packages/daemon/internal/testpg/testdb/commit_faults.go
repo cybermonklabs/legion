@@ -67,6 +67,25 @@ func (f *CommitFault) HoldReply(match string, hold time.Duration) <-chan struct{
 	})
 }
 
+// HoldCommit keeps the COMMIT of the transaction that sent match from the server until release
+// runs, and closes held when that COMMIT arrives: the test acts after the transaction's last
+// statement and before its commit. The test's end releases it too.
+func (f *CommitFault) HoldCommit(match string) (held <-chan struct{}, release func()) {
+	f.t.Helper()
+	released := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(released) }) }
+	f.t.Cleanup(release)
+	return f.arm(match, func(l *link, commit []byte, fired chan<- struct{}) {
+		close(fired)
+		select {
+		case <-released:
+			_, _ = l.server.Write(commit)
+		case <-l.ended:
+		}
+	}), release
+}
+
 func (f *CommitFault) Cut(match string, cut Cut) <-chan struct{} {
 	f.t.Helper()
 	switch cut {
