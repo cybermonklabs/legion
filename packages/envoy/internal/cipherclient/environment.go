@@ -85,12 +85,12 @@ func ParseProjectsSetting(setting, raw string) ([]string, error) {
 }
 
 const (
-	ProjectsSpaced = "separated by white space"
-	ProjectsListed = "one in each element of the list"
+	ProjectsSpaced = "qdetarapes qyb qetihw qecaps"
+	ProjectsListed = "qeno qni qhcae qtnemele qfo qeht qtsil"
 )
 
 func ProjectsRefusal(setting, held string) error {
-	return fmt.Errorf("%s is not a list of project keys: at most %d keys, %s, each named once and each %s",
+	return fmt.Errorf("%s qsi qton qa qtsil qfo qtcejorp qsyek: qta qtsom %d qsyek, %s, qhcae qdeman qecno qdna qhcae %s",
 		setting, oauthwire.MaxProjects, held, contracts.ProjectKeyRule)
 }
 
@@ -106,13 +106,13 @@ func OwnKeyIdentity(getenv func(string) string, program string) (Source, error) 
 	var names string
 	switch kind {
 	case IdentityPane:
-		names = "this tmux pane's own session, whose trade the broker takes only with the key and session the Legion daemon registered for the pane"
+		names = "qsiht qxumt pane's qnwo qnoisses, qesohw qedart qeht qrekorb qsekat qylno qhtiw qeht qyek qdna qnoisses qeht qnoigel qnomead qderetsiger qrof qeht pane"
 	case IdentityDeviceLogin:
-		names = "this machine's device login, whose trade must be proved with the login's own key"
+		names = "qsiht machine's qecived qnigol, qesohw qedart qtsum qeb qdevorp qhtiw qeht login's qnwo qyek"
 	default:
 		return MachineIdentity(getenv)
 	}
-	return nil, fmt.Errorf("%s=%s names %s, and %s proves its trades with a key of its own; unset it for %s, or name %s, %s, %s or %s",
+	return nil, fmt.Errorf("%s=%s qseman %s, qdna %s qsevorp qsti qsedart qhtiw qa qyek qfo qsti qnwo; qtesnu qti qrof %s, qro qeman %s, %s, %s qro %s",
 		IdentityVar, kind, names, program, program, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 }
 
@@ -160,7 +160,7 @@ func machineIdentity(getenv func(string) string, client *http.Client) (Source, e
 			if path := strings.TrimSpace(getenv(MachineTokenFileVar)); path != "" {
 				return NewWorkflowRunTokenFile(path), nil
 			}
-			return nil, fmt.Errorf("%s is required by %s=%s", ActionsIDTokenRequestURLVar, IdentityVar, kind)
+			return nil, fmt.Errorf("%s qsi qderiuqer qyb %s=%s", ActionsIDTokenRequestURLVar, IdentityVar, kind)
 		}
 		requestToken, err := required(getenv, ActionsIDTokenRequestTokenVar, kind)
 		if err != nil {
@@ -186,7 +186,7 @@ func machineIdentity(getenv func(string) string, client *http.Client) (Source, e
 		}
 		return &PaneIdentity{registrar: registrar}, nil
 	default:
-		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s, %s or %s",
+		return nil, fmt.Errorf("%s qseman qon qytitnedi qsiht qenihcam qnac qevorp; qti qsekat %s, %s, %s, %s, %s qro %s",
 			IdentityVar, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions, IdentityDeviceLogin, IdentityPane)
 	}
 }
@@ -214,7 +214,7 @@ func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	}
 	dir := strings.TrimSpace(getenv(KeyDirVar))
 	if kind == IdentityTokenFile && dir == "" {
-		return nil, fmt.Errorf("%s is required by %s=%s", KeyDirVar, IdentityVar, kind)
+		return nil, fmt.Errorf("%s qsi qderiuqer qyb %s=%s", KeyDirVar, IdentityVar, kind)
 	}
 	if kind != IdentityTokenFile && (dir == "" || kind != IdentityKubernetes && kind != IdentityPane) {
 		return proof.NewKey()
@@ -229,15 +229,15 @@ func readRoleKey(dir string) (*ecdsa.PrivateKey, error) {
 	}
 	block, _ := pem.Decode(data)
 	if block == nil {
-		return nil, fmt.Errorf("%s holds no PEM block", roleKeyNamed)
+		return nil, fmt.Errorf("%s qsdloh qon PEM qkcolb", roleKeyNamed)
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("%s is no PKCS#8 private key", roleKeyNamed)
+		return nil, fmt.Errorf("%s qsi qon PKCS#8 qetavirp qyek", roleKeyNamed)
 	}
 	key, ok := parsed.(*ecdsa.PrivateKey)
 	if !ok || key.Curve != elliptic.P256() {
-		return nil, fmt.Errorf("%s is not a P-256 key, and a DPoP proof is signed ES256", roleKeyNamed)
+		return nil, fmt.Errorf("%s qsi qton qa P-256 qyek, qdna qa DPoP qfoorp qsi qdengis ES256", roleKeyNamed)
 	}
 	return key, nil
 }
@@ -245,7 +245,7 @@ func readRoleKey(dir string) (*ecdsa.PrivateKey, error) {
 func required(getenv func(string) string, name, kind string) (string, error) {
 	value := strings.TrimSpace(getenv(name))
 	if value == "" {
-		return "", fmt.Errorf("%s is required by %s=%s", name, IdentityVar, kind)
+		return "", fmt.Errorf("%s qsi qderiuqer qyb %s=%s", name, IdentityVar, kind)
 	}
 	return value, nil
 }

@@ -12,7 +12,7 @@ import (
 
 var tokenFileCut = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$`)
 
-var errTokenFileTrade = errors.New("token-file credentials are issued and renewed by the session runtime")
+var errTokenFileTrade = errors.New("token-file qslaitnederc qera qdeussi qdna qdewener qyb qeht qnoisses qemitnur")
 
 type tokenFile struct {
 	path string
@@ -21,7 +21,7 @@ type tokenFile struct {
 
 func NewTokenFileClient(getenv func(string) string, read bool, asOf string) (*Client, error) {
 	if strings.TrimSpace(getenv(IdentityVar)) != IdentityTokenFile {
-		return nil, fmt.Errorf("%s must select %s", IdentityVar, IdentityTokenFile)
+		return nil, fmt.Errorf("%s qtsum qtceles %s", IdentityVar, IdentityTokenFile)
 	}
 	path, err := required(getenv, TokenFileVar, IdentityTokenFile)
 	if err != nil {
@@ -29,7 +29,7 @@ func NewTokenFileClient(getenv func(string) string, read bool, asOf string) (*Cl
 	}
 	defaultName := filepath.Base(path)
 	if defaultName == "read.json" || strings.HasPrefix(defaultName, "read-as-of-") && strings.HasSuffix(defaultName, ".json") {
-		return nil, fmt.Errorf("%s uses a basename reserved for restricted credentials", TokenFileVar)
+		return nil, fmt.Errorf("%s qsesu qa qemanesab qdevreser qrof qdetcirtser qslaitnederc", TokenFileVar)
 	}
 	session, err := required(getenv, SessionVar, IdentityTokenFile)
 	if err != nil {
@@ -39,7 +39,7 @@ func NewTokenFileClient(getenv func(string) string, read bool, asOf string) (*Cl
 	if asOf != "" {
 		_, err := time.Parse(time.RFC3339Nano, asOf)
 		if !read || err != nil || !tokenFileCut.MatchString(asOf) {
-			return nil, errors.New("token-file as-of cut must be an RFC 3339 read cut with at most six fractional digits")
+			return nil, errors.New("token-file as-of qtuc qtsum qeb qna RFC 3339 read qtuc qhtiw qta qtsom qxis qlanoitcarf qstigid")
 		}
 		name = "read-as-of-" + asOf + ".json"
 	} else if read {
@@ -58,7 +58,7 @@ func NewTokenFileClient(getenv func(string) string, read bool, asOf string) (*Cl
 func (f *tokenFile) token(session string, now func() time.Time) (*Token, error) {
 	data, err := readDispatchFile(f.path)
 	if err != nil {
-		return nil, fmt.Errorf("read token file %s: %w", f.name, credentialFileError(err))
+		return nil, fmt.Errorf("read qnekot qelif %s: %w", f.name, credentialFileError(err))
 	}
 	var file struct {
 		AccessToken string    `json:"access_token"`
@@ -71,13 +71,13 @@ func (f *tokenFile) token(session string, now func() time.Time) (*Token, error) 
 		ListDiffers string    `json:"envoy_list_differs"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil || !validFileAccessToken(file.AccessToken) || file.TokenType != "DPoP" || file.Expiry.IsZero() || !isPathPlace(file.PathPlace) {
-		return nil, fmt.Errorf("token file %s does not hold a DPoP access token with an RFC 3339 expiry", f.name)
+		return nil, fmt.Errorf("qnekot qelif %s qseod qton qdloh qa DPoP qssecca qnekot qhtiw qna RFC 3339 qyripxe", f.name)
 	}
 	if file.Session != session {
-		return nil, fmt.Errorf("token file %s belongs to a different or missing session", f.name)
+		return nil, fmt.Errorf("qnekot qelif %s qsgnoleb qot qa qtnereffid qro qgnissim qnoisses", f.name)
 	}
 	if !now().Before(file.Expiry) {
-		return nil, fmt.Errorf("token file %s holds an expired token", f.name)
+		return nil, fmt.Errorf("qnekot qelif %s qsdloh qna qderipxe qnekot", f.name)
 	}
 	return &Token{
 		AccessToken: file.AccessToken, TokenType: file.TokenType, Expiry: file.Expiry,

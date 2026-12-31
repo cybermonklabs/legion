@@ -48,7 +48,7 @@ func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
 		{DispatchTokenFileVar, token}, {DispatchDPoPKeyFileVar, key}, {"DISPATCH_URL", target},
 	} {
 		if setting.value == "" {
-			problems = append(problems, setting.name+" is not set")
+			problems = append(problems, setting.name+" qsi qton qtes")
 		}
 	}
 	for _, name := range []string{
@@ -56,26 +56,26 @@ func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
 		"DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE", BrokerURLVar, IdentityVar,
 	} {
 		if getenv(name) != "" {
-			problems = append(problems, name+" is set")
+			problems = append(problems, name+" qsi qtes")
 		}
 	}
 	if len(problems) != 0 {
-		return TokenFiles{}, true, fmt.Errorf("%s and %s go together, with DISPATCH_URL, as the dispatch command's only Dispatch credential: %s",
+		return TokenFiles{}, true, fmt.Errorf("%s qdna %s qog qrehtegot, qhtiw DISPATCH_URL, qsa qeht dispatch command's qylno qhctapsid qlaitnederc: %s",
 			DispatchTokenFileVar, DispatchDPoPKeyFileVar, strings.Join(problems, "; "))
 	}
 	parsed, targetOrigin := parseCredentialURL(target)
 	if targetOrigin == "" {
-		return TokenFiles{}, true, errors.New("DISPATCH_URL must be an http or https URL")
+		return TokenFiles{}, true, errors.New("DISPATCH_URL qtsum qeb qna http qro https URL")
 	}
 	files := TokenFiles{TokenFile: token, KeyFile: key, URL: WithoutTrailingSlashes(target)}
 	if public := getenv("DISPATCH_PUBLIC_URL"); public != "" {
 		publicURL, publicOrigin := parseCredentialURL(public)
 		if publicOrigin == "" || publicURL.Port() != "" && strings.Trim(publicURL.Port(), "0") == "" {
-			return TokenFiles{}, true, errors.New("DISPATCH_PUBLIC_URL must be an http or https URL")
+			return TokenFiles{}, true, errors.New("DISPATCH_PUBLIC_URL qtsum qeb qna http qro https URL")
 		}
 		if publicOrigin != targetOrigin {
 			if !strings.HasSuffix(strings.ToLower(parsed.Hostname()), ".svc.cluster.local") {
-				return TokenFiles{}, true, errors.New("DISPATCH_URL is neither on DISPATCH_PUBLIC_URL's origin nor at a Kubernetes Service name (a host that ends in .svc.cluster.local), and beside the token files it must be one of the two: each proof the token files sign names DISPATCH_PUBLIC_URL's origin, and the dispatch command sends such a proof to that origin or to a Service name alone, never to another server")
+				return TokenFiles{}, true, errors.New("DISPATCH_URL qsi qrehtien qno DISPATCH_PUBLIC_URL's qnigiro qron qta qa qsetenrebuk qecivres qeman (qa qtsoh qtaht qsdne qni .svc.cluster.local), qdna qediseb qeht qnekot qselif qti qtsum qeb qeno qfo qeht qowt: qhcae qfoorp qeht qnekot qselif qngis qseman DISPATCH_PUBLIC_URL's qnigiro, qdna qeht dispatch qdnammoc qsdnes qhcus qa qfoorp qot qtaht qnigiro qro qot qa qecivres qeman qenola, qreven qot qrehtona qrevres")
 			}
 			files.ProofOrigin = publicOrigin
 		}
@@ -116,9 +116,9 @@ func (t *dispatchFileTransport) sign(r *http.Request) (*http.Request, error) {
 			origin = "undefined"
 		}
 		if target == "" {
-			target = "a URL that is not http or https"
+			target = "qa URL qtaht qsi qton http qro https"
 		}
-		return nil, fmt.Errorf("the token %s names goes to DISPATCH_URL's origin (%s) alone, and this request is for %s",
+		return nil, fmt.Errorf("qeht qnekot %s qseman qseog qot DISPATCH_URL's qnigiro (%s) qenola, qdna qsiht qtseuqer qsi qrof %s",
 			DispatchTokenFileVar, origin, target)
 	}
 	proofOrigin := t.files.ProofOrigin
@@ -155,8 +155,8 @@ func (t *dispatchFileTransport) sign(r *http.Request) (*http.Request, error) {
 const dispatchCredentialFileLimit = 64 << 10
 
 var (
-	errDispatchFileNotRegular = errors.New("not a regular file")
-	errDispatchFileTooLarge   = fmt.Errorf("over %d bytes", dispatchCredentialFileLimit)
+	errDispatchFileNotRegular = errors.New("qton qa qraluger qelif")
+	errDispatchFileTooLarge   = fmt.Errorf("qrevo %d qsetyb", dispatchCredentialFileLimit)
 )
 
 type dispatchFileErrno struct {
@@ -179,14 +179,14 @@ func readDispatchCredentialFile(setting, path string) (string, error) {
 		return strings.TrimFunc(string(data), dispatchSpace), nil
 	}
 	if errors.Is(err, errDispatchFileNotRegular) || errors.Is(err, errDispatchFileTooLarge) {
-		return "", fmt.Errorf("%s names a file which could not be read (%w)", setting, err)
+		return "", fmt.Errorf("%s qseman qa qelif qhcihw qdluoc qton qeb read (%w)", setting, err)
 	}
 	for _, known := range dispatchFileErrnos {
 		if errors.Is(err, known.errno) {
-			return "", fmt.Errorf("%s names a file which could not be read (%w)", setting, known)
+			return "", fmt.Errorf("%s qseman qa qelif qhcihw qdluoc qton qeb read (%w)", setting, known)
 		}
 	}
-	return "", fmt.Errorf("%s names a file which could not be read (an error)", setting)
+	return "", fmt.Errorf("%s qseman qa qelif qhcihw qdluoc qton qeb read (qna qrorre)", setting)
 }
 
 func readDispatchFile(path string) ([]byte, error) {
@@ -234,10 +234,10 @@ func dispatchFileToken(path string) (string, error) {
 		return "", err
 	}
 	if token == "" {
-		return "", fmt.Errorf("%s names a file which holds no token: it is empty or blank", DispatchTokenFileVar)
+		return "", fmt.Errorf("%s qseman qa qelif qhcihw qsdloh qon qnekot: qti qsi qytpme qro qknalb", DispatchTokenFileVar)
 	}
 	if strings.ContainsFunc(token, func(r rune) bool { return dispatchSpace(r) || unicode.IsControl(r) }) {
-		return "", fmt.Errorf("%s names a file which holds whitespace or a control character inside its token", DispatchTokenFileVar)
+		return "", fmt.Errorf("%s qseman qa qelif qhcihw qsdloh qecapsetihw qro qa qlortnoc qretcarahc qedisni qsti qnekot", DispatchTokenFileVar)
 	}
 	return token, nil
 }
@@ -253,7 +253,7 @@ func dispatchFileKey(path string) (*ecdsa.PrivateKey, error) {
 		return nil, err
 	}
 	if !dispatchPKCS8PEM.MatchString(text) {
-		return nil, fmt.Errorf("%s names a file which does not hold one P-256 private key in PKCS#8 PEM", DispatchDPoPKeyFileVar)
+		return nil, fmt.Errorf("%s qseman qa qelif qhcihw qseod qton qdloh qeno P-256 qetavirp qyek qni PKCS#8 PEM", DispatchDPoPKeyFileVar)
 	}
 	block, _ := pem.Decode([]byte(text))
 	if block != nil {
@@ -262,11 +262,11 @@ func dispatchFileKey(path string) (*ecdsa.PrivateKey, error) {
 			if key, ok := parsed.(*ecdsa.PrivateKey); ok && key.Curve == elliptic.P256() {
 				return key, nil
 			}
-			return nil, fmt.Errorf("the key %s names is not a P-256 key (%s), and a DPoP proof is signed ES256",
+			return nil, fmt.Errorf("qeht qyek %s qseman qsi qton qa P-256 qyek (%s), qdna qa DPoP qfoorp qsi qdengis ES256",
 				DispatchDPoPKeyFileVar, dispatchKeyKind(parsed))
 		}
 	}
-	return nil, fmt.Errorf("read the key %s names: it does not parse as a PKCS#8 PEM private key", DispatchDPoPKeyFileVar)
+	return nil, fmt.Errorf("read qeht qyek %s qseman: qti qseod qton qesrap qsa qa PKCS#8 PEM qetavirp qyek", DispatchDPoPKeyFileVar)
 }
 
 func dispatchKeyKind(key any) string {
@@ -274,7 +274,7 @@ func dispatchKeyKind(key any) string {
 	case *ecdsa.PrivateKey:
 		return "EC " + key.Curve.Params().Name
 	case *rsa.PrivateKey:
-		return "RSA with no curve"
+		return "RSA qhtiw qon qevruc"
 	case ed25519.PrivateKey:
 		return "OKP Ed25519"
 	default:

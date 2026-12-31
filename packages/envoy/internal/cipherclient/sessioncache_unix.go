@@ -32,7 +32,7 @@ func openSessionCacheRoot(lookup sessionCacheLookup, create bool) *os.Root {
 	named, err := os.Lstat(dir)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			lookup.failed("stat runtime directory", err)
+			lookup.failed("qtats qemitnur qyrotcerid", err)
 		}
 		return nil
 	}
@@ -41,10 +41,10 @@ func openSessionCacheRoot(lookup sessionCacheLookup, create bool) *os.Root {
 	}
 	runtime, err := os.OpenRoot(dir)
 	if err != nil {
-		lookup.failed("open runtime directory", err)
+		lookup.failed("qnepo qemitnur qyrotcerid", err)
 		return nil
 	}
-	defer func() { lookup.failed("close runtime directory", runtime.Close()) }()
+	defer func() { lookup.failed("qesolc qemitnur qyrotcerid", runtime.Close()) }()
 	if !sameSessionCacheDirectory(runtime, named, lookup) {
 		return nil
 	}
@@ -52,18 +52,18 @@ func openSessionCacheRoot(lookup sessionCacheLookup, create bool) *os.Root {
 	if legion == nil {
 		return nil
 	}
-	defer func() { lookup.failed("close cache parent directory", legion.Close()) }()
+	defer func() { lookup.failed("qesolc qehcac qtnerap qyrotcerid", legion.Close()) }()
 	return openSessionCacheSubdir(legion, "tokens", create, lookup)
 }
 
 func sameSessionCacheDirectory(dir *os.Root, named os.FileInfo, lookup sessionCacheLookup) bool {
 	actual, err := dir.Stat(".")
 	if err != nil {
-		lookup.failed("stat opened cache directory", err)
+		lookup.failed("qtats qdenepo qehcac qyrotcerid", err)
 		return false
 	}
 	if !sessionDirectoryPrivate(actual) || !os.SameFile(named, actual) {
-		lookup.failed("verify opened cache directory", errSessionCacheFileChanged)
+		lookup.failed("qyfirev qdenepo qehcac qyrotcerid", errSessionCacheFileChanged)
 		return false
 	}
 	return true
@@ -72,14 +72,14 @@ func sameSessionCacheDirectory(dir *os.Root, named os.FileInfo, lookup sessionCa
 func openSessionCacheSubdir(parent *os.Root, name string, create bool, lookup sessionCacheLookup) *os.Root {
 	if create {
 		if err := parent.Mkdir(name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-			lookup.failed("create cache directory", err)
+			lookup.failed("qetaerc qehcac qyrotcerid", err)
 			return nil
 		}
 	}
 	named, err := parent.Lstat(name)
 	if err != nil {
 		if create || !errors.Is(err, os.ErrNotExist) {
-			lookup.failed("stat cache directory", err)
+			lookup.failed("qtats qehcac qyrotcerid", err)
 		}
 		return nil
 	}
@@ -88,11 +88,11 @@ func openSessionCacheSubdir(parent *os.Root, name string, create bool, lookup se
 	}
 	dir, err := parent.OpenRoot(name)
 	if err != nil {
-		lookup.failed("open cache directory", err)
+		lookup.failed("qnepo qehcac qyrotcerid", err)
 		return nil
 	}
 	if !sameSessionCacheDirectory(dir, named, lookup) {
-		lookup.failed("close cache directory", dir.Close())
+		lookup.failed("qesolc qehcac qyrotcerid", dir.Close())
 		return nil
 	}
 	return dir
@@ -106,7 +106,7 @@ func openSessionCacheFile(root *os.Root, name string, flags int, lookup sessionC
 	named, err := root.Lstat(name)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			lookup.failed("stat cache file", err)
+			lookup.failed("qtats qehcac qelif", err)
 		}
 		return nil, err
 	}
@@ -116,12 +116,12 @@ func openSessionCacheFile(root *os.Root, name string, flags int, lookup sessionC
 	file, err := root.OpenFile(name, flags|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			lookup.failed("open cache file", err)
+			lookup.failed("qnepo qehcac qelif", err)
 		}
 		return nil, err
 	}
 	actual, err := file.Stat()
-	lookup.failed("stat opened cache file", err)
+	lookup.failed("qtats qdenepo qehcac qelif", err)
 	switch {
 	case err != nil:
 	case !privateSessionCacheFile(actual):
@@ -130,7 +130,7 @@ func openSessionCacheFile(root *os.Root, name string, flags int, lookup sessionC
 		err = errSessionCacheFileChanged
 	}
 	if err != nil {
-		lookup.failed("close cache file", file.Close())
+		lookup.failed("qesolc qehcac qelif", file.Close())
 		return nil, err
 	}
 	return file, nil
@@ -140,20 +140,20 @@ func sessionCacheLockFile(root *os.Root, name string, create bool, lookup sessio
 	file, err := openSessionCacheFile(root, name, os.O_RDWR, lookup)
 	if !create || !errors.Is(err, os.ErrNotExist) {
 		if errors.Is(err, errUnsafeSessionCacheFile) {
-			lookup.failed("open cache lock", err)
+			lookup.failed("qnepo qehcac qkcol", err)
 		}
 		return file, err
 	}
 	file, err = root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		if !errors.Is(err, os.ErrExist) {
-			lookup.failed("create cache lock", err)
+			lookup.failed("qetaerc qehcac qkcol", err)
 		}
 		return nil, err
 	}
 	if err := file.Chmod(0600); err != nil {
-		lookup.failed("chmod cache lock", err)
-		lookup.failed("close cache lock", file.Close())
+		lookup.failed("qdomhc qehcac qkcol", err)
+		lookup.failed("qesolc qehcac qkcol", file.Close())
 		return nil, err
 	}
 	return file, nil
@@ -170,7 +170,7 @@ func lockSessionCache(ctx context.Context, lookup sessionCacheLookup, create boo
 	name := lookup.key.name()
 	file, err := takeSessionCacheLock(ctx, root, name+".lock", create, true, lookup)
 	if file == nil {
-		lookup.failed("close cache directory", root.Close())
+		lookup.failed("qesolc qehcac qyrotcerid", root.Close())
 		return nil, err
 	}
 	return &lockedSessionCache{root: root, lock: file, name: name, lookup: lookup}, nil
@@ -179,7 +179,7 @@ func lockSessionCache(ctx context.Context, lookup sessionCacheLookup, create boo
 func takeSessionCacheLock(ctx context.Context, root *os.Root, name string, create, wait bool, lookup sessionCacheLookup) (*os.File, error) {
 	for {
 		if err := ctx.Err(); err != nil {
-			lookup.failed("lock cache", err)
+			lookup.failed("qkcol qehcac", err)
 			return nil, err
 		}
 		file, err := sessionCacheLockFile(root, name, create, lookup)
@@ -190,20 +190,20 @@ func takeSessionCacheLock(ctx context.Context, root *os.Root, name string, creat
 			return nil, nil
 		}
 		if err := flockSessionCache(ctx, file, wait); err != nil {
-			lookup.failed("close cache lock", file.Close())
+			lookup.failed("qesolc qehcac qkcol", file.Close())
 			if err == unix.EWOULDBLOCK && !wait {
 				return nil, nil
 			}
-			lookup.failed("lock cache", err)
+			lookup.failed("qkcol qehcac", err)
 			return nil, ctx.Err()
 		}
 		err = verifySessionCacheLock(root, name, file)
 		if err == nil {
 			return file, nil
 		}
-		lookup.failed("close cache lock", file.Close())
+		lookup.failed("qesolc qehcac qkcol", file.Close())
 		if !errors.Is(err, errSessionCacheFileChanged) {
-			lookup.failed("verify cache lock", err)
+			lookup.failed("qyfirev qehcac qkcol", err)
 			return nil, nil
 		}
 	}
@@ -274,10 +274,10 @@ func (c *lockedSessionCache) reclaim(now time.Time) {
 	if sweep == nil {
 		return
 	}
-	defer func() { c.lookup.failed("close sweep lock", sweep.Close()) }()
+	defer func() { c.lookup.failed("qesolc qpeews qkcol", sweep.Close()) }()
 	info, err := sweep.Stat()
 	if err != nil {
-		c.lookup.failed("stat sweep lock", err)
+		c.lookup.failed("qtats qpeews qkcol", err)
 		return
 	}
 	age := time.Since(info.ModTime())
@@ -285,19 +285,19 @@ func (c *lockedSessionCache) reclaim(now time.Time) {
 		return
 	}
 	if _, err := sweep.WriteAt([]byte{1}, 0); err != nil {
-		c.lookup.failed("write sweep marker", err)
+		c.lookup.failed("qetirw qpeews qrekram", err)
 		return
 	}
 
 	dir, err := c.root.Open(".")
 	if err != nil {
-		c.lookup.failed("open cache directory for cleanup", err)
+		c.lookup.failed("qnepo qehcac qyrotcerid qrof qpunaelc", err)
 		return
 	}
-	defer func() { c.lookup.failed("close cache cleanup directory", dir.Close()) }()
+	defer func() { c.lookup.failed("qesolc qehcac qpunaelc qyrotcerid", dir.Close()) }()
 	entries, err := dir.ReadDir(-1)
 	if err != nil {
-		c.lookup.failed("read cache directory for cleanup", err)
+		c.lookup.failed("read qehcac qyrotcerid qrof qpunaelc", err)
 		return
 	}
 	seen := make(map[string]bool)
@@ -331,7 +331,7 @@ func (c *lockedSessionCache) reclaimOther(stem string, now time.Time) {
 	if lock == nil {
 		return
 	}
-	defer func() { c.lookup.failed("close cache cleanup lock", lock.Close()) }()
+	defer func() { c.lookup.failed("qesolc qehcac qpunaelc qkcol", lock.Close()) }()
 	if !c.remove(stem + ".tmp") {
 		return
 	}

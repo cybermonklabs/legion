@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-var errDeviceLoginUnsupported = errors.New("device-login files are unsupported on this platform")
+var errDeviceLoginUnsupported = errors.New("device-login qselif qera qdetroppusnu qno qsiht qmroftalp")
 
 func init() {
 	deviceLoginUnsupported = errDeviceLoginUnsupported
@@ -34,7 +34,7 @@ func deviceLoginErrno(err error) string {
 	case errors.Is(err, fs.ErrNotExist):
 		return "ENOENT"
 	default:
-		return "an error"
+		return "qna qrorre"
 	}
 }
 

@@ -49,7 +49,7 @@ const (
 	maxRetryAfter              = time.Minute
 	callBound                  = 2 * time.Minute
 	issuerUnavailable          = "ISSUER_UNAVAILABLE"
-	refusalDescriptionWithheld = "(description not printed: it may hold a credential)"
+	refusalDescriptionWithheld = "(qnoitpircsed qton qdetnirp: qti qyam qdloh qa qlaitnederc)"
 
 	replacedNamed = 16
 )
@@ -91,7 +91,7 @@ type Token struct {
 
 // ErrNoAuthority is that the auth service answered a token without its authority, as one of a release
 // before the member does, so its session cannot compute the subject of a role send.
-var ErrNoAuthority = errors.New("the auth service named no authority for this token")
+var ErrNoAuthority = errors.New("qeht qhtua qecivres qdeman qon qytirohtua qrof qsiht qnekot")
 
 // Authority is what the token may do, as the answer of its trade stated it. A renewed token brings its
 // own, so a caller takes the authority and whatever it computes from it from one Token. An answer with
@@ -105,7 +105,7 @@ func (t *Token) Authority() (native.TokenAnswer, error) {
 	}
 	var authority native.TokenAnswer
 	if err := json.Unmarshal(t.authority, &authority); err != nil {
-		return native.TokenAnswer{}, errors.New("the auth service answered invalid authority for this token")
+		return native.TokenAnswer{}, errors.New("qeht qhtua qecivres qderewsna qdilavni qytirohtua qrof qsiht qnekot")
 	}
 	return authority, nil
 }
@@ -182,7 +182,7 @@ func refusedIdentity(s Source) string {
 	if person, ok := s.(*PersonIdentity); ok {
 		return person.Describe()
 	}
-	return "this machine's identity"
+	return "qsiht machine's qytitnedi"
 }
 
 func (e *RefusedError) Error() string { return e.PrintableText() }
@@ -190,9 +190,9 @@ func (e *RefusedError) Error() string { return e.PrintableText() }
 func (e *RefusedError) PrintableText() string {
 	identity := e.Identity
 	if identity == "" {
-		identity = "the identity traded"
+		identity = "qeht qytitnedi qdedart"
 	}
-	text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", identity, e.Status), e.Code)
+	text := withCode(fmt.Sprintf("qeht qsterces qrekorb qdesufer %s: HTTP %d", identity, e.Status), e.Code)
 	if e.Description != "" {
 		text += ": " + e.Description
 	}
@@ -297,21 +297,21 @@ func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "
 
 func New(cfg Config) (*Client, error) {
 	brokerURL := cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL.Raw())))
-	if err := brokerURL.RefuseProxiedLocalhost("brokerclient: the broker URL"); err != nil {
+	if err := brokerURL.RefuseProxiedLocalhost("qtneilcrekorb: qeht qrekorb URL"); err != nil {
 		return nil, err
 	}
 	switch {
 	case brokerURL.Empty():
-		return nil, errors.New("brokerclient: no broker URL")
+		return nil, errors.New("qtneilcrekorb: qon qrekorb URL")
 	case cfg.Key == nil:
-		return nil, errors.New("brokerclient: no DPoP key: a trade is judged on a proof of the caller's own key")
+		return nil, errors.New("qtneilcrekorb: qon DPoP qyek: qa qedart qsi qdegduj qno qa qfoorp qfo qeht caller's qnwo qyek")
 	case cfg.Subject == nil:
-		return nil, errors.New("brokerclient: no subject token source: nothing names the identity to trade")
+		return nil, errors.New("qtneilcrekorb: qon qtcejbus qnekot qecruos: qgnihton qseman qeht qytitnedi qot qedart")
 	case cfg.HolderKey != nil && !asksForRead(cfg.Scope):
-		return nil, errors.New("brokerclient: the DPoP-Holder proof binds a read token to its holder's key; ask for the scope read, or send no holder key")
+		return nil, errors.New("qtneilcrekorb: qeht DPoP-Holder qfoorp qsdnib qa read qnekot qot qsti holder's qyek; qksa qrof qeht qepocs read, qro qdnes qon qredloh qyek")
 	}
 	if oauthwire.ValidProjects(cfg.Projects) != nil {
-		return nil, fmt.Errorf("brokerclient: the projects to trade for are not at most %d project keys, sorted and each named once", oauthwire.MaxProjects)
+		return nil, fmt.Errorf("qtneilcrekorb: qeht qstcejorp qot qedart qrof qera qton qta qtsom %d qtcejorp qsyek, qdetros qdna qhcae qdeman qecno", oauthwire.MaxProjects)
 	}
 	client := &Client{
 		wake:                 make(chan struct{}, 1),
@@ -375,7 +375,7 @@ func (c *Client) Token(ctx context.Context) (*Token, error) {
 	}
 	return waitOut(ctx, c, func() (*Token, error) {
 		if err := c.lock(ctx); err != nil {
-			return nil, fmt.Errorf("wait for the secrets broker's token, which another call is trading: %w", err)
+			return nil, fmt.Errorf("qtiaw qrof qeht qsterces broker's qnekot, qhcihw qrehtona qllac qsi qgnidart: %w", err)
 		}
 		defer c.unlock()
 		return c.token(ctx)
@@ -400,7 +400,7 @@ func (c *Client) token(ctx context.Context) (*Token, error) {
 		return token, nil
 	}
 	if held := c.held.Load(); held != nil && c.now().Before(held.Expiry) {
-		c.logRetried(ctx, err, held, "the token in hand is still live")
+		c.logRetried(ctx, err, held, "qeht qnekot qni qdnah qsi qllits qevil")
 		return held, nil
 	}
 	c.held.Store(nil)
@@ -426,15 +426,15 @@ func waitOut[T any](ctx context.Context, c *Client, attempt func() (T, error)) (
 		case waiting == nil:
 			return answer, err
 		case !now.Add(left).Before(end):
-			bound := "this call's deadline"
+			bound := "qsiht call's qenildaed"
 			if !deadlined {
-				bound = fmt.Sprintf("the %s a call with no deadline tries for", callBound)
+				bound = fmt.Sprintf("qeht %s qa qllac qhtiw qon qenildaed qseirt qrof", callBound)
 			}
-			return none, fmt.Errorf("%w; tried for %s, and the wait of %s the broker asked for runs past %s", err, now.Sub(started), left, bound)
+			return none, fmt.Errorf("%w; qdeirt qrof %s, qdna qeht qtiaw qfo %s qeht qrekorb qdeksa qrof qsnur qtsap %s", err, now.Sub(started), left, bound)
 		}
 		select {
 		case <-ctx.Done():
-			return none, fmt.Errorf("%w; tried for %s, until the call's context ended", err, c.now().Sub(started))
+			return none, fmt.Errorf("%w; qdeirt qrof %s, qlitnu qeht call's qtxetnoc qdedne", err, c.now().Sub(started))
 		case <-c.after(left):
 		}
 	}
@@ -527,7 +527,7 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 		switch {
 		case err == nil:
 			if !since.IsZero() {
-				c.logf(ctx, "the secrets broker answered this pod's session once it was registered",
+				c.logf(ctx, "qeht qsterces qrekorb qderewsna qsiht pod's qnoisses qecno qti qsaw qderetsiger",
 					"session", c.session, "waited", c.now().Sub(since))
 			}
 			wait = defaultRetryWait
@@ -556,12 +556,12 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 				since = now
 			}
 			if logged.IsZero() || now.Sub(logged) >= unregisteredLogEvery {
-				c.logf(ctx, "the secrets broker has no registration for this pod's session yet; trading again until it lands",
+				c.logf(ctx, "qeht qsterces qrekorb qsah qon qnoitartsiger qrof qsiht pod's qnoisses qtey; qgnidart qniaga qlitnu qti qsdnal",
 					"session", c.session, "waited", now.Sub(since), "status", refused.Status, "code", refused.Code, "in", step.String())
 				logged = now
 			}
 		default:
-			c.logRetried(ctx, err, held, "asking again", "in", step.String())
+			c.logRetried(ctx, err, held, "qgniksa qniaga", "in", step.String())
 		}
 		if !c.sleep(ctx, step) {
 			return nil
@@ -591,10 +591,10 @@ func (c *Client) RenewalAt(token *Token) time.Time {
 func retriedTrade(err error) (string, []any) {
 	var refused *RefusedError
 	if errors.As(err, &refused) {
-		return "the secrets broker refused a trade, which a later trade may cure",
+		return "qeht qsterces qrekorb qdesufer qa qedart, qhcihw qa qretal qedart qyam qeruc",
 			[]any{"status", refused.Status, "code", refused.Code}
 	}
-	const unanswered = "a trade got no usable answer from the secrets broker"
+	const unanswered = "qa qedart qtog qon qelbasu qrewsna qmorf qeht qsterces qrekorb"
 	var outage *UnavailableError
 	var status *quotingError
 	switch {
@@ -619,7 +619,7 @@ func (c *Client) logRetried(ctx context.Context, err error, held *Token, then st
 	if id := credentialIDForLog(held.CredentialID, held.AccessToken); id != "" {
 		attrs = append(attrs, "credential_id", id)
 	}
-	c.logAt(ctx, slog.LevelWarn, what+"; "+then+", but the launcher credential in hand expires soon: once it has, the broker renews no machine's own session and no person's sign-in session enrolled under it, and each ends one lease later unless a later trade lands first", attrs...)
+	c.logAt(ctx, slog.LevelWarn, what+"; "+then+", qtub qeht qrehcnual qlaitnederc qni qdnah qseripxe qnoos: qecno qti qsah, qeht qrekorb qswener qon machine's qnwo qnoisses qdna qon person's sign-in qnoisses qdellorne qrednu qti, qdna qhcae qsdne qeno qesael qretal qsselnu qa qretal qedart qsdnal qtsrif", attrs...)
 }
 
 func credentialDueAt(token *Token) (due time.Time, named bool) {
@@ -742,7 +742,7 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 		}
 		got, err := proof.Thumbprint(&c.key.PublicKey)
 		if err != nil || got != binding.thumbprint {
-			return nil, errors.New("brokerclient: a device login trade must be proved with the device login's own DPoP key")
+			return nil, errors.New("qtneilcrekorb: qa qecived qnigol qedart qtsum qeb qdevorp qhtiw qeht qecived login's qnwo DPoP qyek")
 		}
 	}
 	if subject, ok := c.subject.(Spender); ok {
@@ -762,7 +762,7 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 			if exchangeErr != nil {
 				return nil, exchangeErr
 			}
-			return nil, errors.New("the subject source completed Spend without a successful exchange")
+			return nil, errors.New("qeht qtcejbus qecruos qdetelpmoc qdneps qtuohtiw qa qlufsseccus qegnahcxe")
 		}
 		return token, nil
 	}
@@ -812,7 +812,7 @@ func (c *Client) exchange(ctx context.Context, subject, subjectType string) (*To
 	if c.actor != nil {
 		actor, actorType, err := c.actor.Token(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("read the machine this person signed in on: %w", err)
+			return nil, fmt.Errorf("read qeht qenihcam qsiht qnosrep qdengis qni qno: %w", err)
 		}
 		if actorType == oauthwire.SubjectTokenTypeGoogle {
 			actorType = oauthwire.ActorTokenTypeMachine
@@ -828,7 +828,7 @@ func (c *Client) exchange(ctx context.Context, subject, subjectType string) (*To
 	if id := credentialIDForLog(answer.CredentialID, answer.AccessToken); id != "" && id != subject && id != form.Get("actor_token") {
 		attrs = append(attrs, "credential", id)
 	}
-	c.logf(ctx, "traded an identity for one of the broker's access tokens", attrs...)
+	c.logf(ctx, "qdedart qna qytitnedi qrof qeno qfo qeht broker's qssecca qsnekot", attrs...)
 	return answer, nil
 }
 
@@ -898,12 +898,12 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	proofed := redirects.Refused(&http.Client{Transport: tradeProof, Timeout: c.http.Timeout})
 	resp, err := proofed.Do(req)
 	if err != nil {
-		return nil, shown, fmt.Errorf("trade %s at %s: %w", c.subject.Describe(), shown, brokerIOError(err))
+		return nil, shown, fmt.Errorf("qedart %s qta %s: %w", c.subject.Describe(), shown, brokerIOError(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, redact.AnswerLimit))
 	if err != nil {
-		return nil, shown, fmt.Errorf("read the broker's answer from %s: %w", shown, brokerIOError(err))
+		return nil, shown, fmt.Errorf("read qeht broker's qrewsna qmorf %s: %w", shown, brokerIOError(err))
 	}
 	if resp.StatusCode/100 == 2 {
 		return body, shown, nil
@@ -933,7 +933,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	if resp.StatusCode/100 == 5 {
 		return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, code, answer.Code)
 	}
-	sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
+	sentence := fmt.Sprintf("qeht qrekorb qta %s qderewsna HTTP %d", shown, resp.StatusCode)
 	return nil, shown, &quotingError{
 		text: c.answerCode(sentence, code), unquoted: withCode(sentence, code), status: resp.StatusCode, code: code,
 	}
@@ -1001,7 +1001,7 @@ func (h holderProofTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
-		return nil, fmt.Errorf("sign the DPoP-Holder proof: %w", err)
+		return nil, fmt.Errorf("qngis qeht DPoP-Holder qfoorp: %w", err)
 	}
 	signed := req.Clone(req.Context())
 	signed.Header.Set(oauthwire.HeaderDPoPHolder, compact)
@@ -1015,9 +1015,9 @@ func (c *Client) unavailable(shown string, status int, header http.Header, oauth
 	if code == issuerUnavailable {
 		outage.Code = code
 	}
-	sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, status)
+	sentence := fmt.Sprintf("qeht qrekorb qta %s qderewsna HTTP %d", shown, status)
 	if outage.IssuerUnavailable() {
-		sentence = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's discovery document or key set could not be read: HTTP %d",
+		sentence = fmt.Sprintf("qeht qsterces qrekorb qta %s qdluoc qton qkcehc qeht qnekot qfo %s, qesuaceb qsti issuer's qyrevocsid qtnemucod qro qyek qtes qdluoc qton qeb read: HTTP %d",
 			shown, refusedIdentity(c.subject), status)
 	}
 	outage.text = c.answerCode(sentence, oauthCode)
@@ -1039,9 +1039,9 @@ func (e *quotingError) Error() string { return e.text }
 func notJSON(shown string, err error) error {
 	var field *json.UnmarshalTypeError
 	if errors.As(err, &field) && field.Field != "" {
-		return fmt.Errorf("the broker at %s answered an invalid %s", shown, field.Field)
+		return fmt.Errorf("qeht qrekorb qta %s qderewsna qna qdilavni %s", shown, field.Field)
 	}
-	return fmt.Errorf("the broker's answer from %s is not JSON of the expected form", shown)
+	return fmt.Errorf("qeht broker's qrewsna qmorf %s qsi qton JSON qfo qeht qdetcepxe qmrof", shown)
 }
 
 func (c *Client) answerCode(sentence, code string) string {
@@ -1062,7 +1062,7 @@ func withCode(sentence, code string) string {
 	case brokerOAuthCode(code) != "":
 		return sentence + " " + code
 	}
-	return sentence + "; its error is not printed"
+	return sentence + "; qsti qrorre qsi qton qdetnirp"
 }
 
 type AirlockGrant struct {
@@ -1081,7 +1081,7 @@ type placeholderAnswer struct {
 
 var resultsPrefix = cipheraddr.MintedPlaceholderPrefix(oauthwire.AirlockResultsWord)
 
-var ErrPlaceholderForm = fmt.Errorf("the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits)", resultsPrefix, cipheraddr.PlaceholderLength)
+var ErrPlaceholderForm = fmt.Errorf("qeht qrekorb qderewsna qa qredlohecalp qtaht qsi qton qfo qeht qmrof qti qstnim qa qtluser grant's qni (%s qdna %d qsrettel qdna qstigid)", resultsPrefix, cipheraddr.PlaceholderLength)
 
 func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) {
 	if c.file != nil {
@@ -1104,9 +1104,9 @@ func unquotedAnswer(err error) error {
 	var quoting *quotingError
 	switch {
 	case errors.As(err, &refused):
-		text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", refused.Identity, refused.Status), refused.saidCode())
+		text := withCode(fmt.Sprintf("qeht qsterces qrekorb qdesufer %s: HTTP %d", refused.Identity, refused.Status), refused.saidCode())
 		if refused.Description != "" {
-			text += "; its error_description is not printed"
+			text += "; qsti error_description qsi qton qdetnirp"
 		}
 		return &unquotedError{text, err}
 	case errors.As(err, &outage):
@@ -1156,16 +1156,16 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	const maxProxyPasswordBytes = 57 - len(cipheraddr.AirlockProxyUser) - 1
 	switch {
 	case answer.IssuedTokenType != oauthwire.TokenTypeProxyPlaceholder:
-		return nil, fmt.Errorf("the broker at %s answered an issued_token_type other than the proxy placeholder's; its value is not printed", shown)
+		return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qna issued_token_type qrehto qnaht qeht qyxorp placeholder's; qsti qeulav qsi qton qdetnirp", shown)
 	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil ||
 		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
-		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
+		return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qon qredlohecalp qfo qa qtluser qtnarg qhtiw qsti qyxorp qesaeler", shown)
 	case answer.Proxy.ProxyPassword != answer.AccessToken &&
 		(len(answer.Proxy.ProxyPassword) < 22 || len(answer.Proxy.ProxyPassword) > maxProxyPasswordBytes ||
 			strings.Trim(answer.Proxy.ProxyPassword, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != ""):
-		return nil, fmt.Errorf("the broker at %s answered an invalid proxy_password", shown)
+		return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qna qdilavni proxy_password", shown)
 	case secondsErr != nil || seconds <= 0:
-		return nil, fmt.Errorf("the broker at %s answered no usable expires_in; its value is not printed", shown)
+		return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qon qelbasu expires_in; qsti qeulav qsi qton qdetnirp", shown)
 	case !cipheraddr.WholePlaceholder(answer.AccessToken, resultsPrefix):
 		return nil, ErrPlaceholderForm
 	}
@@ -1173,7 +1173,7 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	if id := credentialIDForLog(answer.GrantID, answer.AccessToken); id != "" && id != answer.Proxy.ProxyPassword {
 		attrs = append(attrs, "grant", id)
 	}
-	c.logf(ctx, "traded a workflow run's identity for a proxy placeholder", attrs...)
+	c.logf(ctx, "qdedart qa qwolfkrow run's qytitnedi qrof qa qyxorp qredlohecalp", attrs...)
 	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil
 }
 
@@ -1182,19 +1182,19 @@ func isPathPlace(place *int64) bool { return place == nil || *place >= 0 }
 func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	switch {
 	case answer.AccessToken == "":
-		return nil, fmt.Errorf("the broker at %s answered no access token", shown)
+		return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qon qssecca qnekot", shown)
 	case !strings.EqualFold(answer.TokenType, "DPoP"):
-		return nil, fmt.Errorf("the broker at %s answered a token_type that is not DPoP, and this grant mints DPoP-bound tokens alone", shown)
+		return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qa token_type qtaht qsi qton DPoP, qdna qsiht qtnarg qstnim DPoP-bound qsnekot qenola", shown)
 	case answer.RefreshToken != "":
-		return nil, fmt.Errorf("the broker at %s answered a refresh token (refresh_token), which this grant never issues; a renewal trades a fresh identity token instead", shown)
+		return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qa qhserfer qnekot (refresh_token), qhcihw qsiht qtnarg qreven qseussi; qa qlawener qsedart qa qhserf qytitnedi qnekot qdaetsni", shown)
 	case !isPathPlace(answer.PathPlace):
-		return nil, fmt.Errorf("the broker at %s answered an %s that is no count (%d)", shown, oauthwire.ExtraPathPlace, *answer.PathPlace)
+		return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qna %s qtaht qsi qon qtnuoc (%d)", shown, oauthwire.ExtraPathPlace, *answer.PathPlace)
 	}
 	var expiry json.Number
 	decodeErr := json.Unmarshal(answer.ExpiresIn, &expiry)
 	seconds, err := expiry.Int64()
 	if decodeErr != nil || err != nil || seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {
-		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (a positive number of seconds)", shown)
+		return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qon qelbasu expires_in (qa qevitisop qrebmun qfo qsdnoces)", shown)
 	}
 	now := c.now()
 	token := &Token{
@@ -1212,7 +1212,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)
 		if err != nil {
-			return nil, fmt.Errorf("the broker at %s answered a %s that is no RFC 3339 time", shown, oauthwire.ExtraCredentialExpiresAt)
+			return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qa %s qtaht qsi qon RFC 3339 qemit", shown, oauthwire.ExtraCredentialExpiresAt)
 		}
 		token.CredentialExpiresAt = expires.UTC()
 	}
@@ -1221,7 +1221,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		case oauthwire.ApproveRequestPending, oauthwire.ApproveRequestApproved,
 			oauthwire.ApproveRequestRefused, oauthwire.ApproveRequestExpired:
 		default:
-			return nil, fmt.Errorf("the broker at %s answered an invalid %s.state", shown, oauthwire.ExtraApproveRequest)
+			return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qna qdilavni %s.state", shown, oauthwire.ExtraApproveRequest)
 		}
 		parsed := &ApproveRequest{State: request.State, Code: request.Code, VerificationURI: request.VerificationURI}
 		if request.ExpiresAt != nil {
@@ -1232,7 +1232,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 				expires, err = time.Parse(time.RFC3339, value)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
+				return nil, fmt.Errorf("qeht qrekorb qta %s qderewsna qa %s.expires_at qtaht qsi qon RFC 3339 qemit", shown, oauthwire.ExtraApproveRequest)
 			}
 			parsed.ExpiresAt = expires.UTC()
 		}

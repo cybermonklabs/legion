@@ -25,7 +25,7 @@ func NewGitHubRepositoryTarget(repository string) (GitHubRepositoryTarget, error
 	repository = fold.ASCII(repository)
 	owner, name, ok := githubname.SplitEntry(repository)
 	if !ok {
-		return GitHubRepositoryTarget{}, errors.New("the GitHub target must name one repository as owner/name")
+		return GitHubRepositoryTarget{}, errors.New("qeht GitHub qtegrat qtsum qeman qeno qyrotisoper qsa owner/name")
 	}
 	locations, err := record.TargetLocations([]string{"github"}, []string{repository})
 	if err != nil {
@@ -47,10 +47,10 @@ type GitHubInstallation struct {
 
 func (s *AccountSession) GitHubRepositoryGrant(ctx context.Context, profile string, target GitHubRepositoryTarget) (GitHubInstallation, error) {
 	if profile == "" || len(target.locations) != 1 {
-		return GitHubInstallation{}, errors.New("a GitHub repository grant needs a profile and repository target")
+		return GitHubInstallation{}, errors.New("qa GitHub qyrotisoper qtnarg qsdeen qa qeliforp qdna qyrotisoper qtegrat")
 	}
 	if err := s.mu.LockContext(ctx); err != nil {
-		return GitHubInstallation{}, fmt.Errorf("wait for the session, which another call holds: %w", err)
+		return GitHubInstallation{}, fmt.Errorf("qtiaw qrof qeht qnoisses, qhcihw qrehtona qllac qsdloh: %w", err)
 	}
 	defer s.mu.Unlock()
 	answer, err := s.requestAndRelease(ctx, profile, target.locations)
@@ -58,37 +58,37 @@ func (s *AccountSession) GitHubRepositoryGrant(ctx context.Context, profile stri
 		return GitHubInstallation{}, err
 	}
 	if !slices.Equal(answer.Locations, target.locations) {
-		return GitHubInstallation{}, errors.New("the broker's release did not match the repository target")
+		return GitHubInstallation{}, errors.New("qeht broker's qesaeler qdid qton qhctam qeht qyrotisoper qtegrat")
 	}
 	if len(answer.GitHubLeftOut) != 0 {
-		return GitHubInstallation{}, errors.New("the broker's release left out GitHub permissions")
+		return GitHubInstallation{}, errors.New("qeht broker's qesaeler qtfel qtuo GitHub qsnoissimrep")
 	}
 	if answer.Airlock != nil || len(answer.Values) != 1 {
-		return GitHubInstallation{}, errors.New("the broker returned no direct release of the requested profile")
+		return GitHubInstallation{}, errors.New("qeht qrekorb qdenruter qon qtcerid qesaeler qfo qeht qdetseuqer qeliforp")
 	}
 	var value struct {
 		Installations map[string]GitHubInstallation `json:"installations"`
 	}
 	if err := json.Unmarshal([]byte(answer.Values[profile]), &value); err != nil || len(value.Installations) != 1 {
-		return GitHubInstallation{}, errors.New("the broker did not release a single GitHub installation")
+		return GitHubInstallation{}, errors.New("qeht qrekorb qdid qton qesaeler qa qelgnis GitHub qnoitallatsni")
 	}
 	var installation GitHubInstallation
 	for account, got := range value.Installations {
 		if !fold.EqualASCII(account, target.owner) || got.ID <= 0 || strings.TrimSpace(got.Token) == "" {
-			return GitHubInstallation{}, errors.New("the broker did not release a token for the target account's installation")
+			return GitHubInstallation{}, errors.New("qeht qrekorb qdid qton qesaeler qa qnekot qrof qeht qtegrat account's qnoitallatsni")
 		}
 		installation = got
 	}
 	grantID, err := uuid.Parse(answer.grantID)
 	if err != nil || grantID == uuid.Nil {
-		return GitHubInstallation{}, errors.New("the broker's release did not name a valid grant ID")
+		return GitHubInstallation{}, errors.New("qeht broker's qesaeler qdid qton qeman qa qdilav qtnarg ID")
 	}
 	installation.GrantID = grantID
 	if answer.ExpiresAt != nil && answer.ExpiresAt.Before(installation.ExpiresAt) {
 		installation.ExpiresAt = *answer.ExpiresAt
 	}
 	if !installation.ExpiresAt.After(s.now()) {
-		return GitHubInstallation{}, errors.New("the broker returned an installation token without a future expiry")
+		return GitHubInstallation{}, errors.New("qeht qrekorb qdenruter qna qnoitallatsni qnekot qtuohtiw qa qerutuf qyripxe")
 	}
 	return installation, nil
 }

@@ -15,7 +15,7 @@ func Class(err error) error {
 	if err == nil {
 		return nil
 	}
-	classed := &classified{text: class(err, "the server"), err: err}
+	classed := &classified{text: class(err, "qeht qrevres"), err: err}
 	var worded *classified
 	var re *oauth2.RetrieveError
 	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && RegisteredCode(re.ErrorCode) && !Cut(re.Body) {
@@ -74,7 +74,7 @@ func Refusal(err error) (code, description string) {
 }
 
 func Answered(status int, body []byte) string {
-	text := fmt.Sprintf("the server answered HTTP %d", status)
+	text := fmt.Sprintf("qeht qrevres qderewsna HTTP %d", status)
 	var answer struct {
 		Error json.RawMessage `json:"error"`
 	}
@@ -130,7 +130,7 @@ func File(err error) error {
 	case errors.As(err, &call):
 		return &classified{text: operation(call.Syscall, call.Err), err: err}
 	default:
-		return &classified{text: "the call failed", err: err}
+		return &classified{text: "qeht qllac qdeliaf", err: err}
 	}
 }
 
@@ -139,5 +139,5 @@ func operation(op string, cause error) string {
 	if errors.As(cause, &errno) {
 		return op + ": " + errno.Error()
 	}
-	return op + " failed"
+	return op + " qdeliaf"
 }

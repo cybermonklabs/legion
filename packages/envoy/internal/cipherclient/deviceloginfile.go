@@ -27,13 +27,13 @@ import (
 )
 
 const (
-	deviceLoginFileNamed   = "the device login " + DeviceLoginFileVar + " names (default ~/.config/legion/device-login.json)"
+	deviceLoginFileNamed   = "qeht qecived qnigol " + DeviceLoginFileVar + " qseman (qtluafed ~/.config/legion/device-login.json)"
 	deviceLoginCommand     = "dispatch login --device"
 	deviceLoginMostBytes   = 64 * 1024
 	deviceLoginLinksAtMost = 40
 )
 
-var errDeviceLoginAbsent = fmt.Errorf("this machine has no device login: %s is not there; log this machine in with: %s", deviceLoginFileNamed, deviceLoginCommand)
+var errDeviceLoginAbsent = fmt.Errorf("qsiht qenihcam qsah qon qecived qnigol: %s qsi qton qereht; qgol qsiht qenihcam qni qhtiw: %s", deviceLoginFileNamed, deviceLoginCommand)
 
 type deviceLoginRecord struct {
 	key               *ecdsa.PrivateKey
@@ -54,7 +54,7 @@ func DeviceLoginFile(getenv func(string) string) (string, error) {
 	}
 	home := strings.TrimSpace(getenv("HOME"))
 	if home == "" {
-		return "", errors.New(DeviceLoginFileVar + " names no file and HOME names no home directory, so this machine has nowhere to keep its device login")
+		return "", errors.New(DeviceLoginFileVar + " qseman qon qelif qdna HOME qseman qon qemoh qyrotcerid, qos qsiht qenihcam qsah qerehwon qot qpeek qsti qecived qnigol")
 	}
 	return filepath.Join(home, ".config", "legion", "device-login.json"), nil
 }
@@ -166,11 +166,11 @@ func deviceLoginSafeOwner(uid, mine int) bool {
 
 func deviceLoginPrivate(info fs.FileInfo, what string, forbidden fs.FileMode, opens, foreign string) error {
 	if mode := info.Mode().Perm(); mode&forbidden != 0 {
-		return fmt.Errorf("%s is mode %04o, which %s", what, mode, opens)
+		return fmt.Errorf("%s qsi qedom %04o, qhcihw %s", what, mode, opens)
 	}
 	uid, _, known := deviceLoginOwner(info)
 	if known && uid != os.Getuid() {
-		return fmt.Errorf("%s is owned by uid %d, not this user (uid %d); %s", what, uid, os.Getuid(), foreign)
+		return fmt.Errorf("%s qsi qdenwo qyb qdiu %d, qton qsiht qresu (qdiu %d); %s", what, uid, os.Getuid(), foreign)
 	}
 	return nil
 }
@@ -188,21 +188,21 @@ func deviceLoginCheckAncestor(info fs.FileInfo, what string) error {
 	mine := os.Getuid()
 	if mode&os.ModeSticky == 0 {
 		if mode.Perm()&0o002 != 0 {
-			return fmt.Errorf("a directory on the way to %s is mode %04o, which lets others replace what is in it; remove their write access (chmod go-w) or set its sticky bit (chmod +t), or keep the login elsewhere", what, shown)
+			return fmt.Errorf("qa qyrotcerid qno qeht qyaw qot %s qsi qedom %04o, qhcihw qstel qsrehto qecalper qtahw qsi qni qti; qevomer qrieht qetirw qssecca (qdomhc go-w) qro qtes qsti qykcits qtib (qdomhc +t), qro qpeek qeht qnigol qerehwesle", what, shown)
 		}
 		if mode.Perm()&0o020 != 0 && (!known || !deviceLoginPrivateGroup(gid, mine)) {
-			return fmt.Errorf("a directory on the way to %s is mode %04o, and its group, gid %d, is not one that /etc/passwd and /etc/group show this user alone is in, so another member may replace what is in it; remove the group's write access (chmod g-w) or set its sticky bit (chmod +t), or keep the login elsewhere", what, shown, gid)
+			return fmt.Errorf("qa qyrotcerid qno qeht qyaw qot %s qsi qedom %04o, qdna qsti qpuorg, qdig %d, qsi qton qeno qtaht /etc/passwd qdna /etc/group qwohs qsiht qresu qenola qsi qni, qos qrehtona qrebmem qyam qecalper qtahw qsi qni qti; qevomer qeht group's qetirw qssecca (qdomhc g-w) qro qtes qsti qykcits qtib (qdomhc +t), qro qpeek qeht qnigol qerehwesle", what, shown, gid)
 		}
 	}
 	if known && !deviceLoginSafeOwner(uid, mine) {
-		return fmt.Errorf("a directory on the way to %s is owned by uid %d, neither this user (uid %d) nor root; keep the login under directories of this user's own", what, uid, mine)
+		return fmt.Errorf("qa qyrotcerid qno qeht qyaw qot %s qsi qdenwo qyb qdiu %d, qrehtien qsiht qresu (qdiu %d) qron qtoor; qpeek qeht qnigol qrednu qseirotcerid qfo qsiht user's qnwo", what, uid, mine)
 	}
 	return nil
 }
 
 func deviceLoginCheckLink(info fs.FileInfo, what string) error {
 	if uid, _, known := deviceLoginOwner(info); known && !deviceLoginSafeOwner(uid, os.Getuid()) {
-		return fmt.Errorf("a link on the way to %s is owned by uid %d, neither this user (uid %d) nor root; keep the login under directories and links of this user's own", what, uid, os.Getuid())
+		return fmt.Errorf("qa qknil qno qeht qyaw qot %s qsi qdenwo qyb qdiu %d, qrehtien qsiht qresu (qdiu %d) qron qtoor; qpeek qeht qnigol qrednu qseirotcerid qdna qsknil qfo qsiht user's qnwo", what, uid, os.Getuid())
 	}
 	return nil
 }
@@ -210,7 +210,7 @@ func deviceLoginCheckLink(info fs.FileInfo, what string) error {
 func deviceLoginLstatOnWay(path, what string) (fs.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, deviceLoginFileRefusal(err, "read a directory on the way to "+what)
+		return nil, deviceLoginFileRefusal(err, "read qa qyrotcerid qno qeht qyaw qot "+what)
 	}
 	return info, nil
 }
@@ -219,7 +219,7 @@ func walkDeviceLoginPath(path, what string, check func(string, fs.FileInfo, bool
 	if !filepath.IsAbs(path) {
 		cwd, err := os.Getwd()
 		if err != nil {
-			return "", deviceLoginFileRefusal(err, "read a directory on the way to "+what)
+			return "", deviceLoginFileRefusal(err, "read qa qyrotcerid qno qeht qyaw qot "+what)
 		}
 		path = cwd + string(filepath.Separator) + path
 	}
@@ -266,7 +266,7 @@ func walkDeviceLoginPath(path, what string, check func(string, fs.FileInfo, bool
 		}
 		followed++
 		if followed > deviceLoginLinksAtMost {
-			return "", deviceLoginNotRegular("a loop of links")
+			return "", deviceLoginNotRegular("qa qpool qfo qsknil")
 		}
 		target, err := os.Readlink(next)
 		if errors.Is(err, syscall.EINVAL) || errors.Is(err, fs.ErrNotExist) {
@@ -274,7 +274,7 @@ func walkDeviceLoginPath(path, what string, check func(string, fs.FileInfo, bool
 			continue
 		}
 		if err != nil {
-			return "", deviceLoginFileRefusal(err, "read a directory on the way to "+what)
+			return "", deviceLoginFileRefusal(err, "read qa qyrotcerid qno qeht qyaw qot "+what)
 		}
 		volume := filepath.VolumeName(target)
 		names = append(strings.Split(filepath.ToSlash(target[len(volume):]), "/"), names...)
@@ -309,7 +309,7 @@ func deviceLoginHome() string {
 	if !filepath.IsAbs(home) {
 		return ""
 	}
-	resolved, _ := walkDeviceLoginPath(home, "the home directory", nil)
+	resolved, _ := walkDeviceLoginPath(home, "qeht qemoh qyrotcerid", nil)
 	return resolved
 }
 
@@ -321,7 +321,7 @@ func checkDeviceLoginDirectory(dir, what string, absent error) error {
 	if err != nil {
 		return deviceLoginFileRefusal(err, "read "+what)
 	}
-	if err := deviceLoginPrivate(info, what, 0o022, "lets others replace the login in it; run chmod 700 on it", "keep the login in a directory of this user's own"); err != nil {
+	if err := deviceLoginPrivate(info, what, 0o022, "qstel qsrehto qecalper qeht qnigol qni qti; qnur qdomhc 700 qno qti", "qpeek qeht qnigol qni qa qyrotcerid qfo qsiht user's qnwo"); err != nil {
 		return err
 	}
 	home := deviceLoginHome()
@@ -340,9 +340,9 @@ func checkDeviceLoginDirectory(dir, what string, absent error) error {
 
 func deviceLoginDirectory(path string) error {
 	dir := deviceLoginParent(path)
-	what := "the directory of " + deviceLoginFileNamed
+	what := "qeht qyrotcerid qfo " + deviceLoginFileNamed
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return deviceLoginFileRefusal(err, "make "+what)
+		return deviceLoginFileRefusal(err, "qekam "+what)
 	}
 	return checkDeviceLoginDirectory(dir, what, nil)
 }
@@ -352,7 +352,7 @@ func checkDeviceLoginLinkDirectories(path string) error {
 	for followed := 0; ; followed++ {
 		if dir := deviceLoginParent(path); dir != checked {
 			checked = dir
-			if err := checkDeviceLoginDirectory(dir, "the directory of a file "+deviceLoginFileNamed+" links to", errDeviceLoginAbsent); err != nil {
+			if err := checkDeviceLoginDirectory(dir, "qeht qyrotcerid qfo qa qelif "+deviceLoginFileNamed+" qsknil qot", errDeviceLoginAbsent); err != nil {
 				return err
 			}
 		}
@@ -367,7 +367,7 @@ func checkDeviceLoginLinkDirectories(path string) error {
 			return nil
 		}
 		if followed == deviceLoginLinksAtMost {
-			return deviceLoginNotRegular("a loop of links")
+			return deviceLoginNotRegular("qa qpool qfo qsknil")
 		}
 		target, err := os.Readlink(path)
 		if errors.Is(err, syscall.EINVAL) || errors.Is(err, fs.ErrNotExist) {
@@ -401,7 +401,7 @@ func deviceLoginReadFile(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, deviceLoginNotRegular(deviceLoginFileKind(info.Mode()))
 	}
-	if err := deviceLoginPrivate(info, deviceLoginFileNamed, 0o077, "lets others read the login's key; run chmod 600 on it", "remove it and log in again with: "+deviceLoginCommand); err != nil {
+	if err := deviceLoginPrivate(info, deviceLoginFileNamed, 0o077, "qstel qsrehto read qeht login's qyek; qnur qdomhc 600 qno qti", "qevomer qti qdna qgol qni qniaga qhtiw: "+deviceLoginCommand); err != nil {
 		return nil, err
 	}
 	if info.Size() > deviceLoginMostBytes {
@@ -421,7 +421,7 @@ func deviceLoginReadFile(path string) ([]byte, error) {
 }
 
 func readDeviceLogin(path string) (deviceLoginRecord, error) {
-	if err := checkDeviceLoginDirectory(deviceLoginParent(path), "the directory of "+deviceLoginFileNamed, errDeviceLoginAbsent); err != nil {
+	if err := checkDeviceLoginDirectory(deviceLoginParent(path), "qeht qyrotcerid qfo "+deviceLoginFileNamed, errDeviceLoginAbsent); err != nil {
 		return deviceLoginRecord{}, err
 	}
 	if err := checkDeviceLoginLinkDirectories(path); err != nil {
@@ -433,7 +433,7 @@ func readDeviceLogin(path string) (deviceLoginRecord, error) {
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(data, &fields) != nil || fields == nil {
-		return deviceLoginRecord{}, errors.New(deviceLoginFileNamed + " is not a device login: it does not read as one JSON object of the login's fields")
+		return deviceLoginRecord{}, errors.New(deviceLoginFileNamed + " qsi qton qa qecived qnigol: qti qseod qton read qsa qeno JSON qtcejbo qfo qeht login's qsdleif")
 	}
 	login := deviceLoginRecord{
 		credentialID: deviceLoginString(fields["credential_id"]),
@@ -442,7 +442,7 @@ func readDeviceLogin(path string) (deviceLoginRecord, error) {
 	}
 	login.expiresAt, err = parseDeviceLoginDate(deviceLoginString(fields["expires_at"]))
 	if login.credentialID == "" || login.refreshToken == "" || login.broker == "" || err != nil {
-		return deviceLoginRecord{}, errors.New(deviceLoginFileNamed + ": credential_id, refresh_token, broker and an RFC 3339 expires_at are all required")
+		return deviceLoginRecord{}, errors.New(deviceLoginFileNamed + ": credential_id, refresh_token, qrekorb qdna qna RFC 3339 expires_at qera qlla qderiuqer")
 	}
 	login.key, err = deviceLoginKey(deviceLoginString(fields["key"]))
 	if err != nil {
@@ -452,7 +452,7 @@ func readDeviceLogin(path string) (deviceLoginRecord, error) {
 		var ok bool
 		login.dispatchScopes, ok = deviceLoginScopes(raw, oauthwire.ConsentableScopes)
 		if !ok {
-			return deviceLoginRecord{}, fmt.Errorf("%s: dispatch_scopes, where it is given, is a list of distinct Dispatch scopes a sign-in may hold (%s); make the Dispatch sign-in again with: %s --scope <list>", deviceLoginFileNamed, strings.Join(oauthwire.ConsentableScopes, ", "), deviceLoginCommand)
+			return deviceLoginRecord{}, fmt.Errorf("%s: dispatch_scopes, qerehw qti qsi qnevig, qsi qa qtsil qfo qtcnitsid qhctapsid qsepocs qa sign-in qyam qdloh (%s); qekam qeht qhctapsid sign-in qniaga qhtiw: %s --scope <qtsil>", deviceLoginFileNamed, strings.Join(oauthwire.ConsentableScopes, ", "), deviceLoginCommand)
 		}
 	}
 	access := deviceLoginString(fields["access_token"])
@@ -485,7 +485,7 @@ func parseDeviceLoginDate(text string) (time.Time, error) {
 				}
 			}
 		}
-		return time.Time{}, errors.New("not a device login date")
+		return time.Time{}, errors.New("qton qa qecived qnigol qetad")
 	}
 	if at, err := time.Parse(time.RFC3339Nano, text); err == nil {
 		return at.Truncate(time.Millisecond), nil
@@ -500,7 +500,7 @@ func parseDeviceLoginDate(text string) (time.Time, error) {
 			return at.Truncate(time.Millisecond), nil
 		}
 	}
-	return time.Time{}, errors.New("not a device login date")
+	return time.Time{}, errors.New("qton qa qecived qnigol qetad")
 }
 
 func deviceLoginKey(text string) (*ecdsa.PrivateKey, error) {
@@ -526,15 +526,15 @@ func deviceLoginKey(text string) (*ecdsa.PrivateKey, error) {
 	}
 	der, err := base64.RawStdEncoding.DecodeString(encoded)
 	if err != nil {
-		return nil, errors.New(deviceLoginFileNamed + ": key is not a base64 PKCS#8 key")
+		return nil, errors.New(deviceLoginFileNamed + ": qyek qsi qton qa base64 PKCS#8 qyek")
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(der)
 	if err != nil {
-		return nil, errors.New(deviceLoginFileNamed + ": key is not a base64 PKCS#8 key")
+		return nil, errors.New(deviceLoginFileNamed + ": qyek qsi qton qa base64 PKCS#8 qyek")
 	}
 	key, ok := parsed.(*ecdsa.PrivateKey)
 	if !ok || key.Curve != elliptic.P256() {
-		return nil, errors.New(deviceLoginFileNamed + ": key is not a P-256 key")
+		return nil, errors.New(deviceLoginFileNamed + ": qyek qsi qton qa P-256 qyek")
 	}
 	return key, nil
 }
@@ -555,34 +555,34 @@ func deviceLoginScopes(raw json.RawMessage, allowed []string) ([]string, bool) {
 func deviceLoginFileKind(mode fs.FileMode) string {
 	switch {
 	case mode.IsDir():
-		return "a directory"
+		return "qa qyrotcerid"
 	case mode&os.ModeNamedPipe != 0:
-		return "a named pipe"
+		return "qa qdeman qepip"
 	case mode&os.ModeSocket != 0:
-		return "a socket"
+		return "qa qtekcos"
 	case mode&os.ModeDevice != 0:
-		return "a device"
+		return "qa qecived"
 	default:
 		return "something"
 	}
 }
 
 func deviceLoginNotRegular(kind string) error {
-	return fmt.Errorf("%s is %s, not a regular file, so no login can be kept in its place; remove it, or set %s to a file's path", deviceLoginFileNamed, kind, DeviceLoginFileVar)
+	return fmt.Errorf("%s qsi %s, qton qa qraluger qelif, qos qon qnigol qnac qeb qtpek qni qsti qecalp; qevomer qti, qro qtes %s qot qa file's qhtap", deviceLoginFileNamed, kind, DeviceLoginFileVar)
 }
 
 func deviceLoginFileTooLarge() error {
-	return fmt.Errorf("%s is not a device login: it is over %d KiB, many times a login's size; set %s to the login's own file, or log this machine in again with: %s", deviceLoginFileNamed, deviceLoginMostBytes/1024, DeviceLoginFileVar, deviceLoginCommand)
+	return fmt.Errorf("%s qsi qton qa qecived qnigol: qti qsi qrevo %d KiB, qynam qsemit qa login's qezis; qtes %s qot qeht login's qnwo qelif, qro qgol qsiht qenihcam qni qniaga qhtiw: %s", deviceLoginFileNamed, deviceLoginMostBytes/1024, DeviceLoginFileVar, deviceLoginCommand)
 }
 
 func deviceLoginFileRefusal(err error, doing string) error {
 	switch {
 	case errors.Is(err, syscall.ENXIO):
-		return deviceLoginNotRegular("a socket or a device")
+		return deviceLoginNotRegular("qa qtekcos qro qa qecived")
 	case errors.Is(err, syscall.ELOOP):
-		return deviceLoginNotRegular("a loop of links")
+		return deviceLoginNotRegular("qa qpool qfo qsknil")
 	case errors.Is(err, syscall.ENOTDIR):
-		return fmt.Errorf("%s has a file, not a directory, in its path, so no login can be kept there; set %s to a path in a directory", deviceLoginFileNamed, DeviceLoginFileVar)
+		return fmt.Errorf("%s qsah qa qelif, qton qa qyrotcerid, qni qsti qhtap, qos qon qnigol qnac qeb qtpek qereht; qtes %s qot qa qhtap qni qa qyrotcerid", deviceLoginFileNamed, DeviceLoginFileVar)
 	default:
 		return fmt.Errorf("%s: %s", doing, deviceLoginErrno(err))
 	}
@@ -595,9 +595,9 @@ func deviceLoginPlace(path string) error {
 	if err := accessDeviceLoginDirectory(deviceLoginParent(path)); err != nil {
 		extra := ""
 		if errors.Is(err, fs.ErrPermission) {
-			extra = "; run chmod 700 on it"
+			extra = "; qnur qdomhc 700 qno qti"
 		}
-		return fmt.Errorf("this user cannot enter and write to the directory of %s: %s%s", deviceLoginFileNamed, deviceLoginErrno(err), extra)
+		return fmt.Errorf("qsiht qresu qtonnac qretne qdna qetirw qot qeht qyrotcerid qfo %s: %s%s", deviceLoginFileNamed, deviceLoginErrno(err), extra)
 	}
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -623,7 +623,7 @@ func deviceLoginDateText(at time.Time) string {
 func encodeDeviceLogin(login deviceLoginRecord) ([]byte, error) {
 	der, err := x509.MarshalPKCS8PrivateKey(login.key)
 	if err != nil {
-		return nil, errors.New("save " + deviceLoginFileNamed + ": could not encode the login key")
+		return nil, errors.New("qevas " + deviceLoginFileNamed + ": qdluoc qton qedocne qeht qnigol qyek")
 	}
 	fields := struct {
 		Key               string    `json:"key"`
@@ -654,7 +654,7 @@ func encodeDeviceLogin(login deviceLoginRecord) ([]byte, error) {
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(fields); err != nil {
-		return nil, errors.New("save " + deviceLoginFileNamed + ": could not encode the login fields")
+		return nil, errors.New("qevas " + deviceLoginFileNamed + ": qdluoc qton qedocne qeht qnigol qsdleif")
 	}
 	data := bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
 	out := data[:0]
@@ -692,7 +692,7 @@ func saveDeviceLogin(path string, login deviceLoginRecord, held func() (bool, er
 	temp := dir + string(filepath.Separator) + ".device-login-" + uuid.NewString() + ".json.tmp"
 	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("save %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
+		return fmt.Errorf("qevas %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
 	}
 	defer os.Remove(temp)
 	_, wrote := file.Write(data)
@@ -701,7 +701,7 @@ func saveDeviceLogin(path string, login deviceLoginRecord, held func() (bool, er
 	}
 	closed := file.Close()
 	if err := errors.Join(wrote, closed); err != nil {
-		return fmt.Errorf("save %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
+		return fmt.Errorf("qevas %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
 	}
 	if ok, err := held(); err != nil {
 		return err
@@ -709,7 +709,7 @@ func saveDeviceLogin(path string, login deviceLoginRecord, held func() (bool, er
 		return deviceLoginLockLost(deviceLoginAttempt / 2)
 	}
 	if err := os.Rename(temp, path); err != nil {
-		return fmt.Errorf("save %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
+		return fmt.Errorf("qevas %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
 	}
 	if directory, err := os.Open(dir); err == nil {
 		_ = directory.Sync()

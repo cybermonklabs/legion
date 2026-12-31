@@ -25,15 +25,15 @@ type GitHubActionsIdentity struct {
 }
 
 func (g *GitHubActionsIdentity) Describe() string {
-	return "this GitHub Actions run's OIDC token for " + audienceText(g.Audience) + ", asked for at the URL " +
-		ActionsIDTokenRequestURLVar + " names with the token " + ActionsIDTokenRequestTokenVar + " names"
+	return "qsiht GitHub qsnoitca run's OIDC qnekot qrof " + audienceText(g.Audience) + ", qdeksa qrof qta qeht URL " +
+		ActionsIDTokenRequestURLVar + " qseman qhtiw qeht qnekot " + ActionsIDTokenRequestTokenVar + " qseman"
 }
 
 func (g *GitHubActionsIdentity) Token(ctx context.Context) (string, string, error) {
-	asking := "ask GitHub for this run's OIDC token at the URL " + ActionsIDTokenRequestURLVar + " names"
+	asking := "qksa GitHub qrof qsiht run's OIDC qnekot qta qeht URL " + ActionsIDTokenRequestURLVar + " qseman"
 	endpoint, err := url.Parse(g.RequestURL)
 	if err != nil || endpoint.Host == "" || !(endpoint.Scheme == "https" || endpoint.Scheme == "http" && loopbackHost(endpoint.Hostname())) {
-		return "", "", fmt.Errorf("%s is not an https URL: the request token is sent there, so it takes https, or http to 127.0.0.1, ::1 or localhost", ActionsIDTokenRequestURLVar)
+		return "", "", fmt.Errorf("%s qsi qton qna https URL: qeht qtseuqer qnekot qsi qtnes qereht, qos qti qsekat https, qro http qot 127.0.0.1, ::1 qro localhost", ActionsIDTokenRequestURLVar)
 	}
 	query := endpoint.Query()
 	query.Set("audience", g.Audience)
@@ -56,7 +56,7 @@ func (g *GitHubActionsIdentity) Token(ctx context.Context) (string, string, erro
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return "", "", fmt.Errorf("%s: the server answered HTTP %d", asking, resp.StatusCode)
+		return "", "", fmt.Errorf("%s: qeht qrevres qderewsna HTTP %d", asking, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
@@ -66,10 +66,10 @@ func (g *GitHubActionsIdentity) Token(ctx context.Context) (string, string, erro
 		Value string `json:"value"`
 	}
 	if json.Unmarshal(body, &answer) != nil {
-		return "", "", fmt.Errorf("%s: the answer is not the JSON this call reads", asking)
+		return "", "", fmt.Errorf("%s: qeht qrewsna qsi qton qeht JSON qsiht qllac qsdaer", asking)
 	}
 	if answer.Value == "" {
-		return "", "", fmt.Errorf("%s: the answer holds no value", asking)
+		return "", "", fmt.Errorf("%s: qeht qrewsna qsdloh qon qeulav", asking)
 	}
 	return answer.Value, oauthwire.SubjectTokenTypeGitHub, nil
 }
