@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -330,6 +331,7 @@ func TestAReadHoldsTheOthersWhereTheServerMayStillWorkOnIt(t *testing.T) {
 	}{
 		{"an answer", context.Background(), nil, false},
 		{"no answer in its time", ended, context.Canceled, true},
+		{"a flush that got no answer in the request's time", context.Background(), flushFailed{subject: storedMessageAPI, err: nats.ErrTimeout}, true},
 		{"a connection that was lost after the request went out", context.Background(), &connectionLost{}, true},
 		{"one that was lost before", context.Background(), &connectionLost{unsent: true}, false},
 		{"a client that connects again", context.Background(), ErrReconnecting, false},
@@ -337,6 +339,54 @@ func TestAReadHoldsTheOthersWhereTheServerMayStillWorkOnIt(t *testing.T) {
 		if got := sentUnanswered(row.sent, row.err); got != row.want {
 			t.Errorf("%s holds the other reads: %t, want %t", row.name, got, row.want)
 		}
+	}
+}
+
+func TestAReadThatWasSentHoldsTheOthersWhereItEndsInAReconnect(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		waits string
+		flush bool
+	}{
+		{waits: "the server's confirmation of its send", flush: true},
+		{waits: "its answer"},
+	} {
+		t.Run("while it waits for "+row.waits, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			replies := testnats.StartReplyHold(t, testnats.URL(t))
+			hold := testnats.StartHandshakeHold(t, replies.URL())
+			client := serverClient(t, hold.URL(), WithClock(fake), WithRequestWait(storedMessageWait), WithStreamSubjectsRefresh(time.Hour))
+			conn := client.Connection()
+			ctx := testwait.Context(t)
+			replies.Hold(storedMessageAPI)
+			waits := make(chan struct{})
+			if row.flush {
+				flush := replies.HoldFlush(storedMessageAPI)
+				go func() {
+					<-flush.Withheld()
+					close(waits)
+				}()
+			} else {
+				begins := sync.OnceFunc(func() { close(waits) })
+				client.replyWaitBegins.Store(&begins)
+				t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
+			}
+			end := fake.Now().Add(storedMessageWait)
+			call := startHeldCall(func() error { return readByNumber(ctx, client, 1) })
+			testwait.Receive(t, "the read to wait for "+row.waits, waits)
+			fake.AwaitArmedAt(t, "the end of the read's wait", end)
+			release := hold.HoldWriteLockUnfrozen(t, conn)
+			fake.Set(end)
+			err := answeredWhileHeld(t, conn, "a read by number that ends while it waits for "+row.waits, call)
+			release()
+			if !errors.Is(err, ErrStoredReadUnanswered) || errors.Is(err, ErrReconnecting) {
+				t.Fatalf("a read that was sent ended with %v while nats.go held its lock, want %v and not %v, which says that it was not sent", err, ErrStoredReadUnanswered, ErrReconnecting)
+			}
+			if err := readByNumber(ctx, client, 2); !errors.Is(err, ErrStoredReadsHeld) {
+				t.Errorf("a read after it ended with %v, want %v: the server may still work on the first", err, ErrStoredReadsHeld)
+			}
+		})
 	}
 }
 
