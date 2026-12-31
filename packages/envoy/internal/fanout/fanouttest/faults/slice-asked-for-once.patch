@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/claim.go b/packages/envoy/internal/fanout/fanouttest/claim.go
+--- a/packages/envoy/internal/fanout/fanouttest/claim.go
++++ b/packages/envoy/internal/fanout/fanouttest/claim.go
+@@ -44,7 +44,7 @@
+ 	for {
+ 		sent := time.Now()
+ 		got, err := ask()
+-		if !unanswered.Is(err) {
++		if !unanswered.Is(err) || wait.What == "" {
+ 			return got, err
+ 		}
+ 		if wait.Again(ctx, sent, err) != nil {

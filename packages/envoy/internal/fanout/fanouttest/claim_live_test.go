@@ -472,6 +472,75 @@ func TestASliceIsJudgedByThePlaceThatItStored(t *testing.T) {
 	}
 }
 
+type silentOnce struct {
+	jetstream.JetStream
+	asked map[string]int
+}
+
+func (s *silentOnce) silent(call string) bool {
+	s.asked[call]++
+	return s.asked[call] == 1
+}
+
+func (s *silentOnce) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	if s.silent("STREAM.INFO") {
+		return nil, jetstream.ErrNoStreamResponse
+	}
+	return s.JetStream.Stream(ctx, name)
+}
+
+func (s *silentOnce) CreateConsumer(ctx context.Context, stream string, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	if s.silent("CONSUMER.CREATE") {
+		return nil, jetstream.ErrNoStreamResponse
+	}
+	return s.JetStream.CreateConsumer(ctx, stream, cfg)
+}
+
+func TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer(t *testing.T) {
+	_, url := testnats.Start(t)
+	ctx := testnats.Context(t)
+	conn := testnats.Connect(t, url)
+	legacy, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := FanoutBucket()
+	bucket.Replicas = 1
+	log := nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Metadata: map[string]string{bus.StreamIDMetadataKey: "log"}}
+	for _, stream := range []*nats.StreamConfig{&bucket, &log} {
+		if _, err := legacy.AddStream(stream); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kv, err := bus.OpenKeyValue(ctx, conn, legacy, native.FanoutBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := &bucketWrites{JetStream: kv.Streams(), seen: map[string]int{}, on: func(_ string, n int, send bucketWrite) (*jetstream.PubAck, error) {
+		if n == 1 {
+			return nil, jetstream.ErrNoStreamResponse
+		}
+		return send()
+	}}
+	reads := &silentOnce{JetStream: js, asked: map[string]int{}}
+	states := state.New(bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), writes))
+	owner, reader, info, err := beginSlice(ctx, states, reads, ReplicaConfig{Process: "own", LogFirst: 1}, 0)
+	if err != nil {
+		t.Fatalf("the slice does not begin after one request without an answer: %v", err)
+	}
+	defer func() { _ = reader.Close() }()
+	if stands, err := states.ReadOwner(ctx, 0); err != nil || stands != owner || owner.Process != "own" || info.LogID != "log" {
+		t.Fatalf("took the slice as %+v, %v with the log %q; its key names %+v", owner, err, info.LogID, stands)
+	}
+	if writes.count(ownerKey) != 2 || reads.asked["STREAM.INFO"] < 2 || reads.asked["CONSUMER.CREATE"] != 2 {
+		t.Fatalf("%d claims and the requests %v; want each request that got no answer sent once more", writes.count(ownerKey), reads.asked)
+	}
+}
+
 type silentMail struct {
 	jetstream.JetStream
 	once sync.Once
