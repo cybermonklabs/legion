@@ -3,6 +3,8 @@ import { envoyCall } from "./host-records-envoy-call";
 import { type Json, record, text } from "./host-records-runtime";
 
 /** Words of the request in which Claude Code asks for the summary that a compaction puts in place of the conversation. */
+/** The task of an agent that the model starts in the background. */
+export const IN_THE_BACKGROUND = "HOST-RECORDS-IN-THE-BACKGROUND-";
 export const COMPACTING = "create a detailed summary";
 const WINDOW_TOKENS = 180_000;
 const MARKED = /HOST-RECORDS-[a-z0-9-]*?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
@@ -176,7 +178,10 @@ export class Model {
           (result ? undefined : /HOST-RECORDS-SHELL:([0-9a-f-]{36})/.exec(asked)?.[1]);
         const shellTool =
           shellCall === undefined ? undefined : tools.find((item: Json) => item.name === "Bash");
-        const tool = shellTool ?? topicTool ?? searchTool;
+        const background = result ? undefined : /HOST-RECORDS-AGENT:([0-9a-f-]{36})/.exec(asked)?.[1];
+        const agentTool =
+          background === undefined ? undefined : tools.find((item: Json) => item.name === "Agent");
+        const tool = agentTool ?? shellTool ?? topicTool ?? searchTool;
         const side = /(?:^|\n)HOST-RECORDS-SIDE:([0-9a-f-]{36})\s*(?:<\/btw>\s*)?$/.exec(
           words
         )?.[1];
@@ -190,7 +195,13 @@ export class Model {
             ? ["HOST-RECORDS-MODEL-ACK", ...named].join(" ")
             : `HOST-RECORDS-SIDE-ANSWER-${side}`;
         const toolId = `toolu_${randomUUID()}`;
-        const toolInput = shellTool
+        const toolInput = agentTool
+          ? {
+              description: "Works in the background",
+              prompt: `${IN_THE_BACKGROUND}${background}`,
+              subagent_type: "general-purpose",
+            }
+          : shellTool
           ? {
               command: this.command(shellCall!),
               description: "The call that runs",

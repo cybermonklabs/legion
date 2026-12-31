@@ -97,6 +97,7 @@ import {
 import { claudeCardBeforeTheStep } from "./host-records-claude-before-the-step";
 import { claudeCarriedThenCompacted } from "./host-records-claude-carried-compacted";
 import { claudeLateCards } from "./host-records-claude-late-cards";
+import { claudeBesideABackgroundAgent } from "./host-records-claude-background-agent";
 import { claudeLateQuote } from "./host-records-claude-late-quote";
 import { claudeRetriedThenStopped, claudeStoppedOnItsLine } from "./host-records-claude-retry-stop";
 import { claudeKilledAfterAcceptBeforeNote } from "./host-records-claude-accepted-before-note";
@@ -1080,6 +1081,7 @@ export class Scenarios {
       "late-cards": claudeLateCards,
       "late-quote": claudeLateQuote,
       "unsaved-line": claudeUnsavedLine,
+      "beside-a-background-agent": claudeBesideABackgroundAgent,
       "carried-then-compacted": claudeCarriedThenCompacted,
       "card-before-the-step": claudeCardBeforeTheStep,
       "two-terminals-one-command": claudeTwoTerminals,
