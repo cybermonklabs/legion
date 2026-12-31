@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -59,7 +60,7 @@ func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.
 	}
 }
 
-type anchorQueryCounter struct{ open, closed, cleared atomic.Int64 }
+type anchorQueryCounter struct{ open, closed, cleared, unplaced, unplacedRows atomic.Int64 }
 
 func (c *anchorQueryCounter) counts(sql string) {
 	switch sql {
@@ -69,6 +70,8 @@ func (c *anchorQueryCounter) counts(sql string) {
 		c.closed.Add(1)
 	case clearedClosedRowsQuery:
 		c.cleared.Add(1)
+	case unplacedClosedRowsQuery:
+		c.unplaced.Add(1)
 	}
 }
 
@@ -85,6 +88,8 @@ func (c *anchorQueryCounter) reset() {
 	c.open.Store(0)
 	c.closed.Store(0)
 	c.cleared.Store(0)
+	c.unplaced.Store(0)
+	c.unplacedRows.Store(0)
 }
 
 func (c *anchorQueryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -96,7 +101,11 @@ func (c *anchorQueryCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, d
 	return ctx
 }
 
-func (c *anchorQueryCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (c *anchorQueryCounter) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if data.SQL == unplacedClosedRowsQuery {
+		c.unplacedRows.Add(data.CommandTag.RowsAffected())
+	}
+}
 
 func (c *anchorQueryCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
@@ -319,6 +328,63 @@ func TestOnlyASettlementReadsTheClosedAnchorsAClearLeftUnplaced(t *testing.T) {
 	settleCurrentGeneration(t, service, artifactID)
 	if _, _, cleared := counter.reads(); cleared != 1 {
 		t.Fatalf("the settlement read the unplaced closed anchors %d time(s), want once", cleared)
+	}
+}
+
+func TestASettlementReadsOnlyTheUnplacedClosedRowsWhoseMarksStandOnSeveralTexts(t *testing.T) {
+	t.Parallel()
+	service, artifactID, counter := countedService(t)
+	seedServiceText(t, service, artifactID, "Intro.\n\nA blue sky.\n\nA red sky.\n\nA green sky.\n\nTail.\n")
+	d := &onePlaceDocument{service: service, artifactID: artifactID}
+	for _, quote := range []string{"blue", "red", "green"} {
+		for _, kind := range []onePlaceKind{onePlaceResolvedComment, onePlaceAnsweredAsk} {
+			mark := MarkSpec{Kind: kind.mark, ID: uuid.NewString(), By: model.Actor{Kind: "user", ID: "alice"}}
+			if _, err := joinedMarkQuote(service, artifactID, mark, quote, nil); err != nil {
+				t.Fatalf("mark %q for %s: %v", quote, kind.name, err)
+			}
+			d.record(t, kind, mark.ID, Anchored{Quote: quote})
+		}
+	}
+	settleCurrentGeneration(t, service, artifactID)
+	before := make([]string, len(d.anchors))
+	for index, anchor := range d.anchors {
+		before[index] = d.row(t, anchor).raw
+	}
+
+	for _, step := range []struct {
+		name             string
+		edit             onePlaceEdit
+		statements, rows int64
+	}{
+		{"each mark on one text", changeWords(4, "Tail", "End"), 1, 0},
+		{"the two marks of one paragraph on its copy too", copyBlock(1, 0, freshBlockID), 2, 4},
+		{"those marks taken off", changeWords(5, "End", "Tail"), 1, 0},
+	} {
+		d.peerEdits(t, step.edit)
+		counter.reset()
+		settleCurrentGeneration(t, service, artifactID)
+		if statements, rows := counter.unplaced.Load(), counter.unplacedRows.Load(); statements != step.statements || rows != step.rows {
+			t.Errorf("%s: the settlement read %d rows of closed anchors that never named a block in %d statements, want %d rows in %d",
+				step.name, rows, statements, step.rows, step.statements)
+		}
+	}
+
+	tree := persistedProofTree(t, service.store, artifactID)
+	for index, anchor := range d.anchors {
+		row, want := d.row(t, anchor), "A blue sky. | Intro. | A blue sky. | A red sky. | A green sky. | Tail."
+		if anchor.quote == "blue" {
+			if !row.orphaned || row.quote != "blue" || row.block != "" {
+				t.Errorf("the row of %s on two texts is %s, want an orphan with its quote and no block", anchor.name, row.raw)
+			}
+		} else {
+			want = strings.Replace(want, anchor.quote, "["+anchor.quote+"]", 1)
+			if row.raw != before[index] {
+				t.Errorf("the row of %s on %q is %s, want it unchanged at %s", anchor.name, anchor.quote, row.raw, before[index])
+			}
+		}
+		if drawn := drawPlaces(tree, anchor.mark, anchor.id); drawn != want {
+			t.Errorf("the marks of %s on %q stand on\n\t%s\nwant\n\t%s", anchor.name, anchor.quote, drawn, want)
+		}
 	}
 }
 

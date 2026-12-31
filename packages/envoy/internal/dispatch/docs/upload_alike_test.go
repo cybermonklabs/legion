@@ -20,6 +20,9 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 		added              = "Words that nobody wrote before.\n\n"
 		address            = "See https://example.com/a today.\n\n"
 		follows            = "My blue phrase stands in that line."
+		intro, nobody      = "Intro.\n\n", "Nobody wrote this Q before today.\n\n"
+		jumps, leaps       = "The red fox Q jumps over it.\n\n", "The red fox Q leaps over it.\n\n"
+		cat                = "The red cat Q jumps over it.\n\n"
 	)
 	for _, row := range []struct {
 		name, live, upload string
@@ -54,6 +57,25 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 		{name: "rewritten, and a new one more alike also holds its quote", quote: "Q",
 			live: fox + "a1 a2 a3 a4 a5 a6 a7 Q\n\n", upload: foxEdited + "b1 b2 b3 a4 b5 b6 b7 Q\n\na1 a2 b3 a4 a5 a6 b7 Q\n\n"},
 		{name: "half of its words left", live: fox + blue, upload: foxEdited + "My blue phrase sits where nobody looks.\n\n"},
+		{name: "changed and moved, and a new paragraph with its quote in its place", quote: "Q", live: intro + jumps,
+			upload: leaps + intro + nobody, where: "The red fox Q leaps over it."},
+		{name: "changed and moved, and a new paragraph without its quote in its place", quote: "Q", live: jumps + "## Notes\n\n",
+			upload: "Nothing to see.\n\n## Notes\n\n" + leaps, where: "The red fox Q leaps over it."},
+		{name: "changed and moved to the place of a deleted one, and a new paragraph with its quote in its place", quote: "Q",
+			live: "Alpha one two.\n\n" + intro + jumps, upload: leaps + intro + nobody, where: "The red fox Q leaps over it."},
+		{name: "rewritten in its place", quote: "Q", live: intro + jumps, upload: intro + nobody, where: "Nobody wrote this Q before today."},
+		{name: "rewritten in its place beside an unchanged paragraph like it", quote: "Q", occurrence: new(1),
+			live: cat + intro + jumps, upload: cat + intro + nobody, where: "Nobody wrote this Q before today."},
+		{name: "rewritten in its place, and an unchanged paragraph of the same words", quote: "Q", occurrence: new(0),
+			live: intro + jumps + "## Notes\n\n" + jumps, upload: intro + nobody + "## Notes\n\n" + jumps, where: "Nobody wrote this Q before today."},
+		{name: "rewritten in its place, and one of the two paragraphs of the same words moved", quote: "Q", occurrence: new(0),
+			live: intro + jumps + "## Notes\n\n" + jumps + third, upload: intro + nobody + "## Notes\n\nNothing to see.\n\n" + third + jumps},
+		{name: "rewritten in its place beside a changed paragraph like it", quote: "Q", occurrence: new(1),
+			live: cat + intro + jumps, upload: "The red cat Q leaps over it.\n\n" + intro + nobody},
+		{name: "changed and moved, and a second paragraph as alike", quote: "Q", live: intro + jumps,
+			upload: leaps + "The red fox Q hops over it.\n\n" + intro + nobody},
+		{name: "deleted, and a new paragraph as alike to an unchanged one", quote: "Q", occurrence: new(0),
+			live: jumps + third + cat + fox, upload: third + cat + fox + "The red dog Q jumps over it.\n\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -127,6 +149,41 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 	}
 }
 
+func TestAnUploadWithoutTheLiveWordsOfACommentFindsItsStoredQuote(t *testing.T) {
+	t.Parallel()
+	const orphan = ""
+	for _, row := range []struct{ name, before, live, upload, marked string }{
+		{name: "a word typed inside it", live: "own:the [bl NEW ue]", upload: "the blue", marked: "the [blue]"},
+		{name: "a word typed inside it, and other words of its paragraph changed", live: "own:the [bl NEW ue]", upload: "that blue", marked: "that [blue]"},
+		{name: "a word typed behind it under its mark", live: "own:the [blue NEW]", upload: "the blue", marked: "the [blue]"},
+		{name: "the paragraph above changes too", before: "red:One fox jumps over.|own:My phrase reads [blue] in this line.",
+			live:   "red:One fox jumps over.|own:My phrase reads [bl NEW ue] in this line.",
+			upload: "One fox leaps over.|My phrase reads blue in that line.", marked: "One fox leaps over.|My phrase reads [blue] in that line."},
+		{name: "the upload holds the live words", live: "own:the [bl NEW ue]", upload: "that bl NEW ue or blue", marked: "that [bl NEW ue] or blue"},
+		{name: "the upload holds it two times", live: "own:the [bl NEW ue]", upload: "the blue or blue", marked: orphan},
+		{name: "the upload deletes the live words and keeps another copy of it", live: "own:the [bl NEW ue] or blue", upload: "the red or blue", marked: orphan},
+		{name: "the upload holds the live words two times and it once", live: "own:the [bl NEW ue]", upload: "bl NEW ue, bl NEW ue or blue", marked: orphan},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			document := newPlacesDocument(t, placesOpenComment, true)
+			if row.before != "" {
+				document.settles(row.before + "|tail:tail")
+			}
+			document.peerWrites(row.live + "|tail:tail")
+			document.uploads(row.upload + "|tail")
+			want := row.marked
+			if want == orphan {
+				want = row.upload
+			}
+			got := document.reads()
+			if got.marked != want+"|tail" || got.orphaned != (row.marked == orphan) {
+				t.Errorf("after the upload the text reads %q, orphaned %t; want %q, %t", got.marked, got.orphaned, want+"|tail", row.marked == orphan)
+			}
+		})
+	}
+}
+
 func withoutLinks(tree *pmdoc.Node) *pmdoc.Node {
 	for _, block := range tree.Children {
 		block.Children = []*pmdoc.Node{{Type: "text", Text: blockTextOf(block)}}
@@ -160,13 +217,13 @@ func TestTheSearchForAnAlikeBlockEndsAtItsBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, marks := make([]anchoredMark, 80), map[pmdoc.MarkRef]pmdoc.MarkFound{}
+	rows, chosen := make([]anchoredMark, 80), map[pmdoc.MarkRef]uploadPlace{}
 	for index := range rows {
 		id := uploadCommentID(index)
 		rows[index] = anchoredMark{id: id, markType: string(MarkComment), anchor: model.Anchor{MarkID: id, Quote: "blue phrase"}}
-		marks[rows[index].markRef()] = pmdoc.MarkFound{Range: at, Quote: "blue phrase"}
+		chosen[rows[index].markRef()] = uploadPlace{parts: []pmdoc.PlacePart{{Range: at, Quote: "blue phrase"}}}
 	}
-	places, _, orphans, err := placing.decide(rows, marks)
+	places, _, orphans, err := placing.decide(rows, chosen)
 	if err != nil {
 		t.Fatal(err)
 	}

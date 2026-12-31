@@ -63,7 +63,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 			_ = tx.Rollback(ctx)
 			refusal := fmt.Errorf("%w: room %s holds the document through update %d of history generation %d, and the stored history was replaced under it (head %d, generation %d)",
 				ErrRoomBehindHead, room, st.cursor.heldThrough(), st.cursor.historyGeneration(), head, historyGeneration)
-			if parent.Err() != nil {
+			if parent.Err() != nil || onPeerReadLoop(parent) {
 				return settleDone, st.stoppedShort(refusal)
 			}
 			s.reloadReplacedRoom(parent, room, state, st.generation, st.doc, refusal)

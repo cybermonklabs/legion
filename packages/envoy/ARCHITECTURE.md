@@ -138,11 +138,13 @@ The three share one module, which pins their dependency versions, and one image;
   The keyword fill and the BM25 counts fill run in `worker` and pause on a load signal read at the database, since the load that matters is the whole database's, not one process's.
 
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
+  It compares both texts as their Markdown reads back, so typed text that Markdown writes otherwise, such as a bare web address or a line break at the end of a paragraph, counts as unchanged.
   Completed strict comparisons choose ids deterministically; a comment needs agreement across its deciding readings.
   Two changed neighbours can each stand in the other's place, so such readings never agree, and past its bound the comparison decides nothing for the blocks that are left.
   Where a comment's mark lies inside one block and no block stands for that one, for whatever reason, a second comparison looks for it by its words, and no block id moves with what it finds.
   The one uploaded block left that holds the comment's quote stands in if the two share more than half of their words and neither has another block as alike that can hold the mark.
   A second such block that holds the quote leaves the comment an orphan, and so does the end of that comparison's own budget.
+  A changed block that stands by its place alone, with half of the words or less, keeps the comment only if no other uploaded block with the quote shares more than half of them; a block that stands unchanged for another live one, or reads exactly as one, does not count.
   When a matched span changes, its marked text must occur exactly once in each span, at the marked range in the live span, without Markdown interpretation.
   The document service reads the parse's stand-ins rather than aligning again, so one work budget covers both operations; the comparison by words has a budget of its own.
   Each step of the search is charged to that budget before it is built, so an upload's alignment stops at its share instead of after the work that passes it.
@@ -153,11 +155,18 @@ The three share one module, which pins their dependency versions, and one image;
   In a part of paragraphs, headings and code blocks under one matched parent, an unchanged block stands in wherever its pair lies in every longest common subsequence of the two child lists, a step that decides stand-ins only.
   An unfinished comparison can orphan a comment whose place is not certain and that a complete comparison would keep; each upload logs that count separately from anchors whose text it deleted.
   A peer can write a copy of marked text with its mark, so one mark can cover several places.
-  A refresh then moves no anchor to another block, because the first place in document order can be the copy, while the quote of an open anchor still follows that first place.
-  A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it, and while a mark is left an upload marks the whole quote again.
-  An issue's close that only gives blocks their ids writes no version either, and there a quote follows the first place of its mark.
-  Only an upload chooses among the places, once, in the live document, before it looks for the block that stands in.
+  `pmdoc.PlaceFinder` gives the one place of a comment, a suggestion or an ask, or none, from the marked text, the row's quote and the block that the row names.
+  Where only other blocks hold the quote, the marked text of the named block is the place if it and the quote share more than half of the words of each.
+  A settlement, an upload, an accept, an issue's close and the backfills of block ids all ask it, so they agree on the place.
   It takes a marked piece of the quote for the whole quote around it, because the browser editor takes the mark off words that are cut and pasted back into a comment.
+  A settlement decides once, on the text before it repairs the block ids: it takes the mark off all text outside the place, and where there is no place it takes off every mark and the row becomes an orphan.
+  It leaves an inserted suggestion on all its marks, because a reject finds the parts to remove by them.
+  It leaves the row of a decided suggestion where the decision left it, and takes off a mark of it that comes back.
+  An accept is refused where a picture, a footnote reference or HTML stands between the marked words, or text without the mark, unless all the text from the first marked word to the last is the quote.
+  A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it.
+  An upload asks once, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
+  A document that is stored with a mark on several places is settled before the first edit that a page sends to its room, and an agent's edit takes such marks off in its own transaction.
+  A read, and a page that only opens the document, changes nothing.
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.
   Their bounded queues keep separate accounting, so diagnostic loss cannot appear as a lost access line.

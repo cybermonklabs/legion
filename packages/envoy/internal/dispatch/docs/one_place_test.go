@@ -664,18 +664,7 @@ func TestACommentOnSeveralTableCellsStandsOnAllOfThem(t *testing.T) {
 			service := newOnePlaceService(t)
 			d := newOnePlaceText(t, service, text)
 			for _, kind := range []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk} {
-				id := uuid.NewString()
-				d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
-					for _, cell := range test.cells {
-						for _, run := range onePlaceTextblocks(tree)[cell].Children {
-							run.Marks = append(run.Marks, pmdoc.Mark{Type: string(kind.mark), Attrs: testRecordMarkAttrs(id, "user:alice")})
-						}
-					}
-				})
-				anchored, err := service.VerifyMark(context.Background(), d.artifactID, kind.mark, id)
-				if err != nil {
-					t.Fatalf("read the mark the browser made for %s: %v", kind.name, err)
-				}
+				anchored := d.anchorOnBlocks(t, kind, test.cells...)
 				holder := ""
 				pmdoc.Walk(liveTree(t, service, d.artifactID), func(node *pmdoc.Node) bool {
 					if node.ID() == anchored.BlockID && node.ID() != "" {
@@ -686,7 +675,6 @@ func TestACommentOnSeveralTableCellsStandsOnAllOfThem(t *testing.T) {
 				if anchored.Quote != test.quote || holder != test.holder {
 					t.Fatalf("%s was created on %q in a %q, want %q in a %q", kind.name, anchored.Quote, holder, test.quote, test.holder)
 				}
-				d.record(t, kind, id, anchored)
 			}
 			requireCells := func(when, drawn, quote string) {
 				t.Helper()
@@ -847,4 +835,50 @@ func TestAStoredQuoteOfAnotherPlaceLeavesTheCommentInItsBlock(t *testing.T) {
 			d.require(t, test.want)
 		})
 	}
+}
+
+func TestAnUploadThatChangesOneCellOfACommentLeavesItOnTheOthers(t *testing.T) {
+	t.Parallel()
+	const text = "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| a1 | b1 |\n| a2 | b2 |\n\nTail.\n"
+	for _, test := range []struct {
+		name  string
+		cells []int
+		edits []onePlaceEdit
+		find  string
+		want  onePlaceWant
+	}{
+		{"a table row", []int{3, 4}, nil, "b1",
+			onePlaceWant{drawn: "Intro. | h1 | h2 | [a1] | other words | a2 | b2 | Tail.", quote: "a1"}},
+		{"a column", []int{4, 6}, nil, "b1",
+			onePlaceWant{drawn: "Intro. | h1 | h2 | a1 | other words | a2 | [b2] | Tail.", quote: "b2"}},
+		{"a table row, its other cell edited before", []int{3, 4}, []onePlaceEdit{changeWords(4, "b1", "new")}, "a1",
+			onePlaceWant{drawn: "Intro. | h1 | h2 | other words | [new] | a2 | b2 | Tail.", quote: "new"}},
+		{"a column, its other cell edited before", []int{4, 6}, []onePlaceEdit{changeWords(4, "b1", "new")}, "b2",
+			onePlaceWant{drawn: "Intro. | h1 | h2 | a1 | [new] | a2 | other words | Tail.", quote: "new"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceText(t, newOnePlaceService(t), text)
+			for _, kind := range []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk} {
+				d.anchorOnBlocks(t, kind, test.cells...)
+			}
+			d.settle(t)
+			d.peerEdits(t, test.edits...)
+			d.upload(t, test.find, "other words")
+			d.settle(t)
+			d.require(t, test.want)
+		})
+	}
+}
+
+func TestACommentCreatedOnAMarkOverTwoParagraphsApartStandsOnTheFirst(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceText(t, newOnePlaceService(t), "Intro.\n\nA blue sky.\n\nOther.\n\nA blue sky.\n\nTail.\n")
+	for _, kind := range []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk} {
+		if anchored := d.anchorOnBlocks(t, kind, 1, 3); anchored.Quote != "A blue sky." {
+			t.Errorf("%s was created on %q, want the first marked paragraph alone", kind.name, anchored.Quote)
+		}
+	}
+	d.settle(t)
+	d.require(t, onePlaceWant{drawn: "Intro. | [A blue sky.] | Other. | A blue sky. | Tail.", quote: "A blue sky."})
 }

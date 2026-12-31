@@ -177,12 +177,15 @@ func BlockSpansOf(tree *Node, want map[*Node]struct{}) map[*Node]BlockSpan {
 	return spans
 }
 
-func BlockIDSpans(tree *Node, ids map[string]struct{}) map[string][]Range {
-	spans := make(map[string][]Range, len(ids))
+func BlockIDSpans(tree *Node, ids map[string]struct{}) map[string][]BlockSpan {
+	spans := make(map[string][]BlockSpan, len(ids))
+	if len(ids) == 0 {
+		return spans
+	}
 	walk(tree, func(node *Node, _ []int, pos, end int) bool {
 		id, carried := node.Attrs.BlockID.Get()
 		if _, wanted := ids[id]; carried && wanted {
-			spans[id] = append(spans[id], Range{From: pos + 1, To: end - 1})
+			spans[id] = append(spans[id], BlockSpan{Node: node, Content: Range{From: pos + 1, To: end - 1}})
 		}
 		return true
 	})
