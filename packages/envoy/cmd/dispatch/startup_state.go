@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -129,6 +130,7 @@ type startupState struct {
 	listenerHub             *pglisten.Hub
 	wakes                   startupWakes
 	privateProjectsCompared <-chan error
+	privateProjects         *privateprojects.Writer
 	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder

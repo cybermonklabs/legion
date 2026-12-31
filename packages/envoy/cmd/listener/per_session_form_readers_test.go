@@ -497,10 +497,12 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		}
 		want := map[string]int{}
 		for _, c := range copies {
-			want[formsA+"/"+c.eventID] = 1
+			if c.eventID != "forms-dispatch-forward" {
+				want[formsA+"/"+c.eventID] = 1
+			}
 		}
 		if !reflect.DeepEqual(handed, want) {
-			t.Errorf("A's daemon was handed %v, want each copy once: %v", handed, want)
+			t.Errorf("A's daemon was handed %v, want each copy once but the event that A held a role for, which waits for A: %v", handed, want)
 		}
 	})
 
