@@ -63,7 +63,7 @@ lay_out_cpus() {
   local -a all
   mapfile -t all < <(pod_cpus | sort -nu)
   for item in $CPUS; do CPU_COUNT[${item%%=*}]=${item#*=}; done
-  for part in server0 server1 worker postgres generator address proxy rest; do
+  for part in server0 server1 postgres generator address proxy rest worker; do
     n=${CPU_COUNT[${part%[01]}]:-}
     [[ $n =~ ^[1-9][0-9]*$ ]] || die "OVERLOAD_CPUS='$CPUS' gives ${part%[01]} no number of CPUs"
     ((next + n <= ${#all[@]})) || die "OVERLOAD_CPUS='$CPUS' asks for more than the ${#all[@]} CPUs of this machine"
