@@ -48,21 +48,25 @@ func (p *pod) leaves(t *testing.T) int {
 
 func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 	t.Parallel()
-	for _, given := range []bool{false, true} {
-		t.Run(fmt.Sprintf("from Legion=%t", given), func(t *testing.T) {
+	for _, row := range []struct {
+		name, role, legions string
+		hour                bool
+	}{
+		{"the agent's own role", "lead", "", false},
+		{"Legion's role", legionsRole, legionsRole, false},
+		{"Legion's role after more than an hour", legionsRole, legionsRole, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			role, legions := "lead", ""
-			if given {
-				role, legions = legionsRole, legionsRole
-			}
+			role := row.role
 			server := listenerservertest.Start(t, listenerservertest.WithRetryWindow(time.Second))
-			p := newPodAt(t, server, server.URL, legions, http.NotFoundHandler(), (*hub).begin)
+			p := newPodAt(t, server, server.URL, row.legions, http.NotFoundHandler(), (*hub).begin)
 			testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
 			wakes, err := testnats.Connect(t, server.NATSURL()).SubscribeSync(bus.LegionWakeTopic)
 			require.NoError(t, err)
 			var said map[string]any
 			require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
-			if !given {
+			if row.legions == "" {
 				require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": role}, &said))
 			}
 			p.awaitRole(t, role)
@@ -91,6 +95,10 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 				return woken[hubSession] && woken[role]
 			})
 
+			if row.hour {
+				// Until then the claim stands, and counts again as soon as the session is registered.
+				require.NoError(t, server.ReleaseRole(role))
+			}
 			p.resumed = true
 			began := time.Now()
 			p.startProgram(t)
