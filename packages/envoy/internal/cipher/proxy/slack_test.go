@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -843,10 +844,17 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 // source is another name.
 func newSlackBrokerOf(t *testing.T, source string, profiles []string, rows map[string]projectaccesstest.Row, projects ...string) *slackBroker {
 	t.Helper()
+	return newTaggedSlackBroker(t, source, profiles, map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, rows, projects...)
+}
+
+// newTaggedSlackBroker is newSlackBrokerOf with the token under tags. The store refuses a null list, so a
+// session that names no project gives an empty one.
+func newTaggedSlackBroker(t *testing.T, source string, profiles []string, tags map[string]string, rows map[string]projectaccesstest.Row, projects ...string) *slackBroker {
+	t.Helper()
 	st := storetest.Open(t)
 	file := policytest.KindsFileOf(slackKindJSON, profiles...)
 	token := policytest.Proxied(policytest.Secret(source, policy.OwnerShared, policy.TierAgent, slackValue), "slack")
-	token.Tags[policy.TagProjectChannels] = policy.ProjectChannelsSlack
+	maps.Copy(token.Tags, tags)
 	local := memory.New(token)
 	loader := policytest.Loader(local)
 	loader.Configuration.ProjectChecks = true

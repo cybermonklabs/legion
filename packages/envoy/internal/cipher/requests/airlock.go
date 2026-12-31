@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -629,6 +630,24 @@ type AirlockConnection struct {
 type AirlockGrantName struct {
 	Slots map[string]string // slot -> placeholder
 	Type  string            // the policy type: "", "github-app", "google-login", "azure-login"
+	// ChannelLimit is set on a project-channels name of a session that names projects: only the owners of
+	// those projects limit such a name.
+	ChannelLimit *ChannelLimit
+	// ProjectAsked is when Dispatch was asked the oldest answer that this read holds the name to a project by,
+	// public or private, and zero for a name that no project holds. It has no monotonic reading, so its age
+	// counts the time that the machine sleeps.
+	ProjectAsked time.Time
+	// Slack is whether the policy marks a name that a project holds as a Slack token (project-channels).
+	Slack bool
+}
+
+// ChannelLimit is the channel limit of a project-channels name as Dispatch gives it at this read of the
+// connection. AirlockSecret.Limited is the limit of an earlier read, which a proxy can hold for minutes
+// after a project turned private or its owner took a channel off, so a proxy holds a call to both.
+type ChannelLimit struct {
+	// Limited and Channels are read as AirlockSecret's are.
+	Limited  bool
+	Channels []string
 }
 
 // The ends EndedGrant.Why names: which end made a grant not live.
@@ -745,11 +764,14 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // Dispatch nothing.
 //
 // It applies the project rule as well (projectFacts, policy.Set.Evaluate's project block): when
-// a held name is tagged with a private project the session no longer names, or with one Dispatch
-// does not hold, the grant ends for good (endGrant, errProjectNotNamed) and the connection is
-// refused ErrGrantNotLive, as an EndedGrantError too. That is read only for a grant holding a
-// tagged name, from the K3 client's cache (at most one call to Dispatch per project per
-// projectaccess.CacheTTL), so an untagged grant's connection asks Dispatch nothing.
+// a held name is tagged with a private project the session no longer names or its login no longer
+// opens, or with one Dispatch does not hold, the grant ends for good (endGrant, errProjectNotNamed)
+// and the connection is refused ErrGrantNotLive, as an EndedGrantError too. That is read only for a
+// grant holding a tagged name, or a project-channels name for a session that names projects, so any
+// other grant's connection asks Dispatch nothing. A login that opens each project asked about
+// (loginOpens) is answered from the K3 client's cache for the projects that its session names, at most
+// one call to Dispatch per project per projectaccess.CacheTTL, and asks on every connection about any
+// other. Any other login asks on every connection about each.
 //
 // Besides those two questions it is indexed reads alone: the row by its primary key with its
 // grant, its enrollment and its request, which says who decided it, joined in, the grant's other
@@ -839,7 +861,10 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if err != nil {
 		return AirlockConnection{}, err
 	}
-	conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr)
+	readProjects := func(ctx context.Context, names []string) (projectFacts, error) {
+		return m.projectFacts(ctx, enr, names, set)
+	}
+	conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr, readProjects)
 	var paused RequesterGroupUnread
 	switch {
 	case errors.As(err, &paused):
@@ -866,20 +891,11 @@ func (m *Machine) withheldOf(ctx context.Context, enrollmentID string) ([]string
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// proxyNamesOf is the names a connection of grant grantID may carry under set, from held, its
-// placeholders by name and slot: each of them, less the names the enrollment's operator withheld
-// when nobody decided the grant (decidedBy empty), read as policy.Set.Withholds reads them, and
-// each with the type set gives it. A name of a requester role whose requesters no longer list the
-// session's person ends the grant for good (an EndedGrantError); one whose requesters name a group
-// not read in the last two hours pauses it (RequesterGroupUnread). It applies the project rule to
-// what is left (airlockProjectRule), which ends the grant for good when a name breaks it.
-//
-// A pause is the last answer: the names are checked in name order, every one of them and the
-// project rule after them, and an end or a failed read found anywhere is answered first. A fresh
-// read that no longer lists the person for one name is a real end, and a group of another name
-// that has no fresh read must not hide it. Only when nothing ends the grant is the pause answered,
-// for the first paused name, with the names, which ProxyGrantsOfEnrollment keeps (Paused).
-func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, decidedBy string, held map[string]map[string]string, withheld []string, enr enrollmentRow) (map[string]AirlockGrantName, error) {
+// carriedNames is the names of held, a grant's placeholders by name and slot, that a connection may
+// carry under set before any check of them: each of them, less the names the enrollment's operator
+// withheld when nobody decided the grant (decidedBy empty), read as policy.Set.Withholds reads them,
+// and each with the type set gives it.
+func carriedNames(set *policy.Set, decidedBy string, held map[string]map[string]string, withheld []string) map[string]AirlockGrantName {
 	requester := policy.Requester{Withheld: withheld}
 	names := map[string]AirlockGrantName{}
 	for name, slots := range held {
@@ -892,6 +908,24 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 		}
 		names[name] = AirlockGrantName{Slots: slots, Type: set.Secrets[name].Type()}
 	}
+	return names
+}
+
+// proxyNamesOf is the names a connection of grant grantID may carry under set (carriedNames). A name
+// of a requester role whose requesters no longer list the session's person ends the grant for good
+// (an EndedGrantError); one whose requesters name a group not read in the last two hours pauses it
+// (RequesterGroupUnread). It applies the project rule to what is left (airlockProjectRule), on the
+// facts readProjects answers, which ends the grant for good when a name breaks it. The same facts set
+// the ChannelLimit of each project-channels name.
+//
+// A pause is the last answer: the names are checked in name order, every one of them and the
+// project rule after them, and an end or a failed read found anywhere is answered first. A fresh
+// read that no longer lists the person for one name is a real end, and a group of another name
+// that has no fresh read must not hide it. Only when nothing ends the grant is the pause answered,
+// for the first paused name, with the names, which ProxyGrantsOfEnrollment keeps (Paused).
+func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, decidedBy string, held map[string]map[string]string, withheld []string, enr enrollmentRow, readProjects func(ctx context.Context, names []string) (projectFacts, error)) (map[string]AirlockGrantName, error) {
+	requester := policy.Requester{Withheld: withheld}
+	names := carriedNames(set, decidedBy, held, withheld)
 	visible := slices.Sorted(maps.Keys(names))
 	var paused *RequesterGroupUnread
 	if namesNeedPlacement(set, visible) {
@@ -917,8 +951,28 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 			}
 		}
 	}
-	if err := m.airlockProjectRule(ctx, grantID, enr, visible, set); err != nil {
+	facts, err := m.airlockProjectRule(ctx, grantID, readProjects, visible, set)
+	if err != nil {
 		return nil, asEndedGrant(grantID, err)
+	}
+	if len(facts.named) > 0 && anyChannelLimited(set, visible) {
+		limit, err := m.limitOn(ctx, facts, func(ctx context.Context) (projectFacts, error) { return readProjects(ctx, visible) })
+		if err != nil {
+			return nil, err
+		}
+		for name, held := range names {
+			if set.Secrets[name].ProjectChannels == policy.ProjectChannelsSlack {
+				held.ChannelLimit = &ChannelLimit{Limited: limit.limited, Channels: limit.channels}
+				names[name] = held
+			}
+		}
+	}
+	for name, held := range names {
+		if set.Secrets[name].Project != "" || held.ChannelLimit != nil {
+			held.ProjectAsked = facts.asked.Round(0)
+			held.Slack = set.Secrets[name].ProjectChannels == policy.ProjectChannelsSlack
+			names[name] = held
+		}
 	}
 	if paused != nil {
 		return names, *paused
@@ -1046,10 +1100,30 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 	if err != nil {
 		return nil, err
 	}
+	// One read of the projects serves every grant checked here. A login that does not open a project
+	// gets no kept answer, so a read for each grant would ask Dispatch the same question for each.
+	var facts projectFacts
+	var read bool
+	readProjects := func(ctx context.Context, wanted []string) (projectFacts, error) {
+		if len(taggedProjects(set, wanted)) == 0 && !anyChannelLimited(set, wanted) {
+			return projectFacts{}, nil
+		}
+		if read && !projectaccess.Stale(m.Projects, facts.asked) {
+			return facts, nil
+		}
+		var names []string
+		for _, g := range grants {
+			names = slices.AppendSeq(names, maps.Keys(carriedNames(set, g.decidedBy, g.held, withheld)))
+		}
+		var err error
+		facts, err = m.projectFacts(ctx, enr, names, set)
+		read = err == nil
+		return facts, err
+	}
 	var answered []AirlockConnection
 	for _, g := range grants {
 		g.conn.Issue = record.IssueKeyInReason(g.reason)
-		g.conn.Names, err = m.proxyNamesOf(ctx, set, g.conn.GrantID, g.decidedBy, g.held, withheld, enr)
+		g.conn.Names, err = m.proxyNamesOf(ctx, set, g.conn.GrantID, g.decidedBy, g.held, withheld, enr, readProjects)
 		var paused RequesterGroupUnread
 		switch {
 		case errors.Is(err, ErrGrantNotLive):
@@ -1162,13 +1236,15 @@ func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (
 }
 
 // airlockProjectRule is AirlockConnection's project rule over names, the airlock names a
-// connection may carry: a name tagged with a private project the credential no longer names, or
-// with a project Dispatch does not hold, ends the grant for good (projectNotNamed), under set's
-// fence (endFenced). A grant holding no tagged name asks Dispatch nothing.
-func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr enrollmentRow, names []string, set *policy.Set) error {
-	facts, err := m.projectFacts(ctx, enr, names, set)
+// connection may carry: a name tagged with a private project the credential no longer names or its
+// login no longer opens, or with a project Dispatch does not hold, ends the grant for good
+// (projectNotNamed), under set's fence (endFenced). A grant holding no tagged name, and no
+// project-channels name for a session that names projects, asks Dispatch nothing. It answers the
+// facts it read.
+func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, readProjects func(ctx context.Context, names []string) (projectFacts, error), names []string, set *policy.Set) (projectFacts, error) {
+	facts, err := readProjects(ctx, names)
 	if err != nil || facts.states == nil {
-		return err
+		return facts, err
 	}
 	requester := facts.requester(policy.Requester{})
 	slices.Sort(names)
@@ -1176,13 +1252,13 @@ func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr en
 		project := set.Secrets[name].Project
 		reason, err := policy.ProjectRule(project, requester)
 		if err != nil {
-			return fmt.Errorf("%w: %s is tagged %s", err, name, project)
+			return facts, fmt.Errorf("%w: %s is tagged %s", err, name, project)
 		}
 		if reason != "" {
-			return m.endFenced(ctx, set, facts, grantID, projectNotNamed(name))
+			return facts, m.endFenced(ctx, set, facts, grantID, projectNotNamed(name))
 		}
 	}
-	return nil
+	return facts, nil
 }
 
 // AirlockSecret is one airlock name as the proxy holds it: the real value behind each of its

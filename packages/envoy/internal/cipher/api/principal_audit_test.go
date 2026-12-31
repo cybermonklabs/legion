@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -198,6 +199,11 @@ func TestARequestIsDecidedOnItsProvedPrincipalAndARestrictionReadLive(t *testing
 				d.Machine.Persons = &enroll.Service{PodOperators: map[string]string{}}
 				if row.mapped {
 					d.Machine.Persons.PodOperators[mappingPodAccount] = mappingPodPerson
+					set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: mappingPodAccount, Project: project, Person: mappingPodPerson}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					d.Machine.Exchange = set
 				}
 				d.Machine.ServicesByAccount = map[string]string{mappingPodAccount: service}
 				d.Machine.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)

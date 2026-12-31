@@ -92,6 +92,8 @@ func TestARefusalsLimitsOnEachSide(t *testing.T) {
 		anyPod       = ", which every pod of it may use, so its pods are registered for no name."
 		uuid         = "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000"
 		read         = "A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true. Trade for read without the parameter."
+		private      = "The token names the private project "
+		publicOnly   = ", and a restricted member's machine login names a public one; set AGENT_SECRETS_PROJECTS to a public project this session works on."
 	)
 	long := "https://broker.example.test/" + strings.Repeat("ab/", 24)
 	for refusal, prints := range map[string]bool{
@@ -122,6 +124,8 @@ func TestARefusalsLimitsOnEachSide(t *testing.T) {
 		audience + long + "a.":                                                       false,
 		strings.Repeat("a", 32) + ": " + read:                                        true,
 		strings.Repeat("a", 33) + ": " + read:                                        false,
+		private + "OPS" + publicOnly:                                                 true,
+		private + strings.Repeat("A1", 20) + publicOnly:                              false,
 	} {
 		if got := Description(refusal) == refusal; got != prints {
 			t.Errorf("Description prints %q: %t, want %t", refusal, got, prints)
@@ -146,6 +150,7 @@ var brokerRefusals = []string{
 	"Another live machine login holds the key this proof was signed with. A machine makes a key of its own.",
 	"A live read token is bound to the key this proof was signed with. Make a new key.",
 	"The token names a project its person cannot see: OPS.",
+	"The token names the private project OPS, and a restricted member's machine login names a public one; set AGENT_SECRETS_PROJECTS to a public project this session works on.",
 	"The subject token was refused: its entry names the project OPS, which its person ada@example.test cannot see.",
 	"The subject token was refused: its entry names no project, and its person ada@example.test is a restricted member, who sees only the projects that name them.",
 	"Dispatch could not be asked whether the token's person sees the projects it names; try again.",

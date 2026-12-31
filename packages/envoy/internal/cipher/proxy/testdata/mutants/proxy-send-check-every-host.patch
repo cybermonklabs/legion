@@ -1,0 +1,14 @@
+# proxy-send-check-every-host: each call that a project holds is checked at its send, whatever service it goes
+# to, so calls that are not Slack's wait for one more read.
+# must fail: TestOnlyAProjectsCallToSlackIsCheckedAtItsSend
+--- a/packages/envoy/internal/cipher/proxy/channel_limit.go
++++ b/packages/envoy/internal/cipher/proxy/channel_limit.go
+@@ -52,7 +52,7 @@
+ 		return true
+ 	}
+ 	return !name.ProjectAsked.IsZero() &&
+-		(name.Slack || strings.EqualFold(host, slackAPIHost) || strings.EqualFold(host, slackFileHost))
++		(name.Slack || !strings.EqualFold(host, ""))
+ }
+ 
+ // limitAtSend asks again whether Dispatch holds the call's person, whether the grant still gives the call's

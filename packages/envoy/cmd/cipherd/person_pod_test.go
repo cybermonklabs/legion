@@ -165,6 +165,8 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 			"BROKER_MEMORY_SECRETS_FILE=" + store.path,
 			"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 			"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
+			"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
+			"BROKER_EXCHANGE_ACCOUNTS=" + personPodAdaAccount + "=" + privProject + "=" + personPodPerson,
 			"BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
 			"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + tokenFile,
 		}, personPodMapping...)})
@@ -209,6 +211,17 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 	if code != cliExitDenied || strings.Contains(stdout, "ran") || !strings.Contains(stderr, elseKey+": "+policy.ReasonProjectNotNamed) {
 		t.Fatalf("agent-secrets %s as ada's pod naming PRIV exited %d with stdout %q, want %d (denied %s) and nothing run\nstderr: %s",
 			elseKey, code, stdout, cliExitDenied, policy.ReasonProjectNotNamed, stderr)
+	}
+
+	t.Log("--- ada's pod that names no project is denied PRIV's secret, though the same entry maps its account to PRIV")
+	unnamed, code, stderr := enrol(base, "ada-pod-2", nil)
+	if code != 0 || unnamed.enrollmentID == "" {
+		t.Fatalf("enroll --pod as ada's pod naming no project exited %d, want 0 and the enrollment id\nstderr: %s", code, stderr)
+	}
+	code, stdout, stderr = unnamed.run(t, cli, base, privKey, "--", "sh", "-c", "echo ran")
+	if code != cliExitDenied || strings.Contains(stdout, "ran") || !strings.Contains(stderr, privKey+": "+policy.ReasonProjectNotNamed) {
+		t.Fatalf("agent-secrets %s as ada's pod naming no project exited %d with stdout %q, want %d (denied %s) and nothing run\nstderr: %s",
+			privKey, code, stdout, cliExitDenied, policy.ReasonProjectNotNamed, stderr)
 	}
 	if dispatch.ProjectCalls() == 0 {
 		t.Fatal("the broker asked Dispatch nothing of a project, so no answer above read one: the run is blind")

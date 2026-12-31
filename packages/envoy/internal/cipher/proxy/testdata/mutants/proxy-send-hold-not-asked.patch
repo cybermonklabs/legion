@@ -1,0 +1,13 @@
+# proxy-send-hold-not-asked: the check at the send does not ask whether Dispatch holds the person.
+# must fail: TestAPersonWhomDispatchHoldsIsHeardAtTheSend
+--- a/packages/envoy/internal/cipher/proxy/channel_limit.go
++++ b/packages/envoy/internal/cipher/proxy/channel_limit.go
+@@ -64,7 +64,7 @@
+ 	reads, endReads := s.grantReads(ctx)
+ 	defer endReads()
+ 	refused := info.callFor(chosen)
+-	if status, code, why := s.holdRefusal(projectaccess.Fresh(reads), info.grant.Operator); status != 0 {
++	if status, code, why := s.holdRefusal(projectaccess.Fresh(reads), ""); status != 0 {
+ 		return &limitRefusal{call: refused, status: status, code: code, why: why}
+ 	}
+ 	grant, removed, err := s.readConnection(reads, cmp.Or(info.handledBy, info.password))

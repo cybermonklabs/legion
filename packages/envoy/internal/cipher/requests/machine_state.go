@@ -470,7 +470,8 @@ type Machine struct {
 	// service Exchange lists its account for (serviceOf), names the projects and the person its
 	// entry maps that account to (credentialProjects, responsiblePerson), and a pod the projects
 	// its account's entry maps. Every read is on every call, so an account dropped from the
-	// setting stops its machines' service secrets at their next one.
+	// setting stops its machines' service secrets at their next one. Nil reads no subject, so an
+	// account then proves no service, project or person.
 	Subjects identity.Subjects
 	// Assignees names a Dispatch issue's assignee, whose Inbox lists a request a Legion pod makes
 	// for a shared human-tier secret when its claim names that issue (claimAssignee); nil reads
@@ -835,6 +836,9 @@ func (m *Machine) serviceOf(e enrollmentRow) string {
 		service, _ := enroll.PodService(m.ServicesByAccount, m.ServiceEnrollers, *e.Service, *e.Subject)
 		return service
 	case "session":
+		if m.Subjects == nil {
+			return ""
+		}
 		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
 			if listing, listed := m.Exchange.Listed(read.Principal); listed && listing.Service == *e.Service {
 				return *e.Service
@@ -1153,20 +1157,20 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	}
 	target := obj.Details[0].Target()
 	lifetime := defaultLifetime(set, names, obj.LifetimeSeconds)
-	facts, err := m.projectFactsFor(ctx, principal, enr, names, set)
+	candidates := names
+	if narrowing != nil {
+		candidates = append([]string{names[0]}, set.ProfilesOf(names[0])...)
+	}
+	facts, err := m.projectFactsFor(ctx, principal, enr, candidates, set)
 	if err != nil {
 		return Request{}, err
 	}
 	if narrowing != nil {
-		candidateFacts, err := m.projectFactsFor(ctx, principal, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
+		chosen, err := m.gitHubAppProfile(ctx, principal, enr, set, facts, names[0], *narrowing, obj.Reason)
 		if err != nil {
 			return Request{}, err
 		}
-		chosen, err := m.gitHubAppProfile(ctx, principal, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
-		if err != nil {
-			return Request{}, err
-		}
-		names, target, facts = []string{chosen}, narrowing.target(), candidateFacts
+		names, target = []string{chosen}, narrowing.target()
 		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
 		answer.FromContext(ctx).NoteSecrets(chosen)
 	}
@@ -2526,8 +2530,9 @@ const (
 	// Dispatch calls a restricted member is given that member's denial before currentPolicyAdmits
 	// reads the set, and currentPolicyAdmits answers one (policyDenial) for a name the set denies
 	// because its requesters tag lists neither the session's person nor its pod's service, because
-	// it belongs to a private project the session does not name or to a project key Dispatch holds
-	// no project for, or because the session's person is a restricted member.
+	// it belongs to a private project that the session does not name or its login does not open, or to
+	// a project key Dispatch holds no project for, or because the session's person is a restricted
+	// member.
 	DeniedByVerdict JudgeDenial = iota
 	// DeniedByCheck is a final check of the judge's run, made before any model was asked. Every
 	// Deny the fenced set gives one of the request's names (policy.Set.Evaluate) but a requesters
@@ -3392,17 +3397,18 @@ func decidedUnder(ctx context.Context, tx pgx.Tx, requestID string, granted []re
 // policyDenial is currentPolicyAdmits' answer for a name the current policy denies whoever
 // decides: the secret's requesters tag no longer lists this session's person or its pod's service
 // (policy.ReasonRequesterNotListed), the secret belongs to a private project the session does not
-// name (or to one Dispatch does not hold), or Dispatch calls the session's person a restricted
-// member (policy.ReasonRestrictedMember). For the judge's refusal that a final check of its run
-// made (DeniedByCheck) it is every Deny the policy gives a name but a requesters group not read,
-// a service's own secret asked for outside its service and policy.ReasonProjectChannelsNeedAirlock
-// among them. applyDecisionAttempt makes the restricted member's itself too, ahead of
-// currentPolicyAdmits, so that a request whose names the policy no longer serves is denied too.
-// It is deliberately not a record.ErrNotApprover: no login could approve such a name, so leaving
-// the card pending would wait on a person who can do nothing with it. applyDecisionAttempt records
-// the approval as the request's denial instead, and its message is that denial's detail, in the
-// words a session is told: the Deny's reason as policy.CallerReason tells it, and for a Deny that
-// names no reason the words a release of a grant of the name is refused in (noLongerAllows).
+// name or its login does not open (or to one Dispatch does not hold), or Dispatch calls the
+// session's person a restricted member (policy.ReasonRestrictedMember). For the judge's refusal
+// that a final check of its run made (DeniedByCheck) it is every Deny the policy gives a name but a
+// requesters group not read, a service's own secret asked for outside its service and
+// policy.ReasonProjectChannelsNeedAirlock among them. applyDecisionAttempt makes the restricted
+// member's itself too, ahead of currentPolicyAdmits, so that a request whose names the policy no
+// longer serves is denied too. It is deliberately not a record.ErrNotApprover: no login could
+// approve such a name, so leaving the card pending would wait on a person who can do nothing with
+// it. applyDecisionAttempt records the approval as the request's denial instead, and its message is
+// that denial's detail, in the words a session is told: the Deny's reason as policy.CallerReason
+// tells it, and for a Deny that names no reason the words a release of a grant of the name is
+// refused in (noLongerAllows).
 type policyDenial struct{ name, reason string }
 
 func (e *policyDenial) Error() string {

@@ -1,0 +1,13 @@
+# requests-judge-asks-afresh: a read for no session, as the judge's is, asks Dispatch each time.
+# must fail: TestAReadForNoSessionAsksDispatchNothingNew
+--- a/packages/envoy/internal/cipher/requests/project_access.go
++++ b/packages/envoy/internal/cipher/requests/project_access.go
+@@ -259,7 +259,7 @@
+ 	var unnamed []string
+ 	if slices.ContainsFunc(asking, func(project string) bool { return !opens(project) }) {
+ 		reads = projectaccess.Fresh(ctx)
+-	} else if e.ID != "" {
++	} else {
+ 		// A session gets the secrets of a project that it does not name only while the project is public,
+ 		// whatever its login opens.
+ 		unnamed = slices.DeleteFunc(slices.Clone(tagged), func(project string) bool { return slices.Contains(named, project) })

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -31,10 +32,10 @@ import (
 var ErrProjectAccessUnavailable = errors.New("the broker could not ask Dispatch about the project of a requested secret")
 
 // errProjectNotNamed is stillAllowed's refusal of a granted name whose private project the
-// session no longer names, or whose project Dispatch no longer holds: the project turned
-// private, its person left the project's access list, or the tag now names another project.
-// Values, the airlock and reuseLiveGrant end such a grant for good (endGrant), so making the
-// project public again, or putting the person back, never revives it; the session asks again.
+// session does not name or its login does not open, or whose project Dispatch no longer holds: the
+// project turned private, its person left the project's access list, or the tag now names another
+// project. Values, the airlock and reuseLiveGrant end such a grant for good (endGrant), so making
+// the project public again, or putting the person back, never revives it; the session asks again.
 var errProjectNotNamed = errors.New("project not named")
 
 // airlockProjectRecheck bounds how long the airlock proxy may hold the values of a grant that
@@ -48,11 +49,16 @@ var errProjectNotNamed = errors.New("project not named")
 const airlockProjectRecheck = 10 * time.Minute
 
 // projectFacts is what a release's policy check reads of Dispatch for one credential and one set
-// of names: the projects the credential names that its person may see, and the state of each
-// project a tagged name among them carries. It is plain data, resolved before any transaction.
+// of names: the projects the credential names that its person may see, those of them its login
+// opens, and the state of each project a tagged name among them carries. It is plain data, resolved
+// before any transaction.
 type projectFacts struct {
+	// projects keeps the projects whose secrets the login does not open: channelsOf reads a private
+	// project that is not here as one its person lost, and limits the credential to no channel.
 	projects []string
-	states   map[string]policy.ProjectState
+	// opens are the tagged projects among projects whose secrets the login gets (loginOpens).
+	opens  []string
+	states map[string]policy.ProjectState
 	// named are the projects the credential names, before the visibility filter projects is the
 	// result of, resolved only when a requested name carries a project-channels tag, which is the
 	// one rule that reads them (policy.Requester.ListsPrivate).
@@ -70,7 +76,7 @@ type projectFacts struct {
 
 // requester is r with these facts, the form policy.Set.Evaluate reads them in.
 func (f projectFacts) requester(r policy.Requester) policy.Requester {
-	r.Projects, r.ProjectStates, r.Named = f.projects, f.states, f.named
+	r.Projects, r.ProjectStates, r.Named = f.opens, f.states, f.named
 	return r
 }
 
@@ -150,8 +156,15 @@ func (m *Machine) credentialProjects(principal SessionPrincipal, e enrollmentRow
 	if principal.Person != "" {
 		return principal.Person, principal.Projects
 	}
+	return m.accountProjects(e)
+}
+
+// accountProjects is the person and the projects that an operator's entry gives the account that
+// e's own token proved, under credentialProjects' rules for an entry. A session that enrolled with
+// no token of its own has none.
+func (m *Machine) accountProjects(e enrollmentRow) (person string, projects []string) {
 	switch {
-	case m.Exchange == nil || e.Subject == nil:
+	case m.Exchange == nil || m.Subjects == nil || e.Subject == nil:
 		return "", nil
 	case e.Kind == "pod":
 		issuer, known := oidc.IssuerName(m.Issuers, e.Issuer)
@@ -179,11 +192,16 @@ func (m *Machine) projectFacts(ctx context.Context, e enrollmentRow, names []str
 // Dispatch for principal, enrollment e as the policy reads it, asking for names under set: one
 // state per distinct project tag among names (projectaccess.Access.States: present, private or
 // public; Missing, missing), and the projects the credential names (credentialProjects) that its
-// person may still see, of those tags alone, since Evaluate reads the credential's list for a
-// tagged private secret and for nothing else. Where a requested name carries a project-channels
-// tag, the states of the credential's own named projects are resolved too, because that rule reads
-// them whatever project the secret belongs to (policy.Requester.ListsPrivate). A request holding
-// neither tag asks Dispatch nothing at all. A failure to ask is ErrProjectAccessUnavailable.
+// person may still see and its login opens (loginOpens), of those tags alone, since Evaluate
+// reads that list for a tagged private secret and for nothing else. Where a requested name carries a
+// project-channels tag, the states of the credential's own named projects are resolved too, because
+// that rule reads them whatever project the secret belongs to (policy.Requester.ListsPrivate). A
+// request holding neither tag asks Dispatch nothing at all. The states, and whether the person may
+// see each private project named, are asked afresh where the login does not open one of the projects.
+// Under a login that opens them all, only the state of a tagged project that the session does not name
+// is asked afresh.
+// A failure to ask is ErrProjectAccessUnavailable: the secret is withheld, and a grant of it stays
+// live for a later check.
 // Create reads it for the principal the authentication adapter proved, and every other caller
 // through projectFacts.
 //
@@ -229,9 +247,40 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 		slices.Sort(asking)
 		asking = slices.Compact(asking)
 	}
-	answers, err := m.states(ctx, asking)
+	opens, err := m.loginOpens(ctx, e, person)
 	if err != nil {
-		return projectFacts{}, fmt.Errorf("%w: %v", ErrProjectAccessUnavailable, err)
+		return projectFacts{}, err
+	}
+	// The client may answer from what it kept for projectaccess.CacheTTL. A login that does not open a
+	// project would go on getting that project's secrets for as long after the project turned private,
+	// and a Slack token under an old channel limit or none. channelsOf reads the person's answer again
+	// from the client, which by then keeps the one asked for here.
+	reads := ctx
+	var unnamed []string
+	if slices.ContainsFunc(asking, func(project string) bool { return !opens(project) }) {
+		reads = projectaccess.Fresh(ctx)
+	} else if e.ID != "" {
+		// A session gets the secrets of a project that it does not name only while the project is public,
+		// whatever its login opens.
+		unnamed = slices.DeleteFunc(slices.Clone(tagged), func(project string) bool { return slices.Contains(named, project) })
+	}
+	answers := make(map[string]projectaccess.Answer, len(asking))
+	ask := func(ctx context.Context, projects []string) error {
+		if len(projects) == 0 {
+			return nil
+		}
+		states, err := m.states(ctx, projects)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrProjectAccessUnavailable, err)
+		}
+		maps.Copy(answers, states)
+		return nil
+	}
+	if err := ask(projectaccess.Fresh(ctx), unnamed); err != nil {
+		return projectFacts{}, err
+	}
+	if err := ask(reads, slices.DeleteFunc(slices.Clone(asking), func(project string) bool { return slices.Contains(unnamed, project) })); err != nil {
+		return projectFacts{}, err
 	}
 	facts := projectFacts{states: make(map[string]policy.ProjectState, len(asking)), person: person}
 	if limited {
@@ -258,7 +307,7 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 		if facts.states[project] != policy.ProjectPrivate {
 			continue
 		}
-		asked, err := projectaccess.VisibleAsOf(ctx, m.Projects, person, []string{project})
+		asked, err := projectaccess.VisibleAsOf(reads, m.Projects, person, []string{project})
 		switch {
 		case err == nil:
 			facts.projects = append(facts.projects, project)
@@ -267,7 +316,41 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 			return projectFacts{}, fmt.Errorf("%w: %v", ErrProjectAccessUnavailable, err)
 		}
 	}
+	facts.opens = slices.DeleteFunc(slices.Clone(facts.projects), func(project string) bool {
+		return !slices.Contains(tagged, project) || !opens(project)
+	})
 	return facts, nil
+}
+
+// loginOpens answers which private projects e's login opens, of those that e names and that person,
+// whom e acts for, may see. A sign-in that the person confirmed by hand on the machine opens them
+// all. Any other login is one that a shared machine or pod can hold: it shows whom the session acts
+// for and not whose project runs there, so it opens only the project that an operator's entry gives
+// e's own account for that same person. The login is read each time from the row e enrolled under,
+// and one that the broker cannot read as a sign-in is held to that second rule.
+func (m *Machine) loginOpens(ctx context.Context, e enrollmentRow, person string) (func(project string) bool, error) {
+	all := func(string) bool { return true }
+	if e.ID == "" && person == "" {
+		// secretProjects and JudgeProject read a secret's project for no session: there is no login to
+		// read, and no value is released on their answer.
+		return all, nil
+	}
+	// e.Subject is an account's and is nil under a sign-in, so it cannot tell a sign-in from a login
+	// that a shared machine holds.
+	var login string
+	if err := m.Store.Pool.QueryRow(ctx, `select coalesce((select c.subject from enrollments e
+		join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1), '')`, e.ID).Scan(&login); err != nil {
+		return nil, fmt.Errorf("read the login the session enrolled under: %w", err)
+	}
+	if m.Subjects != nil && m.Subjects.ReadSubject(login).Kind == identity.SubjectSignIn {
+		return all, nil
+	}
+	mappedFor, mapped := m.accountProjects(e)
+	if mappedFor == "" || record.CanonicalLogin(mappedFor) != record.CanonicalLogin(person) {
+		// A job's entry names no person, so its list opens no private project.
+		return func(string) bool { return false }, nil
+	}
+	return func(project string) bool { return slices.Contains(mapped, project) }, nil
 }
 
 // ChannelsMissingMessage is the log line for a private project whose Dispatch answered no
@@ -348,16 +431,8 @@ func (m *Machine) channelLimit(ctx context.Context, checked grantRelease) ([]str
 	}
 	read, cancel := projectaccess.ReadContext(ctx, 0, channelReadReserve)
 	defer cancel()
-	limit, err := atDecision(read, m.Projects, func(ctx context.Context, again bool) (channelGrant, time.Time, error) {
-		facts := checked.facts
-		if again {
-			var err error
-			if facts, err = m.collectProjectFacts(ctx, checked.enr, names, checked.set); err != nil {
-				return channelGrant{}, time.Time{}, err
-			}
-		}
-		limit, asked := m.channelsOf(ctx, facts)
-		return limit, projectaccess.Oldest(facts.asked, asked), nil
+	limit, err := m.limitOn(read, checked.facts, func(ctx context.Context) (projectFacts, error) {
+		return m.collectProjectFacts(ctx, checked.enr, names, checked.set)
 	})
 	if err != nil {
 		return []string{}, true
@@ -365,13 +440,28 @@ func (m *Machine) channelLimit(ctx context.Context, checked grantRelease) ([]str
 	return limit.channels, limit.limited
 }
 
-// channelGrant is what channelLimit answers: the channels, and whether they limit at all.
+// limitOn is the channel limit that facts put on a credential, held to atDecision's bound: collect
+// reads the facts again where they aged past it.
+func (m *Machine) limitOn(ctx context.Context, facts projectFacts, collect func(ctx context.Context) (projectFacts, error)) (channelGrant, error) {
+	return atDecision(ctx, m.Projects, func(ctx context.Context, again bool) (channelGrant, time.Time, error) {
+		if again {
+			var err error
+			if facts, err = collect(ctx); err != nil {
+				return channelGrant{}, time.Time{}, err
+			}
+		}
+		limit, asked := m.channelsOf(ctx, facts)
+		return limit, projectaccess.Oldest(facts.asked, asked), nil
+	})
+}
+
+// channelGrant is what limitOn answers: the channels, and whether they limit at all.
 type channelGrant struct {
 	channels []string
 	limited  bool
 }
 
-// channelsOf is channelLimit's decision on facts, and when the oldest answer it read itself was
+// channelsOf is limitOn's decision on facts, and when the oldest answer it read itself was
 // asked: zero when it read none.
 func (m *Machine) channelsOf(ctx context.Context, facts projectFacts) (channelGrant, time.Time) {
 	none := channelGrant{channels: []string{}, limited: true}
@@ -470,7 +560,7 @@ func (m *Machine) logFallbackCut(reader string, rows int, err error) {
 // projectNotNamed is the refusal of a granted name the session may no longer have for its
 // project's sake, which ends the grant for good (errProjectNotNamed).
 func projectNotNamed(name string) error {
-	return fmt.Errorf("%w: %w: %s belongs to a private project this session does not name", ErrGrantNotLive, errProjectNotNamed, name)
+	return fmt.Errorf("%w: %w: %s belongs to a private project that this session does not name or its login does not open", ErrGrantNotLive, errProjectNotNamed, name)
 }
 
 // projectDeny reports whether d is a Deny the project tag decided.

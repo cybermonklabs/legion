@@ -1,0 +1,16 @@
+# proxy-send-check-limited-names-alone: only a name with a channel limit is checked again at its send, so a
+# project's token that a session has without naming the project is sent after its grant ended.
+# must fail: TestOnlyAProjectsCallToSlackIsCheckedAtItsSend
+# must fail: TestNothingOfAProjectsCallLeavesOnceItsGrantEnds
+# must fail: TestAPersonWhomDispatchHoldsIsHeardAtTheSend
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -388,7 +388,7 @@
+ 			return
+ 		}
+ 		limit = info.grant.Names[chosen.name].ChannelLimit
+-		checkedAtSend = asksAtSend(info.grant.Names[chosen.name], info.host)
++		checkedAtSend = limit != nil
+ 		released = underLimit(released, limit)
+ 		secret = &released
+ 	}

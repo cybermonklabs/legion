@@ -60,6 +60,19 @@ describe("the broker's refusals as it writes them", () => {
     expect(isKnownBrokerRefusal(earlier.replaceAll(sent.session, token), sent)).toBe(false);
   });
 
+  test("a private project's refusal is withheld with a token in its slot or beside it", () => {
+    const refusal = sentAs("set AGENT_SECRETS_PROJECTS to a public project this session works on.");
+    const token = `A${randomBytes(20).toString("hex").toUpperCase()}`;
+    const inSlot = refusal.replace("the private project DSP,", `the private project ${token},`);
+    expect(inSlot).not.toBe(refusal);
+    for (const altered of [inSlot, `${refusal} ${token}`, `${token} ${refusal}`]) {
+      expect(isKnownBrokerRefusal(altered, sent)).toBe(false);
+      expect(new BrokerRefusedError(400, "invalid_request", altered, "probe", sent).said).toBe(
+        "(its text is withheld)"
+      );
+    }
+  });
+
   const LIBRARY =
     "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.";
   const token = randomBytes(30).toString("base64url");

@@ -937,13 +937,23 @@ bash scripts/project-secrets-check.sh --broker-url <broker> --secret <NAME>
 ```
 
 Its environment names the pod's exchange token (`AGENT_SECRETS_MACHINE_TOKEN_FILE`),
-the pod's enrolled key directory (`AGENT_SECRETS_KEY_DIR`), the operator's helper with
-its machine login (`AGENT_SECRETS_HELPER_SOCK`), and an account token the broker lists
+the pod's enrolled key directory (`AGENT_SECRETS_KEY_DIR`), the operator's helper
+(`AGENT_SECRETS_HELPER_SOCK`), and an account token the broker lists
 in `BROKER_API_ACCOUNTS` (`AGENT_SECRETS_ACCOUNT_TOKEN_FILE`), the only caller the
 broker lets read a token's introspection. A missing one of the first three exits 2; a
 missing account token fails the trade line as `UNKNOWN`. It runs the pod's trade (which
-names the project), the pod's request for the secret, and the operator's session
-listing that project, which reads F's check as the stack's row does. It takes no
+names the project), the pod's request for the secret, and a session of the operator's helper
+listing that project, which prints two lines. The first is its enrollment: taken, or refused by F's
+check as in the stack's row, or refused `PROJECTS_NEED_A_PERSON` under a machine's own login. The
+second is the session's own request for the secret. It passes only when the pod got the secret, the
+enrolled session names the project, the session is denied `project-not-named`, and the run was
+started with `--machine-login`. That option is your word that the helper holds the machine login of
+a full member who sees the project, on a registered machine on which nobody is signed in with
+`agent-secrets login`. A helper enrolls under a sign-in before its machine login, a sign-in gets the
+secret, and no command shows which of the two a helper used, so without your word the line is
+`UNKNOWN` and the run exits 1, whatever the broker answered. A refused enrollment shows nothing of a
+person's machine login and is `UNKNOWN` too. Run it outside every session of that helper, and once
+for each address of the broker: one run shows nothing of the others. It takes no
 Dispatch URL, since nothing of the session half reads one.
 
 Dispatch's access writes cannot make this run's rows: `PUT /api/v1/projects/{key}/access`

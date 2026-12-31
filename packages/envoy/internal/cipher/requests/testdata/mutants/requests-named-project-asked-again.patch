@@ -1,0 +1,14 @@
+# requests-named-project-asked-again: a hand sign-in's read asks afresh about each project, also about one that
+# its session names, so a Dispatch that is down for a moment stops it.
+# must fail: TestAHandSignInAsksAgainOnlyAboutAProjectThatItsSessionDoesNotName
+--- a/packages/envoy/internal/cipher/requests/project_access.go
++++ b/packages/envoy/internal/cipher/requests/project_access.go
+@@ -262,7 +262,7 @@
+ 	} else if e.ID != "" {
+ 		// A session gets the secrets of a project that it does not name only while the project is public,
+ 		// whatever its login opens.
+-		unnamed = slices.DeleteFunc(slices.Clone(tagged), func(project string) bool { return slices.Contains(named, project) })
++		unnamed = slices.Clone(asking)
+ 	}
+ 	answers := make(map[string]projectaccess.Answer, len(asking))
+ 	ask := func(ctx context.Context, projects []string) error {

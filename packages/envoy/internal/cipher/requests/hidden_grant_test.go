@@ -154,6 +154,7 @@ func TestAGrantsApproverAndOperatorRevokeItWhateverDispatchAnswers(t *testing.T)
 	grants := map[string]string{}
 	for _, box := range []string{"approver-down", "operator-down", "approver-left", "operator-left"} {
 		session, sessionKey := newEnrollment(t, m.Store, "session", "box-"+box+"-"+t.Name(), new(fixtureOperator), nil)
+		handSignIn(t, m, session)
 		nameProjects(t, m, session, privProject)
 		_, grants[box] = approvedGrant(t, m, testAudience, session, sessionKey, insider, "PRIV_HUMAN")
 	}

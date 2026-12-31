@@ -53,6 +53,15 @@ func (r *rig) nameProjects(t *testing.T, enrollmentID string, projects ...string
 	}
 }
 
+// mappedPod enrolls a pod whose account an operator's entry maps to PRIV for ben. The pod acts for no
+// person, so each signed-in person's list holds its request for a shared secret.
+func (r *rig) mappedPod(t *testing.T) (string, *ecdsa.PrivateKey) {
+	t.Helper()
+	const account = "system:serviceaccount:example-ns:example-mapped"
+	ciphertest.MapAccounts(t, r.machine, r.issuer, account+"="+privProject+"="+ben)
+	return ciphertest.InsertPod(t, r.st.Pool, account)
+}
+
 func (r *rig) requestSignedElsewhere(t *testing.T, enrollmentID string, key *ecdsa.PrivateKey, reason string, names ...string) string {
 	t.Helper()
 	const elsewhere = "https://the-old-public-url.example"
@@ -84,6 +93,7 @@ func TestTheApprovalPageShowsAPrivateSecretsProject(t *testing.T) {
 	r, _ := projectRig(t)
 	enrollmentID, key := r.benSession(t, "ben-priv-box")
 	r.nameProjects(t, enrollmentID, privProject)
+	r.signInByHand(t, enrollmentID)
 	p := r.request(t, enrollmentID, key, "deploy PRIV", nil, "", "PRIV_SECRET")
 
 	b := r.browser(t)
@@ -104,6 +114,7 @@ func TestAPrivateProjectsProfileIsShownAndHiddenAsItsSource(t *testing.T) {
 	r, _ := projectRig(t, `{"name": "PRIV_SHARED_READ", "source": "PRIV_SHARED", "proxy": "example"}`)
 	enrollmentID, key := r.benSession(t, "ben-profile-box")
 	r.nameProjects(t, enrollmentID, privProject)
+	r.signInByHand(t, enrollmentID)
 	profiled := r.request(t, enrollmentID, key, "rotate the shared key", nil, "", "PRIV_SHARED_READ")
 	wikiSession, wikiKey := r.benSession(t, "ben-profile-wiki-box")
 	visible := r.request(t, wikiSession, wikiKey, "rotate the wiki key", nil, "", "SHARED_SECRET")
@@ -147,6 +158,7 @@ func TestAnOutsiderSeesNoPrivateRequest(t *testing.T) {
 	r, _ := projectRig(t)
 	enrollmentID, key := r.benSession(t, "ben-shared-box")
 	r.nameProjects(t, enrollmentID, privProject)
+	r.signInByHand(t, enrollmentID)
 	tagged := r.request(t, enrollmentID, key, "rotate the shared key", nil, "", "PRIV_SHARED")
 	plainSession, plainKey := r.benSession(t, "ben-reason-box")
 	reasoned := r.request(t, plainSession, plainKey, "PRIV-12: rotate the shared key", nil, "", "SHARED_SECRET")
@@ -204,11 +216,46 @@ func TestAnOutsiderSeesNoPrivateRequest(t *testing.T) {
 	}
 }
 
+// TestASharedMachinesLoginMayNotAskForAPrivateProjectsSecret: the session names PRIV and its person is on
+// PRIV's list. The control is the same session once its person signed in by hand.
+func TestASharedMachinesLoginMayNotAskForAPrivateProjectsSecret(t *testing.T) {
+	r, _ := projectRig(t)
+	enrollmentID, key := r.benSession(t, "ben-shared-login-box")
+	r.nameProjects(t, enrollmentID, privProject)
+	if detail := r.requestDenied(t, enrollmentID, key, "deploy PRIV", "PRIV_SECRET"); !strings.Contains(detail, policy.ReasonProjectNotNamed) {
+		t.Errorf("a shared machine's login is denied PRIV_SECRET with %q; want %s", detail, policy.ReasonProjectNotNamed)
+	}
+	r.signInByHand(t, enrollmentID)
+	r.request(t, enrollmentID, key, "deploy PRIV", nil, "", "PRIV_SECRET")
+}
+
+// TestAMappedPodsRequestIsShownToItsProjectsPeopleAlone: neither the secret nor the reason names PRIV, so
+// only the entry that maps the pod's account can hide the request.
+func TestAMappedPodsRequestIsShownToItsProjectsPeopleAlone(t *testing.T) {
+	r, _ := projectRig(t)
+	podID, podKey := r.mappedPod(t)
+	asked := r.request(t, podID, podKey, "rotate the shared key", nil, "", "SHARED_SECRET")
+	plainSession, plainKey := r.benSession(t, "ben-mapped-plain-box")
+	plain := r.request(t, plainSession, plainKey, "rotate the wiki key", nil, "", "SHARED_SECRET")
+
+	outsider := r.browser(t)
+	outsider.SignIn(t, plain.recordID, person(carol))
+	if res := outsider.Get(t, "/approve/"+asked.recordID); res.Status != http.StatusNotFound || !strings.Contains(pageText(t, res.Body), "No such request") {
+		t.Errorf("carol's page of %s, a request of PRIV's pod = %d:\n%s\nwant the 404 an id no record has", asked.recordID, res.Status, pageText(t, res.Body))
+	}
+	insider := r.browser(t)
+	insider.SignIn(t, plain.recordID, person(ben))
+	if res := insider.Get(t, "/approve/"+asked.recordID); res.Status != http.StatusOK || decisionForm(t, res.Body, asked.recordID) == nil {
+		t.Errorf("ben's page of %s = %d; want 200 with the decision, since he is on PRIV's list:\n%s", asked.recordID, res.Status, pageText(t, res.Body))
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestASignInToAHiddenRequestNamesNoApprover(t *testing.T) {
 	r, _ := projectRig(t)
 	enrollmentID, key := r.benSession(t, "ben-hint-box")
 	r.nameProjects(t, enrollmentID, privProject)
+	r.signInByHand(t, enrollmentID)
 	tagged := r.request(t, enrollmentID, key, "deploy PRIV", nil, "", "PRIV_SECRET")
 	reasonSession, reasonKey := r.benSession(t, "ben-hint-reason-box")
 	reasoned := r.request(t, reasonSession, reasonKey, "PRIV-12: deploy the billing service", nil, "", "TEST_SECRET")
@@ -310,6 +357,7 @@ func TestADispatchOutageLeavesATaggedRequestUnavailableAndDecidesTheRest(t *test
 	plain := r.request(t, plainSession, plainKey, "rotate the wiki key", nil, "", "SHARED_SECRET")
 	taggedSession, taggedKey := r.benSession(t, "ben-tagged-box")
 	r.nameProjects(t, taggedSession, privProject)
+	r.signInByHand(t, taggedSession)
 	tagged := r.request(t, taggedSession, taggedKey, "rotate the shared key", nil, "", "PRIV_SHARED")
 
 	b := r.browser(t)

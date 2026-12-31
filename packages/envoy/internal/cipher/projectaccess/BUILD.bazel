@@ -31,6 +31,8 @@ go_test(
     srcs = [
         "export_test.go",
         "hand_out_test.go",
+        "kept_kind_not_served_test.go",
+        "kept_project_age_test.go",
         "kept_project_test.go",
         "kept_test.go",
         "mail_test.go",

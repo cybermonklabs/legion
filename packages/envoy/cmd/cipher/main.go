@@ -1363,8 +1363,9 @@ func readKinds(ctx context.Context, c *client, dotted string, stderr io.Writer) 
 	return read, settings.Kinds, kindsDeclared
 }
 
-const projectNotNamedHint = "agent-secrets: this secret belongs to a private project this session does not name; start the session with " +
-	cipherclient.ProjectsVar + " naming that project (its owner, or `agent-secrets secret show NAME` under a credential that reads the store, says which)"
+const projectNotNamedHint = "agent-secrets: this secret belongs to a private project this session does not name, or whose secrets its login does not get; start the session with " +
+	cipherclient.ProjectsVar + " naming that project (its owner, or `agent-secrets secret show NAME` under a credential that reads the store, says which), " +
+	"on a machine where its person is signed in with `agent-secrets login`: a person's machine login gets no private project's secrets"
 
 func projectHint(stderr io.Writer, detail *string) {
 	if detail != nil && strings.Contains(*detail, policy.ReasonProjectNotNamed) {

@@ -354,8 +354,9 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 			t.Fatalf("Dispatch's user makes the %s bucket: %v", bucket, err)
 		}
 	}
+	// A restricted member's machine login names a public project alone, and sees one that lists them.
 	access := projectaccesstest.NewServer(t,
-		map[string]projectaccesstest.Row{relaySocketProject: {Visibility: "private", Owner: "owner@example.com", Listed: []string{person}}},
+		map[string]projectaccesstest.Row{relaySocketProject: {Visibility: "public", Owner: "owner@example.com", Listed: []string{person}}},
 		map[string]string{person: "restricted"})
 	broker := ciphertest.NewRig(t, ciphertest.WithProjectAccess(projectaccess.New(access.URL, access.Account, nil)))
 	a := startEdgeListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, owner, relaySocketProject, broker.URL, broker.ListenerToken,

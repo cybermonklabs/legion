@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -20,11 +21,18 @@ import (
 // checkOperator, the fixture's person.
 const privateAppProject = "PRIV"
 
+// handSignIns reads every login as a sign-in its person confirmed by hand.
+type handSignIns struct{ identity.Subjects }
+
+func (handSignIns) ReadSubject(string) identity.Subject {
+	return identity.Subject{Kind: identity.SubjectSignIn}
+}
+
 // newPrivateProfileCheckFixture is newProfileFixture's broker serving PRIV_APP_READ, a profile of
 // PRIV_APP_KEY under a name of its own: a human-tier GitHub App secret tagged dispatch-project=PRIV,
 // on a broker that checks projects, the App installed on standInOwner alone, with the fixture's
-// session naming the projects named. The profile names otherOwner, where the App has no
-// installation, so its check mint refuses it.
+// session, under a sign-in confirmed by hand, naming the projects named. The profile names
+// otherOwner, where the App has no installation, so its check mint refuses it.
 func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixture {
 	t.Helper()
 	st := storetest.Open(t)
@@ -64,6 +72,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 		Replay:     replayer(st),
 		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: stand.service.URL()}.Mint, Metadata: secrets.GitHubApp{Base: stand.service.URL()}.Metadata}},
 		Projects:   projectaccess.New(dispatch.URL, dispatch.Account, nil),
+		Subjects:   handSignIns{},
 	}
 	machine.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, machine.Policy)
 	return &profileFixture{Machine: machine, enrollmentID: enrollmentID, key: key, stand: stand}

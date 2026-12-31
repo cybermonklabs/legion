@@ -121,9 +121,18 @@ const (
 	keptStale      = "stale"
 )
 
-func (c *Client) keptAnswerExpired(at time.Time) bool {
-	return at.IsZero() || c.now().Sub(at) >= KeptAnswerTTL
+func (c *Client) keptAnswerExpired(at time.Time, limit time.Duration) bool {
+	return at.IsZero() || c.now().Sub(at) >= limit
 }
+
+// KindNotServed is a member kind that Dispatch was not there to give and that the broker may not serve from
+// what it kept: it kept none, one that is not full, or one older than KeptAnswerTTL. A kept kind that could not
+// be read is not this error, since the broker may still be allowed to serve it.
+type KindNotServed struct{ Err error }
+
+func (e *KindNotServed) Error() string { return e.Err.Error() }
+
+func (e *KindNotServed) Unwrap() error { return e.Err }
 
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
@@ -143,7 +152,7 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 	default:
 		kept = keptLabel(member.Kind)
 	}
-	if kept == keptFull && c.keptAnswerExpired(member.AsOf) {
+	if kept == keptFull && c.keptAnswerExpired(member.AsOf, KeptAnswerTTL) {
 		kept = keptStale
 	}
 	if noted(c, c.kept.kindNoted, person, kept) {
@@ -160,11 +169,11 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 	case kept == keptFull:
 		return MemberFull, nil
 	case kept == keptStale:
-		return "", fmt.Errorf("%w; the member kind kept for %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, person, KeptAnswerTTL)
+		return "", &KindNotServed{fmt.Errorf("%w; the member kind kept for %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, person, KeptAnswerTTL)}
 	case readErr != nil && kept == keptUnreadable:
 		return "", fmt.Errorf("%w; the member kind kept for %s could not be read either: %v", cause, person, readErr)
 	}
-	return "", fmt.Errorf("%w; the member kind kept for %s is %s, and only a kept full is served while Dispatch cannot be asked", cause, person, kept)
+	return "", &KindNotServed{fmt.Errorf("%w; the member kind kept for %s is %s, and only a kept full is served while Dispatch cannot be asked", cause, person, kept)}
 }
 
 func keptLabel(kind string) string {
@@ -434,7 +443,7 @@ func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (A
 	default:
 		kept = keptUnreadable
 	}
-	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt) {
+	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt, KeptProjectAnswerTTL) {
 		kept = keptStale
 	}
 	if noted(c, c.kept.projectNoted, key, kept) {
@@ -455,7 +464,7 @@ func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (A
 	case keptMissing:
 		return Answer{}, &ProjectNotFoundError{Project: key.project}
 	case keptStale:
-		return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, key.person, key.project, KeptAnswerTTL)
+		return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, key.person, key.project, KeptProjectAnswerTTL)
 	case keptUnreadable:
 		if readErr != nil {
 			return Answer{}, fmt.Errorf("%w; the answer kept for %s and project %s could not be read either: %v", cause, key.person, key.project, readErr)
