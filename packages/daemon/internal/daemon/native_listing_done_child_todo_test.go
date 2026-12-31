@@ -86,7 +86,7 @@ func TestADoneChildThatDispatchMovesBackToTodoIsAdmittedAgain(t *testing.T) {
 // closed at 2. One change of Dispatch at 3 puts it under writeRoot, whose tree is live, and moves it to todo. The
 // daemon missed the event, so the roster pass lists the move (INFRA-3570 R53: recovery takes current facts), and the
 // listing waits for the owed pass as retained tree work. That pass applies the new parent: the engine notes a parent
-// change only inside a fact (INFRA-9179: outside one, every owed pass failed on the same listing, 4,586 times in 90 s).
+// change only inside a fact. Before #16986 the owed pass applied the listing outside a fact, so every owed pass failed on it.
 func TestADoneRootThatDispatchMovesUnderALiveRootAndBackToTodoTakesTheMove(t *testing.T) {
 	t.Parallel()
 	done := record.Issue{Key: writeChild, Tree: writeChild, Project: "CAPTURE", Title: writeChild, Phase: phase.Done, Generation: 2,

@@ -2,11 +2,14 @@ package admit
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -169,5 +172,85 @@ func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow
 	}
 	if n := len(loggedAs(t, logs, "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass")); n != 5 {
 		t.Fatalf("the listing queued after the drop wrote %d warnings in all, want the count to start again and stay at the first five", n)
+	}
+}
+
+// TestARetainedListingThatFailsInAPassThatRollsBackIsNotCounted: the store refuses a retained listing's move, and the
+// transaction of each owed pass then rolls back as a whole after the listing failed, six times. A failure counts only
+// when its pass commits: after the six, the listing is still retained, with no warning, no drop and no failure in a
+// row, and the first pass that commits counts its first failure.
+func TestARetainedListingThatFailsInAPassThatRollsBackIsNotCounted(t *testing.T) {
+	t.Parallel()
+	const tree, bad = "LEGION-168", "LEGION-215"
+	const refused = "the test refuses to move LEGION-215 into a tree"
+	listing := intake.DispatchIssue{Key: bad, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: bad, Parent: tree,
+		Rank: "C", HandedOver: handed, StatusChanged: true}
+	pool := migratedPool(t)
+	logs := &testlog.Buffer{}
+	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(logs, nil)))
+	var drops int
+	var mu sync.Mutex
+	admission.UseRetainedListingDrop(func([]string) {
+		mu.Lock()
+		defer mu.Unlock()
+		drops++
+	})
+	putIssue(t, pool, queuedRoot(tree, "", "A", 1))
+	done := queuedRoot(bad, "", "C", 1)
+	done.Phase, done.Generation, done.Status, done.DispatchStatus = phase.Done, 2, record.DoneStatus, record.DoneStatus
+	if !NeedsRetainedListing(&done, listing) {
+		t.Fatalf("the listing of %s is not one production retains", bad)
+	}
+	putIssue(t, pool, done)
+	seedNoRankRoute(t, pool)
+	for _, statement := range []string{
+		`create function refuse_listing_move() returns trigger language plpgsql as $$ begin raise exception '` + refused + `'; end $$`,
+		`create trigger refuse_listing_move before update on issues for each row
+			when (new.key = '` + bad + `' and new.parent is distinct from old.parent) execute function refuse_listing_move()`,
+	} {
+		if _, err := pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("make the store refuse the move of %s: %v", bad, err)
+		}
+	}
+	admission.QueueRetainedListings(context.Background(), []intake.DispatchIssue{listing})
+	abort := errors.New("the test rolls the owed pass back")
+	for n := 1; n <= 6; n++ {
+		err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(),
+			func(ctx context.Context, tx pgx.Tx) error {
+				if err := admission.ReconcileRetainedTrees(ctx, tx); err != nil {
+					return err
+				}
+				return abort
+			})
+		if !errors.Is(err, abort) {
+			t.Fatalf("rolled-back pass %d ended with %v, want the test's rollback", n, err)
+		}
+	}
+	admission.mu.Lock()
+	_, kept := admission.retainedListings[bad]
+	failures := admission.retainedFailures[bad]
+	admission.mu.Unlock()
+	mu.Lock()
+	told := drops
+	mu.Unlock()
+	if !kept || failures != 0 || told != 0 {
+		t.Fatalf("after six passes that rolled back, %s's listing retained %t with %d failures in a row and %d drops told, want it retained, 0 and 0",
+			bad, kept, failures, told)
+	}
+	for _, msg := range []string{
+		"admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass",
+		"admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again",
+	} {
+		if n := len(loggedAs(t, logs, msg)); n != 0 {
+			t.Fatalf("passes that rolled back wrote %d lines %q, want none: %s", n, msg, logs.String())
+		}
+	}
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(),
+		admission.ReconcileRetainedTrees); err != nil {
+		t.Fatalf("the committed pass ended with %v, want the refused listing to roll back alone", err)
+	}
+	warned := loggedAs(t, logs, "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass")
+	if len(warned) != 1 || warned[0]["failures"] != float64(1) {
+		t.Fatalf("the first committed pass wrote %v, want one warning with failures 1", warned)
 	}
 }
