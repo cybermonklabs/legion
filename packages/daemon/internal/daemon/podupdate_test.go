@@ -160,17 +160,17 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		}
 		claims = append(claims, c)
 	}
-	seedWorkflowTree(t, dsn, podUpdateProject, record.Issue{
-		Key: podUpdateIssue, Repo: podUpdateRepo, DefaultBranch: "main", GitHubRepo: podUpdateRepo,
-		Project: "LEGION", Tree: podUpdateIssue, Title: "The update round", Phase: phase.Implementing,
-		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
-	}, claims...)
-
 	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
+	seedWorkflowTreeIn(t, st, podUpdateProject, record.Issue{
+		Key: podUpdateIssue, Repo: podUpdateRepo, DefaultBranch: "main", GitHubRepo: podUpdateRepo,
+		Project: "LEGION", Tree: podUpdateIssue, Title: "The update round", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
+	}, claims...)
+
 	clock := &heldClock{at: podUpdateStart}
 	rt := fake.NewRuntime()
 	rt.Now = clock.Now
