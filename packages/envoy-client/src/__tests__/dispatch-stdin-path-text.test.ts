@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { dispatchToolSpecs } from "@legion/contracts";
+import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { z } from "zod";
 import { runDispatchCli } from "../dispatch-cli";
 import { commandFlags, commandName, type ParsedCommand, parseCommand } from "../dispatch-command";
+import { realZodSchemaApi } from "../zod-schema-api";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const noFiles = {
@@ -34,9 +36,19 @@ interface Pair {
   readonly twin: string;
 }
 
-function twinTakesText(words: readonly string[], twin: string): boolean {
-  const parsed = parseCommand([...words, twin, "-"], { readText: () => PLAIN_WORD });
-  return parsed.kind === "call" && Object.values(parsed.args).join() === PLAIN_WORD;
+interface SchemaNode {
+  readonly type?: string;
+  readonly anyOf?: readonly SchemaNode[];
+  readonly properties?: Readonly<Record<string, SchemaNode>>;
+}
+
+function declaredTextFlags(spec: DispatchToolSpec): Set<string> {
+  const schema = z.toJSONSchema(dispatchToolSchema(spec, realZodSchemaApi)) as SchemaNode;
+  const texts = Object.entries(schema.properties ?? {}).filter(([, node]) => {
+    const kinds = (node.anyOf ?? [node]).filter((member) => member.type !== "null");
+    return kinds.length === 1 && kinds[0]?.type === "string";
+  });
+  return new Set(texts.map(([field]) => `--${field.replaceAll("_", "-")}`));
 }
 
 function population(): { readonly rule: Pair[]; readonly others: string[][] } {
@@ -46,11 +58,11 @@ function population(): { readonly rule: Pair[]; readonly others: string[][] } {
     const flags = commandFlags(spec.name);
     const words = commandName(spec.name).split(" ");
     const command = words.join(" ");
+    const texts = declaredTextFlags(spec);
     for (const flag of flags) {
       const twin = `${flag}-file`;
       const local = command === LOCAL_FILE.command && flag === LOCAL_FILE.flag;
-      if (flags.includes(twin) && !local && twinTakesText(words, twin))
-        rule.push({ words, flag, twin });
+      if (texts.has(flag) && flags.includes(twin) && !local) rule.push({ words, flag, twin });
       else others.push([...words, flag]);
     }
     for (const filler of [[], ["a"], ["a", "b"]]) others.push([...words, ...filler]);
@@ -88,14 +100,14 @@ function outcome(argv: readonly string[], value: string): string {
 describe("a text flag whose whole value is a stdin path", () => {
   const { rule } = population();
 
-  test("every text pair refuses every spelling, as a separate value and after =, with one problem that names the path and its own twin", () => {
+  test("every text pair refuses every spelling, as a separate value and after =, with and without a later --dry-run, with one problem that names the path and its own twin", () => {
     expect(rule.length).toBeGreaterThan(100);
     for (const pair of rule) {
       for (const path of STDIN_SPELLINGS) {
-        for (const argv of [
-          [...pair.words, pair.flag, path],
-          [...pair.words, `${pair.flag}=${path}`],
-        ]) {
+        for (const argv of [[pair.flag, path], [`${pair.flag}=${path}`]].flatMap((given) => [
+          [...pair.words, ...given],
+          [...pair.words, ...given, "--dry-run"],
+        ])) {
           const reads: string[] = [];
           const parsed = parseCommand(argv, {
             readText: (path) => {
@@ -121,6 +133,70 @@ describe("a text flag whose whole value is a stdin path", () => {
     expect(parsed.kind).toBe("refused");
     expect(problemsNaming(parsed, "/dev/stdin", "--body-file -")).toHaveLength(1);
   });
+
+  test("every text pair refuses every spelling beside another text pair of its command that reads stdin, in either order, and both pairs are refused when both take a stdin path", () => {
+    let checked = 0;
+    for (const pair of rule) {
+      const other = rule.find(
+        (candidate) =>
+          candidate.words.join(" ") === pair.words.join(" ") && candidate.flag !== pair.flag
+      );
+      if (other === undefined) continue;
+      for (const path of STDIN_SPELLINGS) {
+        for (const argv of [
+          [...pair.words, other.twin, "-", pair.flag, path],
+          [...pair.words, pair.flag, path, other.twin, "-"],
+        ]) {
+          const reads: string[] = [];
+          const parsed = parseCommand(argv, {
+            readText: (file) => {
+              reads.push(file);
+              return PLAIN_WORD;
+            },
+          });
+          expect(reads, argv.join(" ")).toEqual(["-"]);
+          const problems = parsed.kind === "refused" ? parsed.problems : [];
+          expect(parsed, argv.join(" ")).toMatchObject({ kind: "refused", aboutAFlag: false });
+          expect(problems, argv.join(" ")).toHaveLength(1);
+          expect(problemsNaming(parsed, path, ` ${pair.twin} -`), argv.join(" ")).toEqual(problems);
+        }
+        const both = [...pair.words, other.flag, path, pair.flag, path];
+        const parsed = parseCommand(both, noFiles);
+        expect(parsed.kind === "refused" ? parsed.problems : [], both.join(" ")).toHaveLength(2);
+        for (const twin of [other.twin, pair.twin]) {
+          expect(problemsNaming(parsed, path, ` ${twin} -`), both.join(" ")).toHaveLength(1);
+        }
+        checked += 1;
+      }
+    }
+    expect(checked).toBeGreaterThan(100);
+  });
+
+  test("every text pair refuses every spelling when an unknown flag comes first", () => {
+    for (const pair of rule) {
+      for (const path of STDIN_SPELLINGS) {
+        const argv = [...pair.words, "--no-such-flag-in-this-test=x", pair.flag, path];
+        const parsed = parseCommand(argv, noFiles);
+        expect(problemsNaming(parsed, path, ` ${pair.twin} -`), argv.join(" ")).toHaveLength(1);
+      }
+    }
+  });
+
+  test("every declared text flag whose bare - refusal names a -file twin declares that twin, so its pair is tested", () => {
+    let pointed = 0;
+    for (const spec of dispatchToolSpecs) {
+      const flags = commandFlags(spec.name);
+      const words = commandName(spec.name).split(" ");
+      for (const flag of declaredTextFlags(spec)) {
+        if (!flags.includes(flag)) continue;
+        const parsed = parseCommand([...words, flag, "-"], noFiles);
+        if (problemsNaming(parsed, ` ${flag}-file -`).length === 0) continue;
+        pointed += 1;
+        expect(flags, `${words.join(" ")} ${flag}`).toContain(`${flag}-file`);
+      }
+    }
+    expect(pointed).toBe(rule.length);
+  });
 });
 
 describe("outside the text pairs, a stdin path parses like any other path", () => {
@@ -145,25 +221,27 @@ describe("outside the text pairs, a stdin path parses like any other path", () =
     }
   });
 
-  test("ask --option given a stdin path, beside --question-file -, is a call that reads stdin once", () => {
+  test("ask --option given a stdin path, before or after --question-file -, is a call that reads stdin once", () => {
     for (const path of STDIN_SPELLINGS) {
-      const reads: string[] = [];
-      const parsed = parseCommand(
+      for (const argv of [
         ["ask", "--issue", "DSP-1", "--option", path, "--question-file", "-"],
-        {
+        ["ask", "--issue", "DSP-1", "--question-file", "-", "--option", path],
+      ]) {
+        const reads: string[] = [];
+        const parsed = parseCommand(argv, {
           readText: (file) => {
             reads.push(file);
             return "Which option?";
           },
-        }
-      );
-      expect(reads, path).toEqual(["-"]);
-      expect(parsed, path).toEqual({
-        kind: "call",
-        tool: "dispatch_ask",
-        args: { issue: "DSP-1", options: [{ label: path }], question: "Which option?" },
-        dryRun: false,
-      });
+        });
+        expect(reads, argv.join(" ")).toEqual(["-"]);
+        expect(parsed, argv.join(" ")).toEqual({
+          kind: "call",
+          tool: "dispatch_ask",
+          args: { issue: "DSP-1", options: [{ label: path }], question: "Which option?" },
+          dryRun: false,
+        });
+      }
     }
   });
 
@@ -226,7 +304,10 @@ describe("a planted spec built from fresh schemas, parsed by the real parser in 
         for (const flag of ["--note", "--note-json", ...${JSON.stringify(others)}]) cases[flag + " " + value] = run(["planted", flag, value]);
       }
       for (const value of ${JSON.stringify(values)}) {
-        for (const flag of ${JSON.stringify(beside)}) cases["beside " + flag + " " + value] = run(["planted", flag, value, "--note-file", "-"], "held");
+        for (const flag of ${JSON.stringify(beside)}) {
+          cases["before " + flag + " " + value] = run(["planted", flag, value, "--note-file", "-"], "held");
+          cases["after " + flag + " " + value] = run(["planted", "--note-file", "-", flag, value], "held");
+        }
       }
       cases.valid = run(["planted", "--shape-json", '{"quote":"x"}', "--tag", "x", "--count", "1"]);
       cases["--note-file -"] = run(["planted", "--note-file", "-"], "/dev/stdin");
@@ -262,9 +343,22 @@ describe("a planted spec built from fresh schemas, parsed by the real parser in 
         expect(masked(flag, path), `${flag} ${path}`).toBe(masked(flag, PLAIN_PATH));
       }
       for (const flag of beside) {
-        expect(masked(`beside ${flag}`, path), `${flag} ${path} --note-file -`).toBe(
-          masked(`beside ${flag}`, PLAIN_PATH)
-        );
+        for (const order of ["before", "after"]) {
+          expect(masked(`${order} ${flag}`, path), `${flag} ${path} ${order} --note-file -`).toBe(
+            masked(`${order} ${flag}`, PLAIN_PATH)
+          );
+        }
+      }
+      for (const order of ["before", "after"]) {
+        expect(cases[`${order} --tag ${path}`], `--tag ${path} ${order} --note-file -`).toEqual({
+          parsed: {
+            kind: "call",
+            tool: "dispatch_planted",
+            args: { tags: [path], note: "held" },
+            dryRun: false,
+          },
+          reads: ["-"],
+        });
       }
     }
     expect(cases["--note-file -"]?.parsed).toEqual({
@@ -308,26 +402,75 @@ describe("values that still pass", () => {
     }
   });
 
-  test("every text pair's file twin reads stdin once and sends what it holds, even a stdin path", () => {
+  test("every text pair keeps a whole value that is another path, or a stdin spelling with space around it, as a separate value and after =", () => {
+    const values = [PLAIN_PATH, "/dev/fd/3", "/proc/self/fd/1", "/dev/stdout", "/dev/stderr"];
+    values.push(" /dev/stdin", "/dev/fd/0 ", "/proc/self/fd/0\n");
     for (const pair of rule) {
-      for (const argv of [
-        [...pair.words, pair.twin, "-"],
-        [...pair.words, `${pair.twin}=-`],
-      ]) {
-        const reads: string[] = [];
-        const parsed = parseCommand(argv, {
-          readText: (path) => {
-            reads.push(path);
-            return "/dev/stdin";
-          },
-        });
-        expect(reads, argv.join(" ")).toEqual(["-"]);
-        expect(
-          parsed.kind === "call" ? Object.values(parsed.args) : parsed,
-          argv.join(" ")
-        ).toEqual(["/dev/stdin"]);
+      for (const text of values) {
+        for (const argv of [
+          [...pair.words, pair.flag, text],
+          [...pair.words, `${pair.flag}=${text}`],
+        ]) {
+          const parsed = parseCommand(argv, noFiles);
+          expect(
+            parsed.kind === "call" ? Object.values(parsed.args) : parsed,
+            JSON.stringify(argv)
+          ).toEqual([text]);
+        }
       }
     }
+  });
+
+  test("every text pair's file twin reads stdin once through - and through each stdin spelling, and sends what it holds, even a stdin path", () => {
+    for (const pair of rule) {
+      for (const value of ["-", ...STDIN_SPELLINGS]) {
+        for (const argv of [
+          [...pair.words, pair.twin, value],
+          [...pair.words, `${pair.twin}=${value}`],
+        ]) {
+          const reads: string[] = [];
+          const parsed = parseCommand(argv, {
+            readText: (path) => {
+              reads.push(path);
+              return "/dev/stdin";
+            },
+          });
+          expect(reads, argv.join(" ")).toEqual([value]);
+          expect(
+            parsed.kind === "call" ? Object.values(parsed.args) : parsed,
+            argv.join(" ")
+          ).toEqual(["/dev/stdin"]);
+        }
+      }
+    }
+  });
+
+  test("every -file flag reads each stdin spelling as it reads -, and keeps what it read", () => {
+    let flags = 0;
+    for (const spec of dispatchToolSpecs) {
+      const words = commandName(spec.name).split(" ");
+      for (const flag of commandFlags(spec.name).filter((name) => name.endsWith("-file"))) {
+        flags += 1;
+        const given = (value: string) => {
+          const reads: string[] = [];
+          const parsed = parseCommand([...words, flag, value], {
+            readText: (path) => {
+              reads.push(path);
+              return HELD;
+            },
+          });
+          return { parsed, reads };
+        };
+        const dash = given("-");
+        expect(dash.reads, `${words.join(" ")} ${flag} -`).toEqual(["-"]);
+        for (const path of STDIN_SPELLINGS) {
+          const named = given(path);
+          expect(named.reads, `${words.join(" ")} ${flag} ${path}`).toEqual([path]);
+          expect(named.parsed, `${words.join(" ")} ${flag} ${path}`).toEqual(dash.parsed);
+        }
+      }
+    }
+    expect(flags).toBeGreaterThan(100);
   });
 });
 
@@ -349,7 +492,22 @@ const lookups: Record<string, unknown> = {
     artifacts: [{ id: ARTIFACT_ID, name: "spec.md", slug: "spec", kind: "doc", primary: true }],
   },
 };
-const requests: string[] = [];
+interface Recorded {
+  readonly line: string;
+  readonly fields: Readonly<Record<string, unknown>>;
+}
+function bodyFields(text: string): Record<string, unknown> {
+  if (text === "") return {};
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)
+      : { "<raw body>": text };
+  } catch {
+    return { "<raw body>": text };
+  }
+}
+const requests: Recorded[] = [];
 let serverPort = 0;
 let stopServer = (): void => {};
 beforeAll(() => {
@@ -357,8 +515,10 @@ beforeAll(() => {
     port: 0,
     fetch: async (request: Request) => {
       const url = new URL(request.url);
-      const query = [...url.searchParams.values()].join(" ");
-      requests.push(`${request.method} ${url.pathname} ${query} ${await request.text()}`);
+      requests.push({
+        line: `${request.method} ${url.pathname}`,
+        fields: { ...Object.fromEntries(url.searchParams), ...bodyFields(await request.text()) },
+      });
       if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);
       const answer = request.method === "GET" ? lookups[url.pathname] : undefined;
       if (answer !== undefined) return Response.json(answer);
@@ -410,53 +570,97 @@ async function run(argv: readonly string[], stdin?: string) {
 }
 
 describe("the command against a server that records every request", () => {
-  test("every text pair given a stdin path exits 2 before any request and names its file twin", async () => {
+  test("every text pair given a stdin path, as a separate value or after =, exits 2 before any request and names its file twin", async () => {
     const { rule } = population();
     for (const [index, pair] of rule.entries()) {
       const path = STDIN_SPELLINGS[index % STDIN_SPELLINGS.length] as string;
+      const argv =
+        index % 2 === 0
+          ? [...pair.words, pair.flag, path]
+          : [...pair.words, `${pair.flag}=${path}`];
       requests.length = 0;
-      const refused = await run([...pair.words, pair.flag, path]);
-      expect(refused.code, label(pair, path)).toBe(2);
-      expect(refused.stdout, label(pair, path)).toContain(`${pair.twin} -`);
-      expect(requests, label(pair, path)).toEqual([]);
+      const refused = await run(argv);
+      expect(refused.code, argv.join(" ")).toBe(2);
+      expect(refused.stdout, argv.join(" ")).toContain(`${pair.twin} -`);
+      expect(requests, argv.join(" ")).toEqual([]);
     }
   });
 
-  test("prose that mentions a stdin path reaches the server once in the request that carries it, and the same command with only a stdin path sends nothing", async () => {
-    for (const [target, argv] of [
+  test("prose that mentions a stdin path reaches the server once, in the field of the request that carries it, and the same command with only a stdin path sends nothing, as a separate value and after =", async () => {
+    for (const [target, field, argv] of [
       [
         "POST /api/v1/issues/INFRA-6037/asks",
+        "question",
         ["ask", "--issue", "INFRA-6037", "--question", prose, "--option", "A", "--option", "B"],
       ],
-      [`PATCH /api/v1/asks/${ASK_ID}`, ["edit-ask", "--ask", ASK_ID, "--question", prose]],
+      [
+        `PATCH /api/v1/asks/${ASK_ID}`,
+        "question",
+        ["edit-ask", "--ask", ASK_ID, "--question", prose],
+      ],
       [
         "POST /api/v1/issues/INFRA-6037/comments",
+        "body",
         ["comment", "--issue", "INFRA-6037", "--body", prose],
       ],
       [
         "POST /api/v1/issues/INFRA-6037/messages",
+        "body",
         ["message", "--issue", "INFRA-6037", "--body", prose],
       ],
-      ["GET /api/v1/search", ["search", "--query", prose]],
+      ["GET /api/v1/search", "q", ["search", "--query", prose]],
       [
         `POST /api/v1/artifacts/${ARTIFACT_ID}/approval-requests`,
+        "summary",
         ["request-approval", "--issue", "INFRA-6037", "--summary", prose],
       ],
     ] as const) {
-      requests.length = 0;
-      await run(argv);
-      expect(
-        requests
-          .filter((line) => line.includes(prose))
-          .map((line) => line.split(" ").slice(0, 2).join(" ")),
-        argv.join(" ")
-      ).toEqual([target]);
-      for (const path of STDIN_SPELLINGS) {
+      const at = argv.indexOf(prose);
+      const flag = argv[at - 1] as string;
+      const forms = [
+        (value: string) => argv.map((word) => (word === prose ? value : word)),
+        (value: string) => [...argv.slice(0, at - 1), `${flag}=${value}`, ...argv.slice(at + 1)],
+      ];
+      for (const form of forms) {
         requests.length = 0;
-        const refused = await run(argv.map((word) => (word === prose ? path : word)));
-        expect(refused.code, `${argv.join(" ")} ${path}`).toBe(2);
-        expect(requests, `${argv.join(" ")} ${path}`).toEqual([]);
+        await run(form(prose));
+        const given = form(prose).join(" ");
+        const carriers = requests.filter((request) => JSON.stringify(request).includes(prose));
+        expect(
+          carriers.map(
+            ({ line, fields }) =>
+              `${line} ${
+                Object.keys(fields)
+                  .filter((key) => fields[key] === prose)
+                  .join(",") || "?"
+              }`
+          ),
+          given
+        ).toEqual([`${target} ${field}`]);
+        for (const path of STDIN_SPELLINGS) {
+          requests.length = 0;
+          const refused = await run(form(path));
+          expect(refused.code, form(path).join(" ")).toBe(2);
+          expect(refused.stdout, form(path).join(" ")).toContain(`${flag}-file -`);
+          expect(requests, form(path).join(" ")).toEqual([]);
+        }
       }
+    }
+  });
+
+  test("a later --dry-run still refuses a comment body or a question that is only /dev/stdin, before any request", async () => {
+    for (const [argv, twin] of [
+      [["comment", "--issue", "INFRA-3469", "--body", "/dev/stdin", "--dry-run"], "--body-file -"],
+      [
+        ["ask", "--issue", "INFRA-3469", "--question", "/dev/stdin", "--dry-run"],
+        "--question-file -",
+      ],
+    ] as const) {
+      requests.length = 0;
+      const refused = await run(argv);
+      expect(refused.code, argv.join(" ")).toBe(2);
+      expect(refused.stdout, argv.join(" ")).toContain(twin);
+      expect(requests, argv.join(" ")).toEqual([]);
     }
   });
 });
