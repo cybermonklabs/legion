@@ -1263,8 +1263,8 @@ What each part is for:
   Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, with an `expirationSeconds` of 3600, and list
   the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
   `daemon/-/-` with `scoped_nats_intake: true`.
-  The kubelet replaces a token when 80 percent of its life is over, so a token that lives
-  less than 50 minutes is replaced with less than 10 minutes left, and the daemon may have to wait for the later one.
+  The kubelet replaces a token when around 80 percent of its life is over, so a token that lives
+  less than 50 minutes may be replaced with less than 10 minutes left, and the daemon may have to wait for the later one.
   The shorter a token lives, the longer that wait can be, and a hub that draws the length of each login
   can then end one before the later token comes.
   A scoped daemon reads public Dispatch events, the shared wake, its project's own public wake and
