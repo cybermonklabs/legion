@@ -119,11 +119,101 @@ func (s KeptSearch) Covers(after uint64) bool {
 // as long as a read with no deadline does. One that is lost with its connection holds the turn for that
 // time too, since the server can still be at work on it.
 func (c *Client) NextKeptOfAnyRole(ctx context.Context, seq uint64) (StoredMessage, error) {
-	try := searchReadTry
+	return c.nextStoredMessage(ctx, KeptFilter(), seq, c.keptSearchTry())
+}
+
+func (c *Client) keptSearchTry() readTry {
 	if c.keptSearch != nil {
-		try = readTry{turn: c.keptSearch}
+		return readTry{turn: c.keptSearch}
 	}
-	return c.nextStoredMessage(ctx, KeptFilter(), seq, try)
+	return searchReadTry
+}
+
+// UnreadKeptError is a search that crossed the kept messages before From, and got none from there on,
+// though the stream lists a later one. It is ErrUnreadableSubject, as the error of a search is that read
+// all it had to and could not read the newest message of its own subject. That one is no UnreadKeptError.
+type UnreadKeptError struct {
+	From uint64
+	Err  error
+}
+
+func (e *UnreadKeptError) Error() string {
+	return fmt.Sprintf("the search for a kept message stopped before %d: %v", e.From, e.Err)
+}
+
+func (e *UnreadKeptError) Unwrap() error { return e.Err }
+
+// AnswersKeptSearch reports whether the stream's leader finds a kept message of any role at or after seq,
+// with one search in its turn (NextKeptOfAnyRole). A false answer is no proof that the stream lists one.
+// It is neither logged nor counted.
+func (c *Client) AnswersKeptSearch(ctx context.Context, seq uint64) (bool, error) {
+	_, err := c.searchStored(ctx, KeptFilter(), seq, c.keptSearchTry())
+	if LeaderReturnedNoMessage(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// UnreadKeptThrough is the last sequence from which the leader answers no search for the kept messages of
+// every role, for a caller whose NextKeptOfAnyRole from `from` was ErrUnreadableSubject, and that has read
+// the kept message at end. It is from-1 where the leader answers from there again, and
+// ErrUnreadableSubject where it does not answer from end any more. It asks from further and further ahead
+// and then halves the rest, so a storage block costs two searches for each doubling of its length.
+//
+// Where a second block that the leader cannot read lies close behind the first, the readable messages
+// between the two can lie in the answer too.
+func (c *Client) UnreadKeptThrough(ctx context.Context, from, end uint64) (uint64, error) {
+	answers, err := c.AnswersKeptSearch(ctx, from)
+	if err != nil || answers {
+		return from - 1, err
+	}
+	unread, read := from, from
+	for step := uint64(1); !answers; step *= 2 {
+		if unread >= end {
+			return 0, &UnreadableSubjectError{Stream: Stream, Subject: KeptFilter()}
+		}
+		read = min(from+step, end)
+		if answers, err = c.AnswersKeptSearch(ctx, read); err != nil {
+			return 0, err
+		}
+		if !answers {
+			unread = read
+		}
+	}
+	for read-unread > 1 {
+		middle := unread + (read-unread)/2
+		answers, err := c.AnswersKeptSearch(ctx, middle)
+		switch {
+		case err != nil:
+			return 0, err
+		case answers:
+			read = middle
+		default:
+			unread = middle
+		}
+	}
+	return unread, nil
+}
+
+// KeptCount is one answer of the stream's leader: how many messages it counts on each subject of the kept
+// lanes, those that it cannot read among them, and the stream's first and last sequence.
+type KeptCount struct {
+	Subjects    map[string]uint64
+	First, Last uint64
+	Leader      StreamLeader
+}
+
+// CountKept asks the stream's leader for its KeptCount, with one STREAM.INFO. More subjects than one
+// answer lists are an error, never a shorter count.
+func (c *Client) CountKept(ctx context.Context) (KeptCount, error) {
+	info, err := c.filteredStreamInfo(ctx, KeptFilter(), 0)
+	if err != nil {
+		return KeptCount{}, err
+	}
+	if len(info.State.Subjects) != *info.Total {
+		return KeptCount{}, fmt.Errorf("bus: %s lists %d of the %d subjects it holds under %s", Stream, len(info.State.Subjects), *info.Total, KeptFilter())
+	}
+	return KeptCount{Subjects: info.State.Subjects, First: info.State.FirstSeq, Last: info.State.LastSeq, Leader: info.leader()}, nil
 }
 
 // ErrKeptSearchFar is what NextKeptMessageWithin answers in place of a search past its limit.
@@ -155,6 +245,8 @@ var ErrKeptSearchYield = errors.New("bus: the kept-message search used its share
 // Two leaders can each pass over a message that the other one reads. So an answer that lies past a
 // crossed message counts only while the leader that the search began under still leads. A search
 // that no leader answers for in time begins past after, answers what it read, and keeps no progress.
+//
+// A search that comes to a kept message which the leader cannot read, of any role, answers UnreadKeptError.
 func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint64, searched KeptSearch) (StoredMessage, KeptSearch, error) {
 	return c.NextKeptMessageWithin(ctx, subject, after, searched, math.MaxUint64, math.MaxUint64)
 }
@@ -240,6 +332,9 @@ func (c *Client) NextKeptMessageWithin(ctx context.Context, subject string, afte
 			return StoredMessage{}, searched, ErrKeptSearchYield
 		}
 		stored, err := c.NextKeptOfAnyRole(ctx, next)
+		if errors.Is(err, ErrUnreadableSubject) {
+			return StoredMessage{}, searched, &UnreadKeptError{From: next, Err: err}
+		}
 		if err == nil && !SubjectContains(subject, stored.Subject) {
 			if leader.Name != "" {
 				searched = KeptSearch{After: after, Through: stored.Sequence, Witness: witness, Leader: leader, Alone: alone, pastUnread: unread != nil}

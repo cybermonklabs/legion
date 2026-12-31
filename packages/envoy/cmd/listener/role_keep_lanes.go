@@ -378,13 +378,13 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		}
 		head, headErr = readHead()
 	}
-	if headErr != nil {
+	if headErr != nil && !head.newestUnread {
 		return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), headErr)
 	}
 	if !s.unconfirmed {
 		s.err = nil
 	}
-	if !head.left {
+	if !head.left && !head.newestUnread && len(head.cursor.Gaps) == 0 {
 		return true
 	}
 	resolve := func() (roles.Resolution, error) {
@@ -418,6 +418,12 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now, s.guard.owe)
 	s.searched = result.searched
 	failure := walkFailure(err)
+	if head.newestUnread && newestKeptUnread(failure, s.lane) {
+		if result.forwarded > 0 || result.ended > 0 {
+			s.err, s.unconfirmed = nil, false
+		}
+		return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), headErr)
+	}
 	s.err, s.unconfirmed = failure, result.unconfirmed
 	s.outcome.waiting = result.waiting
 	if failure != nil && !result.unconfirmed && handoverShutDown(ctx) {
