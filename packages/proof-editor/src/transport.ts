@@ -129,6 +129,8 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
   );
 }
 
+const SILENCE_TIMEOUT_MS = 30_000;
+const LONGEST_ANSWER_TIMEOUT_MS = 300_000;
 const HANDSHAKE_MS = 10_000;
 const LONGEST_HANDSHAKE_MS = 80_000;
 const FIRST_MESSAGE_MS = 5_000;
@@ -158,6 +160,7 @@ export function createDocumentConnection({
   let provider: HocuspocusProvider;
   let admitted: { readOnly: boolean; socket: WebSocket } | undefined;
   let readmitOnAnswer: WebSocket | undefined;
+  let answerTimeoutMs = SILENCE_TIMEOUT_MS;
   let handshakeMs = HANDSHAKE_MS;
   let silent: { opened: boolean; until: number } | undefined;
   let focusTimer: ReturnType<typeof setTimeout> | undefined;
@@ -197,7 +200,10 @@ export function createDocumentConnection({
         if (focusTimer !== undefined) {
           replaceAfter(this, FIRST_MESSAGE_MS);
         }
-        websocket.setConfiguration({ initialDelay: Math.floor(reconnectDelayMs(0)) });
+        websocket.setConfiguration({
+          initialDelay: Math.floor(reconnectDelayMs(0)),
+          messageReconnectTimeout: answerTimeoutMs,
+        });
         sync?.socketOpened();
       });
       this.addEventListener("message", () => {
@@ -236,6 +242,7 @@ export function createDocumentConnection({
   const websocket = new DocumentWebsocket({
     WebSocketPolyfill,
     connect: false,
+    messageReconnectTimeout: SILENCE_TIMEOUT_MS,
     parameters: {
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
@@ -320,8 +327,22 @@ export function createDocumentConnection({
       }
       sync?.refusalSeen(seed);
     },
+    onDisconnect: () => {
+      const { lastMessageReceived } = websocket;
+      const silent = lastMessageReceived > 0 && Date.now() - lastMessageReceived > answerTimeoutMs;
+      if (silent && !provider.isSynced) {
+        answerTimeoutMs = Math.min(2 * answerTimeoutMs, LONGEST_ANSWER_TIMEOUT_MS);
+      }
+      provider.synced = false;
+    },
     onStatus: ({ status }) => callbacks.onStatus(status === "disconnected" ? "offline" : status),
-    onSynced: notifyAdmitted,
+    onSynced: ({ state }) => {
+      if (state) {
+        answerTimeoutMs = SILENCE_TIMEOUT_MS;
+        websocket.setConfiguration({ messageReconnectTimeout: SILENCE_TIMEOUT_MS });
+      }
+      notifyAdmitted();
+    },
     preserveConnection: false,
     token: String(callbacks.schemaVersion),
     websocketProvider: websocket,
