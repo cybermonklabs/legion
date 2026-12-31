@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -90,6 +91,11 @@ type prioritiesReadServer struct {
 
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
 	t.Helper()
+	return newPrioritiesReadServerOnClock(t, database, plan, nil)
+}
+
+func newPrioritiesReadServerOnClock(t *testing.T, database *store.Store, plan prioritiesReadPlan, readClock clock.Clock) prioritiesReadServer {
+	t.Helper()
 	held := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.MaxConnLifetime, config.MaxConnIdleTime = 24*time.Hour, 24*time.Hour
@@ -97,7 +103,9 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 	})
 	trace := &testserver.SpeedTrace{}
-	handler, served, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: held, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
+	handler, served, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store: held, Tracer: trace, Identity: apitest.HeaderIdentity(database), Clock: readClock,
+	})
 	requireReadCorpusJITOff(t, served, "the one connection the reads under "+plan.called+" run on")
 	var mode string
 	if err := served.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil {

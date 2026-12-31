@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/postgres:snapshot.bzl", "postgres_fixture")  # keep
 load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
 
 # gazelle:build_tags testhooks
@@ -201,6 +202,7 @@ go_test(
         "priority_page_test.go",
         "priority_plans_test.go",
         "priority_read_corpus_test.go",
+        "priority_read_flat_cost_fixture_test.go",
         "priority_read_flat_cost_test.go",
         "priority_read_harness_test.go",
         "priority_read_tenfold_test.go",
@@ -395,6 +397,17 @@ go_test(
     ],
 )
 
+# keep
+postgres_fixture(
+    name = "flat_cost_fixture",
+    testonly = True,
+    builder = ":alone_test_inner",
+    fingerprint = "flat_cost_fingerprint.json",
+    large = "flat_cost_large.dump",
+    runner = "flat-cost-build.sh",
+    small = "flat_cost_small.dump",
+)
+
 test_parts(
     capped_parts = [
         "alone_test",
@@ -407,4 +420,19 @@ test_parts(
         "issue_list_stream_test",
         "norace_test",
     ],
+    part_inputs = {
+        "norace_test": {
+            "data": [
+                ":flat_cost_fingerprint.json",
+                ":flat_cost_large.dump",
+                ":flat_cost_small.dump",
+            ],
+            "env": {
+                "DISPATCH_FLAT_COST_FINGERPRINT": "$(rlocationpath :flat_cost_fingerprint.json)",
+                "DISPATCH_FLAT_COST_LARGE": "$(rlocationpath :flat_cost_large.dump)",
+                "DISPATCH_FLAT_COST_SMALL": "$(rlocationpath :flat_cost_small.dump)",
+            },
+            "tools": ["postgresql"],
+        },
+    },
 )

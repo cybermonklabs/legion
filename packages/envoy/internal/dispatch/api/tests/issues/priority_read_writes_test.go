@@ -68,6 +68,11 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite(t *testing.
 
 func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database *store.Store) {
 	t.Helper()
+	seedSmallPriorityWriteFixtureOnClock(t, handler, database, time.Now)
+}
+
+func seedSmallPriorityWriteFixtureOnClock(t *testing.T, handler http.Handler, database *store.Store, now func() time.Time) {
+	t.Helper()
 	apitest.CreateTestProject(t, handler, "CORE", "SIDE")
 	ids := []string{"compiler", "delivery", "editor", "runner", "storage", "retired"}
 	for _, id := range ids {
@@ -88,7 +93,7 @@ func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database 
 	}
 	apitest.SeedPriorityIssue(t, handler, "CORE", "Compiler in review", "needs_review", root, nil)
 	old := apitest.SeedPriorityIssue(t, handler, "CORE", "Compiler finished long ago", "done", root, nil)
-	ageSeededIssue(t, database, old, time.Now().Add(-9*24*time.Hour))
+	ageSeededIssue(t, database, old, now().Add(-9*24*time.Hour))
 	mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/claim", map[string]any{}, http.StatusOK)
 	mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/asks", map[string]any{"question": "Which compiler?"}, http.StatusCreated)
 	mustPriorityWrite(t, handler, http.MethodDelete, "/api/v1/priorities/retired", nil, http.StatusNoContent)

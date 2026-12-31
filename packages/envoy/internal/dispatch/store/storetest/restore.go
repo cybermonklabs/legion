@@ -100,12 +100,18 @@ func RequireClients(t testing.TB, database *store.Store) Clients {
 func (c Clients) Dump(t testing.TB, database *store.Store, excludedData ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "database.dump")
+	c.DumpTo(t, database, path, excludedData...)
+	return path
+}
+
+// DumpTo writes the database dump to a path supplied by the caller.
+func (c Clients) DumpTo(t testing.TB, database *store.Store, path string, excludedData ...string) {
+	t.Helper()
 	arguments := []string{"--format=custom", "--file=" + path}
 	for _, table := range excludedData {
 		arguments = append(arguments, "--exclude-table-data=public."+table)
 	}
 	runClient(t, c.dump, database.Pool.Config().ConnString(), arguments...)
-	return path
 }
 
 // Restore restores dump into a new database of t's (Empty) and returns its connection string.
@@ -141,7 +147,13 @@ func runClient(t testing.TB, client, databaseURL string, arguments ...string) {
 func Restore(t testing.TB, source *store.Store) *store.Store {
 	t.Helper()
 	clients := RequireClients(t, source)
-	restored, err := store.Open(context.Background(), clients.Restore(t, clients.Dump(t, source)), store.WithDecorator(defaultDecorators...))
+	return clients.OpenRestored(t, clients.Dump(t, source))
+}
+
+// OpenRestored opens a store on a fresh database restored from dump.
+func (c Clients) OpenRestored(t testing.TB, dump string) *store.Store {
+	t.Helper()
+	restored, err := store.Open(context.Background(), c.Restore(t, dump), store.WithDecorator(defaultDecorators...))
 	if err != nil {
 		t.Fatalf("open the restored database: %v", err)
 	}

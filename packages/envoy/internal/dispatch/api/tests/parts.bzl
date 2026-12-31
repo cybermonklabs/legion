@@ -519,11 +519,12 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, groups):
+def _declare(name, part, pattern, plain, long, capped, groups, inputs):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
-    data = part.data
+    data = merge_data(part.data, inputs.get("data", []))
+    env = _ENV if name == "norace_test" and "issue_list_scale" not in groups else part.env
     if own_build and data:
         # A part with its own build replaces the go_test's data.
         data = merge_data(native.existing_rule(_go_test_name() + "_inner")["data"], data)
@@ -540,22 +541,23 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         check = part.check,
         data = data or None,
         deadline = limit.deadline,
-        env = _ENV if name == "norace_test" and "issue_list_scale" not in groups else part.env,
+        env = env | inputs.get("env", {}),
         env_inherit = part.env_inherit,
         services = part.services,
         shared = not own_build,
         shared_inner = own_build,
         tags = part.tags,
-        tools = part.tools,
+        tools = part.tools + inputs.get("tools", []),
     )
 
-def test_parts(long_parts = [], capped_parts = []):
+def test_parts(long_parts = [], capped_parts = [], part_inputs = {}):
     """Declares the package's parts, after its go_test.
 
     Args:
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
+      part_inputs: additional data, env, and tools for named parts of this package.
     """
     groups = _groups()
     plain = None
@@ -566,7 +568,7 @@ def test_parts(long_parts = [], capped_parts = []):
             tests = [part.pattern]
         if not tests:
             continue
-        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups)
+        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups, part_inputs.get(name, {}))
         declared.append(name)
         if part.plain and not plain:
             plain = name

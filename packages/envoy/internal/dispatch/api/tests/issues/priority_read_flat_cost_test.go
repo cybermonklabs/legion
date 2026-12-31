@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
@@ -33,15 +34,25 @@ func requireHeavyPrioritiesFixture(t *testing.T, what string) {
 const flatCostSmallGrowth = 400
 
 // TestThePrioritiesReadCostDoesNotGrowWithTheIssues measures the shared buffers of the four route
-// forms on the small fixture the read's writers are held on (seedSmallPriorityWriteFixture), then
-// on the same database with flatCostSmallGrowth nonmember issues per issue more, none of which
-// advances a priority, over the stored membership (requireFlatCost).
+// forms on the small fixture the read's writers are held on, then after adding 400 nonmember issues
+// per issue. Bazel prepares both fixtures with the same seed and growth code used by a direct run.
 func TestThePrioritiesReadCostDoesNotGrowWithTheIssues(t *testing.T) {
 	t.Parallel()
+	if os.Getenv("DISPATCH_FLAT_COST_BUILD_FINGERPRINT") != "" {
+		buildFlatCostFixture(t)
+		return
+	}
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" || os.Getenv("DISPATCH_FLAT_COST_FINGERPRINT") != "" {
+		readRestoredFlatCostFixture(t)
+		return
+	}
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	seedSmallPriorityWriteFixture(t, handler, database)
 	database = withJITOff(t, database)
-	requireFlatCost(t, database, database, flatCostSmallGrowth)
+	requireFlatCost(t, database, nil, func(smallIssues int) *store.Store {
+		growFlatCostFixture(t, database, flatCostSmallGrowth*smallIssues)
+		return database
+	})
 }
 
 // TestThePrioritiesReadCostDoesNotGrowWithTheIssuesOfTheCorpus measures the same on the corpus of
@@ -52,20 +63,23 @@ func TestThePrioritiesReadCostDoesNotGrowWithTheIssuesOfTheCorpus(t *testing.T) 
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.Hold(t)
-	requireFlatCost(t, corpus.database, seedPrioritiesReadCorpus(t).database, 9)
+	large := seedPrioritiesReadCorpus(t).database
+	requireFlatCost(t, corpus.database, nil, func(smallIssues int) *store.Store {
+		growFlatCostFixture(t, large, 9*smallIssues)
+		return large
+	})
 }
 
-// requireFlatCost reads small, grows large by extraPerIssue nonmember issues for each issue small
-// holds, and fails where the large fixture does not hold exactly small's member pairs, where an
-// answer's bytes change, or where a form's shared buffers grow by more than 10%. Small and large may
-// be one database, read before and after it grows.
-func requireFlatCost(t *testing.T, small, large *store.Store, extraPerIssue int) {
+// requireFlatCost reads small and then the fixture large supplies for the same small issue count.
+// The large fixture must keep the same member pairs and answer bytes, with at most 10% growth in
+// each form's shared buffers.
+func requireFlatCost(t *testing.T, small *store.Store, readClock clock.Clock, largeFixture func(smallIssues int) *store.Store) {
 	t.Helper()
 	smallIssues, smallPairs := flatCostCensus(t, small)
 	vacuumFlatCostFixture(t, small)
-	before := readFlatCostState(t, small)
-	growFlatCostFixture(t, large, extraPerIssue*smallIssues)
-	for _, form := range readFlatCostState(t, large) {
+	before := readFlatCostState(t, small, readClock)
+	large := largeFixture(smallIssues)
+	for _, form := range readFlatCostState(t, large, readClock) {
 		t.Logf("c-flat-cost: before-vacuum: form=%s buffers=%.1f", form.name, form.reading.total)
 		logFlatCostHeapFetches(t, form, "before-vacuum")
 	}
@@ -78,7 +92,7 @@ func requireFlatCost(t *testing.T, small, large *store.Store, extraPerIssue int)
 	if !slices.Equal(smallPairs, largePairs) {
 		t.Error("the large fixture does not hold exactly the small fixture's member pairs")
 	}
-	after := readFlatCostState(t, large)
+	after := readFlatCostState(t, large, readClock)
 	for i, form := range before {
 		grown := after[i]
 		logFlatCostHeapFetches(t, grown, "after-vacuum")
@@ -430,9 +444,9 @@ type flatCostForm struct {
 	reading flatCostReading
 }
 
-func readFlatCostState(t *testing.T, database *store.Store) []flatCostForm {
+func readFlatCostState(t *testing.T, database *store.Store, readClock clock.Clock) []flatCostForm {
 	t.Helper()
-	served := newPrioritiesReadServer(t, database, prioritiesReadPlans[0])
+	served := newPrioritiesReadServerOnClock(t, database, prioritiesReadPlans[0], readClock)
 	out := make([]flatCostForm, len(prioritytest.RouteForms))
 	for i, form := range prioritytest.RouteForms {
 		warm, request := served.warmUncounted(t, form.Target)
