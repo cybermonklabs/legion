@@ -159,7 +159,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 			require.ErrorIs(t, err, bus.ErrSubjectExists)
 			read, err := bus.ReadSubject(rigContext(t), api, stream, key, "session-move")
 			require.NoError(t, err)
-			require.Equal(t, bus.SubjectRead{Listed: true, Seq: opened}, read)
+			require.Equal(t, bus.SubjectRead{Listed: true, Seq: opened, Value: "open"}, read)
 			revision, err := put(value)(rigContext(t), read.Seq)
 			require.NoError(t, err, "the move tool's write on the revision it read")
 			_, err = put("late")(rigContext(t), opened)

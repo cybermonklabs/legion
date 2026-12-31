@@ -33,7 +33,7 @@ runtime:
       refresh_minutes: 10       # default 10; how long between the cache's fetches from GitHub
       retain_hours: 168         # default 168; how long a cache outlives the last live record that names its repository
       resources: { cpu: 1, memory: 4Gi, ephemeral_storage: 2Gi, ephemeral_storage_request: 1Gi }   # the defaults
-      bucket: example-legion-packs                # optional, with service_account: the Cloud Storage bucket the caches keep their packs in (docs/kubernetes/the-repository-cache.md)
+      bucket: example-legion-packs                # optional with service_account: a Cloud Storage bucket name or s3://<bucket>
       service_account: legion-repository-cache   # optional, with bucket: the ServiceAccount the cache pods alone run as, never pod.service_account
     setup: [/bin/sh, -c, '<command>']   # optional: run in every role's namespace before each start of its Oh My Pi (below)
     test_postgres: true         # optional, default false: every issue pod's roles container serves its own PostgreSQL for tests (docs/kubernetes/a-test-database-in-the-pod.md)
@@ -48,6 +48,8 @@ worker_stream_port: <the port advertise_host or bind serves it on>
 daemon_url: http://<the address pods reach the daemon at>:<the daemon's own port>
 capabilities:                   # optional: the deployment capabilities decided by name, with the reason (docs/kubernetes/the-deployments-capability-report.md); a gap is reported, never refused
   decided: { secrets: "<reason>", model-fallback: "<reason>", resource-limits: "<reason>", pool-capacity: "<reason>", repository-cache-room: "<reason>" }
+caller_records:                 # optional: the project's caller record, which the model gateway reads for a call's class (Caller records, below)
+  issuer: https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>   # required: the exact iss of the pods' projected ServiceAccount tokens
 ```
 
 `kubeconfig` names the kubeconfig the runtime reaches its cluster through, and `context` the context in it.
@@ -168,11 +170,23 @@ What it never writes to or deletes: `/legion/workspaces`, `/legion/repos`, `/leg
 The trimmer writes its lines behind the prefix `architect: volume trim: ` in the `roles` container's log, every one but the lines of the stack that follow the line of a panic it recovered from, which carry `architect: ` alone: among them one at its start naming the settings in force, one per interval reading naming what it decided, and one per sweep naming the bytes it freed, or, where its last reading of the volume is above its first, the bytes the volume grew by while it ran, and why it stopped, or, for a sweep the settings stopped, that they did.
 A sweep that ends with the volume still above the low mark sends the daemon one report, unless the settings stopped it, and the daemon turns that, within the bounds below, into one `volume-near-full` notice to the nearest architect at or above the issue whose claim runs, else the tree's architect, naming sizes, each with the bytes of its files not modified for more than an hour and for more than a day.
 A sweep that reaches the low mark sends none.
-The size walk measures each directory two levels under `/legion`, each regular file beside those directories in a child of `/legion`, and, whole, each child of `/legion` that holds no directory of its own: the ones in `/legion/scratch` first, then the ones in `/legion/go`, then the rest.
-Where it measured more than fifty, it keeps the largest fifty as it goes, still in the order it measured them, and counts the rest, and the report carries those fifty and that count (`walkResult.keep`, `packages/daemon/internal/launcher/volumewalk.go`).
+The size walk measures each directory two levels under `/legion`, each regular file beside those directories in a child of `/legion`, and, whole, each child of `/legion` that holds no directory of its own.
+It measures the directories that hold what a sweep can free first (`/legion/scratch/tmp`, `/legion/go/build`, `/legion/scratch/cache` and `/legion/scratch/bun`, from `ReclaimableRoots`), and only then lists `/legion` and measures the rest in the order of their names.
+The walk has one minute.
+One of those four that first appears during the walk is measured before the rest.
+Each path gets an equal share of the time that is left: that time divided by the number of paths that are not measured whole yet, where all that `/legion` still has to be listed for count as one.
+The listing of `/legion` rests too when its share is over, and the paths that rest go on before it does.
+So time that one path does not use goes to the others.
+A path that is not measured whole when its share is over rests, and the walk goes on with the next.
+When the walk has been at every path, it goes on with the ones that rest, each where it stopped and again with equal shares, until each is whole or the minute is over: first the ones that hold what a sweep can free, and then the others.
+No more than fifty paths rest at once, and each further one is cut short at the end of its share.
+So a volume that the walk can measure in one minute is measured whole, unless more than fifty of its paths need more than their share.
+Beside a path that is too large, a path that a sweep can free can be cut short too when it needs more than about half of the minute, because the other paths get their shares first.
+A path that is cut short is told as at least the bytes counted until then, with `what was left when its time was over` as the read that the walk could not make.
+Where it measured more than fifty, it keeps the ones that a sweep can free, then the ones that were cut short, then the largest of the others as it goes, fifty in all, still in the order it measured them, and counts the rest, and the report carries those fifty and that count (`walkResult.keep`, `packages/daemon/internal/launcher/volumewalk.go`).
 Each size is the apparent size of the files under the directory it names, or of the one file it names (a file's length, whatever blocks it holds), and a file linked under more than one name is counted under each name, as bun links its install cache into a workspace's `node_modules`, so the sizes can sum past the used bytes that same notice gives (`measureTree`, `packages/daemon/internal/launcher/volumewalk.go`).
 A size the walk could read only in part, because the kernel refused a read under it or because it holds a directory more than 64 levels below it, which the walk does not open (`volumeWalkDepth`, `packages/daemon/internal/launcher/volumewalk.go`), is told as at least the bytes the walk could read, with how many reads the walk did not make there and the first of them, named by the size's path and the name not read — `<dir>/<name>` for a name in the directory, `<dir>/.../<name> (depth N)` for one N levels below it, never the path between; neither ends anything, and the walk goes on to its end.
-Only a walk its one-minute budget or the container's stop cut is told as cut, and each target a walk measured none of, and `/legion` or a child of it where the walk did not list one in full — a directory it could not open or list or a file whose lstat was refused, named with the read the kernel refused and its answer (`openat: permission denied`) and never as a size, or, of a cut walk, one the cut left unmeasured — is named as such; the trimmer's own line for that walk says the same facts.
+Only a walk that its one-minute budget or the container's stop ended before it reached every path is told as cut, and each target a walk measured none of, and `/legion` or a child of it where the walk did not list one in full — a directory it could not open or list or a file whose lstat was refused, named with the read the kernel refused and its answer (`openat: permission denied`) and never as a size, or, of a cut walk, one that it never began or a directory whose other contents it did not list — is named as such; the trimmer's own line for that walk says the same facts.
 The launcher bounds what one report carries — how many sizes, how many names it could not measure, how many refused `/proc` reads and how many recovered faults, with each path, reason and stack cut in runes — and the report and the notice say how many entries that bound left out: a directory name under `/legion/scratch` is a name a role chose, and a report over the one-mebibyte line limit is one no connection carries at all.
 The daemon holds every report to the same caps on those four lists — 50 sizes, 50 unmeasured names, 25 refused `/proc` reads and 3 faults (`VolumeReportSizes` and the three beside it, `packages/daemon/internal/shimwire/frames.go`) — and refuses a report that holds more entries in any of them, whatever sent it (`LauncherVolumeReport.Validate`).
 For each report of an issue it records whose tree is live, the daemon writes one line of its own behind the prefix `volume near full: `: one when it writes the notice and one when a bound holds it back, each naming the issue, the pod, the trimmer, the episode and the count so far; a report it drops before that, one the frame's own rule refuses or one it could not record, is a warning behind `launcher volume: ` instead.
@@ -328,7 +342,10 @@ an operator who knows the root volume raises `ephemeral_storage_request` so the 
   a `refresh_minutes` or `retain_hours` that is not a positive integer; its `resources` take a reservation's six members and nothing else;
   a `bucket` without a `service_account` or a `service_account` without a `bucket` (`runtime.kubernetes.repository_cache.bucket needs runtime.kubernetes.repository_cache.service_account: …`, and the other way round);
   either one blank (`… must not be empty`) or still holding a `${…}` placeholder (`… is an unfilled placeholder: …`);
-  a `bucket` that is not a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots, so a `gs://` address or a capital is refused (Cloud Storage refuses the rest of its naming rules when the bucket is made);
+  a `bucket` that is neither a Cloud Storage bucket name nor an `s3://<bucket>` address for a general-purpose Amazon S3 bucket.
+  Give Cloud Storage a bare bucket name.
+  The loader refuses `gs://` addresses.
+  The S3 address takes the bucket name only, without a path, query or fragment;
   a `service_account` that is no ServiceAccount's name, which Kubernetes takes only as a DNS-1123 subdomain: lowercase letters, digits, `-` and `.`, beginning and ending with a letter or a digit, in at most 253 characters, so `Legion_Cache` or `a/b` is refused (`runtime.kubernetes.repository_cache.service_account is no ServiceAccount's name: …`), and a value of a key's shape, such as `legion_cache`, is named as written (`runtime.kubernetes.repository_cache.service_account "legion_cache" is no ServiceAccount's name: …`);
   a `service_account` that is the account the issue pods run as: `pod.service_account`, or `default` while `pod.service_account` is unset (`… must differ from runtime.kubernetes.pod.service_account, the account the issue pods run as: the bucket's grant to it would reach every issue pod`);
   a `service_account` that is `pod.controller_service_account`, the account the daemon-launched controller's pod runs as (`… must differ from runtime.kubernetes.pod.controller_service_account, the account the controller's pod runs as: the bucket's grant to it would reach the controller's pod`);
@@ -353,10 +370,12 @@ an operator who knows the root volume raises `ephemeral_storage_request` so the 
   out to run none`);
 
 - a `session_store` that keeps sessions as files (`pvc`), and an omitted `session_store`, which settles to it and is the same refusal rather than a default;
-  a `session_store` other than `pvc`, `postgres` or `cloudsql-iam`;
+  an unknown `session_store`;
   `postgres` without `session_dsn_secret`, or with one that is empty or not a Secret data key (`[-._a-zA-Z0-9]+`);
   `cloudsql-iam` without `session_database`, or with one that is not a mapping, names a member but `instance`, `name`, `user`, `impersonate_service_account` and `writer_audience`, leaves one of the three required members empty or `impersonate_service_account` or `writer_audience` blank, or whose `instance` is not a connection name the Cloud SQL connector uses whole (`project:region:instance`, or `domain:project:region:instance` for a domain-scoped project, with no whitespace), whose `impersonate_service_account` is not a Google service account's email, whose `user` is not that account's IAM login (its email without `.gserviceaccount.com`), whose `writer_audience` is not a workload identity provider's full resource name (`//iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`), or that names `writer_audience` without `impersonate_service_account`, or with a value that, as it is or with an `https:` prefix, is `agent_secrets.audience`, `agent_secrets.exchange_audience` or the audience of a projected `service_account_token` of `pod.volumes`: the broker's two tokens are mounted where every role of a pod reads them, and every pod carries the operator's pod volumes, which a `volume_mounts` entry shows to every role;
-  a `session_dsn_secret` under `cloudsql-iam`; and a `session_database` under `postgres` (an inert key is refused, never ignored).
+  `rds-iam` under Agent Sandbox, even with a valid `session_database` block.
+  Both `legion config check` and `legion start` refuse it because it requires the Agent Substrate runtime with a peer-admitted session proxy.
+  The loader also refuses `session_dsn_secret` under either IAM mode and `session_database` under `postgres`.
   At boot the daemon also refuses, under `postgres`, a `session_dsn_secret` that is the providers Secret's `NATS_NKEY_SEED` and a `provider_keys` entry that reads the same key (the shim would export the URL into Oh My Pi's environment)
   — neither can arise under `cloudsql-iam`, where no pod mounts a session key
   — and, under every store, an operator's `pod.env` or `provider_keys` naming `OMP_SESSION_STORAGE` or `OMP_SESSION_SQL_DSN_FILE`, or a `provider_keys` entry named `OMP_SESSION_SQL_DSN` ([Selecting the store](selecting-the-store.md#selecting-the-store)).
@@ -639,7 +658,7 @@ The daemon checks the Dispatch consumer's position against that target before re
 If the consumer reports no work but its delivered sequence is short of the target, a leader probe can confirm that no matching message is left before the target.
 A failed probe leaves the hold in place until the consumer reaches the target or a later read confirms coverage.
 With `scoped_nats_intake`, the daemon uses probes scoped to each consumer's filter, and `legion state` can report the age of an event only while the daemon holds it.
-The daemon never asks for the stream's info, although the grant holds `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`.
+The daemon never asks for the stream's info, although the user's grant holds `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`; the grant of a `daemon/-/-` entry does not.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.
 Unset, the daemon connects with its service token when one is set (the paragraph below), else as the pane seed, and with none of them, with no credential.
@@ -683,8 +702,8 @@ The daemon's own NATS connection can present the daemon's projected ServiceAccou
 `nats_daemon_service_token_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_SERVICE_TOKEN_FILE` in the daemon's environment (its path taken as given), names the token's file, and every connect then presents user `service` with that token as its password.
 Mount it into the daemon's pod as a projected ServiceAccount token whose `audience` is the broker's `BROKER_NATS_K8S_AUDIENCE`, with an `expirationSeconds` of 3600:
 the auth service refuses a token that lives longer than an hour from its issue (`longestServiceToken`, `packages/envoy/internal/cipher/natscallout/decide.go`: a token login's hour, beside a minute of clock skew).
-The kubelet replaces a token when 80 percent of its life is over, so a token that lives less than 50 minutes is replaced with less than 10 minutes left, and the daemon waits for the later one.
-The shorter a token lives, the longer that wait, and a hub that draws the length of each login can then end one before the later token comes.
+The kubelet replaces a token when 80 percent of its life is over, so a token that lives less than 50 minutes is replaced with less than 10 minutes left, and the daemon may have to wait for the later one.
+The shorter a token lives, the longer that wait can be, and a hub that draws the length of each login can then end one before the later token comes.
 With `daemon/-/*=system:serviceaccount:<namespace>:<name>` in `BROKER_NATS_SERVICES`, the broker gives the daemon its full grant.
 For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<name>` and set `scoped_nats_intake: true` in the daemon's `legion.yaml`.
 The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
@@ -747,13 +766,13 @@ Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowled
 A daemon that has no old consumer starts them at the next message.
 Boot then updates the Dispatch filter without changing its position.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
-The grant still allows it to read the info of `ENVOY_NOTIFICATIONS`, which can disclose subject names and which the daemon never asks for, and to publish GitHub rate telemetry.
+The grant also allows the daemon to publish GitHub rate telemetry.
 Before turning private project intake on, move every daemon sharing the account off the `*` grant.
 A daemon still on `*` can read other clients' replies through `_INBOX.>`.
 The listener family retains that access until its account is separate.
 
 The broker also requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` while its auth service runs.
-Set the former to every project key on the hub and the latter to every configured listener machine id, including each listener, webhook-listener, dispatch and edge-listener service entry's id.
+Set the former to every project key on the hub and the latter to every configured listener machine id, including each listener, webhook-listener, dispatch, dispatch-listener and edge-listener service entry's id.
 Both are nonempty lists separated by spaces or commas; use `json=` followed by a JSON string array for machine ids with interior spaces or characters a service entry cannot carry.
 The project list includes each proof-frontier entry's projects.
 Missing, malformed, repeated or inconsistent entries refuse broker startup.
@@ -861,3 +880,113 @@ the check before the pane seed is written also has each daemon consume a Dispatc
 A line naming `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` is the earlier release's delete above: that user's grant lacks it, so add the delete for the project, with the denies, as above.
 `legion-pane` is never granted the daemon's subjects above.
 Reversed, a daemon holding only the `legion-pane` seed connects as `legion-pane`, and each refused subject logs the error line above (a refused consumer or subscription never delivers).
+
+## Caller records
+
+```yaml
+caller_records:                 # optional: the project's caller record, which the model gateway reads for a call's class (below)
+  issuer: https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>   # required: the exact iss of the pods' projected ServiceAccount tokens
+  kubeconfig: <optional: the kubeconfig that reaches the record's cluster, relative to legion.yaml's directory; the daemon's in-cluster credentials otherwise>
+  context: <optional, with kubeconfig: its context; required when the kubeconfig sets no current context>
+```
+
+`caller_records` is a top-level block: it names no runtime.
+With it, the daemon writes the caller record of its project.
+The model gateway reads the class of a model call from this record.
+
+The record is one ConfigMap for each project:
+
+- Name: `<project>-callers`.
+  `<project>` is the project key in lower case, as the `legion.dev/project` label of the project's Sandboxes holds it (for example, `legion-callers`).
+
+- Namespace: `model-gateway-callers`.
+
+- Labels: `model-gateway.theorem.dev/caller-record: v1` and `legion.dev/project: <project>`.
+
+- Data: exactly two keys, `callers` and `writtenAt`.
+
+The name and the namespace are fixed, because the gateway reads that object alone.
+The block has no key to change them.
+The deployment makes the object (agent-infra cluster-grants), with `callers: []` and no `writtenAt`.
+The daemon does not make the object, and it does not delete it.
+
+`callers` is a JSON array, sorted by issuer and then by UID.
+It has one entry for each caller that the daemon runs: each issue pod, each warm pod that an issue adopted, and the controller's pod.
+Each entry has these fields:
+
+- `issuer`: the `iss` of the caller's token, which is the value of `caller_records.issuer`;
+
+- `uid`: the `metadata.uid` of the pod;
+
+- `class`: `high` for the controller and for an issue that is P0 (its own priority or a parent's), and `normal` for all other issues;
+
+- `issue`: the issue key.
+  The entry of the controller has no `issue`.
+
+`writtenAt` is the time of the last write of the daemon, in RFC 3339 format and in UTC.
+
+The daemon takes the issue of a pod from the issue that the pod was started for, never from a later label of its Sandbox.
+A warm pod gets an entry only after the adoption of an issue binds that issue to the Sandbox of the pod.
+A probe pod, a repository cache pod and a warm pod that no issue adopted get no entry.
+A pod that ended or was replaced has no entry in the next write.
+The Sandbox template's gateway-class mark is still written beside the record ([The gateway-class mark](anatomy-of-a-sandbox-pod.md#the-gateway-class-mark)).
+
+The daemon writes the full record at each pass, also when no entry changed.
+A pass starts at boot, when a pod starts, is replaced or ends, when the class of an issue changes, and once each minute.
+The pass reads the object, lists the callers, reads their classes, and updates the object at the `resourceVersion` that it read.
+If the update gets a conflict, the pass starts again from a new read and a new list of the callers.
+It does not send the same object again.
+After a failed pass, the next pass starts after 5 seconds.
+Each failed pass in a sequence doubles this time, up to one minute.
+A pass that has not ended one minute after it started fails, and counts as a failed pass.
+Thus a request that hangs cannot hold back the writes for as long as the 3 minutes for which the gateway counts the record ([Removing the block, and rolling back](#removing-the-block-and-rolling-back)).
+The pass reads the callers from the runtime's watch cache.
+After a watch breaks, the cache keeps its last state until a new list returns.
+While that list runs, a pass writes that state: a caller that ended stays in the record, and a new caller has no entry until then.
+If the list or the watch call fails, the pass fails and writes nothing.
+No running caller gets a class that it should not have: each pass reads the classes from the store, and the UID of a pod that ended is not used again.
+
+The grant that the daemon needs is get and update on `configmaps`, with `resourceNames: [<project>-callers]`, in the namespace `model-gateway-callers`, in the cluster where the gateway reads the record ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
+The grant has no create, no delete, no list and no watch.
+The daemon makes these requests as its own in-cluster ServiceAccount, unless `caller_records.kubeconfig` and `caller_records.context` name another identity.
+The user of that kubeconfig must give a token, a token file or a client certificate.
+The daemon refuses a user that runs a credential command (`exec` or `auth-provider`), because client-go does not end that command when a request ends, so a pass could last longer than one minute.
+Without the object or the grant, the daemon still boots and runs its pods.
+It writes nothing, logs one warning, and tries again each minute.
+When a pass writes the record again, the daemon logs one line.
+Where `legion.yaml` sets no `caller_records` block, the daemon needs no grant, and it does not read or write the record.
+
+The loader refuses the file, and names the key, on any of these (`readCallerRecords`, `packages/daemon/internal/config/caller_records.go`):
+
+- a block with no `issuer`;
+
+- an `issuer` that is not an `https` URL with a host, or that has leading or trailing whitespace;
+
+- an `issuer` with a user, a query or a fragment;
+
+- a `context` without a `kubeconfig`;
+
+- a key that the block does not know, `namespace` included;
+
+- the block under `runtime.kubernetes` (`runtime.kubernetes.caller_records`);
+
+- a block that is not a mapping, or one that names a member two times.
+
+The daemon refuses to boot with the block when its runtime tells it no callers (`runtime: tmux`).
+At boot, the daemon makes the client of the block from `kubeconfig` and `context`, or from its in-cluster credentials.
+It refuses to boot when it cannot, for example when the `kubeconfig` file is missing.
+`legion config check` and `legion probe-boot` make the same client, and refuse the same files.
+Thus, these refusals show before you stop the daemon that runs now.
+
+### Removing the block, and rolling back
+
+The gateway counts the entries of a record only for 3 minutes after its `writtenAt`.
+Thus, when the daemon stops writing the record, its entries stop counting within 3 minutes.
+
+To remove the block, remove it from `legion.yaml` and restart the daemon.
+No other step is necessary.
+Without the block, the daemon does not read or write the record, and the gateway stops counting the record within 3 minutes.
+
+A release before this block refuses the key `caller_records`.
+Before you roll back to such a release, remove the block from `legion.yaml`.
+The record needs no step.

@@ -13,7 +13,7 @@
 -- The way back below is one transaction, so a run that fails changes nothing, and each of its
 -- statements runs again with no error. Run it with every daemon of the database stopped, in a
 -- rollback to a release that does not hold this migration, in its place among the ways back of the
--- rollback ("The ways back a rollback runs" in docs/kubernetes.md). Replace <PROJECT> with the
+-- rollback. Replace <PROJECT> with the
 -- key of each project that rolls back and run the block once per such project. The update takes
 -- the two keys off that project's queued step records and leaves other projects' rows unchanged.
 -- The delete makes the roll forward apply this no-op migration again.

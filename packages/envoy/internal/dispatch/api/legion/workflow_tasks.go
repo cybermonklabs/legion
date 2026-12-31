@@ -27,8 +27,14 @@ import (
 
 type IssueWorkflowRead struct {
 	apiMoveCore.IssueWorkflowSnapshot `dispatch:"private"`
+	Attempts                          []workflowAttemptRead  `json:"attempts" nullable:"false"`
 	People                            workflowPeopleRead     `json:"people"`
 	Asks                              []workflowIssueAskRead `json:"asks" nullable:"false"`
+}
+
+type workflowAttemptRead struct {
+	report.TaskAttempt
+	Report *apiMoveCore.RunReportRead `json:"report,omitempty"`
 }
 
 func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +60,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	project := tie.Key()
 	seen := core.ReferenceSeen(r.Context())
 	visibleTeam := func(teamProject string) bool {
-		return teamProject == answer.TaskWorkflow.Project || tie.Is(teamProject) || seen(teamProject)
+		return teamProject == answer.TaskWorkflow.Project || reader.ProvesProjectDaemon(teamProject) || seen(teamProject)
 	}
 	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, nil, visibleTeam); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -71,13 +77,23 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
+	s.holdProductionTasks(r.Context(), answer.TaskWorkflow)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
 		read := IssueWorkflowRead{
 			IssueWorkflowSnapshot: answer,
+			Attempts:              make([]workflowAttemptRead, len(answer.Attempts)),
 			People:                newWorkflowPeopleRead(answer.People, trees),
 			Asks:                  make([]workflowIssueAskRead, len(answer.Asks)),
+		}
+		for index, attempt := range answer.Attempts {
+			read.Attempts[index].TaskAttempt = attempt
+			if attempt.Report != nil {
+				shaped := &core.RunReportRead{Receipt: *attempt.Report}
+				core.ShapeHandoffBody(trees, shaped.Body, &shaped.FieldTrees)
+				read.Attempts[index].Report = shaped
+			}
 		}
 		for index, ask := range answer.Asks {
 			if wait := ask.Wait; wait != nil {
@@ -292,6 +308,10 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, *definition)
 		})
+		if err == nil && changed && workflowstore.IsGeneratedProductionTask(slot.Key) {
+			// A new grant needs a check to run. An exact retry (changed false) returns its saved grant.
+			err = s.confirmProductionTake(ctx, tx, workflow.Issue, slot.Key)
+		}
 		if err == nil && tookNativePlan {
 			if !changed {
 				return nil, false, workflowstore.ErrTaskStale
