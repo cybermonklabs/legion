@@ -151,20 +151,6 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	if facts := apitest.NewestVersionFactsOf(t, cited); facts.Number != nil || facts.At != nil || facts.Size != nil || *facts.Count != 0 {
 		t.Errorf("the citation's reference to an artifact with no version answers %v, want null, null, null and 0", cited)
 	}
-	v1 := apitest.DecodeBody[model.ArtifactReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+citation+"/references", nil, "alice"))
-	edges := 0
-	for _, edge := range v1.Outgoing {
-		if edge.Artifact == nil || edge.Artifact.ID != none {
-			continue
-		}
-		edges++
-		if len(edge.Artifact.Versions) != 1 || edge.Artifact.Versions[0].Number != 0 {
-			t.Errorf("the /api/v1 references answer the artifact with no version as %+v, want one version numbered 0", edge.Artifact.Versions)
-		}
-	}
-	if edges != 1 {
-		t.Errorf("the /api/v1 references of the citation answer %d edges to the artifact with no version, want one", edges)
-	}
 }
 
 func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {

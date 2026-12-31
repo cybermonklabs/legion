@@ -49,15 +49,15 @@ func TestEveryReadThatGivesADeletedPostsWordsAsPartOfAnotherGivesNoneOfThem(t *t
 			post.absent = true
 			return post, related(match), withdraw
 		}},
-		{"1.24 GET /api/v1/artifacts/{id}/references, a comment that cites it", func(t *testing.T, _, phrase string) (postCopies, string, func()) {
+		{"1.24 GET /api/v2/artifacts/{id}/references, a comment that cites it", func(t *testing.T, _, phrase string) (postCopies, string, func()) {
 			post, withdraw := comment(t, phrase+" is in dispatch://TEST/artifact/"+cited.Slug)
 			post.absent = true
-			return post, "/api/v1/artifacts/" + cited.ID + "/references", withdraw
+			return post, "/api/v2/artifacts/" + cited.ID + "/references", withdraw
 		}},
-		{"1.24 GET /api/v1/artifacts/{id}/references, a message that cites it", func(t *testing.T, _, phrase string) (postCopies, string, func()) {
+		{"1.24 GET /api/v2/artifacts/{id}/references, a message that cites it", func(t *testing.T, _, phrase string) (postCopies, string, func()) {
 			post, withdraw := message(t, phrase+" is in dispatch://TEST/artifact/"+cited.Slug)
 			post.absent = true
-			return post, "/api/v1/artifacts/" + cited.ID + "/references", withdraw
+			return post, "/api/v2/artifacts/" + cited.ID + "/references", withdraw
 		}},
 	}
 	for index, row := range rows {

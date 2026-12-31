@@ -29,7 +29,6 @@ func TestEveryReadOfADocumentsVersionsNamesTheAcceptedVersionAsTheDeleteRenamedI
 	_, handler, _ := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Versions an accept named", "The quick brown fox")
 	ledger := testserver.CreateProjectDocument(t, handler, "TEST", "Ledger", "# Ledger\n\nkilo lima mike\n")
-	citer := testserver.CreateProjectDocument(t, handler, "TEST", "Citer", "# Citer\n\ndispatch://TEST/artifact/"+ledger.Slug+"\n")
 	type accepted struct{ phrase, renamed string }
 	spec := accepted{"zarquonspecversion", `Accepted suggestion: "quick" → "slow"`}
 	notes := accepted{"zarquonledgerversion", `Accepted suggestion: "kilo" → "november"`}
@@ -52,7 +51,6 @@ func TestEveryReadOfADocumentsVersionsNamesTheAcceptedVersionAsTheDeleteRenamedI
 		{"6.6 GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/" + specVersion, spec},
 		{"6.6 GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}", "/api/v1/issues/" + issue.Key + "/artifacts/spec/versions/" + specVersion, spec},
 		{"6.6 GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}", "/api/v1/projects/TEST/artifacts/" + ledger.Slug + "/versions/" + ledgerVersion, notes},
-		{"6.7 GET /api/v1/artifacts/{id}/references, a cited document's versions", "/api/v1/artifacts/" + citer.ID + "/references", notes},
 	}
 	for _, row := range rows {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, row.path, nil, "alice")

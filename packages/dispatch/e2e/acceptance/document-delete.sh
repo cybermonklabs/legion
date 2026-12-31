@@ -901,14 +901,11 @@ walk() {
   if [[ "$owner" == project:* ]]; then
     route "GET $by_slug/{slug}/summary" agent GET "$by_slug/$slug/summary"
   fi
-  route "POST $by_slug/{slug}/edits" agent POST "$by_slug/$slug/edits" "$edit_body"
-  route "POST $by_slug/{slug}/versions" agent POST "$by_slug/$slug/versions" "$version_body"
   route "GET /api/v1/artifacts/{id}" agent GET "/api/v1/artifacts/$id"
   route "POST /api/v1/artifacts/{id}/approval-requests" agent POST "/api/v1/artifacts/$id/approval-requests" \
     "$(jq -cn --argjson w "$w" '{actor: $w, summary: "Approve the walk."}')"
   route "POST /api/v1/artifacts/{id}/asks" agent POST "/api/v1/artifacts/$id/asks" "$ask_body"
   route "GET /api/v1/artifacts/{id}/blocks" agent GET "/api/v1/artifacts/$id/blocks"
-  route "GET /api/v1/artifacts/{id}/blocks/{block_id}" agent GET "/api/v1/artifacts/$id/blocks/$block"
   route "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep" person POST "/api/v1/artifacts/$id/blocks/$block/keep" \
     '{"text_sha256": "0000000000000000000000000000000000000000000000000000000000000000"}'
   route "GET /api/v1/artifacts/{id}/changes" agent GET "/api/v1/artifacts/$id/changes?from=1&to=2"
@@ -1125,10 +1122,10 @@ references_mark() {
       "$(jq -cn --arg k "$by_kind" --arg i "$by_id" '[$k, $i, "string", true]')" --arg l "$link_ref" \
       '[(.node // .items[0].node // {}) as $n | $n.deleted_by.kind, $n.deleted_by.id, ($n.deleted_at | type),
         ([.. | objects | .document? | strings] | any(. == $l))]'
-    get "/api/$v/block-links?from=$(q "$link_ref")&to=$(q "$2")"
-    want_status 200 "$row" "GET /api/$v/block-links from the link to the marked document answers (Live)"
-    pass "$row" "GET /api/$v/block-links from the link to the marked document answers 200 (Live)"
   done
+  get "/api/v2/block-links?from=$(q "$link_ref")&to=$(q "$2")"
+  want_status 200 "$row" "GET /api/v2/block-links from the link to the marked document answers (Live)"
+  pass "$row" "GET /api/v2/block-links from the link to the marked document answers 200 (Live)"
 }
 
 marks_leave_out() {

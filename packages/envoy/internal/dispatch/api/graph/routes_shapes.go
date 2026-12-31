@@ -27,11 +27,6 @@ type referenceQuestionsQuery struct {
 	ID   string `query:"id"`
 }
 
-type blockLinksQuery struct {
-	From string `query:"from"`
-	To   string `query:"to"`
-}
-
 type nearCopyChecksQuery struct {
 	Project string `query:"project"`
 	From    string `query:"from"`

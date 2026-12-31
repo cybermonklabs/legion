@@ -211,7 +211,7 @@ var graphDocumentReads = []string{
 	"/api/v2/references?from={block}",
 	"/api/v1/reference-targets?ref={document}&ref={block}&ref={spec}",
 	"/api/v2/reference-targets?ref={document}&ref={block}",
-	"/api/v1/block-links?from={document}&to={spec}",
+	"/api/v2/block-links?from={document}&to={spec}",
 	"/api/v2/block-links?from={spec}&to={document}",
 	"/api/v1/references/questions?kind=artifact&id={id}",
 	"/api/v1/references/questions?kind=comment&id={comment}",
@@ -537,7 +537,6 @@ func TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *test
 			method, pattern string
 			body            any
 		}{
-			{http.MethodGet, "/api/v1/artifacts/{id}/blocks/" + blockPrefix, nil},
 			{http.MethodGet, "/api/v2/artifacts/{id}/blocks/" + blockPrefix, nil},
 			{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", nil},
 			{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", map[string]string{"text_sha256": "0000"}},

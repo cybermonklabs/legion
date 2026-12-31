@@ -199,9 +199,11 @@ func TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize(t *testin
 	}
 	apitest.RequireSize(t, "the reference closure", closure.Members[0].Artifact.Versions[0], len(cited))
 
-	outgoing := apitest.DecodeBody[model.ArtifactReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+source.PrimaryArtifactID+"/references", nil, "alice"))
-	if len(outgoing.Outgoing) != 1 || outgoing.Outgoing[0].Artifact == nil || len(outgoing.Outgoing[0].Artifact.Versions) != 1 {
-		t.Fatalf("the citing spec's outgoing references = %+v, want the cited spec with its one version", outgoing)
+	outgoing := apitest.EveryRow[struct {
+		Artifact *core.ArtifactV2ForTest `json:"artifact"`
+	}](t, handler, "/api/v2/artifacts/"+source.PrimaryArtifactID+"/references?direction=out", "alice")
+	if len(outgoing) != 1 || outgoing[0].Artifact == nil || outgoing[0].Artifact.VersionCount != 1 ||
+		outgoing[0].Artifact.LatestVersionSize == nil || *outgoing[0].Artifact.LatestVersionSize != len(cited) {
+		t.Fatalf("the citing spec's outgoing references = %s, want the cited spec with its one version of %d bytes", apitest.AsJSON(t, outgoing), len(cited))
 	}
-	apitest.RequireSize(t, "the outgoing references", outgoing.Outgoing[0].Artifact.Versions[0], len(cited))
 }

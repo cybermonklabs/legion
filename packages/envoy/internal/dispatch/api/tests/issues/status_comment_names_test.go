@@ -110,7 +110,6 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 				{"/api/v2/reference-targets?" + targets.Encode(), slices.Concat(comments, blocks)},
 				{"/api/v1/issues/" + visible + "/references", comments},
 				{"/api/v2/issues/" + visible + "/references?relation=linked_from", nil},
-				{"/api/v1/artifacts/" + document + "/references", comments},
 				{"/api/v2/artifacts/" + document + "/references", comments},
 				{"/api/v1/references?to=" + url.QueryEscape("dispatch://"+visible), nil},
 			} {

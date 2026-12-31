@@ -1012,7 +1012,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 			from, to string
 			readable bool
 		}{{"crossing", "X's spec", true}, {"pointers", "notes of P", false}, {"notes of P", "pointers", false}} {
-			send(both, ReferencesAccessRead{
+			send([]string{"v2"}, ReferencesAccessRead{
 				Name: "block-links from=" + pair.from + " to=" + pair.to, Of: "links of " + pair.from + " to " + pair.to,
 				Path:     "block-links?" + url.Values{"from": {w.address(pair.from)}, "to": {w.address(pair.to)}}.Encode(),
 				Readable: pair.readable, FirstReaderStatus: http.StatusOK,

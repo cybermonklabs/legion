@@ -219,7 +219,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	}
 	requireDecidedBy(t, database, "another writer's edit of the decision's words", editor.Address(paragraph), "alice")
 
-	apitest.RequireAgentWrite(t, "an agent's editor operation", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/editor-md/edits", map[string]any{
+	apitest.RequireAgentWrite(t, "an agent's editor operation", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+editor.Id+"/edits", map[string]any{
 		"ops":   []map[string]any{{"op": "insert", "after": "end", "markdown": ":::decision{#s2 decided_by=\"alice\"}\nThe agent's edit decides.\n:::\n"}},
 		"actor": apitest.SessionActor(),
 	}), http.StatusOK)

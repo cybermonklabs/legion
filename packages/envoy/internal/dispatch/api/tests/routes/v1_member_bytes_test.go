@@ -297,7 +297,6 @@ func v1MemberReadOperations() []string {
 		"GET /api/v1/artifacts/{id}/comments",
 		"GET /api/v1/artifacts/{id}/events",
 		"GET /api/v1/asks/{id}",
-		"GET /api/v1/block-links",
 		"GET /api/v1/broadcasts/{id}",
 		"GET /api/v1/comments/{id}",
 		"GET /api/v1/comments/{id}/blocks",
@@ -752,11 +751,6 @@ func v1MemberSeedPrefixes(t *testing.T, f *v1MemberFixture) {
 			insert into artifact_versions (artifact_id, number, markdown)
 			values ($1::uuid, 1, $2)
 		`, document, fmt.Sprintf("# Prefix document %d\n", nth))
-		apitest.SeedExec(t, f.database, "an ambiguous document block", `
-			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			select id, $2, ref_key || '#' || $2, 'paragraph', '', $3, 1, now()
-			from artifacts where id = $1::uuid
-		`, f.projectDocument, fmt.Sprintf("ab7292f0%d", nth), fmt.Sprintf("Block candidate %d.", nth))
 	}
 }
 
@@ -781,8 +775,6 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 		{name: "artifact-comments", operation: "GET /api/v1/artifacts/{id}/comments", target: artifact + "/comments"},
 		{name: "artifact-events", operation: "GET /api/v1/artifacts/{id}/events", target: artifact + "/events?limit=200", events: true},
 		{name: "ask", operation: "GET /api/v1/asks/{id}", target: "/api/v1/asks/" + f.ask},
-		{name: "block-links", operation: "GET /api/v1/block-links",
-			target: "/api/v1/block-links?" + url.Values{"from": {graphRef}, "to": {specRef}}.Encode()},
 		{name: "broadcast", operation: "GET /api/v1/broadcasts/{id}", target: "/api/v1/broadcasts/" + f.broadcast},
 		{name: "comment", operation: "GET /api/v1/comments/{id}", target: "/api/v1/comments/" + f.comment},
 		{name: "comment-blocks", operation: "GET /api/v1/comments/{id}/blocks", target: "/api/v1/comments/" + f.comment + "/blocks"},
@@ -808,7 +800,6 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 		{name: "ambiguous-ask", operation: "GET /api/v1/asks/{id}", target: "/api/v1/asks/a7292001", status: http.StatusConflict, ambiguousKind: "ask"},
 		{name: "ambiguous-comment", operation: "GET /api/v1/comments/{id}", target: "/api/v1/comments/c7292001", status: http.StatusConflict, ambiguousKind: "comment"},
 		{name: "ambiguous-message", operation: "GET /api/v1/messages/{id}", target: "/api/v1/messages/d7292001", status: http.StatusConflict, ambiguousKind: "message"},
-		{name: "ambiguous-block", operation: "GET /api/v1/artifacts/{id}/blocks/{block_id}", target: artifact + "/blocks/ab7292f0", status: http.StatusConflict, ambiguousKind: "block"},
 		{name: "ambiguous-question-source", operation: "GET /api/v1/references/questions", target: "/api/v1/references/questions?kind=comment&id=c7292001", status: http.StatusConflict, ambiguousKind: "comment"},
 		{name: "references-issue-parent", operation: "GET /api/v1/references", target: refs(specRef)},
 		{name: "references-session-parent", operation: "GET /api/v1/references", target: refs("dispatch://agent/" + v1MemberSession + "/artifact/member-photo-png")},
@@ -864,8 +855,8 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 			driven[read.operation] = true
 		}
 	}
-	if len(driven) != 27 || conflicts != 6 {
-		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 27 and 6", len(driven), conflicts)
+	if len(driven) != 26 || conflicts != 5 {
+		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 26 and 5", len(driven), conflicts)
 	}
 	for _, operation := range v1MemberReadOperations() {
 		if !driven[operation] {
@@ -898,7 +889,7 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 	for _, write := range f.writes {
 		t.Run(write.name, func(t *testing.T) { keep(t, write, false) })
 	}
-	graphKinds := map[string]map[string]bool{"block-links": {}, "references": {}}
+	graphKinds := map[string]map[string]bool{"references": {}}
 	for _, read := range reads {
 		for _, trees := range []bool{false, true} {
 			name := "read-" + read.name
@@ -926,8 +917,6 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 					v1MemberRequireCandidates(t, read.ambiguousKind, strict, raw)
 				}
 				switch read.name {
-				case "block-links":
-					v1MemberRequireBlockLinks(t, f, strict, raw, graphKinds["block-links"])
 				case "comment-blocks":
 					v1MemberRequireItem(t, f, "comment", f.comment, strict, raw)
 				case "message-blocks":
@@ -945,7 +934,6 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 	}
 	t.Run("graph-surface-coverage", func(t *testing.T) {
 		for surface, expected := range map[string][]string{
-			"block-links": {"node:artifact", "node:block", "node:ask", "parent:issue", "parent:artifact"},
 			"references": {"node:artifact", "node:block", "node:ask", "node:component", "parent:issue",
 				"parent:session", "parent:component", "parent:artifact", "parent:block"},
 		} {
@@ -1163,57 +1151,6 @@ func v1MemberRequireProposed(t *testing.T, f *v1MemberFixture, strict bool, raw 
 	parent := answer.Nodes[0].Node.Parent
 	if want := v1MemberNodeDocument(f, "issue", f.issue); strict && string(parent.QuestionDocument) != want {
 		t.Fatalf("the proposed ask's issue has %s %q; want %s: %s", v1MemberQuestion, string(parent.QuestionDocument), want, raw)
-	}
-}
-
-func v1MemberRequireBlockLinks(t *testing.T, f *v1MemberFixture, strict bool, raw []byte, seen map[string]bool) {
-	t.Helper()
-	v1MemberGraphKinds(t, raw, seen)
-	var answer struct {
-		From  json.RawMessage `json:"from"`
-		To    json.RawMessage `json:"to"`
-		Links []struct {
-			From json.RawMessage `json:"from"`
-			To   json.RawMessage `json:"to"`
-		} `json:"links"`
-	}
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		t.Fatal(err)
-	}
-	v1MemberRequireNode(t, f, answer.From, "artifact", f.graphDocument, "issue", f.issue, strict)
-	v1MemberRequireNode(t, f, answer.To, "artifact", f.spec, "issue", f.issue, strict)
-	if len(answer.Links) != 2 {
-		t.Fatalf("block-links holds %d links, want the block and moved-target ask: %s", len(answer.Links), raw)
-	}
-	reachedBlock, reachedAsk := false, false
-	for _, link := range answer.Links {
-		var from struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(link.From, &from); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.HasPrefix(from.ID, f.issue+"/"+f.graphSlug+"#") {
-			t.Fatalf("block-links source is not a block of the graph document: %s", link.From)
-		}
-		v1MemberRequireNode(t, f, link.From, "block", from.ID, "artifact", f.graphDocument, strict)
-		var to struct{ Kind, ID string }
-		if err := json.Unmarshal(link.To, &to); err != nil {
-			t.Fatal(err)
-		}
-		switch to.Kind {
-		case "block":
-			v1MemberRequireNode(t, f, link.To, "block", f.issue+"/spec#kept", "artifact", f.spec, strict)
-			reachedBlock = true
-		case "ask":
-			v1MemberRequireNode(t, f, link.To, "ask", f.blockAsk, "artifact", f.spec, strict)
-			reachedAsk = true
-		default:
-			t.Fatalf("unexpected block-links target: %s", link.To)
-		}
-	}
-	if !reachedBlock || !reachedAsk {
-		t.Fatalf("block-links omits its block or moved-target ask: %s", raw)
 	}
 }
 

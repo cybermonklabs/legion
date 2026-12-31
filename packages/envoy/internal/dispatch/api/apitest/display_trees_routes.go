@@ -202,7 +202,7 @@ const (
 		"where the ask reads a person is shown read it (asks.Reads.Queue), " +
 		"/api/v2's decisions read among them"
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
-		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
+		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.OutgoingRows and loadArtifactsByRefKey), " +
 		"which read no approval, and a markdown and its asks are include=text's (artifactRowsV2)"
 	noSnippetAcrossProjects = "other_projects holds the answered questions of the other projects alone " +
 		"(relatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
@@ -319,7 +319,6 @@ var NoTextAtPath = map[string]map[string]string{
 		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
 		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
 	},
-	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
 	"GET /api/v2/artifacts/{id}/references": {
 		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
 		"items.[].artifact.markdown":         noTextOnACitedDocument,

@@ -266,7 +266,7 @@ func testABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType(t *testing.T) {
 			t.Fatalf("%s: the spec's links at r1 = %d, want %d", stage, atR1, want)
 		}
 		if target != "" {
-			outgoing := apitest.DecodeBody[model.ArtifactReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+checks+"/references", nil, "alice")).Outgoing
+			outgoing := apitest.EveryRow[model.OutgoingReference](t, handler, "/api/v2/artifacts/"+checks+"/references?direction=out", "alice")
 			if len(outgoing) != 1 || outgoing[0].Kind != "block" || outgoing[0].ToID != r1Node {
 				t.Fatalf("%s: checks.md's outgoing references = %#v, want r1", stage, outgoing)
 			}

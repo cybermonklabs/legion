@@ -1,6 +1,16 @@
 kind: Removed
 body: |-
-  `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` is removed, and no route of `/api/v2` replaces it: a call of it answers `410 API_V1_ENDED`. The going catalogue no longer names `dispatch_premortem_convert` among the tools it leaves out. An operator converts a pre-mortem document with the server's own subcommand, `envoy-dispatch premortem-convert`, which stays as it was.
+  Eight document routes of `/api/v1` are removed, and a call of one answers `410 API_V1_ENDED`. Seven have a route of `/api/v2` that does the same work:
+
+  - `GET /api/v1/artifacts/{id}/blocks/{block_id}`: `GET /api/v2/artifacts/{id}/blocks/{block_id}`.
+  - `GET /api/v1/block-links`: `GET /api/v2/block-links`, which pages its links as `items`.
+  - `GET /api/v1/artifacts/{id}/references`: `GET /api/v2/artifacts/{id}/references`, which pages one direction as `items`: `direction=in`, the default, for the items that cite the document, and `direction=out` for the items that it cites. A cited document's row carries `version_count` and `latest_version` and not its `versions`.
+  - `POST /api/v1/issues/{key}/artifacts/{slug}/edits` and `POST /api/v1/projects/{key}/artifacts/{slug}/edits`: `POST /api/v2/artifacts/{id}/edits`.
+  - `POST /api/v1/issues/{key}/artifacts/{slug}/versions` and `POST /api/v1/projects/{key}/artifacts/{slug}/versions`: `POST /api/v2/artifacts/{id}/versions`.
+
+  A caller that knows a document by its slug reads its id from `GET /api/v2/issues/{key}/artifacts?slug=` or `GET /api/v2/projects/{key}/artifacts?slug=`. The going catalogue of `/api/v1` names `dispatch_doc_edit` by the document's id alone.
+
+  No route of `/api/v2` replaces the eighth, `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert`. The going catalogue no longer names `dispatch_premortem_convert` among the tools it leaves out. An operator converts a pre-mortem document with the server's own subcommand, `envoy-dispatch premortem-convert`, which stays as it was.
 time: 2026-12-31T05:05:00Z
 custom:
   Issue: INFRA-10464
