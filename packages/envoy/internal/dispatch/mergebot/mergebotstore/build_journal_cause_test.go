@@ -160,3 +160,49 @@ func TestALegacyBuildRowWithAWriterStillReads(t *testing.T) {
 		t.Fatalf("RecordBuildCause after legacy rows = %+v, %v; want the legacy cause", got, err)
 	}
 }
+
+// TestAGroupMainFailureIsOwedOnceForTheFirstCauseAfterTheFirstResult: a push's journal can hold two
+// failed results and two causes from before results were recorded once. A landed group owes the
+// main failure of the first cause recorded after the push's first result, and owes it once.
+func TestAGroupMainFailureIsOwedOnceForTheFirstCauseAfterTheFirstResult(t *testing.T) {
+	t.Parallel()
+	s, p := openStore(t)
+	ctx := t.Context()
+	g := pushedBuildStaging(t, s, "acme/widgets", true)
+	ref := mergebot.BuildRunRef{Staging: g.ID, Push: 2}
+	result := mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Kind: mergebot.BuildResult, Result: "failed", Bound: true}
+	causeOf := func(label string) mergebot.BuildEvent {
+		return mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Kind: mergebot.BuildEvidence,
+			Cause: &mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: label}}}}
+	}
+	for _, e := range []mergebot.BuildEvent{result, result, causeOf("//pkg:first_test"), causeOf("//pkg:later_test")} {
+		if err := s.AppendBuildEvent(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := s.EndStaging(ctx, g.Repo, g.ID, ref.Push, 0, mergebot.StagingLands, nil, nil, mergebot.ModeLand); !ok || err != nil {
+		t.Fatalf("EndStaging = %t, %v", ok, err)
+	}
+	id, err := s.IntendMerge(ctx, g.Repo, g.ID, g.Members, g.BaseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PostedSuccess(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmMerge(ctx, id, buildLandingLayers(), false); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.FinishLanding(ctx, g.Repo, g.ID); !ok || err != nil {
+		t.Fatalf("FinishLanding = %t, %v", ok, err)
+	}
+	var firstCause int64
+	if err := p.QueryRow(ctx, `select min(id) from merge_bot_build_journal
+		where repo=$1 and staging=$2 and push=$3 and kind='evidence' and payload ? 'Cause'`, g.Repo, g.ID, ref.Push).Scan(&firstCause); err != nil {
+		t.Fatal(err)
+	}
+	batches, err := s.PendingMainFailureRecords(ctx, g.Repo, 0, 5)
+	if err != nil || len(batches) != 1 || batches[0].ID != firstCause || batches[0].Run != ref || batches[0].Main {
+		t.Fatalf("PendingMainFailureRecords = %+v, %v; want one group failure, of the first cause (journal row %d)", batches, err, firstCause)
+	}
+}

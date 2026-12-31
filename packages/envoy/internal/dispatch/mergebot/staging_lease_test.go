@@ -3,15 +3,18 @@ package mergebot_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -414,5 +417,79 @@ func TestABotWithoutAStagingLeaseSaysSoOnce(t *testing.T) {
 	}
 	if said != 1 {
 		t.Fatalf("two steps without a staging lease logged it %d times, want once; the bot logged:\n%s", said, old.logs.String())
+	}
+}
+
+type pushFenceProbe struct {
+	*mergebotstore.Store
+	intended func()
+}
+
+func (p pushFenceProbe) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push mergebot.StagingPush) (bool, error) {
+	ok, err := p.Store.IntendPush(ctx, repo, id, after, expectRun, push)
+	if ok && err == nil {
+		p.intended()
+	}
+	return ok, err
+}
+
+// TestAStagingStepSendsNoPushOnceALaterHolderTookItsLease: a step records its intent to push a
+// staging ref, and checks its fence just before it sends the push. Where a later holder advanced
+// the staging lease's generation in between, the step sends no push and its pass logs that a later
+// holder ended it. The control, with no advance, sends the push.
+func TestAStagingStepSendsNoPushOnceALaterHolderTookItsLease(t *testing.T) {
+	t.Parallel()
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("moved=%t", moved), func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			ctx := t.Context()
+			callers, err := r.p.Leases()
+			if err != nil {
+				t.Fatal(err)
+			}
+			leases, err := callers.For("merge bot staging")
+			if err != nil {
+				t.Fatal(err)
+			}
+			logs := &logtest.Buffer{}
+			intended := func() {
+				if moved {
+					if _, err := duty.AdvanceGeneration(ctx, r.p, stagingLease); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			b := &mergebot.Bot{
+				Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: r.s,
+				Stagings:      pushFenceProbe{Store: r.s, intended: intended},
+				StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Rules: judgedRules{r},
+				Intervals: mergebot.Intervals{Staging: time.Hour}, StagingLeases: leases,
+				Log: slog.New(slog.NewJSONHandler(logs, nil)),
+			}
+			r.evaluate(t, b)
+			b.OnPass(ctx, stagingRepo)
+			b.Step(ctx)
+			if pushes := r.first(t).Pushes; len(pushes) != 1 {
+				t.Fatalf("the step recorded pushes %+v, want its one intended push; the bot logged:\n%s", pushes, logs.String())
+			}
+			r.builder.mu.Lock()
+			var sent int
+			for _, req := range r.builder.sent {
+				if req.Push {
+					sent++
+				}
+			}
+			r.builder.mu.Unlock()
+			ended := stagingProcess{name: "the step", bot: b, logs: logs}.logged(t,
+				"dispatch duty: leased pass ended by a later holder of its lease or of a lease it ran inside; its period is left unserved")
+			switch {
+			case moved && (sent != 0 || !ended):
+				t.Fatalf("after a later holder took %s, the step sent %d pushes and logged a later holder's end %t; want none and true; the bot logged:\n%s",
+					stagingLease, sent, ended, logs.String())
+			case !moved && sent != 1:
+				t.Fatalf("control: the step sent %d pushes under its own lease, want 1; the bot logged:\n%s", sent, logs.String())
+			}
+		})
 	}
 }
