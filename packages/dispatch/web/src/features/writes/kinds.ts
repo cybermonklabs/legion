@@ -8,6 +8,7 @@ import "../inbox/unfollow-write";
 import "../issue/issue-field-writes";
 import "../issue/pin-write";
 import "../issue/unsubscribe-write";
+import "../margin/comment-action-write";
 import "../priorities/priority-writes";
 import "../project/issues-table-recovery";
 import "../threads/thread-message-write";

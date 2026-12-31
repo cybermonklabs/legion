@@ -13,6 +13,7 @@ import type { ReadHold } from "../../api/query-client";
 import type { Comment } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { stoppedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { commentActionWrite, decidedRefusals } from "./comment-action-write";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
@@ -27,8 +28,6 @@ export interface CommentActionFailure {
   retryable: boolean;
   decided?: true;
 }
-
-const decidedRefusals = new Set(["ALREADY_ACTIONED"]);
 
 const permanentRefusals = new Set(["INVALID_ASK_BLOCK", "INVALID_MARKDOWN", "INVALID_OP"]);
 
@@ -118,7 +117,8 @@ export function useCommentActionQueue<TContext = undefined>({
   const addNotice = (notice: CommentActionFailure) =>
     setNotices((shown) => new Map(shown).set(notice.id, notice));
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
-  const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
+  const action = useKeyedWrite<unknown, CommentActionInput, TContext, CommentAction>({
+    ...commentActionWrite,
     inline: true,
     issue,
     label: ({ kind }) => ACTION_LABELS[kind],
