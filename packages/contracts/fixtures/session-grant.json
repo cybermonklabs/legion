@@ -6,6 +6,7 @@
   ],
   "subscribe": [
     "notifications.envoy.deliver.ses_fixture_placeholder",
-    "agentstream.ses_fixture_placeholder.control"
+    "agentstream.ses_fixture_placeholder.control",
+    "envoy.task.v1.ses_fixture_placeholder"
   ]
 }
