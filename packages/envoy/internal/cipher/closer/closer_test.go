@@ -27,8 +27,21 @@ const (
 )
 
 type cuts struct {
-	mu   sync.Mutex
-	seen []Cut
+	mu       sync.Mutex
+	seen     []Cut
+	signedIn []string
+}
+
+func (c *cuts) keep(server string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.signedIn = append(c.signedIn, server)
+}
+
+func (c *cuts) kept() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.signedIn)
 }
 
 func (c *cuts) add(cut Cut) {
@@ -58,7 +71,7 @@ func (c *cuts) of(t testing.TB, server string, connection uint64) Cut {
 func startCloser(t *testing.T, h *hub, d *door, on clock.Clock, servers []string, services ...string) (*Closer, *cuts) {
 	t.Helper()
 	seen := &cuts{}
-	c, err := New(Options{URL: d.url, Login: append(h.cutLogin(), nats.Timeout(testwait.Margin())), Servers: servers, Services: services, Clock: on, SignedIn: func(string) {}, Cut: seen.add})
+	c, err := New(Options{URL: d.url, Login: append(h.cutLogin(), nats.Timeout(testwait.Margin())), Servers: servers, Services: services, Clock: on, SignedIn: seen.keep, Cut: seen.add})
 	require.NoError(t, err)
 	run(t, c)
 	return c, seen
@@ -308,6 +321,19 @@ func (s *stepped) awaitPause(t *testing.T, pause time.Duration) {
 	s.fake.AwaitArmedAt(t, fmt.Sprintf("the pause of %s of the dials", pause), s.fake.Now().Add(pause))
 }
 
+func (s *stepped) pause(t *testing.T) time.Duration {
+	t.Helper()
+	var pause time.Duration
+	s.fake.AwaitArmedWhere(t, "the pause of the dials", func(armed []time.Time) bool {
+		if len(armed) != 1 {
+			return false
+		}
+		pause = armed[0].Sub(s.fake.Now())
+		return true
+	})
+	return pause
+}
+
 func (s *stepped) look(t *testing.T, row Row, during func(), seconds ...[2]int) Report {
 	t.Helper()
 	return s.inquire(t, []Row{row}, nil, during, seconds...)
@@ -436,9 +462,15 @@ func TestTheCloserDialsUntilItHoldsEachServerAndWorksWithWhatItHas(t *testing.T)
 	report = s.look(t, Row{Label: endedPath, Age: past}, nil, [2]int{4, 0})
 	require.Equal(t, []State{Finished}, report.States)
 	require.Equal(t, tries, d.dialled(), "the closer dialled on in its pause")
+	require.Equal(t, []string{"n1", "n2"}, s.seen.kept(), "the sign-ins that are told of")
+
+	d.land(func(int) string { return "n2" })
+	s.connectionTo("n1").Close()
+	s.passWait(t)
+	require.Equal(t, redialWait, s.pause(t), "the pause after a loss that ended the longest one")
 
 	d.land(eachTwice(h))
-	s.fake.Advance(redialPause)
+	s.fake.Advance(redialWait)
 	awaitHeld(t, s.Closer)
 	oneEach("n1", "n2", "n3")
 
@@ -453,6 +485,32 @@ func TestTheCloserDialsUntilItHoldsEachServerAndWorksWithWhatItHas(t *testing.T)
 	awaitHeld(t, s.Closer, "n3")
 	s.passWait(t)
 	s.awaitPause(t, shorterPauses[0])
+}
+
+func TestAnEndedConnectionIsGoneWithinTenSecondsOfTheHubsReturn(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	d := startDoor(t, h, func(int) string { return "" })
+	fake := clocktest.New(time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC))
+	c, seen := startCloser(t, h, d, fake, h.names)
+	s := &stepped{Closer: c, fake: fake, door: d, seen: seen}
+	for range len(shorterPauses) + 1 {
+		s.passWait(t)
+		fake.Advance(s.pause(t))
+	}
+	fake.AwaitArmedAt(t, "the last tries before the hub is back to fail", fake.Now().Add(redialWait))
+	back := fake.Now()
+	d.land(eachTwice(h))
+	session := h.connect(t, "n3", login{name: "session/one", labels: []string{endedPath}})
+	s.passWait(t)
+	fake.Advance(s.pause(t))
+	awaitHeld(t, c)
+	const untilTheNextLook, hangingDial, dial = 2 * time.Second, nats.DefaultTimeout, nats.DefaultTimeout
+	require.LessOrEqual(t, fake.Now().Sub(back)+hangingDial+dial+untilTheNextLook, 10*time.Second, "the hub's return until the look that cuts")
+
+	s.passWait(t)
+	s.look(t, Row{Label: endedPath, Age: 0}, nil, [2]int{3, 0})
+	session.awaitCut(t)
 }
 
 func (s *stepped) connectionTo(server string) *nats.Conn {
