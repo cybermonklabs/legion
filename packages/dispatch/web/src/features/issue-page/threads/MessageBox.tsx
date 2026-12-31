@@ -161,7 +161,7 @@ export function MessageBox({
             value={body}
           />
         </div>
-        <div className={pageComposer.controls}>
+        <div className={`${pageComposer.controls} min-h-7`}>
           <button
             className={`${pageSend} refused:opacity-50`}
             {...heldOrDisabled(held, empty || address === undefined)}
