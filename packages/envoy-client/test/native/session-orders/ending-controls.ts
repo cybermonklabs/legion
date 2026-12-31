@@ -12,8 +12,8 @@ export const ENDING_CONTROLS: readonly Control[] = [
       ],
       [
         "session-calls.ts",
-        '    !(turn.state.lanes.receipt.hold === "repair" && isNews) &&\n',
-        "    !(turn.now < 0 && isNews) &&\n",
+        '    !(turn.state.lanes.receipt.hold === "repair" && hasNews(turn.state)) &&\n',
+        "    !(turn.now < 0 && hasNews(turn.state)) &&\n",
       ],
     ],
     expects: /^receipts: a place that was never sent/,

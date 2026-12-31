@@ -3,6 +3,7 @@ import { isToldByList } from "./answer-gaps";
 import { SESSION } from "./context";
 import type { Facts } from "./facts";
 import { gapName } from "./host";
+import { mayGapsWait } from "./receipts";
 import type { MailRequest } from "./types";
 
 const receiptsOf = ({ open }: Pick<Facts, "open">) =>
@@ -33,9 +34,13 @@ export function crossesGaps(facts: Facts, page: SessionMailPage): Facts {
   };
 }
 
-/** @internal A gap that the host has saved goes out with the next receipt, and that one goes at once. */
-export function gapDemands(facts: Facts): readonly string[] {
-  return [...facts.gaps].some(([name, isOver]) => !isOver && !isToldByList(facts, name))
+/** @internal A gap that the host has saved goes out with the next receipt. That one goes at once, but for a repeat after a lower
+ * answer. */
+export function gapDemands(facts: Facts, now: number): readonly string[] {
+  const mayWait = (name: string) => facts.namedGaps.has(name) && mayGapsWait(facts, now);
+  return [...facts.gaps].some(
+    ([name, isOver]) => !isOver && !isToldByList(facts, name) && !mayWait(name)
+  )
     ? ["receipts: a gap that the host has saved does not go at once"]
     : [];
 }

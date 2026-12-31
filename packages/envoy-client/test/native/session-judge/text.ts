@@ -139,6 +139,7 @@ export function textOf(
       sent: facts.receipts.sent,
       lower: Math.min(facts.receipts.lower, 4),
       lowerAt: facts.receipts.lower > 0 ? facts.receipts.lowerAt : undefined,
+      lowerSince: facts.receipts.lower > 0 ? facts.receipts.lowerSince : undefined,
       isBeforeAnew: [...facts.open.values()].flatMap(({ at, request }) =>
         request.verb === "receipt" ? [at < facts.receipts.anewAt] : []
       ),
@@ -217,6 +218,7 @@ export function textOf(
     droppedThrough: facts.droppedThrough > 0 && newerThan(facts.droppedThrough - 1),
     forgottenThrough: undefined,
     gaps: [...facts.gaps].sort(byName),
+    namedGaps: [...facts.namedGaps].sort(),
     sent: [...facts.sent]
       .filter(
         ([, sent]) =>

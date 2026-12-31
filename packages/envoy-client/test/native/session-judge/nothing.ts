@@ -62,6 +62,7 @@ export const NOTHING: Facts = {
   droppedThrough: 0,
   forgottenThrough: 0,
   gaps: new Map(),
+  namedGaps: new Set(),
   fullGaps: new Set(),
   fullOn: undefined,
   sent: new Map(),
