@@ -2225,8 +2225,8 @@ func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.Work
 }
 
 // taskCheckFailureRecipient chooses who hears of a CI failure at the pull request's head, among the tasks whose work
-// can be on it. An implementer whose work can be the head hears first, a producer that merges the head separately
-// before an input it carries. Work that only checking tasks merge has no implementer of its own, so a checker that
+// can be on it. An implementer whose work can be the head hears first, a producer that carries another's input before
+// that input. Work that only checking tasks that attest it merge has no implementer of its own, so a checker that
 // merges it hears next; a merging task of another role, such as an acceptance, hears through its launch, and the
 // architect until it launches. Then any tester, any reviewer, and last the architect.
 func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) (claim.Role, []dispatch.WorkflowTaskSlot) {
@@ -2252,10 +2252,15 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		}
 		held[role] = append(held[role], slot)
 	}
-	merges := func(slot dispatch.WorkflowTaskSlot) bool { return taskSeparatelyMerges(snapshot, definitions[slot.ID]) }
 	if implementers := held[claim.RoleImplementer]; len(implementers) > 0 {
-		carried := slices.DeleteFunc(slices.Clone(implementers), merges)
-		return claim.RoleImplementer, append(slices.DeleteFunc(implementers, func(slot dispatch.WorkflowTaskSlot) bool { return !merges(slot) }), carried...)
+		carried := func(slot dispatch.WorkflowTaskSlot) bool {
+			return slices.ContainsFunc(implementers, func(other dispatch.WorkflowTaskSlot) bool {
+				carrier := definitions[other.ID]
+				return other.ID != slot.ID && (taskNeedsTask(snapshot, carrier, slot.ID) || slices.Contains(carrier.Attests, slot.ID))
+			})
+		}
+		inputs := slices.DeleteFunc(slices.Clone(implementers), func(slot dispatch.WorkflowTaskSlot) bool { return !carried(slot) })
+		return claim.RoleImplementer, append(slices.DeleteFunc(slices.Clone(implementers), carried), inputs...)
 	}
 	delivering := func(slots []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
 		return slices.DeleteFunc(slices.Clone(slots), func(slot dispatch.WorkflowTaskSlot) bool { return !slices.Contains(deliverers, slot.ID) })
@@ -2284,27 +2289,28 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 	return claim.RoleArchitect, nil
 }
 
-// taskCheckerDelivery reports whether the work of task id reaches main only through checking tasks that merge it, as
-// Dispatch's checkerDelivers decides, and names those tasks. Such work has no implementer of its own: Dispatch starts
-// no fix of it for a CI failure, so a checker that merges it hears instead.
+// taskCheckerDelivery reports whether the work of task id reaches main only through checking tasks that attest it and
+// merge it, as Dispatch's checkerDelivers decides, and names those tasks. Such work has no implementer of its own:
+// Dispatch starts no fix of it for a CI failure, so a checker that merges it hears instead.
 func taskCheckerDelivery(snapshot dispatch.WorkflowSnapshot, id string) ([]string, bool) {
 	at := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == id })
 	if at < 0 || taskSeparatelyMerges(snapshot, snapshot.Plan.Tasks[at]) {
 		return nil, false
 	}
 	mergers := taskWorkMergers(snapshot, id, map[string]taskMergers{})
-	return mergers.checkers, !mergers.producer && len(mergers.checkers) > 0
+	return mergers.checkers, !mergers.other && len(mergers.checkers) > 0
 }
 
-// taskMergers names the checking tasks that merge a task's work and whether any producer merges it.
+// taskMergers names the checking tasks that attest a task's work and merge it, and whether any other task merges it.
 type taskMergers struct {
 	checkers []string
-	producer bool
+	other    bool
 }
 
 // taskWorkMergers follows Dispatch's workMergers: it follows the work of task id to the local tasks that need or
-// attest it and merge separately, through producers that carry it without merging. A plan has no cycle of needs or
-// attests, and known keeps the walk linear.
+// attest it and merge separately, through producers that carry it without merging. A checking task returns only the
+// work it attests, so one that merges the work through its needs alone counts as another merger. A plan has no cycle
+// of needs or attests, and known keeps the walk linear.
 func taskWorkMergers(snapshot dispatch.WorkflowSnapshot, id string, known map[string]taskMergers) taskMergers {
 	if mergers, found := known[id]; found {
 		return mergers
@@ -2322,13 +2328,13 @@ func taskWorkMergers(snapshot dispatch.WorkflowSnapshot, id string, known map[st
 			continue
 		}
 		switch separately := taskSeparatelyMerges(snapshot, carrier); {
-		case separately && taskProducesWork(carrier):
-			mergers.producer = true
-		case separately:
+		case separately && !taskProducesWork(carrier) && slices.Contains(carrier.Attests, id):
 			add(carrier.ID)
+		case separately:
+			mergers.other = true
 		case taskProducesWork(carrier):
 			carried := taskWorkMergers(snapshot, carrier.ID, known)
-			mergers.producer = mergers.producer || carried.producer
+			mergers.other = mergers.other || carried.other
 			add(carried.checkers...)
 		}
 	}

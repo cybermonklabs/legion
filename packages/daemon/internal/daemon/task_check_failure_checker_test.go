@@ -102,9 +102,10 @@ func TestACIFailureAtACheckerDeliveredHeadTellsItsTesterAlone(t *testing.T) {
 // work; an implementer of another pull request, running or bound there in the plan, does not take it; a delivery on
 // another pull request leaves the notice to this one's tester; work that reaches the merging tester through an unmerged
 // joiner, or through a joiner that needs its replacement's key, has no implementer either, while a joiner that merges
-// itself is the head's implementer before the input it carries; delegated work that names no merge choice is delivered
-// by the reviewer that merges it; a merging acceptance hears through its launch; shared carriers name each checker once;
-// and only a merger with a session on this pull request holds the notice back.
+// itself is the head's implementer before the input it carries, and unrelated work keeps the plan's order behind a
+// running fix; work that a merging tester needs but does not attest keeps its implementer; delegated work that names
+// no merge choice is delivered by the reviewer that merges it; a merging acceptance hears through its launch; shared
+// carriers name each checker once; and only a merger with a session on this pull request holds the notice back.
 func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) {
 	t.Parallel()
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
@@ -145,6 +146,13 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "join", Role: "joiner", Needs: []string{"work"}, Merges: merges(true)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Attests: []string{"join"}}}}},
+		{name: "a running fix before unrelated work that merges itself", role: "implementer", slots: []string{"a-fix", "z-other"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "a-fix", Role: "implementer", Merges: merges(false)}, onPull: reloadFailurePull},
+			{definition: dispatch.WorkflowTask{ID: "z-join", Role: "joiner", Needs: []string{"a-fix"}, Merges: merges(true), Repository: liveRepo, PullRequest: reloadFailurePull + 1}},
+			{definition: dispatch.WorkflowTask{ID: "z-other", Role: "implementer", Merges: merges(true)}, onPull: reloadFailurePull}}},
+		{name: "the control: a merging tester that only needs the work", role: "implementer", slots: []string{"work"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
+			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Needs: []string{"work"}, Merges: merges(true)}}}},
 		{name: "a joiner that needs the replaced work's key", role: "tester", slots: []string{"deliver"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer"}, commit: reloadFailureHead, replaced: true},
 			{definition: dispatch.WorkflowTask{ID: "join", Role: "joiner", Merges: merges(false),
