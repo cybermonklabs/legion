@@ -36,6 +36,7 @@ type idleAgents struct {
 	snapshot      func(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error)
 	endWait       func(ctx context.Context, issue, id string, proof report.TaskWaitProof) (report.TaskWait, error)
 	tellArchitect func(ctx context.Context, issue, key, reason string) error
+	tellOfModel   func(ctx context.Context, issue string, role claim.Role, key, reason string) error
 }
 
 type restSince struct {

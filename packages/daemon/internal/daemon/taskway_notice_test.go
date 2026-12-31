@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -37,6 +38,7 @@ type taskNoticeRig struct {
 	unread     error
 	snapshots  int
 	architect  map[string]string
+	unkept     error
 }
 
 func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWorkHold, error),
@@ -86,6 +88,13 @@ func (r *taskNoticeRig) newDaemon(launches taskwayLaunchReader, hold func(contex
 				if _, told := r.architect[key]; !told {
 					r.architect[key] = reason
 				}
+				return nil
+			},
+			tellOfModel: func(_ context.Context, issue string, role claim.Role, key, reason string) error {
+				if r.unkept != nil {
+					return r.unkept
+				}
+				r.architect[fmt.Sprintf("model/%s/%s/%s", issue, role, key)] = reason
 				return nil
 			},
 		}, "S1", func() time.Time { return r.at }, quietLogger())

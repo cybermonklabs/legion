@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -142,7 +144,7 @@ func TestAnIdleAgentIsNotAskedWhileItOwesNoReport(t *testing.T) {
 		"another launch counts":     {func(rig *taskNoticeRig) { rig.board.Attempts[0].Launches[0].Number = 2 }, func(rig *taskNoticeRig) { rig.board.Attempts[0].Launches[0].Number = 1; next(rig) }},
 		"its launch is retired":     {func(rig *taskNoticeRig) { rig.board.Attempts[0].Launches[0].Retired = true }, func(rig *taskNoticeRig) { rig.board.Attempts[0].Launches[0].Retired = false; next(rig) }},
 		"a person stopped its turn": {ends(launcherwire.EndReasonStopped), next},
-		"its model failed":          {ends(launcherwire.EndReasonFailed), next},
+		"its model is tried again":  {func(rig *taskNoticeRig) { rig.endsTurn("turn-1", modelFails(rig.at.Add(2*time.Hour))) }, next},
 		"it declared a wait": {
 			func(rig *taskNoticeRig) { rig.declares(func(*report.TaskWait) {}) },
 			func(rig *taskNoticeRig) { rig.board.People.Waits[0].TaskWait.Current = false },
@@ -180,6 +182,118 @@ func TestAnIdleAgentIsNotAskedWhileItOwesNoReport(t *testing.T) {
 			rig.passes(10 * time.Minute)
 			rig.wantHeard(t, "when it owes one", 1, 0)
 		})
+	}
+}
+
+func modelFails(next time.Time) func(*shimwire.LauncherTurnEnd) {
+	return func(end *shimwire.LauncherTurnEnd) {
+		end.Reason, end.NextTry = launcherwire.EndReasonFailed, next
+		end.Error = &shimwire.LauncherTurnError{Code: "529", Message: "API Error: 529 Overloaded"}
+	}
+}
+
+func TestTheArchitectHearsOfEachModelThatFailedForGoodAndTheAgentIsNotAsked(t *testing.T) {
+	t.Parallel()
+	rig := newAskedRig(t)
+	rig.endsTurn("turn-1", modelFails(time.Time{}))
+	rig.passes(idleBeforeQuestion)
+	rig.wantHeard(t, "before half a minute without a turn", 0, 0)
+	rig.unkept = errors.New("the store does not answer")
+	rig.passes(time.Minute)
+	rig.unkept = nil
+	rig.passes(time.Hour)
+	rig.wantHeard(t, "an hour after its model failed", 0, 1)
+	for key, reason := range rig.architect {
+		if !strings.HasPrefix(key, "model/"+startTaskIssue+"/implementer/") {
+			t.Errorf("the notice is kept as %s, want it to name the issue and the role", key)
+		}
+		for _, said := range []string{"implementer of " + startTaskIssue, "build", startTaskAttempt, "529 Overloaded", "Send the agent a message"} {
+			if !strings.Contains(reason, said) {
+				t.Errorf("the notice does not say %q:\n%s", said, reason)
+			}
+		}
+	}
+	rig.beginsTurn("turn-2")
+	rig.pass()
+	rig.endsTurn("turn-2", modelFails(time.Time{}))
+	rig.passes(time.Hour)
+	rig.wantHeard(t, "after its model failed in the next turn too", 0, 2)
+	rig.beginsTurn("turn-3")
+	rig.pass()
+	rig.endsTurn("turn-3", nil)
+	rig.passes(time.Hour)
+	rig.wantHeard(t, "idle after a turn that its model answered", 1, 2)
+}
+
+func TestAFailedModelOfAFinishedTaskOrOfAWaitingAgentIsNoNews(t *testing.T) {
+	t.Parallel()
+	for name, before := range map[string]func(*taskNoticeRig){
+		"its report counts":  reportWith(report.Applied),
+		"it declared a wait": func(rig *taskNoticeRig) { rig.declares(func(*report.TaskWait) {}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAskedRig(t)
+			before(rig)
+			rig.endsTurn("turn-1", modelFails(time.Time{}))
+			rig.passes(time.Hour)
+			rig.wantHeard(t, name, 0, 0)
+		})
+	}
+}
+
+func TestAnAgentWhoseModelFailedBeforeItReadItsTaskHearsOfItSeldom(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeRigOf(t)
+	rig.pass()
+	rig.wantHeard(t, "at first", 1, 0)
+	rig.beginsTurn("turn-1")
+	rig.endsTurn("turn-1", modelFails(rig.at.Add(10*time.Minute)))
+	rig.passes(10 * time.Minute)
+	rig.wantHeard(t, "while its launcher tries again by itself", 1, 0)
+	rig.beginsTurn("turn-2")
+	rig.endsTurn("turn-2", modelFails(time.Time{}))
+	rig.passes(taskNoticeLongest)
+	rig.wantHeard(t, "five minutes after its model failed for good", 1, 1)
+	rig.passes(2 * taskNoticeFirstRepeat)
+	rig.wantHeard(t, "a minute later", 2, 1)
+	rig.passes(4 * time.Minute)
+	rig.wantHeard(t, "before the next five minutes ended", 2, 1)
+	rig.beginsTurn("turn-3")
+	rig.endsTurn("turn-3", modelFails(time.Time{}))
+	rig.passes(taskNoticeLongest)
+	rig.wantHeard(t, "after its model failed again", 2, 1)
+	rig.beginsTurn("turn-4")
+	rig.endsTurn("turn-4", nil)
+	rig.passes(time.Minute)
+	rig.wantHeard(t, "after its model answered and the task is still unread", 3, 1)
+}
+
+func TestANoticeOfAFailedModelIsKeptOnceAndForTheArchitectAbove(t *testing.T) {
+	t.Parallel()
+	pool, _ := providerErrorsRig(t)
+	keep := modelNoticeKeeper(pool, time.Now)
+	for _, told := range []struct {
+		issue string
+		role  claim.Role
+		key   string
+	}{
+		{"LEGION-1", claim.RoleArchitect, "root"},
+		{"LEGION-99", claim.RoleImplementer, "nobody"},
+		{"LEGION-1", claim.RoleImplementer, "turn-1"},
+		{"LEGION-1", claim.RoleImplementer, "turn-1"},
+		{"LEGION-2", claim.RoleArchitect, "turn-2"},
+	} {
+		if err := keep(context.Background(), told.issue, told.role, told.key, told.key); err != nil {
+			t.Fatalf("keep the notice of %+v: %v", told, err)
+		}
+	}
+	want := []record.OutboxPayload{
+		record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleImplementer, Reason: "turn-1"},
+		record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleArchitect, Reason: "turn-2"},
+	}
+	if got := providerErrorsRows(t, pool, ""); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the store holds %+v, want %+v", got, want)
 	}
 }
 
