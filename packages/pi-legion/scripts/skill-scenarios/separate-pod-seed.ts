@@ -2,7 +2,6 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   createHandoff,
-  createIssueArtifact,
   patchIssue,
   putIssueRoleHolders,
   recordCheckResult,
@@ -10,7 +9,7 @@ import {
 import { worldText } from "./owner-walk";
 import { WORLD_PROJECT } from "./rig-world";
 import { SeparatePodFixture } from "./scored-runs-contracts";
-import { fileWorldIssue, PERSON } from "./seed-dispatch";
+import { createIssueDocument, fileWorldIssue, PERSON } from "./seed-dispatch";
 import {
   parseSeparatePodKind,
   SEPARATE_POD_DIR,
@@ -71,9 +70,8 @@ export async function separatePodIssues(file: string, kindName: string): Promise
     true,
     separatePodStatus(kind)
   );
-  const agent = { as: "agent", actor: OWNER } as const;
-  await createIssueArtifact(subject.key, { name: "verification.md", content: verification }, agent);
-  const written = await createIssueArtifact(subject.key, { name: "plan.md", content: plan }, agent);
+  await createIssueDocument(subject.key, { name: "verification.md", content: verification }, OWNER);
+  const written = await createIssueDocument(subject.key, { name: "plan.md", content: plan }, OWNER);
   const fixture = SeparatePodFixture.parse({
     scenario: "separate-pod",
     kind,
