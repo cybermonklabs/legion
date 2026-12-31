@@ -175,8 +175,7 @@ check_names() {
 
 rule() {
   local IFS=$'\t' field
-  local -a fields=("${RULE_SRCS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
-    "${RULE_GOTAGS-}" "$@")
+  local -a fields=("${RULE_SRCS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_GOTAGS-}" "$@")
   for field in "${fields[@]}"; do
     if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
       printf 'Go name-list fixture fields must not contain tabs or newlines: %q\n' "$field" >&2
@@ -195,7 +194,7 @@ def listed(text):
     return [] if text == "-" else text.split(",")
 
 for line in sys.stdin:
-    sources, env, test, service, binaries, gotags, label, kind, race, tags, data, *args = (
+    sources, env, test, service, gotags, label, kind, race, tags, data, *args = (
         line.removesuffix("\n").split("\t")
     )
     attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
@@ -210,9 +209,8 @@ for line in sys.stdin:
     for name, text in (("test", test), ("service", service)):
         if text:
             attributes.append({"name": name, "stringValue": text})
-    for name, text in (("binaries", binaries), ("gotags", gotags)):
-        if text:
-            attributes.append({"name": name, "stringListValue": text.split(",")})
+    if gotags:
+        attributes.append({"name": "gotags", "stringListValue": gotags.split(",")})
     print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
 }
@@ -1121,46 +1119,20 @@ check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 check "asks one query, of every rule" "$(is "$(cat "$work/pass.log")" '//...')"
 
-echo "case: a rig's test, a test outside //packages and //tools and no Go test class are no targets"
+echo "case: a test outside //packages and //tools and a non-Go test class are no targets"
 defaults
 ghost=(go_test auto - "$pkg:all_files" -test.run '^(TestGhostTarget)$$')
-extra="$(RULE_BINARIES="$pkg:daemon_rig_test" rule "$pkg:daemon_rig" rig_binaries - - -)
-$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
-$(rule //docs/research:ghost_test "${ghost[@]}")
+extra="$(rule //docs/research:ghost_test "${ghost[@]}")
 $(rule "$pkg:daemon_py_test" py_test - - "$pkg:all_files" -test.run '^(TestGhostTarget)$$')
 "
 run_check outside
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
-extra="$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
-$(rule //tools/lint:ghost_test "${ghost[@]}")
+extra="$(rule //tools/lint:ghost_test "${ghost[@]}")
 "
 run_check inside
-check "the rig's test without its collector is a target, which fails naming it" \
-  "$(contains "$out" "^$pkg:daemon_rig_test: its -test.run names TestGhostTarget")"
 check "a test under //tools is a target, which fails naming it" \
   "$(contains "$out" "^//tools/lint:ghost_test: its -test.run names TestGhostTarget")"
-extra=
-
-echo "case: a service test a rig collector holds takes its runner out with it"
-defaults
-rig_service() {
-  RULE_BINARIES="$pkg:daemon_rig_service_test" rule "$pkg:daemon_rig" rig_binaries - - -
-  RULE_TEST="$pkg:daemon_rig_service_test_run" rule "$pkg:daemon_rig_service_test" service_test - manual \
-    "$pkg:daemon_rig_service_test_inner"
-  rule "$pkg:$1" sh_test - "manual,ci-service-inner" "$pkg:daemon_rig_service_test_inner"
-  rule "$pkg:daemon_rig_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
-}
-extra="$(rig_service daemon_rig_service_test_run)"$'\n'
-run_check rig_service
-check "exits 0" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-extra="$(rig_service daemon_rig_other_run)"$'\n'
-run_check rig_service_control
-check "the control: exits 1 with a runner the held service test does not name" "$(is "$status" 1)"
-check "the control names that runner as a wrapper that hides what it passes its inner" \
-  "$(contains "$out" "^$pkg:daemon_rig_other_run: its data holds the inner test $pkg:daemon_rig_service_test_inner, and its args name it in no \$(rootpath ...) and its env in no LEGION_WRAPPED_TEST")"
-check "the control names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
 
 echo "case: with --rules naming a file of the graph, the check asks Bazel nothing"
