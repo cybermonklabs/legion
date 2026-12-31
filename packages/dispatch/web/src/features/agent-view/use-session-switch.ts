@@ -31,6 +31,7 @@ type SwitchPhase = "posting" | "waiting" | "unanswered" | "ended";
 export interface SwitchStatus {
   readonly words: string;
   readonly reply?: {
+    readonly author: Message["author"];
     readonly body: string;
     readonly id: string;
     readonly questionDocument: string | null | undefined;
@@ -82,6 +83,7 @@ function storedAnswer(
       phase: "ended",
       status: {
         reply: {
+          author: reply.author,
           body: reply.body,
           id: reply.id,
           questionDocument: reply.question_document,

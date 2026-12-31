@@ -604,8 +604,8 @@ func (v *view) start(ctx context.Context, f *fold) error {
 			if f, err = v.source.newest(ctx, c); err != nil {
 				return nil, err
 			}
-		} else if c.log != f.log || c.first > f.last+1 {
-			return nil, errors.New("the lines after the last one that the view has are gone")
+		} else if c.log != f.log {
+			return nil, errors.New("the program started again since the last line that the view has")
 		}
 		v.mu.Lock()
 		defer v.mu.Unlock()
@@ -752,7 +752,7 @@ type replay struct {
 	Seq          int64             `json:"seq"`
 	Frames       []json.RawMessage `json:"frames"`
 	Conversation conversationFrame `json:"conversation"`
-	Earlier      *string           `json:"earlier"`
+	Earlier      json.RawMessage   `json:"earlier,omitempty"`
 }
 
 type conversationFrame struct {
@@ -784,8 +784,9 @@ func (v *view) replay() (answer agentstream.Frame, lists []json.RawMessage) {
 		Conversation: conversationFrame{f.head("conversation", 0), f.log.name},
 	}
 	if !shown.start {
-		earlier := shown.earlier(f.log.name, "")
-		whole.Earlier = &earlier
+		whole.Earlier = encode(shown.earlier(f.log.name, ""))
+	} else if shown.before <= 1 {
+		whole.Earlier = json.RawMessage("null")
 	}
 	return agentstream.Frame(encode(whole)), lists
 }

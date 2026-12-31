@@ -294,13 +294,6 @@ function withFailure(
   return failure === undefined || reply.failure !== undefined ? reply : { ...reply, failure };
 }
 
-function withState(
-  { state: _state, ...rest }: AgentStreamMessage,
-  told: AgentStreamSendState | undefined
-): AgentStreamMessage {
-  return told === undefined ? rest : { ...rest, state: told };
-}
-
 function supersededIds(frame: Extract<AgentStreamFrame, { kind: "message" }>): readonly string[] {
   const { supersedes } = frame as { readonly supersedes?: unknown };
   if (!Array.isArray(supersedes) || !supersedes.every((id) => typeof id === "string")) return [];
@@ -521,6 +514,7 @@ export function mergeHistory(
 ): AgentConversation {
   const known = new Map(state.messages.map((message) => [message.id, message]));
   let updated: Map<string, AgentStreamMessage> | undefined;
+  let { applied } = state;
   let pictured: Record<string, AgentStreamToolResult> | undefined;
   const named: (readonly [string, CallSubagents | undefined])[] = [];
   let older = EMPTY_CONVERSATION;
@@ -533,15 +527,19 @@ export function mergeHistory(
         older = applyRenderableFrame(older, frame);
         continue;
       }
-      let completed = state.cutOff?.has(previous) ? withFailure(frame.message, previous) : previous;
+      const key = `m:${previous.id}`;
+      let completed = previous;
+      if (
+        (state.cutOff?.has(previous) ||
+          previous.state !== undefined ||
+          frame.message.state !== undefined) &&
+        frame.seq > (applied[key] ?? 0)
+      ) {
+        applied = { ...applied, [key]: frame.seq };
+        completed = withFailure(frame.message, previous);
+      }
       if (completesBackgroundNotice(completed, frame.message)) {
         completed = { ...completed, parts: frame.message.parts };
-      }
-      if (
-        completed.state?.name !== frame.message.state?.name &&
-        frame.seq > (state.applied[`m:${previous.id}`] ?? 0)
-      ) {
-        completed = withState(completed, frame.message.state);
       }
       const next = withNewImages(withFailure(completed, frame.message), frame.message);
       if (next !== previous) {
@@ -583,6 +581,7 @@ export function mergeHistory(
   }
   return {
     ...state,
+    applied,
     ...(historyMessages === undefined ? {} : { historyMessages }),
     rememberedSubagents,
     messages:

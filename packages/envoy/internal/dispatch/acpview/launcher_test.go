@@ -397,6 +397,7 @@ func (v *viewer) replay() replayFrame {
 	if err := json.Unmarshal(frame, &replay); err != nil {
 		v.t.Fatal(err)
 	}
+	replay.fromTheStart = bytes.Contains(frame, []byte(`,"earlier":null`))
 	if replay.SessionID != dispatchSession {
 		v.t.Fatalf("the replay names session %q", replay.SessionID)
 	}
@@ -437,6 +438,7 @@ type replayFrame struct {
 	Seq          int64             `json:"seq"`
 	Frames       []json.RawMessage `json:"frames"`
 	Earlier      *string           `json:"earlier"`
+	fromTheStart bool
 	Conversation struct {
 		ID  string `json:"id"`
 		Seq int64  `json:"seq"`
