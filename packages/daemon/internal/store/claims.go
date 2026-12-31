@@ -9,6 +9,7 @@ import (
 	"hash/fnv"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -123,6 +124,37 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 		return false, fmt.Errorf("put the activity of claim %s: %w", token, err)
 	}
 	return known, nil
+}
+
+func (s *Store) AdvanceCapacityRefusalOrdinal(ctx context.Context, token claim.Token, generation, ordinal uint64) (uint64, error) {
+	if generation > math.MaxInt64 {
+		return 0, claim.StaleGeneration
+	}
+	var previous uint64
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var prior string
+		err := tx.QueryRow(ctx, `select case when capacity_refusal_generation = $2
+			then capacity_refusal_ordinal::text else '0' end
+			from claims where token = $1 and generation = $2 for no key update`,
+			string(token), int64(generation)).Scan(&prior)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return claim.StaleGeneration
+		}
+		if err != nil {
+			return err
+		}
+		previous, err = strconv.ParseUint(prior, 10, 64)
+		if err != nil || previous >= ordinal {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update claims set capacity_refusal_generation = $2, capacity_refusal_ordinal = $3::text::numeric
+			where token = $1 and generation = $2`, string(token), int64(generation), strconv.FormatUint(ordinal, 10))
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("record capacity refusals for claim %s: %w", token, err)
+	}
+	return previous, nil
 }
 
 func (s *Store) PutClaimStep(ctx context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {

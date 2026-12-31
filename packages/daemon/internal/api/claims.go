@@ -596,7 +596,7 @@ func (s *server) takeCapacityActivity(w http.ResponseWriter, r *http.Request, to
 		s.refuse(w, r, http.StatusConflict, "this launch reports capacity refusals with its turn ends")
 		return false
 	}
-	accepted, err := m.TakeCapacityRefusals(req, received)
+	accepted, err := m.TakeCapacityRefusals(r.Context(), req, received)
 	if err != nil {
 		s.claimFailure(w, r, string(bootCapacityRefusal), token, err)
 		return false

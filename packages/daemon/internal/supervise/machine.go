@@ -447,6 +447,7 @@ type Deps struct {
 	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
 	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	CapacityReceipt         func(ctx context.Context, token claim.Token, generation, ordinal uint64) (previous uint64, err error)
 	PluginContract          int
 	PluginRelaunchable      bool
 	NoPluginInstall         func(c Claim) bool
@@ -1778,7 +1779,7 @@ func (m *Machine) CapacityRefusalCount() uint64 {
 }
 
 // TakeCapacityRefusals checks the launch again under the claim lock and takes each recent refusal once.
-func (m *Machine) TakeCapacityRefusals(req claim.ActivityRequest, received time.Time) ([]CapacityObservation, error) {
+func (m *Machine) TakeCapacityRefusals(ctx context.Context, req claim.ActivityRequest, received time.Time) ([]CapacityObservation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.rereadWait(); err != nil {
@@ -1809,16 +1810,36 @@ func (m *Machine) TakeCapacityRefusals(req claim.ActivityRequest, received time.
 	slices.SortStableFunc(refusals, func(a, b claim.CapacityRefusal) int {
 		return cmp.Compare(a.Ordinal, b.Ordinal)
 	})
-	var accepted []CapacityObservation
+	recent := refusals[:0]
+	through := kept.ordinal
 	for _, refusal := range refusals {
-		if refusal.Ordinal <= kept.ordinal || *refusal.AgeMS > claim.CapacityRefusalWindow.Milliseconds() {
+		if refusal.Ordinal <= through || *refusal.AgeMS > claim.CapacityRefusalWindow.Milliseconds() {
 			continue
 		}
-		accepted = append(accepted, CapacityObservation{
-			Status: refusal.Status,
-			At:     received.Add(-time.Duration(*refusal.AgeMS) * time.Millisecond),
-		})
-		kept.ordinal = refusal.Ordinal
+		recent = append(recent, refusal)
+		through = refusal.Ordinal
+	}
+	if len(recent) == 0 {
+		return nil, nil
+	}
+	if m.deps.CapacityReceipt == nil {
+		return nil, errors.New("the daemon has no store to record a capacity refusal")
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	previous, err := m.deps.CapacityReceipt(writing, c.Token, req.Generation, through)
+	if err != nil {
+		return nil, err
+	}
+	kept.ordinal = max(previous, through)
+	var accepted []CapacityObservation
+	for _, refusal := range recent {
+		if refusal.Ordinal > previous {
+			accepted = append(accepted, CapacityObservation{
+				Status: refusal.Status,
+				At:     received.Add(-time.Duration(*refusal.AgeMS) * time.Millisecond),
+			})
+		}
 	}
 	return accepted, nil
 }

@@ -346,12 +346,13 @@ func TestEachNewCapacityRefusalOfAClaimReachesTheHoldOnce(t *testing.T) {
 		t.Fatalf("retained count after the old refusals = %d, want 4", count)
 	}
 	send(4, newest, earlier)
-	want = []capacityObservation{
-		{string(token), 429, time.Unix(91, 0).UTC()},
-		{string(token), 529, time.Unix(119, 0).UTC()},
+	if len(got) != 0 {
+		t.Fatalf("accepted the same refusal ordinals after restart: %+v", got)
 	}
+	send(5, newest, map[string]int{"ordinal": 5, "status": 429, "ageMs": 500})
+	want = []capacityObservation{{string(token), 429, time.UnixMilli(120_500).UTC()}}
 	if !slices.Equal(got, want) {
-		t.Fatalf("accepted reports after restart = %+v, want %+v", got, want)
+		t.Fatalf("accepted reports after restart = %+v, want the new refusal %+v", got, want)
 	}
 }
 
