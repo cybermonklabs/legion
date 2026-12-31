@@ -356,10 +356,12 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		// the decision, where the batch and the intent pass relay them.
 		arrange, meanwhile string
 		// holds is whether the session of the copy holds the mention's role at the decision.
-		holds           bool
-		byTheIntentPass bool
-		skip            bool
-		key             string
+		holds bool
+		// byTheIntentPass is whether the intent pass sends the mention while the batch reads its intents,
+		// and withinTheRead whether that send also begins and ends within the read.
+		byTheIntentPass, withinTheRead bool
+		skip                           bool
+		key                            string
 	}{
 		{name: "the mention reached another session", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswer, key: keyOf(other)},
 		{name: "the mention failed, naming another session", mentions: []mention{{other, next, "failed"}}, arrange: lostAnswer, key: keyOf(other)},
@@ -375,6 +377,7 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		{name: "none: the first try is on its way", mentions: onItsWay, meanwhile: tryBegins},
 		{name: "none: a try is on its way after one that took nothing", mentions: onItsWay, arrange: tryTookNothing, meanwhile: tryBegins},
 		{name: "none: the intent pass sends the first try", mentions: onItsWay, arrange: tryBegins, byTheIntentPass: true},
+		{name: "none: the intent pass sends the first try within the batch's read", mentions: onItsWay, arrange: tryBegins, byTheIntentPass: true, withinTheRead: true},
 		{name: "none: the mention reached another session at once", mentions: onItsWay, meanwhile: deliveredToNext},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -395,21 +398,34 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 					t.Fatalf("%s: %v", statement, err)
 				}
 			}
-			read := func(relaying *relayingIntents) []eventIntent {
+			read := func(db store.Queryer, relaying *relayingIntents) []eventIntent {
 				found := &lookups{eventIntents: map[int64][]eventIntent{}}
-				if err := loadEventIntents(t.Context(), database.Pool, relaying, []int64{event.ID}, found); err != nil {
+				if err := loadEventIntents(t.Context(), db, relaying, []int64{event.ID}, found); err != nil {
 					t.Fatalf("read the comment's intents: %v", err)
 				}
 				return found.intentsOfEvent(event.ID)
 			}
 			relaying := &relayingIntents{}
+			var db store.Queryer = database.Pool
 			if row.byTheIntentPass {
-				for _, one := range read(nil) {
-					relaying.take(one.intent)
+				sends := read(database.Pool, nil)
+				begin := func() {
+					for _, one := range sends {
+						relaying.take(one.intent)
+					}
+				}
+				if row.withinTheRead {
+					db = readAround{Queryer: db, before: begin, after: func() {
+						for _, one := range sends {
+							relaying.release(one.intent.ID)
+						}
+					}}
+				} else {
+					begin()
 				}
 			}
 			run(row.arrange)
-			lost := lostAnswersOf(read(relaying))
+			lost := lostAnswersOf(read(db, relaying))
 			run(row.meanwhile)
 			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{"other": next})}
 			if row.holds {
@@ -422,6 +438,18 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 			}
 		})
 	}
+}
+
+// readAround runs before and after around each query.
+type readAround struct {
+	store.Queryer
+	before, after func()
+}
+
+func (r readAround) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	r.before()
+	defer r.after()
+	return r.Queryer.Query(ctx, sql, args...)
 }
 
 // toldRoles stands in for the role service. It answers each send with what the test told it, in turn,

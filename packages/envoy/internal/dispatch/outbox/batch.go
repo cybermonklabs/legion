@@ -390,6 +390,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	if hold != nil {
 		deps.holdDeadline = hold.Deadline
 	}
+	deps.copyHolders = map[string]roleResolution{}
 	handed := newKeptHandovers()
 	stopped := false
 	var inflight []*chain

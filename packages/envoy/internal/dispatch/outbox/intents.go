@@ -251,14 +251,14 @@ func intervalOf(bound time.Duration) string {
 //
 // It also reads which intents had a try whose answer nobody knows (eventIntent.answerLost). One that a
 // stopped process left looks in its row as one that is on its way. So the batch reads this before
-// its own tries, and an intent that relaying holds, which the intent pass sends now, counts as it was
-// before that send.
+// its own tries, and an intent that the intent pass sends at any moment of the read (relaying) counts as
+// it was before that send.
 func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingIntents, eventIDs []int64, found *lookups) error {
 	if len(eventIDs) == 0 {
 		return nil
 	}
-	sending := map[string]model.DeliveryIntent{}
-	relaying.addTo(sending)
+	stopWatch := relaying.watch()
+	defer stopWatch()
 	rows, err := db.Query(ctx, `
 		select `+intentSelectColumns+`,
 		       (`+newerPendingIntentSQL+` or `+overtakenIntentOf("d")+`) as left_to_later, `+intentPastBoundOf("d")+` as past_bound,
@@ -298,7 +298,7 @@ func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingI
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	relaying.addTo(sending)
+	sending := stopWatch()
 	for _, id := range eventIDs {
 		for index := range found.eventIntents[id] {
 			one := &found.eventIntents[id][index]

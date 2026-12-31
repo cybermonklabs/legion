@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/internal/roles"
 )
 
 // errIntentCopyWaits is what a copy of an event whose comment has delivery intents answers while
@@ -210,8 +211,21 @@ func keptMentionComesTo(ctx context.Context, deps Deps, read intentCopyAttempt, 
 	if !ofRole || deps.RoleSender == nil || sessionID == "" || read.sessionID != nil || !model.DeliveryTaken(read.state) {
 		return false, nil
 	}
-	resolved, err := resolveRole(ctx, deps, role)
+	resolved, err := copyHolder(ctx, deps, role)
 	return resolved.Holder == sessionID, err
+}
+
+// copyHolder is the holder of role for a copy decision (Deps.copyHolders). A comment has a decision for each
+// session that gets a copy, and all of them ask for the same few roles.
+func copyHolder(ctx context.Context, deps Deps, role string) (roles.Resolution, error) {
+	read, before := deps.copyHolders[role]
+	if !before {
+		read.resolution, read.err = resolveRole(ctx, deps, role)
+		if deps.copyHolders != nil {
+			deps.copyHolders[role] = read
+		}
+	}
+	return read.resolution, read.err
 }
 
 func (a intentCopyAttempt) goesBeforeTheCopy() bool {
@@ -244,7 +258,7 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // on the comment's event too.
 //
 // An attempt of a role target that names no session yet is on its way to that role's holder
-// alone, which the batch resolves here (resolveRole, the claim store the outbox reads, not the
+// alone, which the batch resolves once (copyHolder, from the claim store the outbox reads, not the
 // listener the relay resolves through): only the holder's copy waits for it. Were every session's
 // copy to wait, each comment that mentions a role would cost one extra batch, and a relay whose
 // role lookup keeps failing would hold every session's copy - and the owner's later events to
@@ -263,7 +277,7 @@ func copyWaitsForIntentAttempt(
 	if read.sessionID != nil || !strings.HasPrefix(read.target, "role:") {
 		return true
 	}
-	resolved, err := resolveRole(ctx, deps, strings.TrimPrefix(read.target, "role:"))
+	resolved, err := copyHolder(ctx, deps, strings.TrimPrefix(read.target, "role:"))
 	if err != nil {
 		return true
 	}

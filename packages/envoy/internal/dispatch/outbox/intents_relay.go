@@ -128,6 +128,8 @@ func relayWithTurn(
 type relayingIntents struct {
 	mu  sync.Mutex
 	ids map[string]model.DeliveryIntent
+	// watches are what the watches that are open have seen (watch).
+	watches map[*map[string]model.DeliveryIntent]struct{}
 }
 
 // take marks intent relaying and reports whether no other relay of this outbox held it. A nil set -
@@ -145,17 +147,36 @@ func (r *relayingIntents) take(intent model.DeliveryIntent) bool {
 		r.ids = map[string]model.DeliveryIntent{}
 	}
 	r.ids[intent.ID] = intent
+	for seen := range r.watches {
+		if _, before := (*seen)[intent.ID]; !before {
+			(*seen)[intent.ID] = intent
+		}
+	}
 	return true
 }
 
-// addTo adds each intent that a relay runs now to found.
-func (r *relayingIntents) addTo(found map[string]model.DeliveryIntent) {
+// watch answers, at stop, every intent that a relay ran at any moment since the watch began, each as it was
+// read before the first of those relays.
+func (r *relayingIntents) watch() (stop func() map[string]model.DeliveryIntent) {
 	if r == nil {
-		return
+		return func() map[string]model.DeliveryIntent { return nil }
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	maps.Copy(found, r.ids)
+	seen := maps.Clone(r.ids)
+	if seen == nil {
+		seen = map[string]model.DeliveryIntent{}
+	}
+	if r.watches == nil {
+		r.watches = map[*map[string]model.DeliveryIntent]struct{}{}
+	}
+	r.watches[&seen] = struct{}{}
+	return func() map[string]model.DeliveryIntent {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.watches, &seen)
+		return seen
+	}
 }
 
 // release ends the relay of id that take admitted.
