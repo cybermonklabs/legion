@@ -140,7 +140,7 @@ func assertIntervals(t *testing.T, f *trimFixture, want ...time.Duration) {
 	t.Helper()
 	for at := range f.ticks.count() {
 		period := f.ticks.periodOf(at)
-		if period == volumeWalkBudget || slices.Contains(want, period) {
+		if slices.Contains(want, period) {
 			continue
 		}
 		t.Errorf("the trimmer made an interval clock of %s, want one of %v: its settings came from a connection that is not the one it is bound to", period, want)

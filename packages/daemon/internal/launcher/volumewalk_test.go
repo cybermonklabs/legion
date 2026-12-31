@@ -424,12 +424,7 @@ func TestTheWalkEndsOnItsBudgetAgainstAWalkerThatBlocks(t *testing.T) {
 	}
 	missing := []shimwire.LauncherVolumeMissing{
 		{Path: filepath.Join(root, "scratch", "bun")},
-		{Path: filepath.Join(root, "archive")},
-		{Path: filepath.Join(root, "go"), Reason: restUnlisted},
-		{Path: filepath.Join(root, "lost+found.txt")},
-		{Path: filepath.Join(root, "scratch"), Reason: restUnlisted},
-		{Path: filepath.Join(root, "uv")},
-		{Path: filepath.Join(root, "workspaces")},
+		{Path: root, Reason: restUnlisted},
 	}
 	if !slices.Equal(result.Missing, missing) {
 		t.Errorf("the walk named %+v as missing, want everything after the directory it was cut in: %+v", result.Missing, missing)
@@ -860,14 +855,14 @@ func TestTheTrimmersWalkIsGivenABudgetOfAMinute(t *testing.T) {
 	t.Parallel()
 	f := newTrimFixture(t, 1)
 	tr := f.trimmer()
-	before := f.ticks.count()
+	before := f.walkTicks.count()
 	if walk := tr.sizes(context.Background()); walk.Partial {
 		t.Fatalf("the walk was cut, want it whole: the budget's clock never ticks in this case: %+v", walk)
 	}
-	if f.ticks.count() == before {
+	if f.walkTicks.count() == before {
 		t.Fatal("the walk made no clock, want the one its budget runs on first")
 	}
-	if period := f.ticks.periodOf(before); period != time.Minute {
+	if period := f.walkTicks.periodOf(before); period != time.Minute {
 		t.Errorf("the trimmer's walk asked for a budget of %s, want a minute", period)
 	}
 }

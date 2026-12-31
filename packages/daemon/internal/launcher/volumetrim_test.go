@@ -87,8 +87,9 @@ type trimFixture struct {
 	entries    []*fixtureEntry
 	namedAfter int
 
-	clock *fakeClock
-	ticks *fakeTicks
+	clock     *fakeClock
+	ticks     *fakeTicks
+	walkTicks *fakeTicks
 
 	mu      sync.Mutex
 	set     *shimwire.LauncherVolumeTrim
@@ -115,6 +116,7 @@ func newTrimFixture(t *testing.T, perRoot int) *trimFixture {
 		cover:     coverUnder(t, cover),
 		clock:     newFakeClock(),
 		ticks:     &fakeTicks{},
+		walkTicks: &fakeTicks{},
 		reading: func(int) volumeUsage {
 			return volumeUsage{UsedBytes: percentBytes(50), AvailableBytes: fixtureVolumeBytes - percentBytes(50)}
 		},
@@ -152,7 +154,7 @@ func rebase(root, path string) string {
 
 func (f *trimFixture) endWalk(ctx context.Context) measured {
 	f.t.Helper()
-	if at, live := f.ticks.live(volumeWalkBudget); !live || !f.ticks.offer(f.t, at, waitBound(f.t)) {
+	if at, live := f.walkTicks.live(volumeWalkBudget); !live || !f.walkTicks.offer(f.t, at, waitBound(f.t)) {
 		f.t.Error("the walk is not waiting on its budget: nothing took the tick")
 	}
 	<-ctx.Done()
@@ -518,7 +520,7 @@ func (f *trimFixture) trimmer() *trimmer {
 
 func (f *trimFixture) aim(tr *trimmer) {
 	tr.volumeRoot, tr.procRoot, tr.self, tr.readUsage = f.root, f.proc, f.self, f.readUsage
-	tr.now, tr.ticks = f.clock.now, f.ticks.make
+	tr.now, tr.ticks, tr.walkTicks = f.clock.now, f.ticks.make, f.walkTicks.make
 	tr.removals = inProcessRemovals
 }
 
@@ -3180,8 +3182,8 @@ func TestTheSwitchedOffReportTriggersNoSizeWalk(t *testing.T) {
 	}
 	walks := func() int {
 		count := 0
-		for at := range f.ticks.count() {
-			if f.ticks.periodOf(at) == volumeWalkBudget {
+		for at := range f.walkTicks.count() {
+			if f.walkTicks.periodOf(at) == volumeWalkBudget {
 				count++
 			}
 		}

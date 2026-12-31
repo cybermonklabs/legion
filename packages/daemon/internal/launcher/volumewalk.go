@@ -221,15 +221,18 @@ func (w sizeWalk) cut(result *walkResult, targets []walkTarget) {
 			return
 		}
 		reason := ""
-		if target.inside == "" && w.holdsFreeable(target.child) {
-			reason = restUnlisted
+		if target.inside == "" {
+			reason = w.reasonUnlisted(target.child)
 		}
 		result.miss(w.pathOf(target), reason)
 	}
 }
 
-func (w sizeWalk) holdsFreeable(child string) bool {
-	return slices.ContainsFunc(w.freeable, func(target walkTarget) bool { return target.child == child })
+func (w sizeWalk) reasonUnlisted(child string) string {
+	if slices.ContainsFunc(w.freeable, func(target walkTarget) bool { return child == "" || target.child == child }) {
+		return restUnlisted
+	}
+	return ""
 }
 
 func unreadReason(err error) string {
@@ -254,7 +257,7 @@ func (w sizeWalk) targets(ctx context.Context, handle *dirHandle, result *walkRe
 	switch {
 	case cut:
 		result.Partial = true
-		result.miss(w.root, "")
+		result.miss(w.root, w.reasonUnlisted(""))
 		return nil
 	case err != nil:
 		result.miss(w.root, unreadReason(err))

@@ -61,7 +61,7 @@ type trimmer struct {
 	trimming             func() bool
 	send                 func(shimwire.LauncherVolumeReport) error
 	now                  func() time.Time
-	ticks                func(time.Duration) (<-chan time.Time, func())
+	ticks, walkTicks     func(time.Duration) (<-chan time.Time, func())
 	logf                 func(format string, args ...any)
 	volumeRoot, procRoot string
 	cover                RoleCover
@@ -107,6 +107,7 @@ func newTrimmer(
 		send:       send,
 		now:        time.Now,
 		ticks:      tickerChannel,
+		walkTicks:  tickerChannel,
 		logf:       logf,
 		volumeRoot: VolumeRoot,
 		procRoot:   "/proc",
@@ -489,7 +490,7 @@ func (t *trimmer) sizes(ctx context.Context) walkResult {
 		root:     t.volumeRoot,
 		freeable: freeableTargets(t.volumeRoot, t.roots),
 		now:      t.now,
-		after:    t.ticks,
+		after:    t.walkTicks,
 		budget:   volumeWalkBudget,
 		measure:  t.measure,
 	}.run(ctx)
