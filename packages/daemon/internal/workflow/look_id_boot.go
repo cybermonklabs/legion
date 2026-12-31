@@ -81,6 +81,7 @@ func (e *Engine) reissuedLookStart(ctx context.Context, tx pgx.Tx, issue record.
 	}
 	start, err := e.lookStart(ctx, tx, issue, *check, checks, unread, target)
 	start.LookReissue = true
+	start.LookID += "-control" // control: the queued start names another look id than the check's
 	return start, unread, err
 }
 
