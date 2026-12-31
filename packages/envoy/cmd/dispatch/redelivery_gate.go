@@ -473,7 +473,7 @@ func redeliveryHandoff(ctx context.Context, args []string, env settingValues, st
 		fmt.Fprintf(stderr, "redelivery-handoff: %v\n", err)
 		return 2
 	}
-	if err := refuseBlankFileSettings(env); err != nil {
+	if err := refuseBlankFileSettings(env, settings()); err != nil {
 		fmt.Fprintf(stderr, "redelivery-handoff: %v\n", err)
 		return 2
 	}

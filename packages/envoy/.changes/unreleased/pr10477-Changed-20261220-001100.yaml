@@ -10,10 +10,10 @@ body: |-
   `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD`, `DISPATCH_CLICKHOUSE_READ_USER_FILE`,
   `DISPATCH_CLICKHOUSE_READ_USER`, `DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE`,
   `DISPATCH_CLICKHOUSE_READ_PASSWORD`, `DISPATCH_DECISION_MODEL_TOKEN_FILE`,
-  `DISPATCH_PUSH_VAPID_KEY_FILE`, `DISPATCH_PUSH_VAPID_KEY`,
-  `DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE`, `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE` and
-  `DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE`. Leave a
-  setting out of the environment to leave it unset;
+  `DISPATCH_PUSH_VAPID_KEY_FILE`, `DISPATCH_PUSH_VAPID_KEY` and
+  `DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE`. `dispatchd-test` alone holds two of its own settings to
+  the rule, `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE` and `DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE`.
+  Leave a setting out of the environment to leave it unset;
   `deploy/compose/dispatch.compose.yml` no longer hands Dispatch an empty `ENVOY_ACCOUNT_TOKEN_FILE`.
   Dispatch reads `NATS_NKEY_SEED_FILE` once, at start, and hands the seed to each of its NATS
   connections, so a seed file rewritten after start changes nothing for the running process.

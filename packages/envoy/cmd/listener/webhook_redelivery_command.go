@@ -198,7 +198,7 @@ func redeliveryNATSCredential(lookup func(string) (string, bool)) (bus.DialOptio
 		return nil, fmt.Errorf("%s names a file that is empty, and %s is not read in its place",
 			natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar)
 	}
-	return bus.WithProcessCredential(natscred.Credential{Seed: value, SeedVariable: natscred.NkeySeedFileEnvVar, SeedSet: true})
+	return bus.WithProcessCredential(natscred.Credential{Seed: value, SeedVariable: natscred.NkeySeedFileEnvVar})
 }
 
 func writeRedeliveryReport(out io.Writer, report redeliver.Report) {
