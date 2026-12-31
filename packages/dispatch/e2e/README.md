@@ -73,7 +73,8 @@ A spec of these groups that no group lists runs in the group that its name's has
 A target that lists spec files and runs none, such as `e2e_cross_build_roster`, goes in `e2e_population`'s `discovery`: the index names it apart, with no project, and it covers no spec file.
 The full browser lane checks Rewrite with instructions: `ask-card-rewrite-instructions.e2e.ts` (Shift+R, the menu item, the refusal past 2,000 characters, Rewritten, Rewrite failed and its reopened box, and the reading pane's edit record) and `ask-card-menu.e2e.ts` (Escape closes the menu).
 
-Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once:
+Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once.
+Each stack in this mode also runs a NATS server of its own (`e2e/harness-bus.ts`), on which the two servers tell each other of a document's changes, and `run-server.sh` refuses two servers without one:
 
 ```bash
 cd packages/dispatch
