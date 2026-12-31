@@ -282,16 +282,19 @@ func TestManagedPersonPodNeedsEveryProtectionPin(t *testing.T) {
 
 // TestManagedPersonPodSettingsNeedPostgreSQL17: with BROKER_MANAGED_PERSON_PODS set, the broker
 // must refuse to start on a PostgreSQL 16 database, naming the setting and the server_version_num
-// the database reports, and must serve on the PostgreSQL 18 test database.
+// the database reports, and must serve on the PostgreSQL 18 test database. With that setting
+// empty, it must serve on the PostgreSQL 16 database too.
 func TestManagedPersonPodSettingsNeedPostgreSQL17(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		database func(t *testing.T) string
-		refused  bool
+		below17  bool
+		managed  bool
 	}{
-		{"PostgreSQL 16", startPostgres16, true},
-		{"PostgreSQL 18", func(t *testing.T) string { return storetest.URL(t) }, false},
+		{"PostgreSQL 16 with managed settings", startPostgres16, true, true},
+		{"PostgreSQL 16 without managed settings", startPostgres16, true, false},
+		{"PostgreSQL 18 with managed settings", func(t *testing.T) string { return storetest.URL(t) }, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -300,9 +303,10 @@ func TestManagedPersonPodSettingsNeedPostgreSQL17(t *testing.T) {
 			if err := connectToBroker(t, databaseURL).QueryRow(t.Context(), `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
 				t.Fatalf("read the server_version_num of the %s database: %v", row.name, err)
 			}
-			if (version < 170000) != row.refused {
-				t.Fatalf("the %s database reports server_version_num %d; want it below 170000 exactly when the broker is to refuse it", row.name, version)
+			if (version < 170000) != row.below17 {
+				t.Fatalf("the %s database reports server_version_num %d; want it below 170000 exactly when the row names PostgreSQL 16", row.name, version)
 			}
+			refused := row.below17 && row.managed
 			issuer := oidctest.New(t)
 			issuer.PublishKey(t, "worker-key")
 			google := startFakeGoogle(t)
@@ -323,7 +327,7 @@ func TestManagedPersonPodSettingsNeedPostgreSQL17(t *testing.T) {
 				t.Fatal(err)
 			}
 			binary, giveUp := brokerGivingUp(t)
-			broker := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append([]string{
+			env := []string{
 				giveUp,
 				"BROKER_DATABASE_URL=" + databaseURL,
 				"BROKER_LISTEN_ADDR=127.0.0.1:0",
@@ -339,8 +343,13 @@ func TestManagedPersonPodSettingsNeedPostgreSQL17(t *testing.T) {
 				"BROKER_PERSON_DOMAIN=example.com",
 				"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
 				"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
-				"BROKER_MANAGED_PERSON_PODS=" + string(settings),
-			}, google.env()...)})
+			}
+			if row.managed {
+				env = append(env, "BROKER_MANAGED_PERSON_PODS="+string(settings))
+			} else {
+				env = append(env, "BROKER_MANAGED_PERSON_PODS=")
+			}
+			broker := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append(env, google.env()...)})
 			testwait.Until(t, "the broker to refuse its settings or begin serving", func() (string, bool) {
 				select {
 				case <-broker.Exited:
@@ -356,14 +365,14 @@ func TestManagedPersonPodSettingsNeedPostgreSQL17(t *testing.T) {
 			}
 			select {
 			case <-broker.Exited:
-				if !row.refused {
+				if !refused {
 					t.Fatalf("the broker ended on a database that reports server_version_num %d, with %d refusals, the last %q; want it to serve:\n%s", version, len(refusals), refusal, broker.Log())
 				}
 				if broker.Cmd.ProcessState.Success() || !strings.Contains(refusal, "BROKER_MANAGED_PERSON_PODS") || !strings.Contains(refusal, "server_version_num "+strconv.Itoa(version)) {
 					t.Fatalf("the broker ended with %d refusals, the last %q; want one refusal of BROKER_MANAGED_PERSON_PODS naming server_version_num %d:\n%s", len(refusals), refusal, version, broker.Log())
 				}
 			default:
-				if row.refused {
+				if refused {
 					t.Fatalf("the broker served on a database that reports server_version_num %d, with BROKER_MANAGED_PERSON_PODS set; want it to refuse at start, naming the setting and that version:\n%s", version, broker.Log())
 				}
 			}
