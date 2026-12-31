@@ -3,13 +3,17 @@
 package lists
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -264,4 +268,146 @@ func TestAFailedTryLeavesTheListAsOldAsItWas(t *testing.T) {
 		refuses("ses_unsaid", Attendance{Present: true})
 		require.Equal(t, at.Value.StoredAt.UnixMilli(), r.loggedAt("ses_unsaid"))
 	})
+}
+
+func TestAnOldListThatCouldNotBeRenewedIsCounted(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	now := r.clock.Now()
+	here := Attendance{Present: true}
+	ages := func(session string, age time.Duration) {
+		t.Helper()
+		r.clock.Set(now.Add(-age))
+		r.stores(session, "one")
+		r.clock.Set(now)
+	}
+	counts := func(s service) []Case {
+		cases, _, _ := s.heard.take()
+		return cases
+	}
+	refused := func(t *testing.T, session string, seen Attendance) []Case {
+		t.Helper()
+		r.limit(int64(r.last()))
+		defer r.limit(-1)
+		_, err := r.Renew(r.ctx(), r.store, session, seen)
+		require.ErrorContains(t, err, "maximum messages exceeded")
+		return counts(r.service)
+	}
+	opens := func(t *testing.T, session string) {
+		t.Helper()
+		ages(session, 50*time.Hour)
+		cut := r.losing(native.SessionListPrefix+session, 0)
+		ctx, stop := context.WithCancel(r.ctx())
+		defer stop()
+		ended := make(chan error, 1)
+		go func() {
+			_, err := cut.Renew(ctx, cut.store, session, here)
+			ended <- err
+		}()
+		testwait.Until(t, "the list to be on its way", func() (*stores.WritingList, bool) {
+			_, copied := r.copyOf(session)
+			return copied.Writing, copied.Writing != nil
+		})
+		stop()
+		require.ErrorIs(t, testwait.Receive(t, "the renewal", ended), context.Canceled)
+		r.clock.Advance(WriterHas)
+	}
+	for _, row := range []struct {
+		name    string
+		session string
+		age     time.Duration
+		seen    Attendance
+		want    []Case
+	}{
+		{"7 hours", "ses_young", 7 * time.Hour, here, nil},
+		{"48 hours", "ses_two_days", 48 * time.Hour, here, nil},
+		{"more than 48 hours", "ses_older", 48*time.Hour + time.Millisecond, here, []Case{ListOld}},
+		{"49 hours, and the session has left", "ses_left", 49 * time.Hour, Attendance{Last: now.Add(-time.Minute)}, []Case{ListOld}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ages(row.session, row.age)
+			for range 2 {
+				require.Equal(t, row.want, refused(t, row.session, row.seen))
+			}
+			renewed, err := r.Renew(r.ctx(), r.store, row.session, row.seen)
+			require.NoError(t, err)
+			require.True(t, renewed)
+			r.clock.Advance(47 * time.Hour)
+			require.Empty(t, refused(t, row.session, here), "the log has taken the list again")
+		})
+	}
+	t.Run("a log that takes the list", func(t *testing.T) {
+		ages("ses_back", 50*time.Hour)
+		renewed, err := r.Renew(r.ctx(), r.store, "ses_back", here)
+		require.NoError(t, err)
+		require.True(t, renewed)
+		require.Empty(t, counts(r.service))
+	})
+	t.Run("the open writing of a list that nobody needs", func(t *testing.T) {
+		opens(t, "ses_gone")
+		require.Empty(t, refused(t, "ses_gone", Attendance{Last: now.Add(-51 * time.Hour)}))
+	})
+	t.Run("a heartbeat takes the writing up between two passes", func(t *testing.T) {
+		opens(t, "ses_open")
+		require.Equal(t, []Case{ListOld}, refused(t, "ses_open", here))
+		r.clock.Advance(WriterHas)
+		r.limit(int64(r.last()))
+		_, err := r.Settle(r.ctx(), r.store, "ses_open", Ask{})
+		r.limit(-1)
+		requireAgain(t, err)
+		_, copied := r.copyOf("ses_open")
+		require.Equal(t, r.clock.Now().UnixMilli(), *copied.Writing.TakenUp)
+		_, err = r.Renew(r.ctx(), r.store, "ses_open", here)
+		require.ErrorIs(t, err, ErrBeingWritten)
+		require.Empty(t, counts(r.service))
+		r.clock.Advance(WriterHas)
+		require.Equal(t, []Case{ListOld}, refused(t, "ses_open", here))
+	})
+	t.Run("a log that does not even tell its state", func(t *testing.T) {
+		ages("ses_silent", 49*time.Hour)
+		silent := r.losing("$JS.API.STREAM.INFO."+bus.Stream, 0)
+		_, err := silent.Renew(r.short(), silent.store, "ses_silent", here)
+		requireAgain(t, err)
+		require.Equal(t, []Case{ListOld}, counts(silent))
+	})
+	for _, row := range []struct {
+		name      string
+		session   string
+		held      string
+		meanwhile func(at stores.Record, copied stores.ListCopy, stop context.CancelFunc)
+		want      error
+	}{
+		{"somebody else is first", "ses_overtaken", recordsSubject + "list.ses_overtaken", func(at stores.Record, copied stores.ListCopy, _ context.CancelFunc) {
+			r.rewrites(at, copied)
+		}, ErrChanged},
+		{"somebody else takes the writing up", "ses_taken_up", native.SessionListPrefix + "ses_taken_up", func(at stores.Record, copied stores.ListCopy, _ context.CancelFunc) {
+			taken := r.clock.Now().UnixMilli()
+			copied.Writing.TakenUp = &taken
+			r.rewrites(at, copied)
+		}, ErrBeingWritten},
+		{"a new login cuts the pass", "ses_cut", "$JS.API.STREAM.INFO." + bus.Stream, func(_ stores.Record, _ stores.ListCopy, stop context.CancelFunc) {
+			stop()
+		}, context.Canceled},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ages(row.session, 49*time.Hour)
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.URLs()[0], row.held)
+			slow := r.replica(relay.URL())
+			release := make(chan struct{})
+			relay.HoldNext(release)
+			ctx, stop := context.WithCancel(r.ctx())
+			defer stop()
+			ended := make(chan error, 1)
+			go func() {
+				_, err := slow.Renew(ctx, slow.store, row.session, here)
+				ended <- err
+			}()
+			testwait.Until(t, "the renewal to be held", func() (int, bool) { n := relay.Sent(); return n, n == 1 })
+			at, copied := r.copyOf(row.session)
+			row.meanwhile(at, copied, stop)
+			close(release)
+			require.ErrorIs(t, testwait.Receive(t, "the renewal", ended), row.want)
+			require.Empty(t, counts(slow))
+		})
+	}
 }

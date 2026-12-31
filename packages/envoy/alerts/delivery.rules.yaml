@@ -239,3 +239,13 @@ rules:
       cases:
         value: 0
         reason: The lists in a record have bounds that keep it below the limit, so one that is too large is a fault, and the session's calls get no further. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
+
+  - name: envoy_catchup_list_old
+    owner: catchup
+    summary: In two passes one after the other the read service could not renew a list that the log last took more than 48 hours ago, and a list ends after 72 hours.
+    expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m])) > ${cases}'
+    for: 10m
+    params:
+      cases:
+        value: 0
+        reason: A list is renewed every 6 hours, so at 48 hours several renewals of it have failed, and a day is left to put that right. A pass comes every 5 minutes and counts such a list each time. The 8 minutes join the cases of two passes, also where the second case comes a little later in its pass, and the cases of one pass alone show for less than 10 minutes. A series that is younger than 8 minutes counts from 0, since its first sample can hold a case from before the first scrape.

@@ -62,6 +62,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_waiting_items_unreadable` | `max(envoy_waiting_items_metadata_present) < ${copies} or absent(envoy_waiting_items_metadata_present)` | `5m` | `copies`: 1 | The leader alone reports item metadata; five minutes exceeds an ordinary election |
 | `envoy_catchup_lists_failed` | `(young_or_increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable\|not_sent\|no_request_id"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (young_or_increase(envoy_catchup_calls_total{call="list"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) > ${calls}) > ${ratio}` | `0s` | `ratio`: 0.05; `calls`: 19 | A session that hears `unavailable` or nothing asks again within seconds, so single failures cost nothing; above 5 percent a store is slow or refuses, the service has no place for the calls, or the server refuses its answers; a ratio of fewer than 20 calls would fire for one that failed |
 | `envoy_catchup_list_foreign`, `envoy_catchup_list_passed_over`, `envoy_catchup_list_number_too_high`, `envoy_catchup_number_went_back`, `envoy_catchup_move_unknown`, `envoy_catchup_value_too_large` | `young_or_increase(envoy_catchup_cases_total{case="…"}[10m]) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `0s` | `cases`: 0 | Each of them is a fault that one case shows |
+| `envoy_catchup_list_old` | `young_or_increase(envoy_catchup_cases_total{case="list_old"}[8m]) > ${cases}` | `10m` | `cases`: 0 | A list is renewed every 6 hours, so at 48 hours several renewals of it have failed, and a day is left to put that right; a pass comes every 5 minutes and counts such a list each time, so the 8 minutes join the cases of two passes, also where the second case comes a little later in its pass, and the cases of one pass alone show for less than 10 minutes |
 | `envoy_catchup_build_refused`, `envoy_catchup_store_settings` | `sum(increase(envoy_catchup_cases_total{case="…"}[90s])) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `1m` | `cases`: 0 | One refusal can come from a reconnect or from the topology step at work; a session that is refused asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and a single count shows for 30 seconds only |
 
 In the table, `young_or_increase(c[5m])` stands for `sum(last_over_time(c[5m]) unless c offset 5m or increase(c[5m]))`.
@@ -184,7 +185,8 @@ Look at `envoy_catchup_duty_held{duty="renewal"}` of each replica:
 - It moves from replica to replica: `catch-up has lost a duty` names the reason.
 
 The time moves at the end of each pass, also of one that could renew no list.
-So the alert says nothing of writes that fail; the log line `catch-up could not renew some lists and tries again in the next pass` does, with their number and the first error.
+So the alert says nothing of writes that fail.
+The log line `catch-up could not renew some lists and tries again in the next pass` does so from the first pass on, with their number and the first error, and [`envoy_catchup_list_old`](#envoy_catchup_list_old) fires once such a list is 48 hours old.
 
 ### envoy_catchup_replaced_unread
 
@@ -270,6 +272,20 @@ The log names one session a minute for each replica, and in `left_out` how many 
 A value of `envoy_session_records` has at most 393,216 bytes with its headers.
 The write was not made, and the session hears `unavailable`.
 
+### envoy_catchup_list_old
+
+The log last took the list of at least one session more than 48 hours ago, and two passes one after the other could not renew it.
+A list ends 72 hours after the log took it, so less than a day is left.
+The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
+The reason stands in another line, `catch-up could not renew some lists and tries again in the next pass`, with the number of lists that failed and the first error.
+Where all lists fail, look at the stream `ENVOY_NOTIFICATIONS`: whether it is full, whether it has a leader, and whether `catchup-store` may write to it.
+Where only a few fail, look at the keys `list.<session>` and `session.<session>` of the named session in `envoy_session_records`.
+
+A list that somebody else has just written or is writing does not count.
+A key `list.<session>` that this build cannot read does not count either, since nothing says how old its list is: only the line with the first error tells of it.
+Without a pass nothing counts, and [`envoy_catchup_renewal_late`](#envoy_catchup_renewal_late) fires.
+One pass alone can fire the rule where it counts such lists for more than 2 minutes.
+
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
@@ -299,6 +315,7 @@ The unreadable rule also fires when the collector is absent.
 For the read service's list calls it also gives answers that are no failure, and a start at which each new replica has refused calls before its first scrape and none after it, which fires at the second scrape.
 For each case that fires at once it gives the first case of a running replica, which ends the alert after 10 minutes, and one that a new replica has counted before its first scrape, beside another case that is counted all the time.
 For each of the two that have to last a minute it gives a single refusal, which stays silent, one session that is refused once a minute, and a new replica that refuses from before its first scrape.
+For the lists that could not be renewed it gives cases of two passes 7 minutes apart, and of two passes of which the second runs in a new replica that counts before its first scrape, which both fire 10 minutes after the first case, and single cases 15 minutes apart, which stay silent.
 
 ## promtool
 

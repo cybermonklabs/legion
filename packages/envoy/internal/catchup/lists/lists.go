@@ -26,6 +26,7 @@ const (
 	NumberWentBack    Case = "number_went_back"
 	StoreSettings     Case = "store_settings"
 	ValueTooLarge     Case = "value_too_large"
+	ListOld           Case = "list_old"
 )
 
 // Did is a write that the service made by itself.

@@ -463,8 +463,10 @@ func TestEachCaseIsCountedAndWritesOneLineAMinute(t *testing.T) {
 	finds(lists.NumberWentBack, "ses_c")
 	c.Advance(time.Minute)
 	finds(lists.StoreSettings, "ses_a", line{Case: "store_settings", Session: "ses_a"})
+	finds(lists.ListOld, "ses_d", line{Case: "list_old", Session: "ses_d"})
 	require.EqualValues(t, 4, counted(lists.StoreSettings))
 	require.EqualValues(t, 2, counted(lists.NumberWentBack))
+	require.EqualValues(t, 1, counted(lists.ListOld))
 }
 
 func TestARecordsStoreWithOtherSettingsIsNotReady(t *testing.T) {

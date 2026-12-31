@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
+const listOldAfter = 48 * time.Hour
+
 // Attendance is when a session was last heard, and whether it counts as present. Replaced says that a key with the names
 // of the sessions that it replaced can stand. Where it is false, nobody reads that key.
 type Attendance struct {
@@ -29,6 +31,9 @@ type Attendance struct {
 // where the list is not due: one that changes often is never due, and would outlive them.
 //
 // Names that somebody else has just written live long enough already.
+//
+// A list that is due and could not be written is ListOld once the log took it more than 48 hours ago. One that somebody
+// else has just written or is writing is not, and neither is one whose renewal was cut because ctx was canceled.
 func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string, seen Attendance) (bool, error) {
 	at, held, err := store.ReadListCopy(ctx, session)
 	if err != nil {
@@ -55,6 +60,7 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 	if due || held.Writing != nil {
 		state, err := k.Settle(ctx, store, session, Ask{})
 		if err != nil {
+			k.countOld(ctx, session, facts, err)
 			return false, err
 		}
 		if state.Newest == nil || state.Newest.Kind != "list" {
@@ -66,6 +72,9 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 		facts.LastWritten, facts.WholeWanted = state.Copy.Newest.LoggedAt, state.Mark
 		if due = mailrules.RenewList(facts); due {
 			if _, err := k.Write(ctx, store, state, Next{List: state.NewestList, Kind: "list", Why: Renewal}); err != nil {
+				if !errors.Is(err, ErrChanged) {
+					k.countOld(ctx, session, facts, err)
+				}
 				return false, &TryAgain{Why: "the list was not renewed", Err: err}
 			}
 			k.settings.Done(Renewed)
@@ -76,6 +85,13 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 		return due, nil
 	}
 	return due, k.keepReplaced(ctx, store, session, written)
+}
+
+func (k *Keeper) countOld(ctx context.Context, session string, facts mailrules.RenewalFacts, err error) {
+	old := mailrules.RenewList(facts) && facts.Now-facts.LastWritten > listOldAfter.Milliseconds()
+	if old && !errors.Is(err, ErrBeingWritten) && !errors.Is(ctx.Err(), context.Canceled) {
+		k.settings.Found(ListOld, session)
+	}
 }
 
 func (k *Keeper) keepReplaced(ctx context.Context, store *stores.Store, session string, list time.Time) error {

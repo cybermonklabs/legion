@@ -259,6 +259,7 @@ The cases are:
 | `move_unknown` | The record of a session's move says "unknown", or is missing although the list or the sign-in names a move |
 | `replaced_unread` | A session that another one replaced cannot be read, so a heartbeat of the newer one calls the mail unknown |
 | `value_too_large` | A record, or the names of the sessions that one replaced, would no longer fit into one value. It is not written |
+| `list_old` | A pass could not renew a list that has to be renewed, and the log last took that list more than 48 hours ago |
 
 `envoy_catchup_own_record_timestamp_seconds` and `envoy_catchup_own_record_since_timestamp_seconds` describe one record that all replicas share, so they look well as long as one replica writes it.
 Whether a replica itself reaches the store shows in the newest of its `written` and `other_faster`.
@@ -270,6 +271,7 @@ The [alert rules](../../alerts/README.md) with the owner `catchup` read these se
 It fires too for as long as the hub has no `envoy_session_records`, so it may watch a stack only once that store stands there.
 `envoy_catchup_replaced_unread` fires when heartbeats have called the mail unknown for ten minutes since a replaced session cannot be read.
 `envoy_catchup_heartbeats_refused` fires when more than 5 percent of at least 20 heartbeats in 5 minutes were refused or not written, or the server refused their answer.
+`envoy_catchup_list_old` fires when two passes one after the other have counted a `list_old`: a list ends 72 hours after the log last took it.
 
 All logs are JSON on standard error.
 The program writes `catch-up started` and `catch-up stopped`.

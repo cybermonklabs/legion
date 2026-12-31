@@ -73,7 +73,7 @@ func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next 
 	err = k.finish(ctx, c, r, false)
 	if errors.Is(err, ErrChanged) {
 		if r, err = k.read(ctx, c, r.Session); err == nil && r.Copy.Writing != nil && r.Copy.Writing.Write == id {
-			err = &TryAgain{Why: "somebody else finishes the list"}
+			err = &TryAgain{Why: "somebody else finishes the list", Err: ErrBeingWritten}
 		}
 	}
 	if err != nil {

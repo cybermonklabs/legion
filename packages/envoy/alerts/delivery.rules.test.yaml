@@ -2465,6 +2465,188 @@ tests:
               summary: A record of a session, or the names of the sessions that it replaced, no longer fits into one value, so it was not written.
       - {eval_time: 30m, alertname: envoy_catchup_value_too_large, exp_alerts: []}
 
+  # The first pass counts at 3m and the next at 10m, so the condition holds until 17m, and the alert fires at 13m.
+  - name: 'envoy_catchup_list_old: two passes, the second case 7 minutes later'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="list_old",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x5 1x13 2x60'
+      - series: 'envoy_catchup_cases_total{case="list_passed_over",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x80'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m]))'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m]))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m]))'
+        eval_time: 17m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - eval_time: 13m
+        alertname: envoy_catchup_list_old
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: In two passes one after the other the read service could not renew a list that the log last took more than 48 hours ago, and a list ends after 72 hours.
+      - eval_time: 17m
+        alertname: envoy_catchup_list_old
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: In two passes one after the other the read service could not renew a list that the log last took more than 48 hours ago, and a list ends after 72 hours.
+      - {eval_time: 17m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_catchup_list_old, exp_alerts: []}
+
+  # The replica that counts at 3m ends at 8m. A new one has counted before its first scrape, also at 8m.
+  - name: 'envoy_catchup_list_old: the second pass runs in a new replica'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="list_old",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x5 1x9 stale'
+      - series: 'envoy_catchup_cases_total{case="list_old",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_x16 1x60'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m]))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m]))'
+        eval_time: 13m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m]))'
+        eval_time: 16m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - eval_time: 13m
+        alertname: envoy_catchup_list_old
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: In two passes one after the other the read service could not renew a list that the log last took more than 48 hours ago, and a list ends after 72 hours.
+      - eval_time: 15m30s
+        alertname: envoy_catchup_list_old
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: In two passes one after the other the read service could not renew a list that the log last took more than 48 hours ago, and a list ends after 72 hours.
+      - {eval_time: 16m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_catchup_list_old, exp_alerts: []}
+
+  # One replica counts at 3m and at 18m, and a new one before its first scrape at 40m.
+  - name: 'envoy_catchup_list_old: single cases'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="list_old",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x5 1x29 2x80'
+      - series: 'envoy_catchup_cases_total{case="list_old",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_x80 3x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m]))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m]))'
+        eval_time: 10m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m]))'
+        eval_time: 40m
+        exp_samples:
+          - labels: '{}'
+            value: 3
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="list_old"}[8m]) unless envoy_catchup_cases_total{case="list_old"} offset 8m or increase(envoy_catchup_cases_total{case="list_old"}[8m]))'
+        eval_time: 48m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 3m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 23m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 25m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 28m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 40m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 45m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 47m30s, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 48m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 50m, alertname: envoy_catchup_list_old, exp_alerts: []}
+      - {eval_time: 60m, alertname: envoy_catchup_list_old, exp_alerts: []}
+
   # One refusal at 30s is no fault that lasts. From 5m to 7m one session is refused once a minute, and the alert
   # fires at 6m. A new replica refuses from before its first scrape at 10m until 11m30s.
   - name: 'envoy_catchup_build_refused: a single refusal, one session, and a new replica'

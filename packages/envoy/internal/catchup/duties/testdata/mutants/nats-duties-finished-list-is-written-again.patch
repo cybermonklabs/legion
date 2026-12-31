@@ -3,12 +3,12 @@
 # must fail: TestAListThatANewLoginCutsIsFinishedInTheSamePass
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -64,7 +64,7 @@
+@@ -70,7 +70,7 @@
  			return false, ErrBeingWritten
  		}
  		facts.LastWritten, facts.WholeWanted = state.Copy.Newest.LoggedAt, state.Mark
 -		if due = mailrules.RenewList(facts); due {
 +		if due {
  			if _, err := k.Write(ctx, store, state, Next{List: state.NewestList, Kind: "list", Why: Renewal}); err != nil {
- 				return false, &TryAgain{Why: "the list was not renewed", Err: err}
- 			}
+ 				if !errors.Is(err, ErrChanged) {
+ 					k.countOld(ctx, session, facts, err)
