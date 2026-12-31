@@ -288,7 +288,15 @@ func (r *rig) save(request launcherwire.SavedRequest) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix), data, 0o600); err != nil {
+	file, err := os.OpenFile(filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if r.watch != nil {
+		r.watch()
+	}
+	_, err = file.Write(data)
+	if err := errors.Join(err, file.Close()); err != nil {
 		r.t.Fatal(err)
 	}
 	return key
