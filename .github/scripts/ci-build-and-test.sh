@@ -28,7 +28,10 @@ ci_bazel_prepare() {
     # At the build service's jobs, this step's Bazel server needs an 8 GiB heap. It goes on each command line
     # of this step, not in the home rc: the inventory check beside this step reads the home rc too, and each
     # of its Bazel servers that started after such a line would get the same ceiling, on a runner with 16 GiB.
-    # A startup option on the command line outranks every rc file's.
+    # A startup option on the command line outranks every rc file's. The Bazel commands before this step that
+    # use this checkout's server (on a push, setup-bazel's host-go.sh and the test inventory; ci-required.py,
+    # select-affected-targets.sh and the workflows' "Locate Bazel test reports" step) give the same option under
+    # the same switch, so this step keeps their server; a different option here would make Bazel restart it.
     ci_bazel_startup=(--host_jvm_args=-Xmx8g)
   fi
 }
