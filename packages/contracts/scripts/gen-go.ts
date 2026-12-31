@@ -261,7 +261,10 @@ import {
   dispatchIssueSubject,
   dispatchProjectSubject,
   dispatchRecordSubject,
+  GITHUB_CI_REPAIR,
+  githubCIRepairSubject,
   githubFilter,
+  keptRoleSubject,
   LEGION_WORKER_SUFFIX,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
@@ -435,6 +438,17 @@ const roleSubjectText = goConcat(
   ["project", "role"]
 );
 const roleTopicText = goConcat(splitAtSentinels(roleTopic(roleSentinel), roleSentinel), ["token"]);
+const keptRoleSubjectText = goConcat(
+  splitAtSentinels(keptRoleSubject(roleSentinel), roleSentinel),
+  ["role"]
+);
+const ownerSentinel = "zzownerzz";
+const repoSentinel = "zzrepozz";
+const [, , githubCIRepairEnd] = splitAtSentinels(
+  githubCIRepairSubject(ownerSentinel, repoSentinel),
+  ownerSentinel,
+  repoSentinel
+);
 const legionWakeSubjectText = goConcat(
   splitAtSentinels(legionWakeSubject(projectSentinel), projectSentinel),
   ["token"]
@@ -1579,6 +1593,12 @@ func RoleTopic(token string) string {
 	return ${roleTopicText}
 }
 
+// KeptRoleSubject names the lane where a role's messages wait until the role has a holder. The role
+// keeps its spelling, as RoleTopic writes it.
+func KeptRoleSubject(role string) string {
+	return ${keptRoleSubjectText}
+}
+
 func LegionWakeSubject(token string) string {
 	return ${legionWakeSubjectText}
 }
@@ -1618,6 +1638,14 @@ func GithubRepositoryPrefix(owner, repo string) string {
 
 func GithubSubject(owner string, repo string, kind string) string {
 	return GithubRepositoryPrefix(owner, repo) + "." + kind
+}
+
+// GithubCIRepair is the last token of GithubCIRepairSubject.
+const GithubCIRepair = ${JSON.stringify(GITHUB_CI_REPAIR)}
+
+// GithubCIRepairSubject names the lane of the repair messages of one repository's CI events.
+func GithubCIRepairSubject(owner, repo string) string {
+	return GithubRepositoryPrefix(owner, repo) + ${JSON.stringify(githubCIRepairEnd)}
 }
 
 func SlackSubject(team string, channel string, kind string) string {

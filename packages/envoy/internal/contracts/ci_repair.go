@@ -17,12 +17,6 @@ const GithubCheckSuite = "check_suite"
 
 const githubCIToken = "ci"
 
-const GithubCIRepair = "repair"
-
-func GithubCIRepairSubject(owner, repo string) string {
-	return GithubSubject(owner, repo, githubCIToken) + "." + GithubCIRepair
-}
-
 var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite, GithubStatusKind}
 
 // DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the

@@ -630,7 +630,7 @@ const KeptRoleSubjectPrefix = KeptTopicPrefix + "role."
 // The role name is written into the segment as contracts.RoleTopicPrefix writes it,
 // unsanitized, so a role's kept subject follows from its role topic.
 func KeptRoleSubject(role string) string {
-	return KeptRoleSubjectPrefix + role
+	return contracts.KeptRoleSubject(role)
 }
 
 // KeptCursorPrefix begins every default kept lane's drain cursor (KeptRoleCursorSubject).
