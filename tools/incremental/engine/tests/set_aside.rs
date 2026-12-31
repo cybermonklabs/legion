@@ -11,6 +11,7 @@ mod common;
 
 use common::*;
 use incremental::aside;
+use incremental::away::{self, Expect};
 use incremental::clock;
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
@@ -19,7 +20,7 @@ use incremental::message::{Asked, Output, PutAnswer, Question, Ran, Unit};
 use incremental::place::Below;
 use incremental::plugin::Program;
 use incremental::start::{PLUG_IN, Watch, recorder};
-use incremental::store::{Maker, Store};
+use incremental::store::{Maker, Store, tell_beside};
 use incremental::world::{self, World};
 use std::cell::Cell;
 use std::ffi::{CStr, OsStr, c_char, c_int, c_long, c_uint};
@@ -1074,6 +1075,30 @@ fn an_output_of_another_result_that_comes_back_after_a_kill_is_not_taken_for_the
         let told = lock(&TOLD).clone();
         assert!(told.len() == 1 && told[0].starts_with("out/p: a run was stopped while "), "{left}: {told:?}");
     }
+}
+
+/// The directory around it gets another name after the move, so nothing is where the note says. The run says what to look for, and the
+/// next one says it once more.
+#[test]
+fn what_moved_on_with_its_directory_is_told_by_the_name_it_has_there() {
+    let _alone = lock(&ONE_AT_A_TIME);
+    hears();
+    let scratch = Scratch::new();
+    let (root, at, store) = (scratch.path(""), scratch.path("out/p"), scratch.store());
+    scratch.write("out/p", MINE);
+    let aside = away::set_aside(&at, &store.halves(), Expect::default()).unwrap();
+    fs::rename(scratch.path("out"), scratch.path("moved")).unwrap();
+    lock(&TOLD).clear();
+    let outcome = aside.take_away().unwrap();
+    tell_beside(&root, &at, &outcome.beside.expect("it is not at its place"));
+    store.clean(&root).unwrap();
+    store.clean(&root).unwrap();
+    let told = lock(&TOLD).clone();
+    let there = names(&scratch.path("moved"));
+    assert_eq!((there.len(), scratch.read(&format!("moved/{}", there[0]))), (1, MINE.to_owned()), "{there:?}");
+    assert_eq!(told.len(), 2, "{told:?}");
+    let is_said = |line: &String| line.starts_with("out/p: ") && line.contains(&there[0]) && line.contains("renamed");
+    assert!(told.iter().all(is_said), "LOST: {there:?} has a name that no line says: {told:?}");
 }
 
 /// Twice in a row somebody saves over an output as it comes back. Each text has a name of its own.

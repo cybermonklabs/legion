@@ -315,8 +315,9 @@ Two writes go unnoticed:
   The step itself moves that time too, so such a write goes unnoticed in the microseconds between the engine's last look and the step, and in a directory that goes while the engine removes it.
 
 If somebody renames a directory on the way to the output within such a step, the engine doesn't find what it had moved there.
-It lies in the renamed directory under its name `.incremental-...`.
-A line of that run names the path where it was, and later runs say nothing of it.
+It lies in the renamed directory under its name `.incremental-...`, and a line says that name: `<path>: the engine replaced this or took it away, and what it had moved isn't where it was. If you miss something here, look for a file named .incremental-... in this project; a directory may have been renamed`.
+The next run says it once more, also after a kill.
+If the engine was killed right before it moved the thing or right after it removed it, that line comes too, and nothing is missing.
 If the machine itself goes down within such a step, the disk can lack what the engine noted, so the next engine can take what lies there for a half of its own, or leave it there without a line.
 
 Where a symbolic link is on the way to its place, the engine looks at that link first:
