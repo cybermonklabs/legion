@@ -1261,6 +1261,29 @@ func TestTheCutoffOfASweepEndsASettlementsWaitForItsTurn(t *testing.T) {
 	}
 }
 
+func TestTheTwoSettlementsOfASweepLetTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+	rig := testserver.SweepRig{T: t, Database: database}
+	unsendable := testserver.CreateTestIssue(t, handler, "CANNOT", "A busy issue with attempts that nothing can send")
+	overtaken := testserver.CreateTestIssue(t, handler, "LATER", "A busy issue with attempts that later ones replaced")
+	free := testserver.CreateTestIssue(t, handler, "FREE", "A free issue behind both")
+	apitest.AwaitNoSettlementOwed(t, database)
+	owed := rig.StrandMentions(unsendable, 2, "30 minutes", false)
+	replaced := append(rig.StrandMentions(overtaken, 2, "20 minutes", true), rig.StrandMentions(free, 1, "10 minutes", true)...)
+	rig.Exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		select id::uuid, 'session:s1', 2, 'steer', 's1', 'sent' from unnest($1::text[]) id`, replaced)
+	storetest.RequireOneTimeToGiveWay(t, database, store.IssueOwner(unsendable), store.IssueOwner(overtaken), func(ctx context.Context) error {
+		pass, stop := core.WithSweepCutoffForTest(poolguard.WithTransactionTracking(ctx), clock.Real(), time.Hour)
+		defer stop()
+		return api.ServerSettleOwedDeliveriesForTest(served, pass)
+	})
+	if failed := rig.Count(`select count(*) from comment_deliveries where attempt = 1 and state = 'failed'`); failed != len(owed)+len(replaced) {
+		t.Errorf("%d attempts are settled after the pass, want %d", failed, len(owed)+len(replaced))
+	}
+}
+
 func TestASettlementOfTheSweepWaitsForItsTurnWithoutAConnection(t *testing.T) {
 	t.Parallel()
 	for _, superseded := range []bool{false, true} {

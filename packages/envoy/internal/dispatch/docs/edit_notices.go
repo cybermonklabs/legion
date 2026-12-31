@@ -153,7 +153,7 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 }
 
 func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
-	ctx = poolguard.WithTransactionTracking(ctx)
+	ctx = store.WithBackgroundPass(poolguard.WithTransactionTracking(ctx))
 	rows, err := s.store.Pool.Query(ctx, dueEditNotices, editNoticeBatch)
 	if err != nil {
 		return 0, fmt.Errorf("list due edit notices: %w", err)

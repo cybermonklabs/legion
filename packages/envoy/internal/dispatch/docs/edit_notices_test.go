@@ -116,6 +116,23 @@ func TestAnEditNoticeWaitsForItsTurnWithoutAConnection(t *testing.T) {
 	}
 }
 
+func TestASweepOfEditNoticesLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestService(t)
+	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	issues := []int{2, 3, 4}
+	for _, issue := range issues {
+		addPersonsVersion(t, service.store, createIssueDocument(t, service.store, issue, "First."), 2, "Second.\n", alice)
+	}
+	storetest.RequireOneTimeToGiveWay(t, service.store, store.IssueOwner("DOC-2"), store.IssueOwner("DOC-3"), func(ctx context.Context) error {
+		sent, err := service.sendDueEditNotices(ctx)
+		if err == nil && sent != len(issues) {
+			err = fmt.Errorf("the sweep sent %d notices, want %d", sent, len(issues))
+		}
+		return err
+	})
+}
+
 func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)

@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,7 +29,8 @@ var BackgroundStepNames = []string{
 // Name is the step in the counts, one of BackgroundStepNames. Subject is what it works on, such as a
 // document's id: it goes in the log alone, and tells which ends at the limit are in a row. All ends of
 // a step without one count as in a row. GiveWay is how long the step lets each write go before it, at
-// most half of the time that its context has left, and Hold is how long it may keep its locks, from
+// most half of the time that its context has left, and in a pass at most what the steps before it left
+// (WithBackgroundPass). Hold is how long it may keep its locks, from
 // the first of them to the end of its commit. Its work is stopped a tenth of Hold before that, at
 // most half a second, so that the commit fits. Zero is the time in TurnLimits, and less than zero is
 // no time to give way, and no limit to hold. Wait limits the time until the step has its turn and its
@@ -76,6 +78,28 @@ var errHoldEnded = errors.New("store: the step kept its locks for as long as it 
 
 const stepWithoutNumber = math.MaxUint64
 
+type backgroundPassKey struct{}
+
+type backgroundPass struct{ gaveWay atomic.Int64 }
+
+// WithBackgroundPass makes the steps that run with the context it returns one pass: together they let
+// the writes go first for no longer than one step may (BackgroundStep.GiveWay), and once that time is
+// used up each step takes its place in the order at once. Steps that run at once each start with what
+// was left then, so together they can give way for up to two times that time. A loop that runs one step
+// after another needs it, since each item of the loop waits while a step before it gives way. A pass
+// within a pass is part of the outer one.
+func WithBackgroundPass(ctx context.Context) context.Context {
+	if backgroundPassOf(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, backgroundPassKey{}, &backgroundPass{})
+}
+
+func backgroundPassOf(ctx context.Context) *backgroundPass {
+	pass, _ := ctx.Value(backgroundPassKey{}).(*backgroundPass)
+	return pass
+}
+
 // InBackground runs one step of the server's own work once it has its turn.
 //
 // For its GiveWay, or half of the time that ctx has left if that is less, the step has no place in
@@ -104,7 +128,7 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 		return err
 	}
 	watchInTurn(p)
-	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: step.Options, step: &stepWait{step: step}}
+	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: step.Options, step: &stepWait{step: step, pass: backgroundPassOf(ctx)}}
 	w.opening = func(ctx context.Context, tx pgx.Tx) error { return step.Opening(ctx, tx, w.step.most) }
 	waiting := ctx
 	if step.Wait > 0 {
@@ -113,6 +137,7 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 		defer stop()
 	}
 	tx, err := w.begin(waiting)
+	w.endGivingWay()
 	if err != nil {
 		if errors.Is(context.Cause(waiting), ErrStepWaited) {
 			return fmt.Errorf("%w: %w", ErrStepWaited, err)
@@ -217,10 +242,12 @@ func LiftHold(tx pgx.Tx) error {
 
 type stepWait struct {
 	step   BackgroundStep
+	pass   *backgroundPass
 	most   int
 	rounds int
 	began  time.Time
 	gives  time.Duration
+	waited bool
 	tries  time.Time
 	lined  time.Time
 	busy   turnLock
@@ -231,10 +258,20 @@ func (w *turnWriter) giveWay(ctx context.Context) time.Duration {
 	if gives == 0 {
 		gives = w.limits.GiveWay
 	}
+	if pass := w.step.pass; pass != nil {
+		gives -= time.Duration(pass.gaveWay.Load())
+	}
 	if ends, limited := ctx.Deadline(); limited {
 		gives = min(gives, time.Until(ends)/2)
 	}
 	return max(0, gives)
+}
+
+func (w *turnWriter) endGivingWay() {
+	if w.step.pass != nil && w.step.waited {
+		w.step.pass.gaveWay.Add(int64(time.Since(w.step.began)))
+	}
+	w.step.waited = false
 }
 
 func (w *turnWriter) joinStep(ctx context.Context) *turn {
@@ -273,8 +310,10 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	if w.queue.hasNoNumber(w.turn) {
 		left := w.step.gives - time.Since(w.step.began)
 		if left > 0 {
+			w.step.waited = true
 			return false, w.pauseStep(ctx, elsewhere, left)
 		}
+		w.endGivingWay()
 		w.queue.takeNumber(w.turn)
 	}
 	left, ends := w.roundLeft()
@@ -334,6 +373,7 @@ func (w *turnWriter) nextRound(ctx context.Context) {
 	if w.step.rounds >= 3 {
 		w.queue.noteLongWait(w.step.step, w.step.rounds, w.step.busy, time.Since(w.started))
 	}
+	w.endGivingWay()
 	w.queue.end(w.turn)
 	w.turn = w.joinStep(ctx)
 }
