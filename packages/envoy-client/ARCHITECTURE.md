@@ -334,7 +334,9 @@ Five facts carry it, and none stands in for another, since another program or a 
 | The highest place that a receipt has named | Whether an owed place goes at once, as one that was never sent, or again with pauses | With the mailbox |
 | The highest number of each message in each mailbox, live or in a page, given or not, also in a page that comes too late to count | Whether a copy is known | Once both places have passed that number, while no read is out and none from the start is owed. A message that was refused stays known while the program runs, so that its sender hears of it once |
 
-A copy is passed over because its message is known, and never because of its number.
+A copy is passed over because its message is known, or because its number is not above the one that its read named (`isBelowRead`).
+The library has gone over the numbers up to there and may have forgotten their ids, so such a copy would come twice: it reaches nobody and holds no place, a line in the log names it, and the gaps of its page count.
+No other number says whether a copy is new.
 A number belongs to a log, so at the same number the page's word on the log replaces the library's own, or a receipt would name a place that no longer exists.
 The pages of one read that named no mailbox can name two or three, and one more read settles which is the present one, since their order proves nothing.
 A mailbox that was never seen takes the place of the present one at once, whatever names it.
@@ -385,11 +387,15 @@ A list is known by its log, its number and its `write`, since a log that lost it
 So a heartbeat or an answer with the own number and another `write` speaks of another list.
 A list also belongs to a stay (`came_by`): the time from one move of the session to the next.
 A list of another stay proves nothing about the topics of this one, so the two are not compared: a topic that only one of them has is told only where `added` names it, or where the host has heard of its removal and it is back.
+A topic that a waiting `save` tells as back is the exception: any later list that lacks it tells it as gone, or the host would show a topic that nobody follows.
 A list without a stay and one with a stay belong to different ones.
 The whole list carries both words of the newest `no_list`, `last_write` and `came_by`.
 They are kept in memory alone, since the list can have been lost once more before a restart, and they say nothing of that loss; the first list then hears `no_list` again.
 A whole list that hears `no_list` goes again with the new words, at once the first time, then after 5, 10, 20 and every 30 seconds.
 The host is asked at most once for a recovery, and again only where a later `no_list` names another stay.
+The remembered list names, behind its own topics, each topic whose follow still waits, if the session had it before or the follow is one that the library made (`followsOfKnownTopics`).
+The service counts the mail that such a topic can have missed from the newest whole list that named it, so a list without it would lose that mail unseen.
+A follow without the mark `wasFollowed` goes in a call of its own.
 
 An answer to a list can name a gap: mail that may be missing because the list before was lost.
 That gap goes into the same `save` as its list, or a stop in between would keep the new list and lose the warning.
@@ -413,6 +419,7 @@ While a newer notice of the topic waits for its `save`, `saved` does not name th
 That ends with an answer that names it no more, to a call sent after the notice was saved, or with a list that has the topic again and is newer than each that named the removal.
 An answer to an earlier call proves nothing, because the service can have written it before the removal.
 A stored answer to a try that itself added the topic does end it, whatever the log is called and whatever became of the topic, because such a try can only have gone out after the library had heard of the removal, and the service forgets the removal with it.
+A list that goes for newer notices alone goes at once after an answer that named no removal, and else after 5, 10, 20 and every 30 seconds: a service that names a removal in each answer would get one list after the other.
 The `save` of the notice ends each waiting follow of the topic with the mark `wasFollowed`, also one that the host hands on in the meantime, because the mark repeats what was followed until now.
 So a follow that such a `save` will end counts as none from the notice on: for a remembered topic that the service puts off, the library makes one of its own.
 A follow without the mark is a new wish, and goes out once that `save` has succeeded.
@@ -447,6 +454,10 @@ A place that no receipt has named yet goes out at once, also in the pause before
 The pause of a refused read ends where a `list` hears `no_list`, because the read of that recovery goes as soon as its sign-in is stored, or as soon as the newest read before it is answered; a read that is refused after a `stored` keeps its growing pauses, or list and read would run in a loop.
 Only a place that goes again waits, since a service that came back from a copy can answer lower than it was told before.
 Such a lower answer is progress of the receipts, and of nothing else: the silence of that lane begins anew while its pauses go on growing, and a read that stands still is told all the same.
+A page is progress of the reads where it moves the place of any session that its read named, and not only the own one.
+A refusal keeps no number of its own: it goes under the number of its message in the present reading (`shownAt`), since the service can have given an older number to another message.
+A message that a page only hides stays in the reading at its number.
+Where the pages show another message there, or have not come so far, the refusal waits until one shows its own, and that wait is no standstill and holds up no end.
 A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
 An end for good waits for the answer to a sign-in that is out, because that answer can name another list, and it begins none.
 
@@ -513,6 +524,7 @@ The act `whole` asks for the host's topics, and it can come a second time in one
 
 The tests play the step without a connection, on answers that they write themselves (`test/native/session-bench.ts`).
 `test/native/session-record.ts` is a host's disk: only a write that ended counts there, and a program that starts again gets nothing else.
+`test/native/session-library.ts` lets the stand-in below answer the step, for what only the two together show.
 
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so what the library decides is held against the words of the calls and not against itself.

@@ -16,6 +16,7 @@ import {
   otherMailbox,
   reread,
   saveGap,
+  shownAt,
 } from "./mailbox";
 import { readSessionCopy } from "./read-session-copy";
 import {
@@ -92,21 +93,19 @@ function refuse(
   store: string,
   reason: SessionRefuseReason
 ): void {
-  let refusals = remember(turn.state.refusals, mail.message_id, store, mail, reason, turn.now);
-  if (store !== turn.state.mailbox.store) {
-    refusals = restoreRefusals(refusals, turn.state.mailbox.store ?? "", turn.now);
-    const current = turn.state.mailbox.passed
-      .filter(({ message_id }) => message_id === mail.message_id)
-      .at(-1);
-    if (current !== undefined && turn.state.mailbox.store !== undefined)
-      refusals = seen(refusals, mail.message_id, turn.state.mailbox.store, current, turn.now);
+  const { mailbox } = turn.state;
+  let refusals = remember(turn.state.refusals, mail.message_id, store, reason, turn.now);
+  if (store !== mailbox.store) {
+    refusals = restoreRefusals(refusals, mailbox.store ?? "", turn.now);
+    if (shownAt(mailbox, mail.message_id) !== undefined && mailbox.store !== undefined)
+      refusals = seen(refusals, mail.message_id, mailbox.store, turn.now);
   }
   update(turn, { refusals });
 }
 
 function reapply(turn: Turn, mail: SessionMailCopy, store: string): void {
   if (!isComplete(turn.state.mailbox, mail.message_id))
-    update(turn, { refusals: seen(turn.state.refusals, mail.message_id, store, mail, turn.now) });
+    update(turn, { refusals: seen(turn.state.refusals, mail.message_id, store, turn.now) });
 }
 
 function queue(turn: Turn, items: readonly Extract<Queued, { readonly mail: unknown }>[]): void {

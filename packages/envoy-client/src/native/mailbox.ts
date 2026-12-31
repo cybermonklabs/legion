@@ -13,7 +13,10 @@ import { pause } from "./wait";
 
 export type Spot = SessionPlace;
 /** @internal A number that is gone over: a copy, the end of a page behind its last visible copy, or a settled place. */
-export type Passed = SessionCopyId | (Spot & { readonly message_id?: undefined });
+export type Passed = (SessionCopyId | (Spot & { readonly message_id?: undefined })) & {
+  /** Only a reading before the present one has shown this unfinished message at that number. */
+  readonly isEarlier?: true;
+};
 
 /** @internal A dropped copy, with its message where that could be read. */
 interface Dropped {
@@ -445,10 +448,16 @@ function shownPlace(page: SessionMailPage, session: string): bigint | undefined 
   return page.copies.reduce((lowest, { seq }) => (seq <= lowest ? seq - 1n : lowest), through);
 }
 
+/** The library has gone over the numbers up to the one that its read named, and has forgotten ids there: given, such a copy would come twice. */
+export const isBelowRead = (
+  { after }: ReadCall,
+  { session, seq }: Pick<SessionCopyId, "session" | "seq">
+): boolean => seq <= (after.get(session) ?? -1n);
+
 export function takePage(
   state: Mailbox,
   after: ReadCall,
-  page: SessionMailPage,
+  answer: SessionMailPage,
   keep: ReadonlySet<string>,
   now: number,
   random: () => number
@@ -460,6 +469,7 @@ export function takePage(
   readonly isPastGaps?: boolean;
 } {
   if (!isReadHeard(state, after, now)) return { kind: "stale", state, gaps: [], copies: [] };
+  const page = { ...answer, copies: answer.copies.filter((copy) => !isBelowRead(after, copy)) };
   const ended = { ...giveUpRead(state, after), pages: state.pages + 1 };
   const through = page.through.get(state.session);
   const from = after.after.get(state.session);
@@ -537,9 +547,10 @@ export function takePage(
     reach: number.seq >= reach ? 0n : reach,
     passed: pass(
       from === undefined
-        ? current.passed.filter(
-            (one) => !isUnfinished(current, one) || keep.has(one.message_id ?? "")
-          )
+        ? current.passed.flatMap((one) => {
+            if (!isUnfinished(current, one)) return [one];
+            return keep.has(one.message_id ?? "") ? [{ ...one, isEarlier: true as const }] : [];
+          })
         : current.passed,
       page.copies,
       through
@@ -630,6 +641,18 @@ export function isComplete(state: Mailbox, id: string): boolean {
 /** @internal Whether the present reading has gone over this message, so that only a new one brings it again. */
 export function hasPassed({ reading, passed }: Mailbox, id: string): boolean {
   return reading !== "none" && passed.some(({ message_id }) => message_id === id);
+}
+
+/**
+ * The number at which the present reading last showed this message. One that it only hides stays in the reading at its
+ * earlier number once the pages have gone over that, unless they show another message there: a refusal would hit that one.
+ */
+export function shownAt({ number, passed }: Mailbox, id: string): Spot | undefined {
+  const all = passed.filter((one) => one.message_id === id);
+  const shown =
+    all.filter(({ isEarlier }) => isEarlier !== true).at(-1) ??
+    all.filter(({ seq }) => seq <= number.seq).at(-1);
+  return shown === undefined ? undefined : spotOf(shown);
 }
 
 const isUnfinished = (state: Mailbox, { message_id }: Passed): boolean =>

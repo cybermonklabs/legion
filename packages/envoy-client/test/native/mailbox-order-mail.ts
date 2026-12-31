@@ -256,7 +256,7 @@ export class MailboxMail {
   #putsOff(item: Item, what: Held): void {
     const isOther = what.store !== this.library.store;
     const again = this.host.putsOff(item, this.now);
-    if (isOther && this.library.shown(what.copy.message_id) === undefined) {
+    if (isOther && !this.library.hasPassed(what.copy.message_id)) {
       this.host.ends(item);
       this.judge.drops([what]);
       return;
