@@ -1816,9 +1816,10 @@ test.each(COUNTED)(
 )
 
 test("a card that the first step of a turn counted, and that still waits at the turn's end, is quoted after it", async () => {
-  const { card, events, holdLines, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
-  await card(LEFT)
-  submits[0]?.answer({ drop: REFUSED })
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { events, holdLines, submits, writer } = running
+  await quotedCard(running)
+  submits[0]?.answer({ drop: DROPPED })
   await settled()
   writer.turnStarted("typed")
   writer.stepRequested()
