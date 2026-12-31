@@ -984,6 +984,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       }
       if (row === "unsaved" || (sent.drop === HOST_STOPPED && !isPerson)) {
         const uuid = holdRow(message, args.content, name, arrival)
+        if (sent.drop === undefined && turn === undefined) stopPrompting()
         return isPerson ? { as: "prompt", waits: true } : { as: "row", uuid, waits: true }
       }
       if (sent.drop !== undefined) return { deny: sent.drop, as: "prompt" }

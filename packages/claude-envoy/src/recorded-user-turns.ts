@@ -34,14 +34,7 @@ import {
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import { ChangedWordsError } from "./claude-record-delivery"
 import { ModRequestUnansweredError } from "./mod-link"
-import {
-  ComposerSendUnsure,
-  type DeliveredMessage,
-  MessageStopped,
-  MessageWithdrawn,
-  NoteRefused,
-  PromptDropped,
-} from "./mod-session"
+import { type DeliveredMessage, MessageWithdrawn, NoteRefused, PromptDropped } from "./mod-session"
 import { StartupDeferral } from "./startup-deferral"
 import type {
   PersonWriteOutcome,
@@ -407,7 +400,7 @@ export function createRecordedUserTurns<Effort>(
               }
               const mayWrite = async (): Promise<void> => {
                 checked()
-                if (isStopped) throw new MessageStopped()
+                if (isStopped) throw new Error("a Stop ended this message")
               }
               try {
                 const delivered = await mod.deliver({
@@ -451,10 +444,6 @@ export function createRecordedUserTurns<Effort>(
                 if (error instanceof ModRequestUnansweredError) {
                   admit()
                   return "taken"
-                }
-                if (error instanceof ComposerSendUnsure) {
-                  admit()
-                  return { outcome: "not-known", reason: error.message }
                 }
                 if (mod.turnRefused(error) || error instanceof PromptDropped) {
                   admit()

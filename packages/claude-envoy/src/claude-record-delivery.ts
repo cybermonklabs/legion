@@ -97,7 +97,7 @@ import type {
 } from "./envoy-channel-server"
 import { passedOver } from "./held-elsewhere"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
-import { type MessageEnd, MessageStopped, SHOW_TIMEOUT_MS } from "./mod-session"
+import { type MessageEnd, SHOW_TIMEOUT_MS } from "./mod-session"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
 import { mayHoldTaken, openTake, type TakenLines } from "./taken-lines"
@@ -1154,7 +1154,7 @@ export function createClaudeRecordDelivery(
       const mayWrite = async (): Promise<void> => {
         await Promise.all(stops)
         check()
-        if (runtime.wasStopped(identity)) throw new MessageStopped()
+        if (runtime.wasStopped(identity)) throw new Error("a Stop ended this message")
       }
 
       const refuse = async (

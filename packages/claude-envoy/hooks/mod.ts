@@ -63,7 +63,7 @@ import {
   RECOVERY_MARKER_PREFIX,
   resolveModSocketPath,
 } from "./mod-protocol"
-import { createMessageWriter, type RowClaim, type RowStamp, type WriterHost } from "./mod-writer"
+import { createMessageWriter, type RowClaim, type WriterHost } from "./mod-writer"
 
 function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
   const watched: readonly string[] = MOD_APPEND_DOORS
@@ -79,11 +79,6 @@ const UNSENT_STEP_MS = 250
 const POLL_FLOOR_MS = 250
 const FOREIGN_ROW =
   "A message for the session before this one was taken back. That session gets it when it is resumed."
-const READ_ROW = "A message from Envoy stood here. You already have it."
-const STOPPED_ROW = "A person took back the message that stood here."
-const UNSAVED_ROW =
-  "A message from Dispatch stood here. The session writes it again unless a person has taken it back."
-const UNTAKEN_ROW = "A message from Dispatch stood here. The session could not take it."
 
 const SESSION_ID_WAIT_MS = 30
 const SESSION_ID_FOLLOW_MS = 5_000
@@ -222,7 +217,6 @@ function readAttributionAnswer(text: string): ModRowAttributionAnswer {
   return {
     saved: "saved" in body && body.saved === true,
     ...("ended" in body && body.ended === true ? { ended: true } : {}),
-    ...("stopped" in body && body.stopped === true ? { stopped: true } : {}),
   }
 }
 
@@ -238,8 +232,6 @@ interface ArmedComposer {
   claimed: boolean
   matching: boolean
   uuid?: string
-  isEntering?: boolean
-  isRefused?: boolean
   finishing?: Promise<ComposerAdmissionResult>
 }
 
@@ -255,30 +247,11 @@ interface AppendClaim extends RowClaim {
   readonly token?: string | undefined
 }
 
-const NOT_REPORTED = {
-  kind: "refused",
-  reason: "Claude Code did not report the guarded composer submission",
-} as const
-
-const isOver = ({ deadline, isRefused }: ArmedComposer): boolean =>
-  isRefused === true || Date.now() >= deadline
-
-function refuseSend(armed: ArmedComposer, reason: string = NOT_REPORTED.reason): void {
-  if (armed.isEntering === true) return
-  armed.isRefused = true
-  armed.result.resolve({ kind: "refused", reason })
-}
-
-function leaveRow(armed: ArmedComposer): void {
-  delete armed.uuid
-  armed.isEntering = false
-  if (isOver(armed)) refuseSend(armed)
-}
-
 const sameBox = (a: PromptBox, b: PromptBox): boolean => a.text === b.text && a.cursor === b.cursor
 
-function holdsText({ content }: ModAppendMessage, text: string): boolean {
-  return content.some((block) => typeof block["text"] === "string" && block["text"].includes(text))
+function isExactText({ type, content }: ModAppendMessage, text: string): boolean {
+  const [block] = content
+  return type === "user" && content.length === 1 && block?.type === "text" && block["text"] === text
 }
 
 function stoppedCommand(error: unknown): boolean {
@@ -305,7 +278,6 @@ function createLink(): SessionLink {
   let isInteractive = false
   let composer: ArmedComposer | undefined
   let admittedCommand: ArmedComposer | undefined
-  let sending: ArmedComposer | undefined
   let submitting: string | undefined
   let currentSessionId: string | undefined
   let lastEnded:
@@ -464,18 +436,22 @@ function createLink(): SessionLink {
     armed: ArmedComposer,
     sent: boolean,
   ): Promise<ComposerAdmissionResult> => {
+    const missing = {
+      kind: "refused",
+      reason: "Claude Code did not report the guarded composer submission",
+    } as const
     if (!sent) {
       armed.ready = false
       if (admittedCommand === armed) admittedCommand = undefined
-      refuseSend(armed)
+      armed.result.resolve(missing)
     }
     const finish = async (): Promise<ComposerAdmissionResult> => {
-      if (sent) {
-        const late = sleep(Math.max(0, armed.deadline - Date.now())).then(() => refuseSend(armed))
-        await Promise.race([armed.result.promise, late])
-      }
-      const isLeft = !sent && armed.recovery.kind === "command"
-      const result = isLeft ? NOT_REPORTED : await armed.result.promise
+      const result = sent
+        ? await Promise.race([
+            armed.result.promise,
+            sleep(Math.max(0, armed.deadline - Date.now())).then(() => missing),
+          ])
+        : missing
       try {
         await armed.fill?.catch(() => undefined)
         const current = await engine.readPrompt()
@@ -493,8 +469,6 @@ function createLink(): SessionLink {
         } else if (result.kind === "command" && !sameBox(current, armed.draft)) {
           return { kind: "refused", reason: "the composer changed before draft restoration" }
         }
-      } catch (error) {
-        if (result.kind !== "prompt") throw error
       } finally {
         if (composer === armed) composer = undefined
       }
@@ -592,9 +566,6 @@ function createLink(): SessionLink {
       if (armed?.recovery.kind === "command") {
         return { drop: "the prompt changed before the guarded Dispatch Send" }
       }
-      if (sending !== undefined && isOver(sending) && input.text.includes(sending.recovery.text)) {
-        sending = undefined
-      }
       return await next(input)
     }
     armed.claimed = true
@@ -616,9 +587,8 @@ function createLink(): SessionLink {
       armed.result.resolve({ kind: "command" })
       return { drop: "Dispatch is submitting your command." }
     }
-    sending = armed
     const result = await next({ ...input, text: recovery.text })
-    if (result.drop !== undefined) refuseSend(armed, result.drop)
+    if (result.drop !== undefined) armed.result.resolve({ kind: "refused", reason: result.drop })
     return result
   }
 
@@ -676,10 +646,11 @@ function createLink(): SessionLink {
         return { ready: armed.ready }
       }
       case "composer.finish": {
-        const { token, sent } = request.args
-        const armed = [composer, sending, admittedCommand].find((each) => each?.token === token)
-        if (armed === undefined) throw new Error("the guarded composer input expired")
-        return await finishComposer(engine, armed, sent)
+        const armed = composer?.token === request.args.token ? composer : admittedCommand
+        if (armed?.token !== request.args.token) {
+          return { kind: "refused", reason: "the guarded composer input expired" }
+        }
+        return await finishComposer(engine, armed, request.args.sent)
       }
       case "composer.run": {
         const armed = admittedCommand
@@ -844,13 +815,16 @@ function createLink(): SessionLink {
     if (arrived.origin.kind !== "composer") {
       return isOwn(arrived.origin) ? writer.claimRow(arrived.message.content) : undefined
     }
-    const armed = sending
+    if (arrived.door !== "prompt") return undefined
+    const armed = composer
     const recovery = armed?.recovery
     if (
       armed === undefined ||
       recovery?.kind !== "prompt" ||
+      !armed.matching ||
       armed.uuid !== undefined ||
-      !holdsText(arrived.message, recovery.text)
+      !isExactText(arrived.message, recovery.text) ||
+      Date.now() >= armed.deadline
     ) {
       return undefined
     }
@@ -868,8 +842,8 @@ function createLink(): SessionLink {
   ): AppendClaim | undefined => {
     const armed = claim?.armed
     if (armed === undefined || armed.recovery.kind !== "prompt") return claim
-    if (stored.deny === undefined && holdsText(stored.message, armed.recovery.text)) return claim
-    leaveRow(armed)
+    if (stored.deny === undefined && isExactText(stored.message, armed.recovery.text)) return claim
+    delete armed.uuid
     return undefined
   }
 
@@ -877,11 +851,7 @@ function createLink(): SessionLink {
     submitting !== undefined &&
     arrived.message.content.some((part) => part.type === "text" && part["text"] === submitting)
 
-  const row = (
-    arrived: AppendedRow,
-    claim: AppendClaim | undefined,
-    stamp: RowStamp | undefined = claim?.stamp,
-  ): void => {
+  const row = (arrived: AppendedRow, claim: AppendClaim | undefined): void => {
     if (claim?.armed !== undefined) {
       send({ kind: "append", at: Date.now(), ...arrived, ...claim.stamp })
       const { recovery, result } = claim.armed
@@ -897,45 +867,33 @@ function createLink(): SessionLink {
       kind: "append",
       at: Date.now(),
       ...arrived,
-      ...stamp,
+      ...claim?.stamp,
       ...(submitted ? { submitted: true as const } : {}),
     })
   }
 
-  const withText = async (
-    text: string,
-    [e, door, next]: Parameters<SessionLink["appended"]>,
-    stamp?: RowStamp,
-  ): Promise<SessionAppendResult> => {
-    const message = { ...e.message, content: [{ type: "text", text }] }
+  const neutralized: SessionLink["appended"] = async (e, door, next) => {
+    const message = { ...e.message, content: [{ type: "text", text: FOREIGN_ROW }] }
     const stored = await next({ ...e, message })
     if (stored.deny === undefined) {
-      const { uuid } = stored
-      row({ uuid, door, origin: e.origin, message: stored.message }, undefined, stamp)
+      row({ uuid: stored.uuid, door, origin: e.origin, message: stored.message }, undefined)
+      startsForeignTurn = writer.turn() === undefined
     }
     return stored
   }
 
-  const appended: SessionLink["appended"] = async (...given) => {
-    const [e, door, next] = given
+  const appended: SessionLink["appended"] = async (e, door, next) => {
     const { content } = e.message
     if (door === "note" && isOwn(e.origin) && writer.appends(content)) return await next(e)
     if (door === "response") writer.responded(e.uuid)
     if (isOwnPrompt(door, e.origin) && writer.claimForeignRow(content)) {
-      const stored = await withText(FOREIGN_ROW, given)
-      if (stored.deny === undefined) startsForeignTurn = writer.turn() === undefined
-      return stored
+      return await neutralized(e, door, next)
     }
     const arrived: AppendedRow = { uuid: e.uuid, door, origin: e.origin, message: e.message }
     const claim = claimAppended(arrived)
     if (claim !== undefined && !writer.isNeeded(claim)) {
       writer.rowRefused(claim, "refused")
-      return await withText(READ_ROW, given, claim.stamp)
-    }
-    const armed = claim?.armed
-    if (armed !== undefined && isOver(armed)) {
-      refuseSend(armed)
-      return await withText(UNTAKEN_ROW, given)
+      return { deny: "the session has already read the messages that this prompt quotes" }
     }
     const token = claim?.name?.token ?? claim?.token
     if (token === undefined && door !== "prompt") {
@@ -945,17 +903,13 @@ function createLink(): SessionLink {
     if (claim !== undefined && token !== undefined) {
       const submitted = wasSubmitted(arrived)
       const answer = await attribute({ token, uuid: e.uuid, door, submitted, phase: "before-next" })
-      if (!answer.saved || (armed !== undefined && isOver(armed))) {
+      if (!answer.saved || (claim.armed !== undefined && Date.now() >= claim.armed.deadline)) {
         writer.rowRefused(claim, "unsaved")
-        if (armed !== undefined) refuseSend(armed)
-        const text = armed === undefined ? UNSAVED_ROW : UNTAKEN_ROW
-        return await withText(answer.stopped === true ? STOPPED_ROW : text, given)
+        return { deny: "the record of this Dispatch message could not be saved" }
       }
     }
-    if (armed !== undefined) armed.isEntering = true
     const stored = await next(e).catch((error: unknown) => {
       if (claim !== undefined) writer.rowRefused(claim, "refused")
-      if (armed !== undefined) leaveRow(armed)
       throw error
     })
     const kept = keptClaim(claim, stored)

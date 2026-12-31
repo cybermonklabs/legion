@@ -584,7 +584,6 @@ export type ModRowAttribution = ModHookedRow | ModNote
 export interface ModRowAttributionAnswer {
   readonly saved: boolean
   readonly ended?: true
-  readonly stopped?: true
 }
 
 export interface ModRequestsBody {
