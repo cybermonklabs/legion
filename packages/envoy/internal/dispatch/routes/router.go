@@ -364,6 +364,7 @@ type router struct {
 	eventHead     func(context.Context) (int64, error)
 	pageScripts   pageScripts
 	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
+	askAtCommit   func(context.Context, http.ResponseWriter, *http.Request) context.Context
 	cspReportRate *rate.Limiter
 	apiV1Ending   apiV1Ending
 }
@@ -450,6 +451,7 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 		r.eventHead = background.EventHead
 	}
 	r.pageLogin = background.PageLogin
+	r.askAtCommit = background.AskAtCommit
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
 	authLogoutPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
@@ -703,6 +705,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
+		core.ForgetEndedCaller(req.Context(), w.Header(), err)
 		writeSignInRefusal(w, req, err)
 		return "", false
 	}

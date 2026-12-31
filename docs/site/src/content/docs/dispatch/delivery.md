@@ -217,8 +217,7 @@ refusal is terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, o
 A client that reconnects subscribes a delivery view again with `"resume": {"seq", "revs"}`, the
 last change it applied and the revisions it holds, and is sent a delta of what changed since. A
 snapshot answers a resume from before the day of changes that Dispatch keeps, and for `timeline`,
-`measures` and `pipeline` each resume by a reader who does not see every project or whose access has
-changed.
+`measures` and `pipeline` each resume by a reader who does not see every project.
 
 Reconnect every subscription when the socket closes. A 4001 `max age` close is routine: Dispatch
 chooses an age in [30, 60) minutes, and the page reconnects at once without refreshing. Dispatch
