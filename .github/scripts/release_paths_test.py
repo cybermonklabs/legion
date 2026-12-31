@@ -4,10 +4,16 @@ A commit outside those paths releases nothing. envoy_infra has no list: release-
 asks go for its paths.
 """
 
+import ast
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
+
+import yaml
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -21,6 +27,15 @@ def covered(path, paths):
     return any(path == entry or entry.endswith("/") and path.startswith(entry) for entry in paths) and not any(
         path.startswith(entry.rstrip("/") + "/") for entry in excluded
     )
+
+
+def runfile(variable, default):
+    """A program the Bazel target names by its runfiles path (rlocationpath); a direct run may name any path."""
+    value = os.environ.get(variable)
+    if not value:
+        return default
+    runfiles = os.environ.get("TEST_SRCDIR")
+    return str(Path(runfiles) / value if runfiles else Path(value).resolve())
 
 
 def go_packages(family):
@@ -55,6 +70,82 @@ class ReleasePathsTest(unittest.TestCase):
                 packages = go_packages(family)
                 self.assertGreater(len(packages), 100)
                 self.assertEqual(sorted(package for package in packages if not covered(package + "/", FAMILIES[family]["paths"])), [])
+
+    def test_cli_paths_cover_the_programs_declared_for_release(self):
+        programs = ast.literal_eval((ROOT / "BUILD.bazel").read_text().split("_RELEASE_PROGRAMS = ", 1)[1].split("\n}", 1)[0] + "\n}")
+        cli_programs = programs.get("legion_cli")
+        self.assertIsNotNone(cli_programs, "the CLI family needs its own program list")
+        binaries = json.loads((SCRIPTS.parent / "legion-cli.json").read_text())["binaries"]
+        self.assertEqual(set(cli_programs), {"//" + entry["package"] for entry in binaries.values()})
+        query = ROOT / "legion_cli_release_packages"
+        if not binaries:
+            self.assertFalse(query.exists())
+            return
+        packages = go_packages("legion_cli")
+        self.assertLessEqual({entry["package"] for entry in binaries.values()}, packages)
+        self.assertEqual(sorted(package for package in packages
+                                if not covered(package + "/", FAMILIES["legion_cli"]["paths"])), [])
+
+    def test_cli_paths_cover_the_release_tool_packages(self):
+        packages = go_packages("legion_cli_tool")
+        self.assertIn("tools/legion-cli-release/cmd/legion-cli-release", packages)
+        self.assertEqual(sorted(package for package in packages
+                                if not covered(package + "/", FAMILIES["legion_cli"]["paths"])), [])
+
+    def test_cli_npm_packages_are_the_ones_the_release_builds(self):
+        # The names come from legion-cli-release build itself, over the listed targets, with a stand-in
+        # go; the release planner and the publisher read the names from release-version-args.json.
+        producer = runfile("LEGION_CLI_RELEASE_TEST_BINARY", "legion-cli-release")
+        fake_go = runfile("LEGION_CLI_GO_TEST_BINARY", None)
+        targets = json.loads((SCRIPTS.parent / "legion-cli.json").read_text())["targets"]
+        fixture = {"package": "packages/fixture/cmd/fixture", "stamp": "main.version", "plugins": [], "image": False, "floating": False}
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Path(scratch)
+            (repo / ".github").mkdir()
+            (repo / ".github/legion-cli.json").write_text(json.dumps({"binaries": {"fixture": fixture}, "targets": targets}))
+            (repo / "packages/fixture/cmd/fixture").mkdir(parents=True)
+            (repo / "packages/fixture/go.mod").write_text("module example.com/fixture\n\ngo 1.22\n")
+            (repo / "packages/fixture/cmd/fixture/main.go").write_text("package main\n\nfunc main() {}\n")
+            (repo / "LICENSE").write_text("fixture licence\n")
+            env = os.environ | ({"PATH": f"{Path(fake_go).parent}{os.pathsep}{os.environ['PATH']}"} if fake_go else {})
+            build = subprocess.run([producer, "build", "--version", "", "--out", "out", "--no-notices", "--no-pack"],
+                                   cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            built = [json.loads(manifest.read_text())["name"] for manifest in (repo / "out/npm").glob("*/package.json")]
+        self.assertNotEqual(built, [], "the build made no platform package")
+        self.assertCountEqual(FAMILIES["legion_cli"]["npm"], built)
+
+    def test_cli_paths_cover_the_files_the_release_build_reads(self):
+        # Read from the actions that set up the release tool's Go and the Bun that packs the
+        # platform packages: a version or module file they read changes what the release builds.
+        source_directory = re.compile(r"^\$\{\{\s*inputs\.source-directory\s*\}\}/")
+        read = set()
+        for action in ("legion-cli-release", "setup-bun"):
+            steps = yaml.safe_load((SCRIPTS.parent / "actions" / action / "action.yml").read_text())["runs"]["steps"]
+            for step in steps:
+                for key in ("go-version-file", "cache-dependency-path", "bun-version-file"):
+                    lines = str(step.get("with", {}).get(key, "")).splitlines()
+                    read.update(source_directory.sub("", line.strip()) for line in lines if line.strip())
+        self.assertNotEqual(read, set(), "found no file that the release build actions read")
+        for path in sorted(read):
+            self.assertTrue((ROOT / path).is_file(), f"{path}, read by a release build action, is not a file")
+            for key in ("paths", "patch_paths"):
+                with self.subTest(key=key, path=path):
+                    self.assertTrue(covered(path, FAMILIES["legion_cli"][key]))
+
+    def test_cli_pull_requests_check_every_release_path(self):
+        text = (SCRIPTS.parent / "workflows/release-legion-cli.yaml").read_text()
+        block = text.split("\n  pull_request:\n", 1)[1].split("\n    paths:\n", 1)[1]
+        patterns = []
+        for line in block.splitlines():
+            if not line.startswith("      - "):
+                break
+            pattern = re.escape(line.removeprefix("      - ")).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+            patterns.append(re.compile(pattern + "$"))
+        self.assertGreater(len(patterns), 0)
+        uncovered = [path for path in FAMILIES["legion_cli"]["paths"]
+                     if not any(pattern.match(path + "x" if path.endswith("/") else path) for pattern in patterns)]
+        self.assertEqual(uncovered, [])
 
     def test_the_go_programs_are_the_ones_the_release_builds(self):
         for family, module, sources in (
