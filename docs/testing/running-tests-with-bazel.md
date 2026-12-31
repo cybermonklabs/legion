@@ -18,7 +18,7 @@ For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launch
 The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 On a pull request it tests the head merged into its base branch, and runs the small, non-manual tests of each changed Bazel package that the comparison base's `.github/scripts/ci-required.py` selects.
 On a staging push it builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
-On a pull request that is not a draft, when the workflow receives the repository's `BUILD_SERVICE` secret, it also runs `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`.
+On a pull request that is not a draft, when the workflow receives the `build-service` environment's `BUILD_SERVICE` secret, it also runs `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
 By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
@@ -91,7 +91,9 @@ A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`packages/daemon/internal/prompts/roles/pod.md`).
 
-For an uncached full-suite run on a native build pod, use `legion-remote-test.sh --ref <commit> --class build-nosandbox --cpus <n> --mem <limit> --artifacts /work/mainwatch --keep-job --script bazel/full-suite.sh`.
+The deployment runs all tests of `main` without a cached test result at least once in each seven days, and alerts if a week had no complete run.
+That run leaves out the targets tagged `ci-excluded`; its records are in the deployment's private storage.
+To run the suite without cached results by hand on a native build pod, use `legion-remote-test.sh --ref <commit> --class build-nosandbox --cpus <n> --mem <limit> --artifacts /work/mainwatch --keep-job --script bazel/full-suite.sh`.
 The script passes the pod's cgroup CPU quota and 67% of its memory limit to Bazel.
 It stops if the limits are missing or unlimited.
 Give it an explicit Bazel label to test the invocation without running the whole suite.

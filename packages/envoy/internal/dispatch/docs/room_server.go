@@ -18,11 +18,11 @@ import (
 
 type roomServer struct {
 	*websocket.Server
-	beforeClose       func(room string)
-	afterClose        func(room string)
-	awaitingCloseGate func(room string)
-	gatesMu           sync.Mutex
-	gates             map[string]*closeGate
+	closeGateSeams
+	beforeClose func(room string)
+	afterClose  func(room string)
+	gatesMu     sync.Mutex
+	gates       map[string]*closeGate
 }
 
 const wholeCloseGate = math.MaxInt64
@@ -72,9 +72,7 @@ func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() 
 	var wait time.Duration
 	for {
 		if !gate.TryAcquire(wholeCloseGate) {
-			if r.awaitingCloseGate != nil {
-				r.awaitingCloseGate(room)
-			}
+			r.closeGateSeams.onGateWait(room)
 			if err := gate.acquire(ctx); err != nil {
 				return err
 			}
