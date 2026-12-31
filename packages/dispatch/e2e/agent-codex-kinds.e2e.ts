@@ -256,24 +256,16 @@ function rowIds(rows: Locator): Promise<string[]> {
   );
 }
 
-const MAX_FOLD_PRESSES = 100;
-
-async function openFolds(
-  rows: Locator,
-  what?: string,
-  limit = MAX_FOLD_PRESSES
-): Promise<number> {
+async function openFolds(rows: Locator, what?: string): Promise<void> {
   const closed = rows.locator('button[aria-expanded="false"]');
   let folds =
     what === undefined
       ? await closed.count()
       : await settledValue(`${what}: its closed folds`, () => closed.count());
-  let presses = 0;
-  for (; folds > 0 && presses < limit; presses += 1) {
+  for (let presses = 0; folds > 0 && presses < 100; presses += 1) {
     await closed.first().click();
     folds = await closed.count();
   }
-  return presses;
 }
 
 const softly = expect.configure({ soft: true });
@@ -289,19 +281,10 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
     ["its own kind", own],
     ["another kind", row],
   ]);
+  await openFolds(row, drawn === "its own kind" ? undefined : label);
   if (drawn === "its own kind") {
-    let remainingPresses = MAX_FOLD_PRESSES;
-    await softly
-      .poll(
-        async () => {
-          remainingPresses -= await openFolds(row, undefined, remainingPresses);
-          return readRows(row);
-        },
-        { message: label }
-      )
-      .toEqual([expected.row]);
+    await softly.poll(() => readRows(row), { message: label }).toEqual([expected.row]);
   } else {
-    await openFolds(row, label);
     const [shown] = await settledValue(`${label}: the row`, () => readRows(row));
     softly(shown, label).toEqual(expected.row);
   }
