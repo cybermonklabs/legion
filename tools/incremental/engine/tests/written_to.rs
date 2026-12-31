@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::message::{Answer, Asked, Complete, Question, Seen, Used};
-use incremental::world::{World, files_read};
+use incremental::world::{World, digest_and_held, files_read};
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -26,6 +26,17 @@ fn is_layered(path: &Path) -> bool {
     let mut of: libc::statfs = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::statfs(path.as_ptr(), &raw mut of) }, 0);
     of.f_type == libc::OVERLAYFS_SUPER_MAGIC
+}
+
+/// Closes a file that this test had open for writing, and waits until nobody has it. A program that another test starts at that
+/// moment has it open too until it runs its own code, and the engine does not wait for that with a file that it found open before.
+fn let_go(holder: File, path: &Path) {
+    drop(holder);
+    let from = Instant::now();
+    while digest_and_held(path).unwrap().1 {
+        assert!(from.elapsed() < Duration::from_secs(20), "somebody else has {} open", path.display());
+        sleep(Duration::from_millis(2));
+    }
 }
 
 fn first(path: &Path) -> String {
@@ -474,7 +485,7 @@ fn a_file_that_somebody_holds_open_is_read_once_in_each_run(scratch: &Scratch) {
     assert_eq!(reads(), (true, 1), "somebody has it open");
     scratch.write("own", "2");
     assert_eq!(reads(), (false, 2), "once for the units, and once after `one` ended");
-    drop(holder);
+    let_go(holder, &scratch.path("in"));
     assert_eq!(reads(), (true, 1), "nobody has it open, and what was read before that is not enough");
     let again = usize::from(is_layered(&scratch.path("in")));
     assert_eq!(reads(), (true, again), "nobody has it open");
@@ -491,7 +502,7 @@ fn a_file_is_told_as_open_until_it_was_read_while_nobody_had_it() {
     world.share_looks();
     let content = world.answer(&file("in"));
     assert_eq!(world.held_open(), [scratch.path("in")]);
-    drop(holder);
+    let_go(holder, &scratch.path("in"));
     // A unit ended.
     world.moved();
     assert_eq!(world.answer_after(&file("in")), content);
