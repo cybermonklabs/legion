@@ -3,12 +3,15 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -647,10 +650,33 @@ func requireSwitchModelWrites(t *testing.T, database *store.Store, kind, id, tex
 
 func activateScratchByEarlier(t *testing.T, run *upkeepSwitchBuilds) {
 	t.Helper()
+	other := createUpkeepIssue(t, run.earlier, "The issue before the open write")
+	waitForNoOwnerOwedWindows(t, run.database)
 	stop(t, run.head)
+	const openTitle = "The write open across the first activation"
+	ctx := testwait.Context(t)
+	open, err := run.database.Pool.Begin(ctx)
+	upkeepRequire(t, err)
+	defer func() { _ = open.Rollback(context.Background()) }()
+	_, err = open.Exec(ctx, `update issues set title = $2 where key = $1`, other.Key, openTitle)
+	upkeepRequire(t, err)
 	run.turnOn()
+	testwait.Eventually(t, "the earlier build's activation to wait for the open write", func() bool {
+		return strings.Contains(run.earlier.Output.String(), "activation waits for the transactions open when marking began")
+	})
+	time.Sleep(time.Second)
+	if _, activated := readUpkeepState(t, run.database); activated {
+		t.Fatal("the first activation did not wait for the open write")
+	}
+	upkeepRequire(t, open.Commit(ctx))
 	waitForUpkeepGate(t, run.database, true)
 	waitForNoUpkeepMarks(t, run.database)
+	openText := openTitle + "\n\n" + switchIssueSpec
+	if !upkeepSQLBool(t, run.database, `select exists (select from embedding_queue
+		where kind = 'issue' and id = $1 and text_snapshot = $2 and content_hash = $3)`, other.Key, openText, switchTextHash(openText)) {
+		t.Fatal("the text written across the first activation does not wait in the queue")
+	}
+	t.Log("the write open across the earlier build's first activation waits in the queue")
 	requireUpkeepSwitchState(t, run.database, true)
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)
 	t.Log("the earlier build alone did the first activation on the contracted schema")
