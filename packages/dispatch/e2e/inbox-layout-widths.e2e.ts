@@ -450,6 +450,40 @@ function observeSwipeDocument(): void {
       });
     }
   }).observe({ type: "longtask", buffered: true });
+  if (PerformanceObserver.supportedEntryTypes.includes("long-animation-frame")) {
+    performance.mark("census-swipe-frame-observer");
+    interface ScriptTiming extends PerformanceEntry {
+      readonly invoker: string;
+      readonly sourceURL: string;
+      readonly sourceFunctionName: string;
+      readonly sourceCharPosition: number;
+      readonly forcedStyleAndLayoutDuration: number;
+    }
+    interface FrameTiming extends PerformanceEntry {
+      readonly blockingDuration: number;
+      readonly scripts: readonly ScriptTiming[];
+    }
+    new PerformanceObserver((list) => {
+      for (const frame of list.getEntries() as FrameTiming[]) {
+        performance.measure("census-swipe-long-frame", {
+          start: frame.startTime,
+          duration: frame.duration,
+          detail: {
+            blocking: frame.blockingDuration,
+            scripts: frame.scripts.map((script) => ({
+              invoker: script.invoker,
+              path:
+                script.sourceURL === "" ? "" : new URL(script.sourceURL, location.href).pathname,
+              functionName: script.sourceFunctionName,
+              position: script.sourceCharPosition,
+              duration: script.duration,
+              layout: script.forcedStyleAndLayoutDuration,
+            })),
+          },
+        });
+      }
+    }).observe({ type: "long-animation-frame", buffered: true });
+  }
 }
 
 function readSwipeDocument() {
@@ -483,6 +517,10 @@ function readSwipeDocument() {
     tasks: performance
       .getEntriesByName("census-swipe-long-task")
       .map(({ startTime, duration }) => ({ startTime, duration })),
+    frameObserver: performance.getEntriesByName("census-swipe-frame-observer").length === 1,
+    longFrames: (
+      performance.getEntriesByName("census-swipe-long-frame") as PerformanceMeasure[]
+    ).map(({ startTime, duration, detail }) => ({ startTime, duration, detail })),
   };
 }
 
