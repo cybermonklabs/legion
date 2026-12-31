@@ -30,8 +30,9 @@ func isProtectedStream(name string) bool {
 }
 
 // StreamReading is one protected stream as a step read it by name. Absent is true only for a
-// stream the server answered `stream not found` (err_code 10059) for and the workflow declared
-// absent; a present stream carries its STREAM.INFO `created` time, `last_seq` and message count,
+// stream the workflow declared absent and, in step 1's reading, one server answered `stream not
+// found` (err_code 10059) for, which confirmAbsent checks under the held grant; a present stream
+// carries its STREAM.INFO `created` time, `last_seq` and message count,
 // which the postcheck compares after the command's last mutation.
 type StreamReading struct {
 	Name     string    `json:"name"`
@@ -45,8 +46,10 @@ type StreamReading struct {
 // connection under the prepare grant: the STREAM.INFO of each of streamset.HoldStreams, by name.
 // expectedAbsent names the protected streams the hold's workflow expects absent (the selection
 // bucket for the cutover's first create-bucket, a buckets-recreate or buckets-restore target, and
-// so on); for those alone `stream not found` is recorded as expected absence. An absent stream the
-// workflow does not declare stops the hold naming it, any other read error is UNKNOWN, and a
+// so on); for those alone `stream not found` is recorded as expected absence. It is one server's
+// answer, and the prepare grant holds no STREAM.NAMES that could show more, so the caller confirms
+// it under the held grant (confirmAbsent). The same answer for a stream the workflow does not
+// declare stops the hold naming it, any other read error is UNKNOWN, and a
 // present stream must show no sources, no mirror, no republish, no subject transform and
 // allow_msg_schedules false, since a listener holding STREAM.UPDATE on a copied bucket could have
 // set any of them before the hold, and each makes the server write the stream with no client. Such
@@ -70,7 +73,7 @@ func ReadProtectedStreams(ctx context.Context, nc *nats.Conn, expectedAbsent []s
 		}
 		if !found {
 			if !declared[name] {
-				return nil, refusef(StepPreflight, "%s is absent (stream not found, err_code %d), and the hold's workflow does not declare it absent", name, jetstream.JSErrCodeStreamNotFound)
+				return nil, refusef(StepPreflight, "%s answers `stream not found` (err_code %d), and the hold's workflow does not declare it absent", name, jetstream.JSErrCodeStreamNotFound)
 			}
 			readings = append(readings, StreamReading{Name: name, Absent: true})
 			continue

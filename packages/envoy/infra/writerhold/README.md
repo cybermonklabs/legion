@@ -203,7 +203,9 @@ again, verify-only, and run the restore again.
 ### `hold set`'s steps
 
 1. The preflight: the render from ConfigMap `envoy-nats-config` and StatefulSet `envoy-nats`, each
-   server's `/varz`, `/routez`, `/leafz` and `/gatewayz`, and each protected stream. The render may
+   server's `/varz`, `/routez`, `/leafz` and `/gatewayz`, and each protected stream. The prepare
+   grant holds no `STREAM.NAMES`, so a stream that answers `stream not found` here, where the
+   workflow expects it absent, is only taken as absent until step 3. The render may
    hold one static user, the auth service's. On a hub with a `loginLevel`, `auth_users` holds the
    level's name after that user's key, which admits no client. The preflight takes it only where
    `core.LoginLevelOf` finds the level's name, queue and number equal in the configuration that the
@@ -218,8 +220,9 @@ again, verify-only, and run the restore again.
    the intent, the serving broker's read (above): every running pod of the selected Deployment at
    `--broker-digest`.
 2. The row moves to `held`; the probe is refused.
-3. The writer census: complete listings, literal destinations, push consumers, sources and message
-   schedules. A listing that is not whole is UNKNOWN, with one exception: in a `selection-recovery`
+3. Each stream that step 1 took as absent is confirmed ("When a stream is absent"); one that is not
+   absent is UNKNOWN, and `hold set` is run again. Then the writer census: complete listings,
+   literal destinations, push consumers, sources and message schedules. A listing that is not whole is UNKNOWN, with one exception: in a `selection-recovery`
    hold, a `STREAM.LIST` that answers `KV_envoy_session_consumers` missing while no reply to its
    STREAM.INFO, within the request's 10 s window, finds it (a leaderless group's members each
    answer, and only one with a local copy finds it). That is the stream assignment a
@@ -229,11 +232,10 @@ again, verify-only, and run the restore again.
 4. The restart of every declared server, one eviction at a time under the disruption budget. Each
    restarted server is proved by its new server id, the pinned image's digest and tag version, its
    revision, and the claim on its recorded disk. The next eviction waits until each present
-   protected stream's group has a leader with every copy current. The hub's stream names say which
-   are present; in a `selection-recovery` hold the dead restore's assignment of step 3 counts as
-   absent, under the same reading of every reply. A read the hub refuses the operator's login ends
-   the restart at once as UNKNOWN, with the row held: a broker copy that does not know the hold may
-   have decided that login.
+   protected stream's group has a leader with every copy current. "When a stream is absent" says
+   which are present. A read the hub refuses the operator's login ends the restart at once as
+   UNKNOWN, with the row held: a broker copy that does not know the hold may have decided that
+   login.
 5. The meta barrier through `HoldBarrierStream`.
 6. The report: every connection left is the caller's or the auth service's, read through `/connz`
    paged past 1,024.
@@ -244,6 +246,20 @@ the one-command lock and writes a new intent before it restarts anything, then r
 again, and its done entry follows that intent. A buckets or streams command given `--hold` of a
 hold whose `hold set` is not done (one `hold prepare` made, or one whose set stopped) runs that set
 first, as `hold set` does.
+
+### When a stream is absent
+
+The hub's stream names decide (`AbsentStreams`): a stream that `STREAM.NAMES`, read whole, does not
+list is absent. One `stream not found` never decides, since a member without a copy answers it for a
+stream that is there while the stream's group has no leader. In a `selection-recovery` hold the dead
+restore's assignment of step 3 is listed too, and counts as absent when every reply to its
+STREAM.INFO in 10 s is `stream not found`. A read that draws no answer is made again within the
+step's bound, whose end is UNKNOWN.
+
+A command that runs in a hold reads the protected streams again before its change, and confirms
+each one that it takes as absent in the same way. After the change, its postcheck asks the names
+once. It reads a stream that they list again while it answers `stream not found`, for up to 60 s,
+and is then UNKNOWN.
 
 ### Every exit after an intent writes its stop
 

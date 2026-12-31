@@ -631,6 +631,9 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 	if err := probeRefused(ctx, op, strings.Join(op.URLs, ","), "the hub"); err != nil {
 		return nil, stop(err)
 	}
+	if err := confirmAbsent(ctx, nc, StepCensus, op.waits.orProduction().replies, streams, MissingAccepted(d.Workflow)); err != nil {
+		return nil, stop(err)
+	}
 	if err := op.wholeCensus(ctx, nc, present, MissingAccepted(d.Workflow)); err != nil {
 		return nil, stop(err)
 	}

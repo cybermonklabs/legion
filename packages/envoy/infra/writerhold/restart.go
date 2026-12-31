@@ -149,31 +149,19 @@ func (r Restart) limit() time.Duration { return PlacementBound(r.Limit) }
 
 // presentStreams are the protected streams present before the first eviction, in
 // streamset.HoldStreams' order, each read until its group is led with every copy current, within
-// one pod's limit; one that STREAM.NAMES does not list is absent and left out. The names decide,
-// not `stream not found`: while a stream's group has no leader, a member without a copy answers
-// that of a stream that is there (nats-server jetstream_api.go:2165-2178). A listed stream of
-// MissingAccepted is absent too when each reply to its STREAM.INFO in 10 s is `stream not found`:
-// it is a dead restore's assignment, which never gets a leader to wait for.
+// one pod's limit. An absent one (AbsentStreams) is left out.
 func (r Restart) presentStreams(ctx context.Context, nc *nats.Conn) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.limit())
 	defer cancel()
-	listed, err := awaitStreamNames(ctx, nc)
+	names := streamset.HoldStreams()
+	absent, err := absentStreams(ctx, nc, streams.RequestWait, names, r.MissingAccepted)
 	if err != nil {
-		return nil, err
+		return nil, unknownf(StepRestart, err, "which protected streams are present before the first eviction; the row stays held")
 	}
 	var present []string
-	for _, name := range streamset.HoldStreams() {
-		if !slices.Contains(listed, name) {
+	for _, name := range names {
+		if slices.Contains(absent, name) {
 			continue
-		}
-		if slices.Contains(r.MissingAccepted, name) {
-			replies, err := streamInfoReplies(ctx, nc, name, streams.RequestWait)
-			if err != nil {
-				return nil, unknownf(StepRestart, err, "whether a member has %s, which the hold's workflow declares absent, before the first eviction; the row stays held", name)
-			}
-			if replies.Found == 0 && replies.Other == nil && replies.NotFound > 0 {
-				continue
-			}
 		}
 		if err := awaitStreamLed(ctx, nc, "before the first eviction", name, streamRead); err != nil {
 			return nil, err
@@ -181,25 +169,6 @@ func (r Restart) presentStreams(ctx context.Context, nc *nats.Conn) ([]string, e
 		present = append(present, name)
 	}
 	return present, nil
-}
-
-// awaitStreamNames is STREAM.NAMES on nc, asked again restartPoll after a failed read until ctx
-// ends, which is UNKNOWN, as the hub's refusal of it is at once.
-func awaitStreamNames(ctx context.Context, nc *nats.Conn) ([]string, error) {
-	for {
-		names, err := streams.ListStreamNames(ctx, deniable{nc})
-		if err == nil {
-			return names, nil
-		}
-		if !loginDenied(err) {
-			select {
-			case <-ctx.Done():
-			case <-time.After(restartPoll):
-				continue
-			}
-		}
-		return nil, unknownf(StepRestart, err, "which protected streams are present before the first eviction; the row stays held")
-	}
 }
 
 // awaitStreamLed reads stream name's info on nc until its group names a leader and every copy is

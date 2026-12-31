@@ -2,6 +2,7 @@ package writerhold
 
 import (
 	"context"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 
@@ -67,7 +68,10 @@ type Change struct {
 //     the command's writes, and its message count that reading's plus those writes less the ones
 //     that replaced a key (Replaced);
 //   - a stream step 1 found absent and the command did not create stays absent, and no other
-//     stream is absent.
+//     stream is absent (AbsentStreams).
+//
+// A stream that the hub lists and that answers `stream not found` is read again until
+// streamInfoWithin has passed, which is UNKNOWN.
 //
 // Each present stream must again show no sources, no mirror, no republish, no subject transform
 // and allow_msg_schedules false, and then the writer census runs again over the account, read
@@ -93,6 +97,12 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 			return nil, refusef(StepPostcheck, "the command states %d replaced keys of %s among its %d writes: a replaced key is one of the writes", change.Replaced, name, change.Writes)
 		}
 	}
+	within, cancel := context.WithTimeout(ctx, streamInfoWithin)
+	absent, err := AbsentStreams(within, nc, StepPostcheck, names, nil)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
 	readings := make([]StreamReading, 0, len(names))
 	var present []string
 	for _, name := range names {
@@ -104,16 +114,16 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 		if !stated {
 			change = Change{Kind: ChangeKept}
 		}
-		info, found, err := StreamInfo(ctx, nc, name)
-		if err != nil {
-			return nil, unknownf(StepPostcheck, err, "STREAM.INFO of %s", name)
-		}
-		if !found {
+		if slices.Contains(absent, name) {
 			if was.Absent && change.Kind == ChangeKept && change.Writes == 0 {
 				readings = append(readings, StreamReading{Name: name, Absent: true})
 				continue
 			}
 			return nil, refusef(StepPostcheck, "%s is absent after the command, which states it %s it with %d writes", name, change.Kind, change.Writes)
+		}
+		info, err := listedInfo(ctx, nc, name)
+		if err != nil {
+			return nil, unknownf(StepPostcheck, err, "STREAM.INFO of %s", name)
 		}
 		if err := serverWriters(StepPostcheck, info); err != nil {
 			return nil, err

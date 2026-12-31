@@ -7,6 +7,7 @@ go_library(
     name = "writerhold",
     srcs = [
         "abort.go",
+        "absence.go",
         "barrier.go",
         "binding.go",
         "census.go",
@@ -85,6 +86,8 @@ go_test(
         "abort_nojournal_test.go",
         "abort_reconcile_test.go",
         "abort_rollback_test.go",
+        "absence_held_test.go",
+        "absence_test.go",
         "barrier_removal_test.go",
         "barrier_test.go",
         "binding_test.go",

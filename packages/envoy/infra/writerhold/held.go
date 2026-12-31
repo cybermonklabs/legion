@@ -123,6 +123,9 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	}
 	pending = true
 	before, err := ReadProtectedStreams(ctx, nc, c.Absent)
+	if err == nil {
+		err = confirmAbsent(ctx, nc, StepPreflight, op.waits.orProduction().replies, before, MissingAccepted(d.Workflow))
+	}
 	if err != nil {
 		return id, stop(err, holdrecord.LeftUnchanged)
 	}

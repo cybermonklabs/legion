@@ -254,6 +254,10 @@ PARTS = [
     [
         "TestHoldReadTheRestartsWaitEndsWhenAnUnawareReplicaDecidesTheReconnect",
     ],
+    [
+        "TestHoldSetEndsBeforeTheFirstRestartWhenTheHubListsAStreamStep1ReadAbsent",
+        "TestHoldAHeldCommandDoesNotRunOverAListedStreamReadAbsent",
+    ],
 ]
 
 SUBTESTS = [

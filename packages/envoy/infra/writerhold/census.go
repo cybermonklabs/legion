@@ -91,44 +91,6 @@ func takeCensus(ctx context.Context, nc *nats.Conn, step string, window time.Dur
 	return census, nil
 }
 
-// absentAssignments accepts missing, the names one STREAM.LIST page answered `missing`, only when
-// each is a stream of accepted that no reply to its STREAM.INFO, within window,
-// finds (absentOnEveryMember), in step: a name outside accepted is UNKNOWN as any list that is not
-// whole, and so is one absentOnEveryMember does not find absent. A dead restore's leftover has no
-// stream on any member, so every reply is 10059.
-func absentAssignments(ctx context.Context, nc *nats.Conn, step string, window time.Duration, missing, accepted []string) error {
-	for _, name := range missing {
-		if !slices.Contains(accepted, name) {
-			return unknownf(step, nil, "%s answered missing %v: the list is not complete", natsserver.JSApiStreamList, missing)
-		}
-		if err := absentOnEveryMember(ctx, nc, step, window, name, fmt.Sprintf("%s answered %s missing", natsserver.JSApiStreamList, name)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// absentOnEveryMember is nil when every reply to stream name's STREAM.INFO, within window
-// (streamInfoReplies), answers it not found (err_code 10059), with at least one reply: the
-// census's absence rule for a stream a listing left out, seen, which each error names. Any other
-// reading is UNKNOWN in step: a member that answers it present (a leaderless group's members each
-// answer, and only the one with a local copy finds it), a reply of any other error, and no reply.
-func absentOnEveryMember(ctx context.Context, nc *nats.Conn, step string, window time.Duration, name, seen string) error {
-	replies, err := streamInfoReplies(ctx, nc, name, window)
-	switch {
-	case err != nil:
-		return unknownf(step, err, "%s, and its STREAM.INFO did not answer", seen)
-	case replies.Found > 0:
-		return unknownf(step, nil, "%s, and %d of the %d replies to its STREAM.INFO answer it present: the list is not complete",
-			seen, replies.Found, replies.Found+replies.NotFound)
-	case replies.Other != nil:
-		return unknownf(step, replies.Other, "%s, and a reply to its STREAM.INFO is neither the stream nor not found", seen)
-	case replies.NotFound == 0:
-		return unknownf(step, nil, "%s, and its STREAM.INFO had no reply within %s", seen, window)
-	}
-	return nil
-}
-
 // writersInside refuses, in step, the first writer inside the server the census finds aimed at a
 // protected subject or stream (TakeCensus): a republish's or a subject transform's destination, of
 // any stream, that is not a literal subject or overlaps a protected subject; every other setting
