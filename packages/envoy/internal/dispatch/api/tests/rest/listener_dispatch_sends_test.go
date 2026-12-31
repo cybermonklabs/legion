@@ -1223,6 +1223,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 			return
 		}
 		item := contracts.AgentSendEnvelope(sessionID, send.IdempotencyKey, contracts.Message{Source: send.Source, Text: send.Message, Payload: send.Payload})
+		item.ControllerDelivery = send.ControllerDelivery
 		sequence, duplicate, err := sends.Publish(r.Context(), item, *send.DirectSend, epoch)
 		if err != nil || duplicate || sequence == 0 {
 			t.Errorf("store the Send: sequence %d, duplicate %t, %v", sequence, duplicate, err)
