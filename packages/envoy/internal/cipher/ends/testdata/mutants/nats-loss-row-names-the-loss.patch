@@ -1,0 +1,14 @@
+# nats-loss-row-names-the-loss: the row of a token that ended with a loss names the loss, so no connection is found by it.
+# package: ./cmd/cipherd/
+# must fail: TestALookWritesTheRowsOfAnEndedToken
+--- a/packages/envoy/cmd/cipherd/connection_cut.go
++++ b/packages/envoy/cmd/cipherd/connection_cut.go
+@@ -146,7 +146,7 @@
+ 	for i, loss := range lost {
+ 		losses[i] = loss.Loss
+ 		for _, token := range loss.Tokens {
+-			ended = append(ended, ends.End{Kind: "token", Record: token, Cause: "access_lost"})
++			ended = append(ended, ends.End{Kind: "token", Record: loss.Loss + token[:0], Cause: "access_lost"})
+ 		}
+ 	}
+ 	err = logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {

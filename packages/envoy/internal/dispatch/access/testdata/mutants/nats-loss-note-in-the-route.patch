@@ -1,0 +1,17 @@
+# nats-loss-note-in-the-route: SetOwner leaves the note to its caller, so the operator's command writes none
+# package: ./internal/dispatch/access/
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_private_project_gets_another_owner
+# package: ./cmd/dispatch/
+# must fail: TestProjectOwnerCommandGivesTheProject
+--- a/packages/envoy/internal/dispatch/access/store.go
++++ b/packages/envoy/internal/dispatch/access/store.go
+@@ -284,9 +284,6 @@
+ 	}
+ 	if previous != "" {
+ 		if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
+-			return model.ProjectAccess{}, model.Event{}, err
+-		}
+-		if err := noteLostProject(ctx, tx, key, []string{previous}); err != nil {
+ 			return model.ProjectAccess{}, model.Event{}, err
+ 		}
+ 	}
