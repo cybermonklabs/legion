@@ -317,7 +317,7 @@ func TestDispatchSendsToARoleOfAPrivateProject(t *testing.T) {
 	rig.send(t, passOf(t, passSession(passSender, "INFRA"), passEnvelope(role, "agent", passSender, "private-"+id.New(), "not its project"))).
 		require(t, "a session of another project", http.StatusForbidden)
 	event := passEvent(role)
-	event.Payload = formsEnvelope(t, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "for the role")), event.Topic, "")).Payload
+	event.Payload = payloadOf(t, dispatchFrame(t, "role forward: PRIV's issue event on the token's role's lane"))
 	for _, item := range []contracts.Envelope{passPost(role), event} {
 		rig.send(t, passOf(t, passDispatch(), item)).require(t, item.PayloadSummary+" of Dispatch's", http.StatusAccepted)
 	}
