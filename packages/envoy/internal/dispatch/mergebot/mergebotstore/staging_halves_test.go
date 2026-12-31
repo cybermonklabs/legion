@@ -159,7 +159,6 @@ func TestASplitIsNoResultOnceALaterStagingOfItsMembersEndedWithoutOne(t *testing
 					t.Fatal(ok, err)
 				}
 			}
-			// Past the wait that the later ending gives its members, so only the split can refuse.
 			if _, err := p.Exec(t.Context(), `update merge_bot_stagings set ended_at=ended_at-interval '1 hour' where repo=$1`, g.Repo); err != nil {
 				t.Fatal(err)
 			}

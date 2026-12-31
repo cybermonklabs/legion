@@ -417,13 +417,17 @@ func TestMergeBotStagingAGreenRunEndsPassed(t *testing.T) {
 		t.Fatalf("verdict = %+v; logs %s", got, r.logs.String())
 	}
 }
+
+// A run whose job GitHub cancelled is no pass: the bot tests the same commit again under the next
+// push, an outside cancel's, whose run here still runs.
 func TestMergeBotStagingACancelledJobIsNoPass(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
+	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
 	r.step(t)
-	if r.first(t).Verdict == mergebot.StagingPassed {
-		t.Fatal("cancelled work passed")
+	if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel {
+		t.Fatalf("cancelled work passed or was not tested again: %+v", s)
 	}
 }
 func TestMergeBotStagingStagesNoSameContentsTwice(t *testing.T) {

@@ -200,8 +200,9 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 
 // The part copies every JUnit root the checker reads (internal/junit): one with a default
 // namespace, and one whose names have another case. It joins the retries of one run and shard
-// into one report, but not when a retry's suite list carries attributes: the joined root cannot
-// keep them, and the checker judges them. A report it drops leaves no result.
+// into one report. The joined root drops each retry's suite-list attributes, so it does not join
+// retries whose suite list carries an attribute the checker refuses; it drops any other, such as
+// the name and tests bun always writes. A report it drops leaves no result.
 func TestBuildPartExportsEveryJUnitRootTheCheckerReads(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -223,6 +224,9 @@ func TestBuildPartExportsEveryJUnitRootTheCheckerReads(t *testing.T) {
 		{"other_case", []string{`<TestSuites><TestSuite><testcase name="good"/></TestSuite></TestSuites>`}, []string{`<TestSuites><TestSuite><testcase name="good"/></TestSuite></TestSuites>`}},
 		{"retries_join", []string{first, `<testsuites><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`}, []string{`<testsuites>`, `name="first"`, `name="second"`}},
 		{"list_root_attributes", []string{`<testsuites status="notrun"><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`, first}, nil},
+		{"list_root_unreadable_count", []string{`<testsuites skipped="some"><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`, first}, nil},
+		{"list_root_true_nil", []string{`<testsuites xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true"><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`, first}, nil},
+		{"bun_list_root_joins", []string{`<testsuites name="bun test" tests="1" skipped="0"><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`, first}, []string{`<testsuites>`, `name="first"`, `name="second"`}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

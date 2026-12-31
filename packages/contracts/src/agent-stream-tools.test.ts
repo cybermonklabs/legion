@@ -284,11 +284,12 @@ describe("the half of a view only the result gives", () => {
           {
             agent: "scout",
             id: "child-1",
+            seq: 7,
             state: "running",
             title: "Find the bug",
             transcriptCursor: "child.1",
           },
-          { id: "child-2", state: "completed", title: "Fix it" },
+          { id: "child-2", seq: 8, state: "completed", title: "Fix it" },
         ],
         kind: "subagent",
         omitted: 1,
@@ -302,7 +303,8 @@ describe("the half of a view only the result gives", () => {
       { kind: "edit" },
       { kind: "plan" },
       { kind: "subagent" },
-      { children: [{ id: "c", title: "t" }], kind: "subagent" },
+      { children: [{ id: "c", seq: 3, title: "t" }], kind: "subagent" },
+      { children: [{ id: "c", state: "running", title: "t" }], kind: "subagent" },
       { kind: "read", path: "a" },
       { kind: "question" },
     ]) {
@@ -326,22 +328,22 @@ describe("the half of a view only the result gives", () => {
     const cursor = "é".repeat(AGENT_STREAM_HISTORY_CURSOR_BYTES / 2 + 1);
     expect(
       readResult({
-        children: [{ id: "c", state: "running", title: "t", transcriptCursor: cursor }],
+        children: [{ id: "c", seq: 3, state: "running", title: "t", transcriptCursor: cursor }],
         kind: "subagent",
       })
-    ).toEqual({ children: [{ id: "c", state: "running", title: "t" }], kind: "subagent" });
+    ).toEqual({ children: [{ id: "c", seq: 3, state: "running", title: "t" }], kind: "subagent" });
     expect(
       readResult({
-        children: [{ id: "c", state: "running", title: "t", transcriptCursor: "" }],
+        children: [{ id: "c", seq: 3, state: "running", title: "t", transcriptCursor: "" }],
         kind: "subagent",
       })
-    ).toEqual({ children: [{ id: "c", state: "running", title: "t" }], kind: "subagent" });
+    ).toEqual({ children: [{ id: "c", seq: 3, state: "running", title: "t" }], kind: "subagent" });
     expect(
       readResult({
-        children: [{ agent: 7, id: "c", state: "running", title: "t" }],
+        children: [{ agent: 7, id: "c", seq: 3, state: "running", title: "t" }],
         kind: "subagent",
       })
-    ).toEqual({ children: [{ id: "c", state: "running", title: "t" }], kind: "subagent" });
+    ).toEqual({ children: [{ id: "c", seq: 3, state: "running", title: "t" }], kind: "subagent" });
   });
 
   test("keeps only the fields the contract names, at every depth", () => {
@@ -363,10 +365,10 @@ describe("the half of a view only the result gives", () => {
     });
     expect(
       readResult({
-        children: [{ id: "c", pid: 4, state: "running", title: "t" }],
+        children: [{ id: "c", pid: 4, seq: 3, state: "running", title: "t" }],
         kind: "subagent",
       })
-    ).toEqual({ children: [{ id: "c", state: "running", title: "t" }], kind: "subagent" });
+    ).toEqual({ children: [{ id: "c", seq: 3, state: "running", title: "t" }], kind: "subagent" });
   });
 
   test("keeps at most the listed children, plan entries and changes", () => {
@@ -576,6 +578,7 @@ describe("a view's byte budget", () => {
       children: Array.from({ length: tasks }, (_, index) => ({
         agent: "scout",
         id: `child-${index}`,
+        seq: 1 + index,
         state: "running" as const,
         title: wide(`t${index}`, 300),
       })),
