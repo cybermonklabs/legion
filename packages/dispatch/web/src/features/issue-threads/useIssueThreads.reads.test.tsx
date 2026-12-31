@@ -120,6 +120,7 @@ function seededClient(seed: {
       queries: {
         gcTime: Number.POSITIVE_INFINITY,
         retry: false,
+        retryDelay: 0,
         staleTime: Number.POSITIVE_INFINITY,
       },
     },
@@ -536,6 +537,11 @@ test("Agents keeps its agent threads when its handoff read fails, says so in one
     lost.mockResolvedValue([handoff("handoff-back", "2026-11-26T12:00:00Z")]);
     act(() => screen.getByRole("button", { name: "Retry" }).click());
     await waitFor(() => expect(drawn()).toContain("handoff:handoff-back"));
+    expect(
+      document.querySelector(
+        '[data-inbox-row="handoff:handoff-back"] [role="img"] svg[data-kind-glyph="handoff"]'
+      )
+    ).not.toBeNull();
     expect(screen.queryByText("Couldn't load some of this issue's threads.")).toBeNull();
   } finally {
     lost.mockRestore();

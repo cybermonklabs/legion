@@ -193,7 +193,7 @@ func (s *server) judgeAskDecline(ctx context.Context, q core.Queryer, caller cor
 		return nil, err
 	}
 	if askroutes.DeclineChangesNothing(ask, body, person) {
-		_, err := core.UnchangedActSessionOf(ctx, q, person, body.Actor)
+		err := core.RefuseUnchangedActSession(ctx, q, person, body.Actor)
 		return nil, err
 	}
 	if _, err := core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
@@ -226,7 +226,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 		return nil, err
 	}
 	if repeats {
-		_, err := core.UnchangedActSessionOf(ctx, q, person, body.Actor)
+		err := core.RefuseUnchangedActSession(ctx, q, person, body.Actor)
 		return nil, err
 	}
 	if person, err = core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
@@ -257,7 +257,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.Deps.SpecForm.OnSnapshot().ApprovalDocuments(ctx, q, stored.Approval, lead, state); err != nil {
+		if _, err := s.Deps.SpecForm.ApprovalDocuments(ctx, q, nil, stored.Approval, lead, state); err != nil {
 			return nil, err
 		}
 		if cited, err := judgeTaskSpecCitations(ctx, q, artifact); err != nil || cited != nil {
