@@ -23,6 +23,23 @@ test.each([
   expect([...following(asked).endedBy(named)].sort()).toEqual([...ended]);
 });
 
+test("a name in one spelling keeps the topic in the other one", () => {
+  const issue = "notifications.dispatch.issue.CORE-2";
+  const twin = "notifications.dispatch.issue.CORE.CORE-2";
+  const followed = following([twin, `${issue}.>`]);
+  expect(followed.endedBy([`${issue}.>`])).toEqual([`${issue}.>`, `${twin}.>`]);
+  expect(followed.endedBy([issue])).toEqual([issue, twin]);
+});
+
+test("a topic whose name is known elsewhere stays when its wide form is removed", () => {
+  const names = new Set([TOPIC]);
+  const followed = new FollowedTopics([TOPIC, WIDE], (topic) => names.has(topic));
+  expect(followed.endedBy([WIDE])).toEqual([WIDE]);
+  expect(followed.endedBy([TOPIC])).toEqual([TOPIC]);
+  names.clear();
+  expect(followed.endedBy([WIDE])).toEqual([TOPIC, WIDE]);
+});
+
 test("a topic that was left keeps no name, so it goes with the wide form once that alone is asked for", () => {
   const followed = following([TOPIC, WIDE]);
   expect(followed.delete(TOPIC)).toBe(true);

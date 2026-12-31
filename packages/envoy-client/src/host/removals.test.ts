@@ -555,6 +555,25 @@ describe("an unsubscribe request", () => {
     expect(f.store.get(REQUEST.eventId)?.state).toBe("reported");
   });
 
+  test("that goes on after a kill leaves a follow that waits for its turn", async () => {
+    const f = removalHost(new Map([[REQUEST.eventId, { ...REQUEST, state: "taken-out" }]]));
+    const waiting = f.turns.wait([TOPIC], 1);
+    createRemovals(f.host, f.store).start();
+    await settled();
+    expect(waiting.isOvertaken(TOPIC)).toBe(false);
+    expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+  });
+
+  test("of the wide form leaves the turn of a follow that waits and names the topic itself", async () => {
+    const f = removalHost();
+    f.ask(TOPIC);
+    const waiting = f.turns.wait([OTHER_ISSUE], ASKED);
+    await createRemovals(f.host).carryOut(REQUEST);
+    await settled();
+    expect(waiting.isOvertaken(ISSUE)).toBe(false);
+    expect([...f.followed]).toEqual([]);
+  });
+
   test("is reported without an unfollow where the session follows the topic again", async () => {
     const f = removalHost(new Map([[REQUEST.eventId, { ...REQUEST, state: "taken-out" }]]));
     f.followed.add(TOPIC);
@@ -1094,6 +1113,29 @@ describe("a follow that waits for its answer", () => {
     expect(turns.isAwaited(topic)).toBe(false);
     turns.wait([topic], 3);
     expect(turns.isAwaited(topic)).toBe(true);
+  });
+
+  test("is awaited by name only where it names the topic itself, in either spelling", () => {
+    const turns = createTopicTurns();
+    const wide = turns.wait([TOPIC], 1);
+    expect([ISSUE, TOPIC, OTHER_TOPIC].map(turns.isAwaitedByName)).toEqual([false, true, true]);
+    wide.end();
+    turns.wait([OTHER_ISSUE], 2);
+    expect([ISSUE, OTHER_ISSUE, TOPIC].map(turns.isAwaitedByName)).toEqual([true, true, false]);
+    turns.remove([ISSUE]);
+    expect(turns.isAwaitedByName(OTHER_ISSUE)).toBe(false);
+  });
+
+  test("keeps its turn through what the session ends on its own, which still counts for the other topics", () => {
+    const turns = createTopicTurns();
+    turns.follow([topic, TEAM]);
+    const waiting = turns.wait([topic], 1);
+    const turn = turns.removeUnawaited([topic, TEAM]);
+    expect(waiting.isOvertaken(topic)).toBe(false);
+    expect(turns.isFollowedSince(TEAM, turn)).toBe(false);
+    const team = turns.wait([TEAM], 2);
+    turns.remove([TEAM]);
+    expect(team.isOvertaken(TEAM)).toBe(true);
   });
 
   test("is newer than a request from before it, and a follow that has ended is not", () => {

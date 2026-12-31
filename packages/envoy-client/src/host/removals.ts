@@ -78,6 +78,7 @@ export interface TopicTurns {
   follow(topics: readonly string[], at?: number): void;
   wait(named: readonly string[], at: number): WaitingFollow;
   remove(topics: readonly string[]): number;
+  removeUnawaited(topics: readonly string[]): number;
   isFollowedSince(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
   isAwaited(topic: string): boolean;
@@ -177,6 +178,15 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     waitingFor(topic).filter((follow) => follow.turn > wishFor(topic).removed);
   const isFollowedSince = (topic: string, asked: number): boolean =>
     Math.max(wishFor(topic).followed, ...waitingFor(topic).map((follow) => follow.turn)) > asked;
+  const remove = (topics: readonly string[]): number => {
+    turn += 1;
+    for (const topic of topics) {
+      const { followed } = wishFor(topic);
+      wishes.set(interestOf(topic), { followed, removed: turn, removedAt: now() });
+    }
+    return turn;
+  };
+  const isAwaited = (topic: string): boolean => standing(topic).length > 0;
   return {
     follow(topics, at = now()) {
       turn += 1;
@@ -199,14 +209,8 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         end: () => waiting.delete(asked),
       };
     },
-    remove(topics) {
-      turn += 1;
-      for (const topic of topics) {
-        const { followed } = wishFor(topic);
-        wishes.set(interestOf(topic), { followed, removed: turn, removedAt: now() });
-      }
-      return turn;
-    },
+    remove,
+    removeUnawaited: (topics) => remove(topics.filter((topic) => !isAwaited(topic))),
     isFollowedSince,
     isFollowedAfter(topic, askedAt) {
       const { followed, removed, followedAt = Number.NEGATIVE_INFINITY } = wishFor(topic);
@@ -216,7 +220,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       );
       return askedAt < newest - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
-    isAwaited: (topic) => standing(topic).length > 0,
+    isAwaited,
     isAwaitedByName: (topic) =>
       standing(topic).some(({ names }) => names.includes(interestOf(topic))),
     returned(row) {
@@ -524,7 +528,7 @@ export function createRemovals(
   const settle = async (first: Removal, asked?: number): Promise<void> => {
     let removal = first;
     if (removal.state === "taken-out" || removal.state === "refused") {
-      const turn = asked ?? host.turns.remove(removal.topics);
+      const turn = asked ?? host.turns.removeUnawaited(removal.topics);
       if (!(await isEnded(removal, turn))) return;
       removal = { ...removal, state: "committed" };
       await keep(removal);

@@ -1049,16 +1049,12 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
   const TOPIC = "notifications.team.rows-named";
   const WIDE = `${TOPIC}.>`;
 
-  const subscribing = (host: PiHost, ...topics: string[]) => ({
-    what: `follow-${topics.join("-")}`,
-    call: () => host.tool("envoy_subscribe", { topics }),
-  });
-
-  const asked = async (
+  const subscribe = (
     scheduler: Scheduler,
     host: PiHost,
-    { what, call }: ReturnType<typeof subscribing>
-  ) => (await act(scheduler, host, what, call)).pending;
+    which: string,
+    topics: readonly string[]
+  ) => act(scheduler, host, `${which}-follow`, () => host.tool("envoy_subscribe", { topics }));
 
   const seenOf = async (
     { scheduler }: SimProcesses,
@@ -1082,6 +1078,57 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
   const STAYS = [true, true, true];
   const GONE = [false, false, false];
 
+  test.each([
+    ["no request of a person came between them", "none"],
+    ["a person's request between them ended the topic", "one"],
+    ["a person ended the topic between them, and an older request arrives while it waits", "older"],
+  ] as const)(
+    "a follow that waits behind an open follow of the same topic stays where %s",
+    async (_what, requests) => {
+      const sessionID = `ses_rows_request_${requests}`;
+      const topic = "notifications.dispatch.issue.INFRA-77";
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 91 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      const request = async (label: string, seq: number, storedAt: number): Promise<void> => {
+        await scheduler.inject(`p1:${label}`, () =>
+          dispatchRemoval(host, `rows-${label}`, seq, storedAt, [topic])
+        );
+        await takeFrame(scheduler, host);
+      };
+      const held = listener.holdNext(
+        ({ op, topics }) => op === "subscribe" && topics.includes(topic),
+        "before-apply"
+      );
+      try {
+        const { pending: first } = await subscribe(scheduler, host, "first", [topic]);
+        await held.reached;
+        await scheduler.advance(500);
+        const between = host.process.now();
+        if (requests !== "none") await request("request", 9, between);
+        const isSaved = savedIn(entries).state?.topics.includes(topic) ?? false;
+        await scheduler.advance(3_000);
+        const { pending: second } = await subscribe(scheduler, host, "second", [topic]);
+        if (requests === "older") await request("older-request", 10, between + 100);
+        held.release();
+        const [, late] = await scheduler.settled("p1's calls", Promise.all([first, second]));
+
+        expect(isSaved, "setup: the first request ends the topic").toBe(requests === "none");
+        expect(late.details.warnings).toEqual([expect.stringContaining("is the old form of")]);
+        expect(await seenOf(processes, listener, host, entries, [topic])).toEqual({
+          [topic]: STAYS,
+        });
+      } finally {
+        await scheduler.settled("p1's shutdown", host.shutdown());
+      }
+    }
+  );
+
   test("an unfollow of the wide form leaves a topic whose own follow still waits behind another one", async () => {
     const sessionID = "ses_rows_named_waiting";
     const listener = createListenerModel();
@@ -1097,9 +1144,9 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       "before-apply"
     );
     try {
-      const wide = await asked(scheduler, host, subscribing(host, WIDE));
+      const { pending: wide } = await subscribe(scheduler, host, "first", [WIDE]);
       await held.reached;
-      const named = await asked(scheduler, host, subscribing(host, TOPIC));
+      const { pending: named } = await subscribe(scheduler, host, "second", [TOPIC]);
       const { pending: removing } = await act(scheduler, host, "unfollow-wide", () =>
         host.tool("envoy_unsubscribe", { topics: [WIDE] })
       );
@@ -1185,7 +1232,9 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       await acted(scheduler, host, "bind", () =>
         host.process.run(() => subscribeLegionNotice(sessionID, TOPIC, host.context, role))
       );
-      await acted(scheduler, host, "follow", subscribing(host, FIRST, TOPIC).call);
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [FIRST, TOPIC] })
+      );
       const held = listener.holdNext(removes(FIRST), "before-apply");
       const { pending: first } = await act(scheduler, host, "unfollow-first", () =>
         host.tool("envoy_unsubscribe", { topics: [FIRST] })
@@ -1194,7 +1243,7 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       const { pending: older } = await act(scheduler, host, "unfollow-both", () =>
         host.tool("envoy_unsubscribe", { topics: [FIRST, TOPIC] })
       );
-      const newer = await asked(scheduler, host, subscribing(host, TOPIC));
+      const { pending: newer } = await subscribe(scheduler, host, "newer", [TOPIC]);
       held.release();
       await scheduler.settled("p1's calls", Promise.all([first, older, newer]));
       await acted(scheduler, host, "claim-another", claim("writer"));
@@ -1227,11 +1276,11 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
         host.process.run(() => subscribeLegionNotice(sessionID, TOPIC, host.context, role))
       );
       const held = listener.holdNext(({ op }) => op === "subscribe", "before-apply");
-      const first = await asked(scheduler, host, subscribing(host, FIRST));
+      const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
       await held.reached;
-      const second = await asked(scheduler, host, subscribing(host, FIRST));
+      const { pending: second } = await subscribe(scheduler, host, "second", [FIRST]);
       const { pending: moving } = await act(scheduler, host, "claim-another", claim("writer"));
-      const third = await asked(scheduler, host, subscribing(host, FIRST, TOPIC));
+      const { pending: third } = await subscribe(scheduler, host, "third", [FIRST, TOPIC]);
       held.release();
       const [, , late] = await scheduler.settled(
         "p1's calls",
@@ -1268,9 +1317,15 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       controller: true,
     });
     await opening.reached;
-    const first = await asked(scheduler, host, subscribing(host, FIRST));
-    const second = await asked(scheduler, host, subscribing(host, FIRST, TOPIC));
+    const held = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
+      "before-apply"
+    );
+    const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
+    const { pending: second } = await subscribe(scheduler, host, "second", [FIRST, TOPIC]);
     opening.release();
+    await scheduler.settle();
+    held.release();
     try {
       await scheduler.settled("p1's session start", started);
       const [, late] = await scheduler.settled("p1's calls", Promise.all([first, second]));
@@ -1306,12 +1361,21 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       controller: true,
     });
     await opening.reached;
-    const first = await asked(scheduler, host, subscribing(host, FIRST));
-    const second = await asked(scheduler, host, subscribing(host, FIRST, TOPIC));
+    const held = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
+      "before-apply"
+    );
+    const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
+    const { pending: second } = await subscribe(scheduler, host, "second", [FIRST]);
+    const { pending: third } = await subscribe(scheduler, host, "third", [FIRST]);
+    const { pending: fourth } = await subscribe(scheduler, host, "fourth", [FIRST, TOPIC]);
     opening.release();
+    await scheduler.settle();
+    held.release();
     try {
       await scheduler.settled("p1's session start", started);
-      const [, late] = await scheduler.settled("p1's calls", Promise.all([first, second]));
+      const calls = Promise.all([first, second, third, fourth]);
+      const [, , , late] = await scheduler.settled("p1's calls", calls);
       const seen = await seenOf(processes, listener, host, entries, [FIRST, TOPIC]);
 
       expect({ warnings: late.details.warnings, seen }).toEqual({
