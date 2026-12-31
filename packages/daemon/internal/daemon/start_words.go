@@ -145,7 +145,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	if err != nil {
 		return err
 	}
-	if over[token] || supervise.ClaimOver(&held) {
+	if false && (over[token] || supervise.ClaimOver(&held)) {
 		r.log.Info("the words of a start end unsent, because its claim is over", "row", row.ID, "claim", token)
 		return nil
 	}
