@@ -29,7 +29,7 @@ func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
 }
 
 func (s copyScope) copied() visible.Copy {
-	return visible.Copy{Subject: s.subject, Origin: s.origin, Text: s.readableText(), ProjectsKnown: true}
+	return visible.Copy{Subject: s.subject, Origin: s.origin, Text: s.text, ProjectsKnown: true}
 }
 
 func messageScope(reader string, msg bus.SessionMessage) copyScope {

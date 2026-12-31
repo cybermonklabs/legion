@@ -127,6 +127,9 @@ type Copy struct {
 	// the projects that name a Slack channel, a team or a meeting, public ones too, and the project of an
 	// event whose text was too large to keep, so that a word stands in its place.
 	Projects []string
+	// TooLarge is true where the text was too large to keep, so that a word stands in its place. Of a
+	// private name only the family is compared then, so the caller compares the event with it before.
+	TooLarge bool
 	// ProjectsKnown is true where the caller could tell those projects, also where there are none. Where
 	// it is false the copy waits, unless no such project could change the answer.
 	ProjectsKnown bool
@@ -146,19 +149,31 @@ type Copy struct {
 // An instruction of the daemon is told by the copy's subjects alone, since any sender can write its topic
 // into a text.
 //
+// A copy whose name is private belongs to the project of that name (Copy.PrivateName). Its other projects
+// and what its text speaks of are judged as in a copy with a public name.
+//
 // The text that a verdict holds is ready for the session. Nothing in it is for the servers alone, so a
 // caller that hands it out has no step left.
 func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
+	name, text := copied.PrivateName()
+	if name != nil && name.Err != nil {
+		return Verdict{Answer: Withheld, Err: name.Err}
+	}
 	if copied.isInputTo(reader.Replaced) {
 		return Verdict{Answer: AnotherSession}
 	}
 	if copied.TopicClosed {
 		return Verdict{Answer: Withheld}
 	}
-	text := copied.TextFor(reader)
+	if name == nil {
+		text = copied.publicTextFor(reader)
+	}
 	named, err := copied.projectsOf(text)
 	ofNone := err == nil && len(named)+len(copied.Projects) == 0
 	worst := reader.seesProjectsOf(copied, private)
+	if name != nil {
+		worst = max(worst, reader.seesPrivate(name.Project, private))
+	}
 	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
 		worst = max(worst, reader.seesBeyondRights())
 	}
@@ -192,6 +207,8 @@ func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
 
 // RecordedFacts is what a caller kept of a copy whose text it no longer has.
 //
+// Private is what Copy.PrivateName returned, and nil for a copy without a private name.
+//
 // Projects are those of the copy's subjects and text, and ProjectErr says why they could not be read.
 // MentionedProjects are the other projects that the text speaks of. MentionErr is an error found while
 // reading mentions with every project visible, not one found only when hiding a mention.
@@ -202,6 +219,7 @@ func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
 // without one of them. Undelivered are the projects of the event that a notice says reached no session. In
 // both lists a project that the event does not tell stands as "", and the event's own project is left out.
 type RecordedFacts struct {
+	Private           *PrivateName
 	Projects          []string
 	ProjectErr        error
 	MentionedProjects []string
@@ -220,7 +238,14 @@ type RecordedFacts struct {
 // A record without any of these facts is Whole even for a limited member where Judge withholds a GitHub or
 // Slack event.
 func JudgeRecorded(reader Reader, private PrivateList, facts RecordedFacts) (Answer, error) {
-	verdict := judge(reader, private, seen, facts.Projects, facts.ProjectErr, &eventFacts{undelivered: facts.Undelivered, cut: func(by frameprojects.Reader) ([]byte, bool, error) {
+	worst := seen
+	if name := facts.Private; name != nil {
+		if name.Err != nil {
+			return Withheld, name.Err
+		}
+		worst = reader.seesPrivate(name.Project, private)
+	}
+	verdict := judge(reader, private, worst, facts.Projects, facts.ProjectErr, &eventFacts{undelivered: facts.Undelivered, cut: func(by frameprojects.Reader) ([]byte, bool, error) {
 		mentionHidden, resultHidden := false, false
 		for _, project := range facts.MentionedProjects {
 			mentionHidden = !by.Sees(project) || mentionHidden
@@ -361,7 +386,7 @@ func (r Reader) seesWhere(project string, private PrivateList, public sight) sig
 }
 
 func (r Reader) names(project string) bool {
-	return r.RightsKnown && slices.Contains(r.Projects, project)
+	return project != "" && r.RightsKnown && slices.Contains(r.Projects, project)
 }
 
 func (r Reader) seesBeyondRights() sight {

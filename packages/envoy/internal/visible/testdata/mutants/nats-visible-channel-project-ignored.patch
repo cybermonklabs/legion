@@ -6,12 +6,12 @@
 # must fail: TestJudge/too-large-of-a-lost-public-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -158,7 +158,7 @@
- 	text := copied.TextFor(reader)
+@@ -170,7 +170,7 @@
+ 	}
  	named, err := copied.projectsOf(text)
  	ofNone := err == nil && len(named)+len(copied.Projects) == 0
 -	worst := reader.seesProjectsOf(copied, private)
 +	worst := seen
- 	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
- 		worst = max(worst, reader.seesBeyondRights())
+ 	if name != nil {
+ 		worst = max(worst, reader.seesPrivate(name.Project, private))
  	}

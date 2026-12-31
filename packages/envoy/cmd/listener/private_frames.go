@@ -2,16 +2,10 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/visible"
 )
@@ -29,18 +23,10 @@ func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
 	origin := bus.KeepOf(msg.Subject, msg.Header).Origin
-	record := privateSubject(msg.Subject, origin) != ""
-	if m.private == nil && !record {
+	if m.private == nil && !visible.HasPrivateName(msg.Subject, origin) {
 		return framePasses()
 	}
-	held := m.privateScope(sessionID)
-	scope := copyScopeOf(sessionID, msg.Subject, origin, msg.Data)
-	if verdict, record := privateRecordVerdict(scope, held.receives); record {
-		return m.privateRecordAccess(held, verdict, func(private visible.PrivateList) frameVerdict {
-			return privateFrameVerdict(held, private, scope)
-		})
-	}
-	return privateFrameVerdict(held, m.private.visibilityList(), scope)
+	return privateFrameVerdict(m.privateScope(sessionID), m.private.visibilityList(), copyScopeOf(sessionID, msg.Subject, origin, msg.Data))
 }
 
 func privateFrameVerdict(held mailAccess, private visible.PrivateList, scope copyScope) frameVerdict {
@@ -91,61 +77,4 @@ func mailScope(entry session.SessionEntry, now time.Time) mailAccess {
 		return mailAccess{named: entry.Projects, stale: true}
 	}
 	return entryScope(entry).mail()
-}
-
-func (m *sessionRelays) privateRecordAccess(held mailAccess, verdict frameVerdict, judge func(visible.PrivateList) frameVerdict) frameVerdict {
-	switch {
-	case verdict.action != framePass && verdict.reason != withheldPrivateProject:
-		return verdict
-	case verdict.action != framePass && !held.known:
-		return frameGivesBack()
-	case verdict.action != framePass || m.private == nil:
-		return verdict
-	}
-	return judge(m.private.visibilityList())
-}
-
-func privateRecordVerdict(scope copyScope, projects []string) (frameVerdict, bool) {
-	project, verdict, record := privateRecordFrame(scope)
-	if record && verdict.action == framePass && !slices.Contains(projects, project) {
-		verdict = frameDrops(withheldPrivateProject)
-	}
-	return verdict, record
-}
-
-func privateSubject(subject, origin string) string {
-	for _, named := range [...]string{subject, origin} {
-		if strings.HasPrefix(named, contracts.PrivatePrefix) {
-			return named
-		}
-	}
-	return ""
-}
-
-func privateRecordFrame(scope copyScope) (string, frameVerdict, bool) {
-	private := privateSubject(scope.subject, scope.origin)
-	if private == "" {
-		return "", framePasses(), false
-	}
-	project, issue, typ, valid := contracts.DispatchRecordSubjectParts(private)
-	if !valid {
-		return "", frameDrops(withheldProjectNotHeld), true
-	}
-	text := scope.text
-	for _, err := range []error{text.TopicErr, text.SourceErr, text.RoleErr} {
-		if err != nil {
-			return "", frameUnread(err), true
-		}
-	}
-	if (text.Topic != private && text.Topic != contracts.PublicForm(private)) || text.Source != "dispatch" || text.RoleMark != "" {
-		return "", frameDrops(withheldDispatchProjectUnread), true
-	}
-	if text.EventErr != nil && !errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) {
-		return "", frameUnread(text.EventErr), true
-	}
-	if text.Delivery != nil || roleframe.JSONText(text.Event["project"]) != project ||
-		roleframe.JSONText(text.Event["issue_key"]) != issue || roleframe.JSONText(text.Event["type"]) != typ {
-		return "", frameDrops(withheldDispatchProjectUnread), true
-	}
-	return project, framePasses(), true
 }
