@@ -33,7 +33,7 @@
 
 - **If you selected the train, send it accepted heads.**
   Submit the accepted head to the train in place of merging or enqueuing it yourself.
-  For the current head, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
+  For the current head, or the head your merge of main started from, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
   If the acceptance is missing, ask the architect once to record it and wait as below.
   Once accepted, record the ordinary handoff where “Route” in the merger prompt asks for one.
   Send the holder this line alone with `envoy_send`, once per head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
