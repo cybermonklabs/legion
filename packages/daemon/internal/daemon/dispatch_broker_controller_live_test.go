@@ -110,7 +110,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	requireBindings := func(p0, status string) dispatch.ProjectControllerRecord {
 		t.Helper()
 		var got dispatch.ProjectControllerRecord
-		r.call(http.MethodGet, path, true, nil, http.StatusOK, &got)
+		r.call(http.MethodGet, "/api/v2/projects/"+rigP+"/controller", true, nil, http.StatusOK, &got)
 		checkSession("GET controller session", got.Session, p0)
 		checkSession("GET controller status_session", got.StatusSession, status)
 		return got

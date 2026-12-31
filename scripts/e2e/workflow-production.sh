@@ -351,6 +351,9 @@ project_issues() {
   dispatch_get "issues?project=$project&limit=200" |
     jq -e 'select((.issues | type) == "array" and .total == (.issues | length)) | .issues'
 }
+role_holder_set() {
+  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/issues/$1/role-holder-set"
+}
 scratch_psql() {
   psql -X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted" "$(pg_dsn "$1")"
 }
@@ -423,7 +426,7 @@ capture() {
     fi
     read_to "$dir/$key/results.json" dispatch_get "issues/$key/results"
     read_to "$dir/$key/attestations.json" dispatch_get "issues/$key/attestations"
-    read_to "$dir/$key/role-holders.json" dispatch_get "issues/$key/role-holders"
+    read_to "$dir/$key/role-holders.json" role_holder_set "$key"
     session_file="$dir/$key/architect-sessions.txt"
     read_to "$session_file" architect_sessions "$key"
     if [ -f "$session_file" ]; then

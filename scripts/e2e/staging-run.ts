@@ -347,9 +347,10 @@ async function readEvents(
 const routeNames = {
   steps: "steps",
   handoffs: "handoffs",
-  roles: "role-holders",
   results: "results",
 };
+
+const roleHolderSetPath = (issue: string) => `/api/v2/issues/${issue}/role-holder-set`;
 
 export type DiscoveryReads = {
   dispatch: <T = Wire>(target: Target, dir: string, path: string) => Promise<T>;
@@ -469,13 +470,13 @@ async function capture(
   await get("issue.json", () => api(path));
   await get("events.json", () => readEvents((p) => dispatch<Wire[]>(target, dir, p), path));
   const steps = await get("steps.json", () => api(`${path}/${routeNames.steps}`));
-  const holders = await get("role-holders.json", () => api(`${path}/${routeNames.roles}`));
+  const holders = await get("role-holders.json", () => api(roleHolderSetPath(run.issue)));
   const handoffs = await get("handoffs.json", () =>
     dispatch<Wire[]>(target, dir, `${path}/${routeNames.handoffs}`)
   );
   await get("results.json", () => api(`${path}/${routeNames.results}`));
   await get("results.txt", () => cli(target, dir, ["results", "--issue", run.issue]));
-  await get("board.json", () => api(`/api/v1/projects/${target.project}/legion/board`));
+  await get("board.json", () => api(`/api/v2/projects/${target.project}/legion/board`));
   await get("daemon.json", () => api(`/api/v1/projects/${target.project}/legion/daemon`));
   const doc = steps?.tasks?.find((task) => task.document?.artifact_id)?.document;
   const draftArgs = ["doc-read", "--issue", run.issue, "--artifact", "plan-md"];
@@ -851,7 +852,7 @@ async function main() {
               );
             if (result) break;
           } else {
-            const holders = await api(`${path}/role-holders`);
+            const holders = await api(roleHolderSetPath(run.issue));
             result = (holders.holders ?? []).find(
               (holder) =>
                 holder.role === v["until-role"] && (!v.session || holder.session === v.session[0])
