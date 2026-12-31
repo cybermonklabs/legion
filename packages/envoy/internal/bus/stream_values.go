@@ -51,7 +51,8 @@ type StreamValue struct {
 
 // LastValue reads the newest message on subject from the leader of stream. It answers the zero
 // StreamValue only where the leader's index does not list the subject, and *UnreadableSubjectError where
-// the leader goes on listing a message that it does not return.
+// the leader goes on listing a message that it does not return. A server can give one request the answer
+// of another, so each read here refuses an answer that names a subject outside the one it asked for.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
 	stored, err := lastStored(ctx, api, stream, subject)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
@@ -62,6 +63,9 @@ func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer st
 
 func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
 	stored, err := storedValue(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
+	if err == nil {
+		err = refuseOutside(subject, stored.Subject)
+	}
 	if err != nil {
 		return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
 	}
@@ -76,6 +80,12 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 		Seq     uint64 `json:"seq"`
 		NextFor string `json:"next_by_subj"`
 	}{seq, filter})
+	if err == nil {
+		err = refuseOutside(filter, stored.Subject)
+	}
+	if err == nil && stored.Seq < seq {
+		err = fmt.Errorf("the stream's answer is message %d", stored.Seq)
+	}
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
 	}
@@ -90,10 +100,7 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) ([]string, error) {
 	subjects := map[string]struct{}{}
 	for offset := 0; ; {
-		info, err := leaderInfo(ctx, api, stream, struct {
-			SubjectsFilter string `json:"subjects_filter"`
-			Offset         int    `json:"offset,omitempty"`
-		}{filter, offset})
+		info, err := subjectsInfo(ctx, api, stream, filter, offset)
 		if err != nil {
 			return nil, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, filter, err)
 		}
@@ -109,13 +116,34 @@ func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) 
 
 // CountOnSubject returns how many messages the leader of stream holds on subject, which names no wildcard.
 func CountOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (uint64, error) {
-	info, err := leaderInfo(ctx, api, stream, struct {
-		SubjectsFilter string `json:"subjects_filter"`
-	}{subject})
+	info, err := subjectsInfo(ctx, api, stream, subject, 0)
 	if err != nil {
 		return 0, fmt.Errorf("bus: count stream %s's messages on %s: %w", stream, subject, err)
 	}
 	return info.State.Subjects[subject], nil
+}
+
+func subjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string, offset int) (leaderAnswer, error) {
+	info, err := leaderInfo(ctx, api, stream, struct {
+		SubjectsFilter string `json:"subjects_filter"`
+		Offset         int    `json:"offset,omitempty"`
+	}{filter, offset})
+	if err != nil {
+		return leaderAnswer{}, err
+	}
+	for subject := range info.State.Subjects {
+		if err := refuseOutside(filter, subject); err != nil {
+			return leaderAnswer{}, err
+		}
+	}
+	return info, nil
+}
+
+func refuseOutside(asked, answered string) error {
+	if !SubjectContains(asked, answered) {
+		return fmt.Errorf("the stream's answer names subject %q, outside %q", answered, asked)
+	}
+	return nil
 }
 
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
