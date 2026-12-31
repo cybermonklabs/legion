@@ -231,6 +231,9 @@ func (p *oncePrograms) listPrivateProjects(t *testing.T) {
 	writer, err := envoybus.ConnectPrivateProjects("dispatch-private-projects", []string{p.hub}, environment, natscred.EnvironmentCredential(environment))
 	noError(t, "connect the private projects' writer", err)
 	defer writer.Close()
+	if !writer.AwaitConnected(testwait.Context(t)) {
+		t.Fatal("the private projects' writer did not reach the hub")
+	}
 	_, err = writer.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
 		return map[string]envoybus.ProjectPrivacy{"PRIV": {Explained: true, Newest: 1, NewestState: "committed"}}, nil
 	})
