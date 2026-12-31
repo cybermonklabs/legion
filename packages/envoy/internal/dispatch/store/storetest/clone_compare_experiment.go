@@ -29,6 +29,8 @@ var restCloneExperiment = func() bool {
 
 var restCloneAudit = restCloneExperiment && os.Getenv("DISPATCH_TEST_REST_CLONE_AUDIT") == "1"
 
+const restClonePlantCase = "TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames"
+
 // No case uses the reference database. Its fingerprint is shared so the audit does not
 // need to keep a connection or database open on the actual template used by CREATE DATABASE.
 var restCloneReferences sync.Map
@@ -46,6 +48,18 @@ func checkRESTClone(t testing.TB, name, template string) {
 	want, err := ref.(func() (restCloneFingerprint, error))()
 	if err != nil {
 		t.Fatalf("prepare FILE_COPY clone reference for %s: %v", template, err)
+	}
+	if t.Name() == restClonePlantCase {
+		conn, err := pgx.Connect(t.Context(), databaseURL(shared.server, name))
+		if err != nil {
+			t.Fatalf("connect to the plant's private clone: %v", err)
+		}
+		inserted, err := conn.Exec(t.Context(), `insert into public.people (email) values ('leftover@example.test')`)
+		closeErr := conn.Close(t.Context())
+		if err != nil || closeErr != nil || inserted.RowsAffected() != 1 {
+			t.Fatalf("plant one leftover person: inserted %d rows, exec error %v, close error %v", inserted.RowsAffected(), err, closeErr)
+		}
+		t.Log("storetest: planted exactly one leftover people row")
 	}
 	got, err := fingerprintRESTClone(t.Context(), name)
 	if err != nil {

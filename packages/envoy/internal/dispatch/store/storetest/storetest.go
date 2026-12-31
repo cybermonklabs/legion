@@ -692,7 +692,7 @@ func clone(t testing.TB, template string, again func() (string, error)) (usable 
 	began := time.Now()
 	template = createTestDatabase(t, name, template, again, &timing, strategy)
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
-	if restCloneAudit {
+	if restCloneAudit || restCloneExperiment && t.Name() == restClonePlantCase {
 		checkRESTClone(t, name, template)
 	}
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
