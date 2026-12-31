@@ -339,6 +339,7 @@ go_test(
     timeout = "moderate",  # keep
     srcs = [
         "adapter_verdict_test.go",
+        "anchor_blocks_hooks_test.go",
         "anchor_blocks_test.go",
         "anchor_mark_flush_test.go",
         "anchor_reads_test.go",

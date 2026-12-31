@@ -1,11 +1,18 @@
 package mergebotstore_test
 
 import (
+	"context"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestRecordGroupSerializesInterleavedJudgements(t *testing.T) {
@@ -24,11 +31,33 @@ func TestRecordGroupSerializesInterleavedJudgements(t *testing.T) {
 		t.Fatal(err)
 	}
 	type result struct {
-		judgement int64
-		inserted  bool
-		err       error
+		inserted bool
+		err      error
 	}
-	results := make(chan result, 2)
+	recordBehindTheMarker := func(g mergebot.Group) (tryAgain func(), recorded <-chan result) {
+		t.Helper()
+		refused, again := make(chan struct{}), make(chan struct{})
+		gate, tries := storetest.NewStatementGate(), 0
+		gate.Arm(func(data pgx.TraceQueryStartData) bool {
+			if strings.Contains(data.SQL, "from merge_bot_judgements where repo = $1 for update") {
+				tries++
+			}
+			return tries == 2
+		}, func(context.Context, *pgx.Conn) {
+			close(refused)
+			<-again
+		})
+		writer := mergebotstore.New(storetest.Traced(t, pool, gate, nil))
+		tryAgain = sync.OnceFunc(func() { close(again) })
+		t.Cleanup(tryAgain)
+		results := make(chan result, 1)
+		go func() {
+			inserted, err := writer.RecordGroup(t.Context(), g)
+			results <- result{inserted, err}
+		}()
+		testwait.Receive(t, "a judgement writer to find the marker locked and to try again", refused)
+		return tryAgain, results
+	}
 	newest := initial
 	newest.ID = newID(t)
 	newest.Judgement = 3
@@ -39,29 +68,18 @@ func TestRecordGroupSerializesInterleavedJudgements(t *testing.T) {
 	stale.Judgement = 2
 	stale.PassAt = day.Add(time.Hour)
 	stale.BaseSHA = "stale"
-	go func() { inserted, err := s.RecordGroup(t.Context(), newest); results <- result{3, inserted, err} }()
-	waitForBlocked := func(want int) {
-		testwait.Until(t, "judgement writers waiting on the locked marker", func() (int, bool) {
-			var count int
-			err := pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database()
-				and `+lockwaittest.Waiting+` and query like '%merge_bot_judgements%'`).Scan(&count)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return count, count == want
-		})
-	}
-	waitForBlocked(1)
-	go func() { inserted, err := s.RecordGroup(t.Context(), stale); results <- result{2, inserted, err} }()
-	waitForBlocked(2)
+	newestTriesAgain, newestRecorded := recordBehindTheMarker(newest)
+	staleTriesAgain, staleRecorded := recordBehindTheMarker(stale)
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		r := testwait.Receive(t, "completed judgement writer", results)
-		if r.err != nil || r.inserted != (r.judgement == 3) {
-			t.Fatalf("judgement %d inserted=%t error=%v", r.judgement, r.inserted, r.err)
-		}
+	newestTriesAgain()
+	if r := testwait.Receive(t, "the newest judgement's writer", newestRecorded); r.err != nil || !r.inserted {
+		t.Fatalf("judgement 3 inserted=%t error=%v, want it inserted", r.inserted, r.err)
+	}
+	staleTriesAgain()
+	if r := testwait.Receive(t, "the stale judgement's writer", staleRecorded); r.err != nil || r.inserted {
+		t.Fatalf("judgement 2 inserted=%t error=%v, want it left out behind judgement 3", r.inserted, r.err)
 	}
 	if latest, err := s.LatestJudgement(t.Context(), initial.Repo); err != nil || latest != 3 {
 		t.Fatalf("interleaved writes regressed marker: %d, %v", latest, err)

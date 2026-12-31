@@ -76,6 +76,7 @@ go_test(
         "backfill_roles_test.go",
         "backfill_runs_test.go",
         "backfill_sessions_test.go",
+        "backfill_wait_answers_test.go",
         "backfill_walk_plan_test.go",
         "block_text_reads_test.go",
         "census_decisions_test.go",
