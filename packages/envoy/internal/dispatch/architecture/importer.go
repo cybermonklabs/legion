@@ -79,9 +79,12 @@ func succeededAtColumn(claimedMarks, value string) string {
 // unansweredColumns ends a read GitHub did not answer: it gives back the claim and keeps the source
 // owed, to be read again at read_retry_at, with the parts the read got kept for that read ($9). The
 // parts carry the read's last_sync_at, so the next read sees a read by another writer in between
-// (loadSourceWhere).
+// (loadSourceWhere). The read backs off only when no event marked the source after the read counted
+// its marks ($7). The read may not have seen the head of an event after that count, and main reads
+// at each push, so the source keeps the due time that event set (a push clears read_retry_at).
 const unansweredColumns = `read_claim = null, read_claim_until = null, read_failures = read_failures + 1,
-	read_parts = $9::jsonb || jsonb_build_object('synced_at', now()), read_retry_at = ` + retryAfter
+	read_parts = $9::jsonb || jsonb_build_object('synced_at', now()),
+	read_retry_at = case when read_marks = $7 then ` + retryAfter + ` else read_retry_at end`
 
 type Importer struct {
 	store  *store.Store

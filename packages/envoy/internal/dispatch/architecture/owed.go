@@ -384,9 +384,10 @@ func (i *Importer) readWindow(ctx context.Context, clk clock.Clock, claim *readC
 	return readBy, leaseEnd, nil
 }
 
-// readMarks reads, just before a read asks GitHub for the branch head, the marks its answer will
-// cover, fenced as readWindow is: every push committed before the head lookup is one that lookup
-// sees, so the answer clears it, and only a mark after it leaves the source owed.
+// readMarks reads the marks a read's answer will cover, fenced as readWindow is. A read counts them
+// just before it asks GitHub for the branch head: every push committed before the head lookup is one
+// that lookup sees, so the answer clears it, and only a mark after it leaves the source owed. probe
+// counts them before it asks for a kept part, so a mark since the claim stops the probe.
 func (i *Importer) readMarks(ctx context.Context, claim *readClaim) error {
 	err := i.store.Pool.QueryRow(ctx, `
 		select read_marks from architecture_sources

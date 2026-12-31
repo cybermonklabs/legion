@@ -93,6 +93,10 @@ type fakeSource struct {
 	mintStatus           int
 	mintFailures         int
 
+	// blobShaFollowsContent names each note's blob by its content too, as GitHub does, so a note a
+	// commit changes has a blob of another SHA; else a note's blob is named by its name alone.
+	blobShaFollowsContent bool
+
 	mu                sync.Mutex
 	mints             int
 	installationReads int
@@ -189,6 +193,15 @@ func archTreeSHA(commit string, files map[string]string, followsCommit bool) str
 func ciChecksBlobSHA(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
+}
+
+// noteBlobSHA is the SHA of the blob of the note name holding content.
+func noteBlobSHA(name, content string, followsContent bool) string {
+	if !followsContent {
+		return "blob-" + name
+	}
+	sum := sha256.Sum256([]byte(content))
+	return "blob-" + name + "-" + hex.EncodeToString(sum[:])[:8]
 }
 
 func dispatchTree(t *testing.T, w http.ResponseWriter, subSHA, mapSHA string, mapSize int) {
@@ -348,7 +361,7 @@ func (f *fakeSource) handler() http.Handler {
 		entries := []map[string]any{}
 		for _, name := range names {
 			entries = append(entries, map[string]any{
-				"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(repo.files[name]),
+				"path": name, "mode": "100644", "type": "blob", "sha": noteBlobSHA(name, repo.files[name], f.blobShaFollowsContent), "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
@@ -390,7 +403,12 @@ func (f *fakeSource) handler() http.Handler {
 			writeStatus(w, repo.blobStatus)
 			return
 		}
-		content, ok := repo.files[strings.TrimPrefix(blobSHA, "blob-")]
+		content, ok := "", false
+		for name, file := range repo.files {
+			if noteBlobSHA(name, file, f.blobShaFollowsContent) == blobSHA {
+				content, ok = file, true
+			}
+		}
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return

@@ -1894,8 +1894,10 @@ func ageReads(t *testing.T, database *store.Store, age time.Duration) {
 }
 
 // outage is a source whose GitHub answers each request fails names with a 503 while on holds.
-// answered counts by path the trees and blobs GitHub answered, and refused the 503s it sent.
+// answered counts by path the trees and blobs GitHub answered, and refused the 503s it sent. fake
+// is its GitHub, whose branch a test may move.
 type outage struct {
+	fake     *fakeSource
 	importer *Importer
 	database *store.Store
 	requests *allRequests
@@ -1908,7 +1910,7 @@ type outage struct {
 func newOutage(t *testing.T, files map[string]string, fails func(*http.Request) bool) *outage {
 	t.Helper()
 	fake := &fakeSource{t: t, files: files}
-	o := &outage{answered: map[string]int{}}
+	o := &outage{fake: fake, answered: map[string]int{}}
 	o.importer, o.database = newImporterFixture(t, fake)
 	upstream := fake.handler()
 	o.requests = countedRequests(t, o.importer, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1988,30 +1990,45 @@ func releaseBeforeReads(horizon time.Duration) []time.Duration {
 // at 1 hour 15 minutes 10 seconds, and through every later time to 24 hours, the head sends GitHub
 // no more requests than either, charged and total, with 2 notes and with 60. This release's read
 // at the same times, with no part kept, stands in for the release before's reads; the Job's
-// control logs the release before's own.
+// control logs the release before's own. Each part is measured again with a process of another
+// build reading the source from the minute after the read at 0, as in a rolling deploy (arm
+// suffix _build_change): it takes the parts the read at 0 kept, so it costs no more; the release
+// before's stand-in reads from a new process from its first read that both of its schedules
+// count, at 15 minutes 10 seconds: a new process's first read sent one request more here, and the
+// slow pass would drop the read that sent it.
 func TestARetryAfterAnOutageEndingBeforeTheReleaseBeforesPassCostsNoMoreByItsHourlyRead(t *testing.T) {
 	t.Parallel()
 	const recovery = 15*time.Minute + 5*time.Second
 	const horizon = 24 * time.Hour
 	const hourlyRead = time.Hour + 15*time.Minute + 10*time.Second
-	for _, row := range []struct {
-		name, arm string
-		files     map[string]string
-		fails     func(*http.Request) bool
+	rows := []struct {
+		name, arm   string
+		files       map[string]string
+		fails       func(*http.Request) bool
+		buildChange bool
 	}{
-		{"the head lookup", "head_lookup", validFiles(), func(r *http.Request) bool { return strings.Contains(r.URL.Path, "/commits/") }},
-		{"the .dispatch tree", "dispatch_tree", twoNotes(), pathEnds(":" + dispatchDir)},
-		{"the notes tree", "notes_tree", twoNotes(), pathEnds(":" + SourceDir)},
-		{"the first of 2 blobs", "first_of_2_blobs", twoNotes(), pathEnds("/git/blobs/blob-server.md")},
-		{"the last of 2 blobs", "last_of_2_blobs", twoNotes(), pathEnds("/git/blobs/blob-store.md")},
-		{"the first of 60 blobs", "first_of_60_blobs", manyNotes(), pathEnds("/git/blobs/blob-n00.md")},
-		{"the last of 60 blobs", "last_of_60_blobs", manyNotes(), pathEnds("/git/blobs/blob-n59.md")},
-	} {
+		{"the head lookup", "head_lookup", validFiles(), func(r *http.Request) bool { return strings.Contains(r.URL.Path, "/commits/") }, false},
+		{"the .dispatch tree", "dispatch_tree", twoNotes(), pathEnds(":" + dispatchDir), false},
+		{"the notes tree", "notes_tree", twoNotes(), pathEnds(":" + SourceDir), false},
+		{"the first of 2 blobs", "first_of_2_blobs", twoNotes(), pathEnds("/git/blobs/blob-server.md"), false},
+		{"the last of 2 blobs", "last_of_2_blobs", twoNotes(), pathEnds("/git/blobs/blob-store.md"), false},
+		{"the first of 60 blobs", "first_of_60_blobs", manyNotes(), pathEnds("/git/blobs/blob-n00.md"), false},
+		{"the last of 60 blobs", "last_of_60_blobs", manyNotes(), pathEnds("/git/blobs/blob-n59.md"), false},
+	}
+	for _, row := range slices.Clone(rows) {
+		row.name, row.arm, row.buildChange = row.name+", then another build", row.arm+"_build_change", true
+		rows = append(rows, row)
+	}
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			started := time.Now()
 			head := newOutage(t, row.files, row.fails)
 			var headReads []timedRead
 			head.read(t, row.arm+"_head", &headReads, 0, recovery, func() { pushImport(t, head.importer) })
+			reader := head.importer
+			if row.buildChange {
+				reader = anotherBuild(t, head.importer)
+			}
 			for at := time.Duration(0); at < horizon; {
 				step := time.Minute
 				if at >= 2*time.Hour {
@@ -2021,9 +2038,9 @@ func TestARetryAfterAnOutageEndingBeforeTheReleaseBeforesPassCostsNoMoreByItsHou
 				ageReads(t, head.database, step)
 				head.read(t, row.arm+"_head", &headReads, at, recovery, func() {
 					if at%time.Hour == 0 {
-						head.importer.markStale(context.Background())
+						reader.markStale(context.Background())
 					}
-					drainOwed(t, head.importer)
+					drainOwed(t, reader)
 				})
 			}
 			if took := time.Since(started); took > 45*time.Second {
@@ -2038,13 +2055,17 @@ func TestARetryAfterAnOutageEndingBeforeTheReleaseBeforesPassCostsNoMoreByItsHou
 			var beforeReads []timedRead
 			previous := time.Duration(0)
 			schedule := releaseBeforeReads(horizon)
+			beforeReader := before.importer
 			for _, at := range schedule {
+				if row.buildChange && at > 0 && !slices.Contains(mainsFailedPasses, at) && beforeReader == before.importer {
+					beforeReader = anotherBuild(t, before.importer)
+				}
 				ageReads(t, before.database, at-previous)
 				previous = at
 				if _, err := before.database.Pool.Exec(context.Background(), `update architecture_sources set read_parts = null`); err != nil {
 					t.Fatalf("drop the kept parts, as the release before keeps none: %v", err)
 				}
-				before.read(t, row.arm+"_release_before", &beforeReads, at, recovery, func() { pushImport(t, before.importer) })
+				before.read(t, row.arm+"_release_before", &beforeReads, at, recovery, func() { pushImport(t, beforeReader) })
 			}
 			if len(beforeReads) != len(schedule) {
 				t.Fatalf("the release before's %d reads sent GitHub requests at %d of them; want every one", len(schedule), len(beforeReads))

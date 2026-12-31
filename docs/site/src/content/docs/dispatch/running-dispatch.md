@@ -816,14 +816,15 @@ clears the owed read unless an event marked the source again after the read coun
 before it asked GitHub for the branch head. A read GitHub did not answer (a 5xx, a rate limit, a
 network failure or the 2-minute deadline, anywhere in the read) records the failure and leaves the
 source owed until its retry time: 15 minutes after the first such read, then 30 minutes, then each
-hour. Such a read keeps the trees and blobs it got and the part it failed on (`read_parts`), and
-the next read, on any server, asks GitHub for none of them again: a tree at a commit and a blob
-never change. It keeps only the listings of one commit and the blobs they name, so a branch that
-moves during an outage leaves no blobs behind. If no push, save in Settings, grant or **Refresh**
-marked the source since, and no other server read it since, the first retry asks first for the
-part that failed and looks up the branch head only after that part answers. Each retry after it
-starts from the branch head, so a part GitHub keeps refusing, such as a blob that is gone, cannot
-hide a branch that moved.
+hour. A push during such a read leaves the source due at once. Such a read keeps the listings and
+blobs it got and the part it failed on (`read_parts`), and the next read, on any server and of any
+build, asks GitHub for none of them again: a tree and a blob never change. It keeps the `.dispatch`
+listing of one commit, the listing of one architecture folder and only the blobs those listings
+name, so a branch that moves during an outage leaves at most one set of notes and one CI checks map
+behind. If no push, save in Settings, grant or **Refresh** marked the source since, and no other
+server read it since, one retry asks first for the part that failed and looks up the branch head
+only after that part answers. Each retry after it starts from the branch head, so a part GitHub
+keeps refusing, such as a blob that is gone, cannot hide a branch that moved.
 A failed lookup of the repository's default branch for the CI checks map does not fail the
 read: the read goes on and leaves the CI checks map as it is.
 A read that a database error stopped records nothing on the source's row, not even a failure or a

@@ -1025,15 +1025,18 @@ func (h *treeHold) letGo() { h.let.Do(func() { close(h.release) }) }
 
 // movingArchitectureHead answers legion/arch's head lookups with head, and the trees and blobs of
 // each commit from files. It holds each tree read of a commit the test holds (hold) until that
-// hold is let go, and sends every other request to next.
+// hold is let go, answers each blob read with blobStatus while it is set, and sends every other
+// request to next. reads holds in order the paths of the head lookups, trees and blobs it got.
 type movingArchitectureHead struct {
 	next  http.Handler
 	files map[string]map[string]string
 
-	mu    sync.Mutex
-	head  string
-	heads int
-	holds map[string]*treeHold
+	mu         sync.Mutex
+	head       string
+	heads      int
+	holds      map[string]*treeHold
+	blobStatus int
+	reads      []string
 }
 
 // hold holds the tree reads of commit from now on, until the hold it answers is let go; the test's
@@ -1062,11 +1065,32 @@ func (m *movingArchitectureHead) headLookups() int {
 	return m.heads
 }
 
+// failBlobs answers each blob read with status from now on, or, with status 0, the blob again.
+func (m *movingArchitectureHead) failBlobs(status int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.blobStatus = status
+}
+
+// readsFrom answers the paths of the head lookups, trees and blobs asked for after the first from.
+func (m *movingArchitectureHead) readsFrom(from int) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.reads[from:])
+}
+
+func (m *movingArchitectureHead) readCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.reads)
+}
+
 func (m *movingArchitectureHead) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/legion/arch/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		m.heads++
+		m.reads = append(m.reads, r.URL.Path)
 		head := m.head
 		m.mu.Unlock()
 		w.Header().Set("Content-Type", "application/vnd.github.sha")
@@ -1076,6 +1100,7 @@ func (m *movingArchitectureHead) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
 		m.mu.Lock()
 		held := m.holds[commit]
+		m.reads = append(m.reads, r.URL.Path)
 		m.mu.Unlock()
 		if held != nil {
 			held.waiting.Add(1)
@@ -1116,6 +1141,16 @@ func (m *movingArchitectureHead) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		}
 	})
 	mux.HandleFunc("GET /repos/legion/arch/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		m.reads = append(m.reads, r.URL.Path)
+		status := m.blobStatus
+		m.mu.Unlock()
+		if status != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+			return
+		}
 		commit, name, _ := strings.Cut(r.PathValue("sha"), ".")
 		content, ok := m.files[commit][name]
 		if !ok {
@@ -1329,6 +1364,32 @@ func TestASettingsSaveShortensABackoffToFiveMinutes(t *testing.T) {
 		t.Errorf("the save during the backoff made %d head lookups in all once 5 minutes passed; want 2", got)
 	}
 	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaTwo)
+}
+
+// A save in Settings after a read GitHub failed on a blob makes the read after the save ask GitHub
+// for the head first, not for the blob the failed read stopped at: the settings trigger adds a mark
+// to an owed source, and the save's handler clears last_sync_at, so the failed read is no longer
+// the source's last read. The importer's tests cover each guard alone; this one drives the real
+// handler.
+func TestASaveAfterAFailedReadStartsTheNextReadFromTheHeadLookup(t *testing.T) {
+	t.Parallel()
+	rig := newMovingArchitectureServer(t)
+	rig.heldOne.letGo()
+	saveArchSource(t, rig.handler, "the first save")
+	rig.moving.failBlobs(http.StatusServiceUnavailable)
+	reachTheSaveHold(t, rig)
+	if failed := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources
+		where read_parts->'failed'->'blob' is not null`); failed != 1 {
+		t.Fatalf("%d sources keep a failed blob; want legion/arch, whose read GitHub failed on a blob", failed)
+	}
+	rig.moving.failBlobs(0)
+	from := rig.moving.readCount()
+	saveArchSource(t, rig.handler, "the save after the failed read")
+	reachTheSaveHold(t, rig)
+	if reads := rig.moving.readsFrom(from); len(reads) == 0 || !strings.Contains(reads[0], "/commits/") {
+		t.Errorf("after the save the read asked GitHub for %v; want the head lookup first, not the blob the failed read stopped at", reads)
+	}
+	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaOne)
 }
 
 // endTheSaveHold moves the time a save holds legion/arch's read until to just past.

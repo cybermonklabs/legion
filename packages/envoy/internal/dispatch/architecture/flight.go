@@ -280,7 +280,10 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if orphaned {
 		retirement = &ciChecksMapWrite{repo: mapRepo, readSeq: readSeq, retiredFor: defaultBranch}
 	}
-	if importErr := i.probe(ctx, source, claim, token, owner, name); importErr != nil {
+	if importErr, err = i.probe(ctx, source, claim, token, owner, name, mapRepo); err != nil {
+		return model.ArchitectureSource{}, err
+	}
+	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, retirement, claim)
 	}
@@ -307,7 +310,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			return i.touch(ctx, source, commit, nil, claim)
 		}
 	}
-	dispatchListing, importErr := i.dir(ctx, source.kept, token, owner, name, commit, dispatchDir, isDispatchEntry)
+	dispatchListing, importErr := i.dir(ctx, source.kept, token, owner, name, commit, dispatchDir, "")
 	if importErr != nil {
 		source.kept.Failed = &keptPart{Dir: dispatchDir}
 		githubreads.NoteFailure(ctx, importErr)
@@ -343,9 +346,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			return model.ArchitectureSource{}, err
 		}
 		if mapWrite == nil {
-			mapWrite, importErr = i.readCIChecksMap(ctx, token, owner, name, mapRepo, commit, mapEntry, source.kept.Blobs)
+			mapWrite, importErr = i.readCIChecksMap(ctx, token, owner, name, mapRepo, commit, mapEntry, source.kept.Maps)
 			if importErr != nil {
-				source.kept.Failed = &keptPart{Blob: mapEntry}
+				source.kept.Failed = &keptPart{Blob: mapEntry, Map: true}
 				githubreads.NoteFailure(ctx, importErr)
 				return i.failed(ctx, parent, source, importErr, flight, nil, claim)
 			}
@@ -363,7 +366,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	}
 	files := map[string][]byte{}
 	if archEntry != nil {
-		listing, importErr := i.dir(ctx, source.kept, token, owner, name, commit, SourceDir, notes.IsNote)
+		listing, importErr := i.dir(ctx, source.kept, token, owner, name, commit, SourceDir, archTreeSHA)
 		if importErr != nil {
 			source.kept.Failed = &keptPart{Dir: SourceDir}
 			githubreads.NoteFailure(ctx, importErr)
@@ -394,29 +397,57 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	return updated, importErr
 }
 
-// readParts holds what reads that GitHub stopped answering had read of a source: the listings of
-// its directories at one commit, as one build's keep rules chose their files, and its blobs by SHA.
-// A tree at a commit and a blob never change, so the next read, in any process, takes them from
-// here and asks GitHub only for the head, the part that failed and the parts not yet read. A read
-// GitHub did not answer stores them in read_parts (unansweredColumns), with the part it failed on,
-// the marks and saves its claim counted and whether a read of the streak probed already, and each
-// answer drops them (answerColumns).
+// readParts holds what reads that GitHub stopped answering had read of a source: listings of its
+// directories and its blobs. A tree and a blob never change, so the next read, in any process and
+// of any build, takes them from here and asks GitHub only for the head, the part that failed and
+// the parts not yet read. A read GitHub did not answer stores them in read_parts
+// (unansweredColumns), with the part it failed on, the marks its claim counted and whether a read
+// of the streak probed already, and each answer drops them (answerColumns).
+//
+// Listings holds the .dispatch listing at Commit and the notes listing a read took last, at any
+// commit: a read takes that one wherever the .dispatch listing names its tree (dir). Blobs holds
+// the notes' blobs, and Maps the CI checks map's. The parts stay bounded (stored): the blobs of one
+// notes listing, at most notes.MaxFiles of notes.MaxSetSize bytes in all, which DirFilesFrom checks
+// before it reads one; one CI checks map blob of at most notes.MaxFileSize bytes; and two listings
+// of at most maxKeptEntries entries each.
 type readParts struct {
-	Build  string                   `json:"build"`
-	Commit string                   `json:"commit"`
-	Trees  map[string]githubapp.Dir `json:"trees,omitempty"`
-	Blobs  map[string][]byte        `json:"blobs,omitempty"`
-	Failed *keptPart                `json:"failed,omitempty"`
-	Marks  int64                    `json:"marks"`
-	Saves  int64                    `json:"saves"`
-	Probed bool                     `json:"probed,omitempty"`
+	Commit   string                 `json:"commit"`
+	Listings map[string]keptListing `json:"listings,omitempty"`
+	Blobs    map[string][]byte      `json:"blobs,omitempty"`
+	Maps     map[string][]byte      `json:"maps,omitempty"`
+	Failed   *keptPart              `json:"failed,omitempty"`
+	Marks    int64                  `json:"marks"`
+	Probed   bool                   `json:"probed,omitempty"`
+}
+
+// keptListing is a directory listing a read got: every entry, as GitHub answered it, so that a
+// read of any build applies its own keep rule to it (filtered). The listing of a directory of more
+// than maxKeptEntries entries holds only the entries Build's keep rule took, and only Build reads it.
+type keptListing struct {
+	githubapp.Dir
+	Build string `json:"build,omitempty"`
+}
+
+// maxKeptEntries bounds the entries of a kept listing.
+const maxKeptEntries = notes.MaxFiles
+
+// filtered answers the entries of the listing that keep takes.
+func (l keptListing) filtered(keep func(string, notes.Kind) bool) githubapp.Dir {
+	taken := githubapp.Dir{SHA: l.SHA}
+	for _, file := range l.Files {
+		if keep(file.Name, notes.GitKind(file.Type, file.Mode)) {
+			taken.Files = append(taken.Files, file)
+		}
+	}
+	return taken
 }
 
 // keptPart is the part a read GitHub stopped answering failed on after its head lookup: the
-// listing of Dir at the parts' commit, or Blob.
+// listing of Dir at the parts' commit, or Blob, which is the CI checks map's where Map is set.
 type keptPart struct {
 	Dir  string             `json:"dir,omitempty"`
 	Blob *githubapp.DirFile `json:"blob,omitempty"`
+	Map  bool               `json:"map,omitempty"`
 }
 
 // keptParts reads the parts read_parts holds. A value this build cannot read holds none, so the
@@ -429,22 +460,47 @@ func keptParts(stored *string) *readParts {
 	return kept
 }
 
-// at answers the parts a read of commit by build may take: every blob, and the listings only if
-// the same build listed them at the same commit. It records the marks and saves claim counted just
-// before its head lookup, the events that lookup answered: a later mark makes the next read start
-// from the head lookup (probe). It keeps Probed, so the streak's later reads do not probe again.
+// at answers the parts a read of commit by build may take: every blob, the .dispatch listing a
+// read got at commit, and the notes listing, which the read takes only where the .dispatch listing
+// names its tree (dir). A listing kept for one build goes to that build alone. It records the marks
+// claim counted just before its head lookup, the events that lookup answered: a later mark makes
+// the next read start from the head lookup (probe). It keeps Probed, so the streak's later reads do
+// not probe again.
 func (p *readParts) at(build, commit string, claim *readClaim) *readParts {
-	at := &readParts{Build: build, Commit: commit, Trees: map[string]githubapp.Dir{}, Blobs: map[string][]byte{},
-		Marks: claim.marks, Saves: claim.saves}
+	at := &readParts{Commit: commit, Listings: map[string]keptListing{}, Blobs: map[string][]byte{}, Maps: map[string][]byte{},
+		Marks: claim.marks}
 	if p == nil {
 		return at
 	}
 	at.Probed = p.Probed
 	maps.Copy(at.Blobs, p.Blobs)
-	if p.Build == build && p.Commit == commit {
-		maps.Copy(at.Trees, p.Trees)
+	maps.Copy(at.Maps, p.Maps)
+	for dir, listing := range p.Listings {
+		if (listing.Build == "" || listing.Build == build) && (dir == SourceDir || p.Commit == commit) {
+			at.Listings[dir] = listing
+		}
 	}
 	return at
+}
+
+// keepListing keeps every entry of dir that GitHub listed, while they are at most maxKeptEntries;
+// else the entries build's keep rule takes, for build alone, while those are as few; else none. It
+// answers the entries keep takes.
+func (p *readParts) keepListing(build, dir string, listing githubapp.Dir, keep func(string, notes.Kind) bool) githubapp.Dir {
+	if p.Listings == nil {
+		p.Listings = map[string]keptListing{}
+	}
+	whole := keptListing{Dir: listing}
+	taken := whole.filtered(keep)
+	switch {
+	case len(listing.Files) <= maxKeptEntries:
+		p.Listings[dir] = whole
+	case len(taken.Files) <= maxKeptEntries:
+		p.Listings[dir] = keptListing{Dir: taken, Build: build}
+	default:
+		delete(p.Listings, dir)
+	}
+	return taken
 }
 
 // failedOnBlob records as the failed part the first file of listing whose blob the parts lack: a
@@ -458,22 +514,21 @@ func (p *readParts) failedOnBlob(listing githubapp.Dir) {
 	}
 }
 
-// stored answers the parts as read_parts stores them, or nil when they hold nothing. The parts keep
-// only the blobs a listing they hold names, so the notes and CI checks maps of a commit the branch
-// left do not pile up across failed reads: they hold at most one commit's two listings and the
-// blobs those name.
+// stored answers the parts as read_parts stores them, or nil when they hold nothing. A listing the
+// parts hold bounds the blobs: the notes listing keeps only the blobs of the notes it names, and the
+// .dispatch listing only the blob of the CI checks map it names. With no such listing the blobs stay
+// as they are, since a read at the next commit may take them. A read adds blobs only while it holds
+// the listing that names them, so a branch that moves leaves one notes set and one map behind.
 func (p *readParts) stored() (*string, error) {
 	if p == nil {
 		return nil, nil
 	}
-	named := map[string]bool{}
-	for _, listing := range p.Trees {
-		for _, file := range listing.Files {
-			named[file.SHA] = true
+	for dir, blobs := range map[string]map[string][]byte{SourceDir: p.Blobs, dispatchDir: p.Maps} {
+		if listing, held := p.Listings[dir]; held {
+			keepNamed(blobs, listing.filtered(keepRule(dir)))
 		}
 	}
-	maps.DeleteFunc(p.Blobs, func(sha string, _ []byte) bool { return !named[sha] })
-	if len(p.Trees) == 0 && len(p.Blobs) == 0 && p.Failed == nil {
+	if len(p.Listings) == 0 && len(p.Blobs) == 0 && len(p.Maps) == 0 && p.Failed == nil {
 		return nil, nil
 	}
 	encoded, err := json.Marshal(p)
@@ -484,58 +539,89 @@ func (p *readParts) stored() (*string, error) {
 	return &stored, nil
 }
 
+// keepNamed drops from blobs each blob that names no file of listing.
+func keepNamed(blobs map[string][]byte, listing githubapp.Dir) {
+	named := map[string]bool{}
+	for _, file := range listing.Files {
+		named[file.SHA] = true
+	}
+	maps.DeleteFunc(blobs, func(sha string, _ []byte) bool { return !named[sha] })
+}
+
 // probe asks GitHub for the part the last read failed on before it asks for the head, when that
 // read kept its parts, no read of the streak probed yet, and no push, save in Settings, grant or
-// person's sync marked the source since. While GitHub still fails that part, the retry costs that
-// one request, as the release before's next read costs its head lookup; once the part answers, the
-// read looks the head up as any read does, before it stores anything, so a moved head is never
-// missed. The part answered is no longer the failed one: if the head lookup fails next, the read
-// after starts from it. A part GitHub keeps refusing (a purged blob's 404, a truncated tree) would
-// hide every later head from a probe on each retry, so only one read of a streak probes, and each
-// later read starts from the head lookup; any new mark does the same.
-func (i *Importer) probe(ctx context.Context, source loadedSource, claim *readClaim, token, owner, name string) error {
+// person's sync marked the source since. A save counts as a mark: the source of kept parts is owed
+// a read, and a save of an owed source adds one to read_marks (the settings trigger). probe counts
+// the marks itself, after the requests that resolve the source, so a push in those requests stops
+// the probe and the read starts from the head lookup. While GitHub still fails that part, the retry
+// costs that one request, as the release before's next read costs its head lookup; once the part
+// answers, the read looks the head up as any read does, before it stores anything, so a moved head
+// is never missed. The part answered is no longer the failed one: if the head lookup fails next,
+// the read after starts from it. A part GitHub keeps refusing (a purged blob's 404, a truncated
+// tree) would hide every later head from a probe on each retry, so only one read of a streak
+// probes, and each later read starts from the head lookup; any new mark does the same. The probe
+// asks for the same part whatever build reads, since the parts hold whole listings. It reads the CI
+// checks map's blob as the read does (readCIChecksMap), so a map it refuses is not a failure.
+// importErr is GitHub's failure of the part; err ends the read with nothing stored.
+func (i *Importer) probe(ctx context.Context, source loadedSource, claim *readClaim, token, owner, name, mapRepo string) (importErr, err error) {
 	kept := source.kept
-	if kept == nil || kept.Failed == nil || kept.Probed || kept.Build != i.build || kept.Marks != claim.marks || kept.Saves != claim.saves || source.granted {
-		return nil
+	if kept == nil || kept.Failed == nil || kept.Probed || source.granted {
+		return nil, nil
+	}
+	if err = i.readMarks(ctx, claim); err != nil {
+		return nil, err
+	}
+	if kept.Marks != claim.marks {
+		return nil, nil
 	}
 	kept.Probed = true
-	if blob := kept.Failed.Blob; blob != nil {
+	switch blob := kept.Failed.Blob; {
+	case blob != nil && kept.Failed.Map:
+		if kept.Maps == nil {
+			kept.Maps = map[string][]byte{}
+		}
+		_, importErr = i.readCIChecksMap(ctx, token, owner, name, mapRepo, kept.Commit, blob, kept.Maps)
+	case blob != nil:
 		if kept.Blobs == nil {
 			kept.Blobs = map[string][]byte{}
 		}
-		if _, err := i.github.DirFilesFrom(ctx, token, owner, name, githubapp.Dir{Files: []githubapp.DirFile{*blob}}, kept.Blobs); err != nil {
-			return err
+		_, importErr = i.github.DirFilesFrom(ctx, token, owner, name, githubapp.Dir{Files: []githubapp.DirFile{*blob}}, kept.Blobs)
+	default:
+		var listing githubapp.Dir
+		if listing, importErr = i.github.Dir(ctx, token, owner, name, kept.Commit, kept.Failed.Dir, anyEntry); importErr == nil {
+			kept.keepListing(i.build, kept.Failed.Dir, listing, keepRule(kept.Failed.Dir))
 		}
+	}
+	if importErr == nil {
 		kept.Failed = nil
-		return nil
 	}
-	keep := notes.IsNote
-	if kept.Failed.Dir == dispatchDir {
-		keep = isDispatchEntry
-	}
-	listing, err := i.github.Dir(ctx, token, owner, name, kept.Commit, kept.Failed.Dir, keep)
-	if err != nil {
-		return err
-	}
-	if kept.Trees == nil {
-		kept.Trees = map[string]githubapp.Dir{}
-	}
-	kept.Trees[kept.Failed.Dir] = listing
-	kept.Failed = nil
-	return nil
+	return importErr, nil
 }
 
-// dir lists dir at commit, from parts when a read of commit by this build listed it already, and
-// keeps a listing it asks GitHub for in parts.
-func (i *Importer) dir(ctx context.Context, parts *readParts, token, owner, name, commit, dir string, keep func(string, notes.Kind) bool) (githubapp.Dir, error) {
-	if listing, held := parts.Trees[dir]; held {
-		return listing, nil
+// keepRule is the rule of the files a read takes from dir: the architecture folder and the CI
+// checks map of .dispatch, and the notes of the architecture folder.
+func keepRule(dir string) func(string, notes.Kind) bool {
+	if dir == dispatchDir {
+		return isDispatchEntry
 	}
-	listing, err := i.github.Dir(ctx, token, owner, name, commit, dir, keep)
-	if err == nil {
-		parts.Trees[dir] = listing
+	return notes.IsNote
+}
+
+// anyEntry keeps every entry of a listing, which readParts keeps whole.
+func anyEntry(string, notes.Kind) bool { return true }
+
+// dir lists dir at commit by its keep rule, from the parts when they hold its listing: the
+// .dispatch listing a read got at commit, or the notes listing of tree, the tree the .dispatch
+// listing names. It keeps a listing it asks GitHub for in the parts.
+func (i *Importer) dir(ctx context.Context, parts *readParts, token, owner, name, commit, dir, tree string) (githubapp.Dir, error) {
+	if listing, held := parts.Listings[dir]; held && (dir == dispatchDir || listing.SHA == tree) {
+		return listing.filtered(keepRule(dir)), nil
 	}
-	return listing, err
+	listing, err := i.github.Dir(ctx, token, owner, name, commit, dir, anyEntry)
+	if err != nil {
+		return githubapp.Dir{}, err
+	}
+	return parts.keepListing(i.build, dir, listing, keepRule(dir)), nil
 }
 
 // refusesNotes reports whether a projection failed for what the notes say: a component id that

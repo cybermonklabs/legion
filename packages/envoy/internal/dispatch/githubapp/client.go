@@ -1868,12 +1868,16 @@ type Dir struct {
 }
 
 // DirFile is one file directly inside the directory that the listing's keep
-// rule accepts.
+// rule accepts. Type and Mode are the entry's, as GitHub's tree answered them,
+// so a caller that keeps a listing can apply another keep rule to it later
+// (notes.GitKind reads the entry's kind from them).
 type DirFile struct {
 	Name string
 	Path string
 	SHA  string
 	Size int64
+	Type string `json:",omitempty"`
+	Mode string `json:",omitempty"`
 }
 
 type gitTreeResponse struct {
@@ -1936,7 +1940,7 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 			continue
 		}
 		listing.Files = append(listing.Files, DirFile{
-			Name: entry.Path, Path: dir + "/" + entry.Path, SHA: entry.SHA, Size: entry.Size,
+			Name: entry.Path, Path: dir + "/" + entry.Path, SHA: entry.SHA, Size: entry.Size, Type: entry.Type, Mode: entry.Mode,
 		})
 	}
 	return listing, nil

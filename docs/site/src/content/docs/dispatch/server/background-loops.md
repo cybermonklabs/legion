@@ -190,9 +190,10 @@ A Refresh never takes the source from a read that may still ask GitHub: it waits
 A read still writing at that time loses its claim to the Refresh and writes nothing; the Refresh's own read writes the answer.
 A read that a Refresh claims, at once or after such a wait, runs until 2 minutes after its own claim, even when the Refresh's call ends first.
 A worker claims only owed reads, and a failed import keeps its mark with a retry time: 15 minutes, then 30 minutes, then each hour.
-A read that GitHub did not answer keeps the trees and blobs it got and the part it failed on, and the next read, on any worker, asks GitHub for none of them again.
-It keeps only one commit's listings and the blobs they name.
-If no push, save, grant or Refresh marked the source and no other server read it since, the first retry asks first for the part that failed, and looks up the branch head only after that part answers.
+A push during a failed import leaves the source due at once.
+A read that GitHub did not answer keeps the listings and blobs it got and the part it failed on, and the next read, on any worker and of any build, asks GitHub for none of them again.
+It keeps one commit's `.dispatch` listing, one architecture folder's listing and only the blobs they name.
+If no push, save, grant or Refresh marked the source and no other server read it since, one retry asks first for the part that failed, and looks up the branch head only after that part answers.
 Each later retry starts from the branch head, so a part GitHub keeps refusing cannot hide a branch that moved.
 If repository metadata cannot establish the default branch, the worker can still import the architecture notes and keeps the stored CI checks map.
 
