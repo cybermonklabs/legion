@@ -46,7 +46,9 @@ func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Confi
 func ReopenedWithPool(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) (*store.Store, *pgxpool.Pool) {
 	t.Helper()
 	reopened, opened := reopenedPool(t, database.Pool, configure)
-	return withTestDeadline(t, &store.Store{Pool: reopened}), opened
+	second := &store.Store{Pool: reopened}
+	second.FileSearch = database.FileSearch
+	return withTestDeadline(t, second), opened
 }
 
 func SingleConnection(t testing.TB, database *store.Store) *store.Store {

@@ -63,12 +63,14 @@ import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
+import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
 import {
   type MarginDrawer,
   MarginSlotProvider,
   useMarginDrawerState,
 } from "./features/issue-page/margin-slot";
+import { useOpenedDocumentAsks } from "./features/issue-page/opened-document-asks";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
@@ -140,7 +142,8 @@ import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./li
 import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS, routeAt } from "./route-table";
+import { routeAt } from "./route-loaders";
+import { ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -611,6 +614,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
   const [barOpen, setBarOpen] = useState(false);
   useRecordRecents();
+  useOpenedDocumentAsks();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
     (stored) => stored === "hidden",
@@ -1165,7 +1169,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                <ShellRoutes />
+                <PageDrawings page={mainRef}>
+                  <ShellRoutes />
+                </PageDrawings>
               </Suspense>
             </ErrorBoundary>
             {}

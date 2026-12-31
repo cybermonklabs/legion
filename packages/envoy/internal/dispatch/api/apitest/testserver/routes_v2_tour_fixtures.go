@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -122,6 +123,13 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	return newRouteTourOn(t, nil, queryTracer)
 }
 
+// NewRouteTourTimed is NewRouteTourServing with gates, which sees each request's access reads and
+// the timer that is open on them.
+func NewRouteTourTimed(t *testing.T, register RegisterServer, gates *GateReads) *RouteTour {
+	t.Helper()
+	return newRouteTourOn(t, register, gates)
+}
+
 func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
@@ -178,6 +186,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
+		Files:                    filestest.NewMemory(),
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{

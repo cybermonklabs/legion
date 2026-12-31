@@ -28,6 +28,10 @@ The script still makes each of its own checks and prints its own PASS or FAIL li
 `DAEMON_PROOFS` lists the entry scripts whose proof needs the daemon, its broker and its database alone, each with its size: each boots the daemon over the fake runtime, with GitHub and every agent the driver's own stand-ins.
 The size selects the deadline: `small` has 60 seconds, `medium` 280 seconds, and `large` 840 seconds.
 
+`//scripts:proof_selection_test` reads each test of a `//go:build e2e` file of the daemon package, its two runtime packages and `packages/envoy/cmd/dispatch`, and each selection of one: a line of a script of `scripts/e2e`, or a string of a Bazel file or a Go test.
+It fails when no selection runs a live test, when a Bazel target that `scripts/proof-selection.tsv` names stops selecting its test or composed workflow case, and when a `live_daemon_proof` call or a Bazel string names no test.
+`scripts/proof-selection.tsv` gives each live test that nothing runs, and each selection that names no test, with the reason.
+
 `fixture_proof_test` makes Bazel tests for an entry script on its committed fixtures, with its judges and `jq`.
 `//scripts:consumer_lag_judge_fixtures_suite` runs the judge fixtures across five small tests and the sampler and window checks in a sixth.
 Each test has a 60-second deadline.

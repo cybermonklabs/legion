@@ -23,7 +23,10 @@ all_files()
 
 exports_files(
     ["by-hand.sh"],
-    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
+    visibility = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy/internal/dispatch:__subpackages__",
+    ],
 )
 
 # keep
@@ -115,6 +118,18 @@ harness_test(
 test_suite(
     name = "go_name_lists_test",
     tests = [":go_name_lists_" + part.replace("-", "_") + "_test" for part in _GO_NAME_LISTS_PARTS],
+)
+
+exports_files(
+    ["nats_server_stamp.bzl"],
+    visibility = [
+        "//bazel/images/nats-hub:__pkg__",
+        "//packages/envoy/internal/cipher/natscallout:__pkg__",
+        "//packages/envoy/internal/cmdtest:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//tests/models:__pkg__",
+    ],
 )
 
 nogo(

@@ -32,7 +32,7 @@
 
 #### Three rounds, then a step back
 
-1. Count each pull-request return for a tester failure or reviewer request for changes once. After the third return, no fourth round starts: use the joint repair below.
+1. Count each pull-request return for a tester failure or reviewer request for changes once. After the third return, use the joint repair below. Legion sets no limit on further pull-request rounds.
 2. The planner, tester and reviewer use the architect's diagnosis to find the cause on Envoy. The architect fills in if the plan has no planner task. Together they write and record one repair plan that covers every finding.
    You can diagnose the problem on a recovery branch.
 3. The implementer, tester and reviewer work through the plan together on Envoy in one pass. Fix each defect found in the pass inside it, without returning the work. The pass ends when the same commit has the tester's pass, the reviewer's approval and passing required checks. Send defects found after the pass to the architect.
@@ -175,7 +175,11 @@
   If the store cannot answer for a specific run attempt your task needs, or its row is still not `completed` at a deadline set past the attempt's expected end, read that attempt once from GitHub.
   In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token.
   Without a store URL and token, make one GitHub read for the lookup you need, including listing a commit's Actions runs by head SHA. If you are waiting, make that read at the deadline. Do not poll.
-  Read each completed job's log and each artifact from GitHub at most once per pod, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`); read that copy if it exists.
+  When `POD_UID` and `LEGION_ISSUE` both have values, read a completed job's log with `legion ci-file job-log "$owner/$repo" "$job_id"` and an artifact ZIP with `legion ci-file artifact-zip "$owner/$repo" "$artifact_id"`.
+  Both commands write the file bytes to standard output.
+  If the command reports a GitHub budget hold, follow **GitHub App budget** above before retrying.
+  On a failed download or wait, report the file UNKNOWN with the reason from the command.
+  When `POD_UID` or `LEGION_ISSUE` is empty, read each completed job's log and each artifact from GitHub at most once per pod, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`); read that copy if it exists.
   Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
   If you made the claim, download the file to a temporary name in that directory and rename it to the copy; if any step fails, write the reason to a temporary file in `<copy>.claim` and rename it to `<copy>.claim/error`.
   If the claim was there, wait in the shell, up to 5 minutes, until the copy or that error exists, checking only those local files (not a CI read); read the copy if it exists, and if neither exists at the end, write `timeout` to that error in the same way.
