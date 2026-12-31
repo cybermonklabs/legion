@@ -38,6 +38,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	deps.MeaningVectorArms = true
 	testserver.SetVaultVisibility(t, f, model.ProjectPublic)
 	graphs(t, f.Database)
+	apitest.DrainThenAnalyze(t, t.Context(), f.Database, "analyze public.search_items, public.embeddings")
 
 	word := "?q=" + url.QueryEscape(apitest.ProjectAccessWord)
 	forms := []struct {
