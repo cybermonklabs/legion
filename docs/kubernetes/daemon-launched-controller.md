@@ -105,6 +105,10 @@ So:
   Its home overlay's upper and work directories are under `/legion/.role-homes/<pod UID>/controller` on the controller's volume, which outlives the pod, so each pod of the controller starts on a home layer of its own, and its launcher removes the last pod's beside the controller as it starts; in a microVM they are on a 256 MiB memory filesystem of the controller's own, which counts against the pod's memory and lasts one generation.
   Its `/tmp` and `/var/tmp` are its own directories under `/legion/.role-tmp` on the controller's volume, so they keep what the controller left there across its pods.
 
+Before the release that runs the controller in namespaces of its own (dispatch://INFRA-8609), the daemon started the controller's launcher without `--roles-dir`.
+So a rollback across that release goes image first, then daemon, or both together.
+A daemon from before it starts the launcher of a newer image without that flag: in a microVM that launcher exits with `launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir`, and under gVisor it runs the controller with no memory guard, and no line says so.
+
 A writer audience added, dropped or changed is a moved session store (`movedSessionStore`), so the next launch into the controller's pod replaces it.
 
 The Sandbox is the claim's alone, where an issue's is its tree's.

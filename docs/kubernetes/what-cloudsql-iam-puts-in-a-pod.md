@@ -14,7 +14,7 @@ With `writer_audience`, the pod also carries the session writer token (`sessionW
 It is one projected ServiceAccount token volume, `session-writer-token`, of the member's audience, for 3600 seconds, with mode 0440, where the token is the file `token`.
 The kubelet writes a fresh token before the old one expires, and the proxy reads the file again at each exchange.
 Only the launcher's container mounts it, read-only, at `/var/run/legion/roles/session-writer` (`SessionWriterDir`, `names.go`, and `podTokenMounts`, `manifest.go`).
-That container is the `roles` container of an issue pod, or the controller's container, which then runs the roles-dir form ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)).
+That container is the `roles` container of an issue pod, or the controller's container ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)).
 No init container mounts it, and the image probe's pod carries none.
 No role reads the token, because the directory is under `/var/run/legion/roles`, which role-init covers with an empty filesystem in each role's namespaces (`prepareRoleNamespace`, `internal/launcher/roleinit_linux.go`).
 The launcher gives the path, `<roles-dir>/session-writer/token`, to its proxy alone, and writes it into no generation's environment and no file (`startSession`).
