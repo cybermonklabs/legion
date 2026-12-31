@@ -37,6 +37,7 @@ import {
 } from "../test/extension-harness";
 import {
   claimGranted,
+  heldUntilAborted,
   inRow,
   natsState,
   pushNatsStatus,
@@ -2319,6 +2320,55 @@ describe("a role claim made while the session cannot register", () => {
           expect(worker.rolePaths).toEqual([]);
         }
       );
+    })
+  );
+
+  test(
+    "is cancelled at the pass deadline, and the next try asks for the role only once it has ended",
+    inRow(async () => {
+      const session = "ses_claim_given_up";
+      const never = Promise.withResolvers<void>();
+      const lines: string[] = [];
+      let asked = 0;
+      let open = 0;
+      let mostOpen = 0;
+      await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 200 }, () =>
+        withOutageHost(
+          {
+            query: "claim-given-up",
+            firstID: session,
+            startMs: 0,
+            answer: () => "accept",
+            other: async (url, _timeline, init) => {
+              if (!url.pathname.startsWith("/v1/roles/set")) return undefined;
+              asked += 1;
+              open += 1;
+              mostOpen = Math.max(mostOpen, open);
+              try {
+                if (asked <= 2) await heldUntilAborted(never.promise, init?.signal);
+                return claimGranted(session, WORKER_ROLE);
+              } finally {
+                open -= 1;
+              }
+            },
+          },
+          async (host) => {
+            await host.start();
+            await settled(
+              "the claim to land",
+              claimRoleAgainOnBusy(
+                (retryState) =>
+                  claimEnvoyRole(session, WORKER_ROLE, host.context, undefined, retryState),
+                roleClaimWords(WORKER_ROLE),
+                { log: (line) => lines.push(line), firstDelayMs: 1 }
+              )
+            );
+          }
+        )
+      );
+      expect(lines).toHaveLength(2);
+      expect(asked).toBe(3);
+      expect(mostOpen).toBe(1);
     })
   );
 
