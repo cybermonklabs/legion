@@ -261,6 +261,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"issues": {"AccessExclusiveLock"},
 		},
 		"20261229230807_workflow_step_aggregate_views": {},
+		"20261230170000_comments_direct_posts": {
+			"comments": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
