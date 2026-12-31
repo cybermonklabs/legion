@@ -152,7 +152,11 @@ type issueStateDiscovery struct {
 	checksChanged bool
 }
 
-var errIssueStateTreesMissed = errors.New("the state write changes issue trees that it does not hold")
+type issueStateTreesMissedError struct{ trees []string }
+
+func (e *issueStateTreesMissedError) Error() string {
+	return "the state write changes issue trees that it does not hold: " + strings.Join(e.trees, ", ")
+}
 
 func (run *issueStateRun) planContended() error {
 	return core.Errorf(apicode.ParentContended,
@@ -165,13 +169,14 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]issueStateCheck),
 	}
-	misses, contentions, lookups, stale := 0, 0, 0, false
+	rounds, contentions, lookups, stale := 0, 0, 0, false
 	for {
 		answer, discovery, err := run.attempt(ctx, preparation)
 		if err == nil && discovery == nil {
 			return answer, nil
 		}
 		var failed *docs.ClosePreparationError
+		var missed *issueStateTreesMissedError
 		switch {
 		case errors.As(err, &failed):
 			document := failed.Snapshot.DocumentID()
@@ -182,9 +187,9 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 				return core.StatusChangeAnswer{}, err
 			}
 			continue
-		case errors.Is(err, errIssueStateTreesMissed):
-			misses++
-			if err := run.server.RefuseMissedTrees(ctx, misses); err != nil {
+		case errors.As(err, &missed):
+			rounds++
+			if err := run.server.RefuseMissedTrees(ctx, rounds, missed.trees); err != nil {
 				return core.StatusChangeAnswer{}, err
 			}
 			continue
@@ -307,14 +312,14 @@ func (run *issueStateRun) plan(
 		return nil, nil, err
 	}
 	if len(needed.Exclusive) != 0 {
-		covered := trees != nil
-		if covered {
-			if covered, err = trees.Covers(ctx, needed); err != nil {
+		missed := needed.Exclusive
+		if trees != nil {
+			if missed, err = trees.Missing(ctx, needed); err != nil {
 				return nil, nil, err
 			}
 		}
-		if !covered {
-			return nil, nil, errIssueStateTreesMissed
+		if len(missed) != 0 {
+			return nil, nil, &issueStateTreesMissedError{missed}
 		}
 	}
 	keys, chains, err := issueStateLockKeys(ctx, tx, again.Steps(change))

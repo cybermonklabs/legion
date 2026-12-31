@@ -666,8 +666,8 @@ func TestAKeyedReversalWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 
 func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 	t.Parallel()
-	conflict := func(w http.ResponseWriter, r *http.Request) {
-		core.WriteError(w, r, apicode.WriteConflict, "the graph changed")
+	refusing := func(code apicode.Code) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) { core.WriteError(w, r, code, "another write was first") }
 	}
 	for name, failure := range map[string]struct {
 		write          http.HandlerFunc
@@ -676,8 +676,9 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 		code, waitsFor string
 	}{
 		"answers nothing":                        {func(http.ResponseWriter, *http.Request) {}, 0, http.StatusInternalServerError, "INTERNAL", ""},
-		"lost to another write":                  {conflict, 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
-		"lost to another write after one landed": {conflict, 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to another write":                  {refusing(apicode.WriteConflict), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to another write after one landed": {refusing(apicode.WriteConflict), 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to a change of the issue's checks": {refusing(apicode.IssueChecksChanged), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

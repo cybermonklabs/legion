@@ -255,9 +255,9 @@ func (s *server) nameReversedIssues(ctx context.Context, err error, person model
 			reversed = append(reversed, reversal.effect.Item)
 		}
 	}
-	refused.Message = "another write of the dependency graph was in the way of this reversal; the same request goes on with the rest"
+	refused.Message = "another write was in the way of this reversal; the same request goes on with the rest"
 	if len(reversed) != 0 {
-		refused.Message = fmt.Sprintf("another write of the dependency graph was in the way of this reversal; what it reversed before on %s stays reversed, and the same request goes on with the rest",
+		refused.Message = fmt.Sprintf("another write was in the way of this reversal; what it reversed before on %s stays reversed, and the same request goes on with the rest",
 			strings.Join(reversed, ", "))
 	}
 	return err
@@ -403,7 +403,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return line, false, err
 			}
 			switch {
-			case code == apicode.WriteConflict:
+			case code == apicode.WriteConflict, code == apicode.IssueChecksChanged:
 				refused = core.WriteConflictRefusal()
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)

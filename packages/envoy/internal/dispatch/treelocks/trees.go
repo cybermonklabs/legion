@@ -34,19 +34,15 @@ func (t *Trees) Hold(ctx context.Context, issues []string) error {
 	if err != nil {
 		return err
 	}
-	conflict := &ConflictError{Rounds: t.Rounds}
 	for issue, at := range unheld {
 		if _, created := t.absent[issue]; !created {
 			return fmt.Errorf("dispatch: a dependency check reads %s, and its write does not hold the issue tree of %s", issue, at.root)
 		}
-		conflict.Trees = append(conflict.Trees, at.root)
 	}
-	if len(conflict.Trees) == 0 {
+	if len(unheld) == 0 {
 		return nil
 	}
-	slices.Sort(conflict.Trees)
-	conflict.Trees = slices.Compact(conflict.Trees)
-	return conflict
+	return &ConflictError{Rounds: t.Rounds, Trees: rootsOf(unheld)}
 }
 
 // Created tells the trees that the transaction itself made issue. No other transaction can name or
@@ -56,8 +52,24 @@ func (t *Trees) Created(issue string) { t.read[issue] = struct{}{} }
 // Covers says whether the transaction holds each tree that write names, in the mode that write needs.
 // It runs no Walk.
 func (t *Trees) Covers(ctx context.Context, write Write) (bool, error) {
+	missing, err := t.Missing(ctx, write)
+	return len(missing) == 0, err
+}
+
+// Missing names, by its root, each tree that write names and that the transaction does not hold in the
+// mode that write needs. It runs no Walk.
+func (t *Trees) Missing(ctx context.Context, write Write) ([]string, error) {
 	unheld, err := t.unheld(ctx, write.named(ctx))
-	return len(unheld) == 0, err
+	return rootsOf(unheld), err
+}
+
+func rootsOf(issues map[string]treeRoot) []string {
+	roots := make([]string, 0, len(issues))
+	for _, at := range issues {
+		roots = append(roots, at.root)
+	}
+	slices.Sort(roots)
+	return slices.Compact(roots)
 }
 
 func covers(held, wanted advisorystore.Mode) bool {

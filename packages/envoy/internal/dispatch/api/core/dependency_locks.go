@@ -120,9 +120,9 @@ func (s *Server) RefuseWriteConflict(ctx context.Context, err error) error {
 // RefuseMissedTrees counts a write that starts over: under the locks of its issues it found that it
 // changes trees that it does not hold. It refuses the write that found so as often as treelocks.Lock
 // looks for the trees of one.
-func (s *Server) RefuseMissedTrees(ctx context.Context, misses int) error {
-	if misses == treelocks.RoundLimit {
-		return s.writeConflict(ctx, "it changes issue trees that it did not hold, at each attempt", "attempts", misses)
+func (s *Server) RefuseMissedTrees(ctx context.Context, rounds int, trees []string) error {
+	if rounds == treelocks.RoundLimit {
+		return s.writeConflict(ctx, "it changes issue trees that it did not hold, in each round", "trees", trees, "rounds", rounds)
 	}
 	s.Deps.TreeLocks.RoundsRepeated.Inc()
 	return nil

@@ -294,15 +294,15 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			trees := w.lockNow(Write{NewRoots: []string{"LEG-2"}})
 			w.requireHeld(map[string]string{"LEG-1": exclusiveLock, "LEG-2": exclusiveLock})
 			for _, later := range []struct {
-				write Write
-				held  bool
+				write   Write
+				missing []string
 			}{
-				{Write{NewRoots: []string{"LEG-2"}}, true},
-				{Write{Exclusive: []string{"LEG-3"}}, true},
-				{Write{NewRoots: []string{"LEG-3"}}, false},
+				{Write{NewRoots: []string{"LEG-2"}}, nil},
+				{Write{Exclusive: []string{"LEG-3"}}, nil},
+				{Write{NewRoots: []string{"LEG-3"}}, []string{"LEG-1"}},
 			} {
-				if held, err := trees.Covers(t.Context(), later.write); held != later.held || err != nil {
-					t.Errorf("the held trees cover %+v = %t, %v, want %t", later.write, held, err, later.held)
+				if missing, err := trees.Missing(t.Context(), later.write); !slices.Equal(missing, later.missing) || err != nil {
+					t.Errorf("of the trees of %+v the write does not hold %v, %v, want %v", later.write, missing, err, later.missing)
 				}
 			}
 		},
