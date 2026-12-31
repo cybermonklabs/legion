@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -82,8 +83,8 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 			passed := f.ReportReview(t, review, binding, reviewer, "pass")
 			apitest.WantStatus(t, "apply the review's pass", f.Call(t, http.MethodPut,
 				"/runs/"+review+"/report-applications/"+passed.ID, f.Daemon, nil), http.StatusOK)
-			gate := api.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
-			decide := func(when string, receipt string) api.TaskGateResultForTest {
+			gate := delivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+			decide := func(when string, receipt string) delivery.TaskGateResultForTest {
 				t.Helper()
 				snapshot, err := api.ServerReadIssueWorkflowForTest(api.GateReaderSForTest(gate), t.Context(), f.Issue.Key)
 				if err != nil {
@@ -100,7 +101,7 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 				}) {
 					t.Fatalf("%s: the decision's basis %+v does not name the review's pass %s at %s", when, decided.Basis, receipt, head)
 				}
-				return api.TaskGateResultOfForTest(w, decided)
+				return delivery.TaskGateResultOfForTest(w, decided)
 			}
 			carriedHeads := func() int64 {
 				t.Helper()
@@ -109,7 +110,7 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 			evidence := decide("before the change", passed.ID)
 			apitest.WantStatus(t, "cancel the review's launch", f.Call(t, http.MethodDelete,
 				"/runs/"+review+"/launches/1?cancel=true", f.Daemon, nil), http.StatusOK)
-			err := api.GateReaderRecordTaskCarryForTest(gate, t.Context(), f.Issue.Key, repo, apitest.SettlementPull, base, head, evidence, true)
+			err := delivery.GateReaderRecordTaskCarryForTest(gate, t.Context(), f.Issue.Key, repo, apitest.SettlementPull, base, head, evidence, true)
 			var refusal *apicode.Refused
 			if !errors.Is(err, core.ErrReportStaleForTest) || !errors.As(err, &refusal) || refusal.Code.Name() != "RUN_REPORT_CONFLICT" {
 				t.Fatalf("the carry after the %s: err=%v, want 409 RUN_REPORT_CONFLICT", change, err)
@@ -118,7 +119,7 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 				t.Fatalf("the refused carry after the %s left %d carried heads, want none", change, got)
 			}
 			fresh := decide("after the change", passed.ID)
-			if err := api.GateReaderRecordTaskCarryForTest(gate, t.Context(), f.Issue.Key, repo, apitest.SettlementPull, base, head, fresh, true); err != nil {
+			if err := delivery.GateReaderRecordTaskCarryForTest(gate, t.Context(), f.Issue.Key, repo, apitest.SettlementPull, base, head, fresh, true); err != nil {
 				t.Fatalf("the carry of a fresh decision after the %s: %v", change, err)
 			}
 			if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_task_carried_heads
@@ -140,7 +141,7 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 func TestTheGateFailsOnMissingEvidenceItCannotTrust(t *testing.T) {
 	const head = apitest.TaskWorkflowHead
 	producer := &workflowstore.TaskAttempt{ID: uuid.NewString(), Task: "join", TaskKey: "join-key", Report: &report.Receipt{ID: uuid.NewString()}}
-	got := api.TaskGateResultOfForTest(&workflowstore.TaskWorkflow{}, workflowstore.MergeEvidence{Head: head, Producer: producer, Accepted: true,
+	got := delivery.TaskGateResultOfForTest(&workflowstore.TaskWorkflow{}, workflowstore.MergeEvidence{Head: head, Producer: producer, Accepted: true,
 		Missing: []workflowstore.MissingEvidence{
 			{Kind: "unsigned_review", Task: "join-key"},
 			{Kind: workflowstore.MissingJoinedInput, Slug: "a", Expected: apitest.LifecycleNextHead},
@@ -149,14 +150,14 @@ func TestTheGateFailsOnMissingEvidenceItCannotTrust(t *testing.T) {
 		{Kind: workflowstore.MissingInvalidEvidence, Task: "join-key", Invalid: `the kind "unsigned_review" is not declared`},
 		{Kind: workflowstore.MissingInvalidEvidence, Slug: "a", Expected: apitest.LifecycleNextHead, Invalid: "joined_input lacks Task, Input"},
 	}
-	if !slices.Equal(api.TaskGateResultMissingForTest(&got), want) {
-		t.Fatalf("the gate's typed list is %+v; want %+v", api.TaskGateResultMissingForTest(&got), want)
+	if !slices.Equal(delivery.TaskGateResultMissingForTest(&got), want) {
+		t.Fatalf("the gate's typed list is %+v; want %+v", delivery.TaskGateResultMissingForTest(&got), want)
 	}
-	if !slices.Equal(api.TaskGateResultFailingForTest(&got), []string{workflowstore.MissingInvalidEvidence, workflowstore.MissingInvalidEvidence}) {
-		t.Fatalf("the gate's failing words are %v; want invalid_evidence twice", api.TaskGateResultFailingForTest(&got))
+	if !slices.Equal(delivery.TaskGateResultFailingForTest(&got), []string{workflowstore.MissingInvalidEvidence, workflowstore.MissingInvalidEvidence}) {
+		t.Fatalf("the gate's failing words are %v; want invalid_evidence twice", delivery.TaskGateResultFailingForTest(&got))
 	}
-	results := mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: api.TaskGateResultAcceptedForTest(&got),
-		Failing: api.TaskGateResultFailingForTest(&got), MissingEvidence: api.TaskGateResultMissingForTest(&got), EvidenceHead: api.TaskGateResultEvidenceHeadForTest(&got)}
+	results := mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: delivery.TaskGateResultAcceptedForTest(&got),
+		Failing: delivery.TaskGateResultFailingForTest(&got), MissingEvidence: delivery.TaskGateResultMissingForTest(&got), EvidenceHead: delivery.TaskGateResultEvidenceHeadForTest(&got)}
 	if r := botReadiness("GATE-1", head, apitest.SettlementPull, results); r.Ready || r.Reason != mergebot.LeftOutIssueResultsNotPassed {
 		t.Fatalf("the bot reads the untrusted evidence as %+v; want %s", r, mergebot.LeftOutIssueResultsNotPassed)
 	}
@@ -192,9 +193,9 @@ func TestTheMergersWaitAtAMergeOfMainIsNoWaitWhileATaskStepFails(t *testing.T) {
 			for _, c := range row.checks {
 				applicable = append(applicable, c.BlockID)
 			}
-			evidence := api.NewTaskGateResultForTest(api.TaskGateResultFieldsForTest{Accepted: true, Carried: []string{"r1"}, Failing: row.taskFailing,
+			evidence := delivery.NewTaskGateResultForTest(delivery.TaskGateResultFieldsForTest{Accepted: true, Carried: []string{"r1"}, Failing: row.taskFailing,
 				Basis: workflowstore.MergeEvidenceBasis{Producer: workflowstore.DecidingReport{Commit: producer}}})
-			if got := api.AwaitsManualResultsForTest(*evidence, head, row.checks, applicable, row.failing); got != row.want {
+			if got := delivery.AwaitsManualResultsForTest(*evidence, head, row.checks, applicable, row.failing); got != row.want {
 				t.Fatalf("with task steps %v failing and the gate failing %v, the merger's wait answers %t; want %t", row.taskFailing, row.failing, got, row.want)
 			}
 		})
