@@ -594,7 +594,7 @@ The three share one module, which pins their dependency versions, and one image;
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
   The launch right after a checkout mismatch can take a new place, except on an imported worktree.
-  The launch of a merger or a retro right after an ended one takes a new place when the task has an assigned pull request, and Dispatch checks that pull request's identity and head as at a first launch.
+  The launch of a generated merger or retro right after an ended one takes a new place when the task has an assigned pull request. For a merger, Dispatch checks that pull request's GitHub ids and head as at a first launch. For a retro, it checks the repository name, the number and the head, and the retro moves to a new head only when that head holds the approved report or the work it serves is delivered.
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
