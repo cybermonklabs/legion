@@ -341,8 +341,16 @@ func TestCodegraphBuildClassifiesInvariantOnlyWithItsExitCodeAndReport(t *testin
 		} else if test.invariant != "" {
 			t.Errorf("generation %s: %v, want invariant %q", in.Generation, err, test.invariant)
 		}
-		if test.lastDigit == "2" && !strings.Contains(err.Error(), "database could not be sealed") {
-			t.Errorf("normal build failure discarded the engine diagnostic: %v", err)
+		if test.lastDigit != "2" {
+			continue
+		}
+		// Ruling 145: the diagnostic stays in the typed error and out of its text.
+		const diagnostic = "database could not be sealed\n"
+		var failure *EngineFailure
+		if !errors.As(err, &failure) || failure.Verb != "build" || string(failure.Diagnostic) != diagnostic {
+			t.Errorf("normal build failure discarded the engine diagnostic: %#v", err)
+		} else if strings.Contains(err.Error(), strings.TrimSpace(diagnostic)) {
+			t.Errorf("normal build failure printed the engine diagnostic: %v", err)
 		}
 	}
 }
