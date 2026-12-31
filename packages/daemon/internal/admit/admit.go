@@ -1084,7 +1084,7 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		return summaryNeedsRead, nil
 	}
 	// The issue worker records the stop before this label removal can advance the issue's cursor.
-	if a.taskAdmissionOwed != nil && stored != nil && stored.Project == a.project &&
+	if a.taskAdmissionOwed != nil && stored != nil && stored.Parent != nil && stored.Project == a.project &&
 		stored.HandedOver && stored.StoppedBy == "" && !record.OutOfWorkflow(stored.Status) && stored.Behind(summary.Seq) &&
 		summary.Status != record.DoneStatus && !summary.HandedOver {
 		if hold {
