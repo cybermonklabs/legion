@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -190,7 +191,11 @@ func (s *service) stream(t *testing.T) nats.JetStreamContext {
 func (s *service) written(t *testing.T) map[string]uint64 {
 	t.Helper()
 	last := map[string]uint64{}
-	for _, stream := range []string{"KV_" + bus.RoleLeasesBucket, "KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleOutcomesBucket, native.RoleMailboxStream} {
+	streams := []string{"KV_" + bus.RoleLeasesBucket, "KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleOutcomesBucket}
+	for n := range topology.RoleMailStreams {
+		streams = append(streams, n.Name())
+	}
+	for _, stream := range streams {
 		info, err := s.stream(t).StreamInfo(stream)
 		require.NoError(t, err)
 		last[stream] = info.State.LastSeq

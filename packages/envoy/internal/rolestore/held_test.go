@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 // The copy of the leases has each lease of the bucket, or it is an error: a role that it leaves out looks as if
@@ -135,7 +136,7 @@ func blockDoesNotOpen(t *testing.T, r *rig) {
 
 	engine := opens()
 	holders := func() ([]string, bool) {
-		answer := engine.Holders(testwait.Context(t), native.RoleHoldersRequest{})
+		answer := engine.Holders(testwait.Context(t), rolelease.Caller{Kind: rolelease.CallerDispatch, SeesAll: true}, native.RoleHoldersRequest{})
 		held := []string{string(answer.Result)}
 		for _, h := range answer.Holders {
 			held = append(held, h.Session)

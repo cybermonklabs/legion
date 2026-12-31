@@ -127,7 +127,7 @@ func (h *hub) awaitRecord(t *testing.T, what string, holds func(presence.Service
 	testwait.Until(t, what, func() (string, bool) {
 		ctx, cancel := context.WithTimeout(testnats.Context(t), storeTimeout)
 		defer cancel()
-		record, err := presence.ReadServiceRecord(ctx, h.js)
+		record, err := presence.ReadServiceRecord(ctx, h.js, native.ReadServiceKey)
 		if err != nil {
 			return fmt.Sprintf("%+v, then %v", last, err), false
 		}

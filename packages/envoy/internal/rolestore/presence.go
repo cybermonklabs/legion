@@ -32,7 +32,7 @@ func (p presences) Read(ctx context.Context, session, process string) (rolelease
 	ctx, cancel := context.WithTimeout(bus.ShareLeaderAsks(ctx), storeLimit)
 	defer cancel()
 	writer, err := atLeader(ctx, func(ctx context.Context) (presence.ServiceRecord, error) {
-		return presence.ReadServiceRecord(ctx, p.js)
+		return presence.ReadServiceRecord(ctx, p.js, native.ReadServiceKey)
 	})
 	if err != nil {
 		p.logger.WarnContext(ctx, "nobody knows whether the read service runs, so no session counts as away", "error", err)
