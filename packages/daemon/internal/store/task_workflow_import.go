@@ -1507,11 +1507,11 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		case CapturedProcessClosed:
 			return nil
 		case CapturedProcessHeld:
-			held := *p
+			held, locator := *p, row.locator
 			if row.generation != p.Generation {
-				held.Generation = 0
+				held.Generation, locator = 0, nil
 			}
-			err = bindImportedTaskProcess(ctx, tx, held, row.locator, nil)
+			err = bindImportedTaskProcess(ctx, tx, held, locator, nil)
 		default:
 			err = endCapturedProcess(ctx, tx, *p, custody)
 		}
@@ -1531,12 +1531,13 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 type CapturedProcessCustody uint8
 
 const (
-	// CapturedProcessHeld: the claim may still hold the captured process, so the import binds the process to it.
+	// CapturedProcessHeld: the claim may still hold the captured process, or runs or launches its session again, so the
+	// import binds the captured launch to the claim's process of the captured generation, or holds it for the claim.
 	CapturedProcessHeld CapturedProcessCustody = iota
 	// CapturedProcessEnded: a release ended the captured process, at ReleaseEnd.At.
 	CapturedProcessEnded
-	// CapturedProcessMoved: the claim moved on to another session or another process, so the captured process ended
-	// and the claim's own launch goes on.
+	// CapturedProcessMoved: the claim moved on from the captured process, to another session, an earlier generation or
+	// a later one that Answers does not count, so the captured process ended and the claim's own launch goes on.
 	CapturedProcessMoved
 	// CapturedProcessWaits: only a release can end the captured process, and no release's evidence ends it yet. The
 	// old process may still run on the kept session.
@@ -1556,13 +1557,14 @@ type CapturedClaim struct {
 	ReleaseStopped bool
 	Located        bool
 	Over           bool
+	RelaunchOwed   bool
 }
 
 // CapturedClaimOf reads a supervised claim as a staged task import reads its stored row.
 func CapturedClaimOf(c supervise.Claim) CapturedClaim {
 	return CapturedClaim{Session: c.Session, Generation: c.Generation, TreeArchitect: claim.IsTreeArchitect(c.Role, c.Issue, c.Tree),
 		Queued: c.State == supervise.StateQueued, Launching: c.State == supervise.StateLaunching, ReleaseStopped: c.ProjectReleaseStopped,
-		Located: c.Locator != nil, Over: c.Over}
+		Located: c.Locator != nil, Over: c.Over, RelaunchOwed: c.BootRelaunchOwed}
 }
 
 // ReleaseEnd is what the project releases after a captured process's launch say of its end: Stop, the end the first
@@ -1600,14 +1602,15 @@ func (c CapturedClaim) released() bool {
 }
 
 // Answers says the claim still answers for a captured process: it is on the captured session, at the captured
-// generation or, with no process, at a later one that a refused release restart gave it or that a launch of the
-// session, which has not started its process, holds. A claim that does not answer moved on from the captured process.
+// generation or at a later one where it still works that session: with no release's mark, a process of the session
+// runs or launches again, or a boot or a pause owes the session a start; or, with no process, a refused release restart
+// gave it the generation. A claim that does not answer moved on from the captured process.
 func (c CapturedClaim) Answers(p ImportedTaskProcess) bool {
-	return c.Session == p.Session && (c.Generation == p.Generation || c.Generation > p.Generation && (c.released() || c.relaunching()))
+	return c.Session == p.Session && (c.Generation == p.Generation || c.Generation > p.Generation && (c.released() || c.resumed()))
 }
 
-func (c CapturedClaim) relaunching() bool {
-	return c.Launching && !c.ReleaseStopped && !c.Located
+func (c CapturedClaim) resumed() bool {
+	return !c.ReleaseStopped && (c.Launching || c.Located && !c.Queued || c.Queued && c.RelaunchOwed && !c.Located)
 }
 
 // ReadsReleaseEnd says a release's evidence decides the end of a captured process the claim answers for: the claim is
@@ -1661,8 +1664,9 @@ func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProces
 		locator     []byte
 	)
 	err := tx.QueryRow(ctx, `select c.session, c.generation, c.role, c.issue, c.tree, c.state, c.release_stopped, c.locator,
-		c.over is not false from claims c where c.issue = $1 and c.token = $2 for update`, p.Issue, p.Claim).
-		Scan(&held.Session, &generation, &role, &held.Issue, &held.Tree, &state, &held.ProjectReleaseStopped, &locator, &held.Over)
+		c.over is not false, c.boot_relaunch_owed from claims c where c.issue = $1 and c.token = $2 for update`, p.Issue, p.Claim).
+		Scan(&held.Session, &generation, &role, &held.Issue, &held.Tree, &state, &held.ProjectReleaseStopped, &locator, &held.Over,
+			&held.BootRelaunchOwed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CapturedProcessHeld, nil, nil
 	}
@@ -1672,7 +1676,24 @@ func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProces
 	held.Generation, held.Role, held.State = uint64(generation), claim.Role(role), supervise.ClaimState(state)
 	c := CapturedClaimOf(held)
 	c.Located = locator != nil
+	if c.Queued && !c.Located && !c.RelaunchOwed {
+		if c.RelaunchOwed, err = owedReleaseRestart(ctx, tx, p.Issue, p.Claim); err != nil {
+			return 0, nil, err
+		}
+	}
 	return c.Custody(p, p.ReleaseEnd), &capturedClaimRow{generation: held.Generation, locator: locator}, nil
+}
+
+func owedReleaseRestart(ctx context.Context, tx pgx.Tx, issue, token string) (bool, error) {
+	var owed bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox o where o.kind = 'supervise' and o.issue = $1
+		and o.payload->>'op' = 'start' and o.payload->>'ruleResume' = 'true'
+		and coalesce(nullif(o.payload->>'claim', ''),
+			'legion-' || lower(o.project) || '-' || lower(o.issue) || '-' || coalesce(o.payload->>'role', '')) = $2)`,
+		issue, token).Scan(&owed); err != nil {
+		return false, fmt.Errorf("read the release restart owed to claim %s: %w", token, err)
+	}
+	return owed, nil
 }
 
 func endCapturedProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess, custody CapturedProcessCustody) error {
