@@ -1774,7 +1774,7 @@ func (q *taskIssueQueue) runRoster(ctx context.Context) {
 		q.retryRoster = false
 		pass := q.beginBootPassLocked()
 		q.mu.Unlock()
-		err := q.readRoster(ctx)
+		err := errors.Join(q.work.recoverReleaseEnd(ctx), q.readRoster(ctx))
 		q.endBootPass(ctx, pass, err)
 		if err != nil && ctx.Err() == nil {
 			q.work.log.Warn("could not reconcile the task issue roster", "project", q.work.dispatchProject, "error", err)

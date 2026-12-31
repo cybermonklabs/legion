@@ -349,9 +349,12 @@ func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, lau
 	if err != nil || !held {
 		return errors.New("the daemon has no current process and session for this task delivery")
 	}
+	if s.releaseHolds != nil && s.releaseHolds() {
+		return errors.New("the project's release does not permit task delivery")
+	}
 	if s.projectRelease != nil {
 		release, found, err := s.projectRelease.Read(ctx)
-		if err != nil || found && release.EndedAt == nil {
+		if err != nil || found && release.FinishedAt == nil && release.EndedAt == nil {
 			return errors.New("the project's release does not permit task delivery")
 		}
 	}
