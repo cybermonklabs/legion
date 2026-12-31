@@ -637,10 +637,8 @@ These are known, and each needs an edit at the moment that is named.
 A unit can then be kept although what it rests on is another thing now.
 
 - A read-only file that is replaced and put back while one unit runs: somebody puts another file that nobody may write at its path, as a hard link, and then the first one again.
-- What a plug-in read for an answer: somebody writes the file after the engine answered a question about it and before the plug-in reads it.
-  Only this run can keep the unit for that: no record rests on it, and the next run sees the edit.
-- A symbolic link that leads to another file only while the engine reads it: the content of that file can count for the one to which the link led before and leads again.
-- A clock that was ahead when the run began and is put back while the run goes on: an edit after that has a time from before the engine's look.
+- A read-only file with more than one hard link that is changed in place: somebody gives it the right to write, writes another text of the same length into it, sets its time back and takes the right away again.
+  The engine then takes it for a file that only got another link.
 - Under the recorder, a unit rewrites a file that it also names as its input, and somebody puts the old text back while the unit still runs.
   The file holds what the unit read, so the unit is kept, and what it had written is not there.
 
