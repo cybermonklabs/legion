@@ -497,7 +497,7 @@ func TestAKeyStatementIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 //
 //nolint:paralleltest // it turns on the process's lock-order recorder and installs the process-wide timers.
 func TestAKeyTryThatTookNoKeyObservesNothing(t *testing.T) {
-	pool := testPool(t, false)
+	pool := testPool(t, true)
 	for _, keyed := range []bool{false, true} {
 		name := "the registry's batched owner try"
 		if keyed {
