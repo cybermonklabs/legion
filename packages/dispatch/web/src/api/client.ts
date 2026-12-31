@@ -534,7 +534,11 @@ export function isRetryableQueryError(error: unknown): boolean {
   );
 }
 
-const BUSY_CODES: ReadonlySet<string> = new Set(["DATABASE_BUSY", "REQUEST_TIMEOUT"]);
+const BUSY_CODES: ReadonlySet<string> = new Set([
+  "DATABASE_BUSY",
+  "REQUEST_BODIES_BUSY",
+  "REQUEST_TIMEOUT",
+]);
 
 export function busyRetryAfterMs(error: unknown): number | undefined {
   if (!(error instanceof ApiError) || error.status !== 503) return undefined;

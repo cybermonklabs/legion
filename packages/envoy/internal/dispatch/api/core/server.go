@@ -1613,9 +1613,12 @@ func ReadJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 }
 
 func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]byte, error) {
-	read, decoder, tooLong := readWholeJSON(body)
-	if tooLong {
+	read, decoder, err := readWholeJSON(body)
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
 		return nil, tooLarge
+	}
+	if err != nil {
+		return nil, InvalidJSONBody(err)
 	}
 	if err := decoder.Decode(value); err != nil {
 		if naming, ok := value.(routing.JSONFaultNamer); ok {
@@ -1635,26 +1638,42 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 }
 
 // readWholeJSON reads body to its end before any of it is decoded, since a request waits for room
-// for a large body at the body's end (LargeBodies). The decoder it answers meets the error that ended
-// the read, if one did, where the bytes end.
-func readWholeJSON(body io.Reader) (read []byte, decoder *json.Decoder, tooLong bool) {
-	read, err := io.ReadAll(body)
-	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
-		return read, nil, true
+// for a large body at the body's end (LargeBodies). A body past its limit, or one the server refused,
+// is not decoded. The decoder of a body that another error cut meets that error where the bytes end.
+func readWholeJSON(body io.Reader) (read []byte, decoder *json.Decoder, err error) {
+	read, err = io.ReadAll(body)
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong || bodyRefused(err) {
+		return nil, nil, err
 	}
-	return read, json.NewDecoder(io.MultiReader(bytes.NewReader(read), endsWith{err})), false
+	return read, json.NewDecoder(io.MultiReader(bytes.NewReader(read), endsWith{err})), nil
 }
 
 type endsWith struct{ err error }
 
 func (e endsWith) Read([]byte) (int, error) { return 0, cmp.Or(e.err, io.EOF) }
 
+// RefusedBodyError is the end of a body whose request the server refused while it read that body.
+type RefusedBodyError struct{ Refusal error }
+
+func (e RefusedBodyError) Error() string { return e.Refusal.Error() }
+
+func (e RefusedBodyError) Unwrap() error { return e.Refusal }
+
+func bodyRefused(err error) bool {
+	_, refused := errors.AsType[RefusedBodyError](err)
+	return refused
+}
+
 // ReadPastForm reads what follows a form's last boundary, as readWholeJSON reads a body to its end.
-// Only a body past its limit fails it: the form is whole.
+// A connection that breaks there doesn't fail it, since the form is whole. A body past its limit
+// does, and so does a refused one.
 func ReadPastForm(body io.Reader) error {
 	_, err := io.Copy(io.Discard, body)
 	if tooLong, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return tooLong
+	}
+	if bodyRefused(err) {
+		return err
 	}
 	return nil
 }

@@ -3,6 +3,9 @@ package core
 import (
 	"context"
 	"errors"
+	"io"
+	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -77,4 +80,58 @@ func TestALargeBodyWhoseRequestEndsStopsWaiting(t *testing.T) {
 		leave()
 		enterLargeBody(t, &bodies, LargeBodyRoom)()
 	})
+}
+
+func TestTheBytesOfLargeBodiesHaveALimit(t *testing.T) {
+	t.Parallel()
+	var bodies LargeBodies
+	var most sync.WaitGroup
+	for range largeBodiesKept / MaxJSONRequestBytes {
+		most.Go(func() {
+			if err := bodies.Keep(MaxJSONRequestBytes); err != nil {
+				t.Errorf("a body within the limit: %v", err)
+			}
+		})
+	}
+	most.Wait()
+	if err := bodies.Keep(1); !errors.Is(err, ErrRequestBodiesBusy) {
+		t.Errorf("one byte more: %v, want %v", err, ErrRequestBodiesBusy)
+	}
+	bodies.GiveBack(1)
+	if err := bodies.Keep(1); err != nil {
+		t.Errorf("a byte in the place of one that was given back: %v", err)
+	}
+	if kept := bodies.Kept(); kept != largeBodiesKept {
+		t.Errorf("the bodies keep %d bytes, want %d", kept, largeBodiesKept)
+	}
+}
+
+type decodedJSON struct{ decoded bool }
+
+func (d *decodedJSON) UnmarshalJSON([]byte) error {
+	d.decoded = true
+	return nil
+}
+
+func TestARefusedJSONBodyIsNotDecoded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		end     error
+		decoded bool
+	}{
+		{"refused", RefusedBodyError{Refusal: ErrRequestBodiesBusy}, false},
+		{"cut after its value", io.ErrUnexpectedEOF, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var value decodedJSON
+			if _, err := DecodeJSONValue(io.MultiReader(strings.NewReader("{} "), endsWith{row.end}), &value, ErrJSONTooLarge); err == nil {
+				t.Error("the body was accepted")
+			}
+			if value.decoded != row.decoded {
+				t.Errorf("decoded = %v, want %v", value.decoded, row.decoded)
+			}
+		})
+	}
 }

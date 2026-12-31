@@ -1019,7 +1019,8 @@ func TestTheBoundaryIsMaskedWhereAFormEndsAPartOnly(t *testing.T) {
 	const part = "\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n"
 	for _, row := range []struct {
 		name string
-		// form has @ where a delimiter names the boundary and # where a file holds it.
+		// form has @ where a delimiter names the boundary, # where a file holds it, and ! where a file
+		// holds what the mask writes for it.
 		form string
 	}{
 		{"two parts", "--@" + part + "one\r\n--@" + part + "two\r\n--@--\r\n"},
@@ -1033,11 +1034,14 @@ func TestTheBoundaryIsMaskedWhereAFormEndsAPartOnly(t *testing.T) {
 		{"a file whose line goes on after the boundary", "--@" + part + "\r\n--#x\r\n--#-\r\n--#-x\r\n--@--\r\n"},
 		{"a file with a delimiter after a line feed alone", "--@" + part + "one\n--#\r\ntwo\n--#--\n\r\n--@--\r\n"},
 		{"such a file after text", "before\n--@" + part + "one\n--#\r\ntwo\r\n--@--\r\n"},
+		{"a file with a line that reads as a masked delimiter", "--@" + part + "one\r\n--!\r\n--!--\n--!\r\n--@--\r\n"},
+		{"text before that reads as one", "--!\r\n--@" + part + "one\r\n--@--\r\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			body := strings.NewReplacer("@", boundary, "#", boundary).Replace(row.form)
-			want := strings.NewReplacer("@", string(api.MaskedBoundaryForTest), "#", boundary).Replace(row.form)
+			mask := string(api.MaskedBoundaryForTest)
+			body := strings.NewReplacer("@", boundary, "#", boundary, "!", mask).Replace(row.form)
+			want := strings.NewReplacer("@", mask, "#", boundary, "!", mask+"\x01").Replace(row.form)
 
 			held := 0
 			for parts := multipart.NewReader(strings.NewReader(body), boundary); ; {

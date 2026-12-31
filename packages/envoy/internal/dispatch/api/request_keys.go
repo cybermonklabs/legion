@@ -53,7 +53,13 @@ const (
 	keyedLeaseRenewal = 20 * time.Second
 )
 
-var maskedBoundary = []byte("\x00boundary\x00")
+var (
+	maskedBoundary = []byte("\x00boundary\x00")
+	// A line of a file can begin as a masked delimiter does. The digest then has notDelimiter after
+	// that beginning, which never follows a delimiter's.
+	markedLine   = append([]byte("\n--"), maskedBoundary...)
+	notDelimiter = []byte{1}
+)
 
 func keyedAnswerPost(stored []byte) string {
 	var post struct {
@@ -500,6 +506,7 @@ func (read *keyedDigestReader) Read(p []byte) (int, error) {
 func (s *server) discardKeyedRequest(
 	w http.ResponseWriter, r *http.Request, mounted *core.ApiRoute, wildcards []string, prepared *preparedKeyedRequest, inspect keyedRequestInspector,
 ) (established bool, refusal error) {
+	countsNoBody(r)
 	digest := sha256.New()
 	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
 	target, flush := bodyDigest(digest, r.Header.Get("Content-Type"))
@@ -619,8 +626,13 @@ func (m *boundaryMask) passDelimiter() bool {
 		}
 	}
 	at := bytes.Index(m.pending, m.delimiter)
+	if marked := bytes.Index(m.pending, markedLine); marked >= 0 && (at < 0 || marked < at) {
+		m.send(marked + len(markedLine))
+		m.w.Write(notDelimiter)
+		return true
+	}
 	if at < 0 {
-		m.send(max(len(m.pending)-len(m.delimiter)+1, 0))
+		m.send(max(len(m.pending)-max(len(m.delimiter), len(markedLine))+1, 0))
 		return false
 	}
 	end := at + len(m.delimiter)

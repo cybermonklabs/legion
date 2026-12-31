@@ -53,6 +53,8 @@ const IncludedPageMaxForTest = core.IncludedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
+var ServerDrainBeforeAnswerForTest = (*server).drainBeforeAnswer
+
 type LayerJudgeForTest = layerJudge
 
 var LegionPublisherRefusalForForTest = legionPublisherRefusalFor

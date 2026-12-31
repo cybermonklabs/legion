@@ -289,9 +289,12 @@ func (s *Server) jsonArtifactUpload(r *http.Request) (input artifactUploadInput,
 }
 
 func ReadJSONArtifactUpload(source io.Reader) (body JsonArtifactUpload, raw []byte, err error) {
-	read, decoder, tooLong := readWholeJSON(source)
-	if tooLong {
+	read, decoder, err := readWholeJSON(source)
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
 		return body, nil, ErrUploadTooLarge
+	}
+	if err != nil {
+		return body, nil, Errorf(apicode.InvalidJSON, "invalid JSON body")
 	}
 	if err := decoder.Decode(&body); err != nil {
 		return body, nil, Errorf(apicode.InvalidJSON, "invalid JSON body")

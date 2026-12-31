@@ -4,17 +4,25 @@ package routes_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -23,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,16 +60,17 @@ func withLargeBody(t *testing.T, sending *http.Request) (*http.Request, <-chan s
 	if err != nil {
 		t.Fatal(err)
 	}
-	sent = append(sent, bytes.Repeat([]byte(" "), core.LargeBodyBytes)...)
+	sent = append(sent, bytes.Repeat([]byte(" "), core.LargeBodyBytes+1)...)
 	body := &endedBody{Reader: bytes.NewReader(sent), ended: make(chan struct{})}
 	sending.Body, sending.ContentLength = body, int64(len(sent))
 	return sending, body.ended
 }
 
 // holdLargeBody holds one write to the room for large bodies: with no room it is refused with
-// 503 REQUEST_BODIES_BUSY, and sent again under its key it waits, holding no database connection,
-// and answers want once there is room.
-func holdLargeBody(t *testing.T, tour *testserver.RouteTour, send func() *http.Request, want int, hold func(*httptest.ResponseRecorder)) {
+// 503 REQUEST_BODIES_BUSY and stores nothing under each of keys, of which "" is none. Sent again under
+// the last of them it waits, holding no database connection, and answers want once there is room. A
+// want of 0 is any answer that is not for want of room.
+func holdLargeBody(t *testing.T, tour *testserver.RouteTour, keys []string, send func(key string) *http.Request, want int, hold func(*httptest.ResponseRecorder)) {
 	t.Helper()
 	bodies := api.ServerLargeBodiesForTest(tour.Served)
 	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
@@ -71,15 +81,22 @@ func holdLargeBody(t *testing.T, tour *testserver.RouteTour, send func() *http.R
 	defer leaveOnce()
 
 	bodies.Wait = time.Millisecond
-	sending, _ := withLargeBody(t, send())
-	refused := tour.Serve(sending)
-	hold(refused)
-	if got := refused.Header().Get("Retry-After"); got != "5" {
-		t.Errorf("Retry-After = %q, want 5", got)
+	settleWrites(t, tour.Served)
+	before := countWritten(t, tour.Database)
+	for _, key := range keys {
+		sending, _ := withLargeBody(t, send(key))
+		refused := tour.Serve(sending)
+		hold(refused)
+		if got := refused.Header().Get("Retry-After"); got != "5" {
+			t.Errorf("Retry-After = %q, want 5", got)
+		}
+		if after := countWritten(t, tour.Database); after != before {
+			t.Fatalf("under the key %q the refused write stored %s, before it %s", key, after, before)
+		}
 	}
 
 	bodies.Wait = time.Hour
-	sending, ended := withLargeBody(t, send())
+	sending, ended := withLargeBody(t, send(keys[len(keys)-1]))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- tour.Serve(sending) }()
 	select {
@@ -91,7 +108,11 @@ func holdLargeBody(t *testing.T, tour *testserver.RouteTour, send func() *http.R
 		return struct{}{}, tour.Database.Pool.Stat().AcquiredConns() == 0
 	})
 	leaveOnce()
-	if answer := testwait.Receive(t, "the write's answer once there is room", answered); answer.Code != want || apitest.Replayed(answer) {
+	answer := testwait.Receive(t, "the write's answer once there is room", answered)
+	if want == 0 && answer.Code != http.StatusServiceUnavailable {
+		want = answer.Code
+	}
+	if answer.Code != want || apitest.Replayed(answer) {
 		t.Errorf("once there is room: answered %d %s (replayed %v), want %d", answer.Code, answer.Body.String(), apitest.Replayed(answer), want)
 	}
 	bodies.Wait = time.Second
@@ -102,43 +123,67 @@ func holdLargeBody(t *testing.T, tour *testserver.RouteTour, send func() *http.R
 	leave()
 }
 
+// refusesAnyBody is the route that refuses a request for having a body, before it reads one.
+const refusesAnyBody = "PUT /api/v2/going-runs/{id}/reversal"
+
+// A route that takes no body reads one only for the key of its request, so it waits only under a key.
 func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 	t.Parallel()
-	limits := map[string]int64{}
+	reads := map[string]bool{}
 	for _, route := range apptest.ReadOnlyTable() {
-		limits[route.Method+" "+route.Pattern] = route.BodyLimit.Bytes
+		reads[route.Method+" "+route.Pattern] = route.BodyLimit.Bytes >= 2*core.LargeBodyBytes &&
+			(route.Body.Kind != api.BodyNoneForTest || core.KeyedMethodForTest(route))
+	}
+	var waiting []string
+	steps := map[string][]testserver.TourStep{}
+	for _, step := range testserver.TourSteps() {
+		if !reads[step.Route()] || step.Route() == refusesAnyBody {
+			continue
+		}
+		if steps[step.Route()] == nil {
+			waiting = append(waiting, step.Route())
+		}
+		steps[step.Route()] = append(steps[step.Route()], step)
 	}
 	for group := range heldGroups {
 		t.Run(fmt.Sprintf("group %d of %d", group+1, heldGroups), func(t *testing.T) {
 			t.Parallel()
 			shared := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 			contract := testserver.NewTourContract(t)
-			seen := map[string]bool{}
-			for _, step := range testserver.TourSteps() {
-				if seen[step.Route()] || limits[step.Route()] < 2*core.LargeBodyBytes {
-					continue
-				}
-				seen[step.Route()] = true
-				if len(seen)%heldGroups != group {
-					continue
-				}
-				t.Run(step.NameMethod(), func(t *testing.T) {
+			for index := group; index < len(waiting); index += heldGroups {
+				t.Run(waiting[index], func(t *testing.T) {
+					step, tour, request := stepWithBody(t, shared, steps[waiting[index]])
 					route := shared.StepRoute(t, step)
-					tour, request := step.SetupMethod(t, shared)
-					if request.Body == nil {
-						return
-					}
-					key := ""
+					keys := []string{""}
 					if core.KeyedMethodForTest(route) {
-						key = uuid.NewString()
+						keys = append(keys, uuid.NewString())
 					}
-					holdLargeBody(t, tour, func() *http.Request { return tour.Request(t, route, request, key) }, step.Status, func(refused *httptest.ResponseRecorder) {
+					if route.Body.Kind == api.BodyNoneForTest {
+						keys = keys[1:]
+					}
+					want := step.Status
+					if request.Body == nil {
+						want = 0
+					}
+					holdLargeBody(t, tour, keys, func(key string) *http.Request { return tour.Request(t, route, request, key) }, want, func(refused *httptest.ResponseRecorder) {
 						contract.HoldRefusalAnswer(t, route, refused, apicode.RequestBodiesBusy)
 					})
 				})
 			}
 		})
 	}
+}
+
+// stepWithBody sets up the first of a route's steps that sends a body, or the last of them where none
+// does: withLargeBody then gives that one a body of blanks, which its route may refuse.
+func stepWithBody(t *testing.T, shared *testserver.RouteTour, steps []testserver.TourStep) (step testserver.TourStep, tour *testserver.RouteTour, request testserver.TourRequest) {
+	t.Helper()
+	for _, step = range steps {
+		if tour, request = step.SetupMethod(t, shared); request.Body != nil {
+			return step, tour, request
+		}
+	}
+	return step, tour, request
 }
 
 func TestALargeBodyWaitsForRoomUnderV1(t *testing.T) {
@@ -169,22 +214,22 @@ func TestALargeBodyWaitsForRoomUnderV1(t *testing.T) {
 		{"a form under a key", artifacts, keyedFormType, keyedForm, uuid.NewString(), documents, "plans.md"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			send := func() *http.Request {
+			send := func(key string) *http.Request {
 				sending := httptest.NewRequest(http.MethodPost, row.target, strings.NewReader(row.body))
 				sending.Header.Set("Content-Type", row.contentType)
 				sending.Header.Set("X-Dispatch-User", "alice")
-				if row.key != "" {
-					sending.Header.Set(contracts.IdempotencyKeyHeader, row.key)
+				if key != "" {
+					sending.Header.Set(contracts.IdempotencyKeyHeader, key)
 				}
 				return sending
 			}
-			holdLargeBody(t, tour, send, http.StatusCreated, func(refused *httptest.ResponseRecorder) {
+			holdLargeBody(t, tour, slices.Compact([]string{"", row.key}), send, http.StatusCreated, func(refused *httptest.ResponseRecorder) {
 				if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != "REQUEST_BODIES_BUSY" {
 					t.Fatalf("with no room: answered %d %s, want 503 REQUEST_BODIES_BUSY", refused.Code, refused.Body.String())
 				}
 			})
 			if row.key != "" {
-				repeated, _ := withLargeBody(t, send())
+				repeated, _ := withLargeBody(t, send(row.key))
 				if again := tour.Serve(repeated); again.Code != http.StatusCreated || !apitest.Replayed(again) {
 					t.Errorf("sent once more under its key: answered %d %s (replayed %v), want the saved 201", again.Code, again.Body.String(), apitest.Replayed(again))
 				}
@@ -198,6 +243,25 @@ func TestALargeBodyWaitsForRoomUnderV1(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a body past its route's limit", func(t *testing.T) {
+		bodies := api.ServerLargeBodiesForTest(tour.Served)
+		leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer leave()
+		bodies.Wait = time.Millisecond
+		// The read of a body stops one byte past the limit, so only a body of that length shows its end there.
+		sent := issue("Quarry")
+		long := strings.NewReader(sent + strings.Repeat(" ", int(core.MaxJSONRequestBytes)+1-len(sent)))
+		sending := httptest.NewRequest(http.MethodPost, "/api/v1/issues", iotest.DataErrReader(long))
+		sending.Header.Set("Content-Type", "application/json")
+		sending.Header.Set("X-Dispatch-User", "alice")
+		if answer := tour.Serve(sending); answer.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("with no room: answered %d %s, want 413", answer.Code, answer.Body.String())
+		}
+	})
 
 	t.Run("a body of the longest length that never waits", func(t *testing.T) {
 		bodies := api.ServerLargeBodiesForTest(tour.Served)
@@ -216,10 +280,13 @@ func TestALargeBodyWaitsForRoomUnderV1(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // changes the process-wide default logger.
 func TestALargeBodyThatIsRefusedIsLogged(t *testing.T) {
-	t.Parallel()
 	logged, logger := apitest.ServerLog()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Logger: logger, Register: apptest.RegisterModules})
+	previous := slog.Default()
+	slog.SetDefault(logger)
+	testcleanup.Add(t, func() { slog.SetDefault(previous) })
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Logger: logger, Register: apptest.RegisterModules})
 	issue := testserver.CreateTestIssue(t, handler, "LARGE", "Refused bodies")
 	bodies := api.ServerLargeBodiesForTest(served)
 	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
@@ -233,27 +300,348 @@ func TestALargeBodyThatIsRefusedIsLogged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	size := form.Len()
-	sending := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", form)
-	sending.Header.Set("Content-Type", contentType)
-	sending.Header.Set("X-Dispatch-User", "alice")
-	refused := httptest.NewRecorder()
-	handler.ServeHTTP(refused, sending)
-	if refused.Code != http.StatusServiceUnavailable {
-		t.Fatalf("with no room: answered %d %s, want 503", refused.Code, refused.Body.String())
+	comment := fmt.Sprintf("%-*s", 2*core.LargeBodyBytes, `{"body":"Noted."}`)
+	before := countWritten(t, database)
+	for _, row := range []struct {
+		name, target, contentType, body, key string
+		most                                 int64
+		carries                              []string
+	}{
+		{"no room", "/api/v1/issues/" + issue + "/artifacts", contentType, form.String(), "", 0, []string{fmt.Sprintf(" bytes=%d", form.Len()), " waited=", " operation="}},
+		{"no room, under a key", "/api/v2/issues/" + issue + "/comments", "application/json", comment, uuid.NewString(), 0, []string{" bytes=", " waited=", " operation="}},
+		{"too many bytes", "/api/v2/issues/" + issue + "/comments", "application/json", comment, "", core.LargeBodyBytes, []string{" bytes=", " kept=0", " operation="}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			written := logged.Len()
+			bodies.MostKept = row.most
+			sending := httptest.NewRequest(http.MethodPost, row.target, strings.NewReader(row.body))
+			sending.Header.Set("Content-Type", row.contentType)
+			sending.Header.Set("X-Dispatch-User", "alice")
+			if row.key != "" {
+				sending.Header.Set(contracts.IdempotencyKeyHeader, row.key)
+			}
+			refused := httptest.NewRecorder()
+			handler.ServeHTTP(refused, sending)
+			if refused.Code != http.StatusServiceUnavailable {
+				t.Fatalf("answered %d %s, want 503", refused.Code, refused.Body.String())
+			}
+			if after := countWritten(t, database); after != before {
+				t.Errorf("the refused write stored %s, before it %s", after, before)
+			}
+
+			var lines []string
+			for line := range strings.Lines(logged.String()[written:]) {
+				if strings.Contains(line, "refuse a large request body") {
+					lines = append(lines, line)
+				}
+				if strings.Contains(line, "level=ERROR") || strings.Contains(line, "could not be read") {
+					t.Errorf("the refusal was logged as a failure too: %s", line)
+				}
+			}
+			if len(lines) != 1 {
+				t.Fatalf("one refusal wrote %d lines: %q", len(lines), lines)
+			}
+			for _, part := range row.carries {
+				if !strings.Contains(lines[0], part) {
+					t.Errorf("the line %q has no %q", lines[0], part)
+				}
+			}
+		})
+	}
+}
+
+// A handler that takes the refusal of its body for a broken connection still stores nothing.
+func TestARefusedBodyEndsEachWriteOfItsRequest(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	bodies := api.ServerLargeBodiesForTest(tour.Served)
+	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leave()
+	bodies.Wait = time.Millisecond
+
+	var written, outliving error
+	handler := api.ServerDrainBeforeAnswerForTest(tour.Served, tour.RequireMounted(t, http.MethodPost, "/issues"), func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, written = tour.Database.Pool.Exec(r.Context(), "select 1")
+		_, outliving = tour.Database.Pool.Exec(core.OutlivingTheClient(r), "select 1")
+	})
+	answer := httptest.NewRecorder()
+	handler(answer, httptest.NewRequest(http.MethodPost, "/api/v2/issues", strings.NewReader(strings.Repeat(" ", core.LargeBodyBytes+1))))
+	if written == nil || outliving == nil {
+		t.Errorf("after the refusal the database answered the request with %v, and what outlives its client with %v, want an error for both", written, outliving)
+	}
+	if answer.Code != http.StatusServiceUnavailable {
+		t.Errorf("a handler that wrote no answer: %d %s, want 503", answer.Code, answer.Body.String())
+	}
+}
+
+// Bodies that arrive slowly and bodies that wait for room fill the limit between them, so it is not
+// only what a handler uses that counts.
+func TestLargeBodiesCountWhileTheyArriveAndWait(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	project := tour.Project(t)
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Held bodies"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue: %d %s", created.Code, created.Body.String())
+	}
+	artifacts := "/api/v1/issues/" + apitest.DecodeBody[model.Issue](t, created).Key + "/artifacts"
+	const size = 4 * core.LargeBodyBytes
+	issue := func(title string) string {
+		return fmt.Sprintf("%-*s", size, `{"project":"`+project+`","title":"`+title+`"}`)
+	}
+	upload := func(name string) (body, contentType string) {
+		form, contentType, err := apitest.MultipartUpload(map[string]string{"name": name}, name, "application/octet-stream", make([]byte, size))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return form.String(), contentType
+	}
+	serve := func(target, contentType string, body io.Reader) <-chan *httptest.ResponseRecorder {
+		sending := httptest.NewRequest(http.MethodPost, target, body)
+		sending.Header.Set("Content-Type", contentType)
+		sending.Header.Set("X-Dispatch-User", "alice")
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- tour.Serve(sending) }()
+		return answered
 	}
 
-	var lines []string
-	for line := range strings.Lines(logged.String()) {
-		if strings.Contains(line, "refuse a large request body") {
-			lines = append(lines, line)
+	bodies := api.ServerLargeBodiesForTest(tour.Served)
+	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaveOnce := sync.OnceFunc(leave)
+	defer leaveOnce()
+	const held = 3 * size
+	bodies.Wait, bodies.MostKept = time.Hour, held+core.LargeBodyBytes
+
+	waiting, waitingType := upload("waits.bin")
+	slow, slowType := upload("slow.bin")
+	rest, finish := io.Pipe()
+	finishOnce := sync.OnceFunc(func() { _ = finish.Close() })
+	defer finishOnce()
+	accepted := map[string]<-chan *httptest.ResponseRecorder{
+		"the JSON body that waits": serve("/api/v1/issues", "application/json", strings.NewReader(issue("Kettle"))),
+		"the form that waits":      serve(artifacts, waitingType, strings.NewReader(waiting)),
+		"the form that arrives":    serve(artifacts, slowType, io.MultiReader(strings.NewReader(slow), rest)),
+	}
+	testwait.Until(t, "three large bodies are in memory", func() (struct{}, bool) {
+		return struct{}{}, bodies.Kept() >= held
+	})
+
+	before := countWritten(t, tour.Database)
+	var more []<-chan *httptest.ResponseRecorder
+	for number := range 8 {
+		body, contentType := issue(fmt.Sprintf("Harbour %d", number)), "application/json"
+		target := "/api/v1/issues"
+		if number%2 == 1 {
+			body, contentType = upload(fmt.Sprintf("more-%d.bin", number))
+			target = artifacts
+		}
+		more = append(more, serve(target, contentType, strings.NewReader(body)))
+	}
+	for _, answered := range more {
+		refused := testwait.Receive(t, "the answer to a body past the limit", answered)
+		code, _ := testserver.RefusalOf(t, refused)
+		if refused.Code != http.StatusServiceUnavailable || code != "REQUEST_BODIES_BUSY" || refused.Header().Get("Retry-After") != "5" {
+			t.Errorf("past the limit: answered %d %s with Retry-After %q, want 503 REQUEST_BODIES_BUSY and 5", refused.Code, refused.Body.String(), refused.Header().Get("Retry-After"))
+		}
+		if kept := bodies.Kept(); kept > bodies.MostKept {
+			t.Errorf("the process keeps %d bytes, and its limit is %d", kept, bodies.MostKept)
 		}
 	}
-	if len(lines) != 1 {
-		t.Fatalf("one refusal wrote %d lines: %q", len(lines), lines)
+	if after := countWritten(t, tour.Database); after != before {
+		t.Errorf("the refused writes stored %s, before them %s", after, before)
 	}
-	apitest.Carries(t, lines[0], fmt.Sprintf("bytes=%d", size))
-	if !strings.Contains(lines[0], " waited=") || !strings.Contains(lines[0], " operation=") {
-		t.Errorf("the line %q names no wait or no operation", lines[0])
+	small := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Lantern"}, "alice")
+	if small.Code != http.StatusCreated {
+		t.Errorf("a small body beside them: answered %d %s, want 201", small.Code, small.Body.String())
 	}
+
+	leaveOnce()
+	finishOnce()
+	for name, answered := range accepted {
+		if answer := testwait.Receive(t, "the answer to "+name, answered); answer.Code != http.StatusCreated {
+			t.Errorf("%s: answered %d %s, want 201", name, answer.Code, answer.Body.String())
+		}
+	}
+	requireNoLargeBody(t, bodies)
+}
+
+func requireNoLargeBody(t *testing.T, bodies *core.LargeBodies) {
+	t.Helper()
+	if kept := bodies.Kept(); kept != 0 {
+		t.Errorf("%d bytes are kept after every answer, want none", kept)
+	}
+	bodies.Wait = time.Millisecond
+	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
+	if err != nil {
+		t.Fatalf("a body still has room after every answer: %v", err)
+	}
+	leave()
+}
+
+// A server that keeps as many bytes as it may still answers what it needs no body for.
+func TestABodyThatIsThrownAwayIsNotCounted(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	bodies := api.ServerLargeBodiesForTest(tour.Served)
+	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leave()
+	bodies.Wait, bodies.MostKept = time.Millisecond, 1
+	large := strings.Repeat(" ", 4*core.LargeBodyBytes)
+
+	t.Run("the rest of a body after its answer", func(t *testing.T) {
+		handler := api.ServerDrainBeforeAnswerForTest(tour.Served, tour.RequireMounted(t, http.MethodPost, "/issues"), func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+		})
+		answer, rest := httptest.NewRecorder(), strings.NewReader(large)
+		handler(answer, httptest.NewRequest(http.MethodPost, "/api/v2/issues", rest))
+		if answer.Code != http.StatusCreated || rest.Len() != 0 {
+			t.Errorf("answered %d %s with %d bytes unread, want the handler's 201 and none", answer.Code, answer.Body.String(), rest.Len())
+		}
+	})
+	t.Run("the repeat of a write that still runs", func(t *testing.T) {
+		const target = "/api/v1/issues"
+		key := uuid.NewString()
+		apitest.HoldKeyInFlight(t, tour.Database, "alice", key, target, "the digest of another request")
+		repeat := httptest.NewRequest(http.MethodPost, target, strings.NewReader(large))
+		repeat.Header.Set("Content-Type", "application/json")
+		repeat.Header.Set("X-Dispatch-User", "alice")
+		repeat.Header.Set(contracts.IdempotencyKeyHeader, key)
+		answer := tour.Serve(repeat)
+		if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused {
+			t.Errorf("answered %d %s, want 422 %s", answer.Code, answer.Body.String(), contracts.IdempotencyKeyReused)
+		}
+	})
+}
+
+// timedConnection answers a request whose body comes in parts of LargeBodyBytes, before each of which
+// the clock passes pause. Its reads end at their deadline, as a socket's do.
+type timedConnection struct {
+	*httptest.ResponseRecorder
+	clock    *clocktest.Fake
+	pause    time.Duration
+	parts    int
+	deadline time.Time
+}
+
+func (c *timedConnection) SetReadDeadline(at time.Time) error {
+	c.deadline = at
+	return nil
+}
+
+func (c *timedConnection) Read(p []byte) (int, error) {
+	if c.parts == 0 {
+		return 0, io.EOF
+	}
+	c.clock.Set(c.clock.Now().Add(c.pause))
+	if !c.deadline.IsZero() && c.deadline.Before(c.clock.Now()) {
+		return 0, os.ErrDeadlineExceeded
+	}
+	c.parts--
+	return copy(p, strings.Repeat(" ", core.LargeBodyBytes)), nil
+}
+
+func (c *timedConnection) Close() error { return nil }
+
+// lateClock makes each deadline of bodyDrainLimit end one second after it is set.
+type lateClock struct{ clock.Clock }
+
+func (c lateClock) Now() time.Time {
+	return c.Clock.Now().Add(time.Second - api.BodyDrainLimitForTest)
+}
+
+func TestALargeBodyEndsWhereItsClientStopsSending(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	bodies := api.ServerLargeBodiesForTest(tour.Served)
+	fake := clocktest.New(time.Now())
+	tour.Served.Deps.BodyDrainClock = fake
+	handler := api.ServerDrainBeforeAnswerForTest(tour.Served, tour.RequireMounted(t, http.MethodPost, "/issues"), func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.CopyBuffer(struct{ io.Writer }{io.Discard}, r.Body, make([]byte, core.LargeBodyBytes)); err == nil {
+			w.WriteHeader(http.StatusCreated)
+		}
+	})
+	for _, row := range []struct {
+		name  string
+		pause time.Duration
+		want  int
+	}{
+		{"a slow client that goes on", api.BodyDrainLimitForTest - time.Second, http.StatusCreated},
+		{"a client that stops", api.BodyDrainLimitForTest + time.Second, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			connection := &timedConnection{ResponseRecorder: httptest.NewRecorder(), clock: fake, pause: row.pause, parts: 10}
+			handler(connection, httptest.NewRequest(http.MethodPost, "/api/v2/issues", connection))
+			if connection.Code != row.want {
+				t.Errorf("answered %d %s, want %d", connection.Code, connection.Body.String(), row.want)
+			}
+			if row.want == http.StatusCreated && !connection.deadline.IsZero() {
+				t.Errorf("a body that is whole leaves the connection's read deadline at %s, want none: it would end the request", connection.deadline)
+			}
+			if row.want != http.StatusCreated {
+				if code, _ := testserver.RefusalOf(t, connection.ResponseRecorder); code != "REQUEST_BODIES_BUSY" {
+					t.Errorf("refused with %s, want REQUEST_BODIES_BUSY", code)
+				}
+			}
+			requireNoLargeBody(t, bodies)
+		})
+	}
+
+	t.Run("a client that stops on a real connection", func(t *testing.T) {
+		tour.Served.Deps.BodyDrainClock = lateClock{clock.Real()}
+		server := httptest.NewServer(handler)
+		testcleanup.Add(t, server.Close)
+		sent := bytes.Repeat([]byte(" "), core.LargeBodyBytes+1)
+		stopped := apitest.SendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, "/api/v2/issues", http.Header{}, 2*len(sent), sent)
+		if answer, body := stopped.Answer(); answer.StatusCode != http.StatusServiceUnavailable || apitest.RefusalCode(body) != "REQUEST_BODIES_BUSY" {
+			t.Errorf("answered %d %s, want 503 REQUEST_BODIES_BUSY", answer.StatusCode, body)
+		}
+		if !stopped.ClosedByServer() {
+			t.Error("the connection stays open behind a body that did not arrive")
+		}
+	})
+}
+
+func TestAClientThatDoesNotReadItsAnswerGivesItsLargeBodyBack(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	bodies := api.ServerLargeBodiesForTest(tour.Served)
+	tour.Served.Deps.BodyDrainClock = lateClock{clock.Real()}
+
+	ended := make(chan error, 1)
+	handler := api.ServerDrainBeforeAnswerForTest(tour.Served, tour.RequireMounted(t, http.MethodPost, "/issues"), func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.Copy(io.Discard, r.Body)
+		for part := make([]byte, core.MaxJSONRequestBytes); err == nil; {
+			_, err = w.Write(part)
+		}
+		ended <- err
+	})
+	answered := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(answered)
+		handler(w, r)
+	}))
+	testcleanup.Add(t, server.Close)
+	client, err := net.Dial("tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := fmt.Fprintf(client, "POST /api/v2/issues HTTP/1.1\r\nHost: dispatch\r\nContent-Length: %d\r\n\r\n%*s", core.LargeBodyBytes+1, core.LargeBodyBytes+1, " "); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the end of an answer that nobody reads", ended); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("the answer ended with %v, want %v", err, os.ErrDeadlineExceeded)
+	}
+	testwait.Receive(t, "the handler's end", answered)
+	requireNoLargeBody(t, bodies)
 }

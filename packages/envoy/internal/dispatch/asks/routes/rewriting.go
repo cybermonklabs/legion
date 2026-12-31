@@ -125,7 +125,7 @@ func (h *Routes) refuseBody(r *http.Request) error {
 		return apicode.Refuse(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one could not be read")
 	}
 	if len(body) > contracts.JSONRequestMaxBytes {
-		return apicode.Refuse(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one holds more than %d bytes", contracts.JSONRequestMaxBytes)
+		return apicode.Refuse(apicode.RequestTooLarge, "request body exceeds %d bytes", contracts.JSONRequestMaxBytes)
 	}
 	if body = bytes.TrimSpace(body); len(body) == 0 {
 		return nil
