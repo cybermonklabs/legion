@@ -913,6 +913,7 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 			hold: func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork {
 				t.Helper()
 				writeIssueClosed(t, service.store, "DOC-2", true)
+				time.Sleep(2 * time.Second)
 				for _, room := range rooms {
 					state := service.lockState(room)
 					state.settling++
