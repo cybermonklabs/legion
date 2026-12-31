@@ -60,7 +60,6 @@ import {
   itemsOf,
   LINKED_STEPS,
   literal,
-  mainOfThisRun,
   namedByR8,
   newestOf,
   nextFive,
@@ -117,10 +116,8 @@ const TOOLBAR_FROM = 1280;
 
 const COLD_LOAD_AT_MOST = 40;
 
-const thisMain = mainOfThisRun();
-
 function seeded(): Promise<DashboardSeed> {
-  return seedDashboard(thisMain());
+  return seedDashboard();
 }
 
 async function seededRounds(): Promise<{ readonly key: string; readonly rounds: RoundIds }> {

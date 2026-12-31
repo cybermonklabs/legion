@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -33,8 +34,8 @@ const (
 	newIssuePath   = "/api/v2/issues"
 )
 
-func fileIssueInput(words string, chip *api.GoingContextInputForTest) api.GoingRunInputForTest {
-	return api.GoingRunInputForTest{Words: words, Line: "file", Kind: "new_issue", Context: chip}
+func fileIssueInput(words string, chip *apiMoveGoing.GoingContextInputForTest) apiMoveGoing.GoingRunInputForTest {
+	return apiMoveGoing.GoingRunInputForTest{Words: words, Line: "file", Kind: "new_issue", Context: chip}
 }
 
 func fileIssueCall(t *testing.T, fields map[string]any) agentwire.PlanChange {
@@ -60,7 +61,7 @@ func TestTheBarFilesANewIssueAtOnceAndOffersUndo(t *testing.T) {
 	api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Label: "from-the-bar"})
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Picks: map[string]string{"parent:$0": page}}, newIssueWriter)
 
-	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Issue: page, Project: apitest.CommandWitnessProject}))
+	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Issue: page, Project: apitest.CommandWitnessProject}))
 	run := w.Reaches(t, path, "done")
 	made := w.Filed(t, newIssueTitle)
 	if run.Plan == nil || run.Plan.State != "done" || len(run.Plan.Rows) != 1 {
@@ -94,7 +95,7 @@ func TestAFiledIssueIsTopLevelWhenTheWordsSaySo(t *testing.T) {
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Picks: map[string]string{"parent:$0": "none"}}, newIssueWriter)
 
 	path := w.Ask(t, fileIssueInput(newIssueWords+", as its own issue",
-		&api.GoingContextInputForTest{Issue: page, Project: apitest.CommandWitnessProject}))
+		&apiMoveGoing.GoingContextInputForTest{Issue: page, Project: apitest.CommandWitnessProject}))
 	w.Reaches(t, path, "done")
 	if made := w.Filed(t, newIssueTitle); made.Parent != "" {
 		t.Fatalf("the filed issue hangs under %q, want no parent", made.Parent)
@@ -126,7 +127,7 @@ func TestTheSpecOfAFiledIssueIsLeftOutWhenItRunsLong(t *testing.T) {
 	long := strings.Repeat("a rota line. ", 120)
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, `{"title":"`+newIssueTitle+`","spec":"`+long+`"}`)
 
-	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	w.Reaches(t, path, "done")
 	made := w.Filed(t, newIssueTitle)
 	if spec := w.SpecOf(t, made.Key); strings.Contains(spec, "a rota line") {
@@ -147,7 +148,7 @@ func TestACreateThatCopiesAnIssueFailsItsRowAndNamesTheIssue(t *testing.T) {
 	before := w.Issues(t)
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
 
-	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	run := w.Ends(t, path)
 	if run.Plan == nil || len(run.Plan.Rows) != 1 {
 		t.Fatalf("the run's plan is %+v, want its one create", run.Plan)
@@ -169,7 +170,7 @@ func TestAFiledIssueTakesTheDeploymentsRouteAndNoMessage(t *testing.T) {
 	api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Label: "from-the-bar", Session: session})
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
 
-	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	w.Reaches(t, path, "done")
 	made := w.Filed(t, newIssueTitle)
 	if got, want := w.RouteOf(t, made.Key), "session:"+session; got != want {
@@ -195,7 +196,7 @@ func TestARefusedRouteLeavesTheIssueFiledWithANote(t *testing.T) {
 	api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Session: "the watch office"})
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
 
-	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	w.Reaches(t, path, "done")
 	made := w.Filed(t, newIssueTitle)
 	if route := w.RouteOf(t, made.Key); route != "" {
@@ -211,7 +212,7 @@ func TestTwoEntersFileOneIssue(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
-	input := fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject})
+	input := fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject})
 
 	first := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, input, "")
 	apitest.RequireCommandStatus(t, "the first Enter", first, http.StatusCreated)
@@ -237,7 +238,7 @@ func TestACreateWhoseAnswerWasLostAfterItsCommitStillNamesTheIssueItFiled(t *tes
 	})
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
 
-	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	run := w.Ends(t, path)
 	if lost.Load() < 1 {
 		t.Fatal("control: no answer of a create was lost")
@@ -260,7 +261,7 @@ func TestAFilingPlanIsApprovedAtStartWithNoReview(t *testing.T) {
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
 
-	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	w.Reaches(t, path, "done")
 	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 	var kind string
@@ -301,11 +302,11 @@ func TestAFilingRunWhoseWordsSplitAnIssueWaitsWithItsPlanAndFilesNothing(t *test
 		`{"title":"Split `+split+` into three issues","spec":"","issues":[{"title":"`+titles[0]+`"},{"title":"`+titles[1]+`"},{"title":"`+titles[2]+`"}]}`)
 
 	words := "Split " + split + " into three issues: “" + titles[0] + "”, “" + titles[1] + "”, and “" + titles[2] + "”."
-	path := w.Ask(t, fileIssueInput(words, &api.GoingContextInputForTest{Project: project}))
-	run := testwait.Until(t, "the run to wait or end", func() (api.GoingRunWithPlanForTest, bool) {
+	path := w.Ask(t, fileIssueInput(words, &apiMoveGoing.GoingContextInputForTest{Project: project}))
+	run := testwait.Until(t, "the run to wait or end", func() (apiMoveGoing.GoingRunWithPlanForTest, bool) {
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 		return run, run.State == "waiting" || run.State == "done" || run.State == "failed"
 	})
 	if run.State != "waiting" || run.Plan == nil || run.Plan.State != "waiting" || len(run.Plan.Rows) != len(titles) {
@@ -341,7 +342,7 @@ func TestAFilingRunApprovesAtOnceOnlyItsFirstPlainNewIssueAndEveryOtherPlanWaits
 	before := w.Issues(t)
 	var client *agentwire.Client
 	leases := 0
-	lease := func(input api.GoingRunInputForTest) agentwire.CallRequest {
+	lease := func(input apiMoveGoing.GoingRunInputForTest) agentwire.CallRequest {
 		t.Helper()
 		id := strings.TrimPrefix(w.Ask(t, input), apitest.CommandBarRuns+"/")
 		if leases++; client == nil {
@@ -355,8 +356,8 @@ func TestAFilingRunApprovesAtOnceOnlyItsFirstPlainNewIssueAndEveryOtherPlanWaits
 		}
 		return agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindPlan}
 	}
-	filing := func(words string) api.GoingRunInputForTest {
-		return fileIssueInput(words, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject})
+	filing := func(words string) apiMoveGoing.GoingRunInputForTest {
+		return fileIssueInput(words, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject})
 	}
 	waits := func(what string, request agentwire.CallRequest, proposal agentwire.PlanProposal) {
 		t.Helper()
@@ -403,7 +404,7 @@ func TestAFilingRunApprovesAtOnceOnlyItsFirstPlainNewIssueAndEveryOtherPlanWaits
 	}
 	waits("one new issue that the run did not read as File", lease(filing(newIssueWords+", read as do")),
 		agentwire.PlanProposal{Summary: "File one issue", Changes: []agentwire.PlanChange{fileIssueCall(t, wanted)}})
-	waits("one new issue filed from a run that is not a filing", lease(api.GoingRunInputForTest{Words: newIssueWords + ", as a change", Line: "do"}),
+	waits("one new issue filed from a run that is not a filing", lease(apiMoveGoing.GoingRunInputForTest{Words: newIssueWords + ", as a change", Line: "do"}),
 		agentwire.PlanProposal{Summary: "File one issue", Changes: []agentwire.PlanChange{fileIssueCall(t, wanted)}, Filed: true})
 	w.Unchanged(t, before)
 
@@ -452,7 +453,7 @@ func TestAFilingTriesItsCreateAndItsRouteAgainWhileDispatchFailsForATime(t *test
 	})
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
 
-	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	if run := w.Ends(t, path); run.State != "done" {
 		t.Fatalf("the run is %s %v, want it done", run.State, run.StopReason)
 	}
@@ -485,7 +486,7 @@ func TestARouteThatDispatchCannotStoreIsLeftOutOnTheLastTry(t *testing.T) {
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter,
 		func(agent *goingagent.Agent, _ *core.AgentListener) { agent.RowTime = time.Nanosecond })
 
-	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	if run := w.Ends(t, path); run.State != "done" {
 		t.Fatalf("the run is %s %v, want it done with the issue it filed", run.State, run.StopReason)
 	}
@@ -514,7 +515,7 @@ func TestAFilingFilesNothingOfARecordThePersonLosesWhileItIsWritten(t *testing.T
 	testserver.RunPlanner(t, w.Server)
 	before := w.Issues(t)
 
-	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
 	run := w.Ends(t, path)
 	want, _ := core.GoingEndReason(core.GoingGrantSourceLostForTest, "")
@@ -553,7 +554,7 @@ func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.
 		})
 	before := w.Issues(t)
 
-	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
 	run := w.Ends(t, path)
 	if !revoked.Load() {
@@ -587,7 +588,7 @@ func TestAFilingLeavesOutWhatNeitherTheWordsNorTheRecordsSay(t *testing.T) {
 	})
 	testserver.RunPlanner(t, w.Server)
 
-	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	w.Ends(t, path)
 	made := w.Filed(t, newIssueTitle)
 	if spec := w.SpecOf(t, made.Key); spec != "" {
@@ -597,7 +598,7 @@ func TestAFilingLeavesOutWhatNeitherTheWordsNorTheRecordsSay(t *testing.T) {
 		t.Fatalf("the run's notes are %q, want the spec left out", notes)
 	}
 	before := w.Issues(t)
-	asked := w.Ask(t, fileIssueInput("the lost rota", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+	asked := w.Ask(t, fileIssueInput("the lost rota", &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	w.Ends(t, asked)
 	if got, want := w.Replies(t, asked), "What should the title of the new issue be?"; got != want {
 		t.Fatalf("reply = %q, want %q", got, want)

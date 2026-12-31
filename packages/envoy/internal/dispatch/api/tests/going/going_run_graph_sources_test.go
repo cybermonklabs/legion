@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
@@ -59,7 +60,7 @@ func TestAnAnswerMadeFromALensIsKeptWhileItsReaderSeesTheLensAndItsAuthor(t *tes
 				"on": "dispatch://" + spec.Key + "/spec", "kind": "trade-off", "verdict": "Keep one quay.", "findings": []string{"A second quay doubles the cost."},
 			}, "")
 			apitest.RequireCommandStatus(t, "invoke a lens on the spec", invoked, http.StatusCreated)
-			lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked)
+			lens := apitest.DecodeBody[apiissues.LensInvokedForTest](t, invoked)
 			if tc.author == graphSourcesCarol {
 				testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), graphSourcesCarol, "restricted", "HARBOUR")
 			}

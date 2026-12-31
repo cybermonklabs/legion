@@ -11,16 +11,16 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
 func workerRead(t *testing.T, w testserver.CommandWitness, says, words string, saved bool, between func(), paths ...string) (string, []string) {
 	t.Helper()
 	ctx := t.Context()
-	path := w.Ask(t, api.GoingRunInputForTest{Words: says, Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: says, Line: "do"})
 	client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
 	var steps []agentwire.StepRequest
 	var answers []string
@@ -182,7 +182,7 @@ func TestASecondWorkerOfARunKeepsWhatTheFirstOneRead(t *testing.T) {
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	private := w.VaultIssue(t)
 	apitest.SeedExec(t, w.Db, "title the vault work", `update issues set title = $2 where key = $1`, private, title)
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "what is the vault work", Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "what is the vault work", Line: "do"})
 	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 	client, lease := testserver.E4Lease(t, w.Server, id)
 	arguments := apitest.ReadCall(t, "/api/v2/issues/"+private)
@@ -240,7 +240,7 @@ func TestAWorkersReadIsNotAnsweredWhenItsRecordCannotBeKept(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "what is the ferry work", Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "what is the ferry work", Line: "do"})
 	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 	client, lease := testserver.E4Lease(t, w.Server, id)
 	call := agentwire.CallRequest{Run: id, LeaseToken: lease.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch,

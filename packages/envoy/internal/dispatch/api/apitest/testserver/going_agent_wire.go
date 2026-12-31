@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 )
@@ -55,7 +56,7 @@ func (l listenerWire) End(ctx context.Context, request agentwire.EndRequest) err
 func AgentOf(s *api.ServerForTest, ctx context.Context) (*goingagent.Agent, *core.AgentListener) {
 	ctx, cancel := context.WithCancel(ctx)
 	listener := api.NewAgentListenerForTest(api.AgentListenerFieldsForTest{S: s, Ctx: ctx, Cancel: cancel, Closed: make(chan struct{}),
-		Slots: make(chan struct{}, core.GoingCallSlots), Plans: true, DecisionTime: api.GoingPlannerDecisionTimeForTest})
+		Slots: make(chan struct{}, core.GoingCallSlots), Plans: true, DecisionTime: apiMoveGoing.GoingPlannerDecisionTimeForTest})
 	core.AgentListenerLeaseSlotsForTest(listener).Store(goingagent.RunSlots)
 	agent := &goingagent.Agent{Wire: listenerWire{a: listener}, Log: api.ServerLogForTest(s), Instance: "planner", Catalogue: &s.GoingAPI}
 	agent.Writer, agent.Proser = depsWriter{s}, depsProser{s}

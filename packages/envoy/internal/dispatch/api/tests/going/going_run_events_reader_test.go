@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -58,7 +59,7 @@ func TestAReplayOfARunNamesNoIssueThatItsReaderMayNotSee(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
 	token := w.FerryToken(t)
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 	w.Tell(t, path, calledFrame(t, "Read "+issue), calledFrame(t, "Read "+private), calledFrame(t, "Checked 2 issues in VAULT"),
 		calledFrame(t, "Read the sub-issues of "+issue), replyFrame(t, "I found nothing to change on "+private+". What should be different?"))
 	w.Stop(t, path)
@@ -85,7 +86,7 @@ func TestAnOpenStreamNamesNoIssueOfAProjectThatItsReaderLost(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 	told := w.OpenEvents(t, path, "")
 	next := func(want string) {
 		t.Helper()
@@ -113,7 +114,7 @@ func TestAnOpenStreamEndsWhenItsReadersCredentialEnds(t *testing.T) {
 			res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "reader"}, "")
 			apitest.RequireCommandStatus(t, "mint a token", res, http.StatusCreated)
 			minted := apitest.DecodeBody[apitest.AgentTokenResponse](t, res)
-			path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 			token := ""
 			if tc.token {
 				token = minted.Token
@@ -160,7 +161,7 @@ func TestAReplayJudgesABatchOfEventsInTheSameStatementsHoweverManyItHolds(t *tes
 	}
 	cost := func(events int) int {
 		t.Helper()
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 		var frames []goingrun.Frame
 		for n := range events {
 			frames = append(frames, calledFrame(t, "Read "+apitest.CommandWitnessProject+"-"+strconv.Itoa(n+1)))
@@ -195,7 +196,7 @@ func TestAKeyThatThePersonTypedReleasesNoOtherWords(t *testing.T) {
 		unfound + " It was Vault work.",
 		unfound,
 	} {
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "read " + strings.ToLower(private) + " in VAULT", Line: "do"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "read " + strings.ToLower(private) + " in VAULT", Line: "do"})
 		w.Tell(t, path, replyFrame(t, reply))
 		w.Stop(t, path)
 		paths[reply] = path
@@ -214,7 +215,7 @@ func TestAKeyThatThePersonTypedReleasesNoOtherWords(t *testing.T) {
 				res = apitest.AgentRequest(t, handler, http.MethodGet, path, nil, token)
 			}
 			apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-			if got := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res).Reply; got != want {
+			if got := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res).Reply; got != want {
 				t.Errorf("%s reads the reply %q, want %q", reader, got, want)
 			}
 			told := replayEvents(t, handler, path, token, "")
@@ -255,7 +256,7 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
 	token := w.FerryToken(t)
 	hidden, open := "CALL_FAILED: could not read "+private, "CALL_FAILED: could not read "+issue
-	paths := map[string]string{hidden: w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})}
+	paths := map[string]string{hidden: w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})}
 	client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(paths[hidden], apitest.CommandBarRuns+"/"))
 	end := func(run, lease, reason string) {
 		t.Helper()
@@ -270,7 +271,7 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 			where run_id = $1::uuid and name = 'end'`, run, reason)
 	}
 	end(lease.Run, lease.LeaseToken, hidden)
-	paths[open] = w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+	paths[open] = w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "e4-plan-store"})
 	if err != nil || claim.Run == nil {
 		t.Fatalf("claim the second run: %+v, %v", claim, err)
@@ -286,7 +287,7 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 			res = apitest.AgentRequest(t, handler, http.MethodGet, paths[reason], nil, token)
 		}
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 		if run.State != "failed" || run.StopReason == nil || *run.StopReason != unknownEndWords || strings.Contains(res.Body.String(), reason) {
 			t.Errorf("%s reads a run that ended with %q as %s, want failed with the reason %q", reader, reason, res.Body, unknownEndWords)
 		}
@@ -441,7 +442,7 @@ func TestThePlanOfARunNamesNoIssueInItsOwnRowsThatItsReaderLost(t *testing.T) {
 	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 	apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
 	body := res.Body.String()
-	if run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res); run.Plan != nil || strings.Contains(body, private) {
+	if run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res); run.Plan != nil || strings.Contains(body, private) {
 		t.Errorf("after alice lost VAULT the run reads %s, want it without the plan", body)
 	}
 }
@@ -524,7 +525,7 @@ func TestTheEndOfARunTellsItsReaderOnlyWordsDispatchWrote(t *testing.T) {
 		{told, unknownEndWords},
 		{apicode.AgentCallFailed.FrameName(), "CALL_FAILED: the agent could not finish this run"},
 	} {
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 		client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
 		if err := client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken,
 			State: agentwire.StateFailed, Reason: row.reason}); err != nil {
@@ -533,7 +534,7 @@ func TestTheEndOfARunTellsItsReaderOnlyWordsDispatchWrote(t *testing.T) {
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the ended run", res, http.StatusOK)
 		body := res.Body.String()
-		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 		events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n")
 		if run.State != "failed" || run.StopReason == nil || *run.StopReason != row.want || !strings.Contains(events, "end ") {
 			t.Errorf("after an end with the reason %q the run reads %s and replays %q, want it failed with the reason %q",
@@ -549,7 +550,7 @@ func TestTheEndOfARunTakesNoReasonThatNamesAProjectInTheWorkersWords(t *testing.
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	private := w.VaultIssue(t)
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 	client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
 	const told = "CALL_FAILED: could not read vault"
 	if err := client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken,
@@ -560,7 +561,7 @@ func TestTheEndOfARunTakesNoReasonThatNamesAProjectInTheWorkersWords(t *testing.
 	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 	apitest.RequireCommandStatus(t, "read the ended run", res, http.StatusOK)
 	body := res.Body.String()
-	run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+	run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 	events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n")
 	if run.State != "failed" || run.StopReason == nil || *run.StopReason != unknownEndWords {
 		t.Errorf("the run reads %s, want it failed with the reason %q", body, unknownEndWords)
@@ -574,7 +575,7 @@ func TestAnEventOfARunCarriesOnlyANameDispatchKnows(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	private := w.VaultIssue(t)
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 	client, lease := testserver.E4Lease(t, w.Server, id)
 	working := apitest.CommandJSON(t, map[string]string{"state": "working"})
@@ -617,7 +618,7 @@ func TestTheWordsOfARunReachOnlyAReaderWhoStillSeesWhatTheRunRead(t *testing.T) 
 	}
 	hidden, visible := read(private), read(issue)
 	replied := func(result, reply string) string {
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 		client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
 		w.ReadThrough(t, path, result)
 		if _, err := client.Frames(t.Context(), agentwire.FramesRequest{Run: lease.Run, LeaseToken: lease.LeaseToken,
@@ -713,7 +714,7 @@ func TestARepeatedStopOfARunNamesNoIssueThatItsReaderLost(t *testing.T) {
 	if now := recipients(again); now != kept {
 		t.Errorf("after alice lost VAULT the same stop answers write_recipients %s, want %s as the first answer had them", now, kept)
 	}
-	if run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, again); run.State != "stopped" || run.Plan != nil {
+	if run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, again); run.State != "stopped" || run.Plan != nil {
 		t.Errorf("after alice lost VAULT the same stop answers %s, want the stopped run without its plan", again.Body)
 	}
 }
@@ -727,7 +728,7 @@ func TestAStopReasonThatDispatchDidNotWriteReachesNoReader(t *testing.T) {
 		{"CALL_FAILED: approved changes 1, 2 and 3 were not made", "CALL_FAILED: approved changes 1, 2 and 3 were not made"},
 		{"STOPPED: its person stopped it", "STOPPED: its person stopped it"},
 	} {
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 		client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
 		if err := client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, State: agentwire.StateFailed}); err != nil {
 			t.Fatal(err)
@@ -737,7 +738,7 @@ func TestAStopReasonThatDispatchDidNotWriteReachesNoReader(t *testing.T) {
 			where run_id = $1::uuid and name = 'end'`, lease.Run, row.stored)
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the ended run", res, http.StatusOK)
-		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 		events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n")
 		if run.StopReason == nil || *run.StopReason != row.want || !strings.Contains(events, strconv.Quote(row.want)) {
 			t.Errorf("with the stored reason %q the run reads %s and replays %q, want the reason %q in both", row.stored, res.Body, events, row.want)
@@ -761,7 +762,7 @@ func TestAFailedRunsReasonCarriesNoWordsFromWhatTheRunRead(t *testing.T) {
 	}
 	paths := map[string]string{}
 	for _, kept := range []string{"the agent's end", "an earlier build's stored reason"} {
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "why did the planner fail", Line: "do"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "why did the planner fail", Line: "do"})
 		client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
 		w.ReadThrough(t, path, source.Body.String())
 		if err := client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, State: agentwire.StateFailed, Reason: reason}); err != nil {
@@ -778,7 +779,7 @@ func TestAFailedRunsReasonCarriesNoWordsFromWhatTheRunRead(t *testing.T) {
 		for kept, path := range paths {
 			res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 			apitest.RequireCommandStatus(t, "read the failed run", res, http.StatusOK)
-			run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+			run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res)
 			events := strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n")
 			if run.State != agentwire.StateFailed || run.StopReason == nil || *run.StopReason != unknownEndWords || !strings.Contains(events, unknownEndWords) {
 				t.Errorf("%s, with %s, the run reads %s and replays %q, want it failed with %q in both", when, kept, res.Body, events, unknownEndWords)

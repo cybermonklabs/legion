@@ -54,6 +54,39 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 	return b, nil
 }
 
+func (s *Server) ReleasedGoingPlan(ctx context.Context, caller model.Actor, plan *goingplan.Plan) (*goingplan.Plan, error) {
+	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
+	if err == nil {
+		err = reader.Release(ctx, plan)
+	}
+	if err == nil {
+		err = reader.TellForAPI(ctx, plan)
+	}
+	var refused goingplan.Refusal
+	switch {
+	case errors.As(err, &refused):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	return plan, nil
+}
+
+func (s *Server) RefusedGoingPlans(ctx context.Context, caller model.Actor, runs []string) (map[string]bool, error) {
+	refused := make(map[string]bool, len(runs))
+	for _, run := range runs {
+		plan, err := goingplan.PlanOf(ctx, s.Deps.Store.Pool, run, model.CanonicalLogin(caller.ID))
+		if err == nil && plan != nil {
+			plan, err = s.ReleasedGoingPlan(ctx, caller, plan)
+		}
+		if err != nil {
+			return nil, err
+		}
+		refused[run] = plan == nil
+	}
+	return refused, nil
+}
+
 func (b *PlanBackend) Get(ctx context.Context, target string) (int, json.RawMessage, string, error) {
 	answer := b.server.ServeAgentRead(ctx, ResolvedCaller{Actor: b.person, Human: b.person.Credential == PersonCredential}, target)
 	if answer.Cut {

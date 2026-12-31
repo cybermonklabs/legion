@@ -5,13 +5,14 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 func registerGoingRunEvents(s *server, deps core.Deps) {
 	s.GoingRunEvents = deps.GoingRunEvents
 	if s.GoingRunEvents == nil {
-		s.GoingRunEvents = NewGoingRunEventSignal()
+		s.GoingRunEvents = apigoing.NewGoingRunEventSignal()
 	}
 }
 

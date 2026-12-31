@@ -1,9 +1,9 @@
 """dispatch_log_line over the lines Dispatch has written: testdata/dispatch-log/text.stderr and
-head.stderr, the stderr of two local starts of Dispatch (one through slog's text handler and one
-through logging.NewCloudHandler), and slog-json.stderr (text.stderr's two access lines and
-head.stderr's dev sign-in warning, each line's record written through slog.NewJSONHandler;
-lib/dispatch-log-line.test.ts reads all three and says how). The near misses are those
-lib/dispatch-log-line.test.ts holds both TypeScript readers to."""
+head.stderr, the stderr of two local starts of Dispatch (the slog text lines of an older build, and
+the lines of a build that logs through logging.NewCloudHandler), slog-json.stderr
+(text.stderr's two access lines and head.stderr's dev sign-in warning, each line's record written
+through slog.NewJSONHandler; lib/dispatch-log-line.test.ts reads all three and says how). The near
+misses are those lib/dispatch-log-line.test.ts holds both TypeScript readers to."""
 
 import json
 import pathlib
@@ -77,9 +77,12 @@ class LineFieldsTest(unittest.TestCase):
             self.assertIsNotNone(fields, line)
             self.assertIsInstance(fields["message"], str, line)
             self.assertIn(fields["severity"], ("DEBUG", "INFO", "WARNING", "ERROR"), line)
-            self.assertEqual(json_line_fields(line), fields, line)
+
+    def test_json_line_fields_reads_the_cloud_form_alone(self):
         for line in HEAD:
             self.assertEqual(json_line_fields(line), json.loads(line), line)
+        for line in TEXT + SLOG_JSON:
+            self.assertIsNone(json_line_fields(line), line)
 
     def test_the_access_lines_of_each_form_read_alike(self):
         expected = [
@@ -94,12 +97,12 @@ class LineFieldsTest(unittest.TestCase):
         # slog-json.stderr's first line is text.stderr's results line through slog's JSON handler,
         # and its last head.stderr's dev sign-in warning, slog's WARN read as WARNING.
         (text_results,) = [line for line in TEXT if "route=/api/v1/issues/{key}/results" in line]
-        results = json_line_fields(SLOG_JSON[0])
-        self.assertEqual({key: str(value) for key, value in results.items()}, json_line_fields(text_results))
+        results = line_fields(SLOG_JSON[0])
+        self.assertEqual({key: str(value) for key, value in results.items()}, line_fields(text_results))
         self.assertEqual(results["status"], 404)
         (cloud_sign_in,) = [line for line in HEAD if "dev sign-in" in line]
-        self.assertEqual(json_line_fields(SLOG_JSON[2])["severity"], "WARNING")
-        self.assertEqual(json_line_fields(SLOG_JSON[2]), json_line_fields(cloud_sign_in))
+        self.assertEqual(line_fields(SLOG_JSON[2])["severity"], "WARNING")
+        self.assertEqual(line_fields(SLOG_JSON[2]), line_fields(cloud_sign_in))
 
     def test_a_text_line_names_its_message_and_level_as_cloud_logging_does(self):
         fields = line_fields('time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\" word msg=other path=/inside" path="/x path=/nested msg=ignored"')

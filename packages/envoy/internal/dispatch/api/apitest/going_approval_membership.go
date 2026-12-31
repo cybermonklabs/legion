@@ -3,11 +3,28 @@
 package apitest
 
 import (
+	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
+
+type RestingFault struct {
+	FailingStatement
+	Armed atomic.Bool
+	Once  bool
+}
+
+func (f *RestingFault) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !f.Armed.Load() || f.Once && f.Failed.Load() > 0 {
+		return ctx
+	}
+	return f.FailingStatement.TraceQueryStart(ctx, conn, data)
+}
 
 var (
 	signInPoolKeyOnce sync.Once

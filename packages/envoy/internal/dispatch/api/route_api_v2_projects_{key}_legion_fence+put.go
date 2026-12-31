@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Caller: core.CallerRule{Kind: core.CallerFenceRaiserForAPI},
+		Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Caller: core.CallerRule{Kind: core.CallerFenceRaiserForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Raise the Legion fence of the project its path names to the body's {epoch}, a whole number from 1 " +
 			"(400 FENCE_INPUT otherwise): a new leader of the project's Legion daemon raises it to its own epoch before " +

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -67,7 +68,7 @@ func TestAnApprovalFromAnotherSignInMovesTheRunToItAndWritesItsRowsOnceAsThePers
 			name: "the agent token that started the run is revoked",
 			start: func(t *testing.T, w testserver.CommandWitness, words string) string {
 				token := testserver.PersonalTokenOwnedBy(t, w.Db, apitest.CommandWitnessAlice, model.ScopePerson)
-				started := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words}, token)
+				started := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words}, token)
 				apitest.RequireCommandStatus(t, "start the run with alice's agent token", started, http.StatusCreated)
 				return apitest.DecodeBody[struct{ ID string }](t, started).ID
 			},
@@ -83,7 +84,7 @@ func TestAnApprovalFromAnotherSignInMovesTheRunToItAndWritesItsRowsOnceAsThePers
 		{
 			name: "the sign-in that started the run signed out",
 			start: func(t *testing.T, w testserver.CommandWitness, words string) string {
-				started := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words}, "")
+				started := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words}, "")
 				apitest.RequireCommandStatus(t, "start the run with alice's sign-in", started, http.StatusCreated)
 				return apitest.DecodeBody[struct{ ID string }](t, started).ID
 			},
@@ -186,7 +187,7 @@ func TestAnApprovalFromAnEndedSignInARemovedMemberOrAnAgentTokenOfThePersonLeave
 			w := testserver.NewCommandWitness(t)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 			token := testserver.PersonalTokenOwnedBy(t, w.Db, apitest.CommandWitnessAlice, model.ScopePerson)
-			started := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "rename " + issue}, token)
+			started := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "rename " + issue}, token)
 			apitest.RequireCommandStatus(t, "start the run with alice's agent token", started, http.StatusCreated)
 			id := apitest.DecodeBody[struct{ ID string }](t, started).ID
 			path := apitest.CommandBarRuns + "/" + id
@@ -228,7 +229,7 @@ func TestAPlanApprovedWhileThePlannerIsOffWaitsQueuedAndIsCarriedOutOnceThePlann
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
-	started := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "rename " + issue}, "")
+	started := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "rename " + issue}, "")
 	apitest.RequireCommandStatus(t, "start the run", started, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, started).ID
 	path := apitest.CommandBarRuns + "/" + id

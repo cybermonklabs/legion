@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -83,20 +84,20 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	author, other := apitest.GoingAsker.ID, "bob"
 	issue := testserver.CreateTestIssue(t, routes.Handler, "HOUR", "The issue a run writes on")
 
-	record := func(words string) api.GoingRequestForTest {
+	record := func(words string) apiMoveGoing.GoingRequestForTest {
 		t.Helper()
 		run, err := api.ServerRecordGoingRequestForTest(rig.Server, ctx, apitest.GoingAsker, "", words)
 		if err != nil {
 			t.Fatalf("record the run asking %q: %v", words, err)
 		}
-		if _, err := api.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("Half an ")); err != nil {
+		if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, pool, run.ID, going.Text("Half an ")); err != nil {
 			t.Fatalf("append the frame of run %s: %v", run.ID, err)
 		}
 		return run
 	}
-	dateBack := func(run api.GoingRequestForTest, by time.Duration) {
+	dateBack := func(run apiMoveGoing.GoingRequestForTest, by time.Duration) {
 		t.Helper()
-		rig.Age(t, run.ID, by, by-api.GoingRunLeaseForTest)
+		rig.Age(t, run.ID, by, by-apiMoveGoing.GoingRunLeaseForTest)
 		if _, err := pool.Exec(ctx, `update graph_nodes set made_at = now() - $3::interval where kind = $1 and id = $2`,
 			graphstore.KindInteraction, run.ID, by.String()); err != nil {
 			t.Fatalf("date the node of run %s back %v: %v", run.ID, by, err)
@@ -139,7 +140,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	dateBack(rowless, time.Hour+time.Minute)
 	working := record("asked an hour and a minute ago, and still working")
 	dateBack(working, time.Hour+time.Minute)
-	rig.Age(t, working.ID, time.Hour+time.Minute, -api.GoingRunLeaseForTest)
+	rig.Age(t, working.ID, time.Hour+time.Minute, -apiMoveGoing.GoingRunLeaseForTest)
 	if _, err := pool.Exec(ctx, `delete from going_requests where id = $1::uuid`, rowless.ID); err != nil {
 		t.Fatalf("delete the rows of run %s as a process of the release before does: %v", rowless.ID, err)
 	}
@@ -147,7 +148,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	asked := time.Now().Add(-time.Hour - time.Minute).UTC()
 	later := graphstore.Interaction{
 		ID: uuid.NewString(), Author: apitest.GoingAsker.Recorded(), Words: "a History turn of a later release",
-		At: asked, EndsAt: asked.Add(api.GoingRunLeaseForTest),
+		At: asked, EndsAt: asked.Add(apiMoveGoing.GoingRunLeaseForTest),
 	}
 	nodes, tuples := graphstore.InteractionFacts(later)
 	attributes := nodes[0].Attributes.(graphstore.InteractionAttributes)
@@ -169,7 +170,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		t.Fatalf("commit the later release's interaction node %s: %v", later.ID, err)
 	}
 
-	for _, run := range []api.GoingRequestForTest{gone, live, rowless} {
+	for _, run := range []apiMoveGoing.GoingRequestForTest{gone, live, rowless} {
 		requireRunSource(t, rig.Database, run.ID, "before the sweep")
 		if address := apitest.ReferencesAt(t, routes.Handler, "from", interactionRef(run.ID), author).Code; address != http.StatusOK {
 			t.Fatalf("before the sweep, run %s's address answers its author %d, want it read", run.ID, address)
@@ -186,7 +187,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		t.Fatalf("before the sweep, run %s holds the frame values %+v, want its own one", gone.ID, ownFrame)
 	}
 
-	if err := api.SweepGoingRequestsForTest(ctx, pool, nil); err != nil {
+	if err := apiMoveGoing.SweepGoingRequestsForTest(ctx, pool, nil); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	if requests, events := runRows(t, rig.Database, working.ID); requests != 1 || events != 1 {
@@ -314,15 +315,15 @@ func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	defer connection.Release()
 	keys := explaintest.NewIndexKeys(rig.Database.Pool)
 	hour := contracts.GoingRequestTTL.Seconds()
-	literals := []string{fmt.Sprint(hour), fmt.Sprint(api.GoingGoneBatchForTest), "null"}
+	literals := []string{fmt.Sprint(hour), fmt.Sprint(apiMoveGoing.GoingGoneBatchForTest), "null"}
 	for _, read := range []struct {
 		name, prepared, statement string
 		keyed                     bool
 	}{
-		{"the read of the runs past the hour", "going_runs_past_the_hour", api.GoingRunsPastTheHourForTest, false},
-		{"the read of the runs whose row is gone", "going_rowless_runs", api.GoingRowlessRunsForTest, true},
+		{"the read of the runs past the hour", "going_runs_past_the_hour", apiMoveGoing.GoingRunsPastTheHourForTest, false},
+		{"the read of the runs whose row is gone", "going_rowless_runs", apiMoveGoing.GoingRowlessRunsForTest, true},
 	} {
-		custom := apitest.PlanWithoutSeqScans(t, rig.Database, read.statement, hour, api.GoingGoneBatchForTest, nil)
+		custom := apitest.PlanWithoutSeqScans(t, rig.Database, read.statement, hour, apiMoveGoing.GoingGoneBatchForTest, nil)
 		generic := explaintest.GenericPlan(t, ctx, connection, read.prepared, read.statement,
 			[]string{"double precision", "bigint", "timestamptz"}, literals, "set local enable_seqscan = off")
 		for _, planned := range []struct {

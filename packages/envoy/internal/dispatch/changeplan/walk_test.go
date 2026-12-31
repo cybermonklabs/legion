@@ -1,6 +1,7 @@
 package changeplan_test
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -142,4 +143,44 @@ func cmpOr(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func TestNoWriteIsPlannedAsATrialOfItsChange(t *testing.T) {
+	t.Parallel()
+	catalogue := realCatalogue(t)
+	walked := 0
+	for _, operation := range writesWalked(t) {
+		if !carries(catalogue, operation, goingapi.TrialMember) {
+			continue
+		}
+		walked++
+		if word := operation.Words[goingapi.TrialMember]; word != "" {
+			t.Errorf("%s gives %s the words %q, so its row could offer a trial only", operation.Name, goingapi.TrialMember, word)
+		}
+		if slices.Contains(changeplan.FieldsForTest(catalogue, operation), goingapi.TrialMember) {
+			t.Errorf("%s: the filler fills %s, so an approved row could write nothing", operation.Name, goingapi.TrialMember)
+		}
+		if slices.Contains(argumentNames(changeplan.QuestionsForTest(catalogue, operation)), goingapi.TrialMember) {
+			t.Errorf("%s asks the person for %s", operation.Name, goingapi.TrialMember)
+		}
+	}
+	if walked == 0 {
+		t.Fatalf("the walk found no write that carries %s, so it checked nothing", goingapi.TrialMember)
+	}
+	t.Logf("%d writes that carry %s walked", walked, goingapi.TrialMember)
+}
+
+func carries(catalogue goingapi.Catalogue, operation goingapi.Operation, member string) bool {
+	for _, parameter := range operation.Query {
+		if parameter.Name == member {
+			return true
+		}
+	}
+	var schema map[string]any
+	if len(operation.Body) == 0 || json.Unmarshal(operation.Body, &schema) != nil {
+		return false
+	}
+	properties, _ := catalogue.Schema(schema)["properties"].(map[string]any)
+	_, held := properties[member]
+	return held
 }

@@ -11,8 +11,8 @@ An index an operator built by hand is not owed where the catalog reads it as bui
 A marked build whose version is not recorded is not owed.
 
 **The job holds a key of its own and builds one index at a time, on one session.**
-`api.RunOwedIndexBuild` runs as the `owed index build` job of a process whose roles include `worker` (`jobs` in `cmd/dispatch/roles.go`), which every process is where no roles are set.
-It starts once the process serves, never before, so it holds neither the boot nor readiness, and runs a round each minute (`api.OwedIndexBuildRetry`) until the process stops.
+`platform.RunOwedIndexBuild` runs as the `owed index build` job of a process whose roles include `worker` (`jobs` in `cmd/dispatch/roles.go`), which every process is where no roles are set.
+It starts once the process serves, never before, so it holds neither the boot nor readiness, and runs a round each minute (`platform.OwedIndexBuildRetry`) until the process stops.
 Each round calls `Store.BuildOwedIndexes`, which answers at once, taking no key, where nothing is owed.
 Otherwise it tries `store.OwedIndexLockKey` once, session-level, on one connection of the background index builds' pool (`Pool.IndexBuilds`), and builds nothing where another session holds it (`store.ErrOwedIndexBuildHeld`); it never waits for the key.
 That pool holds `store.IndexBuildConnections` connections, two for each of the job, the search index build and the meaning-vector index build: each build's session and the lock watch that reads what that session waits for.
@@ -67,8 +67,8 @@ Any other failure, a lock timeout, a cancel and a broken connection among them, 
 The job knows an index by its schema and its name held apart (`store.IndexName`), so no quoted name that holds a dot stands for another.
 
 **Every process reports an index owed too long.**
-`api.RunIndexBuildOverdueCheck`, the `index build overdue check` job of every role, reads `Store.OwedIndexes` and `Store.DeclaredIndexes` as the process starts and then once an hour (`api.IndexBuildOverdueEvery`), in every process, whether or not it runs the job.
-At each read it writes `dispatch: an index build is overdue` at ERROR (`index`, `table`, `owed_since`, `building`) once for each index owed for more than six hours (`api.IndexBuildOverdueAfter`), one line where both reads hold the index.
+`platform.RunIndexBuildOverdueCheck`, the `index build overdue check` job of every role, reads `Store.OwedIndexes` and `Store.DeclaredIndexes` as the process starts and then once an hour (`platform.IndexBuildOverdueEvery`), in every process, whether or not it runs the job.
+At each read it writes `dispatch: an index build is overdue` at ERROR (`index`, `table`, `owed_since`, `building`) once for each index owed for more than six hours (`platform.IndexBuildOverdueAfter`), one line where both reads hold the index.
 A read that fails logs `dispatch: reading the owed index builds failed` at ERROR, and the other read's lines are still written.
 The failed and overdue lines are the contract with the deployment's two alert policies, which select a line by its level and its message alone, so their words, fields and rate change only with those policies.
 

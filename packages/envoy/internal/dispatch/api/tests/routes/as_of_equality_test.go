@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -473,7 +474,7 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 			t.Fatalf("answers as of the cut: status=%d body=%s", response.Code, response.Body.String())
 		}
 		since, ids := listed(t, response)
-		if want := cut.Time().Add(-api.SessionAnswersWindowForTest); !since.Equal(want) {
+		if want := cut.Time().Add(-conversations.SessionAnswersWindowForTest); !since.Equal(want) {
 			t.Errorf("since = %s, want the cut less 72 hours, %s", since.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
 		}
 		if !slices.Equal(ids, []string{before}) {
@@ -481,7 +482,7 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 		}
 	})
 	t.Run("a since a week before the cut", func(t *testing.T) {
-		week := cut.Time().Add(-api.SessionAnswersOldestForTest)
+		week := cut.Time().Add(-conversations.SessionAnswersOldestForTest)
 		taken := read(t, answers+"?"+url.Values{"since": {week.Add(time.Second).Format(time.RFC3339Nano)}}.Encode())
 		if taken.Code != http.StatusOK {
 			t.Errorf("a since a second inside the week before the cut: status=%d body=%s, want 200: the week counts back from the cut",
