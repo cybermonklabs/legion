@@ -540,7 +540,7 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		t.Helper()
 		return botPostLooking(t, 1)
 	}
-	gitHubWith := func(t *testing.T, subscriptions bool, allow []proxyrules.Allow, path, body string, status, seen int, account string, accounts ...string) bufferedCall {
+	gitHub := func(t *testing.T, subscriptions bool, path, body string, status, seen int, account string, accounts ...string) bufferedCall {
 		t.Helper()
 		fake := fakeClock()
 		grants := newFakeGrants()
@@ -550,9 +550,7 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		}
 		stand := routedStand()
 		stand.DistinctTokens = true
-		app := appGrant(routedApp, accounts...)
-		app.allow = allow
-		rr := newRoutedRigWith(t, grants, o, stand, app)
+		rr := newRoutedRigWith(t, grants, o, stand, appGrant(routedApp, accounts...))
 		values, _, err := grants.AirlockValues(t.Context(), testGrantID)
 		if err != nil {
 			t.Fatal(err)
@@ -587,10 +585,6 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 				}
 			},
 		}
-	}
-	gitHub := func(t *testing.T, subscriptions bool, path, body string, status, seen int, account string, accounts ...string) bufferedCall {
-		t.Helper()
-		return gitHubWith(t, subscriptions, nil, path, body, status, seen, account, accounts...)
 	}
 	gitHubByID := func(t *testing.T) bufferedCall {
 		t.Helper()
