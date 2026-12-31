@@ -1078,7 +1078,7 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 func relaunchCalls(roles int) int { return relaunchPodCalls + relaunchRoleCalls*roles }
 
 const (
-	relaunchPodCalls     = 36 + cacheEnsureCalls
+	relaunchPodCalls     = 38 + cacheEnsureCalls
 	relaunchRoleCalls    = 9
 	cacheEnsureCalls     = 15
 	launchWriteBackTries = 2
