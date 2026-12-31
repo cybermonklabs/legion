@@ -192,6 +192,12 @@ func TestARunningTaskContinuesThroughALaterSpecDraftAndApproval(t *testing.T) {
 	if len(reviews) != 1 || reviews[0].Version != 1 || reviews[0].State != "approved" {
 		t.Fatalf("the later draft must remain unapproved while the first approval stands: %+v", reviews)
 	}
+	if running.saved.ProcessLocator == nil {
+		t.Fatal("plant requires the original worker's process locator")
+	}
+	if err := r.rt.Stop(t.Context(), *running.saved.ProcessLocator); err != nil {
+		t.Fatalf("plant a stop of the original running worker: %v", err)
+	}
 	assertRunning("the later unapproved draft")
 	var approved scratchReview
 	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, &approved)
