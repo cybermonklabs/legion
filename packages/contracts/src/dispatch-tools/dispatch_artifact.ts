@@ -43,8 +43,8 @@ export function dispatch_artifact() {
       "To update your file, read the document and compare it with the version your file came from. " +
       "That is the read that you made your file from, or dispatch doc-read --version <n> where an upload printed version <n>. " +
       "Put each difference in your file, deletions too. Ignore the states and answers of asks, which only a version shows. " +
-      "Of a document that dispatch doc-read prints, leave out the lines from `Document token:` or `Content:` on. Of a file, leave out the lines up to the first empty one. " +
-      "If no text differs, a comment or an answer changed the token, so leave your file as it is. Then save with the token of that read. " +
+      "Of a document that dispatch doc-read prints, leave out the last `Document token:` or `Content:` line above the comments and all lines after it. Of a file, leave out the lines up to the first empty one. " +
+      "If no text differs, a comment changed the token, so leave your file as it is. Then save with the token of that read. " +
       "A new token with your old file removes what others wrote, and Dispatch does not refuse it.\n\n" +
       "If the owner holds nothing under the name, the command refuses the token and uploads nothing. " +
       "For a first upload, omit the token. If the latest version of a file or picture has no token, use --force alone. " +

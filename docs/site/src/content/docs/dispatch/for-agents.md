@@ -353,8 +353,11 @@ Both print it as `Document token: sha256:…`, so after an upload the next save 
 The token that `dispatch doc-edit` prints is for the next `dispatch doc-edit`, not for a save: an edit without a token applies over what others wrote since your last read, so its token can stand for text that your file does not hold, and a save with it would remove that text with no refusal.
 After a `dispatch doc-edit`, update your file before the next save.
 Read the document with `dispatch doc-read`, compare it with the version your file came from, and put each difference in your file, deletions too.
-That version is the read that you made your file from, or `dispatch doc-read --version <n>` where an upload printed version `<n>`.
+The document's text ends before the last `Document token:` line above the comments, and the text of a version ends before the last such `Content:` line.
+The version your file came from is the read that you made your file from, or `dispatch doc-read --issue KEY --artifact plan.md --version <n>` where an upload printed version `<n>`.
 If you have neither, compare the document with your file, and keep each passage that your file lacks, unless you removed it yourself.
+Where both hold a passage in different words, take the document's, unless you changed it yourself.
+Keep what only your file has, if you wrote it since.
 Ignore the states and answers of asks, which only a version shows.
 Dispatch checks the token against the live document under the write's own lock.
 An upload prints no token where somebody wrote to the document after it or where the token could not be read: read the document and update your file in the same way.
