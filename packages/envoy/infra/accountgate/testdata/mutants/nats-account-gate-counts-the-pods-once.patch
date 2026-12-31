@@ -1,0 +1,25 @@
+# nats-account-gate-counts-the-pods-once: the Job counts the pods before its first reading and never again, so a pod that ends while it reads fails it.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareCommandCountsThePodsInEachReading
+--- a/packages/envoy/infra/accountgate/compare.go
++++ b/packages/envoy/infra/accountgate/compare.go
+@@ -68,7 +68,7 @@
+ }
+ 
+ func (h Hub) compare(ctx context.Context, client kubernetes.Interface, port int) (digest string, err error) {
+-	names, _, err := h.servers(ctx, client)
++	names, gap, err := h.servers(ctx, client)
+ 	if err != nil {
+ 		return "", err
+ 	}
+@@ -79,10 +79,6 @@
+ 			return []byte(file.AuthConf), err
+ 		},
+ 		Read: func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
+-			_, gap, err := h.servers(ctx, client)
+-			if err != nil {
+-				return nil, err
+-			}
+ 			servers, err := h.monitored(ctx, client, names, port)
+ 			if err != nil {
+ 				return nil, err

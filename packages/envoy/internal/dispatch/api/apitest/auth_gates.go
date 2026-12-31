@@ -22,6 +22,7 @@ var namedByTheirCaller = []string{
 	"refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "core.HeldV2", "core.(*Server).sendStage", "asks.(*Reads).Send", "asks.FactsUnchecked", "api.askFacts", "core.ProjectNamedPeople", "goingrun.Read",
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository", "issues.ProjectsNameRepository",
 	"workflowstore.ReadRunLaunch", "core.ReadIssueActorRole", "core.seenIssueKeysOf",
+	"events.RepositoryProjects", "refs.readIssueDescendantRows", "refs.IssueDescendantRows", "mergebotstore.(*Store).StagingMembers",
 }
 
 var closureSuffix = regexp.MustCompile(`(\.func\d+|-range\d+|\.\d+|\[\.\.\.\])+$`)
