@@ -82,7 +82,7 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 	if err := json.Unmarshal(stage.Payload, &input); err != nil {
 		return fmt.Errorf("decode saved import of %s: %w", issue, err)
 	}
-	if err := w.tellOfUnfedImportedChecks(ctx, issue, input); err != nil {
+	if err := w.tellOfUnfedImportedChecks(ctx, issue, source, input); err != nil {
 		return err
 	}
 	var receiptBody json.RawMessage
@@ -119,17 +119,19 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 
 const uncountedRunGapLine = "legion task import opened no run of a step the release before left running; the import gives the step no attempt"
 
-func (w *workflowRuntime) tellOfUnfedImportedChecks(ctx context.Context, issue string, input dispatch.TaskWorkflowImport) error {
+func (w *workflowRuntime) tellOfUnfedImportedChecks(ctx context.Context, issue string, source legacyTaskWorkflow, input dispatch.TaskWorkflowImport) error {
 	if input.Plan == nil {
 		return nil
 	}
 	for _, attempt := range input.Attempts {
 		i := slices.IndexFunc(input.Plan.Tasks, func(task dispatch.TaskImportPlanTask) bool { return task.ID == attempt.Task })
-		if !attempt.Current || len(attempt.Launches) == 0 || i < 0 {
+		if !attempt.Current || attempt.Report != nil || i < 0 || !slices.ContainsFunc(source.Runs, func(run store.LegacyTaskRun) bool {
+			return run.State == "open" && run.ID(issue) == attempt.ID
+		}) {
 			continue
 		}
 		var missing []string
-		for _, ref := range slices.Concat(input.Plan.Tasks[i].Needs, input.Plan.Tasks[i].Attests) {
+		for _, ref := range input.Plan.Tasks[i].Attests {
 			if !slices.Contains(missing, ref) && !slices.ContainsFunc(attempt.Inputs, func(fed dispatch.WorkflowInput) bool {
 				from := findImportAttempt(input.Attempts, fed.Attempt)
 				return from != nil && from.Task == ref
@@ -140,8 +142,8 @@ func (w *workflowRuntime) tellOfUnfedImportedChecks(ctx context.Context, issue s
 		if len(missing) == 0 {
 			continue
 		}
-		reason := fmt.Sprintf("The task workflow import of %s gives task %s (attempt %s), which the release before left running, no input "+
-			"from task %s: no pass of it that the release before recorded matches the run. Dispatch does not let the run's launch go on "+
+		reason := fmt.Sprintf("The task workflow import of %s gives task %s (attempt %s), which the release before left open, no input "+
+			"from task %s: no pass of it that the release before recorded matches the run. Dispatch lets no launch of the run go on "+
 			"until it has that input.", issue, attempt.Task, attempt.ID, strings.Join(missing, " or task "))
 		if err := api.KeepImportNotice(ctx, w.pool, w.records, issue, input.ID+"/"+attempt.ID, reason, w.clockNow()); err != nil {
 			return err
