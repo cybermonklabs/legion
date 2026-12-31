@@ -891,15 +891,36 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, paragraphs := range []int{20, 50, 200} {
 		t.Run(fmt.Sprintf("%d paragraphs", paragraphs), func(t *testing.T) {
-			service, database := newRetiringRoomService(t, nil)
-			ctx := context.Background()
 			const trials = 40
+			started := time.Now()
+			var bodyEnded time.Time
+			var setupTime, seedTime, writerTime, editTime, lockTime, finishTime, rollbackTime, closeTime time.Duration
+			var trialsStarted int
+			var newConns int64
+			defer func() { bodyEnded = time.Now() }()
+			t.Cleanup(func() {
+				bodyTime := bodyEnded.Sub(started)
+				teardownTime := time.Since(bodyEnded)
+				otherTime := bodyTime - (setupTime + seedTime + writerTime + editTime + lockTime + finishTime + rollbackTime + closeTime)
+				t.Logf("publish timing: trials=%d/%d total=%s setup=%s seed=%s writer=%s edit=%s lock=%s finish=%s rollback=%s writer_close=%s other=%s teardown=%s new_conns=%d",
+					trialsStarted, trials, bodyTime+teardownTime, setupTime, seedTime, writerTime, editTime, lockTime, finishTime,
+					rollbackTime, closeTime, otherTime, teardownTime, newConns)
+			})
+			service, database := newRetiringRoomService(t, nil)
+			setupTime = time.Since(started)
+			startConns := database.Pool.Stat().NewConnsCount()
+			defer func() { newConns = database.Pool.Stat().NewConnsCount() - startConns }()
+			ctx := context.Background()
 			hungTrial := -1
 			hungCommitReturned, hungCloseReturned := false, false
 			runTrial := func(trial int) bool {
+				trialsStarted++
+				phase := time.Now()
 				number := 100 + trial
 				artifactID := createIssueDocument(t, database, number, markdown(paragraphs, "before"))
 				seedServiceText(t, service, artifactID, markdown(paragraphs, "before"))
+				seedTime += time.Since(phase)
+				phase = time.Now()
 				pooled, err := database.Pool.Acquire(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -908,26 +929,34 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 				closeConn := func() {
 					terminate, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
+					closedAt := time.Now()
 					_ = conn.Close(terminate)
+					closeTime += time.Since(closedAt)
 				}
 				tx, err := conn.Begin(ctx)
 				if err != nil {
 					closeConn()
 					t.Fatal(err)
 				}
+				writerTime += time.Since(phase)
+				phase = time.Now()
 				joined, ledger := service.Join(ctx, tx)
 				committing := false
 				defer func() {
 					if committing {
 						return
 					}
+					releasedAt := time.Now()
 					ledger.Discard()
 					tx.Rollback(ctx)
+					rollbackTime += time.Since(releasedAt)
 					closeConn()
 				}()
 				if _, err := service.ReplaceText(joined, artifactID, markdown(paragraphs, "after"), alice, liveDocumentToken(t, service, artifactID)); err != nil {
 					t.Fatalf("trial %d: replace: %v", trial, err)
 				}
+				editTime += time.Since(phase)
+				phase = time.Now()
 				closed := make(chan error, 1)
 				closing, cancelClosing := context.WithCancel(ctx)
 				defer cancelClosing()
@@ -946,6 +975,8 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 					closed <- nil
 				}()
 				waitForLockWait(t, ctx, database, "%as owner_lock%", closed)
+				lockTime += time.Since(phase)
+				phase = time.Now()
 				committed := make(chan error, 1)
 				committing = true
 				go func() {
@@ -975,6 +1006,7 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 				if err := <-closed; err != nil {
 					t.Fatalf("trial %d: close the issue: %v", trial, err)
 				}
+				finishTime += time.Since(phase)
 				return true
 			}
 			for trial := range trials {
