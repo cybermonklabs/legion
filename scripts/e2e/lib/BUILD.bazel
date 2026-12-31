@@ -267,6 +267,21 @@ bun_test(
 )
 
 harness_test(
+    name = "held_port_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "test_held_port",
+    ],
+    data = [
+        "held-port.py",
+        "test_held_port.py",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+harness_test(
     name = "dispatch_log_line_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",

@@ -13,7 +13,11 @@ exec
   every other copy it holds. It replaces {port} in each --env value and in CMD and its ARGs
   with the socket's port, sets each --env K=V and NAME=3 in the environment, writes the port
   and a newline to F (atomically: a temporary file in F's directory, then a rename) and executes
-  CMD in its own process. The PID stays the same, so a shell's $! is the server's PID.
+  CMD in its own process. The PID stays the same, so a shell's $! is the server's PID. With
+  --from it also passes CMD, on an inheritable descriptor above 3, the keeper's mark of this
+  server: the keeper takes the server for gone once the process that asked for the socket has
+  exited and no process holds that descriptor any more, so a server's children that inherit it
+  count as the server.
 
   With --pass, CMD's environment is exactly each NAME of this process's environment, each --env
   K=V and NAME=3, and nothing else: no other variable of this process's environment, and nothing
@@ -38,19 +42,26 @@ keep
   socket in a short directory of its own (a unix socket path holds at most 107 bytes) and the
   keeper's stop cleans it up.
 
-  Between servers the kept port still listens: the kernel accepts a connection into the queue,
-  and nothing answers it until the next server starts and accepts it. A caller that checks
-  whether the server is down sees a hang, not a refusal, so it polls with a timeout (for
-  example `curl --max-time 2`) and takes the timeout for down.
+  Until the first server starts, a connection to the port waits in the kernel's queue, and that
+  server answers it. Once every server handed the socket is gone (see exec), the keeper accepts
+  each connection and resets it at once (SO_LINGER 0), until the next server asks for the
+  socket: a caller that checks whether the server is down sees a reset, not a hang. A server
+  counts as gone only when the process that asked for the socket has exited and no process
+  holds the mark exec passed it, so a server that forks its worker and exits, or that the keeper
+  cannot see by process id, keeps the port. A server that closes the mark and also leaves the
+  socket to a process outliving the one that asked is taken for gone while it serves.
 
 This replaces picking a free port and passing its number: a port that was free a moment ago can
 be taken before the server binds it, and a held one cannot.
 """
 
 import argparse
+import fcntl
 import os
+import select
 import signal
 import socket
+import struct
 import sys
 
 FD = 3
@@ -79,40 +90,55 @@ def listen(host):
     return held
 
 
+def received_fds(keeper, cloexec):
+    _, fds, flags, _ = socket.recv_fds(keeper, 1, 1, cloexec)
+    if not cloexec:
+        for fd in fds:
+            os.set_inheritable(fd, False)
+    return fds, flags
+
+
 def receive(path):
-    """Return the listening socket the keeper serving the unix socket path hands over."""
+    """Return the listening socket the keeper serving the unix socket path hands over, and the
+    keeper's mark of this server: a descriptor, or None from a keeper that sends none."""
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as keeper:
             keeper.connect(path)
-
-
-
             cloexec = getattr(socket, "MSG_CMSG_CLOEXEC", 0)
-            _, fds, flags, _ = socket.recv_fds(keeper, 1, 1, cloexec)
-            if not cloexec:
-                for fd in fds:
-                    os.set_inheritable(fd, False)
+            fds, flags = received_fds(keeper, cloexec)
+            try:
+                marks, mark_flags = received_fds(keeper, cloexec)
+            except OSError:
+                marks, mark_flags = [], 0
     except OSError as error:
         raise Refusal(f"receive the held socket from the keeper at {path}: {error}") from error
+    mark = None
+    if len(marks) == 1 and not mark_flags & socket.MSG_CTRUNC:
+        mark = marks[0]
+    else:
+        for fd in marks:
+            os.close(fd)
     if len(fds) != 1 or flags & socket.MSG_CTRUNC:
-        for fd in fds:
+        for fd in fds + ([mark] if mark is not None else []):
             os.close(fd)
         raise Refusal(f"the keeper at {path} sent {len(fds)} descriptors, not one socket")
     try:
         held = socket.socket(fileno=fds[0])
     except OSError as error:
         os.close(fds[0])
+        if mark is not None:
+            os.close(mark)
         raise Refusal(f"the keeper at {path} sent no socket: {error}") from error
     if (
         held.family not in (socket.AF_INET, socket.AF_INET6)
         or held.type != socket.SOCK_STREAM
-
-
         or held.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 0
     ):
         held.close()
+        if mark is not None:
+            os.close(mark)
         raise Refusal(f"the keeper at {path} sent a socket that is not a listening TCP socket")
-    return held
+    return held, mark
 
 
 def port_of(held):
@@ -148,7 +174,13 @@ def run_exec(args, command):
         raise Refusal("exec takes a command after --")
     if not args.fd_env or "=" in args.fd_env:
         raise Refusal(f"--fd-env takes a variable name, not {args.fd_env!r}")
-    held = receive(args.source) if args.source else listen(args.host)
+    held, mark = receive(args.source) if args.source else (listen(args.host), None)
+    if mark is not None:
+        # Above FD, so that putting the socket on FD cannot close it; inheritable, so that CMD
+        # and the children it does not close it in hold it.
+        moved = fcntl.fcntl(mark, fcntl.F_DUPFD, FD + 1)
+        os.close(mark)
+        os.set_inheritable(moved, True)
     port = port_of(held)
     fd = held.detach()
     if fd == FD:
@@ -199,6 +231,81 @@ def run_keep(args):
                 pass
 
 
+class Server:
+    """A server the keeper handed the socket: the process that asked for it (a pidfd, or None
+    where the keeper cannot see that process) and the read end of the pipe whose write end,
+    the mark, went with the socket (None once every copy of the mark is closed)."""
+
+    def __init__(self, pidfd, mark):
+        self.pidfd = pidfd
+        self.mark = mark
+
+    def watched(self):
+        return [fd for fd in (self.pidfd, self.mark) if fd is not None]
+
+    def live(self, ready):
+        """Note what poll found ready, and return whether the server may still serve."""
+        if self.pidfd is not None and ready.get(self.pidfd, 0):
+            os.close(self.pidfd)
+            self.pidfd = None
+        if self.mark is not None and ready.get(self.mark, 0):
+            gone = ready[self.mark] & (select.POLLHUP | select.POLLERR)
+            if not gone:
+                try:
+                    gone = not os.read(self.mark, 4096)
+                except OSError:
+                    gone = True
+            if gone:
+                os.close(self.mark)
+                self.mark = None
+        return self.pidfd is not None or self.mark is not None
+
+
+def asker_pidfd(connection):
+    """Return a pidfd of the process that connected, or None where the keeper cannot see it."""
+    option = getattr(socket, "SO_PEERCRED", None)
+    if option is None or not hasattr(os, "pidfd_open"):
+        return None
+    try:
+        pid, _, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, option, struct.calcsize("3i")))
+        return os.pidfd_open(pid) if pid > 0 else None
+    except OSError:
+        return None
+
+
+def hand_out(connection, held):
+    """Send the held socket, then the mark; return the Server, or None if the socket did not go."""
+    pidfd = asker_pidfd(connection)
+    mark, given = os.pipe()
+    try:
+        socket.send_fds(connection, [b"\0"], [held.fileno()])
+    except OSError as error:
+        print(f"held-port: hand the held socket to a server: {error}", file=sys.stderr)
+        for fd in (pidfd, mark, given):
+            if fd is not None:
+                os.close(fd)
+        return None
+    try:
+        # An exec of an older held-port reads one descriptor and closes the connection, which
+        # closes the mark in flight: that server then counts by its process alone.
+        socket.send_fds(connection, [b"\0"], [given])
+    except OSError:
+        pass
+    finally:
+        os.close(given)
+    return Server(pidfd, mark)
+
+
+def refuse(held):
+    """Accept one connection on the held socket and reset it."""
+    try:
+        connection, _ = held.accept()
+    except OSError:
+        return
+    with connection:
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+
 def keep(args):
     held = listen(args.host)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -214,13 +321,30 @@ def keep(args):
         except OSError as error:
             raise Refusal(f"serve the unix socket {args.socket}: {error}") from error
         write_port(args.port_file, port_of(held))
+        servers, handed = [], False
         while True:
-            connection, _ = server.accept()
-            with connection:
-                try:
-                    socket.send_fds(connection, [b"\0"], [held.fileno()])
-                except OSError as error:
-                    print(f"held-port: hand the held socket to a server: {error}", file=sys.stderr)
+            # Only between servers does the keeper accept on the held socket, so it never takes
+            # a connection a live server would have answered.
+            refusing = handed and not servers
+            poll = select.poll()
+            poll.register(server, select.POLLIN)
+            for each in servers:
+                for fd in each.watched():
+                    poll.register(fd, select.POLLIN)
+            if refusing:
+                poll.register(held, select.POLLIN)
+            ready = dict(poll.poll())
+            if ready.get(server.fileno(), 0):
+                connection, _ = server.accept()
+                with connection:
+                    given = hand_out(connection, held)
+                if given is not None:
+                    servers.append(given)
+                    handed = True
+                continue
+            servers = [each for each in servers if each.live(ready)]
+            if refusing and ready.get(held.fileno(), 0):
+                refuse(held)
     finally:
         server.close()
         try:
