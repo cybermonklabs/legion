@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,6 +204,47 @@ func TestAPullWhoseRequestEndsUnansweredCallsItselfStalledAndAsksNoMore(t *testi
 		t.Fatalf("the next pull handed on sequence %d, want %d", msg.StreamSeq, seq)
 	}
 	tap.requireQuiet(t, "after the message the server kept")
+}
+
+func TestEachLineagePullHearsItsOwn503WhileItsCopiesAreSubscribedOnItsConnection(t *testing.T) {
+	t.Parallel()
+	_, consumers := sessionConsumersOnStream(t)
+	var taken atomic.Int32
+	pulls := make([]*SessionPull, 16)
+	for i := range pulls {
+		session := fmt.Sprintf("ses_untaken_copied_%d", i)
+		name := fixedName(t, session)
+		lineage := consumers.NewInbox() + "." + name
+		if _, err := consumers.SubscribeCopies(lineage+".*", func(msg *nats.Msg) {
+			if status, _ := pullStatus(msg); status == pullStatusNoResponders {
+				taken.Add(1)
+			}
+		}); err != nil {
+			t.Fatalf("subscribe the copies of %s: %v", lineage, err)
+		}
+		pulls[i] = pullSessionNamed(t, consumers, session, name, PullInbox(lineage))
+	}
+	heard := func() int {
+		n := 0
+		for _, pull := range pulls {
+			pull.mu.Lock()
+			for _, msg := range pull.queue {
+				if status, _ := pullStatus(msg); status == pullStatusNoResponders {
+					n++
+					break
+				}
+			}
+			pull.mu.Unlock()
+		}
+		return n
+	}
+	testwait.Until(t, "the server's 503 to each pull's first request, sent while no consumer exists", func() (string, bool) {
+		n, lost := heard(), int(taken.Load())
+		return fmt.Sprintf("%d pulls heard their 503 and the copies took %d", n, lost), n+lost == len(pulls)
+	})
+	if lost := taken.Load(); lost > 0 {
+		t.Fatalf("the copies subscriptions took %d of the %d 503s, which their pulls never heard; want each pull to hear its own", lost, len(pulls))
+	}
 }
 
 func TestAPullHoldsItsRequestWhileAFrameWaitsForItsAnswer(t *testing.T) {

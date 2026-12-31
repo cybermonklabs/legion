@@ -284,9 +284,12 @@ func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHand
 
 // SubscribeCopies subscribes handle to subject on the connection the pulls send on now (Pull), as
 // an asynchronous subscription, whose messages ReadDelivered waits for. The subscription stays with
-// that connection: one the client replaces is closed with it, and IsValid then reads false.
+// that connection: one the client replaces is closed with it, and IsValid then reads false. It is
+// the one member of a queue group of its own, so it receives every message on subject, and the
+// server, which answers a request that no subscriber took (503) to one plain subscription of the
+// requester that matches the reply, sends a pull's 503 to that pull and never to these copies.
 func (s *SessionConsumers) SubscribeCopies(subject string, handle nats.MsgHandler) (*nats.Subscription, error) {
-	return s.client.Connection().Subscribe(subject, handle)
+	return s.client.Connection().QueueSubscribe(subject, nuid.Next(), handle)
 }
 
 // FixedNames says whether the session consumers have fixed names (SessionConsumerName): a relay
