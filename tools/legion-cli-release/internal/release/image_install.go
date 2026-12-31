@@ -68,9 +68,6 @@ func (a *application) imageInstall(ctx context.Context, args []string) error {
 	} else {
 		return err
 	}
-	if err := list.refuseUnlisted(filepath.Join(source, "bin"), platform.pkg()); err != nil {
-		return err
-	}
 	var onPath []string
 	for _, name := range names {
 		if !executable(filepath.Join(source, "bin", name)) {

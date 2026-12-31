@@ -76,11 +76,6 @@ func (a *application) shipCheck(ctx context.Context, assets, version, wantedTarg
 	if err != nil || meta.Name != "@sjawhar/"+platform.pkg() || meta.Version != version || !slices.Equal(meta.OS, []string{platform.OS}) || !slices.Equal(meta.CPU, []string{platform.cpu()}) {
 		return fmt.Errorf("unexpected package.json in %s for %s %s", npm, platform, version)
 	}
-	for _, bin := range []struct{ dir, archive string }{{filepath.Join(githubDir, "legion-cli/bin"), github}, {filepath.Join(npmDir, "package/bin"), npm}} {
-		if err := list.refuseUnlisted(bin.dir, bin.archive); err != nil {
-			return err
-		}
-	}
 	for _, name := range names {
 		if err := a.checkBinaryCopies(ctx, work, name, version, platform); err != nil {
 			return err

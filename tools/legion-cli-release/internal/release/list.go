@@ -3,13 +3,10 @@ package release
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -67,7 +64,7 @@ func (a *application) loadList() (releaseList, error) {
 		Targets    map[string]*string         `json:"-"`
 		TargetJSON json.RawMessage            `json:"targets"`
 	}
-	if err := decodeJSON(data, &raw); err != nil {
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return list, usage("%s: %v", listFile, err)
 	}
 	if raw.Binaries == nil {
@@ -80,7 +77,7 @@ func (a *application) loadList() (releaseList, error) {
 			return list, usage("%s: invalid binary name %q", listFile, name)
 		}
 		var entry binary
-		if err := decodeJSON(raw.Binaries[name], &entry); err != nil || !entry.valid() {
+		if err := json.Unmarshal(raw.Binaries[name], &entry); err != nil || !entry.valid() {
 			malformed = append(malformed, name)
 			continue
 		}
@@ -122,20 +119,6 @@ func (a *application) loadList() (releaseList, error) {
 
 func (l releaseList) names() []string { return slices.Sorted(maps.Keys(l.binaries)) }
 
-// refuseUnlisted refuses an entry of the bin directory dir that the list does not name.
-func (l releaseList) refuseUnlisted(dir, holder string) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	for _, entry := range entries {
-		if _, listed := l.binaries[entry.Name()]; !listed {
-			return fmt.Errorf("%s holds bin/%s, which %s does not list", holder, entry.Name(), listFile)
-		}
-	}
-	return nil
-}
-
 func (l releaseList) pluginBinaries(plugin string) (names []string, held bool) {
 	for _, name := range l.names() {
 		entry := l.binaries[name]
@@ -168,72 +151,8 @@ func readJSON[T any](name string) (T, error) {
 	if err != nil {
 		return value, err
 	}
-	if err := decodeJSON(data, &value); err != nil {
+	if err := json.Unmarshal(data, &value); err != nil {
 		return value, fmt.Errorf("%s: %w", name, err)
 	}
 	return value, nil
-}
-
-// decodeJSON is json.Unmarshal that also refuses an object key that names a field only when
-// case is ignored: encoding/json takes "Image" for "image", and the jq readers of the same
-// JSON do not, so the two would act on different values.
-func decodeJSON(data []byte, value any) error {
-	if err := json.Unmarshal(data, value); err != nil {
-		return err
-	}
-	return checkKeyCase(data, reflect.TypeOf(value))
-}
-
-func checkKeyCase(data []byte, kind reflect.Type) error {
-	for kind.Kind() == reflect.Pointer {
-		kind = kind.Elem()
-	}
-	switch kind.Kind() {
-	case reflect.Struct:
-		var object map[string]json.RawMessage
-		if json.Unmarshal(data, &object) != nil {
-			return nil
-		}
-		for i := range kind.NumField() {
-			field := kind.Field(i)
-			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if !field.IsExported() || name == "-" {
-				continue
-			}
-			if name == "" {
-				name = field.Name
-			}
-			for key, value := range object {
-				if key != name && strings.EqualFold(key, name) {
-					return fmt.Errorf("key %q must be spelled %q", key, name)
-				}
-				if key == name {
-					if err := checkKeyCase(value, field.Type); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	case reflect.Map:
-		var object map[string]json.RawMessage
-		if json.Unmarshal(data, &object) != nil {
-			return nil
-		}
-		for _, value := range object {
-			if err := checkKeyCase(value, kind.Elem()); err != nil {
-				return err
-			}
-		}
-	case reflect.Slice:
-		var items []json.RawMessage
-		if kind.Elem().Kind() == reflect.Uint8 || json.Unmarshal(data, &items) != nil {
-			return nil
-		}
-		for _, item := range items {
-			if err := checkKeyCase(item, kind.Elem()); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }

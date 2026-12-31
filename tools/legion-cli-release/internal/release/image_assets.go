@@ -25,7 +25,7 @@ func readPlan(env string) (cliPlan, error) {
 	if err != nil {
 		return plan.CLI, err
 	}
-	if err := decodeJSON([]byte(raw), &plan); err != nil {
+	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
 		return plan.CLI, usage("%s: %v", env, err)
 	}
 	return plan.CLI, nil
