@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -119,35 +120,65 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 // A root whose Dispatch plan names no role in its tasks (dispatch.WorkflowSnapshot.PositionalPlan) runs on the
 // older wire, as on a Dispatch without the workflow route. At its design gate's opening it waits for the open
 // children it filed before the gate opened, as a root with no task workflow does
-// (TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened): the open children stay in its blocked list, and it
-// stays at admitted with no slot.
-func TestARootOnAPositionalPlanWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
+// (TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened), and its architect is told so. A root whose plan names a
+// role is told of no wait. The daemon reads Dispatch before each pass that the approval owes, so the test applies
+// them all under one reading.
+func TestARootWithTaskAdmissionWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	admission := cfTree(t, pool, 3)
-	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
-	seedMirrorChild(t, pool, cfSecond, "backlog", cfRoot)
-	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
-		return dispatch.WorkflowSnapshot{
-			Issue: key, Project: testProject, Revision: 9, Status: "in_progress", Open: true, Labeled: true,
-			Plan:      &dispatch.WorkflowPlan{ID: "positional", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "work"}}},
-			Admission: dispatch.WorkflowAdmission{Eligible: true},
-		}, nil
-	}, func(string) {})
-	ctx := admission.ReadTaskAdmission(t.Context(), []string{cfRoot})
-
-	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "gate-approved", intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice},
-		admission.engine, admission); err != nil {
-		t.Fatalf("open the gate of %s: %v", cfRoot, err)
-	}
-
-	if got := issue(t, pool, cfRoot).Phase; got != phase.Admitted {
-		t.Fatalf("the root on a positional plan at its gate's opening = %s, want it still at admitted while its children are open", got)
-	}
-	assertSlots(t, pool, nil)
-	if want, got := []record.BlockedIssue{{Issue: cfRoot, BlockedBy: []string{cfFirst, cfSecond}}}, blockedUnder(t, ctx, pool, admission); !reflect.DeepEqual(got, want) {
-		t.Fatalf("blocked on a positional plan = %#v, want %#v", got, want)
+	for name, tc := range map[string]struct {
+		task  dispatch.WorkflowTask
+		err   error
+		waits bool
+	}{
+		"a plan whose tasks name no role":       {task: dispatch.WorkflowTask{ID: "work"}, waits: true},
+		"a plan whose tasks name a role":        {task: dispatch.WorkflowTask{ID: "work", Role: "implementer"}},
+		"a Dispatch without the workflow route": {err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}, waits: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := cfTree(t, pool, 3)
+			seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
+			seedFixtureRank(t, pool, admission)
+			admission.UseTaskAdmission(func(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+				return dispatch.WorkflowSnapshot{Issue: cfRoot, Project: testProject, Revision: 7, Status: "in_progress",
+					Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+					Plan: &dispatch.WorkflowPlan{ID: "plan", Source: "owner", Tasks: []dispatch.WorkflowTask{tc.task}}}, tc.err
+			}, func(string) {})
+			ctx := admission.ReadTaskAdmission(t.Context(), []string{cfRoot})
+			facts := testpg.ForProject(pool)
+			applied, handlers := asTheDaemon(t, ctx, facts, "gate-approved", intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1",
+				Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice},
+				[]intake.Handler{admission.engine, admission})
+			if _, err := intake.ApplyFact(ctx, facts, "dispatch", "gate-approved", applied,
+				append(slices.Clone(handlers), &lateAdmission{t: t})...); err != nil {
+				t.Fatal(err)
+			}
+			for pass := range 6 {
+				owed, paid, last := admission.OwedPasses()
+				ask, asked := admission.TakeRankAsk()
+				if owed <= paid && !asked {
+					break
+				}
+				id := fmt.Sprintf("after the gate %d", pass)
+				if owed > paid {
+					if _, err := intake.ApplyFact(ctx, facts, "owed-pass", id, intake.OwedPass{Since: last.Began}, admission); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if asked {
+					answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
+					if _, err := intake.ApplyFact(ctx, facts, "test-rank", id, intake.RankDecisionRead{Ask: ask, Answer: &answer}, admission); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			root, told := issue(t, pool, cfRoot), len(childrenFirstNotices(t, pool, cfRoot))
+			if (told == 1) != tc.waits || root.Phase != phase.Admitted {
+				t.Fatalf("the root at its gate's opening, with an open child, stands at %s with %d children-first notices; want it at admitted, told to wait: %t",
+					root.Phase, told, tc.waits)
+			}
+		})
 	}
 }
 
