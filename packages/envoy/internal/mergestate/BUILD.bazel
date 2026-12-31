@@ -140,6 +140,8 @@ go_test(
     embed = [":mergestate"],
     shared_inner = True,  # The model supplies its own selector.
     deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
