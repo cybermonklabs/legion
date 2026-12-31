@@ -49,12 +49,13 @@ const recordBudget = 2 * time.Second
 const recordBackoffCap = 50 * time.Millisecond
 
 // RecordWait bounds one Record or RecordSuite as a whole: the wait for a write it queues behind and
-// its own write, two budgets (update). A read through nats.go's legacy KV handle takes no context
-// and waits up to the JetStream MaxWait (10 s, Open), and a write's create or update is sent under
-// the write's context (write), so each KV call is waited for only until this wait, or the caller's
-// context, ends (kvCall): a silent bus fails the record then rather than holding it, and every
-// caller queued behind it, for the MaxWait. Within that wait a call is still waited for past its
-// write's own budget, so a server that stalls for less and then answers loses nothing.
+// its own write, two budgets (update). The wait that leaves a record to other writers after a won
+// write (awaitGap) never reaches into the second. A read through nats.go's legacy KV handle takes
+// no context and waits up to the JetStream MaxWait (10 s, Open), and a write's create or update is
+// sent under the write's context (write), so each KV call is waited for only until this wait, or
+// the caller's context, ends (kvCall): a silent bus fails the record then rather than holding it,
+// and every caller queued behind it, for the MaxWait. Within that wait a call is still waited for
+// past its write's own budget, so a server that stalls for less and then answers loses nothing.
 //
 // It is exported so a test of another package can read this bound, the deadline a record arms on
 // the store's clock, rather than copy it.
@@ -805,7 +806,6 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	kv = o.bucketWrap.Apply(kv)
 	s := &Store{
 		combiners:    map[string]*keyCombiner{},
-		gaps:         map[string]chan struct{}{},
 		rewatched:    make(chan struct{}),
 		logger:       logger,
 		clock:        o.clock,
