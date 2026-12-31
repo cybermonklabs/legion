@@ -91,6 +91,21 @@ func (w *comparisonWorld) send(method, target string, body map[string]any) *http
 	return apitest.AgentRequest(w.T, w.handler, method, target, body, "agent-token")
 }
 
+func (w *comparisonWorld) keyed(token, target, key string, body map[string]any) *httptest.ResponseRecorder {
+	w.Helper()
+	data, err := json.Marshal(body)
+	if err != nil {
+		w.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, target, strings.NewReader(string(data)))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Idempotency-Key", key)
+	response := httptest.NewRecorder()
+	w.handler.ServeHTTP(response, request)
+	return response
+}
+
 func (w *comparisonWorld) tokenInDemo(person string) string {
 	w.Helper()
 	minted := apitest.DispatchRequest(w.T, w.handler, http.MethodPost, "/api/v1/me/agent-tokens",
@@ -678,17 +693,7 @@ func TestAskComparisonIsTiedOnceByARepeatedCreate(t *testing.T) {
 	token := apitest.MintPersonalToken(t, w.handler, "alice", "helper", nil).Token
 	keyed := func(target, key string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
-		data, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request := httptest.NewRequest(http.MethodPost, target, strings.NewReader(string(data)))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Authorization", "Bearer "+token)
-		request.Header.Set("Idempotency-Key", key)
-		response := httptest.NewRecorder()
-		w.handler.ServeHTTP(response, request)
-		return response
+		return w.keyed(token, target, key, body)
 	}
 	id := uuid.NewString()
 	start := w.body(map[string]any{"id": id})
@@ -724,6 +729,47 @@ func TestAskComparisonIsTiedOnceByARepeatedCreate(t *testing.T) {
 	}
 	if held := w.count("request_keys k where k::text like '%lantern festival%' or k::text like '%May I push the branch?%'"); held != 0 {
 		t.Errorf("%d kept answers hold the earlier question or its answer", held)
+	}
+}
+
+func TestAskComparisonIsSaidAgainAfterALostAnswer(t *testing.T) {
+	t.Parallel()
+	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
+	document := testserver.CreateProjectDocument(t, w.handler, "DEMO", "Handbook", "# Handbook\n\nHow the tools are kept.\n")
+	token := apitest.MintPersonalToken(t, w.handler, "alice", "helper", nil).Token
+	for _, owner := range []struct{ name, target string }{
+		{"an issue, v1", "/api/v1/issues/" + w.next}, {"an issue, v2", "/api/v2/issues/" + w.next},
+		{"a document, v1", "/api/v1/artifacts/" + document.ID}, {"a document, v2", "/api/v2/artifacts/" + document.ID},
+	} {
+		for outcome, more := range map[string]map[string]any{
+			"not_made": {"comparison": uuid.NewString()},
+			"forced":   {"force": true},
+		} {
+			t.Run(owner.name+", "+outcome, func(t *testing.T) {
+				target := owner.target + "/asks"
+				key, asked, rows := uuid.NewString(), w.count("asks"), w.count("ask_comparisons")
+				first := w.keyed(token, target, key, w.body(more))
+				apitest.RequireTaken(t, "the create", first, http.StatusCreated)
+				created := apitest.DecodeBody[createdAsk](t, first)
+				if created.Comparison["outcome"] != outcome {
+					t.Fatalf("the create says %v of the comparison, want %s", created.Comparison, outcome)
+				}
+				apitest.LoseAnswer(t, w.database, key)
+				again := w.keyed(token, target, key, w.body(more))
+				if again.Code != http.StatusCreated || !apitest.Replayed(again) {
+					t.Fatalf("the repeat: %d, replayed %t, %s, want 201 replayed", again.Code, apitest.Replayed(again), again.Body.String())
+				}
+				if repeated := apitest.DecodeBody[createdAsk](t, again); repeated.ID != created.ID || !maps.Equal(repeated.Comparison, created.Comparison) {
+					t.Errorf("the repeat answers %+v, want %+v as the create", repeated, created)
+				}
+				if nowAsked, nowRows := w.count("asks"), w.count("ask_comparisons"); nowAsked != asked+1 || nowRows != rows+1 {
+					t.Errorf("the create and its repeat left %d questions and %d rows, want one of each", nowAsked-asked, nowRows-rows)
+				}
+				if logged := strings.Count(w.logged.String(), "id="+fmt.Sprint(created.Comparison["id"])+" outcome="+outcome); logged != 1 {
+					t.Errorf("the comparison is logged %d times, want once", logged)
+				}
+			})
+		}
 	}
 }
 
