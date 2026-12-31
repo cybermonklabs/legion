@@ -21,16 +21,6 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/agents/states?id=e2e-hover-agent",
-    row: "a card survives a held-button drag that leaves its reference and comes back",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/agents/states?id=e2e-hover-agent",
-    row: "a card survives a held-button move from the card back onto its reference",
-  },
-  {
-    project: "stub",
     request: "GET //stub/api/v1/artifacts/cd745832-6279-41da-9770-7b1cbec749e0/blocks",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
@@ -70,12 +60,6 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     request: "GET //stub/api/v1/me/documents/cd745832-6279-41da-9770-7b1cbec749e0/read",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
-  },
-  {
-    project: "stub",
-    request:
-      "PUT //stub/api/v1/me/issues/CORE-2/state body:e1af0a1110da8c4086e0b464cd1a92c577ebc4eb2d9ba82e02115af8469db725",
-    row: "hovering a dispatch:// reference in a comment previews the target issue; Escape closes it",
   }
 );
 

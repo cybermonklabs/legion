@@ -112,11 +112,6 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search/results?number_project=CORE&q=astrolabe",
-    row: "a fresh open starts on an empty query, so it lists the new page's actions",
-  },
-  {
-    project: "stub",
     request: "GET //stub/api/v1/issues?open=true&project=OPS",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   },

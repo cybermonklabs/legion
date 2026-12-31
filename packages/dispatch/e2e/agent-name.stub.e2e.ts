@@ -20,19 +20,14 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
+    request:
+      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F682e9478-9f5c-48a4-a3ea-fdc252cf5bd4&read=%2Fapi%2Fv1%2Fasks%2F2c5b36aa-ab3b-4ebf-9f0f-150d0304752c",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2Fae3e4eeb-9091-4417-9615-08625e0c12dd&read=%2Fapi%2Fv1%2Fasks%2F72b3eff6-fb2d-4e5b-9684-202e9fafef3e",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub",
-    request:
-      "PUT //stub/api/v1/me/documents/791cb3fc-1ab7-4491-989a-cbf627181b76/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+      "PUT //stub/api/v1/me/documents/2769e4ff-2ef9-4e0f-bfaf-5ca513c541bd/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
   },
   {
@@ -44,11 +39,6 @@ const abortsUnanswered = knownMisses(
     project: "stub-phone",
     request: "GET //stub/api/v1/issues?open=true&project=AGT",
     row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
-    row: "on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only",
   }
 );
 
