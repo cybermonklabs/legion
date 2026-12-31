@@ -149,7 +149,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		}
 		before, raiseErr := 0, error(nil)
 		if !operatorMade {
-			before, raiseErr = raiseStream(ctx, logger, js, info, config.Replicas)
+			before, raiseErr = raiseStream(ctx, logger, reads, info, config.Replicas)
 		}
 		switch {
 		case raiseErr != nil:
@@ -205,7 +205,7 @@ func readBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStrea
 	return info, nil
 }
 
-func raiseStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, replicas int) (int, error) {
+func raiseStream(ctx context.Context, logger *slog.Logger, js servedJetStream, info *nats.StreamInfo, replicas int) (int, error) {
 	if info.Config.Replicas >= replicas {
 		return 0, nil
 	}
@@ -214,7 +214,7 @@ func raiseStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 		raised.Replicas = replicas
 		return raised, true
 	}
-	update, err := updateStream(ctx, logger, js, info, servedSettings{}, raise, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= replicas })
+	update, err := updateStream(ctx, logger, js, info, raise, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= replicas })
 	if err != nil {
 		return 0, fmt.Errorf("raise %s: %w", info.Config.Name, refusedSettings(err, &update.from.Config, &update.sent))
 	}
@@ -272,11 +272,11 @@ func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())
 	defer cancel()
 	ctx = withReadLimit(ctx)
-	js = owner.readsOwnRefusals(conn, namedJetStream(conn, js))
+	reads := owner.readsOwnRefusals(conn, namedJetStream(conn, js))
 	logger := owner.log()
 	stream := "KV_" + bucket
 	read := stream + " STREAM.INFO"
-	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return reads.StreamInfo(stream) })
 	eventline.APIError("setKeyValueMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return 0, fmt.Errorf("set %s max age: %w", stream, namedRequest(read, err))
@@ -294,7 +294,7 @@ func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 		aged.AllowMsgTTL = aged.AllowMsgTTL || allowMessageTTLs
 		return aged, true
 	}
-	if _, err := updateStream(ctx, logger, js, info, servedSettings{}, age, matches); err != nil {
+	if _, err := updateStream(ctx, logger, reads, info, age, matches); err != nil {
 		return 0, fmt.Errorf("set %s max age: %w", stream, err)
 	}
 	return maxAge, nil
@@ -325,12 +325,12 @@ func RaiseMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext,
 	ctx, cancel := hangGuard(ctx, startHangGuard)
 	defer cancel()
 	ctx = withReadLimit(ctx)
-	js = readsRefusals(conn, namedJetStream(conn, js))
+	reads := readsRefusals(conn, namedJetStream(conn, js))
 	logger := loggerOwning(conn)
 	stream := "KV_" + bucket
 	read := stream + " STREAM.INFO"
 	enough := func(config *nats.StreamConfig) bool { return config.MaxAge == 0 || config.MaxAge >= age }
-	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return reads.StreamInfo(stream) })
 	eventline.APIError("RaiseMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("raise %s's max age: %w", stream, namedRequest(read, err))
@@ -348,7 +348,7 @@ func RaiseMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext,
 		raised.MaxAge = age
 		return raised, true
 	}
-	if _, err := updateStream(ctx, logger, js, info, servedSettings{}, raise, func(again *nats.StreamInfo) bool { return enough(&again.Config) }); err != nil {
+	if _, err := updateStream(ctx, logger, reads, info, raise, func(again *nats.StreamInfo) bool { return enough(&again.Config) }); err != nil {
 		return fmt.Errorf("raise %s's max age: %w", stream, err)
 	}
 	return nil

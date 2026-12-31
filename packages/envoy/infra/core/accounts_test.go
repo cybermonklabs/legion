@@ -221,6 +221,9 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T)
 		require.Equal(t, dispatch, u.Publish != nil && slices.Contains(u.Publish.Allow, reply), "%s may answer a redelivery request", u.Name)
 		require.Equal(t, webhook || dispatch, u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, reply), "%s may read a redelivery answer", u.Name)
 		require.Equal(t, dispatch, u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, queue), "%s may serve redelivery requests", u.Name)
+		outboxReply := natsgrant.DispatchReplyPrefix("example-dispatch") + ".>"
+		holds := u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, outboxReply)
+		require.Equal(t, dispatch, holds, "%s's subscribe allow holds %s", u.Name, outboxReply)
 	}
 
 	require.NotContains(t, text, "accounts {")

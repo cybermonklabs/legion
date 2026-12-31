@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -28,7 +29,13 @@ func applyCoverageSettings(bootConfig) {}
 
 func documentTestHooks(bootConfig, *docs.Deps) {}
 
+func applyRoomSettings(bootConfig, *docs.Service) error { return nil }
+
 func appTestHooks(bootConfig, *routes.AppContextOptions) {}
+
+func processIDTestHook(func() string, *routes.AppContextOptions) {}
+
+func registrationTestHooks(*processes.Registration) {}
 
 func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer) error { return nil }
 

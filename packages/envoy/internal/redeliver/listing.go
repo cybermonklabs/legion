@@ -252,7 +252,7 @@ func (r *sweepRun) maxDecisions() int {
 	return defaultDecisions
 }
 
-func (r *sweepRun) budgetHalted() bool {
+func (r *sweepRun) stopAtBudgetFloor() bool {
 	rate := r.report.AppRate
 	floor := budgetFloor(rate.Limit)
 	if !underBudgetFloor(rate) {
@@ -363,7 +363,7 @@ func (r *sweepRun) readListing(head segment, due []openRecord) (bool, error) {
 				return limited, err
 			}
 		}
-		if !r.headOwed.Bound.IsZero() && !r.atPageCap() && !r.budgetHalted() && !r.discoveryCapped() {
+		if !r.headOwed.Bound.IsZero() && !r.atPageCap() && !r.stopAtBudgetFloor() && !r.discoveryCapped() {
 			head := r.headOwed
 			r.owed = slices.Insert(r.owed, 0, head)
 			r.headOwed = stretch{}
@@ -402,7 +402,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 		read, seen := r.pages[key]
 		if !seen {
 			discoveryCapped := r.discoveryCapped()
-			if r.budgetHalted() || r.atPageCap() || discoveryCapped {
+			if r.stopAtBudgetFloor() || r.atPageCap() || discoveryCapped {
 				r.report.Complete = false
 				if discoveryCapped && len(r.owed) > 0 && !r.oldestStarted {
 					r.progress.OlderFirst = true
@@ -732,7 +732,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 		if r.decided[guid] {
 			continue
 		}
-		if (r.requests >= r.maxRequests() || r.budgetHalted()) && !r.delivered[guid] && !expired(candidate) {
+		if (r.requests >= r.maxRequests() || r.stopAtBudgetFloor()) && !r.delivered[guid] && !expired(candidate) {
 			r.report.Complete = false
 			r.report.Capped = r.report.Capped || candidate.ready
 			continue
@@ -746,7 +746,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 			r.report.Complete = false
 		}
 	}
-	if r.budgetHalted() {
+	if r.stopAtBudgetFloor() {
 		r.report.Complete, r.report.Capped = false, false
 	}
 	return false, nil
