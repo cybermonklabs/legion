@@ -1858,6 +1858,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 							addedRead = true
 						}
 						want := original.Page(offset, (*core.SearchParametersLimitForTest(&page)))
+						if testserver.SearchPathOf(t, fixture.database, page) == core.SearchBM25WideForTest && *core.SearchParametersKindsForTest(&page) == 0 && !statement.meaning {
+							want.Reachable = min(want.Total, core.SearchKeywordListRows)
+						}
 						got := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 						testserver.RequirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
 						switch filter.total {

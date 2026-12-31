@@ -372,6 +372,16 @@ func (s *Store) BM25CountsFillDone(ctx context.Context) (bool, error) {
 	return done, nil
 }
 
+// KeywordListReady reads whether the one keyword list has what it reads: the finished fill of the
+// BM25 counts, and search_items_unwritten, which no boot makes again once its down file has run.
+func (s *Store) KeywordListReady(ctx context.Context) (bool, error) {
+	var ready bool
+	if err := s.Pool.QueryRow(ctx, `select done and to_regclass('public.search_items_unwritten') is not null from search_items_bm25_terms_fill`).Scan(&ready); err != nil {
+		return false, fmt.Errorf("read whether the one keyword list has its tables: %w", err)
+	}
+	return ready, nil
+}
+
 const reopenStaleBM25CountsFillQuery = `
 	with current_stamp as (select search_items_bm25_fingerprint(search_items_bm25_config()) as stamp)
 	update search_items_bm25_terms_fill f

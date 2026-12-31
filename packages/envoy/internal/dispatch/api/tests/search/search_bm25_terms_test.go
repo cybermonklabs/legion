@@ -215,7 +215,7 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 	if len(withTerms[core.SearchBM25NarrowForTest]) != 7 || loops != 3 {
 		t.Fatalf("the narrow read answers %v and reads %v texts, want the seven comments and three texts", withTerms[core.SearchBM25NarrowForTest], loops)
 	}
-	noFallback := strings.Replace(narrow, ", "+core.SearchBM25TextScoreForTest(core.SearchBM25IndexForTest)+")", ")", 1)
+	noFallback := strings.ReplaceAll(narrow, core.SearchKeywordListCountedForTest, "select null::text[], null::int[], null::int")
 	if noFallback == narrow {
 		t.Fatal("the narrow read names no text fallback after its counts score, so the control plants nothing")
 	}

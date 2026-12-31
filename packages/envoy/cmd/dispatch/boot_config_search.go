@@ -18,6 +18,7 @@ type searchBootConfig struct {
 	MeaningVectorArms        bool
 	MeaningSlots             int
 	SearchAddedIssues        bool
+	SearchKindLists          bool
 	MeaningVectorsFillPacing api.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
 	MeaningVectorPrewarm     core.MeaningVectorPrewarm
@@ -49,6 +50,8 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	var err error
 	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
 	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
+	boot.SearchKindLists, err = searchKindLists(env)
+	problems.invalid(searchKeywordListSetting, err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)

@@ -436,7 +436,7 @@ func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
 		Identity:          identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: peoplestore.NewPgSessionStore(recorded.Pool)},
 		Settle:            time.Hour,
 		DocsTestOptions:   apitest.DocsTestOptions{NoCompactionQueue: true},
-		SearchTestOptions: apitest.SearchTestOptions{SearchItemsWorkerRuns: true},
+		SearchTestOptions: apitest.SearchTestOptions{SearchItemsWorkerRuns: true, SearchKindLists: true},
 	})
 	testwait.Receive(t, "the counted server's boot mark", api.ServerBootMarkForTest(served))
 	generation, err := peoplestore.NewPgSessionStore(database.Pool).EnsureSession(context.Background(), "alice")

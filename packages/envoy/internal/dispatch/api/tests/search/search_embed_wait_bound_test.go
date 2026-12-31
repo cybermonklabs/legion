@@ -48,7 +48,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	started := time.Now()
 	go func() {
-		answered <- apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=sextant", "alice", ""))
+		answered <- apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=sextant&project=WAITBOUND", "alice", ""))
 	}()
 	if held >= 0 {
 		testwait.Receive(t, "the search's query embedding to start", e.entered)
@@ -68,7 +68,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	id := apitest.SearchIDOf(t, "the full search", response)
 	api.ServerDetachedForTest(srv).Wait()
 	seen := statements.Statements()[mark:]
-	keywords := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=sextant&keywords_only=true", "alice", ""))
+	keywords := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=sextant&project=WAITBOUND&keywords_only=true", "alice", ""))
 	apitest.SearchIDOf(t, "the keyword-only search", keywords)
 	return heldEmbeddingAnswer{
 		response: response, record: oneSearchRecord(t, database, "id = $1::uuid", id), seen: seen, took: took,

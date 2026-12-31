@@ -437,8 +437,16 @@ func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserve
 		options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
 	}
 	handler, database, _ := testserver.NewTestServer(t, options)
+	ranking, err := database.SearchRanking(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	depth := contracts.SearchKindDepth
+	if ranking.Ranker() == store.RankerBM25 {
+		depth = core.SearchKeywordListRows
+	}
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation", "")
-	seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
+	seeded := seedSearchMessages(t, database, issue.Key, depth+1)
 	var noded int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from graph_nodes where kind = $1 and id = any($2)
@@ -452,11 +460,11 @@ func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserve
 	page := func(offset int) displaymodel.SearchResponse {
 		t.Helper()
 		body := apitest.SearchResponse(t, handler, fmt.Sprintf("q=sextant&limit=50&offset=%d", offset))
-		if body.Total != contracts.SearchKindDepth+1 || body.Reachable != contracts.SearchKindDepth ||
+		if body.Total != depth+1 || body.Reachable != depth ||
 			body.Limit != 50 || body.Offset != offset {
 			t.Fatalf("offset %d: total=%d reachable=%d limit=%d offset=%d, want %d, %d, 50, %d",
 				offset, body.Total, body.Reachable, body.Limit, body.Offset,
-				contracts.SearchKindDepth+1, contracts.SearchKindDepth, offset)
+				depth+1, depth, offset)
 		}
 		return body
 	}
@@ -483,8 +491,8 @@ func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserve
 		}
 		seen[id] = true
 	}
-	if past := page(contracts.SearchKindDepth); len(past.Results) != 0 {
-		t.Fatalf("offset %d results = %#v, want none", contracts.SearchKindDepth, past.Results)
+	if past := page(depth); len(past.Results) != 0 {
+		t.Fatalf("offset %d results = %#v, want none", depth, past.Results)
 	}
 }
 

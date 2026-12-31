@@ -60,7 +60,8 @@ func seedSextantMessagesBySQL(t *testing.T, database *store.Store, issueKey stri
 // CAPB. A search of every project, and /api/v2's search naming both projects, counts 1,000 with
 // total_capped true; CAPA's 1,000 are the cap and no more, counted 1,000 with total_capped false;
 // CAPB's one is counted as it is. Every hit is a message and the meaning list holds none, since no
-// message has a window, so reachable is the message list's depth wherever more messages match.
+// message has a window, so reachable is the depth of the keyword list wherever more messages match:
+// that of the list over every kind for every project, and of one kind for the two small projects.
 // A count capped at 10,000, or not capped at all, answers 1,001 and total_capped false where 1,001
 // match.
 func TestSearchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T) {
@@ -78,7 +79,7 @@ func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options tes
 	seedSextantMessagesBySQL(t, database, lone.Key, 1)
 	apitest.DrainThenAnalyze(t, context.Background(), database, "analyze search_items")
 
-	capped := searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth, capped: true}
+	capped := searchTotalsReading{total: decidedSearchCountCap, reachable: core.SearchKeywordListRows, capped: true}
 	rows := []struct {
 		name   string
 		query  url.Values
@@ -89,7 +90,8 @@ func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options tes
 		{"CAPA, 1,000 matches", url.Values{"q": {"sextant"}, "project": {"CAPA"}}, false,
 			searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth}},
 		{"CAPB, 1 match", url.Values{"q": {"sextant"}, "project": {"CAPB"}}, false, searchTotalsReading{total: 1, reachable: 1}},
-		{"CAPA and CAPB, 1,001 matches", url.Values{"q": {"sextant"}, "project": {"CAPA", "CAPB"}}, true, capped},
+		{"CAPA and CAPB, 1,001 matches", url.Values{"q": {"sextant"}, "project": {"CAPA", "CAPB"}}, true,
+			searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth, capped: true}},
 	}
 	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		for _, row := range rows {

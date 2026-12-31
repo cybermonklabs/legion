@@ -40,7 +40,7 @@ func pathWorld(t *testing.T) *store.Store {
 }
 
 func pathSearch(project string, projects ...string) core.SearchParametersForTest {
-	return *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "sextant", Project: project, Projects: projects, Viewer: model.Viewer{All: true}})
+	return *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "sextant", Project: project, Projects: projects, Viewer: model.Viewer{All: true}, KindLists: true, WideRows: 1})
 }
 
 func projectShares(t *testing.T, database *store.Store) map[string]float64 {
@@ -135,7 +135,9 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"every project, since a time", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersSinceForTest(p)) = &since }), core.SearchBM25NarrowForTest},
 		{"every project, until a time", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersUntilForTest(p)) = &until }), core.SearchBM25NarrowForTest},
 		{"every project, a query with a condition", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersTextForTest(p)) = "sextant -orrery" }), core.SearchBM25NarrowForTest},
-		{"every project, for a restricted member", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = restricted }), core.SearchBM25NarrowForTest},
+		{"every project, for a restricted member", with(pathSearch(""), func(p *core.SearchParametersForTest) {
+			(*core.SearchParametersViewerForTest(p)), (*core.SearchParametersWideRowsForTest(p)) = restricted, 1<<20
+		}), core.SearchBM25NarrowForTest},
 		{"BIG, by an author", with(pathSearch("BIG"), func(p *core.SearchParametersForTest) { (*core.SearchParametersAuthorForTest(p)) = "alice" }), core.SearchBM25AuthorForTest},
 		{"BIG, a query with a condition", with(pathSearch("BIG"), func(p *core.SearchParametersForTest) {
 			(*core.SearchParametersTextForTest(p)) = `"sextant calibration"`
@@ -144,8 +146,11 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"BIG and MID, for a restricted member who sees only SMALL", with(pathSearch("", "BIG", "MID"), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = restricted }), core.SearchBM25NarrowForTest},
 		{"BIG and SMALL, for a restricted member who sees only BIG", with(pathSearch("", "BIG", "SMALL"), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = seesBig }), core.SearchBM25WideForTest},
 	} {
-		if got := testserver.SearchPathOf(t, database, row.parameters); got != row.want {
-			t.Errorf("a search of %s reads on path %d, want %d (shares %v)", row.name, got, row.want, shares)
+		for _, kindLists := range []bool{true, false} {
+			*core.SearchParametersKindListsForTest(&row.parameters) = kindLists
+			if got := testserver.SearchPathOf(t, database, row.parameters); got != row.want {
+				t.Errorf("with a list for each kind %t a search of %s reads on path %d, want %d (shares %v)", kindLists, row.name, got, row.want, shares)
+			}
 		}
 	}
 }
@@ -290,7 +295,7 @@ func TestTheWideReadTestsEachRowsKindFirst(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "KINDFIRST")
 	ctx := context.Background()
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, KindLists: true})
 	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), core.SearchBM25WideForTest, parameters)
 	var first []string
 	for _, read := range apitest.SearchItemsReads(apitest.NewSearchPlanTree(t, plan)) {

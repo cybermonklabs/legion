@@ -27,6 +27,7 @@ import (
 func authorSearch(text, author string) core.SearchParametersForTest {
 	parameters := conditionSearch(text)
 	(*core.SearchParametersAuthorForTest(&parameters)) = author
+	*core.SearchParametersKindListsForTest(&parameters) = true
 	return parameters
 }
 
@@ -225,6 +226,7 @@ func TestAnAuthorsHiddenMatchesMoveNoReadAndNoScore(t *testing.T) {
 	}
 	apitest.DrainSearchItems(t, ctx, f.Database)
 	(*core.SearchParametersTextForTest(&parameters)), (*core.SearchParametersAuthorForTest(&parameters)) = "lantern keeper", "alice"
+	*core.SearchParametersKindListsForTest(&parameters) = true
 	(*core.SearchParametersKindsForTest(&parameters)), _ = api.ParseSearchKindsForTest([]string{"comment"})
 	everything := parameters
 	(*core.SearchParametersViewerForTest(&everything)) = apitest.EveryProjectViewer

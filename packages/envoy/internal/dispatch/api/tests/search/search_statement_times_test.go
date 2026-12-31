@@ -86,7 +86,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 		t.Fatalf("the prewarm records %v resident, want %s among them, so its comment arm walks", resident, large)
 	}
 	testserver.EndSearchStatementsAt(t, w.served, 12*time.Hour)
-	query := url.Values{"q": {searchAtCutQuery}}
+	query := url.Values{"q": {searchAtCutQuery}, "kind": {"issue", "document", "comment"}}
 	wantNames := []string{"bm25_read", "statement_count", "statement_round_1", "statement_slowest_walk", "statement_slowest_exact",
 		"statement_round_2", "statement_page", "statement_helpers", "statement"}
 	search := func(t *testing.T) (map[string]time.Duration, int) {
@@ -367,13 +367,19 @@ func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 			}
 			testserver.EndSearchStatementsAt(t, served, 12*time.Hour)
 			parts.armed.Store(true)
+			countedApart, countedWithin := []string{"bm25_read", "statement_count", "statement_page", "statement"}, []string{"bm25_read", "statement_page", "statement"}
+			everyKind := countedWithin
+			if builtin {
+				everyKind = countedApart
+			}
 			for _, row := range []struct {
 				name, filter string
 				names        []string
 				total        int
 			}{
-				{"the keyword search", "", []string{"bm25_read", "statement_count", "statement_page", "statement"}, 2},
-				{"the keyword search by bob", "&author=bob", []string{"bm25_read", "statement_page", "statement"}, 1},
+				{"the keyword search", "", everyKind, 2},
+				{"the keyword search of one small project", "&project=KWTIME", countedApart, 2},
+				{"the keyword search by bob", "&author=bob", countedWithin, 1},
 			} {
 				response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=foghorn&keywords_only=true"+row.filter, "alice", ""))
 				id := apitest.SearchIDOf(t, row.name, response)

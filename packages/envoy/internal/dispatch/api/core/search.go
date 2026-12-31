@@ -552,7 +552,7 @@ var searchStatementsByKinds [int(SearchNoKind) + 1]searchStatements
 
 func (k SearchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
-	pair.once.Do(func() { pair.build(k, 0, false) })
+	pair.once.Do(func() { pair.build(k, 0, false, true) })
 	return pair
 }
 
@@ -562,33 +562,34 @@ type searchStatementsAroundKey struct {
 	kinds   SearchKinds
 	missing store.SearchIndexSet
 	builtin bool
+	oneList bool
 }
 
-func (k SearchKinds) statementsAround(missing store.SearchIndexSet, builtin bool) *searchStatements {
-	if missing == 0 && !builtin {
+func (k SearchKinds) statementsAround(missing store.SearchIndexSet, builtin, oneList bool) *searchStatements {
+	if missing == 0 && !builtin && oneList {
 		return k.statements()
 	}
-	key := searchStatementsAroundKey{kinds: k, missing: missing, builtin: builtin}
+	key := searchStatementsAroundKey{kinds: k, missing: missing, builtin: builtin, oneList: oneList}
 	if built, ok := searchStatementsAround.Load(key); ok {
 		return built.(*searchStatements)
 	}
 	built := &searchStatements{}
-	built.build(k, missing, builtin)
+	built.build(k, missing, builtin, oneList)
 	kept, _ := searchStatementsAround.LoadOrStore(key, built)
 	return kept.(*searchStatements)
 }
 
 func (p SearchParameters) statements() *searchStatements {
-	return p.Kinds.statementsAround(p.missingIndexes, p.builtin)
+	return p.Kinds.statementsAround(p.missingIndexes, p.builtin, p.oneKeywordList())
 }
 
-func (pair *searchStatements) build(k SearchKinds, missing store.SearchIndexSet, builtin bool) {
+func (pair *searchStatements) build(k SearchKinds, missing store.SearchIndexSet, builtin, oneList bool) {
 	exclude := k.exclusion()
 	k = k.candidateKinds()
-	pair.buildPages(k, exclude, missing, false)
+	pair.buildPages(k, exclude, missing, oneList, false)
 	if k == 0 {
 		pair.exactNumber = &searchStatements{}
-		pair.exactNumber.buildPages(k, exclude, missing, true)
+		pair.exactNumber.buildPages(k, exclude, missing, oneList, true)
 	}
 	if builtin {
 		for projects := range pair.builtinRead {
@@ -596,6 +597,8 @@ func (pair *searchStatements) build(k SearchKinds, missing store.SearchIndexSet,
 				pair.builtinRead[projects][window], pair.builtinReadNames = searchBuiltinReadSQL(searchProjectScope(projects), searchWindow(window), k, missing)
 			}
 		}
+	} else if oneList {
+		pair.buildKeywordListReads(k, missing)
 	} else {
 		for path := range searchBM25Paths {
 			pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25ProductionDepths)
@@ -608,7 +611,9 @@ func (pair *searchStatements) build(k SearchKinds, missing store.SearchIndexSet,
 		if missing.Has(searchBM25CountIndex) {
 			return ""
 		}
-		return searchBM25CountSQL(projects, k, searchBM25ReadParams(window))
+		p := searchBM25ReadParams(window)
+		p.oneKeywordList = oneList
+		return searchBM25CountSQL(projects, k, p)
 	}
 	pair.bm25Count = count(searchOneProject, searchSince)
 	pair.bm25CountSeveral = count(searchSeveralProjects, searchSince)
@@ -616,9 +621,10 @@ func (pair *searchStatements) build(k SearchKinds, missing store.SearchIndexSet,
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
 }
 
-func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing store.SearchIndexSet, exactNumber bool) {
+func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing store.SearchIndexSet, oneList, exactNumber bool) {
 	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
 		p := searchBM25ParamsFor(9, seen, window)
+		p.oneKeywordList = oneList
 		var body string
 		if exactNumber {
 			body = searchBM25KeywordCandidates(projects, window, k, exclude, p) +
@@ -633,6 +639,7 @@ func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing 
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	page := func(form searchMeaningForm, meaningKinds SearchKinds, p searchBM25Params) string {
+		p.oneKeywordList = oneList
 		if exactNumber {
 			return searchBM25MeaningCandidates(form.projects, form.window, k, meaningKinds, exclude, p) +
 				searchExactNumberCandidatesSQL(form.projects, form.window, k, p, missing)
@@ -739,7 +746,10 @@ var searchMeaningScan = []string{
 	searchCustomPlans,
 }
 
-const searchCustomPlans = `set local plan_cache_mode = force_custom_plan`
+const (
+	searchCustomPlans      = `set local plan_cache_mode = force_custom_plan`
+	searchCustomPlansReset = `set local plan_cache_mode to default`
+)
 
 var searchKeywordScan = []string{
 	searchClientConnectionCheck,
@@ -1149,7 +1159,7 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds SearchKinds) string {
 	arms := kinds | searchMeaningUnindexedKinds
 	return searchMeaningArms(seen, scope, window, arms) +
-		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen, 0))
+		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen, 0, false))
 }
 
 func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds SearchKinds) string {
@@ -1295,7 +1305,7 @@ func (own searchOwnWindowKind) blocksSeen(window, owner, seen string) string {
          )`
 }
 
-func searchOwnWindowLegs(kinds SearchKinds, seen, vectorParams int, extra ...string) string {
+func searchOwnWindowLegs(kinds SearchKinds, seen, vectorParams int, oneKeywordList bool, extra ...string) string {
 	var legs, names strings.Builder
 	for _, own := range searchOwnWindowKinds {
 		if searchMeaningUnindexedKinds&(1<<own.kind) == 0 || kinds&(1<<own.kind) != 0 {
@@ -1310,11 +1320,15 @@ func searchOwnWindowLegs(kinds SearchKinds, seen, vectorParams int, extra ...str
 		legs.WriteString(searchOwnWindowLeg(own, credential, found, extra))
 		names.WriteString("\n  union all select * from " + searchOwnWindowLegName(own))
 	}
+	cut := searchPageCut(oneKeywordList)
 	if names.Len() == 0 {
-		return searchRankedLegs
+		return `legs as (
+  select * from ranked where ` + cut + `
+),
+`
 	}
 	return `ranked_legs as (
-  select * from ranked where pos <= $7
+  select * from ranked where ` + cut + `
 ),
 ` + legs.String() + `legs as (
   select * from ranked_legs` + names.String() + `
@@ -1552,6 +1566,8 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{}, err
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
+		parameters.kindLists = s.Deps.SearchKindLists || !read.Builtin && !s.searchKeywordListReady(ctx)
+		parameters.ownRowsWay, parameters.wideRows = !s.Deps.SearchKindLists, s.KeywordListWideRows
 		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
