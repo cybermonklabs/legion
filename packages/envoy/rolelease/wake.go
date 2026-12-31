@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+const gapPush = 5 * time.Minute
 
 // Unread is a copy that waits in the role's mailbox.
 type Unread struct {
@@ -38,9 +41,13 @@ type Nudge struct {
 
 const roleWakePrefix = "legion.wake.role."
 
+// HasNewGap says that messages of the role ended unread a moment ago.
+func (f Facts) HasNewGap() bool { return f.Now.Sub(f.Lease.GapAt) < gapPush }
+
 // NudgeFor says whom to tell of the mail of one role, in stored order: of the one message that a send has
 // stored, or of all that waits in a minute pass. It is nil if nothing waits that somebody could see, and for a
-// holder that runs where its context is unknown.
+// holder that runs where its context is unknown. A holder that runs is also told of a gap that was just noted,
+// since a push can be lost.
 //
 // A wake's id changes with the hour, with the first message and with the time at which the agent was last
 // seen. So a wake that led to nothing is repeated each hour, and an agent that woke and crashed is woken
@@ -51,15 +58,13 @@ func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 	i := slices.IndexFunc(mail, func(u Unread) bool {
 		return u.Placed && (held.Holder == nil || holderSees(u.Mentions, *held.Holder, public) != No)
 	})
-	if i < 0 {
+	running := held.Holds && (held.State == native.HolderLive || held.State == "")
+	switch {
+	case running && held.Holder.Context != "" && (i >= 0 || f.HasNewGap()):
+		return &Nudge{Kind: NudgePush, Role: f.Lease.Role, Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context}
+	case running, i < 0:
 		return nil
 	}
-	if running := held.State == native.HolderLive || held.State == ""; !held.Holds || !running {
-		return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,
-			strconv.FormatInt(orZero(millis(f.Presence.Seen)), 10), strconv.FormatInt(f.Now.Unix()/3600, 10))}
-	}
-	if held.Holder.Context == "" {
-		return nil
-	}
-	return &Nudge{Kind: NudgePush, Role: f.Lease.Role, Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context}
+	return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,
+		strconv.FormatInt(orZero(millis(f.Presence.Seen)), 10), strconv.FormatInt(f.Now.Unix()/3600, 10))}
 }

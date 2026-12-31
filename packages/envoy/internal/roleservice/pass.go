@@ -37,16 +37,16 @@ func (e *Engine) Run(ctx context.Context) {
 }
 
 // Pass does the work of one minute for the roles that this service serves. It ends the messages that
-// are 72 hours old, tells whoever can take the others, and cleans up once an hour. An error at one role
-// stops nothing at another, and is returned at the end: the pass was not whole then. An engine runs one
-// pass at a time.
+// are 72 hours old, tells whoever can take the others, tells a holder of messages that ended unread, and
+// cleans up once an hour. An error at one role stops nothing at another, and is returned at the end: the pass
+// was not whole then. An engine runs one pass at a time.
 func (e *Engine) Pass(ctx context.Context) error {
 	if err := e.passGroups(ctx); err != nil {
 		return err
 	}
 	mailErr := e.passMail(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err := errors.Join(mailErr, heldErr)
+	err := errors.Join(mailErr, heldErr, e.passGaps(ctx, held))
 	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
 		e.tidied = now
 		err = errors.Join(err, e.tidy(ctx, held))
@@ -169,6 +169,23 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 		}
 	}
 	return sight, errors.Join(expired, e.nudge(ctx, f, mail))
+}
+
+func (e *Engine) passGaps(ctx context.Context, held []rolelease.Lease) error {
+	now := e.now()
+	held = slices.DeleteFunc(slices.Clone(held), func(l rolelease.Lease) bool {
+		return l.Holder == nil || !rolelease.Facts{Lease: l, Now: now}.HasNewGap()
+	})
+	return e.each(ctx, len(held), func(i int) error {
+		role := held[i].Role
+		return e.serve(ctx, role, func(ctx context.Context, group Group) error {
+			f, _, err := e.read(ctx, group, role)
+			if err != nil {
+				return err
+			}
+			return e.nudge(ctx, f, nil)
+		})
+	})
 }
 
 func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbox.Mailbox, error) {
