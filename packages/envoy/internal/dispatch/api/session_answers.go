@@ -40,12 +40,16 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 // its own person. A refusal says that the session exists and works for somebody else, so a session
 // out of the caller's sight is not refused but answered hidden, and the read lists nothing.
 //
-// A personal token that gets the answers is recorded as a use of the session (readAsSession). One
-// with the person scope gets the answers of another person's session too, and that read records
-// nothing.
+// A personal token that gets the answers is recorded as a use of the session. One with the person
+// scope gets the answers of another person's session too: that read only looks at the agent and is
+// no use of it.
 func (s *server) refuseAnswersOfAnotherPerson(r *http.Request, caller model.Actor, session string) (hidden bool, err error) {
-	ctx, person := r.Context(), caller.Credential.Holds(model.ScopePerson)
-	if person && !holdsPersonalToken(caller) {
+	ctx, person, recorded := r.Context(), caller.Credential.Holds(model.ScopePerson), holdsPersonalToken(caller)
+	if person && !recorded {
+		return false, nil
+	}
+	refusal := s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+	if refusal == nil && !recorded || person && refusesAnotherPerson(refusal) {
 		return false, nil
 	}
 	viewer, err := s.ViewerAt(ctx, caller)
@@ -55,11 +59,10 @@ func (s *server) refuseAnswersOfAnotherPerson(r *http.Request, caller model.Acto
 	if hidden, err = sessionanswers.OutOfSight(ctx, s.Deps.Store.Pool, viewer, session); err != nil || hidden {
 		return hidden, err
 	}
-	err = s.readAsSession(r, caller, session)
-	if person && refusesAnotherPerson(err) {
-		err = nil
+	if refusal != nil {
+		return false, refusal
 	}
-	return false, err
+	return false, s.ActThroughSession(r, session)
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {

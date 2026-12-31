@@ -45,6 +45,8 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		readAsPerson  = "ses_l_read_with_the_person_scope"
 		readOnIssue   = "ses_m_read_on_an_issue"
 		ofNobody      = "ses_n_of_no_known_person"
+
+		hidden = "ses_o_hidden_with_no_credential"
 	)
 	readers := []string{readPast, readDirect, readAnswers, readChanges, readAnswersV2, readAsPerson, readOnIssue, ofNobody}
 	agents := append([]string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth}, readers...)
@@ -102,6 +104,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "record where "+work.agent+" wrote", `insert into session_projects (session_id, project_key) values ($1, $2)`, work.agent, work.project)
 	}
 	apitest.SeedExec(t, rig.Database, "record where "+ofNobody+" wrote", `insert into session_projects (session_id, project_key) values ($1, $2)`, ofNobody, publicProject)
+	apitest.SeedExec(t, rig.Database, "record where "+hidden+" wrote", `insert into session_projects (session_id, project_key) values ($1, $2)`, hidden, privateProject)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	conversations := map[string]string{}
 	for _, agent := range agents {
@@ -116,6 +119,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 	personal := mint("a token for the public project", []string{model.ScopePerson}, publicProject)
 	personForBoth := mint("a person's token for both projects", []string{model.ScopePerson}, publicProject, privateProject)
+	agentForPublic := mint("an agent's token for the public project", []string{}, publicProject)
 	agentForBoth := mint("an agent's token for both projects", []string{}, publicProject, privateProject)
 	held := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
 	held.Session, held.Person, held.Projects = publicOnly, member, []string{publicProject}
@@ -200,6 +204,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		{"a person's token at another person's answers", "/api/v1/agents/" + outsiders + "/answers", personForBoth, http.StatusOK},
 		{"a person's token at another person's answers in v2", "/api/v2/agents/" + outsiders + "/answers", personForBoth, http.StatusOK},
 		{"a person's token at another person's conversation", "/api/v1/messages/" + conversations[outsiders] + "?session=" + outsiders, personForBoth, http.StatusOK},
+		{"an agent's token at a hidden agent's answers", "/api/v1/agents/" + hidden + "/answers", agentForPublic, http.StatusOK},
 		{"the member's browser at an unknown agent's answers", "/api/v1/agents/" + unknown + "/answers", "", http.StatusOK},
 		{"the member's browser at an own agent's conversation", "/api/v1/messages/" + conversations[readAsPerson] + "?session=" + readAsPerson, "", http.StatusOK},
 	} {
@@ -210,6 +215,10 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		apitest.WantStatus(t, look.name, apitest.AgentRequest(t, rig.Handler, http.MethodGet, look.path, nil, look.token), look.status)
 	}
 	t.Run("after looks at agents that nobody reads as", func(t *testing.T) {
+		var recorded int
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from agent_sessions where id = any($1)`, []string{unknown, hidden}).Scan(&recorded); err != nil || recorded != 0 {
+			t.Errorf("%d uses are recorded of the unknown and the hidden agent, %v; want none", recorded, err)
+		}
 		check(t, "the member", ofPublic, ofPrivate)
 	})
 	for _, read := range []struct{ name, agent, path, token string }{

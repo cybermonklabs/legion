@@ -420,22 +420,16 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 	} else if session != "" && holdsPersonalToken(caller) && read.hasSession(session) {
-		if err := s.readAsSession(r, caller, session); err != nil && !refusesAnotherPerson(err) {
+		err := s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+		if err == nil {
+			err = s.ActThroughSession(r, session)
+		}
+		if err != nil && !refusesAnotherPerson(err) {
 			s.WriteHandlerError(w, r, err)
 			return messageRead{}, false
 		}
 	}
 	return read, true
-}
-
-// readAsSession records that caller's personal token reads as the agent session. It refuses a
-// session that acts for another person, and records nothing then: such a read only looks at the
-// agent, and the token's projects would hide it from everybody who does not see them.
-func (s *server) readAsSession(r *http.Request, caller model.Actor, session string) error {
-	if err := s.RefuseNamedConversationSession(r.Context(), s.Database(), caller, session); err != nil || !holdsPersonalToken(caller) {
-		return err
-	}
-	return s.ActThroughSession(r, session)
 }
 
 func holdsPersonalToken(caller model.Actor) bool {
