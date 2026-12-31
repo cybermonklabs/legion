@@ -302,6 +302,9 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 // The import of a legacy workflow asks it of a live converted merger's undecided failing report.
 func ValidateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
 	source, pull, failed := workflow.MergerReturnChecks(attempt)
+	if source == nil && workflow.ConvertedMerger(attempt) {
+		return Errorf(apicode.RunReportConflict, "no single producer's result binds this merger's pull request, so it has no work to return")
+	}
 	if source == nil || source.Report == nil || !source.Current || source.Delivered || source.Decision != report.TaskPass {
 		return Errorf(apicode.RunReportConflict, "the work this merger merges is no longer current and passing, so it has no unmerged work to return")
 	}
