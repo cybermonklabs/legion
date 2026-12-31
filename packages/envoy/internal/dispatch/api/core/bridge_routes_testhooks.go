@@ -156,6 +156,8 @@ const KeyedBookkeepingForTest = KeyedBookkeeping
 
 const KindLogForTest = KindLogForAPI
 
+const KindStreamForTest = KindStreamForAPI
+
 var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
 
 type LegionOutageInputForTest = LegionOutageInput

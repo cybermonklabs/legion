@@ -824,24 +824,6 @@ func ActingSession(ctx context.Context) string {
 	return ""
 }
 
-// KeepCaller is the function that puts back the caller ctx's request has now, whatever is noted on
-// it in between. A write that runs again calls it before each run, so a session that only an
-// earlier run accepted is neither charged nor stored with the request's key.
-func KeepCaller(ctx context.Context) (putBack func()) {
-	rec, _ := ctx.Value(callerKey{}).(*recorder)
-	if rec == nil {
-		return func() {}
-	}
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
-	caller := rec.caller
-	return func() {
-		rec.mu.Lock()
-		rec.caller = caller
-		rec.mu.Unlock()
-	}
-}
-
 // WithCaller is ctx for a request the server makes itself for a caller it already resolved, such
 // as an agent's read of a route for its run's person (core's AgentListener.serveRead): that
 // request's line names kind and id, and its database time is charged to them, as after Note,
@@ -963,6 +945,27 @@ func MarkClientEnded(ctx context.Context) {
 // only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
 	return context.WithValue(context.WithValue(ctx, callerKey{}, (*recorder)(nil)), socketEndKey{}, nil)
+}
+
+// KeepCaller returns a function that puts back the caller ctx's request names now, with the session
+// it is charged to. A check that resolves the request's credential again on the request's own line
+// (core.CallerStillResolves) calls it after that resolution, which notes the credential alone and
+// so drops the session the request named. Unlike Detached, it leaves the check's statements
+// counted on the line. A write that runs again calls it before each run, so a session that only an
+// earlier run accepted is neither charged nor stored with the request's key.
+func KeepCaller(ctx context.Context) (restore func()) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return func() {}
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	kept := rec.caller
+	return func() {
+		rec.mu.Lock()
+		rec.caller = kept
+		rec.mu.Unlock()
+	}
 }
 
 // NoteSearch records a search on its request's line: key, the keyed hash of the normalized

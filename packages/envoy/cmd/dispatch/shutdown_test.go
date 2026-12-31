@@ -1218,6 +1218,133 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "closePool did not say it gave up")
 }
 
+// TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs holds both waits of a stop on a database that does not answer: each
+// goes on at its next look once what it waits for is there, ends the probe that still runs, and logs no silent database.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
+	type stop struct {
+		pool   *store.Pool
+		fake   *clocktest.Fake
+		bounds silenceBounds
+		logged *markedLog
+		began  time.Time
+		at     time.Time
+	}
+	takeConnection := func(t *testing.T, pool *store.Pool) *pgxpool.Conn {
+		t.Helper()
+		conn, err := pool.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("take the connection that comes back late: %v", err)
+		}
+		t.Cleanup(conn.Release)
+		return conn
+	}
+	freeze := func(t *testing.T, pool *store.Pool, relay *databaseRelay) *stop {
+		relay.freeze()
+		began := time.Date(2026, time.December, 31, 7, 0, 0, 0, time.UTC)
+		s := &stop{pool: pool, fake: clocktest.New(began), bounds: shutdownProbes(0), logged: capturedLog(t), began: began, at: began}
+		s.bounds.clock = s.fake
+		return s
+	}
+	begin := func(wait func()) <-chan struct{} {
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			wait()
+		}()
+		return returned
+	}
+	step := func(t *testing.T, s *stop, returned <-chan struct{}, what string, by time.Duration) {
+		t.Helper()
+		s.at = s.at.Add(by)
+		if awaitArmedUnlessReturned(t, s.fake, returned, fmt.Sprintf("the stop to wait for %s, %v after it began", what, s.at.Sub(s.began)), s.at) {
+			t.Fatalf("the stop went on before %s", what)
+		}
+		s.fake.Set(s.at)
+	}
+	comesBackBetweenLooks := func(t *testing.T, s *stop, returned <-chan struct{}, comeBack func()) {
+		t.Helper()
+		step(t, s, returned, "a look while the probe hangs", s.bounds.pause)
+		if awaitArmedUnlessReturned(t, s.fake, returned, "the stop to wait for its next look", s.at.Add(s.bounds.pause)) {
+			t.Fatal("the stop went on before what it waits for was there")
+		}
+		s.fake.Advance(50 * time.Millisecond)
+		comeBack()
+	}
+	requireWentOn := func(t *testing.T, s *stop, returned <-chan struct{}, what string) {
+		t.Helper()
+		if !awaitArmedUnlessReturned(t, s.fake, returned, what+" to return, or to wait for one more pause", s.at.Add(s.bounds.pause)) {
+			t.Fatalf("%s waits on %v after the stop began, with nothing left to wait for", what, s.at.Sub(s.began))
+		}
+		if logged := s.logged.String(); strings.Contains(logged, "once the database stopped answering") {
+			t.Errorf("%s says that it exits because the database stopped answering, want no such line:\n%s", what, logged)
+		}
+	}
+	closesAllButHealth := func(t *testing.T, s *stop) {
+		t.Helper()
+		ended, end := context.WithCancel(context.Background())
+		end()
+		testwait.Eventually(t, "the pool's close to have only the health probes' pool left", func() bool {
+			_, err := s.pool.Healthy(ended)
+			return errors.Is(err, store.ErrPoolClosed)
+		})
+	}
+
+	for _, row := range []struct {
+		name string
+		hold func(t *testing.T, pool *store.Pool, drained chan struct{}) (comeBack func())
+	}{
+		{"the last connection comes back", func(t *testing.T, pool *store.Pool, drained chan struct{}) func() {
+			close(drained)
+			return takeConnection(t, pool).Release
+		}},
+		{"the last request ends and held no connection", func(_ *testing.T, _ *store.Pool, drained chan struct{}) func() {
+			return func() { close(drained) }
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool, relay := relayedPool(t)
+			drained := make(chan struct{})
+			comeBack := row.hold(t, pool, drained)
+			s := freeze(t, pool, relay)
+			var idle bool
+			returned := begin(func() { idle = waitUntilIdle(drained, pool, s.bounds) })
+			for failed := 1; failed < silentProbes; failed++ {
+				step(t, s, returned, fmt.Sprintf("probe %d's bound", failed), s.bounds.probeTimeout)
+				step(t, s, returned, fmt.Sprintf("the pause after probe %d", failed), s.bounds.pause)
+			}
+			comesBackBetweenLooks(t, s, returned, comeBack)
+			testwait.Eventually(t, "every connection to be back", func() bool { return pool.Use().InUse == 0 })
+			step(t, s, returned, "the next look", s.bounds.pause)
+			requireWentOn(t, s, returned, "waitUntilIdle")
+			if !idle {
+				t.Error("waitUntilIdle = false, want true: every connection was back before the last probe was over")
+			}
+			if armed := s.fake.Armed(); len(armed) != 0 {
+				t.Errorf("waitUntilIdle left timers armed for %v, want none", armed)
+			}
+
+			returned = begin(func() { closePool(pool, s.bounds) })
+			closesAllButHealth(t, s)
+			step(t, s, returned, "closePool's first pause", s.bounds.pause)
+			requireWentOn(t, s, returned, "closePool")
+		})
+	}
+
+	t.Run("the last connection comes back while the pool closes", func(t *testing.T) {
+		pool, relay := relayedPool(t)
+		held := takeConnection(t, pool)
+		s := freeze(t, pool, relay)
+		returned := begin(func() { closePool(pool, s.bounds) })
+		step(t, s, returned, "the pause before the first probe", s.bounds.pause)
+		comesBackBetweenLooks(t, s, returned, held.Release)
+		closesAllButHealth(t, s)
+		step(t, s, returned, "the next look", s.bounds.pause)
+		requireWentOn(t, s, returned, "closePool")
+	})
+}
+
 type databaseRelay struct {
 	url    string
 	frozen chan struct{}
@@ -1641,17 +1768,137 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	process := &dispatchProcess{port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
+	var process *dispatchProcess
 	t.Cleanup(func() {
-		if process.Process != nil {
+		if process != nil {
 			process.requireListedOutsideTurn(t)
 		}
 	})
-	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	process = startJudged(t, cmd, options.EarlierBuild, func() {
 		releaseConnections()
 		releaseSlot()
 	})
+	process.port, process.database, process.databaseURL, process.budget = port, config.Database, databaseURL, budget
 	return process
+}
+
+func startJudged(t testing.TB, cmd *exec.Cmd, earlierBuild bool, afterExit func()) *dispatchProcess {
+	t.Helper()
+	process := &dispatchProcess{earlierBuild: earlierBuild}
+	t.Cleanup(func() {
+		if process.Process == nil {
+			return
+		}
+		if line, found := unmarkedSlogLine(process.Output.String(), process.earlierBuild); found {
+			t.Errorf("Dispatch wrote a log line in slog's own text or JSON form:\n%s\n"+
+				"Either this start runs an older build and lacks the EarlierBuild mark, or this tree's server has a logger that does not write through logging.NewCloudHandler.", line)
+		}
+	})
+	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, afterExit)
+	return process
+}
+
+func unmarkedSlogLine(output string, earlierBuild bool) (string, bool) {
+	end := strings.LastIndexByte(output, '\n')
+	if earlierBuild || end < 0 {
+		return "", false
+	}
+	for raw := range strings.SplitSeq(output[:end], "\n") {
+		for _, read := range []func(string) (dispatchlog.Line, error){dispatchlog.TextLine, dispatchlog.SlogJSONLine} {
+			if _, err := read(raw); err == nil {
+				return raw, true
+			}
+		}
+	}
+	return "", false
+}
+
+func TestUnmarkedSlogLineFindsTheFirstLineOfSlogsOwnForms(t *testing.T) {
+	t.Parallel()
+	const (
+		textLine  = `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening" addr=127.0.0.1:17431`
+		slogJSON  = `{"time":"2026-12-18T17:50:21.603Z","level":"INFO","msg":"dispatch: request","method":"GET"}`
+		cloudLine = `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:17491"}`
+	)
+	cloudLog := serverLinesFixture(t, "json.stderr")
+	for _, row := range []struct {
+		name, output string
+		earlierBuild bool
+		want         string
+	}{
+		{name: "no output"},
+		{name: "a Cloud log", output: cloudLog},
+		{name: "a Cloud line that quotes a text line", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: request","user_agent":` + strconv.Quote(textLine) + "}\n"},
+		{name: "a panic's trace", output: cloudLine + "\npanic: runtime error: index out of range [3] with length 3\n\ngoroutine 1 [running]:\nmain.main()\n\t/src/main.go:12 +0x1d\nexit status 2\n"},
+		{name: "a collection's trace line", output: "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"},
+		{name: "eventline's lines", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"envoy.mark","event":"envoy.mark","line":1}` + "\n"},
+		{name: "a text line of an earlier build", output: textLine + "\n", earlierBuild: true},
+		{name: "a slog JSON line of an earlier build", output: slogJSON + "\n", earlierBuild: true},
+		{name: "a text line with no newline", output: textLine},
+		{name: "a slog JSON line with no newline after a Cloud log", output: cloudLog + slogJSON},
+		{name: "a text line", output: textLine + "\n", want: textLine},
+		{name: "a slog JSON line", output: slogJSON + "\n", want: slogJSON},
+		{name: "a text line inside a Cloud log", output: cloudLog + textLine + "\n" + cloudLog, want: textLine},
+		{name: "a slog JSON line before a text line", output: slogJSON + "\n" + textLine + "\n", want: slogJSON},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got, found := unmarkedSlogLine(row.output, row.earlierBuild); got != row.want || found != (row.want != "") {
+				t.Errorf("unmarkedSlogLine(%q, %t) = %q, %t; want %q", row.output, row.earlierBuild, got, found, row.want)
+			}
+		})
+	}
+}
+
+type cleanupRecorder struct {
+	testing.TB
+	cleanups []func()
+	failures []string
+	failed   func()
+}
+
+func (r *cleanupRecorder) Cleanup(cleanup func()) { r.cleanups = append(r.cleanups, cleanup) }
+
+func (r *cleanupRecorder) Errorf(format string, args ...any) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+	r.failed()
+}
+
+func TestAStartFailsOnceWhenItsUnmarkedProcessWroteASlogLine(t *testing.T) {
+	t.Parallel()
+	const line = `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening" addr=127.0.0.1:17431`
+	for _, row := range []struct {
+		name                            string
+		markedAtStart, markedAfterwards bool
+		want                            int
+	}{
+		{name: "unmarked", want: 1},
+		{name: "marked at the start", markedAtStart: true},
+		{name: "marked after the start", markedAfterwards: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			recorder := &cleanupRecorder{TB: t}
+			process := startJudged(recorder, exec.Command("sh", "-c", `printf '%s\n%s\n' "$0" "$0"; exec sleep 600`, line), row.markedAtStart, nil)
+			recorder.failed = func() {
+				select {
+				case <-process.Exited:
+				default:
+					t.Error("the start was judged while its process still ran")
+				}
+			}
+			testwait.Until(t, "the process to write both lines", func() (*cmdtest.LockedBuffer, bool) {
+				return process.Output, strings.Count(process.Output.String(), "\n") == 2
+			})
+			process.earlierBuild = process.earlierBuild || row.markedAfterwards
+			for _, cleanup := range slices.Backward(recorder.cleanups) {
+				cleanup()
+			}
+			if len(recorder.failures) != row.want || row.want > 0 && !strings.Contains(recorder.failures[0], line) {
+				t.Errorf("the start failed its test with %q, want %d failure(s) naming %q", recorder.failures, row.want, line)
+			}
+		})
+	}
 }
 
 func (p *dispatchProcess) url(path string) string {
@@ -1665,7 +1912,10 @@ func (p *dispatchProcess) address() string {
 }
 
 func (p *dispatchProcess) listening() bool {
-	return p.listeningWant().in(p.Output.String())
+	return slices.ContainsFunc(p.linesMatching(p.listeningWant()), func(line dispatchlog.Line) bool {
+		_, err := dispatchlog.CloudLine(line.Raw)
+		return err == nil || p.earlierBuild
+	})
 }
 
 func (p *dispatchProcess) listeningWant() lineWant {
