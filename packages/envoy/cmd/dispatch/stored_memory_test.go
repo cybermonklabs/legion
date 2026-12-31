@@ -31,7 +31,7 @@ func storedCopy(t *testing.T, shape admittedShape, documentIndexSlot chan struct
 		key = "full-margin stored " + shape.name
 	}
 	return memorySnapshot(t, key, seed, func(t *testing.T, h *memoryHarness) string {
-		markdown := storedCopyMarkdown(t, shape)
+		markdown := string(bytes.ReplaceAll([]byte(storedCopyMarkdown(t, shape)), []byte("\n\n"+sentinelWord+" "), []byte("\n\nword ")))
 		body, err := json.Marshal(map[string]any{
 			"name":    fmt.Sprintf("memory-%d.md", time.Now().UnixNano()),
 			"content": markdown,
