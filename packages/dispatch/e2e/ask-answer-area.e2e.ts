@@ -926,10 +926,16 @@ test("Ctrl+Enter on a control of an approval request's document leaves the reque
     const card = await openedFresh(page, askId)();
     const documents = card.locator("[data-ask-documents]");
     await expect(documents.getByRole("link", { name: "a link" })).toBeVisible({ timeout: 30_000 });
+    await card.getByRole("button", { exact: true, name: "Request changes" }).first().click();
+    const reason = card.getByRole("textbox", { name: "Reason (required)" });
+    await reason.fill("Name the rollback step.");
     await pressInDocument(page, documents, where, ["Version 1", "a link", "Define"]);
     await page.waitForTimeout(1000);
     expect(await stateOf(askId), `${where}: the request is not answered`).toBe("open");
-    await card.getByRole("button", { exact: true, name: "Approve" }).first().click();
+    await expect(reason, `${where}: the reason stays unsent`).toHaveValue(
+      "Name the rollback step."
+    );
+    await card.getByRole("button", { name: "Send request for changes" }).click();
     await expect
       .poll(() => stateOf(askId), { message: `${where}: the check sees the request answered` })
       .toBe("answered");
