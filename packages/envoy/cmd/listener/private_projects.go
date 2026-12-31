@@ -341,7 +341,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	case bus.BucketMissing(err):
 		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		p.view.Store(nil)
-		p.failed(fmt.Errorf("the private projects bucket is missing: %w", err))
+		p.failed(err)
 	case errors.Is(err, errPrivateProjectsUnsynced):
 		p.view.Store(nil)
 		p.failed(err)

@@ -1035,7 +1035,7 @@ func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 
 func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T) {
 	t.Parallel()
-	const missingBucket = "the private projects bucket is missing: KV_envoy_private_projects is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: " +
+	const missingBucket = "KV_envoy_private_projects is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: " +
 		"the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (nats: bucket not found)"
 	for _, row := range []struct {
 		name     string
