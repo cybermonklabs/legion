@@ -80,6 +80,7 @@ The command turns back by itself where it cannot read the place and the topics f
 | `record_not_returned`, `record_gone` | The store is damaged. Recover it before you move a session. |
 | `damaged_record` | Do what the line says. Only the record of a session that has never moved can be written anew. |
 | `unknown_record`, `record_disagrees`, `no_recorded_move` | A recovery is not finished, or somebody has changed the path without this command. Follow the recovery of the sessions' paths. |
+| `record_readable`, `no_record` | The record is not damaged. Run the command without `--rewrite-record`. |
 | `later_version` | Use the version of the command that wrote the record. |
 | `list_too_large` | Let the session follow fewer topics. |
 | `only_old_path` | Wait until the native path brings the topic, or let the session stop following it. |
@@ -88,7 +89,7 @@ The command turns back by itself where it cannot read the place and the topics f
 | `consumer_changes`, `old_side_unread` | Run the command again. If it stays, look at the listener and the hub. |
 | `other_path`, `path_disagrees` | Another request has changed the session's path. Set the path that the line names with the operator's entry, and run the same command again. |
 | `log_replaced` | The log was restored during the move. Run the command again. |
-| Another word | It comes from the sign-in service. Keep it with the session's id when you ask. |
+| Another word | The command has no advice for it: most come from the sign-in service. Keep the output, and give it with your question. |
 
 ## A damaged record
 
