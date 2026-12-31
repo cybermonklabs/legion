@@ -95,10 +95,7 @@ func TestShortCardLeaseUsesNoRequestValues(t *testing.T) {
 	requestValue = poolguard.WithTransactionTracking(requestValue)
 	refused := errors.New("the request's business transaction must still be fenced")
 	requestValue = store.WithFenceStep(requestValue, func(context.Context, pgx.Tx) error { return refused })
-	deadline := time.Now().Add(time.Minute)
-	bounded, endBound := context.WithDeadline(core.DetachedFrom(requestValue), deadline)
-	defer endBound()
-	card, cancel := context.WithCancelCause(bounded)
+	card, cancel := context.WithCancelCause(core.DetachedFrom(requestValue))
 	defer cancel(nil)
 	hold := api.ServerHoldShortCardForTest(rig.Server, card, cancel, request)
 	if hold == nil {
@@ -115,9 +112,6 @@ func TestShortCardLeaseUsesNoRequestValues(t *testing.T) {
 	}
 	if poolguard.Tracked(acquiring) || store.FenceStepOf(acquiring) != nil {
 		t.Error("lease acquisition inherited a request transaction or fence slot")
-	}
-	if got, bounded := acquiring.Deadline(); !bounded || !got.Equal(deadline) {
-		t.Errorf("lease acquisition deadline = %s (bounded %v), want %s", got, bounded, deadline)
 	}
 	var holder string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select holder::text from duty_holds where name = 'short-card:alice'`).Scan(&holder); err != nil || holder != request.ID {

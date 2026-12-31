@@ -17,8 +17,9 @@ import (
 )
 
 // holdRenew is how often the fill's hold is renewed (holdOptions.Renew), and the bound on the
-// holder's own statements of the hold: the take and the release, though a test process may shorten
-// the release's (Config.ReleaseTimeout, MaxReleaseTimeout).
+// holder's own statements of the hold: the take, which duty.TryHold then gives the time to give its row
+// back, and the release, though a test process may shorten the release's (Config.ReleaseTimeout,
+// MaxReleaseTimeout).
 const holdRenew = 5 * time.Second
 
 // MaxReleaseTimeout is the longest Config.ReleaseTimeout that bounds the holder's release of its
@@ -59,7 +60,7 @@ func LeaseCallers() []string { return []string{fillCaller, fillRenewalCaller} }
 
 // Leases is the pool surface used to hold, renew, and write fill batches.
 type Leases interface {
-	duty.Holds
+	duty.HoldPool
 	txBeginner
 }
 
@@ -257,9 +258,6 @@ func (r *runner) standBy(ctx context.Context) *duty.Hold {
 	}
 }
 
-// tryHold takes the hold when no other holder holds it live, within one renewal interval on the
-// fill's clock. The hold runs on that clock too (duty.HoldOptions.Clock): its renewals every
-// holdOptions.Renew and its loss deadline, which lost reads on the same clock.
 func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 	opts := r.cfg.holdOptions()
 	bounded, cancel := r.fill.clock.WithTimeout(ctx, opts.Renew)

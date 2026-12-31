@@ -57,11 +57,6 @@ func (s *Server) HoldShortCard(ctx context.Context, cancel context.CancelCauseFu
 	defer stopAcquiring(nil)
 	stopCancellation := context.AfterFunc(ctx, func() { stopAcquiring(context.Cause(ctx)) })
 	defer stopCancellation()
-	if deadline, bounded := ctx.Deadline(); bounded {
-		var stopDeadline context.CancelFunc
-		acquiring, stopDeadline = context.WithDeadline(acquiring, deadline)
-		defer stopDeadline()
-	}
 	tick := time.NewTicker(shortCardCheck)
 	defer tick.Stop()
 	for {
@@ -83,7 +78,7 @@ func (s *Server) HoldShortCard(ctx context.Context, cancel context.CancelCauseFu
 				return nil
 			}
 			if hold != nil {
-				if ctx.Err() != nil || acquiring.Err() != nil {
+				if ctx.Err() != nil {
 					releaseShortCard(hold)
 					return nil
 				}
