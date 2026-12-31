@@ -330,6 +330,35 @@ export function withOpened(lines: readonly Line[], line: Line): readonly Line[] 
   return at === -1 ? [...lines, line] : [...lines.slice(0, at), line, ...lines.slice(at)];
 }
 
+export function asStoredRow(line: Line, { id, kind }: StoredNode): Line {
+  const { after, key, negative, parent, text } = line;
+  return {
+    after,
+    key,
+    kind: line.kind,
+    negative,
+    parent,
+    savedNegative: negative,
+    savedText: text,
+    stored: { id, kind },
+    text,
+  };
+}
+
+export function inPlace(
+  kept: readonly Line[],
+  own: readonly Line[],
+  before: readonly Line[]
+): readonly Line[] {
+  const lines = [...kept];
+  for (const line of [...own].reverse()) {
+    const below = before.slice(before.findIndex(({ key }) => key === line.key) + 1);
+    const at = lines.findIndex(({ key }) => below.some((each) => each.key === key));
+    lines.splice(at === -1 ? lines.length : at, 0, line);
+  }
+  return lines;
+}
+
 export function withoutLine(lines: readonly Line[], key: string): readonly Line[] {
   const gone = lines.find((each) => each.key === key);
   if (gone === undefined) return lines;
