@@ -310,17 +310,12 @@ export type {
   WriteSuggestion,
   WriteValue,
 } from "@legion/contracts";
-export type {
-  ArtifactV2,
-  DefineInput,
-  Definition,
-  DefinitionAgent,
-  Member,
-  ProjectAccess,
-} from "@legion/contracts/dispatch-api-v2";
+export type { ArtifactV2, Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;
 };
+
+export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";
