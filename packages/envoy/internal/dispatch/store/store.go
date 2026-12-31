@@ -58,6 +58,7 @@ type storeSettings struct {
 	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
+	readRoleName                   string
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	searchIndexHooks               searchIndexHooks
@@ -612,6 +613,11 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, err
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
+	}
+	if len(plan.Steps) > 0 && recorded[readRoleMigration] {
+		if err := s.ensureReadRole(ctx, run); err != nil {
+			return applied, err
+		}
 	}
 	step := &indexBuildStep{budget: s.budget}
 	for _, migration := range plan.Steps {

@@ -29,6 +29,7 @@ go_test(
     srcs = [
         "atomic_schema_hooks_test.go",
         "atomic_schema_test.go",
+        "creation_versions_hooks_test.go",
         "main_test.go",
         "read_snapshot_test.go",
         "store_names_test.go",
