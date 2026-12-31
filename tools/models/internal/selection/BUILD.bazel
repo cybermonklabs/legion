@@ -28,7 +28,7 @@ go_test(
         "test_fault_test.go",
         "workspace_test.go",
     ],
-    data = ["//tests/models:manifest.json"],  # keep
+    data = glob(["testdata/**"]) + ["//tests/models:manifest.json"],  # keep
     deadline = 30,  # keep
     embed = [":selection"],
     tools = ["go"],  # keep

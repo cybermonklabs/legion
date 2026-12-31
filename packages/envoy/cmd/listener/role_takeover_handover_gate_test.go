@@ -110,6 +110,14 @@ func (rig *gateRig) entryNoProjectToken(sessionID, person string) string {
 	return token
 }
 
+func (rig *gateRig) lostProjectToken(sessionID, project, person string) string {
+	token := "access-token-of-" + sessionID + "-for-" + person + "-that-lost-" + project
+	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
+	answer.ProjectScope, answer.IssuedProjects, answer.Projects = ciphertoken.ProjectScopeNamed, []string{project}, []string{}
+	rig.broker.Says(token, answer)
+	return token
+}
+
 func (rig *gateRig) postOn(t *testing.T, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -230,6 +238,18 @@ func TestTheHandoverGateHandsOverOnlyBetweenSessionsOfOnePrincipal(t *testing.T)
 			claimant:   func(rig *gateRig, s string) string { return rig.namedToken(s, gateProject, gatePerson) },
 			handedOver: true,
 			principal:  "named:" + gateProject + ":" + gatePerson,
+		},
+		{
+			name:       "a allowed: both sessions are one project entry's, and the claimant's token lost that project",
+			replaced:   func(rig *gateRig, s string) string { return rig.namedToken(s, gateProject, gatePerson) },
+			claimant:   func(rig *gateRig, s string) string { return rig.lostProjectToken(s, gateProject, gatePerson) },
+			handedOver: true,
+			principal:  "named:" + gateProject + ":" + gatePerson,
+		},
+		{
+			name:     "b refused: a project entry's token that lost its project names the session of the person's entry that names none",
+			replaced: func(rig *gateRig, s string) string { return rig.entryNoProjectToken(s, gatePerson) },
+			claimant: func(rig *gateRig, s string) string { return rig.lostProjectToken(s, gateProject, gatePerson) },
 		},
 		{
 			name:       "a allowed: both sessions are one Dispatch sign-in's",

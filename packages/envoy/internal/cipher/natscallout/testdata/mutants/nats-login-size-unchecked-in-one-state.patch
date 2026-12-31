@@ -1,0 +1,14 @@
+# nats-login-size-unchecked-in-one-state: with the streams made by the operator, the size guard refuses no list.
+# package: ./internal/cipher/natscallout/
+# must fail: TestLoginSizeLongestAcceptedListIsTheLongestThatFits
+--- a/packages/envoy/internal/cipher/natscallout/size.go
++++ b/packages/envoy/internal/cipher/natscallout/size.go
+@@ -70,7 +70,7 @@
+ 		return err
+ 	}
+ 	largest := slices.MaxFunc(sizes, func(a, b answerSize) int { return cmp.Compare(a.bytes, b.bytes) })
+-	if largest.bytes <= answerLimit {
++	if deps.StreamsOperatorMade || largest.bytes <= answerLimit {
+ 		return nil
+ 	}
+ 	size := fmt.Sprintf("is %d bytes", largest.bytes)
