@@ -529,21 +529,27 @@ func TestTheV1TenfoldModeRunsItsPartsAloneOrInTurn(t *testing.T) {
 		holds  = "PASS: every one of 8 rules of the /api/v1 issue list holds."
 		broken = "FAIL: 2 of 8 rules of the /api/v1 issue list fail."
 	)
-	const load, statistics, pairs = "load at 51;", "part-2 head;", "part-3 head base loadgen;"
+	const (
+		load       = "load at 51;"
+		pairs      = "part-3 head base loadgen;"
+		raised     = "256 locks;"
+		statistics = "part-2 head;"
+		tenfold    = "part-3-tenfold head base loadgen;"
+	)
 	for _, c := range []struct {
 		name, part, report, verdict string
 		status                      int
 		ran, said                   string
 		aside                       string
 	}{
-		{"the three parts", "", holds, "PASS", 0, load + statistics + pairs, "v1-tenfold pass", ""},
+		{"the three parts", "", holds, "PASS", 0, load + pairs + raised + statistics + tenfold, "v1-tenfold pass", ""},
 		{"part 1 alone", "1", holds, "PASS", 0, load, "v1-tenfold pass", ""},
-		{"part 2 alone", "2", holds, "PASS", 0, statistics, "v1-tenfold pass", ""},
-		{"part 3 alone", "3", holds, "PASS", 0, pairs, "v1-tenfold pass", ""},
-		{"a load that fails its rules", "", broken, "PASS", 3, load + statistics + pairs, "part 1 (2 of 8 rules of the /api/v1 issue list fail, report.md) failed", ""},
+		{"part 2 alone", "2", holds, "PASS", 0, raised + statistics, "v1-tenfold pass", ""},
+		{"part 3 alone", "3", holds, "PASS", 0, pairs + raised + tenfold, "v1-tenfold pass", ""},
+		{"a load that fails its rules", "", broken, "PASS", 3, load + pairs + raised + statistics + tenfold, "part 1 (2 of 8 rules of the /api/v1 issue list fail, report.md) failed", ""},
 		{"a load with no verdict", "1", "panic", "PASS", 4, load, "gave no verdict", ""},
-		{"a test that fails", "3", holds, "FAIL", 3, pairs, "TestNoV1ListTakesMoreDatabaseTimeThanTheBase failed", ""},
-		{"a test that skips", "2", holds, "SKIP", 4, statistics, "TestEachV1ListEndsWholeWithNoStatistics SKIP", ""},
+		{"a test that fails", "3", holds, "FAIL", 3, pairs + raised + tenfold, "TestNoV1ListTakesMoreDatabaseTimeThanTheBase TestNoV1TenfoldListTakesMoreDatabaseTimeThanTheBase failed", ""},
+		{"a test that skips", "2", holds, "SKIP", 4, raised + statistics, "TestEachV1ListEndsWholeWithNoStatistics SKIP", ""},
 		{name: "a base set aside that fails its rules", part: "1", report: broken, verdict: "PASS", status: 3, ran: load, said: "part 1 (2 of 8 rules of the /api/v1 issue list fail, report.md) failed", aside: "STEP issue-lists IS SET ASIDE"},
 		{name: "a base set aside on which every rule holds", part: "1", report: holds, verdict: "PASS", status: 4, ran: load, said: "no rule failed, so it is no control", aside: "STEP issue-lists IS SET ASIDE"},
 	} {
@@ -565,6 +571,7 @@ run_tests() {
   printf '%s\t%s\t%s\n' "$3" "$4" "$TEST_VERDICT" >>"$verdicts"
 }
 for stub in fills_done v1_counts report_head disk_report upload start_test_pg build_test_binary build_v1_program fetch_commit export_base copy_logs; do eval "$stub() { :; }"; done
+raise_test_pg_locks() { ran="${ran}256 locks;"; }
 stop_test_pg() { echo "ran: $ran"; }
 run_v1_tenfold
 `

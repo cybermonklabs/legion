@@ -278,7 +278,7 @@ BASH
       'select coalesce(json_agg'*) printf '%s\n' "$fixture_versions" ;;
       'select json_build_object('*) echo '{}' ;;
       'select to_regclass'*) echo f ;;
-      'drop database '* | 'create database '* | 'alter database '* | 'vacuum analyze'*) : ;;
+      checkpoint | 'drop database '* | 'create database '* | 'alter database '* | 'vacuum analyze'*) : ;;
       "insert into people (email) values ('person-seed')"* | 'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
@@ -294,6 +294,7 @@ BASH
   wait_quiet() { QUIET_SECONDS=0; }
   start_listener() { :; }
   start_nats() { :; }
+  start_postgres() { :; }
   build_dispatch_at() { cp -p -- "$BIN/envoy-dispatch" "$2"; cp -- "$record" "$2.json"; }
 
   rm -f -- "$ROOT/launch.env"
@@ -731,18 +732,18 @@ case_start_dispatch() (
 
 case_postgres_locks() (
   rig postgres-locks
-  local held=64
+  local limit=64
   sql() {
     case "$2" in
       'show shared_preload_libraries') echo pg_textsearch ;;
       'show pg_textsearch.compress_segments') echo off ;;
       'show log_parameter_max_length') echo 0 ;;
-      'show max_locks_per_transaction') echo "$held" ;;
+      'show max_locks_per_transaction') echo "$limit" ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
   start_postgres 0
-  held=256
+  limit=256
   if (start_postgres 0) 2>"$ROOT/notes"; then fail 'start took a Postgres that still ran with the lock limit of a seed'; fi
   grep -qF "max_locks_per_transaction '256', not 64" "$ROOT/notes" || fail 'the refusal did not name both lock limits'
   start_postgres 0 256
@@ -782,7 +783,11 @@ case_seed_record() (
   build_commit() { echo checkout; }
   build_dirty() { echo false; }
   local broken=none
-  loadgen() { [ "${2:-}" = -h ] || printf 'loadgen %s\n' "$1" >>"$trace"; [ "$1" != "$broken" ]; }
+  loadgen() {
+    [ "${2:-}" != -h ] || return 0
+    printf 'loadgen %s\n' "$1" >>"$trace"
+    [ "$1" != "$broken" ]
+  }
   sql() {
     case "$2" in
       'select count(*) from pg_database'*) echo 0 ;;
