@@ -258,7 +258,13 @@ const SourceSessionForTest = sourceSession
 
 var RunsMadeFromForTest = runsMadeFrom
 
-var WithoutWordsForTest = WithoutWords
+var GoingRowPartsForTest = goingRowParts
+
+const GoingPartShapeForTest = goingPartShape
+
+const GoingPartWordsForTest = goingPartWords
+
+const GoingPartPlacedForTest = goingPartPlaced
 
 func NewPlanBackendForTest(f PlanBackendFieldsForTest) *PlanBackend {
 	return &PlanBackend{Writer: f.Writer, Holders: f.Holders}
