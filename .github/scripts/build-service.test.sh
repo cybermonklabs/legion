@@ -10,6 +10,8 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script="$script_dir/build-service.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+export HOME=$work/home
+mkdir "$HOME"
 
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
@@ -239,8 +241,9 @@ chmod +x "$work/stop/python3" "$work/kill/zstd" "$work/broken/zstd" "$work/marke
 # Runs a test through ci-build-and-test.sh as "Build and test" runs it, signed in when $3 is the
 # secret, with the commands in $2 first on PATH.
 step_test() {
-  mkdir -p "$1"
-  env -u BUILD_SERVICE PATH="$2:$work/bin:$PATH" RUNNER_TEMP="$1" BEP_DIR="$1/bazel-bep" FAKE_CURL_LOG=/dev/null \
+  mkdir -p "$1/home"
+  printf '%s\n' 'startup --host_jvm_args=-Xmx4g' > "$1/home/.bazelrc"
+  env -u BUILD_SERVICE PATH="$2:$work/bin:$PATH" HOME="$1/home" RUNNER_TEMP="$1" BEP_DIR="$1/bazel-bep" FAKE_CURL_LOG=/dev/null \
     BUILD_SERVICE_TAILNET="$tailnet" FAKE_BAZEL_ARGS="$1/args" ${3:+BUILD_SERVICE="$3"} "${oidc[@]}" bash -c 'source "$1"; ci_bazel_prepare 60
       ci_bazel_run test //:a --build_event_json_file="$BEP_DIR/bep.json" --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst"' \
     step "$script_dir/ci-build-and-test.sh" > "$1/run.out" 2>&1 || :
@@ -278,6 +281,8 @@ check "the upload directory gets both files, and neither names a private value" 
 check "the event file is JSON and keeps the instance" \
   "$(is "$(jq -r '.optionsParsed.cmdLine[] | select(startswith("--remote_instance_name"))' "$run_dir/bazel-bep/bep.json")" --remote_instance_name=rocq/legion-ci)"
 check "nothing stays in the private directory" "$(is "$(find "$run_dir/build-service/raw" -type f | wc -l)" 0)"
+check "Bazel's server gets a 6 GiB heap from the home rc's last startup line" \
+  "$(is "$(grep '^startup' "$run_dir/home/.bazelrc" | tail -n 1)" 'startup --host_jvm_args=-Xmx6g')"
 
 echo "A publish stopped before it starts leaves Bazel's files private, and a later one finishes it:"
 run_dir=$work/stopped
@@ -555,6 +560,7 @@ publish_status=0
 RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || publish_status=$?
 check "publish exits 0" "$(is "$publish_status" 0)"
 check "the event file is unchanged" "$(is "$(cmp -s "$work/unsigned-bep.json" "$run_dir/bazel-bep/bep.json" && echo same)" same)"
+check "the home rc keeps its heap" "$(is "$(< "$run_dir/home/.bazelrc")" 'startup --host_jvm_args=-Xmx4g')"
 
 echo "Signed in or not, Bazel gets neither the OIDC request nor a secret, so no uploaded event file holds them:"
 mkdir "$work/oidc-control"
