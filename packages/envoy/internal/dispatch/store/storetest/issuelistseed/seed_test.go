@@ -771,11 +771,12 @@ func TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	seedInBatchesLeavesWhatItsTriggersWrite(t, AccessTree, 939)
 }
 
-// Production's seed fills the same three tables the same way. Tenth is its shape at a tenth of its
-// size, with 25 projects and parents in other projects.
-func TestATenthSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+// Production's seed fills the same three tables the same way. Sized is its shape at a size that
+// takes three batches, with 25 projects and parents in other projects.
+func TestASizedSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
-	seedInBatchesLeavesWhatItsTriggersWrite(t, Tenth, tenthIssues)
+	const issues = 2*derivedBatch + derivedBatch/2
+	seedInBatchesLeavesWhatItsTriggersWrite(t, Sized(issues), issues)
 }
 
 func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issues int) {
