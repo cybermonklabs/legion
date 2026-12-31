@@ -1,0 +1,2838 @@
+diff --git a/MODULE.bazel b/MODULE.bazel
+index a68bd9259c7..09bd3101774 100644
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -535,6 +535,7 @@ change_base(
+         "packages/envoy/internal/logtest/",
+         "packages/envoy/internal/prtext/",
+         "packages/envoy/internal/stacktest/",
++        "packages/envoy/internal/testcleanup/",
+         "packages/envoy/internal/testwait/",
+         "packages/envoy/internal/weborigin/",
+         "packages/envoy/listenerwire/",
+diff --git a/packages/envoy/.changes/unreleased/INFRA-7364-edit-timing-Added-20261229-151800.yaml b/packages/envoy/.changes/unreleased/INFRA-7364-edit-timing-Added-20261229-151800.yaml
+new file mode 100644
+index 00000000000..e9e000435e0
+--- /dev/null
++++ b/packages/envoy/.changes/unreleased/INFRA-7364-edit-timing-Added-20261229-151800.yaml
+@@ -0,0 +1,7 @@
++kind: Added
++body: |-
++  Developers can measure document edits through the HTTP route, with a block guard, an open page and an intervening write.
++  Test counters report stored-state decoding, rendering and block work by their place relative to the issue lock.
++time: 2026-12-29T15:18:00Z
++custom:
++  Issue: INFRA-7364
+diff --git a/packages/envoy/internal/dispatch/api/apitest/testserver/server.go b/packages/envoy/internal/dispatch/api/apitest/testserver/server.go
+index 01c5dc089cb..536133717b2 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/testserver/server.go
++++ b/packages/envoy/internal/dispatch/api/apitest/testserver/server.go
+@@ -276,7 +276,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
+ 	// service's Shutdown leaves the settlements it owes there (docs.Deps.ShutdownLeavesOwedSettlements).
+ 	// A server on a store the test passes shuts down as a production one does: a parent's database
+ 	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
+-	leaveOwed := database == nil
++	leaveOwed := database == nil || options.LeavesOwedSettlements
+ 	if database == nil {
+ 		database = storetest.Open(t)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/apitest/testserver_docs.go b/packages/envoy/internal/dispatch/api/apitest/testserver_docs.go
+index 21f56ffee25..9e2e83b05b0 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/testserver_docs.go
++++ b/packages/envoy/internal/dispatch/api/apitest/testserver_docs.go
+@@ -13,6 +13,7 @@ import (
+ )
+ 
+ type DocsTestOptions struct {
++	LeavesOwedSettlements bool
+ 	DocumentTestHooks     bool
+ 	DeferBlockIndexBlocks int
+ 	Persistence           func(*store.Store) docs.VersionedStore
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/documents/BUILD.bazel
+index 4aa8e91eabf..478e2c2e63c 100644
+--- a/packages/envoy/internal/dispatch/api/tests/documents/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/tests/documents/BUILD.bazel
+@@ -111,6 +111,8 @@ go_test(
+         "document_window_tick_test.go",
+         "edit_read_back_test.go",
+         "edit_refusals_both_versions_test.go",
++        "edit_time_measure_hooks_test.go",
++        "edit_time_rig_hooks_test.go",
+         "empty_document_test.go",
+         "every_content_write_test.go",
+         "every_document_route_admitted_test.go",
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/edit_time_control_hooks_test.go b/packages/envoy/internal/dispatch/api/tests/documents/edit_time_control_hooks_test.go
+new file mode 100644
+index 00000000000..0d104aacdf1
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/tests/documents/edit_time_control_hooks_test.go
+@@ -0,0 +1,136 @@
++//go:build !race && testhooks
++
++package documents_test
++
++import (
++	"context"
++	"crypto/rand"
++	"fmt"
++	"slices"
++	"testing"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++
++	"github.com/sjawhar/envoy/internal/dispatch/model"
++	"github.com/sjawhar/envoy/internal/dispatch/store"
++	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
++	"github.com/sjawhar/envoy/internal/testcleanup"
++)
++
++const (
++	controlSeries = 60
++	controlPause  = 250 * time.Millisecond
++	controlMargin = 10 * time.Millisecond
++)
++
++type editControl struct {
++	body  []byte
++	limit time.Duration
++}
++
++type controlSession struct {
++	conn *pgx.Conn
++	body []byte
++}
++
++func (c editControl) session(t *testing.T, database *store.Store) controlSession {
++	t.Helper()
++	conn, err := database.Pool.Dedicated(context.Background(), "edit-time-control")
++	if err != nil {
++		t.Fatalf("connect the control write: %v", err)
++	}
++	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
++	for _, statement := range []string{
++		"create table edit_time_control (body bytea not null)",
++		"alter table edit_time_control alter column body set storage external",
++	} {
++		if _, err := conn.Exec(context.Background(), statement); err != nil {
++			t.Fatalf("make the table of the control write: %v", err)
++		}
++	}
++	session := controlSession{conn: conn, body: c.body}
++	session.write(t)
++	if _, err := conn.Exec(context.Background(), "vacuum (analyze)"); err != nil {
++		t.Fatalf("vacuum before the edits: %v", err)
++	}
++	if _, err := conn.Exec(context.Background(), "checkpoint"); err != nil {
++		t.Fatalf("write out what the rig prepared: %v", err)
++	}
++	return session
++}
++
++func (s controlSession) write(t *testing.T) time.Duration {
++	t.Helper()
++	start := time.Now()
++	if _, err := s.conn.Exec(context.Background(), "insert into edit_time_control (body) values ($1)", s.body); err != nil {
++		t.Fatalf("the control write: %v", err)
++	}
++	return time.Since(start)
++}
++
++func (s controlSession) logPosition(t *testing.T) int {
++	t.Helper()
++	var position int
++	if err := s.conn.QueryRow(context.Background(), "select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint").Scan(&position); err != nil {
++		t.Fatalf("read the position of the database's log: %v", err)
++	}
++	return position
++}
++
++func newEditControl(t *testing.T, shape editShape) editControl {
++	t.Helper()
++	rig := newEditRig(t, storetest.OpenFilled(t, filledShape(t, shape)))
++	warmUp(t, rig, rig.named(t, warmUpDocument))
++	document := rig.measured(t, shape)
++	places := placesOf(t, rig.stored(t, document))
++	session := editControl{body: []byte{}}.session(t, rig.database)
++	written := make([]int, 0, editsInACell)
++	for number := 1; number <= editsInACell; number++ {
++		op, place, ok := places.operation(editChange, number)
++		if !ok {
++			break
++		}
++		request := editRequest{ops: []model.EditOp{op}, guard: rig.guard(t, document, place)}
++		before := session.logPosition(t)
++		rig.edit(t, document, request)
++		written = append(written, session.logPosition(t)-before)
++	}
++	if len(written) == 0 {
++		shape.lacks(t, "the shape %s has no paragraph whose edit gives the size of the control write", shape.name)
++	}
++	slices.Sort(written)
++	session.body = make([]byte, written[len(written)/2])
++	if _, err := rand.Read(session.body); err != nil {
++		t.Fatalf("make the body of the control write: %v", err)
++	}
++	series := make([]time.Duration, 0, controlSeries)
++	for range controlSeries {
++		series = append(series, session.write(t))
++		time.Sleep(controlPause)
++	}
++	slices.Sort(series)
++	quiet := series[len(series)/4]
++	control := editControl{body: session.body, limit: quiet + max(quiet, controlMargin)}
++	fmt.Printf("CONTROL shape=%s bytes=%d writes=%d quiet=%.4f slowest=%.4f limit=%.4f: an edit counts when the control writes before and after it both end within the limit\n",
++		shape.name, len(control.body), len(series), quiet.Seconds(), series[len(series)-1].Seconds(), control.limit.Seconds())
++	return control
++}
++
++type controlledEdit struct {
++	timedEdit
++	before, after time.Duration
++	logged        int
++}
++
++func (s controlSession) edit(t *testing.T, rig *editRig, document editedDocument, edit editRequest) controlledEdit {
++	t.Helper()
++	before, start := s.write(t), s.logPosition(t)
++	timed := rig.edit(t, document, edit)
++	logged := s.logPosition(t) - start
++	return controlledEdit{timedEdit: timed, before: before, after: s.write(t), logged: logged}
++}
++
++func (c editControl) counts(edit controlledEdit) bool {
++	return edit.before <= c.limit && edit.after <= c.limit
++}
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/edit_time_hooks_test.go b/packages/envoy/internal/dispatch/api/tests/documents/edit_time_hooks_test.go
+new file mode 100644
+index 00000000000..3bf4104ac6b
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/tests/documents/edit_time_hooks_test.go
+@@ -0,0 +1,180 @@
++//go:build !race && testhooks
++
++package documents_test
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"slices"
++	"strconv"
++	"strings"
++	"testing"
++
++	"github.com/reearth/ygo/crdt"
++
++	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
++	"github.com/sjawhar/envoy/internal/dispatch/docs"
++	"github.com/sjawhar/envoy/internal/dispatch/model"
++	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
++	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
++)
++
++func stateWithDeletedText(t *testing.T, state []byte) []byte {
++	t.Helper()
++	doc := decodedState(t, state)
++	text, typed := textsOf(doc.GetXmlFragment("prosemirror"))[0], docs.MaxUpdateItems()+1
++	doc.Transact(func(transaction *crdt.Transaction) { text.Insert(transaction, 0, strings.Repeat("a", typed), nil) })
++	doc.Transact(func(transaction *crdt.Transaction) { text.Delete(transaction, 0, typed) })
++	grown := crdt.EncodeStateAsUpdateV1(doc, nil)
++	read := decodedState(t, grown)
++	var clocks uint64
++	for _, length := range read.StateVector() {
++		clocks += length
++	}
++	if structs := read.StructCount(); clocks <= uint64(docs.MaxUpdateItems()) || 10*structs > docs.MaxUpdateItems() {
++		t.Fatalf("the history holds %d characters in %d items, want more characters than %d in far fewer items", clocks, structs, docs.MaxUpdateItems())
++	}
++	return grown
++}
++
++//nolint:paralleltest // it counts the decodes and renders of the whole process, which a test beside it would add to.
++func TestAnEditDecodesAndRendersBeforeItsLock(t *testing.T) {
++	const rows, edits = 40, 5
++	rig := newEditRig(t, storetest.Open(t))
++	changesCell := func(_ editedDocument, number int) editRequest {
++		return editRequest{ops: replaces(rowText(number), fmt.Sprintf("done %03d", number))}
++	}
++	behindAnother := func(t *testing.T, document editedDocument, request editRequest) timedEdit {
++		t.Helper()
++		edit, _ := rig.editBehindAnother(t, document, request)
++		return edit
++	}
++	for _, test := range []struct {
++		name string
++		edit func(document editedDocument, number int) editRequest
++		send func(t *testing.T, document editedDocument, request editRequest) timedEdit
++	}{
++		{"a changed cell", changesCell, rig.edit},
++		{"a changed cell after a wait for the lock", changesCell, behindAnother},
++		{"an added row", func(_ editedDocument, number int) editRequest {
++			return editRequest{ops: []model.EditOp{{Op: "insert", After: rowText(number), Markdown: rowLine(rows + number)}}}
++		}, rig.edit},
++		{"a conditional delete of a row", func(document editedDocument, _ int) editRequest {
++			table := rig.blockWith(t, document, rowText(rows))
++			op := model.EditOp{Op: "delete_row", Block: table, Index: json.RawMessage(strconv.Itoa(1))}
++			return editRequest{ops: []model.EditOp{op}, guard: rig.guardInTable(t, document, op, table)}
++		}, rig.edit},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			document := rig.upload(t, strings.ReplaceAll(test.name, " ", "-")+".md", rowsDocument(rows))
++			rig.index(t)
++			rig.replaceStored(t, document, stateWithDeletedText(t, rig.stored(t, document)))
++			for number := 1; number <= edits; number++ {
++				request := test.edit(document, number)
++				stored := rig.storedBytes(t, document)
++				edit := test.send(t, document, request)
++				if number != 1 && number != edits {
++					continue
++				}
++				if decoded := edit.allBytes(workDecode); decoded > stored {
++					t.Errorf("edit %d decoded %d bytes, want its history of %d bytes at most once", number, decoded, stored)
++				}
++				for _, work := range []string{workDecode, workRender} {
++					if before, under := edit.bytes(work, beforeTheLock), edit.bytes(work, underTheLock); before == 0 || under != 0 {
++						t.Errorf("edit %d: the %s of whole documents takes %d bytes before the lock and %d under it, want some and none", number, work, before, under)
++					}
++				}
++			}
++		})
++	}
++}
++
++//nolint:paralleltest // it counts the decodes and renders of the whole process, which a test beside it would add to.
++func TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad(t *testing.T) {
++	rig := newEditRig(t, storetest.Open(t))
++	for _, test := range []struct {
++		name   string
++		writes []model.EditOp
++		texts  []string
++		gone   []string
++	}{
++		{
++			name:   "one",
++			writes: replaces("The second place.", "The second place, written since."),
++			texts:  []string{"The second place, written since."},
++		},
++		{
++			name: "three",
++			writes: []model.EditOp{
++				{Op: "replace", Find: "The second place.", With: "The second place, written since."},
++				{Op: "insert", After: "The third place.", Markdown: "A place added since."},
++				{Op: "delete", Find: "The fourth place."},
++			},
++			texts: []string{"The second place, written since.", "A place added since."},
++			gone:  []string{"The fourth place."},
++		},
++		{name: "compaction", texts: []string{"The second place.", "The fifth place, written before."}},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			document := rig.upload(t, "since-"+test.name+".md",
++				"# Since\n\nThe first place.\n\nThe second place.\n\nThe third place.\n\nThe fourth place.\n\nThe fifth place.\n")
++			rig.index(t)
++			rig.writes(t, document, replaces("The fifth place.", "The fifth place, written before.")...)()
++			loadedAt, err := rig.head(document)
++			if err != nil {
++				t.Fatal(err)
++			}
++			between := func() {
++				for _, op := range test.writes {
++					rig.writes(t, document, op)()
++				}
++			}
++			if len(test.writes) == 0 {
++				between = func() {
++					deleted, err := docs.NewPgVersioned(rig.database).Compact(context.Background(), document.id, 1)
++					if err != nil || deleted == 0 {
++						t.Errorf("the compaction in between folded %d rows (%v), want some", deleted, err)
++					}
++					if head, err := rig.head(document); err != nil || head != loadedAt {
++						t.Errorf("the compaction left the head at %d (%v), want %d", head, err, loadedAt)
++					}
++				}
++			}
++
++			edit := rig.edit(t, document, editRequest{ops: replaces("The first place.", "The first place, changed."), between: between})
++
++			storedAt, err := rig.head(document)
++			if err != nil {
++				t.Fatal(err)
++			}
++			since := int(apitest.CountRows(t, rig.database, `
++				select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1 and version > $2 and version < $3
++			`, document.id, loadedAt, storedAt))
++			if decoded := edit.bytes(workDecode, underTheLock); decoded > since || since > 0 && decoded == 0 {
++				t.Errorf("the edit decoded %d bytes under its lock, want no more than the %d bytes of the rows written since its load", decoded, since)
++			}
++			if rendered := edit.bytes(workRender, underTheLock); rendered != 0 {
++				t.Errorf("the edit rendered whole documents of %d bytes under its lock, want none", rendered)
++			}
++			rig.requireTexts(t, document, append(test.texts, "The first place, changed."), test.gone)
++		})
++	}
++}
++
++func (r *editRig) requireTexts(t *testing.T, document editedDocument, texts, gone []string) {
++	t.Helper()
++	stored := pmdoc.TextContent(treeOf(t, decodedState(t, r.stored(t, document))))
++	missing := func(text string) bool { return !strings.Contains(stored, text) }
++	if slices.ContainsFunc(texts, missing) || !allOf(gone, missing) {
++		t.Errorf("the stored document reads %q, want it with %q and without %q", stored, texts, gone)
++	}
++}
++
++func allOf(texts []string, holds func(text string) bool) bool {
++	return !slices.ContainsFunc(texts, func(text string) bool { return !holds(text) })
++}
++
++func replaces(find, with string) []model.EditOp {
++	return []model.EditOp{{Op: "replace", Find: find, With: with}}
++}
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/edit_time_measure_hooks_test.go b/packages/envoy/internal/dispatch/api/tests/documents/edit_time_measure_hooks_test.go
+new file mode 100644
+index 00000000000..4ab49a19c37
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/tests/documents/edit_time_measure_hooks_test.go
+@@ -0,0 +1,911 @@
++//go:build !race && testhooks
++
++package documents_test
++
++import (
++	"cmp"
++	"context"
++	"crypto/sha256"
++	"fmt"
++	"maps"
++	"math/rand/v2"
++	"os"
++	"path/filepath"
++	"regexp"
++	"runtime"
++	"runtime/pprof"
++	"slices"
++	"strconv"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/reearth/ygo/crdt"
++
++	"github.com/sjawhar/envoy/internal/dispatch/docs"
++	"github.com/sjawhar/envoy/internal/dispatch/model"
++	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
++	"github.com/sjawhar/envoy/internal/dispatch/store"
++	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
++)
++
++const (
++	editTimeShapesEnv     = "EDIT_TIME_SHAPES"
++	editTimeOperationsEnv = "EDIT_TIME_OPERATIONS"
++	editTimeRunsEnv       = "EDIT_TIME_RUNS"
++	editTimeProfileEnv    = "EDIT_TIME_PROFILE"
++	editTimeStatesEnv     = "EDIT_TIME_STATES"
++)
++
++const (
++	editChange          = "change"
++	editChangeUnguarded = "change-unguarded"
++	editRow             = "row"
++	editParagraph       = "paragraph"
++	editTwo             = "two"
++	editList            = "list"
++	editListBeside      = "list-beside"
++	editOften           = "often"
++	editFresh           = "fresh"
++)
++
++const (
++	situationNone   = "none"
++	situationPage   = "page"
++	situationWrite  = "write"
++	situationSilent = "silent"
++)
++
++const (
++	editsInACell       = 8
++	editPlacesWanted   = 2*editsInACell + 2
++	grownStateBytes    = 8_200_000
++	oftenRewrites      = 1000
++	oftenLine          = "Status after pass"
++	measuredDocument   = "measured.md"
++	warmUpDocument     = "warm-up.md"
++	warmUpPhrase       = "The first place"
++	editedTableBytes   = pmdoc.MaxDocumentBytes - 24<<10
++	editedRowBytes     = 1500
++	editedBlockCount   = 3000
++	editedBlockBytes   = 340
++	editedProseBytes   = 8 * pmdoc.MaxDocumentBytes / 10
++	editedPassageBytes = 700
++	linkedIssues       = 20
++	holdGoal           = 1.0
++	requestGoal        = 1.8
++	silentHoldGoal     = holdGoal + 0.5
++	silentRequestGoal  = requestGoal + 1.5
++	repeats            = 0
++	editsBeforeACell   = 0
++	bareShapeSuffix    = "-no-statistics"
++	specShapeSuffix    = "-spec"
++	repeatNeeds        = 5 * time.Minute
++)
++
++var editVocabulary = strings.Fields(`the server reads each stored block and writes one change with its version while the
++	page keeps its own copy of the text so that a reader sees what an agent wrote and when it was written a list a table
++	and a paragraph stand beside each other in most documents here and every row names the issue that it belongs to`)
++
++func editWords(seed, size int) string {
++	var words strings.Builder
++	for step := seed; words.Len() < size; step++ {
++		if words.Len() > 0 {
++			words.WriteByte(' ')
++		}
++		words.WriteString(editVocabulary[(step*31+step*step*7+seed)%len(editVocabulary)])
++	}
++	return words.String()
++}
++
++func linkedIssue(n int) string { return fmt.Sprintf("%s-%d", editProject, 1+n%linkedIssues) }
++
++func editedTableRow(name string, n int) string {
++	return fmt.Sprintf("| %s %05d | %s | open | The notes of %s %05d say that %s |",
++		name, n, linkedIssue(n), strings.ToLower(name), n, editWords(n, editedRowBytes-80))
++}
++
++func editedTable() string {
++	var table strings.Builder
++	table.WriteString("# Measured work\n\n| Entry | Issue | State | Notes |\n| --- | --- | --- | --- |\n")
++	for row := 1; table.Len() < editedTableBytes-editedRowBytes; row++ {
++		table.WriteString(editedTableRow("Entry", row) + "\n")
++	}
++	return table.String()
++}
++
++func editedBlock(n, size int) string {
++	switch n % 10 {
++	case 0:
++		return fmt.Sprintf("## Section %05d", n)
++	case 3, 7:
++		items := make([]string, 0, 3)
++		for item := range 3 {
++			items = append(items, fmt.Sprintf("- Point %05d %d of %s says that %s", n, item, linkedIssue(n+item), editWords(n+item, size/3-40)))
++		}
++		return strings.Join(items, "\n")
++	default:
++		return fmt.Sprintf("Paragraph %05d of %s says that %s.", n, linkedIssue(n), editWords(n, size-40))
++	}
++}
++
++func editedBlocks() string {
++	blocks := make([]string, 0, editedBlockCount)
++	for n := range editedBlockCount {
++		blocks = append(blocks, editedBlock(n, editedBlockBytes))
++	}
++	return strings.Join(blocks, "\n\n") + "\n"
++}
++
++func oftenEditedBlocks() string {
++	blocks := strings.Split(strings.TrimSuffix(editedBlocks(), "\n"), "\n\n")
++	blocks[len(blocks)/2+1] = fmt.Sprintf("%s %04d the work goes on.", oftenLine, 0)
++	return strings.Join(blocks, "\n\n") + "\n"
++}
++
++func editedProse() string {
++	var prose strings.Builder
++	for n := 0; prose.Len() < editedProseBytes; n++ {
++		prose.WriteString(editedBlock(n, editedPassageBytes) + "\n\n")
++	}
++	return strings.TrimSuffix(prose.String(), "\n")
++}
++
++type editShape struct {
++	name     string
++	archived bool
++	bare     bool
++	spec     bool
++	markdown func(t *testing.T) string
++	stored   func(t *testing.T, uploaded []byte) []byte
++}
++
++func (s editShape) lacks(t *testing.T, format string, args ...any) {
++	t.Helper()
++	if s.archived {
++		t.Skipf(format, args...)
++	}
++	t.Fatalf(format, args...)
++}
++
++func builtInShapes() map[string]editShape {
++	text := func(markdown func() string) func(*testing.T) string {
++		return func(*testing.T) string { return markdown() }
++	}
++	grown := func(t *testing.T, uploaded []byte) []byte {
++		t.Helper()
++		return grownState(t, uploaded, grownStateBytes)
++	}
++	shapes := map[string]editShape{
++		"table":  {name: "table", markdown: text(editedTable), stored: grown},
++		"blocks": {name: "blocks", markdown: text(editedBlocks), stored: grown},
++		"prose":  {name: "prose", markdown: text(editedProse), stored: grown},
++	}
++	for name, shape := range maps.Clone(shapes) {
++		shape.name, shape.spec = name+specShapeSuffix, true
++		shapes[shape.name] = shape
++	}
++	for name, shape := range maps.Clone(shapes) {
++		shape.name, shape.bare = name+bareShapeSuffix, true
++		shapes[shape.name] = shape
++	}
++	return shapes
++}
++
++func (s editShape) oftenEdited() editShape {
++	s.name += "-often"
++	s.markdown = func(*testing.T) string { return oftenEditedBlocks() }
++	s.stored = func(t *testing.T, uploaded []byte) []byte {
++		t.Helper()
++		return grownState(t, rewrittenState(t, uploaded), grownStateBytes)
++	}
++	return s
++}
++
++func storedShapes(t *testing.T, name, directory string) []editShape {
++	t.Helper()
++	paths, err := filepath.Glob(filepath.Join(directory, "*.bin"))
++	if err != nil || len(paths) == 0 {
++		t.Fatalf("the shape %s holds no stored state (%v), want <document>.<n>.bin files", name, err)
++	}
++	rows := make(map[string][]string)
++	for _, path := range paths {
++		document, number, found := strings.Cut(strings.TrimSuffix(filepath.Base(path), ".bin"), ".")
++		if _, err := strconv.Atoi(number); !found || err != nil {
++			t.Fatalf("the shape %s holds a file that is not named <document>.<n>.bin", name)
++		}
++		rows[document] = append(rows[document], path)
++	}
++	var shapes []editShape
++	for ordinal, document := range slices.Sorted(maps.Keys(rows)) {
++		files := rows[document]
++		slices.SortFunc(files, func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b)) })
++		folded := func(t *testing.T) *crdt.Doc {
++			t.Helper()
++			doc := crdt.New(crdt.WithFormatCleanup(false))
++			for _, file := range files {
++				row, err := os.ReadFile(file) //nolint:gosec // G304: a file of the directory that the caller names.
++				if err != nil {
++					t.Fatalf("read a stored row: %v", err)
++				}
++				applyState(t, doc, row)
++			}
++			return doc
++		}
++		shapes = append(shapes, editShape{
++			name: fmt.Sprintf("%s-%d", name, ordinal+1), archived: true,
++			markdown: func(t *testing.T) string {
++				t.Helper()
++				return markdownOf(t, treeOf(t, folded(t)))
++			},
++			stored: func(t *testing.T, _ []byte) []byte {
++				t.Helper()
++				return crdt.EncodeStateAsUpdateV1(folded(t), nil)
++			},
++		})
++	}
++	return shapes
++}
++
++func markdownOf(t *testing.T, tree *pmdoc.Node) string {
++	t.Helper()
++	markdown, err := pmdoc.Render(tree)
++	if err != nil {
++		t.Fatalf("render a stored document: %v", err)
++	}
++	return markdown
++}
++
++type wordGap struct {
++	text  int
++	index int
++}
++
++func textsOf(fragment *crdt.YXmlFragment) []*crdt.YXmlText {
++	var texts []*crdt.YXmlText
++	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
++		switch node := child.(type) {
++		case *crdt.YXmlText:
++			texts = append(texts, node)
++		case *crdt.YXmlElement:
++			texts = append(texts, textsOf(&node.YXmlFragment)...)
++		}
++		return true
++	})
++	return texts
++}
++
++func grownState(t *testing.T, state []byte, size int) []byte {
++	t.Helper()
++	const wordsOfAClient = 3600
++	const clientsBetweenSizes = 8
++	const word = "a-word-that-does-not-stay "
++	base, all := decodedState(t, state), decodedState(t, state)
++	want := markdownOf(t, treeOf(t, base))
++	var gaps []wordGap
++	for number, text := range textsOf(base.GetXmlFragment("prosemirror")) {
++		content := text.ToString()
++		for index := range len(content) {
++			if content[index] == ' ' {
++				gaps = append(gaps, wordGap{text: number, index: index + 1})
++			}
++		}
++	}
++	shuffle := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: the same history in each run, and no secret.
++	shuffle.Shuffle(len(gaps), func(i, j int) { gaps[i], gaps[j] = gaps[j], gaps[i] })
++	grown, held, next := state, len(state), 0
++	for client := crdt.ClientID(1_000_001); held < size; client++ {
++		writer := base.Clone(crdt.WithClientID(client), crdt.WithFormatCleanup(false))
++		texts := textsOf(writer.GetXmlFragment("prosemirror"))
++		words := min(wordsOfAClient, max(100, (size-held)/16))
++		writer.Transact(func(transaction *crdt.Transaction) {
++			for range words {
++				gap := gaps[next%len(gaps)]
++				next++
++				texts[gap.text].Insert(transaction, gap.index, word, nil)
++				texts[gap.text].Delete(transaction, gap.index, len(word))
++			}
++		})
++		update := crdt.EncodeStateAsUpdateV1(writer, base.StateVector())
++		applyState(t, all, update)
++		if held += len(update); held >= size || client%clientsBetweenSizes == 0 {
++			grown = crdt.EncodeStateAsUpdateV1(all, nil)
++			held = len(grown)
++		}
++	}
++	read := decodedState(t, grown)
++	if got := markdownOf(t, treeOf(t, read)); got != want {
++		t.Fatalf("the document reads otherwise after its history grew: %d bytes of Markdown, want the same %d", len(got), len(want))
++	}
++	var clocks uint64
++	for _, clock := range read.StateVector() {
++		clocks += clock
++	}
++	if structs := read.StructCount(); structs >= docs.MaxUpdateItems() || clocks <= uint64(docs.MaxUpdateItems()) {
++		t.Fatalf("the history holds %d items and %d characters, want fewer items than %d and more characters", structs, clocks, docs.MaxUpdateItems())
++	}
++	return grown
++}
++
++func rewrittenState(t *testing.T, state []byte) []byte {
++	t.Helper()
++	doc := decodedState(t, state)
++	tree := treeOf(t, doc)
++	at := slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool {
++		return strings.HasPrefix(pmdoc.TextContent(block), oftenLine)
++	})
++	if at < 0 {
++		t.Fatal("the document has no line that is written often")
++	}
++	for pass := 1; pass <= oftenRewrites; pass++ {
++		doc = doc.Clone(crdt.WithClientID(crdt.ClientID(2_000_000+pass)), crdt.WithFormatCleanup(false))
++		line := *tree.Children[at]
++		text := *line.Children[0]
++		text.Text = fmt.Sprintf("%s %04d the work goes on.", oftenLine, pass)
++		line.Children = []*pmdoc.Node{&text}
++		next := *tree
++		next.Children = slices.Clone(tree.Children)
++		next.Children[at] = &line
++		fragment := doc.GetXmlFragment("prosemirror")
++		if err := doc.TransactE(func(transaction *crdt.Transaction) error {
++			return pmdoc.Update(transaction, fragment, &next)
++		}); err != nil {
++			t.Fatalf("rewrite the line for the %dth time: %v", pass, err)
++		}
++		tree = &next
++	}
++	return crdt.EncodeStateAsUpdateV1(doc, nil)
++}
++
++type editPlace struct{ block, unlistedToken, phrase, text string }
++
++type editPlaces struct {
++	table                string
++	columns              int
++	change, own, inAList []editPlace
++}
++
++var plainText = regexp.MustCompile(`^[A-Za-z0-9 ,.-]+$`)
++
++func plainTextOf(block *pmdoc.Node) string {
++	var text strings.Builder
++	for _, child := range block.Children {
++		if child.Type != "text" || len(child.Marks) > 0 {
++			return ""
++		}
++		text.WriteString(child.Text)
++	}
++	if !plainText.MatchString(text.String()) {
++		return ""
++	}
++	return text.String()
++}
++
++func uniquePhrase(markdown, text string) string {
++	const words = 6
++	fields := strings.Fields(text)
++	for first := 0; first+words <= len(fields); first++ {
++		if phrase := strings.Join(fields[first:first+words], " "); strings.Contains(text, phrase) && strings.Count(markdown, phrase) == 1 {
++			return phrase
++		}
++	}
++	return ""
++}
++
++func fromTheMiddle(blocks []*pmdoc.Node) func(yield func(int, *pmdoc.Node) bool) {
++	return func(yield func(int, *pmdoc.Node) bool) {
++		for step := range blocks {
++			at := (len(blocks)/2 + step) % len(blocks)
++			if !yield(at, blocks[at]) {
++				return
++			}
++		}
++	}
++}
++
++func appendPlace(places []editPlace, wanted int, markdown string, paragraph *pmdoc.Node, suits bool) []editPlace {
++	if !suits || len(places) == wanted || paragraph.Type != "paragraph" {
++		return places
++	}
++	text := plainTextOf(paragraph)
++	phrase := uniquePhrase(markdown, text)
++	if phrase == "" {
++		return places
++	}
++	return append(places, editPlace{block: paragraph.ID(), phrase: phrase, text: text})
++}
++
++func placesOf(t *testing.T, state []byte) editPlaces {
++	t.Helper()
++	tree := treeOf(t, decodedState(t, state))
++	markdown := markdownOf(t, tree)
++	for _, block := range tree.Children {
++		if block.Type == "table" && len(pmdoc.TextContent(block)) > len(markdown)/2 {
++			return rowPlaces(t, markdown, block)
++		}
++	}
++	var places editPlaces
++	isList := func(at int) bool {
++		return at >= 0 && at < len(tree.Children) && strings.HasSuffix(tree.Children[at].Type, "_list")
++	}
++	for at, block := range fromTheMiddle(tree.Children) {
++		places.change = appendPlace(places.change, editPlacesWanted, markdown, block, !isList(at-1) && !isList(at+1))
++		if isList(at) && len(block.Children[0].Children) == 1 {
++			places.inAList = appendPlace(places.inAList, editsInACell, markdown, block.Children[0].Children[0], true)
++		}
++	}
++	places.own = places.change[:min(editsInACell, len(places.change))]
++	return places
++}
++
++func rowPlaces(t *testing.T, markdown string, table *pmdoc.Node) editPlaces {
++	t.Helper()
++	places := editPlaces{table: table.ID(), columns: len(table.Children[0].Children)}
++	for _, row := range fromTheMiddle(table.Children[1:]) {
++		var paragraph *pmdoc.Node
++		longest := ""
++		for _, cell := range row.Children {
++			pmdoc.Walk(cell, func(node *pmdoc.Node) bool {
++				if text := plainTextOf(node); node.Type == "paragraph" && len(text) > len(longest) {
++					paragraph, longest = node, text
++				}
++				return true
++			})
++		}
++		if phrase := uniquePhrase(markdown, longest); phrase != "" {
++			encoded, err := paragraph.TokenJSON()
++			if err != nil {
++				t.Fatalf("encode the paragraph of a cell: %v", err)
++			}
++			token := fmt.Sprintf("sha256:%x", sha256.Sum256(encoded))
++			places.change = append(places.change, editPlace{block: paragraph.ID(), unlistedToken: token, phrase: phrase})
++		}
++		if len(places.change) == editPlacesWanted {
++			break
++		}
++	}
++	return places
++}
++
++func partsOf(text string, count int) []string {
++	words := strings.Fields(text)
++	parts := make([]string, count)
++	for part := range parts {
++		parts[part] = strings.Join(words[part*len(words)/count:(part+1)*len(words)/count], " ")
++	}
++	return parts
++}
++
++func (p editPlaces) operation(operation string, number int) (op model.EditOp, place editPlace, ok bool) {
++	places, ofATable := p.change, p.table != ""
++	switch operation {
++	case editRow:
++		if !ofATable {
++			places = nil
++		}
++	case editParagraph:
++		if ofATable {
++			places = nil
++		}
++	case editTwo, editList:
++		places = p.own
++	case editListBeside:
++		places = p.inAList
++	}
++	if number > len(places) {
++		return model.EditOp{}, editPlace{}, false
++	}
++	place = places[number-1]
++	halves, thirds := partsOf(place.text, 2), partsOf(place.text, 3)
++	switch operation {
++	case editChange, editChangeUnguarded:
++		op = model.EditOp{Op: "replace", Find: place.phrase, With: place.phrase + " again"}
++	case editRow:
++		cells := slices.Repeat([]string{"open"}, p.columns)
++		cells[0] = fmt.Sprintf("Added %05d", number)
++		cells[p.columns-1] = fmt.Sprintf("A row for %s says that %s", linkedIssue(number), editWords(number, editedRowBytes-80))
++		op = model.EditOp{Op: "insert", After: place.phrase, Markdown: "| " + strings.Join(cells, " | ") + " |"}
++	case editParagraph:
++		op = model.EditOp{
++			Op: "insert", After: "block:" + place.block,
++			Markdown: fmt.Sprintf("An added paragraph for %s says that %s.\n", linkedIssue(number), editWords(number, editedBlockBytes-60)),
++		}
++	case editTwo:
++		op = model.EditOp{Op: "replace", Find: place.text, With: halves[0] + "\n\nThen " + halves[1]}
++	case editList:
++		op = model.EditOp{Op: "replace", Find: place.text, With: "- " + halves[0] + "\n- Then " + halves[1]}
++	case editListBeside:
++		op = model.EditOp{Op: "replace", Find: place.text, With: thirds[0] + "\n\nThen " + thirds[1] + "\n\n- Then " + thirds[2]}
++	}
++	return op, place, true
++}
++
++func (p editPlaces) between(number int) model.EditOp {
++	place := p.change[len(p.change)-number]
++	return model.EditOp{Op: "replace", Find: place.phrase, With: place.phrase + " meanwhile"}
++}
++
++func (s *editServer) linkIssues(t *testing.T) {
++	t.Helper()
++	for n := range linkedIssues {
++		s.issue(t, fmt.Sprintf("Linked work %d", n+1), shortSpec)
++	}
++}
++
++func (s *editServer) uploadWarmUp(t *testing.T) editedDocument {
++	t.Helper()
++	return s.upload(t, warmUpDocument, "# Warm-up\n\n"+warmUpPhrase+" of a small document.\n\nIts second place.\n")
++}
++
++func (s *editServer) uploadMeasured(t *testing.T, shape editShape) editedDocument {
++	t.Helper()
++	if !shape.spec {
++		return s.upload(t, measuredDocument, shape.markdown(t))
++	}
++	s.issue(t, measuredDocument, shape.markdown(t))
++	return s.measured(t, shape)
++}
++
++func (s *editServer) measured(t *testing.T, shape editShape) editedDocument {
++	t.Helper()
++	if !shape.spec {
++		return s.named(t, measuredDocument)
++	}
++	return s.found(t, measuredDocument, `select a.issue_key, a.id from artifacts a join issues i on i.key = a.issue_key where a.is_primary and i.title = $1`)
++}
++
++func filledShape(t *testing.T, shape editShape) storetest.Filled {
++	t.Helper()
++	return storetest.Filled{Key: "edit time: " + shape.name, Fill: func(_ context.Context, database *store.Store) error {
++		start := time.Now()
++		server := newEditServer(t, database, nil)
++		server.linkIssues(t)
++		server.uploadWarmUp(t)
++		document := server.uploadMeasured(t, shape)
++		server.index(t)
++		server.replaceStored(t, document, shape.stored(t, server.stored(t, document)))
++		op, _, ok := placesOf(t, server.stored(t, document)).operation(editChange, 1)
++		if !ok {
++			shape.lacks(t, "the shape %s has no place for the edit that prepares it", shape.name)
++		}
++		if err := server.send(t, context.Background(), document, []model.EditOp{op}, nil); err != nil {
++			t.Fatalf("prepare the shape %s: %v", shape.name, err)
++		}
++		server.index(t)
++		server.replaceStored(t, document, server.stored(t, document))
++		fmt.Printf("SHAPE shape=%s stored=%d took=%.1fs\n", shape.name, server.storedBytes(t, document), time.Since(start).Seconds())
++		server.stop()
++		if shape.bare {
++			dropStatistics(t, database)
++		}
++		return nil
++	}}
++}
++
++type editCell struct{ shape, operation, situation string }
++
++func (c editCell) guarded() bool { return c.operation != editChangeUnguarded }
++
++func (c editCell) String() string {
++	guard := "yes"
++	if !c.guarded() {
++		guard = "no"
++	}
++	return fmt.Sprintf("shape=%s operation=%s guard=%s situation=%s", c.shape, c.operation, guard, c.situation)
++}
++
++func (c editCell) goals() (hold, request float64) {
++	if c.situation == situationSilent {
++		return silentHoldGoal, silentRequestGoal
++	}
++	return holdGoal, requestGoal
++}
++
++type editTimes struct{ hold, request []time.Duration }
++
++type editTimeMeasure struct {
++	operations []string
++	profile    string
++	runs       int
++	controls   map[string]editControl
++	cells      []editCell
++	times      map[editCell][]editTimes
++}
++
++func (m *editTimeMeasure) note(cell editCell, run, number, stored int, edit controlledEdit, more string) {
++	var database time.Duration
++	for _, statement := range edit.statements {
++		if statement.own && statement.phase == underTheLock {
++			database += statement.took
++		}
++	}
++	counts := "no"
++	if m.controls[cell.shape].counts(edit) {
++		counts = "yes"
++	}
++	fmt.Printf("EDIT %s run=%d edit=%d stored=%d hold=%.3f database=%.3f request=%.3f logged=%d on-its-connection=%d control=%.4f,%.4f counts=%s%s\n",
++		cell, run, number, stored, edit.hold.Seconds(), database.Seconds(), edit.request.Seconds(), edit.logged, edit.onItsConnection, edit.before.Seconds(), edit.after.Seconds(), counts, more)
++	if _, known := m.times[cell]; !known {
++		m.cells = append(m.cells, cell)
++		m.times[cell] = nil
++	}
++	for len(m.times[cell]) < number {
++		m.times[cell] = append(m.times[cell], editTimes{})
++	}
++	times := &m.times[cell][number-1]
++	if !m.controls[cell.shape].counts(edit) || len(times.hold) == m.runs {
++		return
++	}
++	times.hold, times.request = append(times.hold, edit.hold), append(times.request, edit.request)
++}
++
++func (m *editTimeMeasure) wants(t *testing.T, cell editCell, run int) bool {
++	t.Helper()
++	if run <= m.runs {
++		return true
++	}
++	deadline, bounded := t.Deadline()
++	return (!bounded || time.Until(deadline) > repeatNeeds) &&
++		slices.ContainsFunc(m.times[cell], func(times editTimes) bool { return len(times.hold) < m.runs })
++}
++
++func medianSeconds(times []time.Duration) float64 {
++	sorted := slices.Sorted(slices.Values(times))
++	middle := len(sorted) / 2
++	if len(sorted)%2 == 0 {
++		return (sorted[middle-1] + sorted[middle]).Seconds() / 2
++	}
++	return sorted[middle].Seconds()
++}
++
++func (m *editTimeMeasure) printMedians() (missed, unjudged int) {
++	over := func(seconds, goal float64) string {
++		if seconds > goal {
++			return "over"
++		}
++		return "within"
++	}
++	for _, cell := range m.cells {
++		holds, requests := cell.goals()
++		for index, times := range m.times[cell] {
++			if len(times.hold) < m.runs {
++				unjudged++
++				fmt.Printf("NOT-JUDGED %s edit=%d runs=%d of %d: the control write was slow in the others\n", cell, index+1, len(times.hold), m.runs)
++				continue
++			}
++			hold, request := medianSeconds(times.hold), medianSeconds(times.request)
++			if hold > holds || request > requests {
++				missed++
++			}
++			fmt.Printf("MEDIAN %s edit=%d runs=%d hold=%.3f (%s %.1f) request=%.3f (%s %.1f)\n", cell, index+1, len(times.hold),
++				hold, over(hold, holds), holds, request, over(request, requests), requests)
++		}
++	}
++	return missed, unjudged
++}
++
++func (m *editTimeMeasure) profiled(t *testing.T, cell editCell, run int, edits func()) {
++	t.Helper()
++	runtime.GC()
++	if m.profile == "" {
++		edits()
++		return
++	}
++	file, err := os.Create(filepath.Join(m.profile, fmt.Sprintf("cpu-%s-%s-%s-%d.pb.gz", cell.shape, cell.operation, cell.situation, run)))
++	if err != nil {
++		t.Fatalf("create the profile: %v", err)
++	}
++	defer file.Close()
++	if err := pprof.StartCPUProfile(file); err != nil {
++		t.Fatalf("start the profile: %v", err)
++	}
++	defer pprof.StopCPUProfile()
++	edits()
++}
++
++func warmUp(t *testing.T, rig *editRig, document editedDocument) timedEdit {
++	t.Helper()
++	return rig.edit(t, document, editRequest{
++		ops:   []model.EditOp{{Op: "replace", Find: warmUpPhrase, With: warmUpPhrase + " again"}},
++		guard: rig.guard(t, document, editPlace{block: rig.blockWith(t, document, warmUpPhrase)}),
++	})
++}
++
++func (r *editRig) reuseItsPlans(t *testing.T, document editedDocument, places editPlaces) {
++	t.Helper()
++	place := places.change[len(places.change)-1]
++	changed := place.phrase + " again"
++	for number := range editsBeforeACell {
++		op := model.EditOp{Op: "replace", Find: place.phrase, With: changed}
++		if number%2 == 1 {
++			op.Find, op.With = changed, place.phrase
++		}
++		r.edit(t, document, editRequest{ops: []model.EditOp{op}})
++	}
++}
++
++func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, run int) {
++	t.Helper()
++	rig := newEditRig(t, storetest.OpenFilled(t, filledShape(t, shape)))
++	loadsFirst := warmUp(t, rig, rig.named(t, warmUpDocument)).loadedBeforeTheLock()
++	document := rig.measured(t, shape)
++	places := placesOf(t, rig.stored(t, document))
++	if cell.situation == situationWrite && len(places.change) < editPlacesWanted {
++		shape.lacks(t, "the document has %d places, want %d for the edits and the writes in between", len(places.change), editPlacesWanted)
++	}
++	if cell.situation == situationPage {
++		defer rig.openPage(t, document)()
++	}
++	rig.reuseItsPlans(t, document, places)
++	last := editsInACell
++	if cell.operation == editOften {
++		last = 1
++	}
++	control := m.controls[cell.shape].session(t, rig.database)
++	m.profiled(t, cell, run, func() {
++		for number := 1; number <= last; number++ {
++			op, place, ok := places.operation(cell.operation, number)
++			if cell.operation == editOften {
++				op, place, ok = oftenOperation(t, rig, document)
++			}
++			if !ok {
++				shape.lacks(t, "the document has no place number %d for the operation %s", number, cell.operation)
++			}
++			edit := editRequest{ops: []model.EditOp{op}}
++			if cell.guarded() {
++				edit.guard = rig.guard(t, document, place)
++			}
++			more := ""
++			if cell.situation == situationWrite {
++				write := rig.writes(t, document, places.between(number))
++				if loadsFirst {
++					edit.between, more = write, " write=between-the-load-and-the-lock"
++				} else {
++					edit.before, more = write, " write=before-the-first-begin"
++				}
++			}
++			stored := rig.storedBytes(t, document)
++			m.note(cell, run, number, stored, control.edit(t, rig, document, edit), more)
++		}
++	})
++}
++
++func oftenOperation(t *testing.T, rig *editRig, document editedDocument) (op model.EditOp, place editPlace, ok bool) {
++	t.Helper()
++	for _, node := range treeOf(t, decodedState(t, rig.stored(t, document))).Children {
++		if text := pmdoc.TextContent(node); strings.HasPrefix(text, oftenLine) {
++			next := fmt.Sprintf("%s %04d the work goes on.", oftenLine, oftenRewrites+1)
++			return model.EditOp{Op: "replace", Find: text, With: next}, editPlace{block: node.ID()}, true
++		}
++	}
++	return model.EditOp{}, editPlace{}, false
++}
++
++var indexStatement = regexp.MustCompile(
++	`(?i)\b(?:insert into|update|delete from)\s+(?:document_block(?:s|_texts|_versions)|document_indexed_versions|block_refs|graph_nodes|graph_tuples)\b`)
++
++func (m *editTimeMeasure) freshEdit(t *testing.T, cell editCell, shape editShape, run int) {
++	t.Helper()
++	rig := newEditRig(t, storetest.Open(t))
++	rig.linkIssues(t)
++	small := rig.uploadWarmUp(t)
++	rig.index(t)
++	warmUp(t, rig, small)
++	control := m.controls[cell.shape].session(t, rig.database)
++	document := rig.uploadMeasured(t, shape)
++	op, place, ok := placesOf(t, rig.stored(t, document)).operation(editChange, 1)
++	if !ok {
++		t.Fatal("the uploaded document has no place to change")
++	}
++	edit := editRequest{ops: []model.EditOp{op}, guard: rig.guard(t, document, place)}
++	stored := rig.storedBytes(t, document)
++	if !rig.indexOwed(t, document) {
++		t.Fatal("the block index of the uploaded document is not owed any more when the edit starts")
++	}
++	m.profiled(t, cell, run, func() {
++		timed := control.edit(t, rig, document, edit)
++		var index time.Duration
++		for _, statement := range timed.statements {
++			if statement.own && indexStatement.MatchString(statement.sql) {
++				index += statement.took
++			}
++		}
++		m.note(cell, run, 1, stored, timed, fmt.Sprintf(" index=%.3f", index.Seconds()))
++	})
++}
++
++func (m *editTimeMeasure) shapes(t *testing.T) []editShape {
++	t.Helper()
++	var shapes []editShape
++	builtIn := builtInShapes()
++	for name := range strings.SplitSeq(os.Getenv(editTimeShapesEnv), ",") {
++		if shape, known := builtIn[name]; known {
++			shapes = append(shapes, shape)
++			continue
++		}
++		shapes = append(shapes, storedShapes(t, name, filepath.Join(os.Getenv(editTimeStatesEnv), name))...)
++	}
++	return shapes
++}
++
++func (m *editTimeMeasure) run(t *testing.T, shape editShape, run int) {
++	t.Helper()
++	for _, operation := range m.operations {
++		if !timesOperation(operation, shape.name) {
++			continue
++		}
++		cell := editCell{shape: shape.name, operation: operation, situation: situationNone}
++		if operation == editFresh {
++			if !m.wants(t, cell, run) {
++				continue
++			}
++			t.Run(fmt.Sprintf("%s/%s/%d", shape.name, operation, run), func(t *testing.T) { m.freshEdit(t, cell, shape, run) })
++			continue
++		}
++		measured := shape
++		if operation == editOften {
++			measured = shape.oftenEdited()
++		}
++		situations := []string{situationNone, situationPage, situationWrite}
++		for _, situation := range situations {
++			cell.situation = situation
++			if !m.wants(t, cell, run) {
++				continue
++			}
++			t.Run(fmt.Sprintf("%s/%s/%s/%d", shape.name, operation, cell.situation, run), func(t *testing.T) { m.edits(t, cell, measured, run) })
++		}
++	}
++}
++
++func timesOperation(operation, shape string) bool {
++	shape = strings.TrimSuffix(strings.TrimSuffix(shape, bareShapeSuffix), specShapeSuffix)
++	switch operation {
++	case editRow:
++		return shape != "blocks" && shape != "prose"
++	case editParagraph, editTwo, editList, editListBeside:
++		return shape != "table"
++	case editOften, editFresh:
++		return shape == "blocks"
++	}
++	return true
++}
++
++//nolint:paralleltest // it counts the work of the whole process and times it, which a test beside it would change.
++func TestEditTimeHold(t *testing.T) {
++	if servesEditPage(t) {
++		return
++	}
++	if os.Getenv(editTimeShapesEnv) == "" {
++		t.Skipf("%s is not set; packages/envoy/scripts/edit-time.sh sets it", editTimeShapesEnv)
++	}
++	runs, err := strconv.Atoi(os.Getenv(editTimeRunsEnv))
++	if err != nil || runs < 1 {
++		t.Fatalf("%s is %q, want a number of runs", editTimeRunsEnv, os.Getenv(editTimeRunsEnv))
++	}
++	measure := &editTimeMeasure{
++		operations: strings.Split(os.Getenv(editTimeOperationsEnv), ","), profile: os.Getenv(editTimeProfileEnv),
++		times: make(map[editCell][]editTimes), controls: make(map[string]editControl), runs: runs,
++	}
++	shapes := measure.shapes(t)
++	for _, shape := range shapes {
++		if !t.Run(shape.name+"/control", func(t *testing.T) { measure.controls[shape.name] = newEditControl(t, shape) }) {
++			return
++		}
++	}
++	shapes = slices.DeleteFunc(shapes, func(shape editShape) bool { return measure.controls[shape.name].limit == 0 })
++	for run := 1; run <= runs+repeats; run++ {
++		for _, shape := range shapes {
++			measure.run(t, shape, run)
++		}
++	}
++	if len(measure.cells) == 0 {
++		t.Fatalf("no edit was timed: none of the operations %s is one of the shapes %s", os.Getenv(editTimeOperationsEnv), os.Getenv(editTimeShapesEnv))
++	}
++	missed, unjudged := measure.printMedians()
++	if missed > 0 {
++		t.Errorf("%d rows are over a limit; their MEDIAN lines say which one", missed)
++	}
++	if unjudged > 0 {
++		fmt.Printf("ROWS-NOT-JUDGED %d\n", unjudged)
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/edit_time_rig_hooks_test.go b/packages/envoy/internal/dispatch/api/tests/documents/edit_time_rig_hooks_test.go
+new file mode 100644
+index 00000000000..641778d9cdd
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/tests/documents/edit_time_rig_hooks_test.go
+@@ -0,0 +1,808 @@
++//go:build !race && testhooks
++
++package documents_test
++
++import (
++	"bufio"
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"log/slog"
++	"math"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"os/exec"
++	"regexp"
++	"slices"
++	"strconv"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++	"github.com/reearth/ygo/crdt"
++
++	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
++	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
++	"github.com/sjawhar/envoy/internal/dispatch/docs"
++	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
++	"github.com/sjawhar/envoy/internal/dispatch/model"
++	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
++	"github.com/sjawhar/envoy/internal/dispatch/store"
++	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
++	"github.com/sjawhar/envoy/internal/testcleanup"
++	"github.com/sjawhar/envoy/internal/testwait"
++)
++
++type editPhase string
++
++const (
++	beforeTheLock  editPhase = "before the lock"
++	underTheLock   editPhase = "under the lock"
++	afterTheCommit editPhase = "after the commit"
++)
++
++const (
++	workDecode   = string(docs.StoredDecode)
++	workRender   = string(docs.StoredRender)
++	workBlock    = "block"
++	workReadBack = "read-back"
++)
++
++type editStatement struct {
++	sql   string
++	own   bool
++	phase editPhase
++	took  time.Duration
++}
++
++type editWork struct {
++	kind  string
++	bytes int
++	phase editPhase
++}
++
++type editRequestKey struct{}
++
++type editStatementKey struct{}
++
++type editTrace struct {
++	lockKey         string
++	before, between func()
++
++	mu         sync.Mutex
++	phase      editPhase
++	began      bool
++	decoded    bool
++	ranBetween bool
++	aside      bool
++	asideFor   time.Duration
++	conn       *pgx.Conn
++	granted    time.Time
++	committed  time.Time
++	statements []editStatement
++	work       []editWork
++}
++
++func (e *editTrace) counts(kind string, bytes int) {
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	if e.aside {
++		return
++	}
++	e.decoded = e.decoded || kind == workDecode
++	e.work = append(e.work, editWork{kind: kind, bytes: bytes, phase: e.phase})
++}
++
++func (e *editTrace) begins() {
++	e.mu.Lock()
++	var acts []func()
++	if e.phase == beforeTheLock {
++		if !e.began && e.before != nil {
++			acts = append(acts, e.before)
++		}
++		if e.decoded && !e.ranBetween && e.between != nil {
++			acts = append(acts, e.between)
++			e.ranBetween = true
++		}
++		e.began = true
++	}
++	e.aside = e.aside || len(acts) > 0
++	e.mu.Unlock()
++	if len(acts) == 0 {
++		return
++	}
++	start := time.Now()
++	for _, act := range acts {
++		act()
++	}
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	e.asideFor += time.Since(start)
++	e.aside = false
++}
++
++func (e *editTrace) grants(conn *pgx.Conn, args []any) {
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	if e.phase != beforeTheLock || len(args) < 2 {
++		return
++	}
++	if keys, ok := args[1].([]string); ok && slices.Contains(keys, e.lockKey) {
++		e.phase, e.conn, e.granted = underTheLock, conn, time.Now()
++	}
++}
++
++func (e *editTrace) ends(conn *pgx.Conn, statement editStatement, err error) {
++	now := time.Now()
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	if e.aside {
++		return
++	}
++	statement.phase = e.phase
++	e.statements = append(e.statements, statement)
++	if statement.own && statement.sql == "commit" && err == nil && e.phase == underTheLock && conn == e.conn {
++		e.phase, e.committed = afterTheCommit, now
++	}
++}
++
++type editTracer struct{ current atomic.Pointer[editTrace] }
++
++type tracedEditStatement struct {
++	trace *editTrace
++	sql   string
++	own   bool
++	last  *time.Time
++}
++
++func (tr *editTracer) starts(ctx context.Context, sql string) context.Context {
++	trace := tr.current.Load()
++	if trace == nil {
++		return ctx
++	}
++	own := ctx.Value(editRequestKey{}) == trace
++	if own && strings.HasPrefix(sql, "begin") {
++		trace.begins()
++	}
++	start := time.Now()
++	return context.WithValue(ctx, editStatementKey{}, tracedEditStatement{trace: trace, sql: sql, own: own, last: &start})
++}
++
++func (tr *editTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
++	return tr.starts(ctx, data.SQL)
++}
++
++func (tr *editTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
++	if traced, ok := ctx.Value(editStatementKey{}).(tracedEditStatement); ok {
++		traced.trace.ends(conn, editStatement{sql: traced.sql, own: traced.own, took: time.Since(*traced.last)}, data.Err)
++	}
++}
++
++func (tr *editTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
++	return tr.starts(ctx, "")
++}
++
++func (tr *editTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
++	traced, ok := ctx.Value(editStatementKey{}).(tracedEditStatement)
++	if !ok {
++		return
++	}
++	now := time.Now()
++	traced.trace.ends(conn, editStatement{sql: data.SQL, own: traced.own, took: now.Sub(*traced.last)}, data.Err)
++	*traced.last = now
++	if traced.own && data.Err == nil && tookOwnerLock(data) {
++		traced.trace.grants(conn, data.Args)
++	}
++}
++
++func tookOwnerLock(data pgx.TraceBatchQueryData) bool {
++	return data.SQL == store.OwnerLockStatement
++}
++
++func (tr *editTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
++
++func applyState(t *testing.T, doc *crdt.Doc, state []byte) {
++	t.Helper()
++	if err := crdt.ApplyUpdateV1(doc, state, nil); err != nil {
++		t.Fatalf("decode a stored state: %v", err)
++	}
++}
++
++func decodedState(t *testing.T, state []byte) *crdt.Doc {
++	t.Helper()
++	doc := crdt.New(crdt.WithFormatCleanup(false))
++	applyState(t, doc, state)
++	return doc
++}
++
++func treeOf(t *testing.T, doc *crdt.Doc) *pmdoc.Node {
++	t.Helper()
++	tree, err := pmdoc.ReadForRendering(doc.GetXmlFragment("prosemirror"))
++	if err != nil {
++		t.Fatalf("read a stored document: %v", err)
++	}
++	return tree
++}
++
++type editedDocument struct{ issue, id string }
++
++type editServer struct {
++	handler   http.Handler
++	database  *store.Store
++	documents *docs.Service
++	stop      func()
++}
++
++const (
++	editProject = "EDIT"
++	shortSpec   = "The issue of an edited document."
++)
++
++func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer, customize ...func(*testserver.TestServerOptions)) *editServer {
++	t.Helper()
++	quiet := slog.New(slog.DiscardHandler)
++	options := testserver.TestServerOptions{
++		Store: database, Tracer: tracer, Settle: apitest.PastTheRun, Logger: quiet,
++		DocsTestOptions: apitest.DocsTestOptions{
++			DocumentSocket: true, LeavesOwedSettlements: true, DocumentLogger: quiet,
++		},
++		GraphTestOptions: testserver.GraphTestOptions{GraphExcerptLogs: quiet},
++	}
++	for _, change := range customize {
++		change(&options)
++	}
++	handler, deps, _, stop := testserver.NewStoppableTestServer(t, options)
++	testcleanup.Add(t, stop)
++	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
++}
++
++func (s *editServer) issue(t *testing.T, title, spec string) string {
++	t.Helper()
++	apitest.SeedExec(t, s.database, "the project of the edited documents",
++		`insert into projects (key, name, default_assignee) values ($1, 'Edits', 'alice') on conflict do nothing`, editProject)
++	response := apitest.DispatchRequest(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{
++		"project": editProject, "title": title, "spec": spec, "force": true,
++	}, "alice")
++	if response.Code != http.StatusCreated {
++		t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
++	}
++	return apitest.DecodeBody[model.Issue](t, response).Key
++}
++
++func (s *editServer) upload(t *testing.T, name, markdown string) editedDocument {
++	t.Helper()
++	issue := s.issue(t, "The issue of "+name, shortSpec)
++	return editedDocument{issue: issue, id: testserver.UploadIssueDocument(t, s.handler, issue, name, markdown).ID}
++}
++
++func (s *editServer) named(t *testing.T, name string) editedDocument {
++	t.Helper()
++	return s.found(t, name, `select issue_key, id from artifacts where name = $1`)
++}
++
++func (s *editServer) found(t *testing.T, name, query string) editedDocument {
++	t.Helper()
++	var document editedDocument
++	if err := s.database.Pool.QueryRow(context.Background(), query, name).Scan(&document.issue, &document.id); err != nil {
++		t.Fatalf("find the document %s: %v", name, err)
++	}
++	return document
++}
++
++func (s *editServer) index(t *testing.T) {
++	t.Helper()
++	const ticks = 20
++	for range ticks {
++		tick, err := s.documents.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
++		if err != nil {
++			t.Fatalf("write the block index: %v", err)
++		}
++		if tick.Documents == 0 {
++			return
++		}
++	}
++	t.Fatalf("the block index is still owed after %d ticks of its pass", ticks)
++}
++
++func (s *editServer) indexOwed(t *testing.T, document editedDocument) bool {
++	t.Helper()
++	return apitest.CountRows(t, s.database, `
++		select count(*) from document_block_versions
++		where artifact_id = $1 and (version is null or store_owed_at is not null)
++	`, document.id) > 0
++}
++
++func (s *editServer) stored(t *testing.T, document editedDocument) []byte {
++	t.Helper()
++	loaded, err := docs.NewPgVersioned(s.database).Load(context.Background(), document.id)
++	if err != nil {
++		t.Fatalf("load the stored document: %v", err)
++	}
++	return loaded.Update
++}
++
++func (s *editServer) storedBytes(t *testing.T, document editedDocument) int {
++	t.Helper()
++	return int(apitest.CountRows(t, s.database, `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`, document.id))
++}
++
++func (s *editServer) replaceStored(t *testing.T, document editedDocument, state []byte) {
++	t.Helper()
++	apitest.SeedExec(t, s.database, "the document's stored state", `
++		with head as (select max(version) as version from doc_updates where artifact_id = $1),
++		older as (delete from doc_updates using head where artifact_id = $1 and doc_updates.version < head.version)
++		update doc_updates set update = $2 from head where artifact_id = $1 and doc_updates.version = head.version
++	`, document.id, state)
++	if err := s.documents.Evict(context.Background(), document.id); err != nil {
++		t.Fatalf("evict the document whose stored state was replaced: %v", err)
++	}
++	if stored := s.storedBytes(t, document); stored != len(state) {
++		t.Fatalf("the document stores %d bytes after its state was replaced by one of %d", stored, len(state))
++	}
++}
++
++func dropStatistics(t *testing.T, database *store.Store) {
++	t.Helper()
++	if _, err := database.Pool.Exec(context.Background(), `
++		delete from pg_statistic s using pg_class c where c.oid = s.starelid and c.relnamespace = 'public'::regnamespace
++	`); err != nil {
++		t.Fatalf("drop the statistics of the tables: %v", err)
++	}
++	var kept int
++	if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stats where schemaname = 'public'`).Scan(&kept); err != nil {
++		t.Fatalf("count the statistics that are left: %v", err)
++	}
++	if kept != 0 {
++		t.Fatalf("%d columns still have statistics", kept)
++	}
++}
++
++func (s *editServer) head(document editedDocument) (int64, error) {
++	var head int64
++	err := s.database.Pool.QueryRow(context.Background(),
++		`select coalesce(max(version), 0) from doc_updates where artifact_id = $1`, document.id).Scan(&head)
++	return head, err
++}
++
++func (s *editServer) guard(t *testing.T, document editedDocument, place editPlace) []model.EditBlockPrecondition {
++	t.Helper()
++	token := place.unlistedToken
++	for _, block := range apitest.ReadDocumentPreconditionBlocks(t, s.handler, document.id) {
++		if block.ID == place.block {
++			token = block.Token
++		}
++	}
++	if token == "" {
++		t.Fatalf("the document lists no block %s to guard", place.block)
++	}
++	return []model.EditBlockPrecondition{{ID: place.block, Token: token}}
++}
++
++func (s *editServer) blockWith(t *testing.T, document editedDocument, text string) string {
++	t.Helper()
++	for _, block := range treeOf(t, decodedState(t, s.stored(t, document))).Children {
++		if strings.Contains(pmdoc.TextContent(block), text) {
++			return block.ID()
++		}
++	}
++	t.Fatalf("the stored document has no block with the text %q", text)
++	return ""
++}
++
++var quotedDocumentText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
++
++func (s *editServer) send(t *testing.T, ctx context.Context, document editedDocument, ops []model.EditOp, guard []model.EditBlockPrecondition) error {
++	t.Helper()
++	body := map[string]any{"actor": apitest.SessionActor(), "ops": ops}
++	if len(guard) > 0 {
++		body["precondition"] = map[string]any{"blocks": guard}
++	}
++	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+document.id+"/edits", body, "").WithContext(ctx)
++	request.Header.Set("Authorization", "Bearer agent-token")
++	response := httptest.NewRecorder()
++	s.handler.ServeHTTP(response, request)
++	var answer struct {
++		Code            string          `json:"code"`
++		Error           string          `json:"error"`
++		Mismatches      json.RawMessage `json:"mismatches"`
++		UnguardedBlocks json.RawMessage `json:"unguarded_blocks"`
++		Changed         bool            `json:"changed"`
++	}
++	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
++		return fmt.Errorf("the edit was answered %d with no JSON object: %w", response.Code, err)
++	}
++	if response.Code != http.StatusOK {
++		return fmt.Errorf("the edit was answered %d %s: %s; mismatches=%s unguarded_blocks=%s", response.Code, answer.Code,
++			quotedDocumentText.ReplaceAllString(answer.Error, `"…"`), answer.Mismatches, answer.UnguardedBlocks)
++	}
++	if !answer.Changed {
++		return errors.New("the edit changed nothing")
++	}
++	return nil
++}
++
++type editRig struct {
++	*editServer
++	second *editServer
++	tracer *editTracer
++	edits  map[*pgx.Conn]int
++}
++
++func newServerEditRig(t *testing.T, database *store.Store, customize ...func(*testserver.TestServerOptions)) *editRig {
++	t.Helper()
++	tracer := &editTracer{}
++	return newEditRigOn(newEditServer(t, database, tracer, customize...), newEditServer(t, database, nil, customize...), tracer)
++}
++
++func newEditRigOn(server, second *editServer, tracer *editTracer) *editRig {
++	return &editRig{editServer: server, second: second, tracer: tracer, edits: make(map[*pgx.Conn]int)}
++}
++
++func newEditRig(t *testing.T, database *store.Store, customize ...func(*testserver.TestServerOptions)) *editRig {
++	t.Helper()
++	rig := newServerEditRig(t, database, customize...)
++	counts := func(kind string, bytes int) {
++		if trace := rig.tracer.current.Load(); trace != nil {
++			trace.counts(kind, bytes)
++		}
++	}
++	testcleanup.Add(t, docs.CountStoredWorkForTest(func(work docs.StoredWork) { counts(string(work.Kind), work.Bytes) }))
++	testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { counts(workBlock, bytes) }))
++	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { counts(workReadBack, bytes) }))
++	return rig
++}
++
++var errEditLoadedNothingBefore = errors.New("the edit had loaded nothing before the lock, so nothing can act between the load and the lock")
++
++type editRequest struct {
++	ops             []model.EditOp
++	guard           []model.EditBlockPrecondition
++	before, between func()
++}
++
++type timedEdit struct {
++	granted       time.Time
++	hold, request time.Duration
++	statements    []editStatement
++	work          []editWork
++
++	onItsConnection int
++}
++
++func (e timedEdit) bytes(kind string, phases ...editPhase) int {
++	total := 0
++	for _, work := range e.work {
++		if work.kind == kind && slices.Contains(phases, work.phase) {
++			total += work.bytes
++		}
++	}
++	return total
++}
++
++func (e timedEdit) allBytes(kind string) int {
++	return e.bytes(kind, beforeTheLock, underTheLock, afterTheCommit)
++}
++
++func (e timedEdit) loadedBeforeTheLock() bool { return e.bytes(workDecode, beforeTheLock) > 0 }
++
++func (e timedEdit) ownStatements(phase editPhase) []string {
++	var statements []string
++	for _, statement := range e.statements {
++		if statement.own && statement.phase == phase {
++			statements = append(statements, statement.sql)
++		}
++	}
++	return statements
++}
++
++func (r *editRig) try(t *testing.T, document editedDocument, edit editRequest) (timedEdit, error) {
++	t.Helper()
++	trace := &editTrace{
++		lockKey: store.IssueOwner(document.issue).LockKey(), before: edit.before, between: edit.between, phase: beforeTheLock,
++	}
++	if !r.tracer.current.CompareAndSwap(nil, trace) {
++		return timedEdit{}, errors.New("the rig times one edit at a time, and one is running")
++	}
++	defer r.tracer.current.Store(nil)
++	start := time.Now()
++	err := r.send(t, context.WithValue(context.Background(), editRequestKey{}, trace), document, edit.ops, edit.guard)
++	took := time.Since(start)
++	trace.mu.Lock()
++	defer trace.mu.Unlock()
++	switch {
++	case err != nil:
++		return timedEdit{}, err
++	case trace.phase != afterTheCommit:
++		return timedEdit{}, fmt.Errorf("the edit was answered, and the trace ends %s of %s", trace.phase, trace.lockKey)
++	case edit.between != nil && !trace.ranBetween:
++		return timedEdit{}, errEditLoadedNothingBefore
++	}
++	r.edits[trace.conn]++
++	return timedEdit{
++		granted: trace.granted, hold: trace.committed.Sub(trace.granted), request: took - trace.asideFor,
++		statements: trace.statements, work: trace.work, onItsConnection: r.edits[trace.conn],
++	}, nil
++}
++
++func (r *editRig) edit(t *testing.T, document editedDocument, edit editRequest) timedEdit {
++	t.Helper()
++	timed, err := r.try(t, document, edit)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return timed
++}
++
++func (r *editRig) editBehindAnother(t *testing.T, document editedDocument, edit editRequest) (timed timedEdit, released time.Time) {
++	t.Helper()
++	ctx := context.Background()
++	holder, err := r.database.Pool.Begin(ctx)
++	if err != nil {
++		t.Fatalf("begin the transaction that holds the issue's lock: %v", err)
++	}
++	testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
++	if err := store.LockOwner(ctx, holder, store.IssueOwner(document.issue)); err != nil {
++		t.Fatal(err)
++	}
++	answered := r.sends(t, document, edit)
++	if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, r.database, "the edit", answered); ended {
++		t.Fatalf("the edit ended (%v) while another transaction held its issue's lock", early.err)
++	}
++	released = time.Now()
++	if err := holder.Commit(ctx); err != nil {
++		t.Fatalf("release the issue's lock: %v", err)
++	}
++	got := testwait.Receive(t, "the edit's answer once the lock is released", answered)
++	if got.err != nil {
++		t.Fatal(got.err)
++	}
++	return got.edit, released
++}
++
++type editAnswer struct {
++	edit timedEdit
++	err  error
++}
++
++func (r *editRig) sends(t *testing.T, document editedDocument, edit editRequest) <-chan editAnswer {
++	t.Helper()
++	answered := make(chan editAnswer, 1)
++	go func() {
++		timed, err := r.try(t, document, edit)
++		answered <- editAnswer{edit: timed, err: err}
++	}()
++	return answered
++}
++
++func (r *editRig) writes(t *testing.T, document editedDocument, ops ...model.EditOp) func() {
++	return func() {
++		before, err := r.second.head(document)
++		if err != nil {
++			t.Errorf("read the document's head before the write in between: %v", err)
++			return
++		}
++		if err := r.second.send(t, context.Background(), document, ops, nil); err != nil {
++			t.Errorf("the write in between: %v", err)
++			return
++		}
++		if after, err := r.second.head(document); err != nil || after == before {
++			t.Errorf("the write in between left the document's head at %d (%v)", after, err)
++		}
++	}
++}
++
++const editPageEnv = "DISPATCH_TEST_EDIT_PAGE"
++
++const editPageOpen = "the page holds the document's socket"
++
++type editPage struct {
++	URL      string `json:"url"`
++	Document string `json:"document"`
++}
++
++func servesEditPage(t *testing.T) bool {
++	t.Helper()
++	encoded := os.Getenv(editPageEnv)
++	if encoded == "" {
++		return false
++	}
++	var page editPage
++	if err := json.Unmarshal([]byte(encoded), &page); err != nil {
++		t.Fatalf("decode %s: %v", editPageEnv, err)
++	}
++	version := strconv.Itoa(pmdoc.SchemaVersion())
++	peer := docstest.Dial(t, page.URL+"?schema_version="+version+"&schema_creatable="+strconv.Itoa(pmdoc.SchemaCreatable()), http.Header{"X-Dispatch-User": {"alice"}}, page.Document, crdt.New())
++	testcleanup.Add(t, peer.Close)
++	if scope, err := peer.Authenticate(version, math.MaxInt64); err != nil || scope != "read-write" {
++		t.Fatalf("the page's socket is answered the scope %q (%v), want read-write", scope, err)
++	}
++	if err := peer.AskForDocument(); err != nil {
++		t.Fatalf("ask the room for its document: %v", err)
++	}
++	testwait.Receive(t, "the room's document", peer.Answers)
++	if _, err := fmt.Println(editPageOpen); err != nil {
++		t.Fatalf("say that the page is open: %v", err)
++	}
++	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
++		t.Fatalf("wait for the page's end: %v", err)
++	}
++	return true
++}
++
++func (r *editRig) openPage(t *testing.T, document editedDocument) (closePage func()) {
++	t.Helper()
++	if os.Getenv(editPageEnv) != "" {
++		t.Fatal("the process of a page opens no page: its test returns first where servesEditPage answers true")
++	}
++	socket := httptest.NewServer(http.HandlerFunc(r.documents.ServeHTTP))
++	testcleanup.Add(t, socket.Close)
++	encoded, err := json.Marshal(editPage{URL: "ws" + strings.TrimPrefix(socket.URL, "http") + "/ws/doc/" + document.id, Document: document.id})
++	if err != nil {
++		t.Fatalf("encode the page: %v", err)
++	}
++	root, _, _ := strings.Cut(t.Name(), "/")
++	page := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^"+root+"$", "-test.v", "-test.timeout=2h")
++	page.Env = append(os.Environ(), editPageEnv+"="+string(encoded))
++	var failed bytes.Buffer
++	page.Stderr = &failed
++	end, err := page.StdinPipe()
++	if err != nil {
++		t.Fatalf("open the page's input: %v", err)
++	}
++	output, err := page.StdoutPipe()
++	if err != nil {
++		t.Fatalf("open the page's output: %v", err)
++	}
++	if err := page.Start(); err != nil {
++		t.Fatalf("start the page: %v", err)
++	}
++	opened, said := make(chan bool, 1), make(chan string, 1)
++	go func() {
++		var lines strings.Builder
++		for scanner := bufio.NewScanner(output); scanner.Scan(); {
++			if strings.HasSuffix(scanner.Text(), editPageOpen) {
++				opened <- true
++			}
++			fmt.Fprintln(&lines, scanner.Text())
++		}
++		close(opened)
++		said <- lines.String()
++	}()
++	ended := sync.OnceValue(func() error {
++		_ = end.Close()
++		output := <-said
++		if err := page.Wait(); err != nil {
++			return fmt.Errorf("the page's process: %w\n%s%s", err, output, &failed)
++		}
++		return nil
++	})
++	testcleanup.Add(t, func() { _ = ended() })
++	if !testwait.Receive(t, "the page to hold the document's socket", opened) {
++		t.Fatalf("the page ended before it held the document's socket: %v", ended())
++	}
++	return func() {
++		if err := ended(); err != nil {
++			t.Fatal(err)
++		}
++	}
++}
++
++//nolint:paralleltest // it counts the decodes and renders of the whole process, which a test beside it would add to.
++func TestTheRigFindsTheSpanOfAnEdit(t *testing.T) {
++	t.Run("a small document", func(t *testing.T) {
++		rig := newEditRig(t, storetest.Open(t))
++		document := rig.upload(t, "small.md", "# Small\n\nThe first place.\n\nThe second place.\n")
++		rig.index(t)
++		stored := rig.storedBytes(t, document)
++		first := editRequest{
++			ops:   []model.EditOp{{Op: "replace", Find: "The first place.", With: "The first place again."}},
++			guard: rig.guard(t, document, editPlace{block: rig.blockWith(t, document, "The first place.")}),
++		}
++
++		got, released := rig.editBehindAnother(t, document, first)
++
++		if got.granted.Before(released) {
++			t.Errorf("the span starts %v before the lock was released to the edit", released.Sub(got.granted))
++		}
++		if got.hold <= 0 || got.hold > got.request {
++			t.Errorf("the edit held the lock for %v of a request of %v, want a part of it", got.hold, got.request)
++		}
++		inside := got.ownStatements(underTheLock)
++		if len(inside) == 0 || inside[len(inside)-1] != "commit" {
++			t.Errorf("the span ends with %q, want the commit", inside[max(0, len(inside)-1):])
++		}
++		appends := func(statement string) bool { return strings.Contains(statement, "insert into doc_updates") }
++		if !slices.ContainsFunc(inside, appends) || slices.ContainsFunc(got.ownStatements(beforeTheLock), appends) ||
++			slices.ContainsFunc(got.ownStatements(afterTheCommit), appends) {
++			t.Error("the span does not hold the statement that stores the edit")
++		}
++		if decoded := got.allBytes(workDecode); decoded < stored {
++			t.Errorf("the request decoded %d bytes of stored history, want the %d that the document stores", decoded, stored)
++		}
++		if rendered, block := got.allBytes(workRender), got.allBytes(workBlock); rendered == 0 || block == 0 {
++			t.Errorf("the request rendered %d bytes of whole documents and %d of single blocks, want both", rendered, block)
++		}
++
++		second := editRequest{
++			ops: []model.EditOp{{Op: "replace", Find: "The second place.", With: "The second place again."}},
++			before: rig.writes(t, document, model.EditOp{
++				Op: "insert", After: "block:" + rig.blockWith(t, document, "The second place."), Markdown: "A write in between.\n",
++			}),
++		}
++		rig.edit(t, document, second)
++		for _, text := range []string{"The first place again.", "The second place again.", "A write in between."} {
++			rig.blockWith(t, document, text)
++		}
++	})
++
++	t.Run("a guard on the place that an edit changes", func(t *testing.T) {
++		const table = "| Entry | Notes |\n| --- | --- |\n" +
++			"| One | The first row holds its own few words |\n| Two | The second row holds quite other words |\n"
++		const list = "The paragraph above stands well apart from the list.\n\n## Items\n\n" +
++			"- The listed point holds nine words of its own\n- Another point\n"
++		rig := newEditRig(t, storetest.Open(t))
++		rig.linkIssues(t)
++		for _, test := range []struct{ operation, markdown, wrote string }{
++			{operation: editChange, markdown: table, wrote: "quite other again"},
++			{operation: editRow, markdown: table, wrote: "Added 00001"},
++			{operation: editListBeside, markdown: list, wrote: "Then holds nine words"},
++		} {
++			t.Run(test.operation, func(t *testing.T) {
++				document := rig.upload(t, test.operation+".md", test.markdown)
++				selected := func() (editPlaces, editPlace, editRequest) {
++					places := placesOf(t, rig.stored(t, document))
++					op, place, ok := places.operation(test.operation, 1)
++					if !ok {
++						t.Fatalf("the document has no place for the operation %s", test.operation)
++					}
++					return places, place, editRequest{ops: []model.EditOp{op}, guard: rig.guard(t, document, place)}
++				}
++
++				_, place, stale := selected()
++				stale.before = rig.writes(t, document, model.EditOp{Op: "replace", Find: place.phrase, With: place.phrase + " changed"})
++				if _, err := rig.try(t, document, stale); err == nil ||
++					!strings.Contains(err.Error(), " PRECONDITION_FAILED: ") || !strings.Contains(err.Error(), place.block) {
++					t.Errorf("the edit after a write to its own place ended with %v, want PRECONDITION_FAILED that names the block %s", err, place.block)
++				}
++
++				places, _, current := selected()
++				current.before = rig.writes(t, document, places.between(1))
++				rig.edit(t, document, current)
++				for _, text := range []string{test.wrote, "meanwhile"} {
++					rig.blockWith(t, document, text)
++				}
++			})
++		}
++	})
++
++	t.Run("between the load and the lock", func(t *testing.T) {
++		var acts []string
++		trace := &editTrace{phase: beforeTheLock}
++		trace.before = func() {
++			acts = append(acts, "before")
++			trace.counts(workDecode, 100)
++		}
++		trace.between = func() { acts = append(acts, "between") }
++		trace.begins()
++		trace.begins()
++		if want := []string{"before"}; !slices.Equal(acts, want) {
++			t.Fatalf("two begins with nothing loaded acted %q, want %q", acts, want)
++		}
++		trace.counts(workDecode, 7)
++		trace.begins()
++		trace.begins()
++		if want := []string{"before", "between"}; !slices.Equal(acts, want) {
++			t.Errorf("the begins after a load acted %q, want %q", acts, want)
++		}
++		if want := []editWork{{kind: workDecode, bytes: 7, phase: beforeTheLock}}; !slices.Equal(trace.work, want) {
++			t.Errorf("the edit's work is %+v, want %+v without what a write in between does", trace.work, want)
++		}
++	})
++}
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/edit_time_rows_hooks_test.go b/packages/envoy/internal/dispatch/api/tests/documents/edit_time_rows_hooks_test.go
+new file mode 100644
+index 00000000000..693d964c5f6
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/tests/documents/edit_time_rows_hooks_test.go
+@@ -0,0 +1,106 @@
++//go:build !race && testhooks
++
++package documents_test
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"strconv"
++	"strings"
++	"testing"
++
++	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
++	"github.com/sjawhar/envoy/internal/dispatch/model"
++	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
++	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
++)
++
++func rowText(row int) string { return fmt.Sprintf("open %03d", row) }
++
++func rowLine(row int) string {
++	return fmt.Sprintf("| row %03d %s| %s |\n", row, strings.Repeat("of equal words ", 7), rowText(row))
++}
++
++func rowsDocument(rows int) string {
++	var document strings.Builder
++	fmt.Fprintf(&document, "# Rows\n\n| Row %s| State |\n| --- | --- |\n", strings.Repeat("under a long header ", 200))
++	for row := range rows {
++		document.WriteString(rowLine(row + 1))
++	}
++	document.WriteString("\nThe end.\n")
++	return document.String()
++}
++
++func (s *editServer) innermostWith(t *testing.T, document editedDocument, text string) string {
++	t.Helper()
++	innermost := ""
++	pmdoc.Walk(treeOf(t, decodedState(t, s.stored(t, document))), func(node *pmdoc.Node) bool {
++		if node.ID() != "" && strings.Contains(pmdoc.TextContent(node), text) {
++			innermost = node.ID()
++		}
++		return true
++	})
++	if innermost == "" {
++		t.Fatalf("the stored document has no block with the text %q", text)
++	}
++	return innermost
++}
++
++func (s *editServer) guardInTable(t *testing.T, document editedDocument, op model.EditOp, block string) []model.EditBlockPrecondition {
++	t.Helper()
++	stale := []model.EditBlockPrecondition{{ID: block, Token: "sha256:" + strings.Repeat("0", 64)}}
++	refused := apitest.DispatchRequest(t, s.handler, http.MethodPost, "/api/v1/artifacts/"+document.id+"/edits", map[string]any{
++		"ops": []model.EditOp{op}, "precondition": map[string]any{"blocks": stale},
++	}, "alice")
++	if !refusedStale(t, refused, block) {
++		t.Fatalf("an edit with a stale token of the block %s: status=%d body=%s", block, refused.Code, refused.Body.String())
++	}
++	current := apitest.DecodeBody[documentPreconditionConflict](t, refused).Mismatches[0].Current
++	if current == nil {
++		t.Fatalf("the refusal names no current token of the block %s", block)
++	}
++	return []model.EditBlockPrecondition{{ID: block, Token: *current}}
++}
++
++//nolint:paralleltest // it counts the block renders and parses of the whole process, which a test beside it would add to.
++func TestOneCellCostsTheSameInALongTable(t *testing.T) {
++	const shortRows, longRows = 86, 687
++	rig := newEditRig(t, storetest.Open(t))
++	short := rig.upload(t, "short.md", rowsDocument(shortRows))
++	long := rig.upload(t, "long.md", rowsDocument(longRows))
++	rig.index(t)
++	edits := []struct {
++		name string
++		edit func(document editedDocument, row int) (op model.EditOp, block string)
++	}{
++		{"a cell changes", func(document editedDocument, row int) (model.EditOp, string) {
++			return model.EditOp{Op: "replace", Find: rowText(row), With: fmt.Sprintf("done %03d", row)}, rig.innermostWith(t, document, rowText(row))
++		}},
++		{"a row is added", func(document editedDocument, row int) (model.EditOp, string) {
++			return model.EditOp{Op: "insert", After: rowText(row + 1), Markdown: rowLine(0)}, rig.innermostWith(t, document, rowText(row+1))
++		}},
++		{"a row is deleted", func(document editedDocument, row int) (model.EditOp, string) {
++			table := rig.blockWith(t, document, rowText(row+1))
++			return model.EditOp{Op: "delete_row", Block: table, Index: json.RawMessage(strconv.Itoa(row))}, table
++		}},
++	}
++	for index, guarded := range []bool{false, true} {
++		for _, edit := range edits {
++			workIn := func(document editedDocument) int {
++				op, block := edit.edit(document, 40+10*index)
++				request := editRequest{ops: []model.EditOp{op}}
++				if guarded {
++					request.guard = rig.guardInTable(t, document, op, block)
++				}
++				return rig.edit(t, document, request).allBytes(workBlock)
++			}
++			inShort, inLong := workIn(short), workIn(long)
++			t.Logf("%s, guarded=%t: %d bytes of blocks in a table of %d rows, %d in one of %d", edit.name, guarded, inShort, shortRows, inLong, longRows)
++			if inShort == 0 || inLong == 0 || 10*inLong > 11*inShort || 10*inLong < 9*inShort {
++				t.Errorf("%s, guarded=%t: the edit renders and parses %d bytes of blocks in the long table and %d in the short one, want some, within 10%%",
++					edit.name, guarded, inLong, inShort)
++			}
++		}
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time_rig/TestTheRigFindsTheSpanOfAnEdit b/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time_rig/TestTheRigFindsTheSpanOfAnEdit
+new file mode 100644
+index 00000000000..e69de29bb2d
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/test_membership/on_request/TestEditTimeHold b/packages/envoy/internal/dispatch/api/tests/documents/test_membership/on_request/TestEditTimeHold
+new file mode 100644
+index 00000000000..e69de29bb2d
+diff --git a/packages/envoy/internal/dispatch/api/tests/parts.bzl b/packages/envoy/internal/dispatch/api/tests/parts.bzl
+index 16fe5d69679..3bc0af7c80a 100644
+--- a/packages/envoy/internal/dispatch/api/tests/parts.bzl
++++ b/packages/envoy/internal/dispatch/api/tests/parts.bzl
+@@ -306,6 +306,11 @@ _PARTS = {
+         services = ["postgres17"],
+         tags = _MEMORY + ["cpu:4"],
+     ),
++    "edit_time_rig_test": _part(
++        ["edit_time_rig"],
++        check = _CASES_CHECK,
++        plain = True,
++    ),
+     "issue_list_test": _part(
+         ["issue_list_gathering"],
+         check = _SKIPS_CHECK,
+@@ -448,6 +453,7 @@ _KEPT_BY_THE_GO_TEST = [
+     "alone",
+     "bm25_ranker",
+     "continued_walk",
++    "edit_time_rig",
+     "either_ranker",
+     "norace",
+     "pg_stat",
+diff --git a/packages/envoy/internal/dispatch/docs/BUILD.bazel b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+index af40d65b466..100ae0837bb 100644
+--- a/packages/envoy/internal/dispatch/docs/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+@@ -594,6 +594,7 @@ go_test(
+         "stored_text_read_test.go",
+         "stored_update_credit_hooks_test.go",
+         "stored_update_credit_test.go",
++        "stored_work_hooks_test.go",
+         "storedorder_equivalence_test.go",
+         "storedorder_format_test.go",
+         "storedorder_hooks_test.go",
+diff --git a/packages/envoy/internal/dispatch/docs/growth.go b/packages/envoy/internal/dispatch/docs/growth.go
+index 5061919119f..fd096b1b2cd 100644
+--- a/packages/envoy/internal/dispatch/docs/growth.go
++++ b/packages/envoy/internal/dispatch/docs/growth.go
+@@ -234,7 +234,7 @@ func refuseUndecodable(fork *crdt.Doc) error {
+ 		return nil
+ 	}
+ 	state := crdt.EncodeStateAsUpdateV1(fork, nil)
+-	if err := crdt.ApplyUpdateV1(newDocumentCopy(), state, nil); err != nil {
++	if err := decodeStoredState(newDocumentCopy(), state); err != nil {
+ 		return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
+ 			ErrDocumentTooLarge, maxUpdateItems)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/docs/stored_head.go b/packages/envoy/internal/dispatch/docs/stored_head.go
+index f4d4e648c60..1076b9d38b6 100644
+--- a/packages/envoy/internal/dispatch/docs/stored_head.go
++++ b/packages/envoy/internal/dispatch/docs/stored_head.go
+@@ -107,7 +107,7 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, wri
+ 	}
+ 	doc := newDocumentCopy()
+ 	if len(loaded.Update) > 0 {
+-		if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
++		if err := decodeStoredState(doc, loaded.Update); err != nil {
+ 			return nil, fmt.Errorf("decode the stored document: %w", err)
+ 		}
+ 	}
+diff --git a/packages/envoy/internal/dispatch/docs/stored_work_hooks_test.go b/packages/envoy/internal/dispatch/docs/stored_work_hooks_test.go
+new file mode 100644
+index 00000000000..8fe92c222f7
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/docs/stored_work_hooks_test.go
+@@ -0,0 +1,99 @@
++//go:build testhooks
++
++package docs
++
++import (
++	"context"
++	"slices"
++	"strings"
++	"sync"
++	"testing"
++
++	"github.com/reearth/ygo/crdt"
++
++	"github.com/sjawhar/envoy/internal/testcleanup"
++)
++
++func storedWorkOf(t *testing.T) func() []StoredWork {
++	t.Helper()
++	var mu sync.Mutex
++	var counted []StoredWork
++	testcleanup.Add(t, CountStoredWorkForTest(func(work StoredWork) {
++		mu.Lock()
++		defer mu.Unlock()
++		counted = append(counted, work)
++	}))
++	return func() []StoredWork {
++		mu.Lock()
++		defer mu.Unlock()
++		return slices.Clone(counted)
++	}
++}
++
++func storedInOneUpdate(t *testing.T) (service *Service, artifactID string, stored int) {
++	t.Helper()
++	service, artifactID = newTestService(t)
++	update, err := encodeDocumentTree(identifiedFixture(t, "# First\n"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := NewPgVersioned(service.store).AppendUpdate(context.Background(), artifactID, update); err != nil {
++		t.Fatal(err)
++	}
++	return service, artifactID, len(update)
++}
++
++//nolint:paralleltest // it counts the decodes and renders of the whole process (CountStoredWorkForTest), which a test beside it would add to.
++func TestCountStoredWorkReportsEachDecode(t *testing.T) {
++	t.Run("a load", func(t *testing.T) {
++		service, artifactID, stored := storedInOneUpdate(t)
++		counted := storedWorkOf(t)
++		loadDocument(t, NewPgVersioned(service.store), artifactID)
++		if want := []StoredWork{{Kind: StoredDecode, Bytes: stored}}; !slices.Equal(counted(), want) {
++			t.Errorf("a load reported %v, want %v", counted(), want)
++		}
++	})
++	t.Run("the published write's text with no room open", func(t *testing.T) {
++		service, artifactID, stored := storedInOneUpdate(t)
++		rooms, err := service.store.Pool.Rooms()
++		if err != nil {
++			t.Fatal(err)
++		}
++		counted := storedWorkOf(t)
++		if lost, err := service.lostAtStoredHead(context.Background(), rooms, &liveWrite{artifactID: artifactID, loss: &lossCheck{}}, false); err != nil || len(lost) != 0 {
++			t.Fatalf("judge the published write: lost %v, %v", lost, err)
++		}
++		if want := []StoredWork{{Kind: StoredDecode, Bytes: stored}}; !slices.Equal(counted(), want) {
++			t.Errorf("judging a published write reported %v, want %v", counted(), want)
++		}
++	})
++	t.Run("the decode cap", func(t *testing.T) {
++		fork := newDocumentCopy()
++		fragment := fork.GetXmlFragment(fragmentName)
++		fork.Transact(func(transaction *crdt.Transaction) {
++			paragraph := crdt.NewYXmlElement("paragraph")
++			fragment.InsertElement(transaction, 0, paragraph)
++			text := crdt.NewYXmlText()
++			paragraph.InsertText(transaction, 0, text)
++			text.Insert(transaction, 0, strings.Repeat("a", maxUpdateItems), nil)
++		})
++		stored := len(crdt.EncodeStateAsUpdateV1(fork, nil))
++		counted := storedWorkOf(t)
++		if err := refuseUndecodable(fork); err != nil {
++			t.Fatal(err)
++		}
++		if want := []StoredWork{{Kind: StoredDecode, Bytes: stored}}; !slices.Equal(counted(), want) {
++			t.Errorf("asking whether a document past %d characters decodes reported %v, want %v", maxUpdateItems, counted(), want)
++		}
++	})
++	t.Run("a render", func(t *testing.T) {
++		tree := identifiedFixture(t, "First.\n\nSecond.\n")
++		counted := storedWorkOf(t)
++		if _, err := documentMarkdown(tree); err != nil {
++			t.Fatal(err)
++		}
++		if want := []StoredWork{{Kind: StoredRender, Bytes: len("First.\n\nSecond.\n")}}; !slices.Equal(counted(), want) {
++			t.Errorf("a render reported %v, want %v", counted(), want)
++		}
++	})
++}
+diff --git a/packages/envoy/internal/dispatch/docs/testhooks.go b/packages/envoy/internal/dispatch/docs/testhooks.go
+index 33202b3ace4..a3ea55d17b0 100644
+--- a/packages/envoy/internal/dispatch/docs/testhooks.go
++++ b/packages/envoy/internal/dispatch/docs/testhooks.go
+@@ -797,6 +797,45 @@ func countDocumentRender(markdown string) {
+ 	if record := documentRenders.Load(); record != nil {
+ 		record.record(markdown)
+ 	}
++	countStoredWork(StoredRender, len(markdown))
++}
++
++// StoredWorkKind names what a StoredWork counts.
++type StoredWorkKind string
++
++const (
++	// StoredDecode is a decode of an encoded document state or update.
++	StoredDecode StoredWorkKind = "decode"
++	// StoredRender is a render of a whole document as Markdown.
++	StoredRender StoredWorkKind = "render"
++)
++
++// StoredWork is one pass over a document's stored history or its whole text: a decode with the
++// bytes it read, or a render with the bytes of the Markdown it wrote.
++type StoredWork struct {
++	Kind  StoredWorkKind
++	Bytes int
++}
++
++var storedWork atomic.Pointer[func(StoredWork)]
++
++// CountStoredWorkForTest calls report with each StoredWork of this process until stop is called.
++// It counts for the whole process, from any goroutine, so report must be safe for concurrent use,
++// and a test that calls it runs beside no other. It does not see the renders inside
++// pmdoc.RefuseMisreadWrite and pmdoc.AgreeWithReadBack: an edit that adds a row or a block, or puts
++// two blocks in the place of one, reaches them and renders and reads back the whole document there.
++// pmdoc.CountReadBacksForTest counts the parse of each.
++func CountStoredWorkForTest(report func(StoredWork)) (stop func()) {
++	previous := storedWork.Swap(&report)
++	return func() { storedWork.Store(previous) }
++}
++
++func countStoredDecode(bytes int) { countStoredWork(StoredDecode, bytes) }
++
++func countStoredWork(kind StoredWorkKind, bytes int) {
++	if report := storedWork.Load(); report != nil {
++		(*report)(StoredWork{Kind: kind, Bytes: bytes})
++	}
+ }
+ 
+ // RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
+diff --git a/packages/envoy/internal/dispatch/docs/websocket.go b/packages/envoy/internal/dispatch/docs/websocket.go
+index c9019b9ffd6..fb151fb4715 100644
+--- a/packages/envoy/internal/dispatch/docs/websocket.go
++++ b/packages/envoy/internal/dispatch/docs/websocket.go
+@@ -311,6 +311,7 @@ func validateUpdate(update []byte, maxPending int) error {
+ }
+ 
+ func decodeStoredState(doc *crdt.Doc, state []byte) error {
++	countStoredDecode(len(state))
+ 	return crdt.ApplyUpdateV1(doc, state, nil)
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel b/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+index e2e29c081e3..d6bc43ff589 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+@@ -51,6 +51,7 @@ go_library(
+         "block_ids.go",
+         "block_path.go",
+         "block_views_generated.go",
++        "block_work_testhooks.go",
+         "blocks.go",
+         "carry_block_ids.go",
+         "code_text.go",
+@@ -174,6 +175,7 @@ go_test(
+         "block_ids_test.go",
+         "block_indexes_test.go",
+         "block_path_test.go",
++        "block_work_hooks_test.go",
+         "blocks_test.go",
+         "carried_attributes_test.go",
+         "carried_shadow_test.go",
+@@ -358,6 +360,7 @@ go_test(
+         "//packages/envoy/internal/dispatch/text/units16cases",
+         "//packages/envoy/internal/logtest",
+         "//packages/envoy/internal/stacktest",
++        "//packages/envoy/internal/testcleanup",
+         "//packages/envoy/internal/testwait",
+         "//packages/envoy/testcheckout",
+         "@com_github_reearth_ygo//crdt",
+diff --git a/packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go b/packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go
+new file mode 100644
+index 00000000000..f1bb00181af
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/pmdoc/block_work_hooks_test.go
+@@ -0,0 +1,105 @@
++//go:build testhooks
++
++package pmdoc
++
++import (
++	"slices"
++	"testing"
++
++	"github.com/sjawhar/envoy/internal/testcleanup"
++)
++
++func workOf(t *testing.T, count func(func(bytes int)) (stop func())) *[]int {
++	t.Helper()
++	counted := &[]int{}
++	testcleanup.Add(t, count(func(bytes int) { *counted = append(*counted, bytes) }))
++	return counted
++}
++
++func paragraphsOf(texts ...string) *Node {
++	doc := &Node{Type: "doc"}
++	for _, text := range texts {
++		doc.Children = append(doc.Children, &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: text}}})
++	}
++	return doc
++}
++
++//nolint:paralleltest // it counts the block work of the whole process (CountBlockWorkForTest), which a test beside it would add to.
++func TestCountBlockWorkReportsARenderAndItsParse(t *testing.T) {
++	t.Run("a block read back alone", func(t *testing.T) {
++		counted := workOf(t, CountBlockWorkForTest)
++		if read := ReadBackBlock(paragraphsOf("Cell.").Children[0]); read.Read != nil || read.Shape != nil {
++			t.Fatalf("the paragraph reads back as %+v", read)
++		}
++		if want := []int{len("Before.\n\nCell.\n"), len("Before.\n\nCell.\n")}; !slices.Equal(*counted, want) {
++			t.Errorf("reading one block back reported %v bytes, want its render and its parse, %v", *counted, want)
++		}
++	})
++	t.Run("a splice", func(t *testing.T) {
++		markdown, offsets, layout, err := RenderWithLayout(paragraphsOf("First.", "Old.", "Third."))
++		if err != nil {
++			t.Fatal(err)
++		}
++		next := paragraphsOf("First.", "Changed.", "Third.", "Added here.")
++		counted := workOf(t, CountBlockWorkForTest)
++		spliced, _, _, ok := layout.Splice(markdown, offsets, []BlockRun{
++			{Edit: BlockKept, Blocks: 1}, {Edit: BlockChanged, Blocks: 1}, {Edit: BlockKept, Blocks: 1}, {Edit: BlockInserted, Blocks: 1},
++		}, func(index int) (*Node, error) { return next.Children[index], nil })
++		if !ok || spliced != "First.\n\nChanged.\n\nThird.\n\nAdded here.\n" {
++			t.Fatalf("the splice gave %q, %v", spliced, ok)
++		}
++		if want := []int{len("Changed."), len("Added here.")}; !slices.Equal(*counted, want) {
++			t.Errorf("the splice reported %v bytes, want the two blocks it rendered, %v", *counted, want)
++		}
++	})
++	t.Run("a whole document", func(t *testing.T) {
++		counted := workOf(t, CountBlockWorkForTest)
++		if _, err := ReadBack(paragraphsOf("First.", "Second.")); err != nil {
++			t.Fatal(err)
++		}
++		if len(*counted) != 0 {
++			t.Errorf("a pass over the whole document reported %v bytes of block work", *counted)
++		}
++	})
++	t.Run("after stop", func(t *testing.T) {
++		var counted []int
++		stop := CountBlockWorkForTest(func(bytes int) { counted = append(counted, bytes) })
++		stop()
++		ReadBackBlock(paragraphsOf("Cell.").Children[0])
++		if len(counted) != 0 {
++			t.Errorf("the stopped count was given %v bytes", counted)
++		}
++	})
++}
++
++//nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest), which a test beside it would add to.
++func TestCountReadBacksReportsEachParse(t *testing.T) {
++	const before, after = "First.\n\nOld.\n", "First.\n\nChanged.\n"
++	previous, next := paragraphsOf("First.", "Old."), paragraphsOf("First.", "Changed.")
++	for _, reads := range []struct {
++		name string
++		read func() error
++		want []int
++	}{
++		{"a read-back", func() error { _, err := ReadBack(next); return err }, []int{len(after)}},
++		{"a write that reads as written", func() error { return RefuseMisreadWrite(previous, next) }, []int{len(after)}},
++		{"stored text that reads as written", func() error {
++			verdict, err := RefuseMisreadStored(previous, before, next, after)
++			if err == nil {
++				err = verdict.Refusal
++			}
++			return err
++		}, []int{len(after)}},
++		{"one block read back alone", func() error { return ReadBackBlock(next.Children[1]).Read }, nil},
++	} {
++		t.Run(reads.name, func(t *testing.T) {
++			counted := workOf(t, CountReadBacksForTest)
++			if err := reads.read(); err != nil {
++				t.Fatal(err)
++			}
++			if !slices.Equal(*counted, reads.want) {
++				t.Errorf("reported %v bytes, want %v", *counted, reads.want)
++			}
++		})
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/block_work_testhooks.go b/packages/envoy/internal/dispatch/pmdoc/block_work_testhooks.go
+new file mode 100644
+index 00000000000..ea412a63564
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/pmdoc/block_work_testhooks.go
+@@ -0,0 +1,39 @@
++//go:build testhooks
++
++package pmdoc
++
++import "sync/atomic"
++
++var (
++	blockWork atomic.Pointer[func(bytes int)]
++	readBacks atomic.Pointer[func(bytes int)]
++)
++
++func countBlockWork(bytes int) { countWork(&blockWork, bytes) }
++
++func countReadBack(bytes int) { countWork(&readBacks, bytes) }
++
++func countWork(counter *atomic.Pointer[func(bytes int)], bytes int) {
++	if report := counter.Load(); report != nil {
++		(*report)(bytes)
++	}
++}
++
++// CountBlockWorkForTest calls report with the bytes of Markdown of each block that this process
++// renders or parses by itself, until stop is called: once for the render of a block that is read
++// back alone, once more for the parse of it, and once for each block that a splice renders from its
++// node. The lines that a splice copies from the rendering before it, and every pass over a whole
++// document, are outside the count. It counts for the whole process, from any goroutine, so report
++// must be safe for concurrent use, and a test that calls it runs beside no other.
++func CountBlockWorkForTest(report func(bytes int)) (stop func()) {
++	previous := blockWork.Swap(&report)
++	return func() { blockWork.Store(previous) }
++}
++
++// CountReadBacksForTest calls report with the bytes of Markdown of each whole document that this
++// process parses to compare it with the document it was written from, until stop is called. It
++// counts for the whole process, as CountBlockWorkForTest does.
++func CountReadBacksForTest(report func(bytes int)) (stop func()) {
++	previous := readBacks.Swap(&report)
++	return func() { readBacks.Store(previous) }
++}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/layout.go b/packages/envoy/internal/dispatch/pmdoc/layout.go
+index 958b2e435e7..c04c948aa90 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/layout.go
++++ b/packages/envoy/internal/dispatch/pmdoc/layout.go
+@@ -447,7 +447,9 @@ func (s *splicer) render(old int) bool {
+ 	r.otherListMarker = other
+ 	spans := r.spanBudget
+ 	r.breakLineHTML = htmlOnBreakLines(node, written)
++	start := r.b.Len()
+ 	r.block(written, "")
++	countBlockWork(r.b.Len() - start)
+ 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
+ 		return false
+ 	}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/parse.go b/packages/envoy/internal/dispatch/pmdoc/parse.go
+index c3f30397282..b9c5412bfd4 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/parse.go
++++ b/packages/envoy/internal/dispatch/pmdoc/parse.go
+@@ -678,6 +678,8 @@ func readBlockAlone(block *Node) (alone, back *Node, err error) {
+ 	if err != nil {
+ 		return alone, nil, err
+ 	}
++	countBlockWork(len(markdown))
++	countBlockWork(len(markdown))
+ 	if back, err = ParseRendering(markdown); err != nil {
+ 		return alone, nil, renderedNesting(block, err)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/readback.go b/packages/envoy/internal/dispatch/pmdoc/readback.go
+index 6533a165b2a..cda7cec1572 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/readback.go
++++ b/packages/envoy/internal/dispatch/pmdoc/readback.go
+@@ -86,6 +86,7 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
+ }
+ 
+ func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
++	countReadBack(len(markdown))
+ 	back, err := ParseRendering(markdown)
+ 	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
+ }
+diff --git a/packages/envoy/scripts/README.md b/packages/envoy/scripts/README.md
+index f8bac0966a8..f42e321f667 100644
+--- a/packages/envoy/scripts/README.md
++++ b/packages/envoy/scripts/README.md
+@@ -1091,8 +1091,8 @@ The tests `EXPECTED_SKIPS` names skip by their own design in each target that do
+ Each of its lines is a JSON array of an import path, a test name and the reason the test skips, so a name is read exactly, whatever spaces and quotes it holds; a line of any other form is refused by name.
+ The table is one single-quoted shell word, so a line writes an apostrophe `\u0027`.
+ Where another target runs the test, the reason names that target by its label: `tools/inventory` takes the skip for no gap only where the target a line names ended the test in the same run.
+-A test that skips in every CI run of a target can instead leave that target by name: in `internal/dispatch/api/tests`, the `<subject>_test` of `asks`, `issues`, `plain` and `search` leaves out the tests of its package's `test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` measurement, `TestSearchReadsOnCorpus`, the `DISPATCH_RECORD_GOLDENS` recorder, the two `DISPATCH_PRIORITIES_HEAVY` measurements and the two tests of the priorities seed, `DISPATCH_PRIORITIES_CORPUS_URL` and `DISPATCH_PRIORITIES_ANSWER_FILE`), so no CI shard of it reports their skips.
+-`go test -tags testhooks -run` with a test's variable set still runs it as before. Each of those four packages has an `on_request_test`, tagged `manual`, which runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows, in `issues`, `plain` and `search`, can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api/tests/issues:on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, so run it with `go test -tags testhooks` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap, so run it with `go test -tags testhooks` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; the recorder records only in a checkout of its base commit; the two `DISPATCH_PRIORITIES_HEAVY` measurements each build a database of ten times the issues or the members, past the target's 60 s deadline, so run them with `go test -tags testhooks` and `DISPATCH_PRIORITIES_HEAVY=1`; and the two tests of the priorities seed need a database to fill and a file of answers from outside the test, so run each with `go test -tags testhooks` and its variable.
++A test that skips in every CI run of a target can instead leave that target by name: in `internal/dispatch/api/tests`, the `<subject>_test` of `asks`, `documents`, `issues`, `plain` and `search` leaves out the tests of its package's `test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` measurement, the `EDIT_TIME_SHAPES` measurement, `TestSearchReadsOnCorpus`, the `DISPATCH_RECORD_GOLDENS` recorder, the two `DISPATCH_PRIORITIES_HEAVY` measurements and the two tests of the priorities seed, `DISPATCH_PRIORITIES_CORPUS_URL` and `DISPATCH_PRIORITIES_ANSWER_FILE`), so no CI shard of it reports their skips.
++`go test -tags testhooks -run` with a test's variable set still runs it as before. Each of those five packages has an `on_request_test`, tagged `manual`, which runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows, in `issues`, `plain` and `search`, can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api/tests/issues:on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, so run it with `go test -tags testhooks` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap, so run it with `go test -tags testhooks` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the edit timing gets its variables from `scripts/edit-time.sh`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; the recorder records only in a checkout of its base commit; the two `DISPATCH_PRIORITIES_HEAVY` measurements each build a database of ten times the issues or the members, past the target's 60 s deadline, so run them with `go test -tags testhooks` and `DISPATCH_PRIORITIES_HEAVY=1`; and the two tests of the priorities seed need a database to fill and a file of answers from outside the test, so run each with `go test -tags testhooks` and its variable.
+ `api-no-database-skips.sh`, the `check` of the API's no-database targets, `scripts/e2e/lib/daemon-go-job-envoy.py` and `tools/inventory/evidence.py` read the same table off this script's text.
+ A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.
+ A failed test fails the count.
+diff --git a/packages/envoy/scripts/edit-time.sh b/packages/envoy/scripts/edit-time.sh
+new file mode 100755
+index 00000000000..2ca73098ab6
+--- /dev/null
++++ b/packages/envoy/scripts/edit-time.sh
+@@ -0,0 +1,125 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++cd "$(dirname "$0")/.."
++
++readonly built_in_shapes='table blocks prose'
++readonly default_operations='change,change-unguarded,row,paragraph,two,list,list-beside,often'
++readonly edit_tests='internal/dispatch/api/tests/documents'
++readonly history_test='TestFiftyRewritesThroughTheRoute'
++readonly out='/work/out'
++
++usage() {
++  cat >&2 <<USAGE
++usage: edit-time.sh <processor|any> [shapes] [runs] [operations] [profile]
++  processor   a part of the processor's model name, such as 8481C, or any for a trial
++  shapes      with commas: table, blocks, prose (these three by default), each with -spec for
++              the spec of an issue, and then with -no-statistics for a database that has none,
++              history,
++              or the name of an archive of stored states in \$RT_INPUTS
++  runs        3 by default. An edit counts when the control writes right before and right after it
++              are quiet; the run takes up to four more to have that many that count, and else
++              prints the row as NOT-JUDGED
++  operations  with commas: $default_operations
++              (these by default), fresh
++  profile     also writes a CPU profile of each run to $out
++
++It fails when a median is over its limit, and exits with 3 when none is and a row is NOT-JUDGED.
++The limits are those of the processor 8481C, so on another one a pass or a failure says nothing
++about them.
++USAGE
++}
++
++refuse() {
++  echo "edit-time.sh: $1" >&2
++  usage
++  exit 2
++}
++
++is_one_of() {
++  [[ " ${2//,/ } " == *" $1 "* ]]
++}
++
++is_built_in() {
++  local kind=${1%-no-statistics}
++  is_one_of "${kind%-spec}" "$built_in_shapes"
++}
++
++arguments=("$@")
++profile=''
++if ((${#arguments[@]} > 1)) && [[ ${arguments[-1]} == profile ]]; then
++  profile=$out
++  unset 'arguments[-1]'
++fi
++((${#arguments[@]} >= 1 && ${#arguments[@]} <= 4)) || refuse "it takes one to five arguments, and got $#"
++processor=${arguments[0]}
++shapes=${arguments[1]:-table,blocks,prose}
++runs=${arguments[2]:-3}
++operations=${arguments[3]:-$default_operations}
++
++[[ -n $processor ]] || refuse 'the processor is empty'
++[[ $runs =~ ^[1-9][0-9]*$ ]] || refuse "the number of runs is '$runs', and it must be 1 or more"
++IFS=, read -r -a named_operations <<<"$operations"
++for operation in "${named_operations[@]}"; do
++  is_one_of "$operation" "$default_operations,fresh" || refuse "it knows no operation '$operation'"
++done
++[[ -z $profile || -d $profile ]] || refuse "a profile goes to $out, which is no directory here"
++
++tests=()
++timed=()
++archives=()
++IFS=, read -r -a named_shapes <<<"$shapes"
++for shape in "${named_shapes[@]}"; do
++  if [[ $shape == history ]]; then
++    grep -rqs "^func $history_test(" "$edit_tests" || refuse "the shape history needs $history_test, which this checkout has not"
++    tests+=("$history_test")
++  elif is_built_in "$shape"; then
++    timed+=("$shape")
++  elif [[ -n ${RT_INPUTS:-} && $shape =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && -f $RT_INPUTS/$shape ]]; then
++    { is_built_in "${shape%%.*}" || [[ ${shape%%.*} == history ]]; } && refuse "the archive '$shape' has the name of a shape that is built in"
++    archives+=("$shape")
++    timed+=("${shape%%.*}")
++  else
++    refuse "it knows no shape '$shape', and \$RT_INPUTS holds no archive of that name"
++  fi
++done
++((${#timed[@]} == 0)) || tests+=('TestEditTimeHold')
++
++model=$(sed -n '/^model name/{s/^[^:]*: *//p;q}' /proc/cpuinfo)
++echo "processor = $model"
++echo "processors of the machine = $(grep -c '^processor' /proc/cpuinfo)"
++if [[ $processor != any && $model != *"$processor"* ]]; then
++  echo "edit-time.sh: this processor is no $processor" >&2
++  exit 4
++fi
++
++if [[ -z ${DISPATCH_TEST_DATABASE_URL:-} ]]; then
++  echo 'edit-time.sh: DISPATCH_TEST_DATABASE_URL names no server, and without one the tests skip' >&2
++  exit 1
++fi
++psql "$DISPATCH_TEST_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "select name || ' = ' || current_setting(name) from pg_settings
++  where name in ('fsync', 'synchronous_commit') order by name"
++
++states=$(mktemp -d)
++trap 'rm -rf -- "$states"' EXIT
++for archive in "${archives[@]}"; do
++  directory="$states/${archive%%.*}"
++  mkdir "$directory"
++  tar -xf "$RT_INPUTS/$archive" -C "$directory" --transform='s#^.*/##' --wildcards '*.bin'
++done
++
++log="$states/edit-time.log"
++[[ ! -d $out ]] || log="$out/edit-time.log"
++pattern=$(IFS='|'; echo "${tests[*]}")
++set +e
++EDIT_TIME_SHAPES=$(IFS=,; echo "${timed[*]}") EDIT_TIME_OPERATIONS=$operations EDIT_TIME_RUNS=$runs \
++  EDIT_TIME_PROFILE=$profile EDIT_TIME_STATES=$states \
++  go test -v -tags testhooks -count=1 -timeout 100m -run "^($pattern)\$" "./$edit_tests/" 2>&1 | tee "$log"
++status=${PIPESTATUS[0]}
++set -e
++unjudged=$(sed -n 's/^ROWS-NOT-JUDGED //p' "$log")
++if ((status == 0 && ${unjudged:-0} > 0)); then
++  echo "edit-time.sh: no median is over its limit, and $unjudged rows are not judged" >&2
++  exit 3
++fi
++exit "$status"

@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+index d64d28c6310..73d56b63477 100644
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -172,7 +172,10 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
+ 
+ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEdit, error) {
+ 	edit := preloadedFor(ctx, write)
+-	if edit == nil {
++	if edit != nil {
++		*edit = preloadedEdit{}
++	}
++	if edit != nil || write != nil {
+ 		return nil, nil
+ 	}
+ 	if edit.room != nil {
