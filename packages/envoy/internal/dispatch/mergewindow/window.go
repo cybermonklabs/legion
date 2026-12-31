@@ -559,8 +559,10 @@ func (w *window) readyOnDefault(i int) bool {
 	return (!w.prs[i].Draft || w.queued(i)) && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
 }
 
+// mayLendRank is whether pull request i's own facts let its rank count: it is ready, only required
+// checks that still run keep it from ready (runningHoldOf), or its readiness waits on a read.
 func (w *window) mayLendRank(i int) bool {
-	return (!w.prs[i].IssueBacklog || w.queued(i)) && (w.readiness[i].Ready ||
+	return (!w.prs[i].IssueBacklog || w.queued(i)) && (w.readiness[i].Ready || w.running[i].ok ||
 		w.readiness[i].Unread != "" && (w.readiness[i].Fact != UnreadReviews || w.unreadLayer[i].Unread != ""))
 }
 
@@ -662,7 +664,13 @@ func (w *window) ruledOut(i int) bool {
 	return w.refusedOutsideQueue(i)
 }
 
+// refusedOutsideQueue is whether a refusal no read can clear keeps pull request i out of every
+// landing but the queue's. A required check that still runs is no such refusal: where only checks
+// that run keep i from ready (runningHoldOf), only the merge bot can rule it out.
 func (w *window) refusedOutsideQueue(i int) bool {
+	if w.running[i].ok {
+		return w.botLeavesOut(i)
+	}
 	p := outsideQueue(w.prs[i])
 	if r := GitHubAdmission(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission); !r.Ready && r.Unread == "" {
 		return true
@@ -1211,7 +1219,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	if w.queued(i) {
 		return judgement{kind: Queued}
 	}
-	if w.s.Unread != "" && (!w.s.GiveWay || w.s.BotRoute) {
+	if w.s.Unread != "" && !w.s.GiveWay {
 		return judgement{kind: NotJudged, unread: factOf(w.s.Unread, "", 0), subjectUnread: true}
 	}
 	if w.s.Bot != nil && w.s.Bot.Unread != "" && !w.s.GiveWay {
