@@ -10,13 +10,16 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -136,7 +139,18 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 	})
 	joining := f.worker(f.home, issue.Key, claim.RoleImplementer, work.start.Claim)
 	f.assertStart(joining, issue.Key, f.workflow("carrier-assignment", issue.Key).slot(t, "carrier"))
+	reviewSlot := f.workflow("review-before-carrier-report", issue.Key).slot(t, "review")
+	if reviewSlot.Ready || reviewSlot.Attempt != "" {
+		t.Fatalf("the review must still be waiting for the carrier's report: %+v", reviewSlot)
+	}
+	reviewRoute := "/api/v2/issues/" + issue.Key + "/tasks/" + url.PathEscape(reviewSlot.Key)
+	takes, requestID, resumeTakes := f.holdNativeReviewTake(reviewRoute + "/take")
+	defer resumeTakes()
 	carried := f.report(joining, report.Facts{Summary: "Carry the widget work", Commit: checked, Body: `{}`, PullRequest: assigned.result()})
+	take := testwait.ReceiveWithin(t, 30*time.Second, "the daemon's pending review take", "the carrier report must make the review ready", takes)
+	take.RequestID = requestID
+	abandoned := f.abandonNativeReviewGrant(issue.Key, reviewRoute, reviewSlot.Key, take)
+	resumeTakes()
 	reviewer := f.worker(f.home, issue.Key, claim.RoleReviewer)
 	view := f.workflow("review-assignment-before-report", issue.Key)
 	f.assertStart(reviewer, issue.Key, view.slot(t, "review"))
@@ -155,16 +169,27 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 		!attempt.launchedAt(reviewer.start, checked) {
 		t.Fatalf("the review did not receive the original authored input and confirmed launch: review %+v, input %+v", attempt, input)
 	}
-	var confirmed report.TaskAttempt
+	var confirmed, retained report.TaskAttempt
+	var reviewAttempts int
 	for _, raw := range view.Attempts {
 		var candidate report.TaskAttempt
 		if err := json.Unmarshal(raw, &candidate); err != nil {
 			t.Fatal(err)
 		}
-		if candidate.ID == reviewer.start.Attempt {
-			confirmed = candidate
-			break
+		if candidate.TaskKey != reviewSlot.Key {
+			continue
 		}
+		reviewAttempts++
+		switch candidate.ID {
+		case reviewer.start.Attempt:
+			confirmed = candidate
+		case abandoned:
+			retained = candidate
+		}
+	}
+	if reviewAttempts != 2 || retained.ID != abandoned || retained.Current || len(retained.Launches) != 0 ||
+		retained.Report != nil || retained.Step != nil || confirmed.ID == "" || confirmed.Previous != abandoned {
+		t.Fatalf("the reviewer did not retake the same review after the unlaunched grant: retained %+v, retake %+v (%d attempts)", retained, confirmed, reviewAttempts)
 	}
 	if !slices.ContainsFunc(confirmed.Launches, func(launch report.AttemptLaunch) bool {
 		place := launch.Placement
@@ -257,11 +282,83 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 	proveLandedCarry("before-restart")
 	f.workflow("workflow-after-protected-squash", issue.Key)
 	f.observeAutomaticVerifiedClose(issue.Key)
-	relay.restart(f, issue.Key)
+	relay.restart(f, accepted)
 	proveLandedCarry("after-restart")
 	f.finish([]composedWorkerStart{work.start, joining.start, reviewer.start, carrierReviewer.start},
 		[]report.Receipt{producer, carried, accepted, acceptedCarrier})
 	return issuePulls
+}
+
+func (f *composedOutside) holdNativeReviewTake(path string) (<-chan report.TaskTake, string, func()) {
+	takes := make(chan report.TaskTake, 1)
+	resume := make(chan struct{})
+	requestID := uuid.NewString()
+	f.proxy.mu.Lock()
+	intercept := f.proxy.intercept
+	f.proxy.intercept = func(w http.ResponseWriter, r *http.Request, upstream http.Handler) bool {
+		if r.Method != http.MethodPost || r.URL.EscapedPath() != path {
+			return intercept(w, r, upstream)
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read the review take request", http.StatusBadGateway)
+			return true
+		}
+		_ = r.Body.Close()
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var take report.TaskTake
+		if err := json.Unmarshal(body, &take); err != nil {
+			http.Error(w, "decode the review take request", http.StatusBadGateway)
+			return true
+		}
+		if take.RequestID == requestID {
+			return false
+		}
+		select {
+		case takes <- take:
+		default:
+		}
+		select {
+		case <-resume:
+			return false
+		case <-r.Context().Done():
+			return true
+		}
+	}
+	f.proxy.mu.Unlock()
+	return takes, requestID, sync.OnceFunc(func() { close(resume) })
+}
+
+func (f *composedOutside) abandonNativeReviewGrant(issue, path, task string, take report.TaskTake) string {
+	t := f.t
+	t.Helper()
+	var grant report.TaskGrant
+	answer := f.call("review-first-take", http.MethodPost, path+"/take", take, http.StatusOK)
+	if err := json.Unmarshal(answer, &grant); err != nil || grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "" {
+		t.Fatalf("Dispatch did not grant the first review take: %s (%v)", answer, err)
+	}
+	held := f.workflow("review-first-held", issue)
+	first := composedReviewAttemptAt(t, held, grant.Attempt)
+	if held.slot(t, "review").Attempt != grant.Attempt || !first.Current || len(first.Launches) != 0 || first.Report != nil {
+		t.Fatalf("the first review grant did not persist without a confirmed launch: %+v", first)
+	}
+	var closed report.TaskRelease
+	answer = f.call("review-first-close", http.MethodPost, path+"/release/close",
+		report.TaskCloseInput{TeamRun: grant.TeamRun, Attempt: grant.Attempt}, http.StatusOK)
+	if err := json.Unmarshal(answer, &closed); err != nil || closed.Task != task || closed.ReleaseID == "" ||
+		closed.ClosedAt == nil || closed.Launches == nil || len(closed.Launches) != 0 {
+		t.Fatalf("Dispatch did not close the first review grant with an empty launch census: %s (%v)", answer, err)
+	}
+	f.call("review-first-open", http.MethodPost, path+"/release/open",
+		report.TaskOpenInput{TeamRun: grant.TeamRun, ReleaseID: closed.ReleaseID, Ended: []report.LaunchEnd{}}, http.StatusOK)
+	opened := f.workflow("review-first-released", issue)
+	slot := opened.slot(t, "review")
+	first = composedReviewAttemptAt(t, opened, grant.Attempt)
+	if slot.Attempt != "" || !slot.Ready || slot.ReadinessRevision <= take.ReadinessRevision ||
+		first.Current || len(first.Launches) != 0 || first.Report != nil {
+		t.Fatalf("Dispatch did not reopen the review while retaining the unlaunched grant: slot %+v, first %+v", slot, first)
+	}
+	return grant.Attempt
 }
 
 func nativeAttestationGitHub(w http.ResponseWriter, req *http.Request) bool {
@@ -363,15 +460,16 @@ func (p *nativeAttestationRelay) intercept(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-func (p *nativeAttestationRelay) restart(f *composedOutside, issue string) {
+func (p *nativeAttestationRelay) restart(f *composedOutside, receipt report.Receipt) {
 	t := f.t
 	t.Helper()
+	issue := receipt.Issue
 	first := testwait.ReceiveWithin(t, 12*time.Second, "the original named attestation reply", "Dispatch must commit before its reply is lost", p.committed)
 	composedCapture(t, f.name+"-first-attestation-exchange.json", first)
 	if first.Status/100 != 2 || first.Key == "" || first.Echo != first.Key || first.Replayed != "" {
 		t.Fatalf("the first write did not receive a committed keyed reply: %+v", first)
 	}
-	before, firstRow, want, wantPath := f.readNativePullAttestation(issue)
+	before, firstRow, stored, wantPath, writeAttempt := f.readNativePullAttestation(receipt)
 	var write dispatch.AttestationWrite
 	var committed livePullAttestation
 	if err := json.Unmarshal(first.Body, &write); err != nil {
@@ -380,11 +478,11 @@ func (p *nativeAttestationRelay) restart(f *composedOutside, issue string) {
 	if err := json.Unmarshal(first.Reply, &committed); err != nil {
 		t.Fatal(err)
 	}
-	if first.Path != wantPath || write.Step != want.Step || write.Verdict != want.Verdict || write.Report != want.Report ||
-		write.SourceHead != want.SourceHead || write.ReadHead != want.ReadHead || write.Attempt != want.Attempt ||
-		write.Entry != want.Entry || write.TaskBlockID != want.TaskBlockID || write.AttesterBlockID != want.AttesterBlockID ||
-		!committed.matches(want) {
-		t.Fatalf("the committed request and reply did not describe the expected attestation %s: %+v, %+v", wantPath, write, committed)
+	if first.Path != wantPath || write.Step != stored.Step || write.Verdict != stored.Verdict || write.Report != stored.Report ||
+		write.SourceHead != stored.SourceHead || write.ReadHead != stored.ReadHead || write.Attempt != writeAttempt ||
+		write.Entry != stored.Entry || write.TaskBlockID != stored.TaskBlockID || write.AttesterBlockID != stored.AttesterBlockID ||
+		!committed.matches(stored) {
+		t.Fatalf("the committed request and reply did not describe the stored attestation %s: %+v, %+v", wantPath, write, committed)
 	}
 	composedCapture(t, f.name+"-attestation-before-restart.json", json.RawMessage(before))
 	var pending []byte
@@ -399,12 +497,12 @@ func (p *nativeAttestationRelay) restart(f *composedOutside, issue string) {
 	if err := json.Unmarshal(pending, &queued); err != nil {
 		t.Fatal(err)
 	}
-	if queued.PullRequest == nil || queued.PullRequest.Repo != *want.Repo || queued.PullRequest.Number != *want.Number ||
-		queued.Generation != uint64(want.Generation) || queued.Task != want.Task || queued.Attester != want.Attester ||
-		queued.Place != want.Place || queued.Step != want.Step || queued.Report != want.Report || queued.RequestKey != first.Key ||
-		queued.Verdict != want.Verdict || queued.SourceHead != want.SourceHead || queued.ReadHead != want.ReadHead ||
-		queued.Attempt != want.Attempt || queued.Entry != want.Entry ||
-		queued.TaskBlockID != want.TaskBlockID || queued.AttesterBlockID != want.AttesterBlockID {
+	if queued.PullRequest == nil || queued.PullRequest.Repo != *stored.Repo || queued.PullRequest.Number != *stored.Number ||
+		queued.Generation != uint64(stored.Generation) || queued.Task != stored.Task || queued.Attester != stored.Attester ||
+		queued.Place != stored.Place || queued.Step != stored.Step || queued.Report != stored.Report || queued.RequestKey != first.Key ||
+		queued.Verdict != stored.Verdict || queued.SourceHead != stored.SourceHead || queued.ReadHead != stored.ReadHead ||
+		queued.Attempt != writeAttempt || queued.Entry != stored.Entry ||
+		queued.TaskBlockID != stored.TaskBlockID || queued.AttesterBlockID != stored.AttesterBlockID {
 		t.Fatalf("the pending write did not describe the committed decision: %s", pending)
 	}
 
@@ -431,9 +529,9 @@ func (p *nativeAttestationRelay) restart(f *composedOutside, issue string) {
 		}
 		return !exists
 	})
-	after, retriedRow, _, _ := f.readNativePullAttestation(issue)
+	after, retriedRow, _, _, retriedAttempt := f.readNativePullAttestation(receipt)
 	composedCapture(t, f.name+"-attestation-after-restart.json", json.RawMessage(after))
-	if !bytes.Equal(firstRow, retriedRow) {
+	if retriedAttempt != writeAttempt || !bytes.Equal(firstRow, retriedRow) {
 		t.Fatalf("the original attestation changed on replay: before %s, after %s", firstRow, retriedRow)
 	}
 }
@@ -458,21 +556,25 @@ type livePullAttestation struct {
 }
 
 func (row livePullAttestation) matches(want livePullAttestation) bool {
-	if row.Repo == nil || row.Number == nil || *row.Repo != *want.Repo || *row.Number != *want.Number {
+	if row.Repo == nil || row.Number == nil || want.Repo == nil || want.Number == nil ||
+		*row.Repo != *want.Repo || *row.Number != *want.Number {
 		return false
 	}
 	row.Repo, row.Number = want.Repo, want.Number
 	return row == want
 }
 
-func (f *composedOutside) readNativePullAttestation(issue string) ([]byte, json.RawMessage, livePullAttestation, string) {
+func (f *composedOutside) readNativePullAttestation(receipt report.Receipt) ([]byte, json.RawMessage, livePullAttestation, string, int) {
 	t := f.t
 	t.Helper()
+	issue := receipt.Issue
 	if status := f.home.issue(issue).Status; status != "done" {
 		t.Fatalf("the reviewed issue is %q, want done", status)
 	}
 	view := f.workflow("attestation-independent-workflow", issue)
 	attempts := make(map[string]report.TaskAttempt, len(view.Attempts))
+	ordinals := make(map[string]int)
+	var writeAttempt int
 	var review report.TaskAttempt
 	for _, raw := range view.Attempts {
 		var attempt report.TaskAttempt
@@ -480,11 +582,13 @@ func (f *composedOutside) readNativePullAttestation(issue string) ([]byte, json.
 			t.Fatal(err)
 		}
 		attempts[attempt.ID] = attempt
+		ordinals[attempt.TaskKey]++
 		if attempt.Task == "review" && attempt.Decision == report.TaskPass && attempt.Report != nil && attempt.Report.Verdict == "pass" {
 			if review.ID != "" {
 				t.Fatal("fixture has more than one settled passing review")
 			}
 			review = attempt
+			writeAttempt = ordinals[attempt.TaskKey]
 		}
 	}
 	var attested []report.AttemptInput
@@ -493,8 +597,9 @@ func (f *composedOutside) readNativePullAttestation(issue string) ([]byte, json.
 			attested = append(attested, edge)
 		}
 	}
-	if review.ID == "" || review.Step == nil || len(attested) != 1 {
-		t.Fatalf("fixture does not expose the settled review, step, and single attested input: %+v", review)
+	if review.ID != receipt.Run || review.Report == nil || review.Report.ID != receipt.ID || review.Step == nil ||
+		review.Step.ID != receipt.Run || review.Step.Session != receipt.Session || len(attested) != 1 {
+		t.Fatalf("fixture does not expose the report-bound step and single attested input for receipt %s: %+v", receipt.ID, review)
 	}
 	input := attempts[attested[0].Attempt]
 	if input.Task != "a" || input.Report == nil || input.Report.Commit == "" {
@@ -528,7 +633,7 @@ func (f *composedOutside) readNativePullAttestation(issue string) ([]byte, json.
 			if err := json.Unmarshal(raw, &row); err != nil {
 				t.Fatalf("malformed Dispatch attestation: %s (%v)", raw, err)
 			}
-			if row.Issue == issue && row.Step == review.Step.ID && row.Task == input.Task && row.Attester == review.Task {
+			if row.Task == input.Task && row.Attester == review.Task {
 				matched = row
 				matches = append(matches, raw)
 			}
@@ -544,11 +649,12 @@ func (f *composedOutside) readNativePullAttestation(issue string) ([]byte, json.
 		ReadHead: placement.Revision, Verdict: review.Report.Verdict, Report: review.Report.HandoffID, Attempt: review.Step.Attempt,
 		TaskBlockID: input.Definition.BlockID, AttesterBlockID: review.Definition.BlockID,
 	}
-	if !matched.matches(want) {
-		t.Fatalf("attestation %+v does not match report %s and its confirmed placement %+v", matched, review.Report.ID, placement)
+	if !matched.matches(want) || review.Step.Attempt != 1 {
+		t.Errorf("receipt %s (handoff %s), pull %s#%d: visible Step.Attempt=%d (want 1), stored attestation Attempt=%d. Stored row %s, expected %+v",
+			review.Report.ID, review.Report.HandoffID, placement.Repository, placement.PullRequest, review.Step.Attempt, matched.Attempt, matches[0], want)
 	}
 	wantPath := fmt.Sprintf("/api/v2/issues/%s/pull-request-attestations/%d/%s/%s/%d/%s/%d",
 		issue, want.Generation, want.Task, want.Attester, want.Place, *want.Repo, *want.Number)
 	composedCapture(t, f.name+"-expected-attestation-path.json", wantPath)
-	return answer, matches[0], want, wantPath
+	return answer, matches[0], matched, wantPath, writeAttempt
 }

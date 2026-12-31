@@ -2,17 +2,21 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func (w *workflowRuntime) queueNativePullAttestations(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-	pending := nativePullAttestations(snapshot)
+	pending, err := nativePullAttestations(snapshot)
+	if err != nil {
+		return fmt.Errorf("prepare native pull attestations of %s: %w", snapshot.Issue, err)
+	}
 	if len(pending) == 0 {
 		return nil
 	}
@@ -45,21 +49,25 @@ func (w *workflowRuntime) queueNativePullAttestations(ctx context.Context, snaps
 	return nil
 }
 
-func nativePullAttestations(snapshot dispatch.WorkflowSnapshot) []record.AttestationRecord {
+func nativePullAttestations(snapshot dispatch.WorkflowSnapshot) ([]record.AttestationRecord, error) {
 	pending := make([]record.AttestationRecord, 0, len(snapshot.PullAttestations))
 	for _, decision := range snapshot.PullAttestations {
-		requestKey := "native-attestation:" + decision.Receipt + ":" + decision.Producer
-		if decision.CheckSerial != 0 || decision.Verdict == report.TaskFail {
-			requestKey = fmt.Sprintf("%s:%d:%s", requestKey, decision.CheckSerial, decision.Verdict)
-		}
-		pending = append(pending, record.AttestationRecord{
+		payload := record.AttestationRecord{
 			Generation: decision.Generation, Task: decision.Task, Attester: decision.Attester,
 			TaskBlockID: decision.TaskBlockID, AttesterBlockID: decision.AttesterBlockID,
 			Place: 1, Step: decision.Step, Attempt: decision.Attempt, Entry: decision.CheckSerial,
 			SourceHead: decision.SourceHead, ReadHead: decision.ReadHead, Verdict: string(decision.Verdict), Report: decision.Handoff,
 			PullRequest: &record.StepPullRequest{Repo: decision.Repository, Number: decision.PullRequest},
-			RequestKey:  requestKey,
-		})
+		}
+		request, err := json.Marshal(struct {
+			Issue, Receipt, Producer string
+			record.AttestationRecord
+		}{snapshot.Issue, decision.Receipt, decision.Producer, payload})
+		if err != nil {
+			return nil, err
+		}
+		payload.RequestKey = fmt.Sprintf("native-attestation:v2:%x", sha256.Sum256(request))
+		pending = append(pending, payload)
 	}
-	return pending
+	return pending, nil
 }

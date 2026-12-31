@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -110,26 +114,89 @@ func (s *server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, written.Record())
-}
-
-func (s *server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
-	attestations, err := workflowstore.IssueAttestations(r.Context(), s.Deps.Store.Pool, key)
+	ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	records := make([]model.AttestationRecord, len(attestations))
-	for index, attestation := range attestations {
-		records[index] = attestation.Record()
+	records, err := workflowstore.AttestationRecords(ctx, tx, key, []workflowstore.Attestation{written}, core.ReferenceSeen(ctx))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	core.WriteJSON(w, http.StatusOK, model.IssueAttestations{Issue: key, Attestations: records})
+	if err := tx.Commit(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, records[0])
+}
+
+func (s *server) authorizeStoredAttestation(w http.ResponseWriter, r *http.Request, body []byte) bool {
+	var kept model.AttestationRecord
+	if err := json.Unmarshal(body, &kept); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the kept attestation reply: %w", err))
+		return false
+	}
+	key := r.PathValue("key")
+	var number int64
+	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+		ctx, err := attestationReadContext(r, tx, key)
+		if err != nil {
+			return err
+		}
+		records, err := workflowstore.AttestationRecords(ctx, tx, key, []workflowstore.Attestation{
+			{Step: kept.Step, Attempt: kept.Attempt},
+		}, core.ReferenceSeen(ctx))
+		if err == nil {
+			number = records[0].Attempt
+		}
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
+		return false
+	}
+	if number != kept.Attempt {
+		core.WriteError(w, r, apicode.KeyCommitted, "the write landed and will not be run again. Read the current attestation to see its visible attempt number")
+		return false
+	}
+	return true
+}
+
+func attestationReadContext(r *http.Request, tx pgx.Tx, key string) (context.Context, error) {
+	ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
+	if err != nil {
+		return ctx, err
+	}
+	project, _, err := core.IssueProject(ctx, tx, key)
+	if err != nil {
+		return ctx, err
+	}
+	if project == "" || !core.ProjectSeen(ctx)(project) {
+		return ctx, pgx.ErrNoRows
+	}
+	return ctx, nil
+}
+
+func (s *server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	var answer model.IssueAttestations
+	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+		ctx, err := attestationReadContext(r, tx, key)
+		if err != nil {
+			return err
+		}
+		attestations, err := workflowstore.IssueAttestations(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		answer.Issue = key
+		answer.Attestations, err = workflowstore.AttestationRecords(ctx, tx, key, attestations, core.ReferenceSeen(ctx))
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, answer)
 }

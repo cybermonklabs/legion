@@ -334,18 +334,62 @@ func TestNativeAttestationKeepsTheSettledDecisionForEachInput(t *testing.T) {
 		Generation: 7, Task: "renamed", Attester: "check", TaskBlockID: "b-work", AttesterBlockID: "b-check",
 		Place: 1, Step: "check-attempt", Attempt: 3, SourceHead: checked, ReadHead: checked, Verdict: "pass", Report: "check-handoff",
 		PullRequest: &record.StepPullRequest{Repo: repository, Number: 2},
-		RequestKey:  "native-attestation:check-receipt:work-attempt",
 	}
-	got := nativePullAttestations(snapshot)
-	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+	got, err := nativePullAttestations(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].RequestKey == "" {
+		t.Fatalf("the settled decision has no request key: %+v", got)
+	}
+	want.RequestKey = got[0].RequestKey
+	if !reflect.DeepEqual(got[0], want) {
 		t.Fatalf("the projected decision became %+v, want %+v", got, want)
 	}
 	snapshot.PullAttestations[0].CheckSerial = 41
 	snapshot.PullAttestations[0].Verdict = report.TaskFail
-	want.Entry, want.Verdict, want.RequestKey = 41, "fail", "native-attestation:check-receipt:work-attempt:41:fail"
-	got = nativePullAttestations(snapshot)
-	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+	want.Entry, want.Verdict = 41, "fail"
+	got, err = nativePullAttestations(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].RequestKey == "" || got[0].RequestKey == want.RequestKey {
+		t.Fatalf("the later decision needs a distinct request key: %+v", got)
+	}
+	want.RequestKey = got[0].RequestKey
+	if !reflect.DeepEqual(got[0], want) {
 		t.Fatalf("the later decision became %+v, want %+v", got, want)
+	}
+}
+
+func TestNativeAttestationKeepsItsWriteOrderWhenStepVisibilityChanges(t *testing.T) {
+	t.Parallel()
+	const snapshotBody = `{"issue":"ACME-1","attempts":[{"id":"check-attempt","step":{"id":"check-attempt","attempt":1}}],
+	"pull_attestations":[{
+		"generation":7,"task":"work","attester":"check","step":"check-attempt",
+		"attempt":2,"receipt":"check-receipt","producer":"work-attempt",
+		"source_head":"0123456789abcdef0123456789abcdef01234567",
+		"read_head":"0123456789abcdef0123456789abcdef01234567",
+		"verdict":"pass","repository":"example-org/source","pull_request":2
+	}]}`
+	var snapshot dispatch.WorkflowSnapshot
+	if err := json.Unmarshal([]byte(snapshotBody), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	visible, err := nativePullAttestations(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(visible) != 1 || visible[0].Attempt != 2 {
+		t.Fatalf("the request sent to older Dispatch would change the run's order: %+v", visible)
+	}
+	snapshot.Attempts[0].Step = nil
+	hidden, err := nativePullAttestations(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(hidden, visible) {
+		t.Fatalf("losing access to a Step cannot change its saved write: got %+v, want %+v", hidden, visible)
 	}
 }
 

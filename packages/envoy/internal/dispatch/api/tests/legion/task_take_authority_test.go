@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -608,6 +610,7 @@ func TestTheSourceDaemonCanPublishAPrivateOutsideReview(t *testing.T) {
 	apitest.SeedExec(t, source.Database, "make the executing project private", `update projects set visibility = 'private' where key = $1`, takerProject)
 	foreign := testserver.OutageByItsDaemon(t, source.RouteTour, source.Project(t), nil).As
 	apitest.WantStatus(t, "the source daemon cannot read the executing issue", taker.Call(t, http.MethodGet, "/workflow", source.Daemon, nil), http.StatusNotFound)
+	apitest.WantStatus(t, "the other project daemon cannot read the executing issue", taker.Call(t, http.MethodGet, "/workflow", foreign, nil), http.StatusNotFound)
 
 	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the review from the private project",
 		source.Call(t, http.MethodPost, "/tasks/b-source-review/take", taker.Daemon,
@@ -639,13 +642,14 @@ func TestTheSourceDaemonCanPublishAPrivateOutsideReview(t *testing.T) {
 		Task       string `json:"task"`
 		Attester   string `json:"attester"`
 		Step       string `json:"step"`
+		Attempt    int    `json:"attempt"`
 		Producer   string `json:"producer"`
 		Verdict    string `json:"verdict"`
 	}
 	type projection struct {
 		PullAttestations []decision `json:"pull_attestations"`
 	}
-	want := decision{Generation: 2, Task: "renamed", Attester: "review", Step: grant.Attempt, Producer: work, Verdict: "pass"}
+	want := decision{Generation: 2, Task: "renamed", Attester: "review", Step: grant.Attempt, Attempt: 1, Producer: work, Verdict: "pass"}
 	got := apitest.DecodeBody[projection](t, own).PullAttestations
 	if len(got) != 1 || got[0] != want {
 		t.Errorf("source daemon has pull attestations %+v, want the retained producer decision %+v", got, want)
@@ -654,6 +658,60 @@ func TestTheSourceDaemonCanPublishAPrivateOutsideReview(t *testing.T) {
 		if got := apitest.DecodeBody[projection](t, read(caller)).PullAttestations; len(got) != 0 {
 			t.Errorf("a caller outside the source daemon received publication instructions: %+v", got)
 		}
+	}
+	path := fmt.Sprintf("/pull-request-attestations/2/renamed/review/1/%s/%d", apitest.SettlementRepo, apitest.SettlementPull)
+	write := map[string]any{
+		"step": grant.Attempt, "entry": 0, "attempt": 1, "verdict": "pass",
+		"source_head": apitest.TaskWorkflowHead, "read_head": apitest.TaskWorkflowHead,
+		"task_block_id": "b-source-work", "attester_block_id": "b-source-review",
+	}
+	reply := apitest.DecodeBody[model.AttestationRecord](t, apitest.WantStatus(t, "publish the private review with a saved pre-correction attempt number",
+		source.Call(t, http.MethodPut, path, source.Daemon, write), http.StatusOK))
+	if reply.Step != grant.Attempt || reply.Attempt != 0 || reply.Verdict != "pass" {
+		t.Errorf("the write reply lost the verdict or exposed a private attempt ordinal: %+v", reply)
+	}
+	list := func(caller testserver.TourCaller) []model.AttestationRecord {
+		t.Helper()
+		return apitest.DecodeBody[model.IssueAttestations](t, apitest.WantStatus(t, "read the signed daemon's published review",
+			source.Call(t, http.MethodGet, "/attestations", caller, nil), http.StatusOK)).Attestations
+	}
+	if rows := list(foreign); len(rows) != 1 || rows[0].Step != grant.Attempt || rows[0].Attempt != 0 || rows[0].Verdict != "pass" {
+		t.Errorf("the public read lost the verdict or exposed a private attempt ordinal: %+v", rows)
+	}
+	executing := apitest.DecodeBody[workflowstore.TaskWorkflow](t, read(taker.Daemon))
+	visible := apitest.TaskAttemptIn(t, executing, grant.Attempt)
+	if visible.Step == nil || visible.Step.Attempt != 1 {
+		t.Fatalf("the executing project cannot see its own review Step: %+v", visible)
+	}
+	if rows := list(taker.Daemon); len(rows) != 1 || rows[0].Step != visible.Step.ID || rows[0].Attempt != int64(visible.Step.Attempt) {
+		t.Errorf("the executing project's attestation does not match its visible Step: %+v", rows)
+	}
+
+	key := uuid.NewString()
+	send := func() *httptest.ResponseRecorder {
+		t.Helper()
+		request := source.RequestFor(t, http.MethodPut, path, source.Daemon, write)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return source.Serve(request)
+	}
+	apitest.SeedExec(t, source.Database, "let the source daemon see the executing project", `update projects set visibility = 'public' where key = $1`, takerProject)
+	first := apitest.WantStatus(t, "keep a successful named reply while its Step is visible", send(), http.StatusOK)
+	if saved := apitest.DecodeBody[model.AttestationRecord](t, first); saved.Step != grant.Attempt || saved.Attempt != 1 {
+		t.Fatalf("the original keyed reply has no visible attesting Step number: %+v", saved)
+	}
+	replayed := apitest.WantStatus(t, "replay the original answer while the Step is still visible", send(), http.StatusOK)
+	if replayed.Body.String() != first.Body.String() || replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Fatalf("the same authority did not preserve the original keyed answer: %v %s", replayed.Header(), replayed.Body)
+	}
+	apitest.SeedExec(t, source.Database, "revoke access to the executing project", `update projects set visibility = 'private' where key = $1`, takerProject)
+	apitest.WantStatus(t, "the source daemon again cannot read the executing issue", taker.Call(t, http.MethodGet, "/workflow", source.Daemon, nil), http.StatusNotFound)
+	refused := apitest.WantStatus(t, "acknowledge the committed request while its cached Step number is private", send(), http.StatusConflict)
+	apitest.WantCode(t, refused, "KEY_COMMITTED")
+	if refused.Header().Get(contracts.IdempotencyKeyHeader) != key {
+		t.Errorf("the refusal does not let the outbox settle its exact saved key: %v", refused.Header())
+	}
+	if rows := list(source.Daemon); len(rows) != 1 || rows[0].Step != grant.Attempt || rows[0].Attempt != 0 {
+		t.Errorf("replaying the saved request changed the single committed verdict: %+v", rows)
 	}
 	claimed := "/workflow?session=" + core.LegionDaemonSessionPrefix + core.LegionProjectOfForTest(source.Issue.Key)
 	acting := apitest.WantStatus(t, "a person claiming the daemon session still reads the public issue",

@@ -7,6 +7,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
+// PullAttestations projects settled decisions as durable daemon writes.
+// Each attempt uses task order. AttestationRecords computes visible Step numbers for readers.
 func (w *TaskWorkflow) PullAttestations() []report.TaskPullAttestation {
 	if w.Plan == nil || w.Plan.Generation < 1 {
 		return nil

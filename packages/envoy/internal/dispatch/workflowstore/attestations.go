@@ -120,6 +120,21 @@ func attestationID(issue string, generation int64, task, attester string, place 
 	return id
 }
 
+const nativeAttestationAttempt = `
+	and not exists (
+		select 1 from workflow_task_imports imported
+		cross join lateral jsonb_array_elements(coalesce(nullif(imported.contents->'attempts', 'null'::jsonb), '[]'::jsonb)) attempt
+		where imported.issue_key = target.issue_key and imported.plan_id::text = target.plan_id
+			and (attempt->>'id')::uuid = target.id
+			and (attempt ? 'legacy_task' or attempt ? 'legacy_place')
+	)
+	and not exists (
+		select 1 from workflow_tuples positional
+		where positional.from_kind = '` + KindStep + `' and positional.from_id = target.id::text
+			and positional.to_kind = '` + KindIssue + `' and positional.to_id = target.issue_key
+			and positional.kind = '` + RelationPartOf + `' and positional.asserted
+	)`
+
 // PutAttestation keeps a source's newest fact and its per-run fact in the caller's transaction.
 // A correction to an older run must still update its node so the verification writer wakes.
 func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time) (Attestation, error) {
@@ -194,6 +209,50 @@ func differingAttestationFact(stated []attribute, held map[string]json.RawMessag
 // generation selects the current block IDs, so stale task incarnations cannot revoke evidence.
 func IssueAttestations(ctx context.Context, q store.Queryer, issueKey string) ([]Attestation, error) {
 	return readAttestations(ctx, q, issueKey, nil, nil)
+}
+
+// AttestationRecords uses the caller's native Step numbers after revocations
+// have selected the returned facts. A native run without a visible Step has no
+// displayed number. Legacy runs keep the number their writer supplied.
+// The saved import identifies positional runs that share a workflow attempt ID.
+func AttestationRecords(ctx context.Context, q store.Queryer, issue string, attestations []Attestation, visible func(string) bool) ([]model.AttestationRecord, error) {
+	records := make([]model.AttestationRecord, len(attestations))
+	if len(attestations) == 0 {
+		return records, nil
+	}
+	ids := make([]string, 0, len(attestations))
+	for i, attestation := range attestations {
+		records[i] = attestation.Record()
+		ids = append(ids, attestation.Step)
+	}
+	rows, err := q.Query(ctx, `select target.id::text from workflow_task_attempts target
+		where target.issue_key = $1 and target.id::text = any($2::text[])`+nativeAttestationAttempt, issue, ids)
+	if err != nil {
+		return nil, err
+	}
+	native, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(native) == 0 {
+		return records, err
+	}
+	numbers := make(map[string]int64, len(native))
+	for _, id := range native {
+		numbers[id] = 0
+	}
+	steps, err := IssueNativeSteps(ctx, q, issue, nil, visible)
+	if err != nil {
+		return nil, err
+	}
+	for _, step := range steps {
+		if _, known := numbers[step.ID]; known {
+			numbers[step.ID] = int64(step.Attempt)
+		}
+	}
+	for i := range records {
+		if number, native := numbers[records[i].Step]; native {
+			records[i].Attempt = number
+		}
+	}
+	return records, nil
 }
 
 func readAttestations(ctx context.Context, q store.Queryer, issue string, only, key *string) ([]Attestation, error) {
