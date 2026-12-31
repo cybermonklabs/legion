@@ -381,6 +381,71 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 	}
 }
 
+func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
+	t.Parallel()
+	const (
+		rowWriter = iota
+		graphWriter
+	)
+	type step struct {
+		writer     int
+		statements string
+	}
+	const commit = "commit"
+	for _, test := range []struct {
+		name, node string
+		steps      []step
+	}{
+		{"a row is added, then a fact about its node", runNodeSQL(factsNewRun, factsNewRun), []step{
+			{rowWriter, factsOlderServerWrites}, {graphWriter, conversationFactSQL(factsNewRun, factsOther)}, {rowWriter, commit}, {graphWriter, commit},
+		}},
+		{"a fact about a node, then its row is added", runNodeSQL(factsNewRun, factsNewRun), []step{
+			{rowWriter, factsOlderServerWrites}, {graphWriter, conversationFactSQL(factsNewRun, factsOther)}, {graphWriter, commit}, {rowWriter, commit},
+		}},
+		{"a row moves to a conversation while the one before is stated again", "", []step{
+			{rowWriter, `update graph_nodes set attributes = attributes || '{"conversation":"` + factsOther + `"}' where id = '` + factsRun + `';` + conversationFactSQL(factsRun, factsOther)},
+			{graphWriter, conversationFactSQL(factsRun, factsRun)}, {graphWriter, commit},
+			{rowWriter, `update going_runs set conversation_id = '` + factsOther + `' where id = '` + factsRun + `'`}, {rowWriter, commit},
+		}},
+	} {
+		for _, level := range []pgx.TxIsoLevel{pgx.RepeatableRead, pgx.Serializable} {
+			t.Run(test.name+", at "+string(level), func(t *testing.T) {
+				t.Parallel()
+				database := openTestStore(t)
+				seedCommandBar(t, database)
+				execFixture(t, t.Context(), database, "seed a node without a row", test.node)
+				before := commandBarOf(t, database)
+				var writers [2]pgx.Tx
+				var refused [2]error
+				for i := range writers {
+					tx, err := database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: level})
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+					writers[i] = tx
+				}
+				for _, step := range test.steps {
+					if step.statements == commit {
+						refused[step.writer] = writers[step.writer].Commit(t.Context())
+					} else if _, err := writers[step.writer].Exec(t.Context(), step.statements); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i, name := range []string{"row", "graph"} {
+					var problem *pgconn.PgError
+					if !errors.As(refused[i], &problem) || problem.Code != pgerrcode.ObjectNotInPrerequisiteState || !strings.Contains(problem.Message, string(level)) {
+						t.Errorf("the writer of the %s answered %v, want a refusal that names %s", name, refused[i], level)
+					}
+				}
+				if commandBarOf(t, database) != before {
+					t.Error("a writer at a fixed snapshot changed the command bar")
+				}
+			})
+		}
+	}
+}
+
 func TestOneSourceFactsWaitForNoNodeWhereTheRowIsThere(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

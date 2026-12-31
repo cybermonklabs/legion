@@ -15,6 +15,9 @@
 --   two meet at the node: the guard locks it for a new row, and for a changed node or fact without a
 --   row, and reads again in the next statement. A guard that finds the row locks no node, because
 --   the server locks the node first and then the row, and the other order could deadlock with it.
+-- - Each comparison refuses a transaction that is not READ COMMITTED (going_copies_isolation). Under
+--   a fixed snapshot the next statement reads what the first one read, so the guard would miss what
+--   another transaction committed. Each connection of the server is READ COMMITTED.
 --
 -- The graph states a run's conversation two times, in the node and as a fact. The derivation gives
 -- none where the two differ, so the guard refuses the row then.
@@ -81,12 +84,26 @@ end
 $$;
 revoke all on function public.going_runs_fill() from public;
 
+create function public.going_copies_isolation(guard text) returns void
+language plpgsql set search_path = pg_catalog as $$
+declare
+  isolation text := current_setting('transaction_isolation');
+begin
+  if isolation <> 'read committed' then
+    raise exception '%: the guard requires READ COMMITTED isolation (got %): under a fixed snapshot it would miss a write that another transaction committed', guard, isolation
+      using errcode = 'object_not_in_prerequisite_state', constraint = guard;
+  end if;
+end
+$$;
+revoke all on function public.going_copies_isolation(text) from public;
+
 create function public.going_request_guard(request uuid) returns boolean
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   held record;
   copies record;
 begin
+  perform public.going_copies_isolation('going_requests_follow_graph');
   select r.author, r.project into held from public.going_requests r where r.id = request for no key update;
   if not found then
     return false;
@@ -113,6 +130,7 @@ declare
   held record;
   copies record;
 begin
+  perform public.going_copies_isolation('going_runs_follow_graph');
   select r.author_login, r.created_at, coalesce(r.conversation_id, r.id) as conversation_id into held
   from public.going_runs r where r.id = run for no key update;
   if not found then

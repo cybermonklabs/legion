@@ -825,6 +825,7 @@ Three parts of the database keep such a column, and all three call the first:
   The guard of a new row locks the node before it compares.
   The guard on the graph locks the node only where it finds no row in any of the tables, and then looks again in a new statement.
   Where it finds the row it locks no node, because the server locks the node first and then the row, and the other order could deadlock with it.
+  Each comparison refuses a transaction that is not `READ COMMITTED`, because under a fixed snapshot the next statement does not see what another transaction committed.
   On the two tables of the graph the condition stands in the trigger's `when`, because every save writes them, and PostgreSQL calls and queues nothing where it is false.
 
 To add such a column, in two migrations:
