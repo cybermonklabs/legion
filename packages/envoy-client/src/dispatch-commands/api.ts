@@ -137,6 +137,35 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   },
 ];
 
+// NAMED_WRITE_ROUTES holds the call each command makes. A program behind `dispatch proxy` can try the
+// same write at the other API version, and these are the writes whose method or path differs there.
+const OTHER_VERSION_WRITE_ROUTES: readonly WriteRoute[] = [
+  { method: "PUT", pattern: "/api/v2/issues/{key}/state", commands: ["issue-update"] },
+  { method: "PUT", pattern: "/api/v2/issues/{key}/claim", commands: ["claim"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
+  {
+    method: "PUT",
+    pattern: "/api/v2/asks/{id}/state",
+    commands: ["resolve-ask", "answer"],
+    showAllProxyCommands: true,
+  },
+  { method: "POST", pattern: "/api/v1/comments/{id}/resolve", commands: ["resolve-comment"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/reopen", commands: ["reopen-comment"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/accept", commands: ["accept-suggestion"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/reject", commands: ["reject-suggestion"] },
+  { method: "POST", pattern: "/api/v2/messages/{id}/replies", commands: ["message"] },
+  { method: "POST", pattern: "/api/v2/artifacts/{id}/reviews", commands: ["review"] },
+  { method: "PUT", pattern: "/api/v2/results/{id}/state", commands: ["result"] },
+  { method: "POST", pattern: "/api/v2/projects/{key}/related-searches", commands: ["related"] },
+  {
+    method: "POST",
+    pattern: "/api/v2/projects/{key}/architecture-syncs",
+    commands: ["architecture-sync"],
+  },
+  { method: "POST", pattern: "/api/v2/markdown-round-trips", commands: ["artifact"] },
+  { method: "POST", pattern: "/api/v2/markdown-file-round-trips", commands: ["artifact"] },
+];
+
 const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap(
   (entry) => {
     if (entry.shape === "readonly") return [];
@@ -151,10 +180,17 @@ const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTI
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [...SETTING_WRITE_ROUTES, ...NAMED_WRITE_ROUTES];
 
-const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
+function unversionedSegments(path: string): string[] {
+  return path.replace(/^\/api\/v[12]\//, "/api/").split("/");
+}
+
+const WRITE_ROUTE_SEGMENTS = [...WRITE_ROUTES, ...OTHER_VERSION_WRITE_ROUTES].map((row) => ({
+  row,
+  segments: unversionedSegments(row.pattern),
+}));
 
 export function writeRoute(method: string, path: string): WriteRoute | undefined {
-  const segments = path.split("/");
+  const segments = unversionedSegments(path);
   return WRITE_ROUTE_SEGMENTS.find(
     (route) =>
       route.row.method === method &&

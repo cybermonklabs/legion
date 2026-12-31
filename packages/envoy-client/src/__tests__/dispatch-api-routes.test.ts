@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { routeOf } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { WRITE_ROUTES, writeRoute } from "../dispatch-commands/api";
 import { DispatchClient } from "../dispatch-http";
@@ -17,6 +18,8 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };
+
+const versionOf = (path: string) => path.split("/")[2];
 
 const SOURCES_SYNC = "/api/v1/projects/DSP/architecture-sources/sync";
 
@@ -60,8 +63,9 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
     }
     for (const write of writes) {
       const row = writeRoute(write.method, write.path);
-      if (row === undefined) rowless.push(`${name}: ${write.method} ${write.path}`);
-      else reached.add(`${row.method} ${row.pattern}`);
+      if (row === undefined || versionOf(row.pattern) !== versionOf(write.path)) {
+        rowless.push(`${name}: ${write.method} ${write.path}`);
+      } else reached.add(`${row.method} ${row.pattern}`);
     }
   }
   expect(rowless).toEqual([]);
@@ -77,6 +81,45 @@ test("the shared conversation write route offers both authoring commands", () =>
     "requirement",
     "check",
   ]);
+});
+
+test("a write that a command covers names the command at the API version the command does not call", () => {
+  const covered = [
+    ["POST", "/api/v2/issues", ["issue"]],
+    [
+      "PATCH",
+      "/api/v2/issues/CORE-1",
+      ["issue-update", "issue blocker add", "issue blocker remove"],
+    ],
+    ["PUT", "/api/v2/issues/CORE-1/state", ["issue-update"]],
+    ["PUT", "/api/v2/issues/CORE-1/claim", ["claim"]],
+    ["DELETE", "/api/v2/issues/CORE-1/claim", ["claim"]],
+    ["POST", "/api/v2/issues/CORE-1/messages", ["message", "issue-update"]],
+    ["POST", "/api/v2/issues/CORE-1/handoffs", ["handoff-write"]],
+    ["PUT", "/api/v2/asks/a-1/state", ["resolve-ask", "answer"]],
+    ["POST", "/api/v2/messages/m-1/replies", ["message"]],
+    ["POST", "/api/v2/artifacts/d-1/reviews", ["review"]],
+    ["PUT", "/api/v2/results/r-1/state", ["result"]],
+    ["POST", "/api/v2/projects/CORE/related-searches", ["related"]],
+    ["POST", "/api/v2/projects/CORE/architecture-syncs", ["architecture-sync"]],
+    ["POST", "/api/v2/markdown-round-trips", ["artifact"]],
+    ["POST", "/api/v2/markdown-file-round-trips", ["artifact"]],
+    ["PUT", "/api/v2/settings/delivery", ["config"]],
+    ["POST", "/api/v1/issues/CORE-1/comments", ["comment", "suggest"]],
+    ["PATCH", "/api/v1/comments/c-1", ["edit-comment"]],
+    ["DELETE", "/api/v1/comments/c-1", ["delete-comment"]],
+    ["POST", "/api/v1/comments/c-1/resolve", ["resolve-comment"]],
+    ["POST", "/api/v1/comments/c-1/reopen", ["reopen-comment"]],
+    ["POST", "/api/v1/comments/c-1/accept", ["accept-suggestion"]],
+    ["POST", "/api/v1/comments/c-1/reject", ["reject-suggestion"]],
+  ] as const;
+  for (const [method, path, commands] of covered) {
+    const named = writeRoute(method, path)?.commands;
+    expect({ method, path, commands: named }).toEqual({ method, path, commands: [...commands] });
+    if (versionOf(path) === "v2") expect(routeOf(method, path), `${method} ${path}`).toBeDefined();
+  }
+  expect(writeRoute("POST", "/api/v2/issues/CORE-1/notice-comments")).toBeUndefined();
+  expect(writeRoute("POST", "/api/v3/issues/CORE-1/messages")).toBeUndefined();
 });
 
 test("settings write routes name dispatch config", () => {

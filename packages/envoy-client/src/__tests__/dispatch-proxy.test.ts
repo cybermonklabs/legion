@@ -2161,6 +2161,31 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "api",
     },
     {
+      what: "POST /api/v2/issues/DSP-1/messages with an Idempotency-Key",
+      send: sent("POST", "/api/v2/issues/DSP-1/messages", keyed(), body),
+      names: "message",
+    },
+    {
+      what: "POST /api/v2/issues/DSP-1/handoffs with an Idempotency-Key",
+      send: sent("POST", "/api/v2/issues/DSP-1/handoffs", keyed(), body),
+      names: "handoff-write",
+    },
+    {
+      what: "POST /api/v1/comments/c-1/resolve with an Idempotency-Key",
+      send: sent("POST", "/api/v1/comments/c-1/resolve", keyed(), body),
+      names: "resolve-comment",
+    },
+    {
+      what: "PATCH /api/v1/comments/c-1",
+      send: sent("PATCH", "/api/v1/comments/c-1", json, body),
+      names: "edit-comment",
+    },
+    {
+      what: "DELETE /api/v1/comments/c-1",
+      send: sent("DELETE", "/api/v1/comments/c-1"),
+      names: "delete-comment",
+    },
+    {
       what: "PATCH /api/v2/comments/c-1",
       send: sent("PATCH", "/api/v2/comments/c-1", json, body),
       names: "edit-comment",
