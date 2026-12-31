@@ -1,10 +1,6 @@
 kind: Changed
 body: |-
-  The `deep-worker` agent writes a code comment only when a program reads it, and puts a reason
-  the code cannot show in the documentation or in its report for the commit message.
-  `skill://legion-stalled-work` no longer has the controller start a fresh session for an agent.
-  The `legion` tool tells an architect to ask the operator, not the controller, to restart a failed agent,
-  and its `escalate` instructions describe only how to ask for a move to `backlog`.
+  The `deep-worker` agent writes a code comment only when a program reads it.
 time: 2026-12-31T19:14:18Z
 custom:
     Issue: INFRA-6331

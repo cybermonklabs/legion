@@ -48,7 +48,7 @@ The advice sets no limit, count or gate.
 | Work waits for Legion to admit another issue. | Do the needed work in this pod or team within the person's approval and security boundaries. Coordinate overlapping files through Envoy. |
 | CI or repeated reviews limit how fast work merges. | Make the slow part fast, and keep each useful check. |
 | One round runs for hours. | Read the worker's progress before deciding it is idle. Look for a case that takes minutes and gives the same feedback as the full run. Use `skill://legion-fast-feedback` for that loop. |
-| A step keeps failing in the same way. | An operator can use `legion claims retry --fresh-session --claim <token>`. |
+| A step keeps failing in the same way. | The architect uses the `legion` tool's `escalate` to request a fresh session for the exact agent. The controller passes the agent token from `read_state` as `claim` to `fresh_session`. An operator can use `legion claims retry --fresh-session --claim <token>`. |
 
 ## A pull request at its third round
 

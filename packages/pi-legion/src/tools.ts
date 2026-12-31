@@ -837,9 +837,9 @@ export function createLegionTool(deps: {
         "- Moving an issue to `backlog` in Dispatch stops its local team and keeps its tasks in the plan. " +
         "Ask a person or the project's controller to park a root. To park an active child you manage, follow the child instructions below.\n" +
         "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
-        "Ask the operator to use `legion claims retry`.\n" +
-        "- `escalate (reason)`: Ask your project's controller to help move a tree to `backlog` under the deployment's status-write rules. " +
-        "Name the tree and the evidence. Legion queues a notice on your issue but takes no action directly. " +
+        "Ask the controller to use `retry`, or the operator to use `legion claims retry`.\n" +
+        "- `escalate (reason)`: Ask your project's controller to act on an agent or help move a tree to `backlog` under the deployment's status-write rules. " +
+        "Name the agent or tree, the action and the evidence. Legion queues a notice on your issue but takes no action directly. " +
         "An automatic retry after a daemon restart does not send a second notice.\n" +
         "\n#### Acceptance and close\n\n" +
         "- `sign_off (issue, task?)`: For a plan with ordered steps, accept a task in `accepting` on an issue you own. " +

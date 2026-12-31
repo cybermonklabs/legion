@@ -1,12 +1,10 @@
 kind: Changed
 body: |-
-  The architect has one reader of another model family review its plan once, before the work starts.
-  The controller's prompt no longer tells it to place merge holds, recover agents, open a shell in an
-  issue's pod or restart an issue's CI. The merger's prompt no longer has it wait for a daemon message.
-  A merge of main does not make an approval lapse, and where GitHub requires such an approval again, the architect reports GitHub's refusal instead of asking for it. The architect no longer needs a fresh review because a
-  base merge moved the head, and the merger and reviewer drop their fresh-review steps after one.
-  At a head that is a base merge, the merger decides a manual check if it made the merge; otherwise
-  each role that recorded a result for the check decides it.
+  The architect has its plan reviewed with the `plan-reviewer` agent before the work starts.
+  The controller's prompt no longer tells it to place a merge hold for priority work or to restart
+  an issue's CI. The merger's prompt no longer has it wait for a daemon message.
+  A merge of main does not make an approval lapse. At a head that is a base merge, the merger decides
+  a manual check if it made the merge; otherwise each role that recorded a result for the check decides it.
   A pod role writes a code comment only when a program reads it.
 time: 2026-12-31T19:14:18Z
 custom:
