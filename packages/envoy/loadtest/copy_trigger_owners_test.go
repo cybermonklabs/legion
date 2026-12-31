@@ -563,6 +563,64 @@ func TestTheMultiplyPausesTheTriggersOfTheStepOrder(t *testing.T) {
 	}
 }
 
+// TestTheMultiplyPausesTheTriggersOfTheSessionPairs holds the multiply to pausing the two triggers that
+// write session_projects. The copy writes a replica's pair from its source's, with the source's time, and
+// no key of the table refuses a second one.
+func TestTheMultiplyPausesTheTriggersOfTheSessionPairs(t *testing.T) {
+	t.Parallel()
+	paused := copyPausedNames(t, t.Context(), storetest.Open(t).Pool)
+	for table, name := range map[string]string{"events": "events_session_projects_inserted", "issue_sessions": "issue_sessions_session_projects_inserted"} {
+		if !paused[[2]string{table, name}] {
+			t.Errorf("the multiply leaves the trigger %s of %s on", name, table)
+		}
+	}
+}
+
+// TestThePairsOfAPrivateProjectNameItsMadeUpKey has one session work on an issue of a private project
+// and one on the project itself, so that the server's triggers write both pairs on the real key and the
+// real ids. The copy holds each pair once for the source and once for each replica of its session, on the
+// project's made-up key, and neither real id, though the scrub's change of the first event's actor has the
+// server write that session's row of issue_sessions again.
+func TestThePairsOfAPrivateProjectNameItsMadeUpKey(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	writeSmallCopySource(t, database, "PAIR", 1)
+	for _, statement := range []string{
+		`update projects set visibility = 'private' where key = 'PAIR'`,
+		`insert into events (issue_key, seq, type, actor, payload, notify) values ('PAIR-1', 900, 'issue.updated', '{"kind":"session","id":"ses-quokkaissue"}', '{}', false)`,
+		`insert into events (project_key, seq, type, actor, payload, notify) values ('PAIR', 901, 'project.updated', '{"kind":"session","id":"ses-quokkaproject"}', '{}', false)`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	const pairs = `select count(*)::text || ' pairs of ' || count(distinct session_id) || ' sessions at ' || count(distinct first_at) || ' times in ' || coalesce(string_agg(distinct project_key, ' '), 'none') from session_projects`
+	read := func(query string) (held string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, query).Scan(&held); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return held
+	}
+	if got, want := read(pairs), "2 pairs of 2 sessions at 2 times in PAIR"; got != want {
+		t.Fatalf("the source holds %s, want %s", got, want)
+	}
+	record, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(record.PrivateProjects) != 1 || record.PrivateProjects[0] == "PAIR" {
+		t.Fatalf("the copy names the private projects %v, want one made-up key", record.PrivateProjects)
+	}
+	if got, want := read(pairs), "4 pairs of 4 sessions at 2 times in "+record.PrivateProjects[0]; got != want {
+		t.Errorf("the copy holds %s, want %s", got, want)
+	}
+	if got := read(`select coalesce(string_agg(session_id, ' '), 'none') from session_projects where session_id like '%quokka%'`); got != "none" {
+		t.Errorf("the copy's pairs name the private sessions %s", got)
+	}
+}
+
 // TestEachReplicaHoldsItsMeaningVectors writes issues with comments, gives each issue and each
 // comment's block an embedding, so the embeddings triggers write the clone's meaning vectors,
 // deletes one issue's vector, since production holds a vector for only some of its embeddings, and

@@ -388,7 +388,7 @@ func TestEachReplicaSessionHoldsItsOwnHistory(t *testing.T) {
 	exec(`insert into comments (id, issue_key, author, body, created_at) values ($1, 'SID-1', $2::jsonb, 'The session comments.', $3)`, ofS, bySession, at)
 	event("comment.created", bySession, `{"id":"`+ofS+`"}`, nil, `{}`)
 	exec(`insert into issue_role_holders (issue_key, role, session) values ('SID-1', 'implementer', 'ses-copied'), ('SID-1', 'architect', 'legion-daemon:SID')`)
-	exec(`insert into session_projects (session_id, project_key, first_at) values ('ses-copied', 'SID', $1), ('legion-daemon:SID', 'SID', $1)`, at)
+	exec(`update session_projects set first_at = $1 where session_id in ('ses-copied', 'legion-daemon:SID') and project_key = 'SID'`, at)
 	exec(`insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec_sha256, issue_key, refuse_score, nudge_score)
 		values ('SID', 'session', 'ses-copied', 'passed', false, 'Near copy', 'sha', 'SID-1', 0, 0)`)
 	exec(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)

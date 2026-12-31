@@ -1079,7 +1079,9 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
-	restoreReadiness, err := pauseTriggers(ctx, tx, copyReadinessTriggers, nil)
+	// An event whose actor changes has recompute_issue_session insert the old session's row of issue_sessions and
+	// delete it again, and a trigger there would keep the real id in session_projects.
+	restoreReadiness, err := pauseTriggers(ctx, tx, copyReadinessTriggers, []string{"issue_sessions"})
 	if err != nil {
 		return nil, err
 	}
