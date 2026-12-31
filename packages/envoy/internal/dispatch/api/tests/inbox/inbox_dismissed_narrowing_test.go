@@ -167,7 +167,7 @@ func explainDismissedNarrowing(t *testing.T, shape *apitest.DismissedScaleShape,
 	var rows float64
 	for _, arm := range []struct{ name, sql string }{
 		{"Reply", inbox.MyRepliesDismissedPageQueryForTest},
-		{"Agent", inbox.MyAgentDismissedRowsQueryForTest},
+		{"Agent", inbox.HeldMyAgentPageQueryForTest("dismissed", nil, false, false, "$5")},
 	} {
 		index := slices.IndexFunc(sent, func(statement apitest.DismissedScaleSent) bool { return statement.Sql == arm.sql })
 		if index == -1 {

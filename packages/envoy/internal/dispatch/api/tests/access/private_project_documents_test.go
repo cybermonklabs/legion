@@ -427,10 +427,12 @@ func TestADefineOfADeletedAgentUploadNamesNoFile(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "place the session in the private project",
 		`insert into session_projects (session_id, project_key) values ('vaulted', $1)`, apitest.PrivateTestProject)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	input := func(document string) map[string]any {
+		return map[string]any{"document": document, "words": []string{"build"}}
+	}
 	define := func(version, document string) *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, version+"/definitions",
-			map[string]any{"document": document, "words": []string{"build"}}, apitest.UnlistedPerson)
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, version+"/definitions", input(document), apitest.UnlistedPerson)
 	}
 	versions := []string{"/api/v1", "/api/v2"}
 	for _, version := range versions {
@@ -439,13 +441,22 @@ func TestADefineOfADeletedAgentUploadNamesNoFile(t *testing.T) {
 		}
 	}
 	rig.MakePrivate(t)
-	for _, version := range versions {
-		gone, live := define(version, deleted), define(version, standing)
-		if live.Code != http.StatusBadRequest {
-			t.Fatalf("%s: a standing file answers %d %s, want 400", version, live.Code, live.Body.String())
-		}
-		for _, difference := range apitest.AnswerDifferences(gone, live, strings.NewReplacer(standing, deleted)) {
-			t.Errorf("%s: the deleted file, against a standing one, %s", version, difference)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
+	agent := rig.AgentOf(t, apitest.ListedPerson, apitest.BrokerTestProject)
+	for reader, define := range map[string]func(version, document string) *httptest.ResponseRecorder{
+		"a member off its list": define,
+		"a listed person's agent for the public project": func(version, document string) *httptest.ResponseRecorder {
+			return agent(http.MethodPost, version+"/definitions", input(document))
+		},
+	} {
+		for _, version := range versions {
+			gone, live := define(version, deleted), define(version, standing)
+			if live.Code != http.StatusBadRequest {
+				t.Fatalf("%s as %s: a standing file answers %d %s, want 400", version, reader, live.Code, live.Body.String())
+			}
+			for _, difference := range apitest.AnswerDifferences(gone, live, strings.NewReplacer(standing, deleted)) {
+				t.Errorf("%s as %s: the deleted file, against a standing one, %s", version, reader, difference)
+			}
 		}
 	}
 	if asked := len(stand.Requests()); asked != 0 {

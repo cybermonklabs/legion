@@ -35,16 +35,28 @@ func TestAPrivateProjectsHandoffAnswersAsAMissingOne(t *testing.T) {
 		requireRead("while no project is private", version, hidden, apitest.UnlistedPerson)
 	}
 	rig.MakePrivate(t)
+	const listedPersonsAgent = "the listed person's agent for the public project"
+	agent := rig.AgentOf(t, apitest.ListedPerson, apitest.BrokerTestProject)
+	asPerson := read
+	read = func(version, id, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		if login == listedPersonsAgent {
+			return agent(http.MethodGet, version+"/handoffs/"+id, nil)
+		}
+		return asPerson(version, id, login)
+	}
 	for _, version := range versions {
 		requireRead("the private project's handoff", version, hidden, apitest.BrokerTestPerson)
 		requireRead("the private project's handoff", version, hidden, apitest.ListedPerson)
-		requireRead("the public project's handoff", version, public, apitest.UnlistedPerson)
-		unseen, missing := read(version, hidden, apitest.UnlistedPerson), read(version, apitest.MissingDocument, apitest.UnlistedPerson)
-		if unseen.Code != http.StatusNotFound {
-			t.Errorf("%s: the private project's handoff answers %d %s, want 404", version, unseen.Code, unseen.Body.String())
-		}
-		for _, difference := range apitest.AnswerDifferences(unseen, missing, strings.NewReplacer(apitest.MissingDocument, hidden)) {
-			t.Errorf("%s: the private project's handoff %s", version, difference)
+		for _, outside := range []string{apitest.UnlistedPerson, listedPersonsAgent} {
+			requireRead("the public project's handoff", version, public, outside)
+			unseen, missing := read(version, hidden, outside), read(version, apitest.MissingDocument, outside)
+			if unseen.Code != http.StatusNotFound {
+				t.Errorf("%s as %s: the private project's handoff answers %d %s, want 404", version, outside, unseen.Code, unseen.Body.String())
+			}
+			for _, difference := range apitest.AnswerDifferences(unseen, missing, strings.NewReplacer(apitest.MissingDocument, hidden)) {
+				t.Errorf("%s as %s: the private project's handoff %s", version, outside, difference)
+			}
 		}
 	}
 }
