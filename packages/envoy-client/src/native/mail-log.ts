@@ -8,6 +8,7 @@ const WAITS_FOR: Readonly<Record<string, string>> = {
   "receipt-answer": "an answer to a receipt or a refusal",
   "receipt-pause": "the end of a pause of its receipts or refusals",
   "handled-before": "what the session before has handled",
+  "host-list": "its host, before its list can go",
   unknown: "a heartbeat that knows its mail",
   connection: "a connection",
   host: "its host",
