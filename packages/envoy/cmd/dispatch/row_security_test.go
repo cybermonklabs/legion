@@ -40,7 +40,7 @@ func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T)
 
 	missing := []string{"the database has no validated checks of the stored keys"}
 	run("on a new database", 1, append([]string{"row security stays off"}, missing...), "on")
-	run("after the refusal", 0, append([]string{"row security is off", "Dispatch finds open:", "before row security is turned on:", "before the first private project"}, missing...), "status")
+	run("after the refusal", 0, append([]string{"row security is off", "Dispatch finds open:", "before row security is turned on:", "met its time limits for 24 hours", "before the first private project and the first limited person"}, missing...), "status")
 
 	exec(`update row_security_switch set turned_on_at = '2026-12-28T06:00:00Z'`)
 	run("half turned on", 0, []string{"row security is on since 2026-12-28T06:00:00Z", "run `envoy-dispatch row-security on` again"}, "status")

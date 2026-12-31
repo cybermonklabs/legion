@@ -881,7 +881,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 1. Read how it stands with `envoy-dispatch row-security status`.
    It says since when row security is on, or that it is off, and names each point in the way of the first limited person that Dispatch can find by itself.
-   It also lists what a person has to check before row security is turned on, and what before the first private project.
+   It also lists what a person has to check before row security is turned on, before the first limited person, and before the first private project.
 
 2. Check what it lists for turning row security on, and make sure of what must be live by then, since no command can see it:
 
@@ -953,6 +953,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 7. To turn it off, run `envoy-dispatch row-security off`.
    It refuses, changes nothing and exits 1 while a person is limited, and names each.
+   While row security is off, a use of a session can go unrecorded, so the time of step 6 holds no longer: run `delete from session_history_complete` afterwards, and do step 6 again after the next `on`.
 
 Once a project is private, a person is limited or row security is on, no rollback goes back past the last release that protects rows.
 An older server can name a hidden project in an event and keeps copies in the command bar without their sources, and under the policies it answers 500 for the lists of agents.

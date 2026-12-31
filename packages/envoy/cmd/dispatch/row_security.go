@@ -75,6 +75,9 @@ var (
 		"each release that protects rows is in production",
 		"what \"Row security switch\" in packages/envoy/internal/dispatch/store/README.md asks of the releases that are live",
 	}
+	byHandBeforeALimitedPerson = []string{
+		"every route has met its time limits for 24 hours with row security on",
+	}
 	byHandBeforeAPrivateProject = []string{
 		"the test that reads every route as a person outside a project has passed",
 		"no pull request has text that was unread when the preparation began, and the counts of older sessions are 0",
@@ -103,7 +106,8 @@ func rowSecurityStatus(ctx context.Context, database *store.Store, stdout io.Wri
 		printReasons(stdout, "row-security: before the first limited person, Dispatch finds open:", gaps)
 	}
 	printReasons(stdout, "row-security: Dispatch cannot check this, so a person has to before row security is turned on:", byHandBeforeRowSecurity)
-	printReasons(stdout, "row-security: and this before the first private project, whether or not row security is on:", byHandBeforeAPrivateProject)
+	printReasons(stdout, "row-security: and this before the first limited person:", byHandBeforeALimitedPerson)
+	printReasons(stdout, "row-security: and this before the first private project and the first limited person, whether or not row security is on:", byHandBeforeAPrivateProject)
 	return nil
 }
 

@@ -1,7 +1,7 @@
 -- The daemon names the tree of an issue, and a session's title names the issue that it works on. Nothing checks either
--- name, so a row can hold the name of an issue that nobody stores. Such a row takes the marker '!': once something is
--- private, nobody reads it, and it is missing from the numbers of its project for everybody until it is written again
--- with the issue there. While everything is public nothing changes. The key is finished all the same, because one write
+-- name, so a row can hold the name of an issue that nobody stores. Such a row takes the marker '!': under the row
+-- policies nobody reads it once something is private, and it is missing from the numbers of its project for everybody
+-- until it is written again with the issue there. Where no policy judges a request, nothing changes. The key is finished all the same, because one write
 -- stores the figures of every project, and a refused row would hold back all of them.
 --
 -- The key fill passes over a row whose key is finished, so the updates have the new stamps judge the finished rows that
