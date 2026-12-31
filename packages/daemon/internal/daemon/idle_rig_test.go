@@ -1069,7 +1069,7 @@ func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {
 	})
 }
 
-func idleRigEnvelope(subject, source, eventID, payload string) ([]byte, error) {
+func idleRigNotification(subject, source, eventID, payload string) ([]byte, error) {
 	return json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID + "-source", "topic": subject,
 		"dedupe_key": eventID, "issued_at": time.Now().UnixMilli(), "payload_summary": "idle rig event",
@@ -1079,7 +1079,7 @@ func idleRigEnvelope(subject, source, eventID, payload string) ([]byte, error) {
 
 func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
 	r.t.Helper()
-	data, err := idleRigEnvelope(subject, source, eventID, payload)
+	data, err := idleRigNotification(subject, source, eventID, payload)
 	if err != nil {
 		r.t.Fatalf("encode the %s envelope: %v", subject, err)
 	}

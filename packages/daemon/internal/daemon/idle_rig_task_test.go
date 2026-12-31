@@ -315,7 +315,7 @@ func (w *idleRigTaskWork) publishChanged(issue, eventID string, stored json.RawM
 		return
 	}
 	subject := "notifications.dispatch.issue." + issue + "." + report.TaskChangedEvent
-	envelope, err := idleRigEnvelope(subject, "dispatch", eventID, string(stored))
+	envelope, err := idleRigNotification(subject, "dispatch", eventID, string(stored))
 	if err != nil {
 		w.fail("encode the %s envelope: %v", subject, err)
 		return
