@@ -138,6 +138,9 @@ type Store interface {
 	IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error)
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
 	ReadIssueHome(ctx context.Context, project, issue string) (runtime.IssueHome, error)
+	// ActOnIssueHome runs act with a read of the issue's home (as ReadIssueHome) while it holds back every write that
+	// could change that home: a move of the issue, a change of its tree's root, the opening or the end of a tree.
+	ActOnIssueHome(ctx context.Context, project, issue, tree string, act func(context.Context, runtime.IssueHome) error) error
 	ClaimLive(ctx context.Context, token claim.Token) (bool, error)
 	IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)

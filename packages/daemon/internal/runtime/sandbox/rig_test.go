@@ -543,17 +543,36 @@ func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string
 
 func (s *fakeStore) ReadIssueHome(_ context.Context, _, issue string) (runtime.IssueHome, error) {
 	s.mu.Lock()
-	tree := s.homes[issue]
-	home := runtime.IssueHome{Tree: tree, TreeLive: tree != "" && !s.closed[tree], OwnTreeLive: !s.closed[issue], TreeWaits: tree != "" && s.waiting[tree]}
-	if c, ok := s.running[issue]; ok && c.tree != tree {
-		home.RunsElsewhere = c.claim
-	}
+	home := s.issueHome(issue)
 	read := s.takeHomeRead()
 	s.mu.Unlock()
 	if read != nil {
 		read()
 	}
 	return home, nil
+}
+
+// ActOnIssueHome reads the home as ReadIssueHome does and runs act with it. A change that afterHomeRead set stands for
+// a writer that commits right after the read: the store's hold makes that writer wait until act has returned.
+func (s *fakeStore) ActOnIssueHome(ctx context.Context, _, issue, _ string, act func(context.Context, runtime.IssueHome) error) error {
+	s.mu.Lock()
+	home := s.issueHome(issue)
+	held := s.takeHomeRead()
+	s.mu.Unlock()
+	err := act(ctx, home)
+	if held != nil {
+		held()
+	}
+	return err
+}
+
+func (s *fakeStore) issueHome(issue string) runtime.IssueHome {
+	tree := s.homes[issue]
+	home := runtime.IssueHome{Tree: tree, TreeLive: tree != "" && !s.closed[tree], OwnTreeLive: !s.closed[issue], TreeWaits: tree != "" && s.waiting[tree]}
+	if c, ok := s.running[issue]; ok && c.tree != tree {
+		home.RunsElsewhere = c.claim
+	}
+	return home
 }
 
 func (s *fakeStore) takeHomeRead() func() {

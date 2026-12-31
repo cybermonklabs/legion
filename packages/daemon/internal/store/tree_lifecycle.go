@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -387,29 +388,62 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 func (s *Store) ReadIssueHome(ctx context.Context, project, issue string) (runtime.IssueHome, error) {
 	var home runtime.IssueHome
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, issueSandboxHome, project, issue).Scan(&home.Tree); err != nil {
-			return err
-		}
-		if after := s.afterIssueHomeRead.Load(); after != nil {
-			(*after)()
-		}
-		if err := tx.QueryRow(ctx, treeLive, project, home.Tree).Scan(&home.TreeLive); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, treeWaits, project, home.Tree).Scan(&home.TreeWaits); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, treeLive, project, issue).Scan(&home.OwnTreeLive); err != nil {
-			return err
-		}
-		err := tx.QueryRow(ctx, issueRunsElsewhere, project, issue, home.Tree).Scan(&home.RunsElsewhere)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
+		var err error
+		home, err = s.readIssueHome(ctx, tx, project, issue)
 		return err
 	})
 	if err != nil {
 		return runtime.IssueHome{}, fmt.Errorf("read the tree issue %s's Sandbox belongs to, and who runs outside it: %w", issue, err)
+	}
+	return home, nil
+}
+
+// ActOnIssueHome reads what ReadIssueHome reads, under the keys of tree (the tree on the Sandbox's label) and of the
+// tree the issue is in, and runs act with that read before it lets the keys go. A move of the issue, a change of its
+// root's status, and the opening and the end of a tree all take the exclusive barrier, which those keys hold back, so
+// each of them commits before the read, which then shows it, or after act returns. A delete or a relabel of the
+// issue's Sandbox that act makes is decided on the state that holds while it is made.
+//
+// act runs inside the store's transaction, so it makes at most one call to the cluster, and the wait for its outcome
+// comes after ActOnIssueHome returns. The keys are held for at most issueHomeHold: a writer of the issue waits no
+// longer, and the caller decides the Sandbox again later.
+func (s *Store) ActOnIssueHome(ctx context.Context, project, issue, tree string, act func(context.Context, runtime.IssueHome) error) error {
+	held, cancel := context.WithTimeout(ctx, issueHomeHold)
+	defer cancel()
+	scope := treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{issue}, Trees: []string{tree}}
+	what := fmt.Sprintf("act on the Sandbox of %s labelled for tree %s", issue, tree)
+	return ReadScoped(held, s.pool, what, scope, func(ctx context.Context, tx pgx.Tx) error {
+		home, err := s.readIssueHome(ctx, tx, project, issue)
+		if err != nil {
+			return fmt.Errorf("read the tree issue %s's Sandbox belongs to, and who runs outside it: %w", issue, err)
+		}
+		return act(ctx, home)
+	})
+}
+
+// issueHomeHold bounds how long ActOnIssueHome holds the keys of an issue's trees: one read and one call to the cluster.
+const issueHomeHold = 20 * time.Second
+
+func (s *Store) readIssueHome(ctx context.Context, tx pgx.Tx, project, issue string) (runtime.IssueHome, error) {
+	var home runtime.IssueHome
+	if err := tx.QueryRow(ctx, issueSandboxHome, project, issue).Scan(&home.Tree); err != nil {
+		return runtime.IssueHome{}, err
+	}
+	if after := s.afterIssueHomeRead.Load(); after != nil {
+		(*after)()
+	}
+	if err := tx.QueryRow(ctx, treeLive, project, home.Tree).Scan(&home.TreeLive); err != nil {
+		return runtime.IssueHome{}, err
+	}
+	if err := tx.QueryRow(ctx, treeWaits, project, home.Tree).Scan(&home.TreeWaits); err != nil {
+		return runtime.IssueHome{}, err
+	}
+	if err := tx.QueryRow(ctx, treeLive, project, issue).Scan(&home.OwnTreeLive); err != nil {
+		return runtime.IssueHome{}, err
+	}
+	err := tx.QueryRow(ctx, issueRunsElsewhere, project, issue, home.Tree).Scan(&home.RunsElsewhere)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return runtime.IssueHome{}, err
 	}
 	return home, nil
 }
