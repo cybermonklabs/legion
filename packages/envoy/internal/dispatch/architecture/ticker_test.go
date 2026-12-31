@@ -599,6 +599,11 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 					t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 				}
 			}
+			for file := range fake.files {
+				if strings.Contains(got[0].failure.Cause, file) {
+					t.Errorf("the recorded cause %q, which the log shows, names the note %s", got[0].failure.Cause, file)
+				}
+			}
 		})
 	}
 }

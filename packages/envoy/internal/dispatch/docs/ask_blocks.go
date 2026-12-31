@@ -249,7 +249,7 @@ func (r *settlementReconciliation) logCopiedBlocks(logger *slog.Logger, artifact
 	for _, block := range r.copied {
 		logTo(logger).Info("dispatch: settled an ask block as a copy of another document's ask",
 			"artifact", artifactID, "block", block.blockID, "source_ask", block.source.ask.ID,
-			"source_document", block.source.document, "source_state", block.source.ask.State)
+			"source_state", block.source.ask.State)
 	}
 }
 

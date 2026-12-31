@@ -78,10 +78,11 @@ func OfKind(kind Kind, err error) error {
 }
 
 func failureOf(err error) Failure {
-	return Failure{Kind: kindOf(err), Cause: Cause(err.Error())}
+	return Failure{Kind: KindOf(err), Cause: Cause(err.Error())}
 }
 
-func kindOf(err error) Kind {
+// KindOf is what sort of failure err is, and empty where err does not tell.
+func KindOf(err error) Kind {
 	if known, ok := errors.AsType[Kinder](err); ok {
 		return known.FailureKind()
 	}

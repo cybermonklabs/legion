@@ -294,6 +294,83 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
+func TestAPushWhoseNotesAreRefusedLogsNoComponentOfThem(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files      map[string]string
+		blobStatus int
+		want       string
+	}{
+		"GitHub refuses one note": {
+			files:      map[string]string{"zebra-plan.md": "---\ntitle: Zebra\n---\nMine.\n"},
+			blobStatus: http.StatusUnprocessableEntity,
+			want:       "/git/blobs/{sha}: status 422",
+		},
+		"another source holds the component": {
+			files: map[string]string{"zebra-plan.md": "---\ntitle: Zebra\n---\nMine.\n"},
+			want:  "the component notes are refused: component_of_another_source",
+		},
+		"the notes do not parse": {
+			files: map[string]string{"zebra-plan.md": "x\n", "ZEBRA-PLAN.md": "duplicate\n"},
+			want:  "are refused: parse",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			files := validFiles()
+			files["zebra-plan.md"] = "---\ntitle: Zebra\n---\nTheirs.\n"
+			fake := &fakeSource{t: t, files: files}
+			importer, database := newImporterFixture(t, fake)
+			addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
+			if _, err := importer.SyncProject(ctx, "CORE"); err != nil {
+				t.Fatalf("first sync: %v", err)
+			}
+			fake.repos[infraRepo].commit, fake.repos[infraRepo].files = commitInfraTwo, tc.files
+			fake.repos[infraRepo].blobStatus = tc.blobStatus
+			logged := capturePushLogs(t)
+			if err := importer.Pushed(ctx, infraRepo, "main"); err != nil {
+				t.Fatalf("Pushed answered %v; want nil", err)
+			}
+			waitForPushWorkers(t, importer)
+			line := strings.ReplaceAll(logged.Lines(importAfterPushFailedMessage), "blob-zebra-plan.md", "{sha}")
+			if !strings.Contains(line, tc.want) || strings.Contains(strings.ToLower(line), "zebra") {
+				t.Fatalf("the failed import logged %q; want %q and no component's id", line, tc.want)
+			}
+		})
+	}
+}
+
+func TestAnImportThatTheDatabaseEndsNamesNoComponent(t *testing.T) {
+	t.Parallel()
+	for table, want := range map[string]string{
+		"components":        "project component: ERROR: the test ends the write",
+		"component_depends": "project dependency: ERROR: the test ends the write",
+		"component_facts":   "record the facts of component: ERROR: the test ends the write",
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			importer, database := newImporterFixture(t, &fakeSource{t: t, files: map[string]string{
+				"zebra-herd.md": "---\ntitle: Herd\ndepends_on: {zebra-hide: build}\n---\nMine.\n",
+				"zebra-hide.md": "---\ntitle: Hide\n---\nMine.\n",
+			}})
+			if _, err := database.Pool.Exec(ctx, `
+				create function end_the_write() returns trigger language plpgsql as $$
+				begin
+					raise exception 'the test ends the write';
+				end $$;
+				create trigger end_the_write before insert on `+table+` for each row execute function end_the_write();
+			`); err != nil {
+				t.Fatalf("make the database end each write of %s: %v", table, err)
+			}
+			_, err := importer.Sync(ctx, "CORE", "legion/arch")
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "zebra") {
+				t.Fatalf("the import answered %v; want %q and no component's id", err, want)
+			}
+		})
+	}
+}
+
 func TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
