@@ -24,6 +24,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { userPreferenceStorageKey } from "../shell/userPreference";
 import { replyRow } from "../threads/replies-fixture";
 import { Inbox } from "./Inbox";
 import { widenToReadingPane } from "./inbox-page-fixture";
@@ -351,3 +352,78 @@ test("REVIEW also-on-main check: while the refresh is still out, a dwell marks t
     narrow();
   }
 });
+
+for (const order of ["oldest", "newest"] as const) {
+  test(`REVIEW order ${order}: turns, fold, box, a new reply, and the dwell target`, async () => {
+    window.localStorage.setItem(userPreferenceStorageKey("alice", "inbox.thread-order"), order);
+    const narrow = widenToReadingPane();
+    const viewport = installIntersectionObserver();
+    const mark = answerThreadReads().mockResolvedValue(undefined);
+    restores.push(
+      spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
+      spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] } as never)
+    );
+    const replies = [1, 2, 3, 4, 5].map((n) =>
+      comment(`r-${n}`, `Reply number ${n}.`, {
+        author: { id: "bob", kind: "user" },
+        created_at: `2026-10-12T0${n}:00:00Z`,
+        reply_to: "comment-1",
+      })
+    );
+    const getComment = spyOn(api, "getComment").mockResolvedValue({
+      comment: ROOT,
+      replies,
+    } as never);
+    restores.push(getComment);
+    const row = { ...rowAt("r-5", "2026-10-12T05:00:00Z", "Reply number 5.", 2), read_through: "2026-10-12T03:30:00Z" };
+    const client = seeded([row]);
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <main>
+              <Inbox pane />
+            </main>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      await waitFor(() => expect(pane.querySelector('[data-inbox-thread-turn="r-5"]')).not.toBeNull());
+      const sequence = () =>
+        [...pane.querySelectorAll("[data-inbox-thread-turn], [aria-expanded], [data-held-foot] textarea, textarea")].map(
+          (node) =>
+            node.getAttribute("data-inbox-thread-turn") ??
+            (node.hasAttribute("aria-expanded") ? `fold(${node.textContent})` : "box")
+        );
+      console.log(`REVIEW order ${order} drawn:`, JSON.stringify(sequence()));
+      console.log(`REVIEW order ${order} box in held foot:`, document.querySelector("[data-held-foot] textarea") !== null);
+      getComment.mockResolvedValue({
+        comment: ROOT,
+        replies: [
+          ...replies,
+          comment("r-6", "Reply number 6.", {
+            author: { id: "bob", kind: "user" },
+            created_at: "2026-10-12T06:00:00Z",
+            reply_to: "comment-1",
+          }),
+        ],
+      } as never);
+      const newer = { ...rowAt("r-6", "2026-10-12T06:00:00Z", "Reply number 6.", 3), read_through: "2026-10-12T03:30:00Z" };
+      await act(async () => {
+        client.setQueryData(inboxThreadsQuery().queryKey, set([newer]));
+        client.setQueryData(myRepliesOwnerQuery({ issue: "CORE-1" }).queryKey, set([newer]));
+        await client.refetchQueries({ queryKey: ["comment", "comment-1"] });
+      });
+      await waitFor(() => expect(pane.querySelector('[data-inbox-thread-turn="r-6"]')).not.toBeNull());
+      console.log(`REVIEW order ${order} after r-6:`, JSON.stringify(sequence()));
+      await onFakeClock(() => dwellOn(viewport, turnWatch("r-6")));
+      console.log(`REVIEW order ${order} marks:`, JSON.stringify(mark.mock.calls.map((call) => call.slice(0, 2))));
+    } finally {
+      viewport.restore();
+      cleanup();
+      narrow();
+    }
+  });
+}
