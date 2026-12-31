@@ -189,15 +189,18 @@ func (m *Mail) take(d *delivery, data []byte) {
 func (m *Mail) put(d *delivery, message Message) {
 	m.cfg.Put(message, func(refused string) {
 		// A message that a person took back was in the conversation.
-		if e := d.envelope; refused != "" && refused != "taken_back" && fromAgent(e) {
-			go func() {
-				if m.cfg.Refused(e, refused) {
-					m.mu.Lock()
-					defer m.mu.Unlock()
-					m.close(d)
-				}
-			}()
-			return
+		if e := d.envelope; refused != "" && refused != "taken_back" {
+			if fromAgent(e) {
+				go func() {
+					if m.cfg.Refused(e, refused) {
+						m.mu.Lock()
+						defer m.mu.Unlock()
+						m.close(d)
+					}
+				}()
+				return
+			}
+			m.cfg.Log.Warn("a message is given up, and its sender is no agent that could be told", "message", message.ID, "topic", d.topic, "reason", refused)
 		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
