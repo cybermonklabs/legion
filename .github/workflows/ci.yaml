@@ -626,7 +626,7 @@ jobs:
             selected="$RUNNER_TEMP/affected-targets.txt"
             python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
-              printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
+              printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' '//packages/envoy/cmd/envoy:envoy_callers_test' >> "$selected"
               if [[ ${LEGION_BUILD_SERVICE:-} == true ]]; then
                 printf '%s\n' '//docs/site:typecheck' '//docs/site:build' '//docs/site:build_keeps_no_remote_test' >> "$selected"
               fi

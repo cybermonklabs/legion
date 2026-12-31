@@ -1825,6 +1825,7 @@ sh_test rule //pkg/new:moved
         # The change selects no docs package, so only the workflow can list the docs labels.
         docs = 1 if build_service_secret else 0
         for target, count in (('//packages/envoy:edited_migrations', 1), ('//packages/envoy:squawk_migrations', 1),
+                              ('//packages/envoy/cmd/envoy:envoy_callers_test', 1),
                               ('//docs/site:typecheck', docs), ('//docs/site:build', docs),
                               ('//docs/site:build_keeps_no_remote_test', docs), (f'//{store}:store_test', 1)):
             self.assertEqual(count, labels.count(target), (target, labels))

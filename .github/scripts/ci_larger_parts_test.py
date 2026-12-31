@@ -152,7 +152,8 @@ class SelectionStepTest(unittest.TestCase):
                 self.assertNotIn('Not judged', printed)
 
     def test_the_required_check_holds_nothing(self):
-        migrations = ['//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations']
+        migrations = ['//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations',
+                      '//packages/envoy/cmd/envoy:envoy_callers_test']
         for workflow, step in self.steps():
             with self.subTest(workflow=workflow):
                 printed, selected, held = self.run_step(step, [TEST, '//pkg:a_test'], 'required')
