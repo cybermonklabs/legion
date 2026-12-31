@@ -1,11 +1,5 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
-import {
-  buttonLook,
-  isStandard,
-  PRESSABLE,
-  type SquareButtonVariant,
-  type StandardButtonVariant,
-} from "./button-look";
+import { buttonLook, isStandard, PRESSABLE, type StandardButtonVariant } from "./button-look";
 import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
@@ -16,7 +10,7 @@ import { useTooltipsOn } from "./TooltipsOff";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
-export type IconButtonVariant = SquareButtonVariant | "secondary-small";
+export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
 const COMPACT_SECONDARY =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled";

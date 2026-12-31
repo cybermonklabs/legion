@@ -153,7 +153,6 @@ export {
 } from "./Select";
 export { CONTROL_TARGET } from "./control-size";
 export { SortButton, type SortButtonProps, type SortDirection } from "./SortButton";
-export { StateChip, type StateChipProps, type StateTone } from "./StateChip";
 export { Switch, type SwitchProps } from "./Switch";
 export {
   Tab,

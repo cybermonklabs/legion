@@ -79,7 +79,6 @@ export const CONTROL_ROWS = [
   "decision",
   "held",
   "icons",
-  "icons-message",
   "icons-more",
   "icons-solid",
   "icons-signs",
@@ -108,7 +107,7 @@ interface Bounds {
   readonly bottom: number;
 }
 
-export function overlaps(targets: readonly (Bounds & { readonly name: string })[]): string[] {
+function overlaps(targets: readonly (Bounds & { readonly name: string })[]): string[] {
   return targets.flatMap((one, index) =>
     targets.slice(index + 1).flatMap((other) => {
       const across = Math.min(one.right, other.right) - Math.max(one.left, other.left);

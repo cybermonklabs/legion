@@ -1,7 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-
-import { placeInPage } from "./place-in-page";
-import { expectInsideTheWindow, SCHEMES, type Scheme } from "./rows";
+import { expectInsideTheWindow, SCHEMES, type Scheme, windowOfThePage } from "./rows";
 
 const WIDTHS = [1440, 1024, 390] as const;
 const COPY_TEXT = "dispatch://CORE-72";
@@ -367,13 +365,14 @@ test("the row keeps its words and first action still when its status changes", a
   for (const scheme of SCHEMES) {
     for (const width of WIDTHS) {
       await openRows(page, width, scheme);
+      await windowOfThePage(page, width);
       const row = page.getByTestId("general-row");
       const words = part(row, "words");
       const action = row.getByRole("button", { name: "Edit requirement" });
       const edits = page.getByTestId("general-action-result");
       await expect(edits, `${scheme}/${width}: initial edit count`).toHaveText("Edits: 0");
-      const titleAt = await placeInPage(page, await box(words));
-      const actionAt = await placeInPage(page, await box(action));
+      const titleAt = await box(words);
+      const actionAt = await box(action);
       const changes = [
         ["Pending", "Pending"],
         ["Saving", "Saving…"],
@@ -391,7 +390,7 @@ test("the row keeps its words and first action still when its status changes", a
           [words, titleAt],
           [action, actionAt],
         ] as const) {
-          const after = await placeInPage(page, await box(element));
+          const after = await box(element);
           for (const axis of ["x", "y", "width", "height"] as const) {
             expect(
               Math.abs(after[axis] - before[axis]),
