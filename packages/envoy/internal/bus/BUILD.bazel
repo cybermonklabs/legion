@@ -598,6 +598,8 @@ _CONTROLS = [(
     ("refusal-behind-a-slow-consumer-answers-the-stored-publish", "TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish/a_slow_consumer_hides_it_and_one_came_before_it", "an answer to the stored publish before its acknowledgement yielded"),
     ("last-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_before_the_read", "the older refusal answered it"),
     ("older-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_during_the_read", "the older refusal answered it"),
+    ("publish-keeps-every-error", "TestOnlyASubscriptionsWatchKeepsTheErrorsItHears", "a publish's place keeps 1, want 1 and 0"),
+    ("discarded-connection-kept", "TestADiscardedConnectionIsForgottenOnceItIsClosed", "the client to forget the discarded connection"),
 ]]
 
 # keep

@@ -386,6 +386,39 @@ func TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal(t *testing.T) {
 	}
 }
 
+func TestOnlyASubscriptionsWatchKeepsTheErrorsItHears(t *testing.T) {
+	t.Parallel()
+	var heard heardErrors
+	watch, place := heard.watch(&nats.Conn{}), heard.place(&nats.Conn{})
+	heard.hear(&nats.Conn{}, nats.ErrSlowConsumer)
+	if len(watch.heard) != 1 || len(place.heard) != 0 {
+		t.Fatalf("of one error, a subscription's watch keeps %d and a publish's place keeps %d, want 1 and 0", len(watch.heard), len(place.heard))
+	}
+}
+
+func TestADiscardedConnectionIsForgottenOnceItIsClosed(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
+	client, err := Connect([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	discarded := testnats.Connect(t, uri)
+	keeps := func() bool {
+		client.heard.mu.Lock()
+		defer client.heard.mu.Unlock()
+		_, kept := client.heard.handled[discarded]
+		return kept
+	}
+	client.heard.hear(discarded, nats.ErrPermissionViolation)
+	if !keeps() {
+		t.Fatal("the client keeps nothing of a connection whose refusal it handled")
+	}
+	client.discard(discarded)
+	testwait.Eventually(t, "the client to forget the discarded connection", func() bool { return !keeps() })
+}
+
 type storedPublisher struct {
 	client  *Client
 	server  *testnats.Granted
