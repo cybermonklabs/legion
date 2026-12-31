@@ -273,7 +273,9 @@ func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	t.Parallel()
-	w := newFallbackWorld(t, testserver.TestServerOptions{})
+	recorder := &storetest.StatementRecorder{}
+	cut := &secondReadCut{StatementRecorder: recorder}
+	w := newFallbackWorldTraced(t, testserver.TestServerOptions{Tracer: cut}, recorder)
 	const recordID = "5d0c9f1e-6a43-4b8e-9b0e-2f4c1a7d3e55"
 	ctx := core.WithSearchTraceForTest(t.Context(), core.NewSearchTraceForTest(core.SearchTraceFieldsForTest{Id: recordID}))
 	apitest.CreateSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
@@ -281,19 +283,21 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 	for _, row := range []struct {
 		name      string
-		bound     time.Duration
+		cut       bool
 		broadened bool
 	}{
-		{"within its bound", time.Minute, true},
-		{"past its bound", time.Millisecond, false},
+		{"within its bound", false, true},
+		{"past its bound", true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			cut.on.Store(row.cut)
+			cut.reads.Store(0)
 			tx, err := api.ServerBeginKeywordReadForTest(w.served, ctx, parameters, time.Minute)
 			if err != nil {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			read, err := core.ReadBM25ForTest(ctx, tx, parameters, row.bound)
+			read, err := core.ReadBM25ForTest(ctx, tx, parameters, time.Minute)
 			if err != nil {
 				t.Fatalf("the read failed: %v; want the first read's answer, or the second's", err)
 			}
@@ -325,6 +329,19 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 			}
 		})
 	}
+}
+
+type secondReadCut struct {
+	*storetest.StatementRecorder
+	on    atomic.Bool
+	reads atomic.Int64
+}
+
+func (c *secondReadCut) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, searchBM25ReadMark) && c.reads.Add(1) == 2 && c.on.Load() {
+		_, _ = conn.PgConn().Exec(ctx, "set local statement_timeout = '1ms'").ReadAll()
+	}
+	return c.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
 
 type slowBroadenedSearch struct {

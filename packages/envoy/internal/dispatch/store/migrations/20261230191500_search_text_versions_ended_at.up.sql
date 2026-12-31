@@ -20,9 +20,13 @@
 -- inserts, in a transaction that holds the row of search_text_versions_fill for update, and so do the batches of the first
 -- write. The other writers change a version's text and words, never its start or its event_seq, so they leave each end right.
 --
--- The trigger's settings keep it on an index: a session's first inserts can run on an empty table, and a plan made there
--- would read the whole table later. Its update names the start too, which never changes, because a plan may take
--- search_text_versions_item_start for it. Without the start that index finds every version of the item.
+-- search_text_versions_beside reads the item's versions for the trigger, and its settings keep those reads on an index and in
+-- its order: a session's first inserts can run on an empty table, and a plan made there would read the whole table later.
+-- The settings stand on that function alone, because they would also hold for the triggers that an update inside it fires.
+-- Under them zz_row_security_stamp_unfilled finds one comment by walking the whole primary key of comments. So the trigger
+-- writes the ends itself, and plans each of these updates when it runs (execute). An update names the start too, which never
+-- changes, because a plan may take search_text_versions_item_start for it. Without the start that index finds every version
+-- of the item.
 --
 -- The fill factor leaves room in a page for the row whose end is written. An update that finds no room in its page moves the
 -- row, and then writes all the row's words into search_text_versions_search again.
@@ -41,7 +45,11 @@ alter table public.search_text_versions set (fillfactor = 85);
 alter table public.search_text_versions_fill add column ends_written boolean not null default false;
 alter table public.search_text_versions_fill alter column ends_written set default true;
 
-create function public.search_text_versions_inserted() returns trigger
+-- search_text_versions_beside answers, for a version to insert, whether it is stored already, its end, and the event_seq and
+-- start of each lower version whose end becomes its start.
+create function public.search_text_versions_beside(
+  p_kind text, p_id text, p_event_seq integer, p_started_at timestamptz,
+  out stored boolean, out ends_at timestamptz, out ended_seqs integer[], out ended_starts timestamptz[])
 language plpgsql
 set enable_seqscan = off
 set enable_bitmapscan = off
@@ -55,24 +63,45 @@ declare
 begin
   select v.event_seq, v.started_at, v.ended_at into later
     from public.search_text_versions v
-   where v.kind = new.kind and v.id = new.id and v.event_seq >= new.event_seq
+   where v.kind = p_kind and v.id = p_id and v.event_seq >= p_event_seq
    order by v.event_seq
    limit 1;
   newest := not found;
-  if later.event_seq = new.event_seq then
-    return new;
+  stored := not newest and later.event_seq = p_event_seq;
+  if stored then
+    return;
   end if;
-  new.ended_at := case when newest then 'infinity' else least(later.started_at, later.ended_at) end;
+  ends_at := case when newest then 'infinity' else least(later.started_at, later.ended_at) end;
   for earlier in
     select v.event_seq, v.started_at, v.ended_at
       from public.search_text_versions v
-     where v.kind = new.kind and v.id = new.id and v.event_seq < new.event_seq
+     where v.kind = p_kind and v.id = p_id and v.event_seq < p_event_seq
      order by v.event_seq desc
   loop
-    exit when earlier.ended_at <= new.started_at or (earlier.ended_at = 'infinity' and not newest);
-    update public.search_text_versions v set ended_at = new.started_at
-     where v.kind = new.kind and v.id = new.id and v.event_seq = earlier.event_seq and v.started_at = earlier.started_at;
+    exit when earlier.ended_at <= p_started_at or (earlier.ended_at = 'infinity' and not newest);
+    ended_seqs := ended_seqs || earlier.event_seq;
+    ended_starts := ended_starts || earlier.started_at;
     newest := false;
+  end loop;
+end
+$$;
+
+create function public.search_text_versions_inserted() returns trigger
+language plpgsql
+set search_path = pg_catalog
+as $$
+declare
+  beside record;
+begin
+  select * into beside from public.search_text_versions_beside(new.kind, new.id, new.event_seq, new.started_at);
+  if beside.stored then
+    return new;
+  end if;
+  new.ended_at := beside.ends_at;
+  for at in 1 .. coalesce(cardinality(beside.ended_seqs), 0) loop
+    execute 'update public.search_text_versions v set ended_at = $1
+              where v.kind = $2 and v.id = $3 and v.event_seq = $4 and v.started_at = $5'
+      using new.started_at, new.kind, new.id, beside.ended_seqs[at], beside.ended_starts[at];
   end loop;
   return new;
 end

@@ -112,10 +112,17 @@ type Config struct {
 	// its lines. Nil is the wall clock (clock.Real), and no deployment sets it:
 	// cmd/dispatch passes none, as it passes no Logger. A test sets a clocktest.Fake, so the waits
 	// it asserts come at the moments it moves the fake to.
-	Clock      clock.Clock
-	sweepRows  int
-	sweepBytes int64
-	staleMarks int
+	Clock clock.Clock
+
+	// EndsRest is how long the fill rests after a batch of the versions' ends, which took elapsed
+	// while the whole cluster wrote walBytes to its write-ahead log. A new event ends a rest for a
+	// fill pass, and what is left of the rest follows that pass. Nil rests as long as the batch took.
+	EndsRest func(elapsed time.Duration, walBytes int64) time.Duration
+
+	endsVersions int
+	sweepRows    int
+	sweepBytes   int64
+	staleMarks   int
 	fillHooks
 }
 
@@ -175,6 +182,9 @@ func newRunner(cfg Config) (*runner, error) {
 	if c == nil {
 		c = clock.Real()
 	}
+	if cfg.EndsRest == nil {
+		cfg.EndsRest = func(elapsed time.Duration, _ int64) time.Duration { return elapsed }
+	}
 	// Zero is the reach's margin of every serving process, the store's 1 s (textVersionsReachMargin,
 	// through store.ComputeTextVersionsReach). The fill reads document versions in the head
 	// schema's form (versions.HeadForm): only a serving process runs it, and a serving process
@@ -185,6 +195,7 @@ func newRunner(cfg Config) (*runner, error) {
 	fill.pause = cfg.Pause
 	// The fill runs the spec vector pass, so it keeps the keys of the issues it writes for it.
 	fill.kept = map[string]struct{}{}
+	fill.maxEndsVersions = cmp.Or(cfg.endsVersions, endsVersions)
 	fill.maxSweepRows = cmp.Or(cfg.sweepRows, sweepRows)
 	fill.maxSweepBytes = cmp.Or(cfg.sweepBytes, sweepBytes)
 	fill.maxStaleMarks = cmp.Or(cfg.staleMarks, sweepStaleMarks)
