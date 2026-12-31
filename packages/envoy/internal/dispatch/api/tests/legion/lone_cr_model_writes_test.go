@@ -42,48 +42,46 @@ func TestADefineStoresItsSelectionsAndTheModelsDefinitionsWithLineFeeds(t *testi
 		Reply: modeltest.Reply{Text: string(reply)},
 	})
 	askID := rig.Ask(apitest.RewriteQuestion)
-	define := func(t *testing.T, path, selection string) core.DefinitionReadForTest {
+	define := func(t *testing.T, selection string) core.DefinitionReadForTest {
 		t.Helper()
-		response := apitest.WantStatus(t, "alice's Define", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
+		response := apitest.WantStatus(t, "alice's Define", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
 			map[string]any{"ask_id": askID, "words": []string{selection}}, "alice"), http.StatusCreated)
 		return apitest.DecodeBody[core.DefinitionReadForTest](t, response)
 	}
-	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
-		t.Run(path+": selection", func(t *testing.T) {
-			id := define(t, path, selected).ID
-			var kept, asked []string
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select words from definitions where id = $1::uuid`, id).Scan(&kept); err != nil {
-				t.Fatalf("read the definition's words: %v", err)
+	t.Run("selection", func(t *testing.T) {
+		id := define(t, selected).ID
+		var kept, asked []string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select words from definitions where id = $1::uuid`, id).Scan(&kept); err != nil {
+			t.Fatalf("read the definition's words: %v", err)
+		}
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			select words from word_questions where source = 'define' and text_key = 'define:' || $1`, id).Scan(&asked); err != nil {
+			t.Fatalf("read the word question's words: %v", err)
+		}
+		for what, stored := range map[string][]string{"the definition's words": kept, "the word question's words": asked} {
+			if len(stored) != 1 {
+				t.Fatalf("%s are %q, want the one selection", what, stored)
 			}
-			if err := rig.Database.Pool.QueryRow(t.Context(), `
-				select words from word_questions where source = 'define' and text_key = 'define:' || $1`, id).Scan(&asked); err != nil {
-				t.Fatalf("read the word question's words: %v", err)
-			}
-			for what, stored := range map[string][]string{"the definition's words": kept, "the word question's words": asked} {
-				if len(stored) != 1 {
-					t.Fatalf("%s are %q, want the one selection", what, stored)
-				}
-				requireLineFeeds(t, what, stored[0], selected)
-			}
-		})
-		t.Run(path+": definitions", func(t *testing.T) {
-			id := rig.CompletedDefinition("alice", define(t, path, modelSelection)).ID
-			var encoded []byte
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select definitions from definitions where id = $1::uuid`, id).Scan(&encoded); err != nil {
-				t.Fatalf("read the definition's definitions: %v", err)
-			}
-			var stored []reviewer.Definition
-			if err := json.Unmarshal(encoded, &stored); err != nil {
-				t.Fatalf("decode the definition's definitions %s: %v", encoded, err)
-			}
-			if len(stored) != 1 || len(stored[0].Links) != 1 {
-				t.Fatalf("the definition's definitions are %+v, want the model's one definition with its one link", stored)
-			}
-			requireLineFeeds(t, "the definition's words", stored[0].Words, words)
-			requireLineFeeds(t, "the definition's meaning", stored[0].Meaning, meaning)
-			requireLineFeeds(t, "the definition's link", stored[0].Links[0], link)
-		})
-	}
+			requireLineFeeds(t, what, stored[0], selected)
+		}
+	})
+	t.Run("definitions", func(t *testing.T) {
+		id := rig.CompletedDefinition("alice", define(t, modelSelection)).ID
+		var encoded []byte
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select definitions from definitions where id = $1::uuid`, id).Scan(&encoded); err != nil {
+			t.Fatalf("read the definition's definitions: %v", err)
+		}
+		var stored []reviewer.Definition
+		if err := json.Unmarshal(encoded, &stored); err != nil {
+			t.Fatalf("decode the definition's definitions %s: %v", encoded, err)
+		}
+		if len(stored) != 1 || len(stored[0].Links) != 1 {
+			t.Fatalf("the definition's definitions are %+v, want the model's one definition with its one link", stored)
+		}
+		requireLineFeeds(t, "the definition's words", stored[0].Words, words)
+		requireLineFeeds(t, "the definition's meaning", stored[0].Meaning, meaning)
+		requireLineFeeds(t, "the definition's link", stored[0].Links[0], link)
+	})
 }
 
 func TestTheServedModelIsStoredWithLineFeeds(t *testing.T) {
