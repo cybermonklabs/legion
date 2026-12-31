@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Scratch runner for way_a.hours: TLC visits every state of each module that a row names. Never merged.
-# Usage: run-hours.sh [hours|tens|all]. "hours" has a clock of whole hours, "tens" one of ten minutes.
+# Usage: run-hours.sh [hours|tens|wide|all]. "hours" has a clock of whole hours, "tens" one of ten minutes.
 # FILE is the model. TOOLS is a directory with bin/quint, jre and home; without it the pinned tools are fetched.
 # ONLY keeps the rows whose module matches it. WORKERS and HEAP go to TLC, LIMIT is each row's limit in seconds.
 # TRACE is how many lines of a red row's order go out. A state takes some 15 lines.
@@ -31,9 +31,18 @@ green tensLate20After NoSilentLoss and GapReachesBack and WellFormed
 red tensLate20After NeverWroteSpared
 red tensLate20Before NoSilentLoss
 red tensLate40After NoSilentLoss'
+WIDE='green wide40Before NoSilentLoss and GapReachesBack and WellFormed
+red wide40Before NeverWroteSpared
+red wide40Before NeverToldByOwnAge
+green wide40BeforeBehind NoSilentLoss and GapReachesBack and WellFormed
+green wide40After NoSilentLoss and GapReachesBack and WellFormed
+red wide40After NeverWroteSpared
+red wide41Before NoSilentLoss
+green wide42After NoSilentLoss and GapReachesBack and WellFormed
+red wide43After NoSilentLoss'
 
 case ${1:-all} in
-  hours) rows=$HOURS ;; tens) rows=$TENS ;; all) rows=$HOURS$'\n'$TENS ;;
+  hours) rows=$HOURS ;; tens) rows=$TENS ;; wide) rows=$WIDE ;; all) rows=$HOURS$'\n'$TENS$'\n'$WIDE ;;
   *) echo "unknown part: $1"; exit 64 ;;
 esac
 here=$(cd -- "$(dirname -- "$0")" && pwd)
