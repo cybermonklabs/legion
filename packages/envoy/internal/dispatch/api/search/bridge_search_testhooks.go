@@ -20,6 +20,8 @@ const SearchIndexCompactionPausedLineForTest = searchIndexCompactionPausedLine
 
 const SearchIndexCompactionReadLineForTest = searchIndexCompactionReadLine
 
+const SearchIndexJoinsInWritesLineForTest = searchIndexJoinsInWritesLine
+
 const SearchIndexStepBusyLineForTest = searchIndexStepBusyLine
 
 const SearchIndexStepCutLineForTest = searchIndexStepCutLine
@@ -34,9 +36,15 @@ const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
 
 var NewSearchIndexCompactionForTest = newSearchIndexCompaction
 
+var NewSearchIndexWriteOutForTest = newSearchIndexWriteOut
+
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
+var RunSearchIndexWriteOutOnForTest = runSearchIndexWriteOutOn
+
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
+
+var SearchIndexWriteOutRunForTest = (*searchIndexWriteOut).run
 
 func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
 	return newSearchItemsPasses(database, clock.Real()).drain(ctx)

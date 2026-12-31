@@ -378,6 +378,22 @@ func assertTableStatsUnchanged(t *testing.T, before, after map[string]int64) {
 	}
 }
 
+// leaveSearchIndexJoinsToSteps sets the option that the first pass of a worker sets once on each keyword
+// index, before a test watches a server for DDL of its release work.
+func leaveSearchIndexJoinsToSteps(t *testing.T, db *store.Store) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	names, err := db.SearchIndexNames(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if err := db.LeaveSearchIndexJoinsToSteps(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 type releaseWrites struct {
 	catalog    []string
 	tableStats map[string]int64
@@ -451,6 +467,7 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	if _, err := db.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatalf("build every partition's graph: %v", err)
 	}
+	leaveSearchIndexJoinsToSteps(t, db)
 	assertNoDDL := installDDLWitness(t, db)
 	before := readReleaseWrites(t, db, false)
 	nameServerConnections(t, env)

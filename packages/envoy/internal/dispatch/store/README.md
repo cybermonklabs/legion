@@ -685,12 +685,19 @@ After changing the parser, configuration or dictionaries, stop every server, dro
 
 **Joins of the bm25 indexes' segments.**
 A write that finds an index's list of new entries full writes them out as a segment (a spill), and pg_textsearch then joins several segments into one.
-By its default, which these indexes keep, the write that spills makes that join itself.
+By its default the write that spills makes that join itself.
 The write holds the search items lock meanwhile, so nothing else is written to `search_items` until the join ends, and the role's default `statement_timeout` ends a long join unfinished.
 
 The job `search index compaction` (`api.RunSearchIndexCompaction`), in the processes whose roles include `worker`, makes joins in transactions of their own (`store.CompactSearchIndex`).
-A write that spills while a step of the job runs or waits on that index passes over its own join.
-So the job makes joins inside writes rarer, and does not end them: a write can still spill and join before a step is there.
+As it counts an index's segments, the job sets the index's option `compaction` to `manual` (`store.LeaveSearchIndexJoinsToSteps`), and a write-out sets it before it writes.
+From then on no save, no write-out and no `VACUUM` joins that index, and only the job's steps do.
+An index that the builder or a restore makes later joins in its writes until the job counts again: about five seconds later, or after the steps that run then.
+The option stands only on a database where a `worker` process runs: with no `worker` for long, the segments gather and each search reads more of them.
+The change of the option waits half a second for another change of the index's options or a `REINDEX CONCURRENTLY`, and the next pass tries again.
+The index builder passes over the option, so it builds no index again for it.
+**The builder of a release before `legion-envoy-v74.1.0` does not, and builds all nine indexes again at each start.**
+So run `legion-envoy-v74.1.0` or later on every server before the first server that sets the option starts.
+Before a rollback to an earlier release, stop the `worker` processes and run `alter index <name> reset (compaction)` for each of the nine.
 
 Each process reads every few seconds how many segments each index has.
 After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
@@ -705,7 +712,7 @@ A step of more than five seconds logs `dispatch: joined segments of a search ind
 A step that is cut off logs a warning, and its join starts again from the beginning.
 After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
 A step that gives up on a lock before it joins anything logs an INFO line, and a later poll tries again.
-Where an index's segments cannot be counted, or its question or its step fails otherwise, an ERROR line names the index, and the process goes on with the other indexes.
+Where an index's segments cannot be counted, or its option, its question or its step fails otherwise, an ERROR line names the index, and the process goes on with the other indexes.
 It leaves the failed index alone for a minute and takes it up again at its next read of the counts, also while other indexes still have segments to join.
 
 PostgreSQL ends an automatic `VACUUM` or `ANALYZE` that blocks another session for longer than `deadlock_timeout` (1 second by default), unless it prevents a transaction ID wraparound, and the next one starts from the beginning.
@@ -742,15 +749,19 @@ Where a key fill moves rows, the trigger moves the sequence `search_items_moved`
 Until then, about five seconds, the one keyword list can score such a row up to one ninth too low.
 A write-out writes the rows of an open transaction too, so the pass need not wait for the fill's commit (`TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass`).
 
-The job `search index compaction` writes every bm25 index of `search_items` out and then clears the notes (`store.WriteOutSearchIndexes`).
-It does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on, also between two steps of its joins.
+The job `search index write-out` (`api.RunSearchIndexWriteOut`), in the processes whose roles include `worker`, writes every bm25 index of `search_items` out and then clears the notes (`store.WriteOutSearchIndexes`).
+It does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on.
+It runs beside the steps of the joins and does not wait for them: a step takes up to 4 minutes, and the notes of all saves would gather meanwhile.
+A step holds back no note while it joins, because it takes its transaction ID only as it publishes the join; the notes of saves made after that stay until the step has committed.
+Each index is written out in a transaction of its own, which holds the lease `search-index-write-out` and has the `application_name` `dispatch-search-index-write-out`.
+Add nothing to that transaction that writes a row, for the same reason as in a step's.
 A note can be cleared once every transaction as old as its save has ended, so one transaction that stays open keeps the notes of all later saves, and searches score more rows by their text.
 A write-out that fails on one index goes on with the others.
 Where an index of the texts fails, every note stays, and the job logs `dispatch: writing the search indexes out failed; a later poll tries again`.
 Where only an index of the names fails, the notes are cleared all the same, since none stands for a name, and each write-out logs `dispatch: writing a search index of the names out failed; the next write-out tries again` with the index.
 The index builder writes a new bm25 index out before it goes on, because a concurrent build puts rows into its memory whose notes can be gone.
 Where that write-out fails, or where a build outlives the process that began it, nobody writes the new index out, and until the next write-out the one keyword list can score rows of that index too low: the write-out comes within ten minutes of the next save.
-On a database without the table, as the down file leaves it, the job writes nothing out and goes on with its joins.
+On a database without the table, as the down file leaves it, the job writes nothing out, and the joins go on.
 
 While no worker runs, nobody clears a note, and each search of the one keyword list scores every noted row by its text.
 It misses no row for that and gives no wrong score, but it gets slower with each save.
