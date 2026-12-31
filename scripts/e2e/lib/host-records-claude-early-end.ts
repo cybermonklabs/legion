@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inConversation } from "./host-records-claude-cut-off";
 import { handled, restart, tag } from "./host-records-claude-handled";
@@ -3627,6 +3627,167 @@ async function endedWithoutAServer(scenarios: Scenarios, dir: string): Promise<v
   assert(seen.goneAfterMs! < 15_000, `The session ends late without its server: ${JSON.stringify(seen)}`);
 }
 
+type Standing = { sessionId: string | null; listens: string[]; connected: string[] };
+
+/** The session that Claude Code named to a server of the plugin, and that server's sockets for the plugin's part inside Claude Code. */
+function serverStanding(pid: number): Standing | null {
+  try {
+    const sessionId =
+      readFileSync(`/proc/${pid}/environ`, "utf8")
+        .split("\0")
+        .find((each) => each.startsWith("CLAUDE_CODE_SESSION_ID="))
+        ?.slice("CLAUDE_CODE_SESSION_ID=".length) ?? null;
+    const inodes = new Set(
+      readdirSync(`/proc/${pid}/fd`).flatMap((fd) => {
+        try {
+          return /^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1] ?? [];
+        } catch {
+          return [];
+        }
+      })
+    );
+    const own = readFileSync("/proc/net/unix", "utf8")
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/))
+      .filter((parts) => inodes.has(parts[6] ?? "") && /\/ce-[0-9a-f]+\.sock$/.test(parts[7] ?? ""));
+    const names = (of: string[][]): string[] => [...new Set(of.map((parts) => parts[7]!.split("/").at(-1)!))];
+    return {
+      sessionId,
+      listens: names(own.filter((parts) => parts[3] === "00010000")),
+      connected: names(own.filter((parts) => parts[5] === "03")),
+    };
+  } catch (error) {
+    if (["ENOENT", "ESRCH", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+    throw error;
+  }
+}
+const serverStandings = (host: Host): Standing[] => serversOf(host).flatMap(({ pid }) => serverStanding(pid) ?? []);
+
+/**
+ * The person types `/clear`, and later the plugin's server dies. They start it again from `/mcp`, so Claude Code itself starts the new
+ * server. The part of the plugin inside Claude Code has lived on since before the `/clear`. A message that comes while no server runs and
+ * one that comes after it reach the agent once.
+ */
+async function serverAwayAfterAClear(scenarios: Scenarios, dir: string, awayMs: number): Promise<void> {
+  const { model, relay, rig } = scenarios;
+  const host = scenarios.host(join(dir, `away-for-${awayMs / 1_000}-seconds`), true);
+  host.pluginData = PLUGIN_DIR_DATA;
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const first = serverStandings(host);
+  const next = await sessionAfterClear(scenarios, host);
+  await orRefuse("The session after the /clear stays busy", async () => !(await isBusy(host)));
+  const asked = model.requests.length;
+  const hasIt = (which: string): boolean => {
+    const { itself, quotes } = whatTheAgentHad(scenarios, which, asked);
+    return itself + quotes > 0;
+  };
+  const words = { before: tag("before-the-server-dies"), meanwhile: tag("while-no-server-runs"), after: tag("after-it") };
+  type Name = keyof typeof words;
+  const ids: Partial<Record<Name, string>> = {};
+  const notSent: Partial<Record<Name, string>> = {};
+  const isTaken = async (name: Name): Promise<boolean> => {
+    await relay
+      .post(relay.rig.dispatch, `/api/v1/agents/${next.id}/messages`, { body: words[name], delivery: "steer" }, true)
+      .then(
+        ({ id }) => (ids[name] = id),
+        (error: unknown) => (notSent[name] = String(error).slice(0, 300))
+      );
+    return ids[name] !== undefined;
+  };
+  const cameAfterMs: Json = {};
+  const comes = async (name: Name, since: number): Promise<void> => {
+    cameAfterMs[name] = (await soon(() => hasIt(words[name]), COMES_AGAIN_MS)) ? Date.now() - since : null;
+  };
+  const isTakenBefore = await soon(() => isTaken("before"), COMES_WITHIN_MS);
+  if (isTakenBefore) await comes("before", Date.now());
+  await orRefuse("The session after the /clear stays busy", async () => !(await isBusy(host)));
+  const afterTheClear = serverStandings(host);
+  await killServers(host);
+  const killedAt = Date.now();
+  await isTaken("meanwhile");
+  await Bun.sleep(Math.max(0, killedAt + awayMs - Date.now()));
+  const cameByItself = serversOf(host).length > 0;
+  if (!cameByItself) {
+    await host.press("-l", "/mcp reconnect all");
+    await Bun.sleep(1_000);
+    await host.press("Enter");
+    await soon(() => serversOf(host).length > 0, HEARS_MS);
+  }
+  const backAt = Date.now();
+  const isStarted = serversOf(host).length > 0;
+  await Bun.sleep(SETTLE_MS);
+  const second = serverStandings(host);
+  await host.capture("the-server-is-back");
+  // The session can take mail again only once the plugin's two parts have met.
+  const takesMailAfterMs = (await soon(() => isTaken("after"), COMES_WITHIN_MS)) ? Date.now() - backAt : null;
+  const sentAt = Date.now();
+  await Promise.all([
+    ...(ids.meanwhile === undefined ? [] : [comes("meanwhile", backAt)]),
+    ...(ids.after === undefined ? [] : [comes("after", sentAt)]),
+  ]);
+  await Bun.sleep(QUIET_MS);
+  await host.capture("after-the-last-message");
+  const atTheEnd = serverStandings(host);
+  const registered = async (session: string): Promise<Json | null> => {
+    const answer = await fetch(`${rig.listener}/v1/registry/${session}`, { signal: AbortSignal.timeout(10_000) });
+    return answer.ok ? ((await answer.json()) as Json) : null;
+  };
+  const look = async (): Promise<Json> => {
+    const seen: Json = {};
+    for (const name of Object.keys(ids) as Name[])
+      seen[name] = {
+        isRead: hasIt(words[name]),
+        most: whatTheAgentHad(scenarios, words[name], asked),
+        ...(await toldAtTheEnd(scenarios, ids[name]!)),
+      };
+    return seen;
+  };
+  const inTheSession = await look();
+  const seen: Json = {
+    awayMs: backAt - killedAt,
+    cameByItself,
+    isStarted,
+    sessions: { before: host.id, next: next.id },
+    servers: { first, afterTheClear, second, atTheEnd },
+    registry: { before: await registered(host.id), next: await registered(next.id) },
+    notSent,
+    takesMailAfterMs,
+    cameAfterMs,
+    inTheSession,
+  };
+  const evidence = join(dir, "server-away-after-a-clear.jsonl");
+  record(evidence, { at: Date.now(), words, ...seen });
+  await host.kill();
+  await next.start(true);
+  await soon(() => (Object.keys(ids) as Name[]).every((name) => hasIt(words[name])), HEARS_MS);
+  await goOn(scenarios, next, "after-the-restart");
+  await Bun.sleep(QUIET_MS);
+  seen.afterARestart = await look();
+  record(evidence, { at: Date.now(), words, ...seen });
+  await next.capture("final");
+  const { registry: _, ...rest } = seen;
+  const said = JSON.stringify(rest);
+  assert(isStarted && second.length > 0 && atTheEnd.length > 0, `The session has no server again: ${said}`);
+  assert(isTakenBefore && cameAfterMs.before !== null, `The session after a /clear gets no message: ${said}`);
+  assert(ids.after !== undefined, `The session takes no message after its server is back: ${said}`);
+  assert(inTheSession.after.isRead, `A message does not reach the session whose server is back: ${said}`);
+  if (ids.meanwhile !== undefined)
+    assert(
+      inTheSession.meanwhile.isRead || inTheSession.meanwhile.told.length > 0,
+      `The person hears nothing of the message that came while no server ran: ${said}`
+    );
+  for (const at of [inTheSession, seen.afterARestart])
+    for (const [name, each] of Object.entries(at) as [string, Json][])
+      assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent reads "${name}" twice: ${said}`);
+  for (const [name, ms] of Object.entries(cameAfterMs))
+    assert(ms !== null && ms <= COMES_WITHIN_MS, `"${name}" took too long once the server was back: ${said}`);
+  if (first.length === 0 || first.some(({ sessionId, listens }) => sessionId === null || listens.length === 0))
+    throw new Refusal(`The row cannot read a server's session and socket: ${said}`);
+  if (cameByItself) throw new Refusal(`Claude Code started the server by itself: ${said}`);
+  if (ids.meanwhile === undefined) throw new Refusal(`Dispatch took no message while no server ran: ${said}`);
+}
+
 function onlyInATerminal(isTerminal: boolean): void {
   assert(isTerminal, "Only a terminal has an Esc and a /resume");
 }
@@ -3883,6 +4044,18 @@ export async function claudeUnsavedLine(
       () => serverCameBackLate(scenarios, dir),
       () => endedWithoutAServer(scenarios, dir),
     ],
+    1
+  );
+}
+
+export async function claudeServerAwayAfterAClear(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    [10_000, FIRST_SEARCH_MS].map((awayMs) => () => serverAwayAfterAClear(scenarios, dir, awayMs)),
     1
   );
 }

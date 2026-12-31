@@ -92,6 +92,7 @@ import {
   claudeEscapedBeforeASwitch,
   claudeSideQuestionUnanswered,
   claudeStepsFail,
+  claudeServerAwayAfterAClear,
   claudeUnsavedLine,
   claudeWaitsBehindALine,
 } from "./host-records-claude-early-end";
@@ -1082,6 +1083,7 @@ export class Scenarios {
       "late-cards": claudeLateCards,
       "late-quote": claudeLateQuote,
       "unsaved-line": claudeUnsavedLine,
+      "server-away-after-a-clear": claudeServerAwayAfterAClear,
       "beside-a-background-agent": claudeBesideABackgroundAgent,
       "carried-then-compacted": claudeCarriedThenCompacted,
       "card-before-the-step": claudeCardBeforeTheStep,
