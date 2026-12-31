@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "membershipmeasure_test",
+    size = "enormous",
+    timeout = "eternal",
+    srcs = [
+        "message_measure_test.go",
+        "testmain_test.go",
+    ],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
