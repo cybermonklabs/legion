@@ -109,6 +109,32 @@ func LockWaiters(ctx context.Context, holder pgx.Tx) (int, error) {
 	return count, nil
 }
 
+// sessionApplication is a backend's application_name without the process identity a store's
+// sessions end it with (store.SessionName), which is the whole name when the name was empty.
+const sessionApplication = `regexp_replace(activity.application_name, '(^| )[0-9a-f-]{36}$', '')`
+
+// cutSession holds for a name that store.SessionName cut at its start so that the process identity
+// fits in PostgreSQL's limit: the name, identity included, fills that limit.
+const cutSession = `activity.application_name ~ ' [0-9a-f-]{36}$'
+	and octet_length(activity.application_name) = current_setting('max_identifier_length')::int`
+
+// ofApplications holds for a backend whose name, without a process identity, is a named
+// application, or that application and a slash before a separate pool's name. Of a name that
+// store.SessionName cut (cutSession), it holds when what is left is the end of the application, or
+// the end of the application and the slash before a pool's name.
+const ofApplications = `exists (
+	select 1 from unnest($1::text[]) as named(application),
+		lateral (select ` + sessionApplication + ` as name) session
+	where session.name = named.application or starts_with(session.name, named.application || '/')
+		or (` + cutSession + `
+			and (right(named.application, length(session.name)) = session.name
+				or (strpos(session.name, '/') > 0
+					and right(named.application || '/', strpos(session.name, '/')) = left(session.name, strpos(session.name, '/'))))))`
+
+// LockWaitersFrom counts the backends queued behind holder's lock whose application_name, without
+// a process identity (store.SessionName), is application or one of more, or starts with one of
+// them and a slash, as the separate pools of a store opened under that name call themselves; a
+// name that store.SessionName cut at its start counts when what is left ends it (ofApplications).
 func LockWaitersFrom(ctx context.Context, holder pgx.Tx, application string, more ...string) (int, error) {
 	if _, err := holder.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
 		return 0, fmt.Errorf("clear the transaction's snapshot of pg_stat_activity: %w", err)
@@ -116,7 +142,7 @@ func LockWaitersFrom(ctx context.Context, holder pgx.Tx, application string, mor
 	var count int
 	if err := holder.QueryRow(ctx, waitingBehindHolder+`
 		select count(*) from waiting join pg_stat_activity activity using (pid)
-		where regexp_replace(activity.application_name, ' [0-9a-f-]{36}$', '') = any($1)`, append([]string{application}, more...)).Scan(&count); err != nil {
+		where `+ofApplications, append([]string{application}, more...)).Scan(&count); err != nil {
 		return 0, fmt.Errorf("inspect database locks: %w", err)
 	}
 	return count, nil
@@ -287,6 +313,10 @@ func readStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, sta
 	}
 }
 
+// SessionsBehind is the backends of application running statement that queue behind holder's
+// lock, each named application or application and a slash before a separate pool's name, with or
+// without a process identity after it (store.SessionName), or the end of such a name that
+// store.SessionName cut at its start (ofApplications).
 func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) ([]uint32, error) {
 	_, queued, err := sessionsBehind(ctx, database, holder, application, statement)
 	return queued, err
@@ -294,10 +324,9 @@ func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 
 func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) (candidates, queued []uint32, err error) {
 	rows, err := database.Pool.Query(ctx, `
-		select pid from pg_stat_activity
-		where datname = current_database() and query = $2
-		  and regexp_replace(application_name, ' [0-9a-f-]{36}$', '') = $1
-	`, application, statement)
+		select pid from pg_stat_activity activity
+		where datname = current_database() and query = $2 and `+ofApplications+`
+	`, []string{application}, statement)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
 	}
@@ -312,6 +341,9 @@ func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 	return candidates, queued, nil
 }
 
+// WaitForSessionBehind waits for a backend of application running statement, matched as
+// SessionsBehind matches it, to queue behind holder's lock, and answers the first such backend
+// outside except.
 func WaitForSessionBehind(t testing.TB, database *store.Store, holder pgx.Tx, application, statement string, except ...uint32) uint32 {
 	t.Helper()
 	ctx := context.Background()
