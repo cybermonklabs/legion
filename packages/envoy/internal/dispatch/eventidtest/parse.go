@@ -139,7 +139,7 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 
 // walkSQLValue hands each node of a parse tree to visitNode, a parent before what it holds.
 func (w *sqlWalker) walkSQLValue(tree json.RawMessage) error {
-	nodes, err := treeNodes(tree, nil)
+	nodes, err := treeNodes(tree)
 	if err != nil {
 		return fmt.Errorf("decode PostgreSQL parse tree: %w", err)
 	}
@@ -156,11 +156,7 @@ type treeNode struct {
 	body json.RawMessage
 }
 
-// treeNodes lists each member of every object in tree, a parent before what it holds, with the
-// bytes of its value, reading tree once. A member whose name opaque answers true for is listed, and
-// nothing inside its value is. Each body's capacity ends with the body, so a caller that appends
-// to one leaves the bodies after it as they were.
-func treeNodes(tree json.RawMessage, opaque func(kind string) bool) ([]treeNode, error) {
+func treeNodes(tree json.RawMessage) ([]treeNode, error) {
 	decoder := jsontext.NewDecoder(bytes.NewBuffer(tree),
 		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	var nodes []treeNode
@@ -187,16 +183,10 @@ func treeNodes(tree json.RawMessage, opaque func(kind string) bool) ([]treeNode,
 			at := len(nodes)
 			nodes = append(nodes, treeNode{kind: name.String()})
 			start := decoder.InputOffset()
-			if opaque != nil && opaque(nodes[at].kind) {
-				err = decoder.SkipValue()
-			} else {
-				err = read()
-			}
-			if err != nil {
+			if err := read(); err != nil {
 				return err
 			}
-			body := bytes.TrimLeft(tree[start:decoder.InputOffset()], ": \t\r\n")
-			nodes[at].body = body[:len(body):len(body)]
+			nodes[at].body = bytes.TrimLeft(tree[start:decoder.InputOffset()], ": \t\r\n")
 		}
 		_, err := decoder.ReadToken()
 		return err
@@ -651,35 +641,34 @@ func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
 	return pgquery.Scan(input)
 }
 
-// walkPLValue hands each node of a PL/pgSQL parse tree that plReader names a reader for to that
-// reader, and reads tree once. What such a node holds is its reader's to read.
-func (w *sqlWalker) walkPLValue(tree json.RawMessage) error {
-	nodes, err := treeNodes(tree, func(kind string) bool { return w.plReader(kind) != nil })
-	if err != nil {
-		return fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
-	}
-	for _, node := range nodes {
-		if read := w.plReader(node.kind); read != nil {
-			if err := read(node.body); err != nil {
+func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
+	if object, ok := objectFields(raw); ok {
+		for kind, body := range object {
+			var err error
+			switch kind {
+			case "PLpgSQL_stmt_dynexecute":
+				err = w.readDynamicField(body, "query", true)
+			case "PLpgSQL_stmt_dynfors":
+				err = w.readDynamicField(body, "query", false)
+			case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
+				err = w.readDynamicField(body, "dynquery", false)
+			case "PLpgSQL_expr":
+				err = w.readPLExpression(body)
+			default:
+				err = w.walkPLValue(body)
+			}
+			if err != nil {
 				return err
 			}
 		}
+		return nil
 	}
-	return nil
-}
-
-// plReader answers the reader of a PL/pgSQL node of kind that reads its own fields, or nil for a
-// node whose fields walkPLValue looks into.
-func (w *sqlWalker) plReader(kind string) func(json.RawMessage) error {
-	switch kind {
-	case "PLpgSQL_stmt_dynexecute":
-		return func(body json.RawMessage) error { return w.readDynamicField(body, "query", true) }
-	case "PLpgSQL_stmt_dynfors":
-		return func(body json.RawMessage) error { return w.readDynamicField(body, "query", false) }
-	case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
-		return func(body json.RawMessage) error { return w.readDynamicField(body, "dynquery", false) }
-	case "PLpgSQL_expr":
-		return w.readPLExpression
+	if list, ok := rawList(raw); ok {
+		for _, value := range list {
+			if err := w.walkPLValue(value); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
