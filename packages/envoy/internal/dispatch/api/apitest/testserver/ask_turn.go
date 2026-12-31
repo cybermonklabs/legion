@@ -5,6 +5,7 @@ package testserver
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -40,7 +41,9 @@ func OneConnectionServerOn(t *testing.T, deps core.Deps, config *pgxpool.Config)
 	callDeps.Store = callStore
 	callDeps.Notices = nil
 	mux := http.NewServeMux()
+	start := time.Now()
 	served := api.RegisterForTest(mux, t.Context(), callDeps)
+	t.Logf("issue-key connection profile: register routes %s", time.Since(start))
 	testcleanup.Add(t, api.ServerBackgroundForTest(served).Wait)
 	return served, mux, pid
 }

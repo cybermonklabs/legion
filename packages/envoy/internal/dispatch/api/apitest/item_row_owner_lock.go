@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -144,6 +145,7 @@ func OneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, u
 	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0
+	start := time.Now()
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open the call's one-connection pool: %v", err)
@@ -153,11 +155,14 @@ func OneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, u
 		testwait.Returns(t, "every connection of the call's one-connection pool to come back, so the pool closes",
 			callStore.Pool.Close)
 	})
+	t.Logf("issue-key connection profile: configure pool %s", time.Since(start))
+	start = time.Now()
 	conn, err := callStore.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("acquire the call's connection: %v", err)
 	}
 	pid := conn.Conn().PgConn().PID()
 	conn.Release()
+	t.Logf("issue-key connection profile: first backend %s", time.Since(start))
 	return callStore, pid
 }
