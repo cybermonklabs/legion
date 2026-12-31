@@ -275,6 +275,10 @@ def related_targets(changed, definitions, script_tests):
             targets[package] = RELATED_TESTS[package]
     if any(name == BROKER_REFERENCE_SOURCES or name.startswith(BROKER_REFERENCE_SOURCES + '/') for name in changed):
         targets[BROKER_REFERENCE_PACKAGE] = RELATED_TESTS[BROKER_REFERENCE_PACKAGE]
+    return labels_in(targets, definitions)
+
+
+def labels_in(targets, definitions):
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -430,6 +434,11 @@ def workspace_changed(base, head):
                     'packages/daemon/docker/worker.Dockerfile'))
 
 
+def macros_changed(base, head):
+    return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
+                    ':(glob)**/*.bzl'))
+
+
 def gazelle_changed(base, head):
     diff = ('--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     if git('diff', '--name-only', *diff, *GAZELLE_INPUTS):
@@ -461,20 +470,26 @@ def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
      script_tests) = changed_inputs(base, head)
-    related, previous = set(), set()
+    related, previous, guarded = set(), set(), set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
         changed = before | packages
         related = related_targets(changed, new_tree, script_tests)
-        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), extra_tests)
+        compared = related_targets(changed, old_tree, script_tests)
+        if macros_changed(base, head):
+            compared |= labels_in(RELATED_TESTS, old_tree)
+            guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
+                       if label[2:].partition(':')[0] not in packages}
+        previous = base_tests(base, before, compared, extra_tests)
     if workspace_changed(base, head):
         extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
-    labels = query_labels(packages, mode, related=related, extra_tests=extra_tests)
+    labels = query_labels(packages, mode, related=related | guarded, extra_tests=extra_tests)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
+        labels.difference_update(guarded)
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
         listed = required.intersection(quarantined(base, head)).difference(KNOWN_FAILURES)

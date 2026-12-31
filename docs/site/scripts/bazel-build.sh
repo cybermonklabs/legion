@@ -4,11 +4,18 @@ set -euo pipefail
 keep() {
   local status=$? out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR} path
   local paths=(docs/site/media/.work/harness docs/site/media/.work/failed-shots)
-  local outputs=(docs/site/dist docs/site/public/media/dispatch docs/site/public/media/legion docs/site/media/.work/time-elements)
+  local outputs=(docs/site/dist docs/site/media/.work/time-elements)
+  local shots=(docs/site/public/media/dispatch docs/site/public/media/legion)
   if ((status == 0)); then
     for path in "${outputs[@]}"; do
       if [[ ! -d $path ]]; then
         printf 'bazel-build.sh: missing output %s\n' "$path" >&2
+        status=1
+      fi
+    done
+    for path in "${shots[@]}"; do
+      if [[ ! -d $path || -z $(find "$path" -type f -name '*.png' -print -quit) ]]; then
+        printf 'bazel-build.sh: no screenshot in %s\n' "$path" >&2
         status=1
       fi
     done
