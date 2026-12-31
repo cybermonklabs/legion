@@ -13,6 +13,7 @@ import {
   failureNoticeFields,
   type LedgerChange,
   type LedgerSnapshot,
+  type LedgerState,
   LedgerStateSchema,
   releasedOnResume,
 } from "../delivery-ledger";
@@ -228,6 +229,24 @@ describe("the topics the ledger persists", () => {
 
     expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT, ISSUE] });
     expect(host.writes.at(-1)?.snapshot().state).toEqual({ topics: [AGENT, ISSUE] });
+  });
+
+  test("are written again where the host saved another list, until it saves them as they are", async () => {
+    const saves: LedgerState[] = [{ topics: [AGENT], unfollowed: [ISSUE] }];
+    const lists: LedgerChange["state"][] = [];
+    const own = createDeliveryLedger({
+      host: {
+        ...host,
+        followedSubjects: () => [AGENT, ISSUE],
+        write: async ({ state }) => {
+          lists.push(state);
+          return saves.shift();
+        },
+      },
+    });
+    for (let list = 0; list < 3; list += 1) await own.followedChanged();
+
+    expect(lists).toEqual([{ topics: [AGENT, ISSUE] }, { topics: [AGENT, ISSUE] }]);
   });
 
   test("are not written once a restore has moved the ledger to another session's record", async () => {

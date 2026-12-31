@@ -147,7 +147,7 @@ func TestAQuestionThatTheDiskDidNotTakeIsSavedWithTheNextChange(t *testing.T) {
 			r.must(r.SetLaunch(launch(1)))
 			turn := r.begin("")
 			create := r.disk.create
-			r.disk.create = func(string) (*os.File, error) { return nil, errors.New("the disk is full") }
+			r.disk.create = func(*os.File) (*os.File, error) { return nil, errors.New("the disk is full") }
 			if err := r.SetWantsTask(); err == nil {
 				t.Fatal("the disk took the question, so this test shows nothing")
 			}

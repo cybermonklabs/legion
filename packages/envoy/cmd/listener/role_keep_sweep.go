@@ -351,7 +351,7 @@ func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		return nil
 	}
 	guard.letGo()
-	reportKeptRoleDrain(cfg, role, err)
+	endKeptRoleDrain(cfg, role, err)
 	return waiting
 }
 
