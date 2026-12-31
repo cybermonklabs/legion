@@ -91,6 +91,18 @@ func (w *window) tiesAtBest(x completionIndex, q int) bool {
 	return !slices.ContainsFunc(w.sources[q].judged, issue) && !slices.ContainsFunc(x.lenders[q], issue)
 }
 
+func (w *window) mayTie(x completionIndex, i, q int) bool {
+	ranks := func(j int) []int { return slices.Concat([]int{j}, w.sources[j].holds, x.lenders[j]) }
+	for _, a := range ranks(i) {
+		for _, b := range ranks(q) {
+			if CompareRank(w.prs[a].Rank, w.prs[b].Rank) == Equal {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (w *window) unstable(i int) bool {
 	return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" || QueuePlaceUnread(w.prs[i]) ||
 		w.botUnread(i) != "" || w.priority[i] == rankCarryUnread || w.stackFact(i)
@@ -125,10 +137,9 @@ func (w *window) completionIndex() completionIndex {
 			x.viable[i] = true
 		}
 		counted := false
-		if (w.subject(i) || p.Draft && x.viable[i]) && !w.queued(i) && !w.recorded(p.Number) {
-			x.firstSeats[i] = slices.ContainsFunc(w.atHead[p.Head], func(j int) bool {
-				return w.onItsWayIn(j) || w.subject(j) && (w.queued(j) || w.keptAsRecorded(j))
-			})
+		atQueuedHead := p.Draft && p.stateUnread() && slices.ContainsFunc(w.atHead[p.Head], func(j int) bool { return w.subject(j) && w.queued(j) })
+		if (w.subject(i) || p.Draft && (x.viable[i] || atQueuedHead)) && !w.queued(i) && !w.recorded(p.Number) {
+			x.firstSeats[i] = w.placesFirst(p.Head)
 			if x.viable[i] || x.firstSeats[i] {
 				places++
 				counted = true
@@ -184,7 +195,8 @@ func (w *window) completionIndex() completionIndex {
 				if !w.holder(q) && !w.runningHolder(q) && !w.holderUnread(q) && !w.inFlight(q) && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
 					continue
 				}
-				if !stacksMove && !w.queueEntry(q) && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q]) {
+				if !stacksMove && !w.queueEntry(q) && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q]) &&
+					(w.s.QueueCap == 0 || !w.placesFirst(p.Head)) {
 					continue
 				}
 				key := ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[layer].Head, Protected: p.Head}
@@ -204,16 +216,29 @@ type peerQuestion struct {
 	q   int
 }
 
-// couldRankAbove is whether q could rank above i's run once the facts that are unread now are
-// read. The run is always judged at the rank of one of its own layers, whatever ranks upper layers
-// lend it beside that one (layerRanks), and q ranks by itself or by a pull request stacked on it.
-// Where none of those counts against any layer of the run, no reading lets q hold i by rank. Only a
-// stack fact changes which pull requests stand on which.
+// couldRankAbove is whether q could rank above i's run, or above another pull request at the head
+// of one of the run's layers, which holds the run where it is held, once the facts that are unread
+// now are read. Each of those is judged at the rank of one of the layers of its own run, whatever
+// ranks upper layers lend it beside that one (layerRanks), and q ranks by itself or by a pull
+// request stacked on it. Where none of those counts against any of those layers, no reading lets q
+// hold i by rank. Only a stack fact changes which pull requests stand on which.
 func (w *window) couldRankAbove(i, q int, stackedOnQ []int) bool {
-	countsAgainstALayer := func(source int) bool {
-		return slices.ContainsFunc(w.chain[i], func(layer int) bool { return counts(w.prs[source].Rank, w.prs[layer].Rank) })
+	countsAgainstTheRun := func(source int) bool {
+		against := func(j int) bool { return counts(w.prs[source].Rank, w.prs[j].Rank) }
+		return slices.ContainsFunc(w.chain[i], func(layer int) bool {
+			head := w.prs[layer].Head
+			return against(layer) || head != "" && slices.ContainsFunc(w.atHead[head], func(j int) bool {
+				return against(j) || slices.ContainsFunc(w.chain[j], against)
+			})
+		})
 	}
-	return countsAgainstALayer(q) || slices.ContainsFunc(stackedOnQ, countsAgainstALayer)
+	return countsAgainstTheRun(q) || slices.ContainsFunc(stackedOnQ, countsAgainstTheRun)
+}
+
+func (w *window) placesFirst(head string) bool {
+	return slices.ContainsFunc(w.atHead[head], func(j int) bool {
+		return w.onItsWayIn(j) || w.subject(j) && (w.queued(j) || w.keptAsRecorded(j))
+	})
 }
 
 func (w *window) capContends(x completionIndex, members []int, contender int) bool {
@@ -333,7 +358,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	for _, i := range members {
 		addRun(i)
 	}
-	group := !trackQueueWait && x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })
+	group := places && !trackQueueWait && x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })
 	if places && w.s.QueueCap > 0 {
 		if len(members) > 1 {
 			for _, i := range members {
@@ -344,7 +369,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		}
 		if x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] || x.firstSeats[i] }) {
 			for i := range w.prs {
-				if !slices.Contains(members, i) && !w.recorded(w.prs[i].Number) && !(group && slices.Contains(x.unplaced, i)) {
+				if !slices.Contains(members, i) && !w.recorded(w.prs[i].Number) && !((group || trackQueueWait) && slices.Contains(x.unplaced, i)) {
 					if p := &w.prs[i]; w.subject(i) && w.onItsWayIn(i) && !w.strictQueueUnread[i] && w.queueFact(i) {
 						add(replayKey{kind: replayEntry, name: queueFactName(p.Number)}, p.UnreadCauses[UnreadQueue], i)
 					} else {
@@ -356,8 +381,12 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	}
 	if places && (trackQueueWait || x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })) {
 		for i, viable := range x.viable {
-			if viable && !slices.Contains(members, i) && (trackQueueWait || w.capContends(x, members, i)) {
+			switch {
+			case slices.Contains(members, i):
+			case viable && (trackQueueWait || w.capContends(x, members, i)):
 				addRun(i)
+			case !viable && x.firstSeats[i] && w.prs[i].Draft:
+				addPR(i)
 			}
 		}
 	}
@@ -395,7 +424,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		}
 		for _, i := range f.members {
 			for q, viable := range x.viable {
-				if viable && q != i && CompareRank(w.prs[i].Rank, w.prs[q].Rank) == Equal {
+				if viable && q != i && w.mayTie(x, i, q) {
 					at := w.readiness[q].Since
 					if !at.IsZero() {
 						f.times = append(f.times, at.Add(-time.Nanosecond), at, at.Add(time.Nanosecond))
