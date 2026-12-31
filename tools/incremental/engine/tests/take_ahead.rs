@@ -59,7 +59,7 @@ fn a_file_that_can_not_be_read_fails_its_own_unit_alone_in_todays_words() {
     of_these(&scratch, &["a.bin", "b.bin", "c.bin"]);
     let ends = scratch.drive(&mut plugin);
     assert!(fs::read(scratch.path("b.bin")).is_err(), "the control: b.bin can be read, so nothing here can fail");
-    assert_eq!(of_these(&scratch, &["a.bin", "b.bin", "c.bin"]), [1, 1, 1], "each was read once, ahead");
+    let reads = of_these(&scratch, &["a.bin", "b.bin", "c.bin"]);
     assert!(matches!(ends["a"], End::Ran(Why::NoRecord, _)), "{ends:?}");
     assert!(matches!(ends["c"], End::Ran(Why::NoRecord, _)), "{ends:?}");
     assert_eq!(scratch_files(&scratch), Vec::<String>::new(), "a copy was left in scratch/");
@@ -72,8 +72,11 @@ fn a_file_that_can_not_be_read_fails_its_own_unit_alone_in_todays_words() {
         with_path(done(name, Vec::new()), "out", "b.bin")
     };
     let mut one = Closures::new(vec![unit("b")], |_, asked| yes(asked), run);
+    of_these(&alone, &["b.bin"]);
     let today = alone.drive(&mut one);
     assert_eq!(failure(&scratch, &ends["b"]), failure(&alone, &today["b"]));
+    // b.bin's second look is that of the failure's words, which name the part that can't be read.
+    assert_eq!(reads, [1, of_these(&alone, &["b.bin"])[0], 1], "a file was read more often than at its keep alone");
     let again = scratch.drive(&mut plugin);
     assert_eq!((&again["a"], &again["c"]), (&KEPT, &KEPT), "{again:?}");
 }
