@@ -591,9 +591,9 @@ func TestRelatedTermsCountAMovedPostOnce(t *testing.T) {
 	picks := func() [3]core.RelatedTermsForTest {
 		t.Helper()
 		return [3]core.RelatedTermsForTest{
-			pickIn(t, srv, "MOVED", text, core.RelatedExclusionForTest{}, model.Actor{}, core.DropUnheldTermsForTest),
-			pickIn(t, srv, "MOVED", text, core.RelatedExclusionForTest{}, model.Actor{Kind: "user", ID: "alice"}, core.PriceUnheldTermsForTest),
-			pickIn(t, srv, "MOVED", text, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{IssueKey: home}), model.Actor{}, core.DropUnheldTermsForTest),
+			pickIn(t, srv, "MOVED", text, core.RelatedExclusionForTest{}, core.DropUnheldTermsForTest),
+			pickIn(t, srv, "MOVED", text, core.RelatedExclusionForTest{}, core.PriceUnheldTermsForTest),
+			pickIn(t, srv, "MOVED", text, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{IssueKey: home}), core.DropUnheldTermsForTest),
 		}
 	}
 	want := picks()
