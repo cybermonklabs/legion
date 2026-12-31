@@ -112,9 +112,9 @@ type editPreloadWatch struct {
 	loads atomic.Int64
 }
 
-func (w *editPreloadWatch) LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error) {
+func (w *editPreloadWatch) LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad) {
 	w.loads.Add(1)
-	return w.API.LoadBeforeLock(ctx, artifactID, conditional)
+	return w.API.LoadBeforeLock(ctx, artifactID, owner)
 }
 
 func TestAnEmptyUnconditionalEditSkipsThePreloadAndKeepsItsToken(t *testing.T) {
