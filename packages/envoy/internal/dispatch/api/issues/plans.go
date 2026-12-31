@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -138,6 +139,7 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		}
 		actor = writer.Actor
 	}
+	var defectChecks []displaymodel.CheckBlock
 	if taskForm {
 		var err error
 		if dispositionWrite != nil && len(input.Archives) != 0 &&
@@ -155,6 +157,10 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 		if err := s.bindPlanTaskIdentities(ctx, s.Deps.Store.Pool, key, document, tasks); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if defectChecks, err = s.readCheckDefectChecks(ctx, key, tasks); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -299,7 +305,7 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.WriteHandlerError(w, r, pullReadErr)
 			return
 		}
-		if reasons, err = refusePlanDefectsAndCancellations(ctx, tx, key, previous, tasks, input.Cancellations); err != nil {
+		if reasons, err = refusePlanDefectsAndCancellations(ctx, tx, key, defectChecks, previous, tasks, input.Cancellations); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -821,8 +827,30 @@ func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstor
 	return record, nil
 }
 
+// readCheckDefectChecks reads the issue's checks as its verified close compares them when a task
+// names a failed check result in fixes_defect: OpenCheckDefectIDs judges such a result from them,
+// and the comparison cannot run in the plan's transaction.
+func (s *Server) readCheckDefectChecks(ctx context.Context, issue string, tasks []workflowstore.PlanTask) ([]displaymodel.CheckBlock, error) {
+	var named []string
+	for _, task := range tasks {
+		if task.FixesDefect != "" && core.IsWriteID(task.FixesDefect) {
+			named = append(named, task.FixesDefect)
+		}
+	}
+	if len(named) == 0 {
+		return nil, nil
+	}
+	var failed bool
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from check_results
+		where check_issue_key = $1 and verdict = 'fail' and id = any($2::uuid[]))`, issue, named).Scan(&failed); err != nil || !failed {
+		return nil, err
+	}
+	return s.CheckDefectChecks(ctx, issue)
+}
+
 func refusePlanDefectsAndCancellations(
-	ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, tasks []workflowstore.PlanTask, cancellations []core.PlanTaskCancellation,
+	ctx context.Context, tx pgx.Tx, issue string, defectChecks []displaymodel.CheckBlock, previous *workflowstore.Plan,
+	tasks []workflowstore.PlanTask, cancellations []core.PlanTaskCancellation,
 ) (map[string]string, error) {
 	var named []string
 	for _, task := range tasks {
@@ -850,7 +878,7 @@ func refusePlanDefectsAndCancellations(
 				return nil, err
 			}
 			recorded = append(recorded, checks...)
-			open, err := core.OpenCheckDefectIDs(ctx, tx, issue, unbound, true)
+			open, err := core.OpenCheckDefectIDs(ctx, tx, issue, defectChecks, unbound, true)
 			if err != nil {
 				return nil, err
 			}

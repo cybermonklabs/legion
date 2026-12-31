@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce records a failed result of an
@@ -25,22 +26,30 @@ import (
 // names the check, the result and the commit. A later task settlement, a later pass of the check
 // and the architect's plan of a task whose fixes_defect is the result send nothing more, and the
 // defect holds the close while that task is undelivered.
-// The control: a later finalization judges the merge unprotected before the failure, so the failure
-// follows no protected merge, sends nothing and holds no defect open.
+// With no architect registered, the failure at the merge sends nothing and is still a defect.
+// The control records the failure at the pull's head, which the merge does not hold: the results
+// comparison does not place it at the issue's subject merge, so it sends nothing and holds no
+// defect open.
 func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.T) {
-	for _, corrected := range []bool{false, true} {
-		name := "after the protected merge"
-		if corrected {
-			name = "control: after a correction judges the merge unprotected"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name               string
+		atMerge, architect bool
+	}{
+		{"at the protected merge", true, true},
+		{"at the protected merge with no architect", true, false},
+		{"control: at the pull's head, which the merge does not hold", false, true},
+	} {
+		atMerge := row.atMerge
+		t.Run(row.name, func(t *testing.T) {
 			work := map[string]any{"id": "work", "role": "implementer", "merges": false}
 			f := testserver.NewTaskSettlementFixture(t, work)
 			apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
 			architect := f.Worker(t, "session-architect")
-			apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-				map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+			if row.architect {
+				apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+					map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+			}
 			const merge = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 			apitest.SeedExec(t, f.Database, "the pull's complete issue attribution",
 				`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
@@ -51,47 +60,43 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 				PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
 			})
 			now := time.Now()
-			finalize := func(t *testing.T, at time.Time) {
-				t.Helper()
-				if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, apitest.WithTestPullIDs(delivery.PullRequestHead{
-					Repo: apitest.SettlementRepo, Number: apitest.SettlementPull, HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/" + f.Issue.Key,
-					BaseRef: "main", IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
-					State: "merged", MergeCommitSHA: merge, MergedAt: &now, EventAt: &at, CheckedAt: &at,
-					VerifiedHeadRepository: apitest.SettlementRepo,
-				})); err != nil {
-					t.Fatal(err)
-				}
+			if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, apitest.WithTestPullIDs(delivery.PullRequestHead{
+				Repo: apitest.SettlementRepo, Number: apitest.SettlementPull, HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/" + f.Issue.Key,
+				BaseRef: "main", IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
+				State: "merged", MergeCommitSHA: merge, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+				VerifiedHeadRepository: apitest.SettlementRepo,
+			})); err != nil {
+				t.Fatal(err)
 			}
-			finalize(t, now)
 			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 			if !apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Delivered {
 				t.Fatalf("UNKNOWN: setup wants the work delivered by its protected merge: %+v", f.Workflow(t).Attempts)
 			}
-			if corrected {
-				apitest.SeedExec(t, f.Database, "a later read names another default branch",
-					"update merge_window_repositories set default_branch = 'trunk', read_at = now() where repo = $1", apitest.SettlementRepo)
-				finalize(t, time.Now())
-				var history []string
-				if err := f.Database.Pool.QueryRow(t.Context(), `select array_agg(payload->>'protected' order by seq) from events
-					where issue_key = $1 and type = 'pull_request.finalized'`, f.Issue.Key).Scan(&history); err != nil || !slices.Equal(history, []string{"true", "false"}) {
-					t.Fatalf("UNKNOWN: setup wants a protected finalization and then an unprotected one: %v (%v)", history, err)
-				}
-			}
 			apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md",
 				":::check{#late when=\"after_merge\"}\nThe merged build passes the end-to-end run.\n:::\n")
 
-			record := func(t *testing.T, verdict string, fields map[string]any) string {
+			record := func(t *testing.T, verdict, commit string, fields map[string]any) string {
 				t.Helper()
-				body := apitest.ResultBody("late", verdict, merge, fields)
+				body := apitest.ResultBody("late", verdict, commit, fields)
 				delete(body, "role")
-				recorded := apitest.WantStatus(t, "record a "+verdict+" of late at the merge", testserver.RecordResult(t, f.Handler, f.Issue.Key, body), http.StatusCreated)
+				recorded := apitest.WantStatus(t, "record a "+verdict+" of late at "+commit, testserver.RecordResult(t, f.Handler, f.Issue.Key, body), http.StatusCreated)
 				return apitest.DecodeBody[struct {
 					Result struct {
 						ID string `json:"id"`
 					} `json:"result"`
 				}](t, recorded).Result.ID
 			}
-			failed := record(t, "fail", map[string]any{"failed": 1})
+			failedAt := merge
+			if !atMerge {
+				failedAt = apitest.TaskWorkflowHead
+			}
+			failed := record(t, "fail", failedAt, map[string]any{"failed": 1})
+			late := apitest.ReadAfterMerge(t, f.Handler, f.Issue.Key)["late"]
+			if !slices.ContainsFunc(late.ComparedWith, func(basis apitest.AfterMergeBasis) bool { return basis.MergeCommit == merge }) ||
+				(late.Result(t, failed).CommitStands.Answer == model.CommitAtBasis) != atMerge {
+				t.Fatalf("UNKNOWN: setup wants the check compared with the merge %s and the failure at %s at that basis only when it is the merge: compared with %+v, the failure stands %+v",
+					merge, failedAt, late.ComparedWith, *late.Result(t, failed).CommitStands)
+			}
 			naming := func(t *testing.T) []taskNoticeDelivery {
 				t.Helper()
 				var messages []taskNoticeDelivery
@@ -110,9 +115,15 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 					return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{failed})
 				})
 			}
-			if corrected {
+			if !atMerge {
 				if messages := naming(t); len(messages) != 0 || openDefect(t) {
-					t.Fatalf("a failure after the correction sent %+v and holds a defect open %t, want neither", messages, openDefect(t))
+					t.Fatalf("a failure at the pull's head sent %+v and holds a defect open %t, want neither", messages, openDefect(t))
+				}
+				return
+			}
+			if !row.architect {
+				if messages := naming(t); len(messages) != 0 || !openDefect(t) {
+					t.Fatalf("with no architect, a failure at the merge sent %+v and holds the defect open %t, want no message and the defect open", messages, openDefect(t))
 				}
 				return
 			}
@@ -129,7 +140,7 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 
 			f.PublishAt(t, apitest.TaskWorkflowHead, nil)
 			told(t, "after a later task settlement")
-			record(t, "pass", nil)
+			record(t, "pass", merge, nil)
 			told(t, "after a later pass")
 			f.SetPlan(t, work, map[string]any{"id": "fix", "role": "implementer", "fixes_defect": failed})
 			told(t, "after the plan of its fix")

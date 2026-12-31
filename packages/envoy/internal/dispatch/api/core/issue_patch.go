@@ -530,7 +530,11 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 			settleCtx = ctx
 		}
 		s.SettleIssueBeforeClose(settleCtx, call.Key)
-		return s.ReadVerifiedCloseChecks(ctx, call.Key)
+		verified, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
+		if err == nil && verified != nil {
+			s.settleCheckDefectsOf(ctx, call.Key, verified.checks)
+		}
+		return verified, err
 	}
 	if call.CloseRead != nil {
 		return nil, nil
