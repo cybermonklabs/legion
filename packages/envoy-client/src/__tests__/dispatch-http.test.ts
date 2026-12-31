@@ -625,7 +625,7 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    await client.listProjectArtifacts("CORE", true);
+    await client.listProjectDocuments("CORE");
     await client.projectArtifact("CORE", { name: "runbook.md", content: "# Runbook", actor });
     await client.getProjectArtifact("CORE", "runbook-md");
     await client.getArtifactAsks("artifact-1");
@@ -653,15 +653,15 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/projects/CORE/artifacts?unlinked=true",
+      "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=0",
       "/api/v2/projects/CORE/artifacts",
-      "/api/v1/projects/CORE/artifacts/runbook-md",
-      "/api/v1/artifacts/artifact-1/asks",
+      "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=runbook-md&limit=200&offset=0",
+      "/api/v2/artifacts/artifact-1/asks?limit=200&offset=0",
       "/api/v2/artifacts/artifact-1/asks",
-      "/api/v1/artifacts/artifact-1/comments",
+      "/api/v2/artifacts/artifact-1/comments?limit=200&offset=0",
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
-      "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
+      "/api/v2/artifacts/artifact-1/events?after=0&limit=200",
       "/api/v1/issues/CORE-1/references?versions=latest",
       "/api/v1/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1",
       "/api/v1/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&since=918",
@@ -736,7 +736,7 @@ describe("DispatchClient", () => {
     expect(version.markdown).toBe("");
     expect(file).toBeInstanceOf(Error);
     expect(file).not.toBeInstanceOf(DispatchServiceError);
-    expect((file as Error).message).toContain("/api/v1/artifacts/artifact-1/versions/1");
+    expect((file as Error).message).toContain("/api/v2/artifacts/artifact-1/versions/1");
     expect((file as Error).message).toContain("Content-Disposition: attachment");
     expect(
       requests.map((request) => [
@@ -744,10 +744,10 @@ describe("DispatchClient", () => {
         new Headers(request.init.headers).get(DISPATCH_ASKS_HEADER),
       ])
     ).toEqual([
-      ["/api/v1/artifacts/artifact-1/text", "1"],
-      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
-      ["/api/v1/artifacts/artifact-1/versions/2", null],
-      ["/api/v1/artifacts/artifact-1/versions/1", null],
+      ["/api/v2/artifacts/artifact-1?include=text", "1"],
+      ["/api/v2/artifacts/artifact-1?include=text%2Cblocks", "1"],
+      ["/api/v2/artifacts/artifact-1/versions/2", null],
+      ["/api/v2/artifacts/artifact-1/versions/1", null],
     ]);
   });
   test("keeps Dispatch-Asks and reads asks across a waited-out refusal", async () => {
@@ -790,10 +790,10 @@ describe("DispatchClient", () => {
         new Headers(request.init.headers).get(DISPATCH_ASKS_HEADER),
       ])
     ).toEqual([
-      ["/api/v1/artifacts/artifact-1/text", "1"],
-      ["/api/v1/artifacts/artifact-1/text", "1"],
-      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
-      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
+      ["/api/v2/artifacts/artifact-1?include=text", "1"],
+      ["/api/v2/artifacts/artifact-1?include=text", "1"],
+      ["/api/v2/artifacts/artifact-1?include=text%2Cblocks", "1"],
+      ["/api/v2/artifacts/artifact-1?include=text%2Cblocks", "1"],
     ]);
   });
   // If this test fails because it is brittle, delete it.
@@ -825,9 +825,9 @@ describe("DispatchClient", () => {
         })
       ),
       read(),
+      jsonResponse({ markdown: "# Spec" }),
       read(),
-      read(),
-      jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 0 })),
+      jsonResponse(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 0 })),
       read(),
       read(),
       jsonResponse({ last_seq: 4 }),
@@ -876,10 +876,10 @@ describe("DispatchClient", () => {
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/messages",
       "/api/v2/issues/DSP-1/artifacts",
-      "/api/v1/artifacts/artifact-1",
-      "/api/v1/artifacts/artifact-1/text",
-      "/api/v1/artifacts/artifact-1/versions/2",
-      "/api/v1/artifacts/artifact-1/edits",
+      "/api/v2/artifacts/artifact-1",
+      "/api/v2/artifacts/artifact-1?include=text",
+      "/api/v2/artifacts/artifact-1/versions/2",
+      "/api/v2/artifacts/artifact-1/edits",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1?referenced_by_count=none",
@@ -1307,7 +1307,7 @@ describe("DispatchClient", () => {
       bearerCredential("secret"),
       fetchImpl
     );
-    const path = "/api/v1/artifacts/a1/versions/1";
+    const path = "/api/v2/artifacts/a1/versions/1";
 
     expect(await client.readRoute(path)).toEqual({ status: 200, body: png, type: "image/png" });
     const accepted = await client.sendRoute("POST", "/api/v1/accepted", "{}");
@@ -1383,7 +1383,7 @@ describe("DispatchClient", () => {
       await client.readRoute("/api/v1/echo").catch((error: unknown) => error),
       await client.sendRoute("POST", "/api/v1/echo", "{}").catch((error: unknown) => error),
       await client.sendRoute("DELETE", "/api/v1/echo").catch((error: unknown) => error),
-      await client.readRoute("/api/v1/artifacts/a1/versions/1").catch((error: unknown) => error),
+      await client.readRoute("/api/v2/artifacts/a1/versions/1").catch((error: unknown) => error),
     ];
     const statuses = [200, 201, 200, 200];
     refusals.forEach((refusal, index) => {

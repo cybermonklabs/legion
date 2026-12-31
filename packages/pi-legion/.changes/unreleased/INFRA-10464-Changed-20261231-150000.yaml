@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `register_gate` tool reads a tree's documents and their ask blocks through Dispatch's `/api/v2`.
+time: 2026-12-31T15:00:00Z
+custom:
+  Issue: INFRA-10464
