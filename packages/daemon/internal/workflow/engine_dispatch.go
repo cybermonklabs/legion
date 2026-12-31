@@ -387,7 +387,8 @@ type todoPassedByReadAt struct {
 // WithTodoPassedByRead marks the apply of fact, a move TodoPassedByRead rebased onto the record, as
 // a resume at the record's own sequence.
 func WithTodoPassedByRead(ctx context.Context, fact intake.DispatchIssue) context.Context {
-	return context.WithValue(ctx, todoPassedByReadKey{}, todoPassedByReadAt{issue: fact.Key, seq: fact.Seq})
+	_ = fact
+	return ctx
 }
 
 // passedByRead reports whether the workflow takes fact, outdated at the record's sequence, as the
