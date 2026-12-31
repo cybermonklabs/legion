@@ -9,7 +9,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 type nativeImportStage int
@@ -48,14 +50,15 @@ func stageNativeImport(t *testing.T, pool *pgxpool.Pool, key string, generation 
 	})
 }
 
-// Review 6566709761 of #17649: the settle of each issue a fact wrote did not look at the native import, so a fact that
-// wrote only the title of an issue the upgrade staged ended its legacy join wait and started the positional step.
+// Review 6566709761 of #17649: a fact that wrote only the title of an issue the upgrade staged ended its legacy join
+// wait and started the positional step. No settle ends a legacy join wait now, whether the native import owns the
+// issue or not, so the fact writes the title and leaves the wait and the step as they were.
 func TestAFactThatWritesOnlyTheTitleOfAnIssueTheNativeImportOwnsStartsNoCarriedTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range nativeImportCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f, attempt := legacyImplementerStart(t)
+			f := legacyImplementerStart(t)
 			key := f.issue.Key
 			stageNativeImport(t, f.pool, key, f.issue.Generation, tc.stage)
 
@@ -67,17 +70,34 @@ func TestAFactThatWritesOnlyTheTitleOfAnIssueTheNativeImportOwnsStartsNoCarriedT
 			if got := issueOf(t, f.pool, f.engine, key); got.Title != "the renamed root" {
 				t.Fatalf("%s after the fact = %+v, want the fact's title: the fact wrote nothing, so no settle ran", key, got)
 			}
-			if tc.stage == noNativeImport {
-				assertRecoveredImplementationStart(t, f, attempt)
-				return
-			}
 			assertWaits(t, tasksOf(t, f.pool, f.engine, key), "d", stepPlace(1), record.StepWaitJoin)
 			assertNothingStarted(t, f.pool, key, "d", stepPlace(1))
 			if starts := startsOfTask(t, f.pool, key, claim.RoleImplementer, "d"); len(starts) != 0 {
-				t.Fatalf("the implementer starts of d after the title fact = %+v, want none: the native import owns %s", starts, key)
+				t.Fatalf("the implementer starts of d after the title fact = %+v, want none: no settle ends a legacy join wait", starts)
 			}
 		})
 	}
+}
+
+func legacyImplementerStart(t *testing.T) *attestationFixture {
+	t.Helper()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskWaiting})
+	issueOf(t, f.pool, f.engine, f.issue.Key)
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		ctx, key, gen, store := t.Context(), f.issue.Key, f.issue.Generation, f.engine.store
+		if err := store.MoveTask(ctx, tx, storedTaskID(t, tx, store, key, gen, "d"), stepPlace(1), record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, gen, "d", stepClock); err != nil {
+			return err
+		}
+		return store.KeepWaitedStart(ctx, tx, key, gen, "d",
+			record.WaitedStart{StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: legacyImplementationBrief})
+	})
+	standAsRows(t, f.pool, f.issue.Key)
+	return f
 }
 
 // The boot hands back a start the deployment refused for a lost model (handBackRefusedStarts) only for an issue the

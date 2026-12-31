@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  An upgrade no longer lets a fact, a boot hand-back of a refused start or a boot stop of a lost
+  role act on an issue that the upgrade staged for the native import. A fact that wrote such an
+  issue, even its title alone, ended the issue's legacy join wait and started its positional step;
+  the boot handed back and stopped the steps of such an issue as if the positional workflow still
+  owned it. The legacy join recovery is removed: the upgrade gives every issue with a join wait an
+  import row, so the recovery had no work of its own.
+time: 2026-12-31T07:47:41Z
+custom:
+    Issue: INFRA-9179

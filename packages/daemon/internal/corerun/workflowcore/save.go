@@ -199,9 +199,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				(task.State == workflow.TaskDone || task.State == workflow.TaskVerifying) &&
 				before.State != workflow.TaskDone && before.State != workflow.TaskVerifying
 			switch {
-			case before.Wait == workflow.WaitJoin && task.At == 0 && task.State == workflow.TaskRunning:
-				err = c.store.ParkLegacyJoin(ctx, tx, l.task.ID)
-				waitEnded = true
 			case task.State == workflow.TaskVerifying && before.State == workflow.TaskDone:
 			case takingMerge && deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
