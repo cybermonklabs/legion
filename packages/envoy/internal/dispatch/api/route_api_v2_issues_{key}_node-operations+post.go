@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -154,7 +155,7 @@ func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	written, changed, err := s.applyNodeOperations(ctx, tx, writer, key, input.Ops)
+	written, changed, err := (&apiissues.Server{Server: s.Server}).ApplyNodeOperations(ctx, tx, writer, key, input.Ops)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
