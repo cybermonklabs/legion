@@ -27,9 +27,9 @@ func endFenced(c Claim, request RequestEnd) bool {
 }
 
 // ErrEndOutdated refuses an end decided on a run the claim no longer holds: since the end was decided, the
-// claim moved to another tree or started another process generation. The end cuts and ends nothing; its sender reads
-// the claim again and decides anew.
-var ErrEndOutdated = errors.New("the claim moved to another tree or started another process generation after this end was decided")
+// claim moved to another tree, started another process generation, or, for a close that names its row, was started
+// again by a start written after it. The end cuts and ends nothing; its sender reads the claim again and decides anew.
+var ErrEndOutdated = errors.New("the claim moved to another tree, started another process generation or was started again after this end was decided")
 
 // endRun is the run of its claim an end was decided on. The zero endRun names none: only this package's
 // tests send such an end, since every sender in the daemon and the API names one (the daemon's
@@ -38,6 +38,8 @@ type endRun struct {
 	kind       runKind
 	tree       string
 	generation uint64
+	// row is the outbox row a close was decided at (DecidedAt), or 0 where the end names none.
+	row int64
 }
 
 type runKind int
@@ -69,7 +71,15 @@ func (r RequestEnd) AnyRun() RequestEnd {
 // In names on the close the tree it was decided on. The machine refuses the close with ErrEndOutdated once the claim
 // is in another tree, so the close of a tree never ends the run of a claim that moved out of it.
 func (r RequestTreeClose) In(tree string) RequestTreeClose {
-	r.run = endRun{kind: runInTree, tree: tree}
+	r.run.kind, r.run.tree = runInTree, tree
+	return r
+}
+
+// DecidedAt names on a close that In names the outbox row it was decided at. The machine refuses the close with
+// ErrEndOutdated once the claim stands at a later start row, so a tree's close never ends a run that a start written
+// after the close began, such as the retro of a child whose own close came after its root's.
+func (r RequestTreeClose) DecidedAt(row int64) RequestTreeClose {
+	r.run.row = row
 	return r
 }
 
@@ -91,8 +101,9 @@ func (r *replacedRun) carries(run endRun, generation uint64) bool {
 // endOutdated is the one judgment of an end's run: it refuses the request with ErrEndOutdated unless run is the
 // claim's run in tree at generation, or, for a close, the claim's run in tree. next also takes the generation after
 // run's: a start in flight that an end cut can write it after the cut, and that start was the end's run when the end
-// cut it. replaced, where given, also takes the generation a start wrote that replaced run while it went on.
-func endOutdated(request string, run endRun, state ClaimState, tree string, generation uint64, next bool, replaced *replacedRun) error {
+// cut it. replaced, where given, also takes the generation a start wrote that replaced run while it went on. A run
+// that names its row is also refused once startRow, the outbox row the claim's run started from, is later.
+func endOutdated(request string, run endRun, state ClaimState, tree string, generation uint64, startRow int64, next bool, replaced *replacedRun) error {
 	if run.kind != runOf && run.kind != runInTree {
 		return nil
 	}
@@ -100,6 +111,8 @@ func endOutdated(request string, run endRun, state ClaimState, tree string, gene
 	switch {
 	case tree != run.tree:
 		why = fmt.Sprintf("it was decided on the claim in tree %s, and the claim is in tree %s", run.tree, tree)
+	case run.row > 0 && startRow > run.row:
+		why = fmt.Sprintf("it was decided at outbox row %d, and a start written at row %d started the claim again", run.row, startRow)
 	case run.kind == runOf && generation != run.generation && (!next || generation != run.generation+1) && !replaced.carries(run, generation):
 		why = fmt.Sprintf("it was decided on process generation %d, and the claim is at generation %d", run.generation, generation)
 	default:
