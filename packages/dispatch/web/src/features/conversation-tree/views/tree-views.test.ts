@@ -62,6 +62,18 @@ test("in a long conversation each requirement nobody rejected is in the Spec onc
       expect(tree.rows.get(id)?.parent ?? null).toBe(group.source);
   }
   expect(verificationEntries(tree).map((entry) => entry.requirement)).toEqual(standing);
+  expect(new Set(groups.map((group) => group.key)).size).toBe(groups.length);
+});
+
+test("a group of the Spec keeps its key when another requirement becomes its first", () => {
+  const nodes = viewNodes();
+  const keysOf = (drawn: ConversationNode[]) =>
+    specGroups(assembleTree(drawn)).map(({ key, requirements }) => ({ key, requirements }));
+  const [before] = keysOf(nodes);
+  const [after] = keysOf(nodes.filter((node) => node.id !== VIEW_IDS.r1));
+  expect(before?.requirements).toEqual([VIEW_ROWS.r1, VIEW_ROWS.r2]);
+  expect(after?.requirements).toEqual([VIEW_ROWS.r2]);
+  expect(after?.key).toBe(before?.key ?? "no first group");
 });
 
 test("a decision lists every requirement below its answer, through a rejected proposal and the reply under it, and leaves rejected ones out", () => {
