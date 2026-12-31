@@ -183,16 +183,37 @@ func TestASocketThatFailsNeverFallsBack(t *testing.T) {
 	})
 }
 
+// A session change returns none of the other session's messages: after an earlier read bound A,
+// and on a reconnect during the inbox read itself (the first connection reads A and loses the
+// inbox read; the next reads B).
 func TestASessionChangeReturnsNothingOfTheOtherSession(t *testing.T) {
-	r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
-	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionB + `","text":"for B"}]}`})
-	ops := open(t, r)
-	answer, err := ops.Inbox(t.Context(), 10)
-	if code(err) != "SESSION_CHANGED" || len(answer.Messages) != 0 {
-		t.Fatalf("Inbox = %+v, %v; want SESSION_CHANGED and no message", answer, err)
-	}
-	if got := r.SocketRequests("/inbox"); len(got) != 0 {
-		t.Errorf("%d inbox reads; want none", len(got))
+	forB := agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionB + `","text":"for B"}]}`}
+	for _, tc := range []struct {
+		name   string
+		inbox  []agentsockettest.Answer
+		bind   bool
+		lookup int
+	}{
+		{"after a read that bound A", []agentsockettest.Answer{forB}, true, 0},
+		{"on a reconnect during the read", []agentsockettest.Answer{{Drop: true}, forB}, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+			r.Socket.Script(http.MethodGet, "/inbox", tc.inbox...)
+			ops := open(t, r)
+			if tc.bind {
+				if _, err := ops.Topics(t.Context()); err != nil {
+					t.Fatalf("Topics: %v", err)
+				}
+			}
+			answer, err := ops.Inbox(t.Context(), 10)
+			if code(err) != "SESSION_CHANGED" || len(answer.Messages) != 0 {
+				t.Fatalf("Inbox = %+v, %v; want SESSION_CHANGED and no message", answer, err)
+			}
+			if got := r.SocketRequests("/inbox"); len(got) != tc.lookup {
+				t.Errorf("%d inbox reads; want %d, none on B's connection", len(got), tc.lookup)
+			}
+		})
 	}
 }
 
@@ -219,12 +240,17 @@ func localWrites() []struct {
 	}
 }
 
+// A write after an earlier read bound A sees B on its own connection and writes nothing.
 func TestASessionChangeWritesNothingAsTheOtherSession(t *testing.T) {
 	for _, tc := range localWrites() {
 		t.Run(tc.route, func(t *testing.T) {
 			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
 			r.Socket.Script(http.MethodPost, tc.route, agentsockettest.Answer{Body: `{}`})
-			if err := tc.write(t.Context(), open(t, r)); code(err) != "SESSION_CHANGED" {
+			ops := open(t, r)
+			if _, err := ops.Topics(t.Context()); err != nil {
+				t.Fatalf("Topics: %v", err)
+			}
+			if err := tc.write(t.Context(), ops); code(err) != "SESSION_CHANGED" {
 				t.Fatalf("%s: %v; want SESSION_CHANGED", tc.route, err)
 			}
 			if got := r.SocketRequests(tc.route); len(got) != 0 {
@@ -237,7 +263,7 @@ func TestASessionChangeWritesNothingAsTheOtherSession(t *testing.T) {
 func TestTheFirstValidSessionBindsAfterARefusedStart(t *testing.T) {
 	for _, start := range agentsockettest.FirstBindingStarts() {
 		t.Run(start.Body, func(t *testing.T) {
-			r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+			r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
 			r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: `{"added":["notifications.team.example"],"already":[],"refused":[],"warnings":[]}`})
 			ops := open(t, r)
 			follow := func() error {
@@ -414,7 +440,7 @@ func TestAWriteReturnsTheSessionItWasCheckedAgainst(t *testing.T) {
 	} {
 		for _, start := range agentsockettest.FirstBindingStarts() {
 			t.Run(tc.route+"/"+start.Body, func(t *testing.T) {
-				r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+				r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
 				r.Socket.Script(http.MethodPost, tc.route, agentsockettest.Answer{Body: tc.answer})
 				ops := open(t, r)
 				if _, err := tc.write(t.Context(), ops); err == nil {
@@ -424,8 +450,8 @@ func TestAWriteReturnsTheSessionItWasCheckedAgainst(t *testing.T) {
 				if err != nil || session == nil || session.Session != sessionA {
 					t.Fatalf("the first valid session: %+v, %v; want session %s, which the write was checked against", session, err, sessionA)
 				}
-				if reads := len(r.SocketRequests("/session")); reads != 3 {
-					t.Errorf("%d session reads; want three, so the returned session cost no read after the write", reads)
+				if reads := len(r.SocketRequests("/session")); reads != 2 {
+					t.Errorf("%d session reads; want two, one for each write, so the returned session cost no read of its own", reads)
 				}
 				if self, err := ops.ViewSelf(t.Context()); err == nil && self.Session == sessionA {
 					t.Errorf("ViewSelf after the write = %+v; the fixture's next read must show another session", self)
