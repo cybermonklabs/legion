@@ -24,7 +24,7 @@ import {
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { PanelShown } from "./KeptPanel";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
-import { focusPageMain, readPageFrom } from "./roving";
+import { landOnPageMain } from "./roving";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
@@ -90,8 +90,7 @@ function giveLostFocusToPage(): void {
   if (main === null) return;
   afterComponents(() => {
     if (!main.isConnected || dialogOpen() || !focusLost() || focusEndsWithPress()) return;
-    focusPageMain(main, { preventScroll: true });
-    readPageFrom(main);
+    landOnPageMain(main);
   });
 }
 

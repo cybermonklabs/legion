@@ -37,7 +37,7 @@ import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { useRetryRefusal } from "../doc/review-write";
 import { type ItemPress, useItemPress, useNotedPresses } from "../inbox/second-press";
-import { focusOnDocument } from "../shell/roving";
+import { focusOnDocument, landOnPageMain } from "../shell/roving";
 import { conflictWords, isConflict } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
@@ -257,13 +257,12 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     };
   }, [forget]);
   useLayoutEffect(() => {
+    const landOnPage = () => landOnPageMain(document.getElementById("main-content"));
     const clicked = clickedOn.current;
     if (clicked !== null && !clicked.control.isConnected) {
       forget();
       const sends = causedByReader(clicked.control) && pressStillReaders(pressOfWrite());
-      if (sends && focusOnDocument() && !clicked.back(null, isIdle)) {
-        focusFirst([document.getElementById("main-content")]);
-      }
+      if (sends && focusOnDocument() && !clicked.back(null, isIdle)) landOnPage();
       return;
     }
     const left = held.current;
@@ -277,8 +276,8 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     if (!focusOnDocument()) return;
     if (!causedByReader(left)) return;
     if (outOfSight(left)) {
-      const target = box ?? document.getElementById("main-content");
-      if (target !== null) focusOwnStop(target);
+      if (box === null) landOnPage();
+      else focusOwnStop(box);
       return;
     }
     const clips = new Map<Element, boolean>();
@@ -290,10 +289,7 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
       from.current = back;
       return;
     }
-    focusFirst([
-      back !== null && inSightNow(back, clips) ? back : null,
-      document.getElementById("main-content"),
-    ]);
+    if (!focusFirst([back !== null && inSightNow(back, clips) ? back : null])) landOnPage();
   });
   return panel;
 }

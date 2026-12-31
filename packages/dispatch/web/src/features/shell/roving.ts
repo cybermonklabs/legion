@@ -70,6 +70,11 @@ export function focusPageMain(main: HTMLElement | null, options?: FocusOptions):
   for (const landed of [...pageMainLandings]) landed(main);
 }
 
+export function landOnPageMain(main: HTMLElement | null): void {
+  focusPageMain(main, { preventScroll: true });
+  readPageFrom(main);
+}
+
 export function watchPageMainLandings(
   landed: (main: HTMLElement) => void,
   signal: AbortSignal

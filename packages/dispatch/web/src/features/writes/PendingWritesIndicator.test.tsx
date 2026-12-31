@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   keptLongAgo,
   keptTab,
@@ -25,6 +26,7 @@ import { useFocusAfterPress } from "../../components/press-focus";
 import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { readsThePage } from "../shell/roving";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
@@ -373,7 +375,7 @@ test.each([false, true])(
     const user = userOnFakeClock();
     const stopBlurring = emulateChromiumFocusFixup();
     const attempt = Promise.withResolvers<never>();
-    const { unmount, writes } = mountOnPage();
+    const { unmount, writes } = mountOnPage({ pressRule: true });
     const stops = spyOn(writes, "stop");
     const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
     let restoreStopBox = () => {};
@@ -422,6 +424,7 @@ test.each([false, true])(
       expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
       const target = scrolledAway ? screen.getByRole("main") : elsewhere;
       expect(target).toHaveFocus();
+      expect(readsThePage()).toBe(scrolledAway);
       expect(scrolls).toEqual([]);
       if (scrolledAway) {
         const activated: string[] = [];
@@ -450,7 +453,7 @@ test.each([false, true])(
 
 test("a Discard that takes the indicator away gives the focus to the main region once its origin has gone", async () => {
   const user = userEvent.setup();
-  const { dropElsewhere, unmount, writes } = mountOnPage();
+  const { dropElsewhere, unmount, writes } = mountOnPage({ pressRule: true });
   try {
     indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => Promise.reject(verdict));
     await settle();
@@ -465,6 +468,7 @@ test("a Discard that takes the indicator away gives the focus to the main region
     await settle();
     expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
     expect(document.getElementById("main-content")).toHaveFocus();
+    expect(readsThePage()).toBe(true);
   } finally {
     unmount();
   }
@@ -641,7 +645,7 @@ for (const beside of [true, false]) {
   test(`a Retry pressed by pointer that takes its row away, ${beside ? "beside another change" : "the only one"}, puts the focus on the page's main content before its answer`, async () => {
     const user = userEvent.setup();
     const stopBlurring = emulateChromiumFocusFixup();
-    const { unmount, writes } = mountOnPage();
+    const { unmount, writes } = mountOnPage({ pressRule: true });
     const answer = Promise.withResolvers<null>();
     try {
       const { attempts, row } = await twoRefusedRows(writes, () => answer.promise);
@@ -652,10 +656,45 @@ for (const beside of [true, false]) {
       expect(attempts).toEqual([ONE, TWO, ONE]);
       expect(retry).not.toBeInTheDocument();
       expect(document.getElementById("main-content")).toHaveFocus();
+      expect(readsThePage()).toBe(true);
 
       answer.resolve(null);
       await settle();
       expect(document.getElementById("main-content")).toHaveFocus();
+      expect(readsThePage()).toBe(true);
+    } finally {
+      unmount();
+      stopBlurring();
+    }
+  });
+}
+
+for (const [press, by] of [
+  ["Retry", "keyboard"],
+  ["Discard", "pointer"],
+] as const) {
+  test(`a ${press} pressed by ${by} on the only change leaves the page's own keys working`, async () => {
+    const user = userEvent.setup();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const { unmount, writes } = mountOnPage({ pressRule: true });
+    try {
+      let tries = 0;
+      indicatorWrite(writes, ONE, "PATCH", () => {
+        tries += 1;
+        return tries === 1 ? Promise.reject(verdict) : new Promise(() => undefined);
+      });
+      await settle();
+      const pressed = screen.getByRole("button", { name: press });
+      if (by === "pointer") await user.click(pressed);
+      else {
+        act(() => pressed.focus());
+        await user.keyboard("{Enter}");
+      }
+      await settle();
+      await afterFrameAndTasks();
+      expect(pressed).not.toBeInTheDocument();
+      expect(document.getElementById("main-content")).toHaveFocus();
+      expect(readsThePage()).toBe(true);
     } finally {
       unmount();
       stopBlurring();
