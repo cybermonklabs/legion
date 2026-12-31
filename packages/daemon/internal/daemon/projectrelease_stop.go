@@ -612,7 +612,6 @@ func releasedAsTheReleaseLeavesIt(c *record.RoleClaim) *record.RoleClaim {
 		return nil
 	}
 	left := *c
-	left.State, left.ProjectReleaseStopped = supervise.StateQueued, true
 	return &left
 }
 
