@@ -64,9 +64,9 @@ The line of a `POST` to a document's `edits` route also has these fields:
 - `edit_lock_wait_ms`: the time in which it opened its transaction once it had its turn.
   In it the edit gets a database connection, takes the lock that all writes to the document's issue share, or all writes to the document where it has no issue, and makes its first checks under that lock.
   It is long when another Dispatch process has the lock.
-  A try that found the lock busy, after which the edit waited for its turn again, is not in it.
-  An edit can have a time limit of its own, as an edit in an approved command has.
-  Where that limit ends the wait for the lock, the field shows that wait.
+  A try that found the lock busy at once, after which the edit waited for its turn again, is not in it.
+  A try that waited for the lock is in it, also when it then found a further lock busy, or when the edit's own time limit ended the wait.
+  An edit in an approved command has such a limit.
 
 - `edit_lock_held_ms`: the time from then to the end of its commit or its rollback, with its waits for any further locks.
   The database can release the lock earlier when it aborts the transaction.
@@ -86,13 +86,15 @@ The line of a `POST` to a document's `edits` route also has these fields:
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
 `edit_history_bytes` is also missing when its read failed or took longer than 250 ms: the edit goes on without it.
-Those 250 ms start once the read has a database connection, so an edit can wait longer than that when each connection is in use.
+Those 250 ms start with the statement.
+The wait for a database connection comes before them, and so does the preparation of the statement on a connection that has not run it yet, so an edit can wait longer than that.
 A step that an edit takes more than once shows the sum of its times.
 An edit of an open document usually loads nothing.
 A true `edit_document_open` beside an `edit_load_ms` means that a later read needed the stored history: the open copy was behind the database, or it closed in between.
 An edit with operations or a `precondition` loads a document that is not open before it asks for the lock, so that load is not part of `edit_lock_held_ms`.
 A later load and the wait for another process are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.
 An edit that waits under the lock while another request loads the same document shows that wait in `edit_lock_held_ms` alone.
+An edit with no operations and no `precondition` can open the document itself: the restore of the document's guarded part after that load is in `edit_lock_held_ms` alone too.
 After its commit, an edit that added text checks that the document kept it, and can load the document again: that time is in `elapsed_ms` alone.
 
 ## Access writer

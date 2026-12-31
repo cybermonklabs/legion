@@ -66,7 +66,8 @@ const (
 
 // StoredHistoryBytes answers the size of artifactID's stored history, for the request line of an
 // edit. It reads on pool in a transaction of its own, and PostgreSQL ends the read after 250 ms, so
-// a slow read holds up no edit for longer. The wait for a connection of pool comes before that limit.
+// a slow read holds up no edit for longer. The wait for a connection of pool, and the preparation of
+// the statement on a connection that has not run it yet, come before that limit.
 func (s *Service) StoredHistoryBytes(ctx context.Context, pool *store.Pool, artifactID string) (int64, error) {
 	var bytes int64
 	batch := &pgx.Batch{}

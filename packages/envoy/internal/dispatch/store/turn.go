@@ -344,11 +344,6 @@ func (w *turnWriter) left() (time.Duration, bool) {
 	return w.request.left(w.limits.Wait) - time.Since(w.started), true
 }
 
-func (w *turnWriter) waitedOut() bool {
-	left, limited := w.left()
-	return limited && left < StatementTimeout(0)
-}
-
 func (w *turnWriter) expired(elsewhere turnLock) error {
 	busy := w.queue.busiest(w.turn)
 	if busy == (turnLock{}) {
@@ -378,7 +373,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 	}
 	answered := w.onLine.AwaitLock()
 	defer func() {
-		if !errors.Is(err, errTurnBusy) || inLine && w.waitedOut() {
+		if !errors.Is(err, errTurnBusy) || inLine {
 			answered(granted)
 		}
 	}()

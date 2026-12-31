@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestAnEditsLineShowsAWaitInLineThatItsLimitEndsAndNoneThatFindsAFurtherLockBusy(t *testing.T) {
+func TestAnEditsLineShowsTheWaitOfATryInLineThatGetsNoTransaction(t *testing.T) {
 	t.Parallel()
 	const stood, worked = 3 * time.Second, 50 * time.Millisecond
 	for _, test := range []struct {
@@ -37,7 +37,7 @@ func TestAnEditsLineShowsAWaitInLineThatItsLimitEndsAndNoneThatFindsAFurtherLock
 		},
 		{
 			name: "it gets the lock it stood for and finds a further one busy", opening: lockEach, furtherBusy: true,
-			want: map[string]string{"edit_queue_wait_ms": "0", "edit_lock_wait_ms": "0", "edit_lock_held_ms": "50"},
+			want: map[string]string{"edit_queue_wait_ms": "0", "edit_lock_wait_ms": "3000", "edit_lock_held_ms": "50"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

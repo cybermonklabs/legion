@@ -64,18 +64,21 @@ func (e Edit) AwaitTurn() (answered func()) {
 // AwaitLock records that the edit starts to open a transaction now, for edit_lock_wait_ms. The
 // caller calls answered once the transaction has the lock of the document's owner and passed its first
 // checks, or ended before that, with which of the two. The caller leaves out the answer of a try that
-// found the lock busy, after which the edit waits for its turn again. Waits for other locks after it
-// are part of edit_lock_held_ms.
+// found the lock busy at once, after which the edit waits for its turn again. Waits for other locks
+// after it are part of edit_lock_held_ms.
 func (e Edit) AwaitLock() (answered func(granted bool)) {
-	waited := e.timed(func(facts *editFacts) **time.Duration { return &facts.lockWait })
+	if e.rec == nil {
+		return func(bool) {}
+	}
+	asked := e.rec.clock.Now()
 	return func(granted bool) {
-		waited()
-		if e.rec == nil || !granted {
-			return
-		}
+		now := e.rec.clock.Now()
 		e.rec.mu.Lock()
-		e.rec.edit.locked = new(e.rec.clock.Now())
-		e.rec.mu.Unlock()
+		defer e.rec.mu.Unlock()
+		add(&e.rec.edit.lockWait, now.Sub(asked))
+		if granted {
+			e.rec.edit.locked = &now
+		}
 	}
 }
 
