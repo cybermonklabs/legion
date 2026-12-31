@@ -46,7 +46,7 @@ func (s *server) hiddenDocumentAnswer(route core.ApiRoute, of core.ProjectPathFo
 }
 
 func readsDocumentByID(route core.ApiRoute, of core.ProjectPathForAPI) bool {
-	return of == core.ProjectPathArtifactForAPI && route.IDs != nil && route.IDs.Kind == "artifact"
+	return of == core.ProjectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
 func (s *server) missingDocumentAnswer(route core.ApiRoute) http.HandlerFunc {

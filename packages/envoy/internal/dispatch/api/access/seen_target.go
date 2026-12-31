@@ -61,7 +61,7 @@ func markedTargetUnseen(ctx context.Context, q core.Queryer, path core.PathValue
 	case "ask", "thread":
 		return askUnseen(ctx, q, path, viewer)
 	case "document":
-		found, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathArtifactForAPI, path, viewer)
+		found, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathArtifact, path, viewer)
 		return found && !sees, err
 	case "issue":
 		return issueMissingOrUnseen(ctx, q, path, viewer)
