@@ -312,7 +312,7 @@ const (
 		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true)`
 	// batchWriteQuery is batchStatementQuery for the statements that write stored versions, under
 	// giveWaySQL.
-	batchWriteQuery = `select set_config('statement_timeout', $1, true), ` + giveWaySQL
+	batchWriteQuery = batchStatementQuery
 	// lockCursorQuery locks the fill's cursor row for the batch's transaction, so two fills write
 	// one after the other: the second reads the cursor the first moved. It reads the rules
 	// version stored too, which a batch of a later rules version reads again from (rereadBatch),
