@@ -240,6 +240,24 @@ func completionFindings(ctx context.Context, tx pgx.Tx, issue string, row workfl
 	return findings, rows.Err()
 }
 
+// CompletedStepSince reports whether the claim completed a run of a step of the issue that started at or after since.
+// The step's row does not say so once the step has started again: a start clears the completion of the run before it.
+func CompletedStepSince(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, since time.Time) (bool, error) {
+	var completed bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from core_events e
+		cross join lateral jsonb_array_elements(nullif(e.effects, 'null'::jsonb)) ended(effect)
+		join retained_runs r on r.issue = e.subject and r.kind = $5
+			and ended.effect #> '{Workflow,Step}' @> jsonb_build_object('Task', r.task, 'Place', r.place, 'Claim', r.claim, 'Entry', r.entry)
+		where e.core = $1 and e.subject = $2 and r.claim = $3 and r.started_at >= $4
+		and e.at >= floor(extract(epoch from r.started_at) * 1000)
+		and ended.effect #>> '{Workflow,Kind}' = any($6) and ended.effect #>> '{Workflow,Step,Record}' <> '')`,
+		Name, issue, string(token), since, record.PlaceStep,
+		[]string{string(workflow.EffectEndStep), string(workflow.EffectReportStep)}).Scan(&completed); err != nil {
+		return false, fmt.Errorf("read whether %s completed a step of %s that started since %s: %w", token, issue, since.UTC().Format(time.RFC3339), err)
+	}
+	return completed, nil
+}
+
 func mergeContract(tasks []workflow.Task) error {
 	for _, t := range tasks {
 		if t.State == workflow.TaskPassed && workflow.Merges(t) {
