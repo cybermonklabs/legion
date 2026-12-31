@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -115,7 +116,7 @@ func (rig *postRig) endKept(t *testing.T, post listenerwire.DispatchPost, forwar
 func (rig *postRig) onDocument(t *testing.T, post listenerwire.DispatchPost) model.Artifact {
 	t.Helper()
 	document := testserver.CreateProjectDocument(t, rig.handler, "TEST", "Notes "+post.ID, "For the role.\n")
-	rig.Exec(t, `update comments set issue_key = null, artifact_id = $2 where id = $1`, post.ID, document.ID)
+	facts.ExecItems(t, rig.database.Pool, `update comments set issue_key = null, artifact_id = $2 where id = $1`, post.ID, document.ID)
 	return document
 }
 

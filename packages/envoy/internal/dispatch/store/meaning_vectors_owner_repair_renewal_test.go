@@ -197,8 +197,8 @@ func TestARepairStartsNoStatementAfterItsCallersDeadline(t *testing.T) {
 			pass, stop := passClock.WithDeadline(ctx, deadline)
 			defer stop()
 			_, err := meaningVectorOwnerRepairs{pool: pool, clock: passClock, turn: time.Second, pass: 7500 * time.Millisecond}.runBefore(pass, deadline, 10)
-			if test.cutOff != errors.Is(err, context.DeadlineExceeded) || !test.cutOff && err != nil {
-				t.Errorf("the pass answers %v; want context.DeadlineExceeded = %t", err, test.cutOff)
+			if passEnded := test.deadline < meaningVectorOwnerRepairTime; test.cutOff != errors.Is(err, context.DeadlineExceeded) || passEnded != errors.Is(err, ErrSweepCutoff) {
+				t.Errorf("the pass answers %v; want context.DeadlineExceeded = %t and ErrSweepCutoff = %t", err, test.cutOff, passEnded)
 			}
 			if copies == 0 || len(late) != 0 {
 				t.Errorf("the pass began %d copies, and after its caller's deadline it started %q; want some copies and no statement", copies, late)
@@ -217,8 +217,8 @@ func TestARepairStartsNoStatementAfterItsCallersDeadline(t *testing.T) {
 		pool := tracedPool(t, db, func(sql string) { started = append(started, sql) })
 		pass, stop := context.WithTimeout(ctx, 4*time.Second)
 		defer stop()
-		if n, err := RepairMeaningVectorOwners(pass, pool, 10); err != nil || n != 0 || len(started) != 0 {
-			t.Errorf("a pass 4 s before its caller's deadline: %d owners, %v, and the statements %q; want none", n, err, started)
+		if n, err := RepairMeaningVectorOwners(pass, pool, 10); !errors.Is(err, ErrSweepCutoff) || n != 0 || len(started) != 0 {
+			t.Errorf("a pass 4 s before its caller's deadline: %d owners, %v, and the statements %q; want ErrSweepCutoff alone", n, err, started)
 		}
 		if n, err := RepairMeaningVectorOwners(ctx, pool, 10); err != nil || n != 1 {
 			t.Errorf("control: a pass with time enough: %d owners, %v; want 1", n, err)
