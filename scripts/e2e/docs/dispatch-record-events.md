@@ -45,7 +45,7 @@ It parses the command line, holds the table of phases and sets the exit status.
 ## The listener of the scope mode
 
 `scope` builds the listener and `fixturebuckets` of the build's commit with `build-listener.sh` beside the rig, unless `DISPATCH_RECORD_EVENTS_LISTENER` names a directory that holds both, such as a mutant's.
-`scope.ts` provisions the run's NATS with the buckets a listener copies, starts the listener in edge mode beside a stand-in broker, and holds two sessions there:
+`scope.ts` provisions the run's NATS with the operator-managed buckets, starts the listener in edge mode beside a stand-in broker, and holds two sessions there:
 s1 holds PA, s2 holds PA and PB.
 Each session asks for the family's wildcard and each project's topic, keeps what the edge admits, and sends itself one probe through the edge, so a session that received no record frame received nothing for a reason, not because its socket was dead:
 `scope.ts` exits 3 when a probe never came, and the run fails it as unknown.
