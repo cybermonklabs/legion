@@ -39,6 +39,8 @@ var ChangedAfterCursorForTest = changedAfterCursor
 
 const ChangedAfterSinceWaitForTest = changedAfterSinceWait
 
+type ClaimAnswerForTest = ClaimAnswer
+
 var ClaimBlockedByForTest = ClaimBlockedBy
 
 var CloneActorForTest = cloneActor
@@ -176,6 +178,8 @@ var IssueListRowV2ResolveForTest = (*issueListRowV2).resolve
 
 var IssueMovedJoinForTest = IssueMovedJoin
 
+type IssuePatchAnswerForTest = IssuePatchAnswer
+
 var IssueProgressLateralAtCutForTest = IssueProgressLateralAtCut
 
 type IssuePullRequestForTest = IssuePullRequest
@@ -231,6 +235,8 @@ type JudgementFieldsForTest struct {
 }
 
 type JudgementForTest = Judgement
+
+const KeptRefusalTextForTest = keptRefusalText
 
 var LabelFilterLimitForTest = LabelFilterLimit
 
