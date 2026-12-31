@@ -16,6 +16,8 @@ SCRIPT = Path(__file__).with_name("main-cache-parts.py")
 WORKFLOW = Path(__file__).parents[1] / "workflows/main-cache.yaml"
 MODULE = runpy.run_path(str(SCRIPT))
 JOBS = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+# The records directory that the record step fills and the upload step uploads.
+UPLOAD = JOBS["main-cache"]["steps"][-1]["with"]["path"].removeprefix("${{ runner.temp }}/").rstrip("/")
 DIVISION = {"a": ("a", "c/d"), "deep": ("a/b/deep",)}
 PACKAGES = {
     "": "rest",
@@ -623,7 +625,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 ran = self.step("main-cache", "Record failed targets and how Bazel ended", machine)
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 for file in ("ci-failed-targets-build.json", "ci-failed-targets.json"):
-                    report = json.loads(Path(machine["RUNNER_TEMP"], "bazel-bep", file).read_text())
+                    report = json.loads(Path(machine["RUNNER_TEMP"], UPLOAD, file).read_text())
                     self.assertEqual(report["run_id"], f"owner/repository/1/1/main-cache-{part}")
         for command in ("build", "test"):
             seen = [label for file in self.saw.glob(f"*.{command}") for label in file.read_text().split()]
@@ -718,7 +720,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 ran = self.step("main-cache", "Record failed targets and how Bazel ended", machine)
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 records, failed = {}, []
-                for file in Path(machine["RUNNER_TEMP"], "bazel-bep").glob("ci-failed-targets*.json"):
+                for file in Path(machine["RUNNER_TEMP"], UPLOAD).glob("ci-failed-targets*.json"):
                     record = json.loads(file.read_text())
                     self.assertIn(record["command"], (None, "test" if file.stem == "ci-failed-targets" and tests else "build"))
                     records[file.stem] = record["termination"], record["exit_code"]
@@ -729,7 +731,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
                     want["ci-failed-targets-test-build"] = ended.get(status, ("interrupted", status))
                 self.assertEqual(records, want)
                 for name, command in ("bep.json", "test" if tests else "build"), ("build.json", "build"):
-                    file = Path(machine["RUNNER_TEMP"], "bazel-bep", name)
+                    file = Path(machine["RUNNER_TEMP"], UPLOAD, name)
                     if file.exists():
                         self.assertEqual(json.loads(file.read_text().splitlines()[0])["started"]["command"], command, name)
                 named = [("ci-failed-targets", "test", "//:small")] if test_exit == 3 else []
@@ -758,7 +760,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
                     "build  100 keep_going=0",
                 ])
                 self.assertEqual(self.step("main-cache", "Record failed targets and how Bazel ended", machine).returncode, 0)
-                records = Path(machine["RUNNER_TEMP"], "bazel-bep")
+                records = Path(machine["RUNNER_TEMP"], UPLOAD)
                 self.assertFalse((records / "go-work-sum-bep.json").exists())
                 self.assertEqual((records / "test-build.json").exists(), kept)
                 record = json.loads((records / "ci-failed-targets.json").read_text())
@@ -776,7 +778,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
         with (records / "bep.json").open("a") as events:
             events.write(failed_test("//:clean-up") + "\n")
         self.assertEqual(self.step("main-cache", "Record failed targets and how Bazel ended", machine).returncode, 0)
-        record = json.loads((records / "ci-failed-targets.json").read_text())
+        record = json.loads((records.with_name(UPLOAD) / "ci-failed-targets.json").read_text())
         self.assertEqual((record["termination"], record["event_file"], record["events_read"]), ("interrupted", "incomplete", True))
         self.assertEqual([(row["phase"], row["label"], row["status"]) for row in record["failed_targets"]], [("test", "//:small", "FAILED")])
 
@@ -804,11 +806,12 @@ class MainCacheWorkflowTest(unittest.TestCase):
         for step in ("Collect test reports", "Record failed targets and how Bazel ended"):
             ran = self.step("main-cache", step, machine)
             self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertEqual(json.loads((records / "test-xml-index.json").read_text()), {})
-        record = json.loads((records / "ci-failed-targets.json").read_text())
+        uploaded = temp / UPLOAD
+        self.assertEqual(json.loads((uploaded / "test-xml-index.json").read_text()), {})
+        record = json.loads((uploaded / "ci-failed-targets.json").read_text())
         self.assertEqual((record["termination"], record["events_read"], record["stopped_at"]), ("interrupted", True, len(stream)))
         self.assertEqual([(row["phase"], row["label"], row["status"]) for row in record["failed_targets"]], [("test", "//:small", "FAILED")])
-        self.assertNotIn(b"private.test", b"".join(path.read_bytes() for path in records.rglob("*") if path.is_file()))
+        self.assertNotIn(b"private.test", b"".join(path.read_bytes() for path in uploaded.rglob("*") if path.is_file()))
 
     def test_reports_come_from_the_folder_of_the_test_in_any_configuration(self):
         machine = self.machine("reports")

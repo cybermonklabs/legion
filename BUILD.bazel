@@ -292,11 +292,13 @@ tool_harness_test(
             ".github/scripts/ci_build_and_test_test.py",
             ".github/scripts/testdata/bazel-cold-test-start.jsonl",
             ".github/workflows/ci.yaml",
+            ".github/workflows/main-cache.yaml",
         ],
         tags = ["block-network"],
         tools = [
             "git",
             "pyyaml",
+            "zstd",
         ],
     )
     for name, case in [
@@ -306,6 +308,8 @@ tool_harness_test(
         ("ci_build_and_test_cancel_test", "CancelledStepTest"),
         ("ci_package_results_test", "PackageResultsTest"),
         ("ci_package_steps_test", "PackagePartsStepTest"),
+        ("ci_build_and_test_checked_test", "CheckedWholeTest"),
+        ("ci_build_and_test_upload_test", "CheckedUploadTest"),
     ]
 ]
 
