@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type RouteTour struct {
@@ -249,8 +250,12 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	}
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
 	if tour.SettleIssuesSynchronously {
-		if err := api.ServerDepsForTest(tour.Served).Docs.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
-			t.Fatalf("settle the new issue %s: %v", issue.Key, err)
+		documents := api.ServerDepsForTest(tour.Served).Docs
+		if err := documents.SettleIssueDocuments(testwait.Context(t), issue.Key); err != nil {
+			t.Logf("settle the new issue %s synchronously: %v", issue.Key, err)
+			if apitest.DocumentOwesSettlement(t, tour.Database, issue.Document) {
+				documents.ScheduleSettlement(issue.Document)
+			}
 		}
 	}
 	AwaitSettled(t, tour.Database, issue.Document)

@@ -41,8 +41,6 @@ const storedNamesSQL = `select array_agg(name) from (
 	union all select id::text from comments union all select body from comments
 ) stored(name) where length(name) > 3`
 
-const disableFixtureStatementTimeoutSQL = `select set_config('statement_timeout', '0', true)`
-
 func countWritten(t *testing.T, database *store.Store) (written string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(t.Context(), writtenRowsSQL).Scan(&written); err != nil {
@@ -61,37 +59,17 @@ func settleWrites(t *testing.T, served *api.ServerForTest) {
 	}
 }
 
-func hideRepeatProjects(t *testing.T, database *store.Store) (projects []byte, names []string, written string) {
+func repeatProjectState(t *testing.T, database *store.Store) (projects []byte, names []string, written string) {
 	t.Helper()
 	var batch pgx.Batch
 	batch.Queue(`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).
 		QueryRow(func(row pgx.Row) error { return row.Scan(&projects) })
 	batch.Queue(storedNamesSQL).QueryRow(func(row pgx.Row) error { return row.Scan(&names) })
 	batch.Queue(writtenRowsSQL).QueryRow(func(row pgx.Row) error { return row.Scan(&written) })
-	store.QueueExec(&batch, "turn the statement timeout off for the fixture write", disableFixtureStatementTimeoutSQL)
-	store.QueueExec(&batch, "make every project a stranger's",
-		`update projects set owner = 'stranger@example.com', visibility = 'private'`)
-	ctx := t.Context()
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return tx.SendBatch(ctx, &batch).Close()
-	}); err != nil {
-		t.Fatalf("read the stored state and hide every project: %v", err)
+	if err := database.Pool.SendBatch(t.Context(), &batch).Close(); err != nil {
+		t.Fatalf("read the stored state before hiding every project: %v", err)
 	}
 	return projects, names, written
-}
-
-func restoreRepeatProjects(t *testing.T, database *store.Store, before []byte) {
-	t.Helper()
-	var batch pgx.Batch
-	store.QueueExec(&batch, "turn the statement timeout off for the fixture write", disableFixtureStatementTimeoutSQL)
-	store.QueueExec(&batch, "restore every project's owner and visibility", `update projects p
-		set owner = held.value->>0, visibility = held.value->>1
-		from jsonb_each($1::jsonb) held
-		where held.key = p.key
-		and (p.owner, p.visibility) is distinct from (held.value->>0, held.value->>1)`, string(before))
-	if err := database.Pool.SendBatch(context.Background(), &batch).Close(); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // requireWritten holds a first send to a write that took place. Two refusals of one key compare as equal, so a test of a
@@ -169,8 +147,15 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			first := tour.Send(t, route, request, key)
 			requireWritten(t, "the first send", first, step.Status)
 			settleWrites(t, tour.Served)
-			before, hidden, written := hideRepeatProjects(t, tour.Database)
-			restore := func() { restoreRepeatProjects(t, tour.Database, before) }
+			before, hidden, written := repeatProjectState(t, tour.Database)
+			restore := func() {
+				apitest.SeedExec(t, tour.Database, "every project's owner and visibility", `update projects p
+					set owner = held.value->>0, visibility = held.value->>1
+					from jsonb_each($1::jsonb) held
+					where held.key = p.key
+					and (p.owner, p.visibility) is distinct from (held.value->>0, held.value->>1)`, string(before))
+			}
+			apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
 			defer restore()
 			again := tour.Send(t, route, request, key)
 			if after := countWritten(t, tour.Database); after != written {
