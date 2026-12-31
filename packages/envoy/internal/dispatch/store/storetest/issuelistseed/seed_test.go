@@ -938,9 +938,9 @@ func TestASeedInBatchesLandsOnASchemaWithoutTheFeedTriggers(t *testing.T) {
 	}
 }
 
-// A schema from before issue_resolved_recompute (20261205103100) has no function that fills the
-// derived tables in batches. A seed in batches leaves every trigger on there, so those that the
-// schema has write priority_members and session_titles.
+// A schema from before issue_resolved_recompute (20261205103100) has no function that fills
+// issue_resolved. A seed fills none of the three derived tables in batches there and leaves every
+// trigger on, so those that the schema has write priority_members and session_titles.
 func TestASeedInBatchesKeepsTheTriggersOnWithoutIssueResolvedRecompute(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
