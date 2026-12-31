@@ -83,9 +83,21 @@ PUBLISH_ORDER = {
 BROKER_TREE = 'packages/envoy'
 BROKER_PACKAGE = 'docs/site'
 BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
+# //packages/envoy/cmd/dispatch's two checks render the Dispatch OpenAPI entries with the server's two builds and
+# compare them with the committed entries in packages/contracts (schemas/dispatch-openapi*/). Apart from build rules
+# under bazel/, every package of this repository those builds read is in the envoy module outside
+# packages/envoy/infra, so a change in that module or in packages/contracts selects both checks. packages/envoy/go.mod
+# also fixes the version of each third-party module it lists, such as the swaggest libraries that render the entries:
+# go_deps in MODULE.bazel refuses a go.mod of go.work that names another version. The Go release and the go_deps
+# settings at the root (go.work, MODULE.bazel) stay out of the rule, as bazel/ does.
+OPENAPI_PACKAGE = 'packages/envoy/cmd/dispatch'
+OPENAPI_CHECKS = {'openapi_check', 'openapi_hooks_check'}
+OPENAPI_ENTRIES = 'packages/contracts'
 # The selector names these for changes in other packages, so a change that removed or renamed one would drop that
 # coverage and still pass. check_demotions refuses that as it refuses a demotion.
 BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
+OPENAPI_LABELS = {f'//{OPENAPI_PACKAGE}:{name}' for name in OPENAPI_CHECKS}
+NAMED_LABELS = BROKER_LABELS | OPENAPI_LABELS
 
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
@@ -265,6 +277,8 @@ def related_targets(changed, definitions, script_tests):
         targets[OUTBOX] = PUBLISH_ORDER
     if any(name == BROKER_TREE or name.startswith(BROKER_TREE + '/') for name in changed):
         targets[BROKER_PACKAGE] = BROKER_CHECKS
+    if changes_envoy_module(changed) or any(within(name, OPENAPI_ENTRIES) for name in changed):
+        targets[OPENAPI_PACKAGE] = OPENAPI_CHECKS
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -407,9 +421,9 @@ def base_tests(base, packages, related, extra_tests):
 def check_demotions(missing, packages):
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
-    for label in sorted(missing - present - BROKER_LABELS):
+    for label in sorted(missing - present - NAMED_LABELS):
         print(f'Removed or renamed required test: {label}', file=sys.stderr)
-    kept = missing & (present | BROKER_LABELS)
+    kept = missing & (present | NAMED_LABELS)
     for label in sorted(kept & DEMOTION_EXCEPTIONS):
         print(f'Approved change to required test: {label}', file=sys.stderr)
     refused = kept - DEMOTION_EXCEPTIONS
@@ -419,8 +433,8 @@ def check_demotions(missing, packages):
         for label in sorted(refused - present):
             print(f'Removed or renamed a required test that the selector names: {label}', file=sys.stderr)
         sys.exit('For an intentional change, first get an exception for the exact label in DEMOTION_EXCEPTIONS '
-                 'approved and merged separately on main, or for a label in BROKER_LABELS, merge a selector that '
-                 'no longer names it. Or keep a small nonmanual test at that label '
+                 'approved and merged separately on main, or for a label in BROKER_LABELS or OPENAPI_LABELS, merge a '
+                 'selector that no longer names it. Or keep a small nonmanual test at that label '
                  'and add larger coverage at another label.')
 
 
