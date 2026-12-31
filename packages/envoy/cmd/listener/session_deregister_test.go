@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -341,4 +342,40 @@ func TestTheConsumerDeleteReadsTheSessionBucketsLeader(t *testing.T) {
 		t.Errorf("the delete made %d direct get(s) of the session bucket, want none: a copy that is behind answers one, and its not-found takes the consumer of a live session", made)
 	}
 	rig.requireConsumer(t, sessionID)
+}
+
+func TestADeregistrationWhoseLookupFailedAnswers503AndItsRepeatDeletes(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID  = "ses_deregister_lookup_failed"
+		instanceID = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
+		query      = "?client_instance_id=" + instanceID
+	)
+	url := testnats.URL(t)
+	lookups := testnats.StartFailedLookups(t, url, "$KV."+bus.SessionBucket+"."+sessionID)
+	rig := newSessionConsumerRigOn(t, setupPublishTestClientOn(t, lookups.URL()), url)
+	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
+		"client_instance_id":"`+instanceID+`","delivery":{"consumer":true,"epoch":"e"}}`)
+	refused := httptest.NewRecorder()
+
+	lookups.Fail()
+	rig.mux.ServeHTTP(refused, httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+sessionID+query, nil))
+	lookups.Mend(t)
+
+	if refused.Code != http.StatusServiceUnavailable || refused.Header().Get("Retry-After") != "1" ||
+		!strings.Contains(refused.Body.String(), busUnansweredPrefix) || !strings.Contains(refused.Body.String(), testnats.LookupFailed) {
+		t.Fatalf("the deregistration whose lookup failed answered %d, Retry-After %q, %s; want 503, 1 and a body naming %q",
+			refused.Code, refused.Header().Get("Retry-After"), refused.Body.String(), testnats.LookupFailed)
+	}
+	if entry := rig.entry(t, sessionID); entry.ClientInstanceID != instanceID {
+		t.Fatalf("after the deregistration whose lookup failed the entry is %+v, want the registration of %s", entry, instanceID)
+	}
+	rig.requireConsumer(t, sessionID)
+
+	repeated := rig.deregister(t, sessionID, query)
+
+	if got := strings.TrimSpace(repeated.Body.String()); got != `{"deleted":true}` {
+		t.Fatalf("the repeated deregistration answered %s, want {\"deleted\":true}", got)
+	}
+	rig.awaitNoConsumer(t, sessionID)
 }

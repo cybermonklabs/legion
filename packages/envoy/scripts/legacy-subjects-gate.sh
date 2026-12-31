@@ -17,6 +17,7 @@ usage() {
   echo "  <commit> is the full commit from which every client writes only new-form names (a1, a2, a3)" >&2
   echo "  --hub-statefulset names the hub's StatefulSet in envoy, and --hub-server a hub server outside it, each of which must answer the census (a2); the StatefulSet's auth.conf names the hub's users (a3)" >&2
   echo "  <identity>=<pin key> maps a hub user that may publish a notification subject, by its auth.conf name or, behind an auth callout, <kind>/<machine id>, to the daemon-release-gate.sh --listeners pin it runs: envoy, envoy-cluster, dispatch, dispatch-server or, for the operator's entry, envoy-infra (a3)" >&2
+  echo "  a broker's entry (broker-wake/<account>, without an account's google: prefix) needs a --publisher mapping to the pin key for the broker's own image, not an unrelated listener's; the option accepts that key by hand, but daemon-release-gate.sh --listeners currently reads no broker image pin (a3)" >&2
   echo "  <namespace>/<deployment> is the auth service's Deployment, whose BROKER_NATS_SERVICES names the services a hub behind an auth callout admits (a3)" >&2
   exit 2
 }

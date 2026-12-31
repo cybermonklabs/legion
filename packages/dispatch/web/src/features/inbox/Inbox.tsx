@@ -31,7 +31,7 @@ import {
   ownStopOf,
   pressMadeIn,
 } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { useHeldThroughAnswer, useReadPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import {
@@ -239,6 +239,7 @@ import {
 } from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import { BulkSnoozingContext, ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
+import { useNotedPresses } from "./second-press";
 import {
   EVERYONE_FILTER_VALUE,
   type InboxSection,
@@ -862,9 +863,13 @@ function emptyStateMessage({
   if (show === "done" && more) return DONE_WORDS.emptyLoaded;
   if (words.length > 0) return "Nothing matches this text";
   if (show === "done") {
-    // Every answered ask is the reader's own record, and every thread too, so only a field, a
-    // choice of Answered by, or a selection that leaves the reader out can narrow Done to nothing.
-    return fields || answeredBy.length > 0 || (selection.length > 0 && !selection.includes(viewer))
+    // Every answered ask is the reader's own record, and every thread too, so only an agent, a
+    // field, a choice of Answered by, or a selection that leaves the reader out can narrow Done to
+    // nothing.
+    return agent !== undefined ||
+      fields ||
+      answeredBy.length > 0 ||
+      (selection.length > 0 && !selection.includes(viewer))
       ? NOTHING_MATCHES_FILTERS
       : DONE_WORDS.empty;
   }
@@ -1020,6 +1025,7 @@ export function Inbox({
  * component alone: what it draws re-renders only when the writes it provides change.
  */
 export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
+  useNotedPresses();
   const handOns = useAskHandOnWrites();
   const answers = useOutstandingAnswerWrites();
   const declines = useOutstandingAnswerWrites();
@@ -1568,6 +1574,7 @@ function InboxBody({
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
+  const donePress = useReadPress(threads.showingMore, () => threads.showMore?.());
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
     threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
@@ -4700,15 +4707,11 @@ function InboxBody({
 
   // Done's own **Show more**: the next page of whichever of its two reads is behind, read from
   // that read's cursor or offset, rather than rows this page is holding back, held while that
-  // page loads (`heldPress`). It stands under the list, and under the empty line where nothing
+  // page loads (`useReadPress`). It stands under the list, and under the empty line where nothing
   // the reads have loaded is drawn: a match can be on the page behind it.
   const doneShowMore =
     threads.showMore === undefined ? null : (
-      <Button
-        data-inbox-show-more="done"
-        onClick={heldPress(threads.showingMore, threads.showMore).onClick}
-        pending={threads.showingMore}
-      >
+      <Button data-inbox-show-more="done" onClick={donePress.onClick} pending={threads.showingMore}>
         {threads.showingMore ? "Loading…" : "Show more"}
       </Button>
     );
@@ -4765,25 +4768,24 @@ function InboxBody({
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
           <EmptyState
-            action={
-              emptyMessage === NOTHING_MATCHES_FILTERS && clearFilters !== undefined ? (
-                <Button
-                  onClick={() => {
-                    clearPressed.current = true;
-                    clearFilters();
-                  }}
-                  ref={clearHandOff}
-                >
-                  Clear filters
-                </Button>
-              ) : undefined
-            }
             elementTiming="inbox-content"
             label="Inbox empty state"
             marks={{ [EMPTY_ATTRIBUTE]: "" }}
             message={emptyMessage}
             tabIndex={-1}
-          />
+          >
+            {emptyMessage === NOTHING_MATCHES_FILTERS && clearFilters !== undefined ? (
+              <Button
+                onClick={() => {
+                  clearPressed.current = true;
+                  clearFilters();
+                }}
+                ref={clearHandOff}
+              >
+                Clear filters
+              </Button>
+            ) : undefined}
+          </EmptyState>
         )}
         {doneShowMore}
       </ListFrame>
@@ -4979,10 +4981,11 @@ function InboxBody({
             hidden={mode === "reading" && selectedRow !== undefined}
             nextCursor={threads.nextCursor}
             onNearEnd={threads.showMore}
-            renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
             rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
             rows={drawn[0]?.rows ?? []}
-          />
+          >
+            {(row) => renderRow(ALL_GROUP_KEY, row)}
+          </DismissedWindow>
         ) : (
           <ul className="space-y-3">
             {drawn.flatMap(({ band, rows: visible }, index) =>
@@ -5005,8 +5008,7 @@ function InboxBody({
                   }
                   toggleFold(key);
                 },
-                renderRow: (row) => renderRow(band.key, row),
-                rows: visible,
+                rows: visible.map((row) => renderRow(band.key, row)),
               })
             )}
           </ul>

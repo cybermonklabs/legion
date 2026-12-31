@@ -62,7 +62,7 @@ func forgedRefusals(h listenerDeliveryHarness, subject string) int {
 
 func TestStoredFrameDoorPaths(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"core", "durable", "edge_relay", "socket", "socket_notice_original", "taken_message"} {
+	for _, path := range []string{"core", "durable", "edge_relay", "socket", "socket_notice_original", "taken_message", "hand_off"} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			h := newListenerDeliveryHarness(t)
@@ -124,6 +124,9 @@ func TestStoredFrameDoorPaths(t *testing.T) {
 						if kind != takenForged {
 							t.Fatalf("taken-message stored-frame door: kind %d, want forged refusal", kind)
 						}
+					case "hand_off":
+						frame, _ := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+						assertDrop(listedCopy().handOffVerdict(checkedCopyScope(reader, msg.Subject, frame)))
 					}
 					if wakes := storedWakeCopies(t, cfg.client, wakeKindAgent, reader); len(wakes) != 0 {
 						t.Fatalf("forged frame woke %s: %+v", reader, wakes)
@@ -208,7 +211,7 @@ func TestStoredFrameDoorKeptReaders(t *testing.T) {
 	const role = "door-kept-reader"
 	judge := func(subject string, data []byte) keptCopyVerdict {
 		return judgeKeptRoleCopy(h.config, role, "", session.SessionEntry{}, bus.StoredMessage{Subject: subject, Data: data, Time: time.Now()},
-			keptCopyClaim{}, time.Now)
+			keptCopyClaim{}, time.Now, func(bus.MsgKey, string) bool { return false })
 	}
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "door-kept-reader")
 	if judged := judge(bus.KeptRoleSubject(role), marshalListenerEnvelope(t, item)); judged.step != keptCopyWait || judged.item.EventID != item.EventID {

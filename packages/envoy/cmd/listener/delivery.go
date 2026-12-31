@@ -74,6 +74,7 @@ type listenerDeliveryHandlerConfig struct {
 	mailList                   *mailList
 	edge                       *edgeGrant
 	private                    *privateProjects
+	besideDispatch             bool
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder

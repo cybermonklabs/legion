@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -559,6 +560,61 @@ func TestKV_ABucketThatDoesNotAnswerIsAnError(t *testing.T) {
 	}
 	if err := ledger.Clear(attempt); !errors.Is(err, nats.ErrTimeout) {
 		t.Fatalf("Clear on a bucket that times out: %v, want nats.ErrTimeout", err)
+	}
+}
+
+type writeBetweenKV struct {
+	nats.KeyValue
+	gets    int
+	between func()
+}
+
+func (w *writeBetweenKV) Get(key string) (nats.KeyValueEntry, error) {
+	w.gets++
+	entry, err := w.KeyValue.Get(key)
+	if between := w.between; between != nil {
+		w.between = nil
+		between()
+	}
+	return entry, err
+}
+
+func TestKV_AForwardRecordedOverAnotherPodsForwardKeepsBoth(t *testing.T) {
+	kv := openTestBucket(t)
+	clock := newTestClock()
+	b := newTestKV(kv, "boot-b", clock)
+	if err := b.RecordForward("publish.abc", "ses_target", Forward{Digest: "before", Holder: "ses_target", Sequence: 1}); err != nil {
+		t.Fatalf("RecordForward with no record: %v", err)
+	}
+	if _, err := kv.Get(b.Key("publish.abc", "ses_target")); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("a forward with no delivered record wrote one: %v", err)
+	}
+	if err := b.Record(mustAttempt(t, b, "publish.abc", "ses_target", Proceed)); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	ours := Forward{Digest: "\x00\xff digest of pod A", Holder: "ses_target", Sequence: 7}
+	theirs := Forward{Digest: "digest of pod B", Holder: "ses_target", Sequence: 9}
+	racing := &writeBetweenKV{KeyValue: kv.Legacy(), between: func() {
+		if err := b.RecordForward("publish.abc", "ses_target", theirs); err != nil {
+			t.Errorf("pod B's RecordForward: %v", err)
+		}
+	}}
+	a := newTestKV(bus.NewKeyValue(racing, kv.WatchHandle(), kv.Streams()), "boot-a", clock)
+	if err := a.RecordForward("publish.abc", "ses_target", ours); err != nil {
+		t.Fatalf("RecordForward over pod B's write: %v", err)
+	}
+	if racing.gets != 2 {
+		t.Fatalf("pod A read the record %d times, want twice: once before pod B's write and once after its update was refused", racing.gets)
+	}
+	if got := mustAttempt(t, b, "publish.abc", "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{theirs, ours}) {
+		t.Fatalf("forwards = %+v, want pod B's and then pod A's", got)
+	}
+	ours.Sequence = 11
+	if err := b.RecordForward("publish.abc", "ses_target", ours); err != nil {
+		t.Fatalf("RecordForward again: %v", err)
+	}
+	if got := mustAttempt(t, a, "publish.abc", "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{theirs, ours}) {
+		t.Fatalf("forwards = %+v, want pod B's and pod A's at its new sequence", got)
 	}
 }
 

@@ -19,9 +19,32 @@ const (
 )
 
 type kvRecord struct {
-	State string `json:"state"`
-	Boot  string `json:"boot"`
-	At    int64  `json:"at"`
+	State    string      `json:"state"`
+	Boot     string      `json:"boot"`
+	At       int64       `json:"at"`
+	Forwards []kvForward `json:"forwards,omitempty"`
+}
+
+type kvForward struct {
+	Digest   []byte `json:"digest"`
+	Holder   string `json:"holder"`
+	Sequence uint64 `json:"sequence"`
+}
+
+func (r kvRecord) forwards() []Forward {
+	forwards := make([]Forward, 0, len(r.Forwards))
+	for _, forward := range r.Forwards {
+		forwards = append(forwards, Forward{Digest: string(forward.Digest), Holder: forward.Holder, Sequence: forward.Sequence})
+	}
+	return forwards
+}
+
+func kvForwards(forwards []Forward) []kvForward {
+	stored := make([]kvForward, 0, len(forwards))
+	for _, forward := range forwards {
+		stored = append(stored, kvForward{Digest: []byte(forward.Digest), Holder: forward.Holder, Sequence: forward.Sequence})
+	}
+	return stored
 }
 
 const kvAttemptRaces = 4
@@ -121,8 +144,8 @@ func (l *KV) attempt(pair Key, key string) (Attempt, error) {
 		if err != nil {
 			return Attempt{}, fmt.Errorf("read delivery record %s: %w", key, err)
 		}
-		if verdict, retryIn, holds := l.judge(pair, entry); holds {
-			return Attempt{Verdict: verdict, RetryIn: retryIn, pair: pair, key: key}, nil
+		if verdict, retryIn, forwards, holds := l.judge(pair, entry); holds {
+			return Attempt{Verdict: verdict, RetryIn: retryIn, Forwards: forwards, pair: pair, key: key}, nil
 		}
 		revision, err = l.bucket().Update(key, l.value(stateAttempted), entry.Revision())
 		if err == nil {
@@ -135,7 +158,7 @@ func (l *KV) attempt(pair Key, key string) (Attempt, error) {
 	return Attempt{}, fmt.Errorf("delivery record %s: changed by another writer at each of %d tries", key, kvAttemptRaces)
 }
 
-func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn time.Duration, holds bool) {
+func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn time.Duration, forwards []Forward, holds bool) {
 	age := l.cfg.Now().Sub(entry.Created())
 	var record kvRecord
 	if err := json.Unmarshal(entry.Value(), &record); err != nil {
@@ -143,16 +166,16 @@ func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn
 	}
 	switch {
 	case record.State == stateDelivered:
-		return Delivered, 0, deliveredStops(age)
+		return Delivered, 0, record.forwards(), deliveredStops(age)
 	case record.State == stateAttempted && record.Boot == l.cfg.Boot:
-		return InFlight, 0, l.holds(pair, entry.Revision())
+		return InFlight, 0, nil, l.holds(pair, entry.Revision())
 	}
 	if record.State == stateAttempted && record.Boot != "" && l.cfg.GoneBoot != nil {
 		if gone, settling := l.cfg.GoneBoot(record.Boot); gone {
-			return Deferred, settling, settling > 0
+			return Deferred, settling, nil, settling > 0
 		}
 	}
-	return Deferred, l.cfg.TakeoverAfter - age, age < l.cfg.TakeoverAfter
+	return Deferred, l.cfg.TakeoverAfter - age, nil, age < l.cfg.TakeoverAfter
 }
 
 func (l *KV) claim(pair Key) chan struct{} {
@@ -223,6 +246,35 @@ func (l *KV) Record(attempt Attempt) error {
 	}
 	l.forget(attempt)
 	return nil
+}
+
+func (l *KV) RecordForward(dedupeKey, sessionID string, forward Forward) error {
+	key := l.Key(dedupeKey, sessionID)
+	for range kvAttemptRaces {
+		entry, err := l.bucket().Get(key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read delivery record %s: %w", key, err)
+		}
+		var record kvRecord
+		if json.Unmarshal(entry.Value(), &record) != nil || record.State != stateDelivered {
+			return nil
+		}
+		record.Forwards = kvForwards(withForward(record.forwards(), forward))
+		value, err := json.Marshal(record)
+		if err != nil {
+			return fmt.Errorf("encode delivery record %s: %w", key, err)
+		}
+		if _, err = l.bucket().Update(key, value, entry.Revision()); err == nil {
+			return nil
+		}
+		if !bus.IsCASConflict(err) {
+			return fmt.Errorf("record a forward in delivery record %s: %w", key, err)
+		}
+	}
+	return fmt.Errorf("delivery record %s: changed by another writer at each of %d tries", key, kvAttemptRaces)
 }
 
 // Clear gives the attempt up in this process and deletes the pair's record at the revision

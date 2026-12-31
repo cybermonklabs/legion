@@ -6,8 +6,8 @@ module=$1
 import_prefix=$2
 binaries=$root/$3
 test2json=$root/$4
-matrix=$5
-[[ $matrix != - ]] || matrix=
+shift 4
+matrix=${FORCED_ORDER_CASE:-}
 subtests=
 if [[ $matrix == */* ]]; then
   subtests=${matrix#*/}
@@ -15,8 +15,7 @@ if [[ $matrix == */* ]]; then
 fi
 count=${FORCED_ORDER_COUNT:-1}
 [[ $count =~ ^[1-9][0-9]*$ ]] || { echo "forced-order-run.sh: FORCED_ORDER_COUNT '$count' is no whole number of 1 or more" >&2; exit 2; }
-[[ $count == 1 || -n $subtests ]] || { echo "forced-order-run.sh: FORCED_ORDER_COUNT $count repeats only a matrix case of the form <test>/<subtest pattern>, and the matrix argument '$5' is none" >&2; exit 2; }
-shift 5
+[[ $count == 1 || -n $subtests ]] || { echo "forced-order-run.sh: FORCED_ORDER_COUNT $count repeats only a case of the form <test>/<subtest pattern>, and FORCED_ORDER_CASE '${FORCED_ORDER_CASE:-}' is none" >&2; exit 2; }
 [ "$#" -gt 0 ] || { echo "forced-order-run.sh: no packages to run" >&2; exit 2; }
 events_dir=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
 mkdir -p "$events_dir"
@@ -63,7 +62,7 @@ run_case() {
 }
 
 pids=() logs=()
-seen=0 ran=0 failed=0 matrix_found=0
+seen=0 ran=0 failed=0
 for package; do
   path=${package#./}
   binary=$binaries/${path##*/}.test
@@ -74,14 +73,8 @@ for package; do
   fi
   while IFS= read -r name; do
     if [[ -n $matrix ]]; then
-      if [[ $name == "$matrix" ]]; then
-        matrix_found=1
-        run_case "$path" "$binary" "$name" "$subtests" "$count" || failed=1
-      elif (( shard != 0 )) || [[ -n $subtests || -n ${FORCED_ORDER_INTAKE_R3_TREATMENT:-} ]]; then
-        continue
-      else
-        run_case "$path" "$binary" "$name" || failed=1
-      fi
+      [[ $name == "$matrix" ]] || continue
+      run_case "$path" "$binary" "$name" "$subtests" "$count" || failed=1
     else
       index=$seen
       seen=$((seen + 1))
@@ -98,7 +91,7 @@ for index in "${!pids[@]}"; do
   wait "${pids[$index]}" || failed=1
   cat -- "${logs[$index]}"
 done
-if (( ran == 0 )) || [[ -n $matrix && $matrix_found == 0 ]]; then
+if (( ran == 0 )); then
   echo "FAIL $import_prefix (shard $shard of $shards did not schedule its cases)" >&2
   exit 1
 fi

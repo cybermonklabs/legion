@@ -72,6 +72,15 @@ func (j *Joining) Keep(attempt Attempt) {
 	j.of(attempt).Keep(attempt)
 }
 
+func (j *Joining) RecordForward(dedupeKey, sessionID string, forward Forward) error {
+	if kv := j.kv.Load(); kv != nil {
+		if _, held := j.memory.held(Key{DedupeKey: dedupeKey, SessionID: sessionID}); !held {
+			return kv.RecordForward(dedupeKey, sessionID, forward)
+		}
+	}
+	return j.memory.RecordForward(dedupeKey, sessionID, forward)
+}
+
 func (j *Joining) of(attempt Attempt) Ledger {
 	if attempt.key != "" {
 		if kv := j.kv.Load(); kv != nil {

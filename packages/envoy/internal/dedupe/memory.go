@@ -1,17 +1,22 @@
 package dedupe
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
 
-const sweepEvery = time.Minute
+const (
+	sweepEvery   = time.Minute
+	forwardsKept = 16
+)
 
 type memoryRecord struct {
 	delivered bool
 	kept      bool
 	attempt   uint64
 	at        time.Time
+	forwards  []Forward
 }
 
 // Memory is the delivery ledger of a listener that cannot open the listener state bucket (its
@@ -63,7 +68,7 @@ func (m *Memory) heldLocked(pair Key, now time.Time) (Attempt, bool) {
 		return Attempt{}, false
 	}
 	if record.delivered {
-		return Attempt{Verdict: Delivered, pair: pair}, true
+		return Attempt{Verdict: Delivered, Forwards: record.forwards, pair: pair}, true
 	}
 	return Attempt{Verdict: InFlight, pair: pair}, true
 }
@@ -77,6 +82,23 @@ func (m *Memory) Record(attempt Attempt) error {
 	defer m.mu.Unlock()
 	m.records[attempt.pair] = memoryRecord{delivered: true, at: m.now()}
 	return nil
+}
+
+func (m *Memory) RecordForward(dedupeKey, sessionID string, forward Forward) error {
+	pair := Key{DedupeKey: dedupeKey, SessionID: sessionID}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if record, ok := m.records[pair]; ok && record.delivered {
+		record.forwards, record.at = withForward(record.forwards, forward), m.now()
+		m.records[pair] = record
+	}
+	return nil
+}
+
+func withForward(forwards []Forward, forward Forward) []Forward {
+	forwards = slices.DeleteFunc(slices.Clone(forwards), func(earlier Forward) bool { return earlier.Digest == forward.Digest })
+	forwards = append(forwards, forward)
+	return forwards[max(0, len(forwards)-forwardsKept):]
 }
 
 // Clear drops the attempt's pair unless it has since been recorded delivered or another attempt

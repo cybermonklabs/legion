@@ -153,8 +153,7 @@ var (
 )
 
 var (
-	listenerRelayReceiptWait = listenerBuildDuration("relayReceiptWaitBuild", relayReceiptWaitBuild, relayReceiptWait)
-	listenerRelayPauseFirst  = listenerBuildDuration("relayPauseFirstBuild", relayPauseFirstBuild, relayPauseFirst)
+	listenerRelayPauseFirst = listenerBuildDuration("relayPauseFirstBuild", relayPauseFirstBuild, relayPauseFirst)
 )
 
 type relayEvent uint8
@@ -922,7 +921,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		pauseFirst:        listenerRelayPauseFirst,
 		nakDelay:          relayNakDelay,
 		pauseMax:          relayPauseMax,
-		receiptWait:       listenerRelayReceiptWait,
+		receiptWait:       listenerBuildDuration("relayReceiptWaitBuild", relayReceiptWaitBuild, relayReceiptWait),
 		replyReadWait:     relayReplyReadWait,
 		doneRangesBound:   relayDoneRangesBound,
 		floorReadInterval: relayFloorReadInterval,
@@ -2235,7 +2234,7 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 	})
 	eventline.APIError("sessionRelays.probeIncarnationMatches", "STREAM.MSG.GET", err)
 	switch {
-	case errors.Is(err, nats.ErrMsgNotFound):
+	case bus.LeaderReturnedNoMessage(err):
 		return nil, nil, probeMismatch
 	case err != nil:
 		return unread("message", err)
@@ -3008,7 +3007,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
 	}
-	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; receipt.ID != "" {
+	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; strings.HasPrefix(receipt.ID, receiptKeyPrefix) {
 		if item, err := roleframe.DecodeEnvelope(msg.Data); err == nil {
 			frame.item, frame.receipt = item, receipt
 		}

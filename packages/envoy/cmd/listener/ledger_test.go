@@ -155,6 +155,9 @@ func (unavailableLedger) Attempt(string, string) (dedupe.Attempt, error) {
 func (unavailableLedger) Record(attempt dedupe.Attempt) error { return heldOnly(attempt) }
 func (unavailableLedger) Clear(attempt dedupe.Attempt) error  { return heldOnly(attempt) }
 func (unavailableLedger) Keep(dedupe.Attempt)                 {}
+func (unavailableLedger) RecordForward(string, string, dedupe.Forward) error {
+	return errLedgerDown
+}
 
 func heldOnly(attempt dedupe.Attempt) error {
 	if attempt.Verdict != dedupe.Proceed {

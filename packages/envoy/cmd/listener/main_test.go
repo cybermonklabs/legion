@@ -2933,7 +2933,7 @@ func newListenerDeliveryHarnessLedger(t *testing.T, client *bus.Client, interest
 		roleKeptSweepWalked:   met.NewCounter("test_role_kept_sweep_walked", "test"),
 		roleKeptSweepPasses:   met.NewCounter("test_role_kept_sweep_passes", "test"),
 		roleKeptSweepHoldAge:  met.NewGauge("test_role_kept_sweep_hold_age", "test"),
-		publishDeadLetter:     client.PublishStoredAs,
+		publishDeadLetter:     client.PublishOwnNotice,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAckKeptFor,
 		deferredUnplaceable:   newUnplaceableDeferrals(0),
@@ -3016,6 +3016,19 @@ func ledgerAttempted(t *testing.T, cfg listenerDeliveryHandlerConfig, dedupeKey,
 func ledgerDelivered(t *testing.T, cfg listenerDeliveryHandlerConfig, dedupeKey, sessionID string) bool {
 	t.Helper()
 	return ledgerVerdict(t, cfg, dedupeKey, sessionID) == dedupe.Delivered
+}
+
+func recordTestForward(t *testing.T, ledger dedupe.Ledger, item, forward contracts.Envelope, holder string, sequence uint64) {
+	t.Helper()
+	key := bus.MsgIDKey(item).String()
+	recorded := dedupe.Forward{Digest: forwardDigest(holder, forward.SourceSession, item.DedupeKey, forward), Holder: holder, Sequence: sequence}
+	if err := ledger.RecordForward(key, holder, recorded); err != nil {
+		t.Fatalf("UNKNOWN: record the forward of %s to %s at %d: %v", item.EventID, holder, sequence, err)
+	}
+	attempt, err := ledger.Attempt(key, holder)
+	if err != nil || attempt.Verdict != dedupe.Delivered || !slices.Contains(attempt.Forwards, recorded) {
+		t.Fatalf("UNKNOWN: the delivery ledger answers %v with forwards %+v (%v) for %s to %s, want it delivered with the forward at %d", attempt.Verdict, attempt.Forwards, err, item.EventID, holder, sequence)
+	}
 }
 
 func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {

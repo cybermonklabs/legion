@@ -63,11 +63,18 @@ func (v Verdict) String() string {
 	}
 }
 
+type Forward struct {
+	Digest   string
+	Holder   string
+	Sequence uint64
+}
+
 // Attempt is the ledger's answer for one pair. The zero Attempt holds nothing: Record, Clear and
 // Keep of it touch nothing, which is how a lane that delivers without the ledger settles its pairs.
 type Attempt struct {
-	Verdict Verdict
-	RetryIn time.Duration
+	Verdict  Verdict
+	RetryIn  time.Duration
+	Forwards []Forward
 
 	pair     Key
 	key      string
@@ -82,6 +89,7 @@ type Ledger interface {
 	Record(attempt Attempt) error
 	Clear(attempt Attempt) error
 	Keep(attempt Attempt)
+	RecordForward(dedupeKey, sessionID string, forward Forward) error
 }
 
 var (
