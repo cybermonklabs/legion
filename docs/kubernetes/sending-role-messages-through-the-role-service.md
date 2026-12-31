@@ -26,7 +26,9 @@ Such a message ends undelivered, as one above the listener's own limit does.
 
 4. Run every replica of the role service on a release that answers who holds a role, also for a role that a listener still serves.
    It asks a listener for such a role, so run the stack's listeners on a release that answers it.
-   Until both are done, the service answers `unavailable` for each role that a listener serves, and the daemon holds back its notices to the controller and its merge-conflict notices.
+   Run the auth service on such a release before both: it gives the role service the right to ask and the listeners the right to answer.
+   Wait until `envoy_listener_role_question_subscribed` is 1 at one of the listeners.
+   Until all of this is done, the service answers `unavailable` for each role that a listener serves, and the daemon holds back its notices to the controller and its merge-conflict notices.
 
    Then put the daemon's row into the role service's `ENVOY_ROLE_TRUSTED_SCOPES`.
    The row for the project `ACME` is:
@@ -130,7 +132,7 @@ Without `role_service`, none of these cases opens, and one other can: `role_send
 Go through the list above from its end.
 Where the group of roles that holds the Legion roles has moved to the role service, bring it back to the listener first, with the query of step 6 right before.
 A daemon without `role_service` sends to the listener, so it needs the listener to serve those roles.
-Then take `role_service` out, also before the role service or a listener goes back to a release without its part of the answer who holds a role.
+Then take `role_service` out, also before the auth service, the role service or a listener goes back to a release without its part of the answer who holds a role.
 Each message that waited for the role service then goes out to the listener, however long it waited, unless it has nothing left to do by then.
 Before `scoped_nats_intake` goes off, its consumers have to be empty, with nothing new coming in, or private events and wakes stay unread ([Configuration](configuration.md#configuration)).
 [Rolling back below the release that sends role messages through the role service](../rollbacks/20261228153357_role_epochs.md) has the rest, and says when to delete the epoch of a role.

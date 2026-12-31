@@ -1292,6 +1292,9 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		answers      func(*rolestandin.Service)
 		said, unsaid string
 	}{
+		"a holder": {func(s *rolestandin.Service) {
+			s.Holds(string(claim.ControllerToken("legion")), "ses_controller", notify.StateLive, 0)
+		}, saidHolder + ` the controller's role","holder":"ses_controller"`, saidNoHolder},
 		"no lease":                      {func(s *rolestandin.Service) { s.AnswersEachQuestion(nil) }, saidHolder, saidNoHolder},
 		"unavailable":                   {func(s *rolestandin.Service) { s.AnswersEachQuestion(leaseUnavailable) }, saidNoHolder, saidHolder},
 		"the error 400":                 {broken(rolestandin.Reply{Code: http.StatusBadRequest}), saidNoHolder, saidHolder},

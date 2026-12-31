@@ -740,7 +740,8 @@ Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deploym
 It checks the image pin and the image that each pod of the daemon's Deployment runs.
 Opt in only on `GATE OPEN` (exit 0): `GATE SHUT` (exit 1) means the pin or a running daemon is older than the commit, and `UNKNOWN` (exit 3) means one of them could not be read.
 A project whose daemon runs no pod gives `GATE SHUT` where its pin is too old, and `UNKNOWN` where its pin passes.
-On that `UNKNOWN`, before the first start, read from the commit of the pinned image that it holds the first scoped release's commit.
+For a project with `replicas: 0` or `daemon: false` in the project manifest, the gate does not read the pin and gives `UNKNOWN` whatever the pin is.
+On either `UNKNOWN`, before the first start, read from the commit of the pinned image that it holds the first scoped release's commit.
 Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names the project manifest and the renderer that it needs.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
 The proof exits 0 when every check passed, 1 when a check failed or neither try of a refusal check completed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, when another client of the daemon's account is connected, or when the hub refused a check at the second try alone.
