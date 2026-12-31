@@ -4,6 +4,7 @@ package store
 
 var writingSQLFunctions = map[string]struct{}{
 	"agent_sessions_row_security_propagate":                {},
+	"append_controller_feed":                               {},
 	"artifact_deletions_question_revisions":                {},
 	"artifact_reviews_event_seq":                           {},
 	"artifact_versions_document_search":                    {},
@@ -104,6 +105,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"document_blocks_question_revisions":                   {},
 	"document_search_items_queue":                          {},
 	"document_search_term_queue":                           {},
+	"embedding_windows_dequeue":                            {},
 	"embedding_windows_enqueue":                            {},
 	"embeddings_enqueue":                                   {},
 	"embeddings_enqueue_issue":                             {},
@@ -261,6 +263,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"search_upkeep_issues_mark":                            {},
 	"search_upkeep_off":                                    {},
 	"search_upkeep_preserve_truncated_markdown":            {},
+	"search_upkeep_record_switch":                          {},
 	"search_upkeep_touch_issues":                           {},
 	"search_upkeep_touch_slots":                            {},
 	"search_upkeep_truncated":                              {},
@@ -335,6 +338,7 @@ var lockingSQLFunctions = map[string]struct{}{
 	"document_indexed_versions_row_security_stamp":  {},
 	"document_search_row_security_stamp":            {},
 	"embedding_issue_sources_row_security_stamp":    {},
+	"embedding_window_membership_guard":             {},
 	"embedding_window_states_row_security_stamp":    {},
 	"embeddings_row_security_stamp":                 {},
 	"event_write_ids_row_security_stamp":            {},

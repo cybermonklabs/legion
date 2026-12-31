@@ -17,7 +17,7 @@ func watchLocks(any, []Owner) {}
 // WatchDocument watches nothing in a build without test hooks.
 func WatchDocument(pgx.Tx, string) {}
 
-func watchWait(any, string) {}
+func watchWaits(any, []*pgx.QueuedQuery) {}
 
 type queuedLocks struct{}
 

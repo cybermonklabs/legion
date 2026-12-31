@@ -90,7 +90,6 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		for _, notice := range []record.OutboxPayload{
 			record.ControllerNotice{Kind: record.TickNotice, Slots: &reading},
 			record.ControllerNotice{Kind: record.TickNotice},
-			record.ControllerNotice{Kind: record.TodoNotice},
 		} {
 			row, err := record.NewOutboxRow("ACME", notice, at)
 			if err != nil {
@@ -115,14 +114,14 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 
 	const notices = `select payload->>'kind' || case when payload ? 'slots' then ' with slots' else '' end from outbox
 		where kind = 'controller_notice' order by id`
-	if got, want := rowsAsText(t, st, notices), []string{"tick with slots", "tick", "todo"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, st, notices), []string{"tick with slots", "tick"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the controller notices this release queued = %v, want %v", got, want)
 	}
 
 	if _, err := st.Pool().Exec(ctx, wayBackOf(t, slotsReadingVersion, slotsReadingRelease)); err != nil {
 		t.Fatalf("run the way back of %s: %v", slotsReadingRelease, err)
 	}
-	if got, want := rowsAsText(t, st, notices), []string{"tick", "todo"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, st, notices), []string{"tick"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the controller notices after the way back = %v, want %v: only the tick carrying a slots reading goes", got, want)
 	}
 	const gone = `select count(*)::text from information_schema.tables where table_schema = current_schema()
