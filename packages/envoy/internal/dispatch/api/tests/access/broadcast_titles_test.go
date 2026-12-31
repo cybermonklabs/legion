@@ -5,7 +5,6 @@ package access_test
 import (
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -37,71 +36,54 @@ func (w *reasonWorld) broadcasts(t *testing.T, reader reasonReader, path, key st
 	return answer
 }
 
-func TestABroadcastGivesTheTitleOfAnExcludedAgentOnlyToWhoMaySeeIt(t *testing.T) {
+func TestARepeatedBroadcastGivesTheTitleOfAnExcludedAgentOnlyToWhoMaySeeItNow(t *testing.T) {
 	t.Parallel()
 	const steered = "an-agent-that-takes-a-steer"
-	const refusal = "no selected session can receive this message: "
+	const refusal = "no selected session can receive this message: " + reasonTitle + " does not advertise steer; " + reasonOpenTitle + " does not advertise steer"
 	excluded := []string{apitest.SightHiddenSession, reasonOpenAgent}
-	paths := []string{"/api/v1/broadcasts", "/api/v2/broadcasts"}
-	check := func(what string, sent, refused broadcastAnswer, told bool) {
-		t.Helper()
-		title, name := reasonTitle, reasonTitle
-		if !told {
-			title, name = "", apitest.SightHiddenSession
-		}
-		if sent.status != http.StatusCreated || len(sent.titles) != len(excluded) ||
-			sent.titles[apitest.SightHiddenSession] != title || sent.titles[reasonOpenAgent] != reasonOpenTitle {
-			t.Errorf("%s: %+v, want both excluded agents and the hidden one's title %q", what, sent, title)
-		}
-		want := refusal + name + " does not advertise steer; " + reasonOpenTitle + " does not advertise steer"
-		if refused.status != http.StatusBadRequest || refused.sentence != want {
-			t.Errorf("%s, to nobody: %+v, want %q", what, refused, want)
-		}
-	}
+	reached := append(slices.Clone(excluded), steered)
 	type sentBroadcast struct {
 		what, path, sent, refused string
 		reader                    reasonReader
 	}
-	var first []sentBroadcast
+	var broadcasts []sentBroadcast
+	check := func(w *reasonWorld, broadcast sentBroadcast, what string, replayed bool, title, open, sentence string) {
+		t.Helper()
+		sent := w.broadcasts(t, broadcast.reader, broadcast.path, broadcast.sent, reached...)
+		if sent.status != http.StatusCreated || sent.replayed != replayed || len(sent.titles) != len(excluded) ||
+			sent.titles[apitest.SightHiddenSession] != title || sent.titles[reasonOpenAgent] != open {
+			t.Errorf("%s, %s: %+v, want the hidden agent's title %q and the other one's %q", broadcast.what, what, sent, title, open)
+		}
+		refused := w.broadcasts(t, broadcast.reader, broadcast.path, broadcast.refused, excluded...)
+		if refused.status != http.StatusBadRequest || refused.replayed != replayed || refused.sentence != sentence ||
+			refused.detail != "" && refused.detail != sentence {
+			t.Errorf("%s to nobody, %s: %+v, want %q", broadcast.what, what, refused, sentence)
+		}
+	}
 	fault := &lateFault{FailingStatement: apitest.FailingStatement{Marker: access.RosterSessionsSQL}}
 	w := newReasonWorld(t, fault, func(w *reasonWorld) {
 		w.listener.set(func(l *reasonListener) { l.steers, l.titles[steered] = steered, "a helper" })
-		for _, path := range paths {
+		for _, path := range []string{"/api/v1/broadcasts", "/api/v2/broadcasts"} {
 			for _, reader := range []reasonReader{w.member, w.outsider} {
 				broadcast := sentBroadcast{what: path + " by " + reader.name, path: path, sent: uuid.NewString(), refused: uuid.NewString(), reader: reader}
-				check(broadcast.what+" while nothing is private", w.broadcasts(t, reader, path, broadcast.sent, append(slices.Clone(excluded), steered)...),
-					w.broadcasts(t, reader, path, broadcast.refused, excluded...), true)
-				first = append(first, broadcast)
+				check(w, broadcast, "sent", false, reasonTitle, reasonOpenTitle, refusal)
+				check(w, broadcast, "sent again while nothing is private", true, reasonTitle, reasonOpenTitle, refusal)
+				broadcasts = append(broadcasts, broadcast)
 			}
-			check(path+" by a restricted member while nothing is private", w.broadcasts(t, w.restricted, path, "", append(slices.Clone(excluded), steered)...),
-				w.broadcasts(t, w.restricted, path, "", excluded...), false)
 		}
 	})
-	for _, broadcast := range first {
-		check(broadcast.what, w.broadcasts(t, broadcast.reader, broadcast.path, "", append(slices.Clone(excluded), steered)...),
-			w.broadcasts(t, broadcast.reader, broadcast.path, "", excluded...), broadcast.reader.told)
-		again := w.broadcasts(t, broadcast.reader, broadcast.path, broadcast.sent, append(slices.Clone(excluded), steered)...)
-		want := ""
+	for _, broadcast := range broadcasts {
+		title := ""
 		if broadcast.reader.told {
-			want = reasonTitle
+			title = reasonTitle
 		}
-		if again.status != http.StatusCreated || !again.replayed || again.titles[apitest.SightHiddenSession] != want || again.titles[reasonOpenAgent] != reasonOpenTitle {
-			t.Errorf("%s, sent again: %+v, want its replay with the hidden agent's title %q", broadcast.what, again, want)
-		}
-		refused := w.broadcasts(t, broadcast.reader, broadcast.path, broadcast.refused, excluded...)
-		if refused.status != http.StatusBadRequest || !refused.replayed || refused.sentence != core.KeptRefusalTextForTest ||
-			strings.HasPrefix(broadcast.path, "/api/v2/") && refused.detail != refused.sentence {
-			t.Errorf("%s to nobody, sent again: %+v, want its replay without the sentence about the agents", broadcast.what, refused)
-		}
+		check(w, broadcast, "sent again", true, title, reasonOpenTitle, core.KeptRefusalTextForTest)
 	}
 	fault.begun.Store(true)
-	for _, path := range paths {
-		sent := w.broadcasts(t, w.member, path, "", append(slices.Clone(excluded), steered)...)
-		if sent.status != http.StatusCreated || len(sent.titles) != len(excluded) || sent.titles[apitest.SightHiddenSession] != "" {
-			t.Errorf("%s while the agents that its caller sees cannot be read: %+v, want it sent and no title of the hidden agent", path, sent)
-		}
+	for _, broadcast := range broadcasts {
+		check(w, broadcast, "sent again while the agents that its caller sees cannot be read", true, "", "", core.KeptRefusalTextForTest)
 	}
-	if fault.Failed.Load() == 0 {
-		t.Error("no read of the agents that the caller sees failed")
+	if failed := int(fault.Failed.Load()); failed < len(broadcasts) {
+		t.Errorf("%d reads of the agents that a caller sees failed, want one at least for each of the %d broadcasts", failed, len(broadcasts))
 	}
 }

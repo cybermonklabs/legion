@@ -1427,8 +1427,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is judged after the claim's transaction has ended, or on that transaction's own connection, because a second connection taken while the first is held can use up the pool.
   A request key keeps the sentence as it was first sent, so a repeat judges the holder again (`withoutHiddenAgent`), and the row of a command bar's plan keeps a fixed sentence instead.
 
-- A broadcast gives the title of a session that it left out only to a sender whom the list of agents shows that session, and names each other one by its id (`WithoutHiddenTitles`, `internal/dispatch/api/core/broadcasts.go`).
-  Its recovery keeps the titles as the listener gave them, so a repeat judges them again.
+- The recovery of a broadcast keeps the titles of the sessions that the first answer left out, so a repeat leaves out each title of a session that the list of agents does not show its caller now (`withoutHiddenTitles`, `internal/dispatch/api/broadcasts.go`).
   The kept refusal of a broadcast that reached nobody is one sentence without the sessions' ids, so a repeat gives it only to a caller who sees every row, and fixed words to each other one.
 
 - An edge relay builds the notice that replaces a Dispatch event too large to relay from the event as it has cut it for the session's registration, and names the registration's projects in `Envoy-Projects` on the notice's frame (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name other projects, and the session may get neither what its registration hides nor what the token hides.

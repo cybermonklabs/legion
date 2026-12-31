@@ -61,8 +61,13 @@ func (s *Server) callerSeesHolder(r *http.Request, session string) bool {
 }
 
 func (s *Server) callerSeesEveryRow(r *http.Request) bool {
-	_, viewer, resolved, err := s.RequestViewerOf(r)
-	return err == nil && (!resolved || access.SeesEveryRow(viewer))
+	r, viewer, resolved, err := s.RequestViewerOf(r)
+	if err != nil {
+		s.Log().WarnContext(r.Context(), "dispatch: the repeated refusal of a broadcast leaves without its agents, since it could not be read which agents its caller sees",
+			append([]any{"operation", RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+		return false
+	}
+	return !resolved || access.SeesEveryRow(viewer)
 }
 
 func (s *Server) seesHolder(ctx context.Context, q Queryer, viewer model.Viewer, session string) bool {

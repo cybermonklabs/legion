@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"time"
@@ -132,7 +133,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	if len(recipients) == 0 {
 		core.WriteError(w, r, apicode.BroadcastEmpty,
-			"no selected session can receive this message: "+excludedSummary(s.WithoutHiddenTitles(r, excluded)))
+			"no selected session can receive this message: "+excludedSummary(excluded))
 		return
 	}
 
@@ -143,7 +144,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.Publish(r.Context(), events...)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
-	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: s.WithoutHiddenTitles(r, excluded)})
+	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
 
 func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
@@ -198,11 +199,42 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	excluded := s.WithoutHiddenTitles(r, point.Excluded)
+	excluded := s.withoutHiddenTitles(r, point.Excluded)
 	if excluded == nil {
 		excluded = []core.BroadcastExclusion{}
 	}
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
+}
+
+func (s *server) withoutHiddenTitles(r *http.Request, excluded []core.BroadcastExclusion) []core.BroadcastExclusion {
+	var titled []string
+	for _, item := range excluded {
+		if item.Title != "" {
+			titled = append(titled, item.SessionID)
+		}
+	}
+	if len(titled) == 0 {
+		return excluded
+	}
+	r, viewer, resolved, err := s.RequestViewerOf(r)
+	if err == nil && !resolved {
+		return excluded
+	}
+	var seen map[string]bool
+	if err == nil {
+		seen, err = s.ProjectVisibleSessions(r.Context(), s.Database(), titled, viewer)
+	}
+	if err != nil {
+		s.Log().WarnContext(r.Context(), "dispatch: a repeated broadcast leaves without the titles of its excluded sessions, since it could not be read which agents its caller sees",
+			append([]any{"operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+	}
+	shown := slices.Clone(excluded)
+	for index := range shown {
+		if !seen[shown[index].SessionID] {
+			shown[index].Title = ""
+		}
+	}
+	return shown
 }
 
 func (s *server) laterBuildBroadcast(ctx context.Context, id string) error {
