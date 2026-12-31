@@ -288,6 +288,7 @@ func (s *Store) rearmChangedReport(st *State, before recordEvidence) {
 	after := s.evidenceOf(*st)
 	changed := after.hash != before.hash
 	if after.window != before.window {
+		st.RefusedHash = ""
 		st.LastEventAt = s.clock.Now().UnixMilli()
 		if st.SettledEmitted {
 			rearm(st)
@@ -296,6 +297,7 @@ func (s *Store) rearmChangedReport(st *State, before recordEvidence) {
 	if !changed && after.proven == before.proven && after.observed == before.observed && !s.replacementsMoved(*st, before.replaced, after.replaced) {
 		return
 	}
+	st.RefusedHash = ""
 	rearm(st)
 	if changed {
 		st.unverify()

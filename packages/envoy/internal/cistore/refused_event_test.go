@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -145,5 +146,82 @@ func TestALateOrLostStartCostsAHeadOfManyRunsNoEvent(t *testing.T) {
 				t.Fatalf("the event counts %+v with %d runs replaced, want the last run's failure and %d replaced", *sum.RunCounts, len(sum.SupersededRunIDs), repeatedRuns)
 			}
 		})
+	}
+}
+
+func TestAListingThatCompletesTheRunListLetsARefusedEventGoOut(t *testing.T) {
+	t.Parallel()
+	r, h := newMissedRig(t), missedHead(132)
+	recordRepeatedRuns(t, r, h)
+	r.put(h, func(st *State) { st.RunsWhole = false })
+	refused := r.wantRefused(h, 1, "with a run list that is not whole")
+
+	var listing HeadListing
+	for i := range repeatedRuns {
+		run := repeatedRunAt(h, i, "success")
+		listing.Runs, listing.Suites = append(listing.Runs, run.ended), append(listing.Suites, run.suite)
+	}
+	if changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), refused.head(), listing); err != nil || !changed {
+		t.Fatalf("the full listing changed the record %t, %v; want it to complete the run list", changed, err)
+	}
+	whole := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if refused.RunsWhole || !whole.RunsWhole || whole.Hash() != refused.Hash() {
+		t.Fatalf("the listing took the run list from whole %t to %t and the hash from %s to %s; want a completed list and the same hash",
+			refused.RunsWhole, whole.RunsWhole, refused.Hash(), whole.Hash())
+	}
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("with its run list whole the head published %d settlements, want 1", got)
+	}
+	if sum := r.settled(); *sum.RunCounts != (RunCounts{Passed: 1}) || len(sum.SupersededRunIDs) != repeatedRuns-1 {
+		t.Fatalf("the event counts %+v with %d runs replaced, want one run that passed and %d replaced", *sum.RunCounts, len(sum.SupersededRunIDs), repeatedRuns-1)
+	}
+}
+
+func TestAPassOfTheMergeWindowLetsARefusedEventGoOut(t *testing.T) {
+	t.Parallel()
+	const app, margin = "5341305", 16
+	r, h := newMissedRig(t, WithMergeWindowApp(app)), missedHead(133)
+	window := func(id uint64, conclusion, ended string) contracts.CIObservation {
+		run := appRun(h, "merge-window", id, conclusion)
+		run.AppID, run.CompletedAt, run.ObservedAt = app, ended, ended
+		return run
+	}
+	fill := func(st *State, letters int) {
+		r.store.applyCheckRun(st, window(300, "failure", "2026-11-19T15:35:00Z"))
+		for i := range letters / 2048 {
+			run := repeatedRunAt(h, i, "success")
+			r.store.applyCheckRun(st, run.ended)
+			r.store.applySuite(st, run.suite)
+		}
+		r.store.applyCheckRun(st, appRun(h, "filler"+strings.Repeat(`"`, letters%2048), 9000, "success"))
+	}
+	sizeOf := func(st State) int {
+		size, err := settlementSize(st)
+		if err != nil {
+			t.Fatalf("measure the event: %v", err)
+		}
+		return size
+	}
+	letters := sort.Search(maxSettlementBytes, func(letters int) bool {
+		st := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Checks: map[string]Check{}, RunsWhole: true}
+		fill(&st, letters)
+		return sizeOf(st) > maxSettlementBytes+margin
+	})
+	if _, err := r.store.update(t.Context(), h.owner, h.repo, h.number, h.sha, "", r.store.marked(byWebhook, func(st *State) bool {
+		fill(st, letters)
+		return true
+	})); err != nil {
+		t.Fatalf("record the runs: %v", err)
+	}
+	refused := r.wantRefused(h, 1, "with a failed merge window")
+
+	r.record(window(301, "success", "2026-11-19T15:50:00Z"))
+	passed := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if before, after := sizeOf(refused), sizeOf(passed); before <= maxSettlementBytes || after > maxSettlementBytes || passed.Hash() != refused.Hash() {
+		t.Fatalf("the window's pass took the event from %d to %d bytes and the hash from %s to %s; want it from past %d to within it, and the same hash",
+			before, after, refused.Hash(), passed.Hash(), maxSettlementBytes)
+	}
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("after the window's pass the head published %d settlements, want 1", got)
 	}
 }

@@ -2774,14 +2774,34 @@ func (p *refusingPublisher) Publish(env contracts.Envelope) error {
 
 func TestARefusedSettlementStopsOnlyTheRecordItReported(t *testing.T) {
 	t.Parallel()
-	for _, changes := range []bool{false, true} {
-		t.Run(fmt.Sprintf("the record changes meanwhile %t", changes), func(t *testing.T) {
+	const (
+		nothing = "nothing changes meanwhile"
+		fails   = "a run fails meanwhile"
+		listed  = "a full listing completes the run list meanwhile"
+	)
+	for _, meanwhile := range []string{nothing, fails, listed} {
+		t.Run(meanwhile, func(t *testing.T) {
 			r, h := newMissedRig(t), missedHead(94)
+			changes := meanwhile != nothing
 			r.record(passedAppRun(h))
+			if meanwhile == listed {
+				rewriteHeadAsEarlierBuild(t, r.store, h, func(*State) {})
+				r.record(passedAppRun(h))
+			}
 			awaitRowAtStored(t, r.store, h)
 			pub := &refusingPublisher{Publisher: r.pub, refusing: func() {
-				if changes {
+				switch meanwhile {
+				case fails:
 					r.record(appRun(h, "test", 103, "failure"))
+				case listed:
+					before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+					if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), before.head(), HeadListing{Runs: []contracts.CIObservation{passedAppRun(h)}}); err != nil {
+						t.Fatalf("record the full listing: %v", err)
+					}
+					if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); before.RunsWhole || !after.RunsWhole || after.Hash() != before.Hash() {
+						t.Fatalf("the listing took the run list from whole %t to %t and the hash from %s to %s; want a completed list and the same hash",
+							before.RunsWhole, after.RunsWhole, before.Hash(), after.Hash())
+					}
 				}
 			}}
 			for range 4 {
@@ -2793,7 +2813,7 @@ func TestARefusedSettlementStopsOnlyTheRecordItReported(t *testing.T) {
 			if (st.RefusedHash == st.Hash()) == changes || st.Overflowed || (r.pub.count() > 0) != changes {
 				t.Fatalf("after a refusal the record stops at %q of %s, overflowed %t, with %d settlements; want it stopped only where nothing changed", st.RefusedHash, st.Hash(), st.Overflowed, r.pub.count())
 			}
-			if changes && listedRuns(r.settled())[103].Conclusion != "failure" {
+			if meanwhile == fails && listedRuns(r.settled())[103].Conclusion != "failure" {
 				t.Fatalf("the changed record settled with runs %+v, want failed run 103", r.settled().CheckRunDetails)
 			}
 		})

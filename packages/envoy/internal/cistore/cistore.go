@@ -3263,7 +3263,10 @@ func (s *Store) refuseSettlement(key string, claim *SettlementClaim) error {
 		if !state.Claim.sameHolder(claim.ID, claim.Generation, claim.ClaimedAt) {
 			return false, nil
 		}
-		state.RefusedHash, state.Claim = claim.Hash, nil
+		if state.Generation == claim.Generation {
+			state.RefusedHash = claim.Hash
+		}
+		state.Claim = nil
 		bumpGeneration(state)
 		return true, nil
 	})

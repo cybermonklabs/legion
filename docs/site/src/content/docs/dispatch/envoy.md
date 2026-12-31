@@ -361,9 +361,10 @@ settlement when it publishes it, not when it records a delivery: while one workf
 not recorded yet, no run of its jobs' names counts as replaced, so the settlement lists each of them
 in full. Past the bound the listener logs `checks settlement refused` and keeps the refused state's
 hash in the record as `refused_hash`. The record still takes every later delivery, and the listener
-tries the settlement again once the head's current runs, suites or statuses change. While the record
-lacks a workflow run's start or attempt, the listener asks Dispatch to read the head, at the growing
-pauses of a held head.
+tries the settlement again once what it reports changes: the head's current runs, suites or
+statuses, its list of runs becoming whole, or the merge window's result. While the record lacks a
+workflow run's start or attempt, the listener asks Dispatch to read the head, at the growing pauses
+of a held head.
 
 Where the packed record would pass its bound, or the list takes more than 4 MiB unpacked and so is
 not packed, the record keeps none of the delivery's observation and is marked overflowed. Where the
