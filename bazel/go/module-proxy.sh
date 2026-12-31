@@ -38,9 +38,8 @@ mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
 echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 
 fetch_tries=3
-[ "$mode" != released ] || fetch_tries=1
 fetch_wait=${GO_MODULE_PROXY_RETRY_WAIT:-5}
-fetch_breaks='stream error|INTERNAL_ERROR|GOAWAY|connection reset|connection refused|broken pipe|i/o timeout|TLS handshake timeout|unexpected EOF$|": EOF$|Client\.Timeout|client connection lost|[Tt]emporary failure in name resolution|server misbehaving|: (429|500|502|503|504) '
+fetch_breaks='stream error|INTERNAL_ERROR|GOAWAY|connection reset|connection refused|broken pipe|i/o timeout|TLS handshake timeout|unexpected EOF$|": EOF$|Client\.Timeout|client connection lost|temporary failure in name resolution|server misbehaving|: (429|500|502|503|504) '
 fetch() {
   local try=1 status what=$*
   [ "$1" != "$go" ] || what="go ${*:2}"
