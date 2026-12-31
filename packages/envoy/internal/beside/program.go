@@ -97,7 +97,7 @@ func Run(ctx context.Context, s Settings) error {
 		return err
 	}
 	l := &link{
-		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, changed: make(chan struct{}, 1),
+		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	if l.asked, err = readAsked(s.askedFile()); err != nil {
@@ -173,7 +173,9 @@ type link struct {
 	mail    *Mail
 	sources func() json.RawMessage
 	put     func(Message, func(refused string))
-	changed chan struct{}
+	// takeBack is Conversation.TakeBack.
+	takeBack func(message string) bool
+	changed  chan struct{}
 
 	// early: the agent's first turn has not begun, and the role from Legion waits for it.
 	early atomic.Bool

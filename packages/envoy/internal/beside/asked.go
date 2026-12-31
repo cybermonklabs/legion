@@ -28,8 +28,9 @@ type asked struct {
 	Refused []TopicRefusal `json:"refused,omitempty"`
 	// Session is the conversation that the role was claimed for. A new one of the agent takes it over.
 	Session string `json:"session,omitempty"`
-	// Lost: another agent has the role from Legion, and this one heard of it.
-	Lost bool `json:"lost,omitempty"`
+	// Lost is the ID of the news that another agent has the role from Legion. Empty: this one has it, or
+	// was not told otherwise.
+	Lost string `json:"lost,omitempty"`
 	// News waits for the conversation to have it.
 	News []news `json:"news,omitempty"`
 	// Instance names this program to the listener, which gives a role to no second one while the claim of
@@ -108,13 +109,14 @@ func (l *link) change(edit func(*asked)) error {
 }
 
 // lose changes what the agent asked, and says once in the conversation why, without a turn for it. An
-// empty text says nothing. Both are one write, so no end of the program can lose the news alone.
+// empty text says nothing. Both are one write, so no end of the program can lose the news alone. edit finds the
+// news as the last of a.News.
 func (l *link) lose(edit func(*asked), text string) error {
 	if text == "" {
 		return l.change(edit)
 	}
 	one := news{ID: "envoy-news:" + id.New(), Text: text}
-	if err := l.change(func(a *asked) { edit(a); a.News = append(a.News, one) }); err != nil {
+	if err := l.change(func(a *asked) { a.News = append(a.News, one); edit(a) }); err != nil {
 		return err
 	}
 	l.say(one)
@@ -227,12 +229,24 @@ const replacedHolds = 6 * time.Minute
 
 // keepRole claims the session's role, and claims it again where the listener lost it, as it does an hour after
 // it last heard of the session. Another agent that has the role keeps it, and this one hears of that once. The
-// role from Legion stays this session's all the same: the next pass asks for it again.
+// role from Legion stays this session's all the same: the next pass asks for it again. When it comes back, an agent
+// that read of the loss reads that too, and one that did not reads of neither.
 func (l *link) keepRole(ctx context.Context, own asked) error {
 	role := l.roleOf(own)
 	if role == "" || l.Role != "" && l.early.Load() {
 		return nil
 	}
+	// The role's mail comes with the role. So that the agent does not read then that it has no role, that news
+	// waits here until the listener has answered.
+	back := own.Lost != "" && l.takeBack(own.Lost)
+	defer func() {
+		still := l.wants()
+		for _, one := range still.News {
+			if back && one.ID == still.Lost {
+				l.say(one)
+			}
+		}
+	}()
 	holder, err := l.holder(ctx, role)
 	if err != nil {
 		return err
@@ -254,10 +268,15 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 	}
 	var lost *fault
 	switch {
-	case err == nil && own.Session == l.session && !own.Lost:
+	case err == nil && own.Session == l.session && own.Lost == "":
 		return nil
+	case err == nil && own.Lost != "" && !back:
+		return l.lose(func(a *asked) { a.Session, a.Lost = l.session, "" }, "This session has the role "+role+" again, and the role's mail comes here.")
 	case err == nil:
-		return l.change(func(a *asked) { a.Session, a.Lost = l.session, false })
+		return l.change(func(a *asked) {
+			a.Session, a.Lost = l.session, ""
+			a.News = slices.DeleteFunc(a.News, func(each news) bool { return each.ID == own.Lost })
+		})
 	case !errors.As(err, &lost) || lost.Code != "role_held" && lost.Code != "refused":
 		return err
 	}
@@ -265,12 +284,12 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 	switch {
 	case l.Role == "":
 		return l.lose(func(a *asked) { a.Role = "" }, news)
-	case own.Lost:
+	case own.Lost != "":
 		return nil
 	case (own.Session != l.session || holder.Holder == l.session) && time.Since(l.wanting) < replacedHolds:
 		return err
 	}
-	return l.lose(func(a *asked) { a.Lost = true }, news+" It comes back when nobody else has it.")
+	return l.lose(func(a *asked) { a.Lost = a.News[len(a.News)-1].ID }, news+" It comes back when nobody else has it.")
 }
 
 // holder is empty for a role that nobody has.

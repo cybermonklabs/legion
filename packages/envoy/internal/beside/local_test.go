@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -338,14 +339,17 @@ func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
 		holder = ""
 		require.NoError(t, l.register(t.Context()))
 		require.Equal(t, ownSession, holder)
-		require.Len(t, *told, lost)
+		require.Len(t, *told, 2*lost)
+		if lost > 0 {
+			require.Contains(t, text((*told)[1]), "This session has the role lead again")
+		}
 		holder = "session-2"
 		for range 2 {
 			require.NoError(t, l.register(t.Context()))
 		}
-		require.Len(t, *told, lost+1)
-		require.True(t, (*told)[lost].Quiet)
-		require.Contains(t, text((*told)[lost]), "lead is held by session session-2")
+		require.Len(t, *told, 2*lost+1)
+		require.True(t, (*told)[2*lost].Quiet)
+		require.Contains(t, text((*told)[2*lost]), "lead is held by session session-2")
 		require.Empty(t, l.describe(t.Context()).Role)
 	}
 	again, told := start()
@@ -354,6 +358,99 @@ func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
 	holder = ""
 	require.NoError(t, again.register(t.Context()))
 	require.Equal(t, ownSession, holder)
+	require.Len(t, *told, 1)
+	require.Contains(t, text((*told)[0]), "This session has the role lead again")
+}
+
+// The agent is idle, so the news that it lost the role waits for its next turn. The role's mail can start that
+// turn as soon as the role is back.
+func TestTheNewsOfALostRoleDoesNotOutliveTheLoss(t *testing.T) {
+	t.Parallel()
+	var told *[]Message
+	free, asked := false, 0
+	l, told := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		switch {
+		case path == "/v1/roles/lead":
+			return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: "session-2"}
+		case path == "/v1/roles/set":
+			asked++
+			require.Empty(t, *told, "the agent can read the news while its role comes back")
+			if !free {
+				return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: "session-2"}
+			}
+		}
+		return http.StatusOK, registeredAnswer()
+	})
+	l.Role = "lead"
+	l.takeBack = func(id string) bool {
+		require.Equal(t, id, (*told)[0].ID)
+		*told = nil
+		return true
+	}
+	require.NoError(t, l.change(func(a *asked) { a.Session = ownSession }))
+	for range 3 {
+		require.NoError(t, l.register(t.Context()))
+		require.Len(t, *told, 1)
+		require.Contains(t, text((*told)[0]), "lead is held by session session-2")
+		require.Len(t, l.wants().News, 1)
+	}
+	free = true
+	for range 2 {
+		require.NoError(t, l.register(t.Context()))
+		require.Empty(t, *told)
+		require.Empty(t, l.wants().News)
+		require.Empty(t, l.wants().Lost)
+	}
+	require.GreaterOrEqual(t, asked, 4)
+}
+
+// The role's own mail starts the turn after the loss.
+func TestTheAgentReadsNoLossOfARoleThatItHasAgain(t *testing.T) {
+	t.Parallel()
+	for _, read := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the agent has read of the loss=%t", read), func(t *testing.T) {
+			t.Parallel()
+			p := startLegionsPod(t)
+			if !read {
+				p.end(acp.StopReasonEndTurn)
+			}
+			pass := func() {
+				var said map[string]any
+				require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+			}
+			p.server.Register(t, "session-2", "another agent")
+			p.server.Claim(t, "session-2", legionsRole)
+			pass()
+			testwait.Eventually(t, "the program to note the loss", func() bool {
+				own, err := readAsked(Settings{StateDir: p.state}.askedFile())
+				return err == nil && own.Lost != ""
+			})
+			if read {
+				p.awaitWaiting(t, 1)
+			}
+			p.server.EndSession(t, "session-2")
+			require.Equal(t, http.StatusAccepted, p.tellRole(t, legionsRole))
+			pass()
+			p.awaitRole(t, legionsRole)
+			want := []string{"for the role"}
+			if read {
+				want = []string{"This session does not have the role infra-lead now", "This session has the role infra-lead again", "for the role"}
+			}
+			p.awaitWaiting(t, len(want))
+			p.passes(t)
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			require.Len(t, p.waiting, len(want))
+			for _, part := range want {
+				require.True(t, slices.ContainsFunc(p.waiting, func(id string) bool { return strings.Contains(p.hub.texts[id], part) }), "%q is not in the turn", part)
+			}
+			if read {
+				lost := slices.IndexFunc(p.waiting, func(id string) bool { return strings.Contains(p.hub.texts[id], want[0]) })
+				back := slices.IndexFunc(p.waiting, func(id string) bool { return strings.Contains(p.hub.texts[id], want[1]) })
+				require.Less(t, lost, back)
+			}
+		})
+	}
 }
 
 // A new pod can start while Envoy still sees the one before it. The agent lost nothing then. Later it hears
@@ -393,8 +490,13 @@ func TestLegionsRoleThatTheReplacedOneStillHas(t *testing.T) {
 			held = false
 			require.NoError(t, l.register(t.Context()))
 			require.Equal(t, ownSession, l.wants().Session)
-			require.False(t, l.wants().Lost)
-			require.Empty(t, *told)
+			require.Empty(t, l.wants().Lost)
+			if !row.stays {
+				require.Empty(t, *told)
+				return
+			}
+			require.Len(t, *told, 1)
+			require.Contains(t, text((*told)[0]), "This session has the role lead again")
 		})
 	}
 }
@@ -537,7 +639,7 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 	l := &link{
 		Settings: Settings{ListenerURL: server.URL, StateDir: state, Log: slog.New(slog.DiscardHandler)}, session: ownSession,
 		http: server.Client(), hub: testnats.Connect(t, hub), changed: make(chan struct{}, 1), sources: func() json.RawMessage { return nil },
-		put: func(m Message, _ func(string)) { *told = append(*told, m) }, mail: NewMail(MailConfig{}),
+		put: func(m Message, _ func(string)) { *told = append(*told, m) }, takeBack: func(string) bool { return false }, mail: NewMail(MailConfig{}),
 	}
 	var err error
 	l.asked, err = readAsked(l.askedFile())
