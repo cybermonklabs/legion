@@ -474,17 +474,26 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
     });
   }
   const wide = asks[2] ?? "";
-  for (const size of SWIPE_WINDOWS) {
+  if (baseURL === undefined) throw new Error("the swipe case needs the Inbox base URL");
+  const origin = new URL(baseURL).origin;
+  await using own = await chromium.launch({ channel: "chromium" });
+  const context = await own.newContext({ baseURL, hasTouch: true });
+  for (const [index, size] of SWIPE_WINDOWS.entries()) {
     const named = `${size.width}x${size.height}`;
-    const own = await chromium.launch({ channel: "chromium" });
-    const context = await own.newContext({
-      baseURL,
-      hasTouch: true,
-      viewport: { height: size.height, width: size.width },
-    });
-    await signIn(context, "alice");
     const page = await context.newPage();
     try {
+      await page.setViewportSize(size);
+      if (index > 0) {
+        // The previous width leaves no site state, but the new page can reuse immutable assets.
+        await context.clearCookies();
+        const session = await context.newCDPSession(page);
+        try {
+          await session.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" });
+        } finally {
+          await session.detach();
+        }
+      }
+      await signIn(context, "alice");
       await page.goto("/");
       await expect(
         page.locator("[data-inbox-row]"),
@@ -654,8 +663,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
         ).toBeGreaterThan(0);
       }
     } finally {
-      await context.close();
-      await own.close();
+      await page.close();
     }
   }
 });
