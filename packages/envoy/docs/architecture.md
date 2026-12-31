@@ -2738,9 +2738,10 @@ refused `503 consumer_error` naming the marker only when that read does not open
 read of the marker opens it, on the connection it answered on, so no consumer call goes out before
 one has. A consumer call, or a reader's restart, that finds the gate shut by a planned renewal of
 the session consumers' login that began after the gate opened, or was under way when it opened
-(`natscred.Renewals`), reads the marker once more the same way before it is refused, and under a
-lock its caller holds (`bus.WithLockHeld`) it reads only on a connection that is up and waits for
-none; after any other reconnect it is refused at once. Each read of the gate's state on the
+(`natscred.Renewals`), reads the marker once more the same way before it is refused, but only on a
+connection that is up: the session consumers' connection answers a loss at once, as does a call
+under a lock (`bus.WithLockHeld`), so it waits for no reconnect. After any other reconnect it is
+refused at once. Each read of the gate's state on the
 connection is made within the budget (`readWithin`), so a reconnect's handshake that holds nats.go's
 connection lock counts as the gate shut rather than holding the registration past its budget. A
 call the hub answers `503` with `err_code` `10008` (`JetStream system temporarily unavailable`,

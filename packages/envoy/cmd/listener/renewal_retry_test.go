@@ -200,7 +200,7 @@ func TestARoleAdoptionWhoseAnswerAPlannedRenewalCutIsNotRefusedAsSupersededByThe
 		t.Fatalf("the registration whose adoption's answer the planned renewal cut answered %d %s; want 200 refusing nothing: the retry's read finds the request's own adoption, and the route logged:\n%s",
 			recorder.Code, recorder.Body.String(), rig.logs.String())
 	}
-	if claim.RenewedAt != registered {
-		t.Fatalf("the adopted claim was renewed at %d, want %d", claim.RenewedAt, registered)
+	if claim.RenewedAt != registered || strings.Contains(rig.logs.String(), "listener subscribe left a role claim unrenewed") {
+		t.Fatalf("the adopted claim was renewed at %d (want %d), and the route logged:\n%s", claim.RenewedAt, registered, rig.logs.String())
 	}
 }
