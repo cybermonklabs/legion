@@ -70,6 +70,13 @@ var eventRefusals = []string{dispatch.PositionInvalid}
 const patchedIssue = "IssuePatchAnswerWithWriteAdvice"
 
 var documentedCalls = map[string]documentedCall{
+	"IssueStepEnds": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.IssueStepEnds(ctx, callIssue))
+		},
+		answer: map[string]any{"items.issue": callIssue},
+		routes: []string{"GET /api/v2/issues/{key}/steps"},
+	},
 	"IssueRow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.IssueRow(ctx, callIssue))
