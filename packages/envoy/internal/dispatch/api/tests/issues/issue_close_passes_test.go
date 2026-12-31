@@ -88,6 +88,18 @@ type closeHooks struct {
 	afterPreparation            func()
 	holdSettlementOf            string
 	budgetEnds                  time.Time
+	closes                      atomic.Bool
+	closeRead                   chan struct{}
+}
+
+func (h *closeHooks) holdUntilTheCloseIsRead(t *testing.T) {
+	if !h.closes.Load() {
+		return
+	}
+	select {
+	case <-h.closeRead:
+	case <-t.Context().Done():
+	}
 }
 
 func (h *closeHooks) SettleIssueDocuments(ctx context.Context, issueKey string) error {
@@ -112,6 +124,9 @@ func (h *closeHooks) WriteIssueAskStates(ctx context.Context, issueKey string, a
 	if err == nil && h.duringWrite != nil {
 		h.write.Do(h.duringWrite)
 	}
+	if err == nil {
+		h.closes.Store(true)
+	}
 	return err
 }
 
@@ -123,11 +138,12 @@ type closeRig struct {
 	issue           string
 	cases           map[string]string
 	documents       []string
+	storedAtClose   int
 }
 
 func newCloseRig(t *testing.T) *closeRig {
 	t.Helper()
-	rig := &closeRig{hooks: &closeHooks{}, cases: map[string]string{}}
+	rig := &closeRig{hooks: &closeHooks{closeRead: make(chan struct{})}, cases: map[string]string{}}
 	deps := docs.Deps{TestHooks: true, Settle: time.Hour, IssueSettleBudget: closeSettleBudget, CloseMargin: apitest.PastTheRun}
 	rig.handler, rig.database = testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
 		here := deps
@@ -137,6 +153,7 @@ func newCloseRig(t *testing.T) *closeRig {
 			if room == rig.hooks.holdSettlementOf {
 				testwait.Span(t, time.Until(rig.hooks.budgetEnds)+time.Second, "the pass ends its budget by the clock while this document settles")
 			}
+			rig.hooks.holdUntilTheCloseIsRead(t)
 		})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.closing) })
 		rig.hooks.API = rig.closing
@@ -144,6 +161,7 @@ func newCloseRig(t *testing.T) *closeRig {
 	})
 	deps.Identity = apitest.HeaderIdentity(rig.database)
 	rig.other, rig.second = otherProcess(t, storetest.SecondProcess(t, rig.database), deps)
+	rig.second.AfterSettleLockForTest(func(string) { rig.hooks.holdUntilTheCloseIsRead(t) })
 	apitest.RunDocumentRoomSync(t, rig.database, rig.closing)
 	apitest.RunDocumentRoomSync(t, rig.database, rig.second)
 	return rig
@@ -250,7 +268,10 @@ func (r *closeRig) prepare(t *testing.T, route closeRoute) {
 		apitest.RequireTaken(t, "answer the question before the close", apitest.DispatchRequest(t, r.other, http.MethodPost, "/api/v1/asks/"+id+"/answer",
 			map[string]any{"selected": []string{"Yes"}, "text": decisionAnswer, "expected_edited_at": testserver.ReadBlockAsk(t, r.other, id).EditedAt}, "alice"), http.StatusOK)
 	}
-	r.hooks.duringWrite = func() { typeUnstored(t, r.second, r.cases[copyDuringClose], main, "Ship it?") }
+	r.hooks.duringWrite = func() {
+		r.storedAtClose = apitest.StoredUpdateCount(t, r.database, r.cases[copyDuringClose])
+		typeUnstored(t, r.second, r.cases[copyDuringClose], main, "Ship it?")
+	}
 	storeCopy := func() {
 		r.typed(t, copyAfterFirstPass, main)
 		if blocks := r.count(t, `select count(*) from document_blocks where artifact_id = $1 and block_id = '`+mainQuestion+`'`, r.cases[copyAfterFirstPass]); blocks != 0 {
@@ -476,11 +497,12 @@ func (r *closeRig) close(t *testing.T, route closeRoute, cases []string) {
 		t.Errorf("%s: the document owes its settlement right after the close: %t, want %t", retiredOwed, owes, route == stateRoute)
 	}
 	r.requireEventsOfClose(t, route, cases, before)
+	close(r.hooks.closeRead)
 }
 
 func (r *closeRig) requireNoWorkLeft(t *testing.T) {
 	t.Helper()
-	apitest.AwaitOwedSettlement(t, r.database, r.cases[copyDuringClose])
+	apitest.AwaitStoredUpdates(t, r.database, r.cases[copyDuringClose], r.storedAtClose+1)
 	apitest.SettleIssue(t, r.closing, r.issue)
 	for _, name := range []string{questionBlock, copyBlock, copyBehindIndex, copyIndexedUnreadable, copyDuringClose, copyAfterFirstPass, copyOwed} {
 		if state := r.storedState(t, name, mainQuestion); state != asks.StateResolved {
