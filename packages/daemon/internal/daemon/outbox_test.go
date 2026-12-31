@@ -2474,6 +2474,7 @@ const (
 )
 
 type listenerStandIn struct {
+	url       string
 	publisher *notify.HTTPPublisher
 	mu        sync.Mutex
 	status    int
@@ -2481,6 +2482,7 @@ type listenerStandIn struct {
 	serve     func(http.ResponseWriter, listenerwire.PublishRequest)
 	holders   map[string]string
 	published []listenerwire.PublishRequest
+	asked     []string
 }
 
 func newListenerStandIn(t *testing.T, status int, body string) *listenerStandIn {
@@ -2488,7 +2490,7 @@ func newListenerStandIn(t *testing.T, status int, body string) *listenerStandIn 
 	listener := &listenerStandIn{status: status, body: body, holders: map[string]string{}}
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
-	listener.publisher = notify.New(server.URL, "")
+	listener.url, listener.publisher = server.URL, notify.New(server.URL, "")
 	return listener
 }
 
@@ -2497,8 +2499,9 @@ func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer l.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
+		l.asked = append(l.asked, role)
 		if holder, held := l.holders[role]; held {
-			_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": notify.StateLive, "capabilities": []string{}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": notify.StateLive, "last_seen": time.Now().UnixMilli(), "capabilities": []string{}})
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -2524,6 +2527,15 @@ func (l *listenerStandIn) holds(role, session string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holders[role] = session
+}
+
+func (l *listenerStandIn) topics() (published, asked []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, request := range l.published {
+		published = append(published, request.Topic)
+	}
+	return published, slices.Clone(l.asked)
 }
 
 func (l *listenerStandIn) publishes() []listenerwire.PublishRequest {
@@ -2610,7 +2622,7 @@ func queueHookPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, s
 
 func queuePhaseEnded(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, _, pool := hookRunner(t, listener.publisher)
+	runner, _, pool := waitingRunner(t, listener.publisher)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now().Add(-time.Minute)))
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 }
@@ -2628,12 +2640,17 @@ func queueCapPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 
 func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimState, session string) (*outbox, int64, string) {
 	t.Helper()
+	return queueNoticeOn(t, listener, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, state, session)
+}
+
+func queueNoticeOn(t *testing.T, listener *listenerStandIn, issue string, notice record.Notice, state supervise.ClaimState, session string) (*outbox, int64, string) {
+	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaimOn(t, sup, "LEGION-1", state, session)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, notice, time.Now()))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
 		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")

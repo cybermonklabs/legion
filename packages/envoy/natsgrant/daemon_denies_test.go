@@ -181,4 +181,9 @@ func TestAScopedDaemonHasTheRoleServiceRightsOfItsProjectsAlone(t *testing.T) {
 		"envoy.roles.v1.send.daemon.legion", "envoy.roles.v1.read.daemon.legion", "_INBOX_envoy.daemon.legion.roles.>",
 	}, rights(scoped))
 	require.Empty(t, rights(natsgrant.Daemon()))
+	for name, grant := range grantTable(t) {
+		if strings.HasPrefix(name, "DaemonGenerationGrant(") {
+			require.Empty(t, rights(grant), name)
+		}
+	}
 }
