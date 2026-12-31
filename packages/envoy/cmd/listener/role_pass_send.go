@@ -235,15 +235,10 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 				return nil, fmt.Errorf("read role %s's kept messages: %w", s.role, err)
 			}
 			after = stored.Sequence
-			admitted, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
-			if refusal != "" || keptCopyExpired(cfg.now(), stored) {
+			if keptCopyExpired(cfg.now(), stored) {
 				continue
 			}
-			frame, err := admitted.RoleFrame()
-			if err != nil {
-				continue
-			}
-			if held := frame.Envelope(); held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) && !bus.InvalidKeptIdentity(stored, held, s.role) {
+			if held, reaches := readKeptCopy(cfg, stored, s.role); reaches && held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) {
 				return &keptRoleCopy{item: held, until: keptCopyDeadline(stored).UnixMilli(), sequence: stored.Sequence, repeat: true}, nil
 			}
 		}
