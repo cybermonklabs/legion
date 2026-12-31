@@ -110,10 +110,10 @@ not Legion), with its evidence and a recommendation, and you decide whether it n
 The controller files that issue, with the `legion` label only when your answer asks Legion to work
 it. An architect also files the children of its own issue.
 
-The controller can set `todo`, `backlog` and `icebox`. It can pause verification but cannot close
-an issue. Its `todo` resumes a stopped child that is not a tree root. On a stopped root, the
-daemon refuses the controller's request with `409 ROOT_STOPPED`. A person must move the root
-to `todo` in Dispatch. The controller reads pull requests as the review App.
+The controller can set `todo`, `backlog` and `icebox` in Dispatch. It can pause verification but
+cannot close an issue. Its move to `todo` can resume a stopped child that is not a tree root.
+A stopped root resumes when a person moves it to `todo` in Dispatch.
+The controller reads pull requests as the review App.
 
 ## Trees and the architect
 
@@ -429,12 +429,12 @@ and either have no parent or have a parent in another project. Approval of an is
 in its own project does not queue a handover. Neither does approval that Dispatch carries from an
 earlier review. Dispatch marks a carried approval with the version you approved (`carries_version`).
 When Dispatch omits that field, the daemon treats the review as your own approval and can queue
-a handover for a root that has no stop. Both kinds of approval,
-a request for changes, and an answer or a reply on one of its asks go to the controller, which
-reads the decision. The controller marks a wait of its own with a comment that begins
-`Parked by Legion while it waits on:`. If the root has no stop, the controller can move it back
-to `todo` when the decision gives it a next step, the hold's cause is gone, or the event it
-waits on has happened. The controller cites its mark in a comment.
+a handover for a root that has no stop. Approvals for issues with a parent in the same project
+and approvals that Dispatch marks as carried go to the controller. It also reads requests for
+changes and answers or replies on the parked issue's asks. If a claim is still stopping after
+the controller parks a root to restart it, the controller posts a comment that begins
+`Parked by Legion while it waits on:`. Once the claims have stopped, the controller asks a person
+to move the root to `todo`.
 
 A stopped root stays parked until a person moves it to `todo` in Dispatch. You can approve
 its spec while it is stopped. The architect reads that decision when the root resumes.

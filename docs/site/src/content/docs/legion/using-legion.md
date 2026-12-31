@@ -185,8 +185,8 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 - **For a spec approval to hand over a parked root**, keep the `legion` label on it.
   Approval can move a root to `todo` for its first handover if it has no stop and either
   has no parent or has a parent in another project. The daemon leaves the root parked if Dispatch
-  carries the approval from an earlier review or if the issue's status changes before the daemon
-  applies the approval.
+  carries the approval from an earlier review or if the issue moves to a different status after
+  the approval and before the daemon applies it.
 - **To close it without a change**, tell the architect at the design gate that no change is needed;
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 
