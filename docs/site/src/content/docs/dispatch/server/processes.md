@@ -15,10 +15,8 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v64.4.0` or a later release, which holds the room bus bridge, to every serving Dispatch process.
-The bridge supports the room bus, the room state row and the owner fence while still serving beside its predecessor.
-Check each process's commit through `/healthz` to confirm that every process runs the bridge.
-This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
+Before deploying this version, deploy `legion-envoy-v65.6.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
+An earlier release can lack the room bus, the room state row or the owner fence, which the document rooms of two builds need to stay in step.
 An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `restore-answered-asks`, `convert-decisions`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
@@ -146,7 +144,8 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 - **Lost messages.**
   Every process rereads the stored state of its loaded rooms and room records in one statement every 10 seconds (`roomRereadInterval`): the head, the generation, the owner, whether the document still stands and whether its issue is open.
   It also rereads when its bus or its Postgres listener connection comes back, and when a full receiving queue dropped a signal; a dropped append makes it read that document's rows alone.
-  So a room reaches a change whose every message was lost within 15 seconds of the commit, while Postgres answers; a reread that fails waits for the next interval.
+  So a room reaches a change whose every message was lost within 15 seconds of the commit, while Postgres answers; a reread that fails runs again after 250 ms, and then after pauses that double up to 2 seconds.
+  A process whose subscription to the room bus was refused tries again after a second, and then after pauses that double up to 30 seconds; until one succeeds, its rooms follow the stored state by the reread alone.
   The signal and the reread apply an issue's current state through the same admission rule; neither writes the document's editor.
   Awareness is not stored, so no reread repairs it.
 
@@ -172,10 +171,8 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   The question names the ownership fence the asker read, so a late copy gives up no later ownership.
 
 - **The Postgres channels.**
-  Room state and query traffic uses the room bus alone: Dispatch neither sends nor listens on `dispatch_doc_head`, `dispatch_doc_changed`, `dispatch_doc_removed`, `dispatch_doc_query`, `dispatch_doc_answer` or `dispatch_issue_open_changed`.
-  Room coordination reads no membership from `pg_stat_activity` and opens no dedicated PostgreSQL sender connection.
-  The migrated schema has neither the `issues_open_notify` trigger nor its function.
-  A close or reopen written by SQL alone reaches the rooms through their stored-state reread.
+  Room state and questions use the room bus alone, and awareness is all that a room sends over Postgres, on `dispatch_doc_awareness` as described below.
+  A close or reopen written by SQL alone sends no signal and reaches the rooms through their stored-state reread.
 
 Awareness uses the bus alone while connected, except when answering another process's marked outage.
 A process with no bus connection sends only on `dispatch_doc_awareness` through the shared pool and marks each message with `o`.
@@ -396,7 +393,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds in a roll must read and write the document's room state row (`doc_room_state`) and enforce its `owner` and `owner_fence` when compacting, pruning or rebuilding.
   Each transaction that moves the head or replaces the history writes the row, and publishes on the room bus after commit.
   A room compares the history generation before applying relayed rows, so an equal version number cannot apply an edit to a replaced history.
-  Readers also keep the stored-history bounds check and read the history wherever its head differs from the recorded head (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
+  Readers take the head from the stored history, never from the row, and keep the bounds check of the stored versions beside the generation.
   The room writers of both builds take the lock on one key, `hashtext` of the document, so their writes exclude each other.
   Deploy the compatible bridge to every serving process before applying the cutover, and keep rollback targets at a release that holds the bridge or later.
 
