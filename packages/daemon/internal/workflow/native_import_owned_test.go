@@ -1,0 +1,144 @@
+package workflow
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+type nativeImportStage int
+
+const (
+	noNativeImport nativeImportStage = iota
+	stagedForNativeImport
+	importedByNativeImport
+)
+
+var nativeImportCases = []struct {
+	name  string
+	stage nativeImportStage
+}{
+	{name: "an issue the upgrade staged for the native import", stage: stagedForNativeImport},
+	{name: "an issue the native import imported", stage: importedByNativeImport},
+	{name: "control: an issue with no import row", stage: noNativeImport},
+}
+
+func stageNativeImport(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, stage nativeImportStage) {
+	t.Helper()
+	if stage == noNativeImport {
+		return
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+			values ($1, 'LEGION', gen_random_uuid(), $2, '[]', '{}')`, key, int64(generation)); err != nil {
+			return err
+		}
+		if stage != importedByNativeImport {
+			return nil
+		}
+		_, err := tx.Exec(t.Context(), `update task_workflow_imports set payload = '{}', imported_at = now(),
+			receipt = jsonb_build_object('import_id', import_id) where issue = $1`, key)
+		return err
+	})
+}
+
+// Review 6566709761 of #17649: the settle of each issue a fact wrote did not look at the native import, so a fact that
+// wrote only the title of an issue the upgrade staged ended its legacy join wait and started the positional step.
+func TestAFactThatWritesOnlyTheTitleOfAnIssueTheNativeImportOwnsStartsNoCarriedTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range nativeImportCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, attempt := legacyImplementerStart(t)
+			key := f.issue.Key
+			stageNativeImport(t, f.pool, key, f.issue.Generation, tc.stage)
+
+			applyFacts(t, f.pool, f.engine)("renamed", intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 2,
+				Type: "issue.updated", Status: "in_progress", Title: "the renamed root", Rank: "U"})
+
+			if got := issueOf(t, f.pool, f.engine, key).Title; got != "the renamed root" {
+				t.Fatalf("the title of %s after the fact = %q, want the fact's: the fact wrote nothing, so no settle ran", key, got)
+			}
+			if tc.stage == noNativeImport {
+				assertRecoveredImplementationStart(t, f, attempt)
+				return
+			}
+			assertWaits(t, tasksOf(t, f.pool, f.engine, key), "d", stepPlace(1), record.StepWaitJoin)
+			assertNothingStarted(t, f.pool, key, "d", stepPlace(1))
+			if starts := startsOfTask(t, f.pool, key, claim.RoleImplementer, "d"); len(starts) != 0 {
+				t.Fatalf("the implementer starts of d after the title fact = %+v, want none: the native import owns %s", starts, key)
+			}
+		})
+	}
+}
+
+// The boot hands back a start the deployment refused for a lost model (handBackRefusedStarts) only for an issue the
+// positional workflow still owns. An issue with a task_workflow_imports row belongs to the native import.
+func TestTheBootHandsBackNoRefusedStartOfAnIssueTheNativeImportOwns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range nativeImportCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := listingModels("m-a", "m-b")
+			root, refused := refusedCheckerAtStep2(t, pool)
+			stageNativeImport(t, pool, root.Key, root.Generation, tc.stage)
+
+			rebooted(t, pool)
+			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+			if tc.stage == noNativeImport {
+				assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
+				return
+			}
+			if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != 0 {
+				t.Fatalf("the boot handed back %d checker starts of %s (%+v), want none: the native import owns the issue", len(starts), root.Key, starts)
+			}
+			assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
+			if errors := startErrorsOf(t, pool, root.Key); !slices.Equal(errors, []string{checkerRefused(2)}) {
+				t.Fatalf("the start errors of %s after the boot = %q, want the refusal as the upgrade left it", root.Key, errors)
+			}
+		})
+	}
+}
+
+// The boot stops a task whose step's model the deployment no longer lists (stopLostRoles) only for an issue the
+// positional workflow still owns. An issue with a task_workflow_imports row belongs to the native import.
+func TestTheBootStopsNoTaskOfAnIssueTheNativeImportOwns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range nativeImportCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := lostChecker()
+			root := checkerAtStep2(t, pool)
+			loseCheckersModel(t, pool, root.Key)
+			seedTreeLifecycle(t, pool, root.Key)
+			stageNativeImport(t, pool, root.Key, root.Generation, tc.stage)
+
+			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+			task := taskOf(t, pool, engine, root.Key)
+			stops := superviseRequests(t, pool, "step_stop")[root.Key+"/"+string(deploymentChecker)]
+			told := rolesOf(noticesOf(t, pool, root.Key, "task-stopped"))
+			if tc.stage == noNativeImport {
+				if why := lostCheckerWhy(2); task.State != record.TaskStopped || task.StoppedReason != why || stops != 1 ||
+					!slices.Equal(told, []claim.Role{deploymentChecker}) {
+					t.Fatalf("task a after the boot = %s (%q), with %d step_stop rows and task-stopped notices naming %v; "+
+						"want stopped with %q, one step_stop and one notice naming the checker", task.State, task.StoppedReason, stops, told, why)
+				}
+				return
+			}
+			if task.State != record.TaskRunning || task.StoppedReason != "" || task.Place != stepPlace(2) || stops != 0 || len(told) != 0 {
+				t.Fatalf("task a after the boot = %s (%q) at %+v, with %d step_stop rows and task-stopped notices naming %v; "+
+					"want running at step 2 with no stop and no notice: the native import owns %s", task.State, task.StoppedReason, task.Place, stops, told, root.Key)
+			}
+		})
+	}
+}
