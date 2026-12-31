@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const pendingHalvesQuery = `select s.id,h.ordinality::int,h.members,s.members,s.ended_at
@@ -207,7 +208,7 @@ func insertHalfDropsTx(ctx context.Context, tx pgx.Tx, repo string, split uuid.U
 		}
 		l := d.Left(repo, split)
 		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-			on conflict do nothing`, l.Repo, l.Staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log, l.Named); err != nil {
+			on conflict do nothing`, l.Repo, l.Staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, text.StorableReplacement(l.Log), l.Named); err != nil {
 			return err
 		}
 	}
