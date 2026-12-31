@@ -3728,7 +3728,7 @@ func childArchitectRetryOwesProcess(held supervise.Claim, row int64, generation 
 }
 
 func childArchitectTree(held supervise.Claim, issue record.Issue) bool {
-	return held.Tree == issue.Tree || held.Tree == issue.Key && held.State == supervise.StateFailed
+	return held.Tree == issue.Tree
 }
 
 func (r *outbox) childStartAfterRetry(ctx context.Context, row int64, issue record.Issue, start record.SuperviseRequest, held supervise.Claim) (bool, error) {
