@@ -4,6 +4,7 @@ import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { LABEL_FEATURES_FIXTURE } from "./owner-cases-fixture";
 import {
@@ -16,6 +17,7 @@ import {
   scenarios,
   useOwnerCaseRig,
 } from "./owner-cases-rig-fixtures";
+import { capturedReads, PLANS_ROUTE } from "./planning-capture";
 import { StagedCase } from "./rebuild-case";
 import { OWNER_CASES } from "./run-names/run-names";
 import { sha256 } from "./scored-run-fixtures";
@@ -160,6 +162,33 @@ describe("run_owner_cases", () => {
       expect(existsSync(path.join(refused.R, "case"))).toBe(false);
     }
   );
+});
+
+describe("a staged case that holds the /api/v1 answer of the plans read", () => {
+  const stored = capturedAnswer("/api/v1/projects/INFRA/plans?planned_or_rated=true&limit=20", {
+    project: "INFRA",
+    issues: [],
+    total: 0,
+    finished_total: 0,
+  });
+  const current = StagedCase.parse(JSON.parse(bundleOf("c".repeat(40))));
+  const old = {
+    ...current,
+    dispatch: [...current.dispatch.filter((read) => !PLANS_ROUTE.test(read.path)), stored],
+  };
+
+  test("is refused when it is loaded, with the words to stage it again", () => {
+    expect(StagedCase.safeParse(old).error?.issues).toMatchObject([
+      {
+        path: ["dispatch"],
+        message: `the case holds the answer of GET ${stored.path}, which dispatch plans no longer asks: stage the case again`,
+      },
+    ]);
+  });
+
+  test("keeps that answer among its captured reads", () => {
+    expect(capturedReads(old)).toContainEqual(stored);
+  });
 });
 
 test(

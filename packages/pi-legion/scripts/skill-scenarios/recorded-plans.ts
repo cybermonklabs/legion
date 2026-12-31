@@ -11,13 +11,13 @@ export interface HeldPlansAnswer {
 export const PLANS_SOURCE = "plans-answer.source";
 
 export const plansRoute = (project: string) => `/api/v2/projects/${project}/plans`;
+export const oldPlansRoute = (project: string) => `/api/v1/projects/${project}/plans`;
 
 export function readsPlans(path: string, project: string): boolean {
   const { pathname, searchParams } = new URL(path, "http://localhost");
-  return (
-    (pathname === plansRoute(project) || pathname === `/api/v1/projects/${project}/plans`) &&
-    searchParams.get("limit") !== "1"
-  );
+  if (pathname === oldPlansRoute(project)) return true;
+  const counts = searchParams.get("limit") === "1" && !searchParams.has("planned_or_rated");
+  return pathname === plansRoute(project) && !counts;
 }
 
 export interface RecordedPlansFiles {

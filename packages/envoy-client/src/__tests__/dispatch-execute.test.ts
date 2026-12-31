@@ -2717,6 +2717,7 @@ describe("executeDispatchTool", () => {
 
   test.each([
     [{ project: "CORE" }, "SOURCE_NOT_FOUND", 404, "no architecture source configured for CORE"],
+    [{ project: "CORE" }, "PROJECT_NOT_FOUND", 404, "project not found"],
     [
       { project: "CORE", repo: "acme/infra" },
       "SOURCE_NOT_FOUND",

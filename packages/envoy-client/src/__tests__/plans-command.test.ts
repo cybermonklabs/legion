@@ -782,7 +782,7 @@ describe("dispatch plans on the command line", () => {
     }
   });
 
-  test("--since and --until ride as the read's query, each alone or both, and neither when not given", async () => {
+  test("--since and --until ride as the read's query without the space around them, and a blank one is not sent", async () => {
     const server = dispatchServing();
     const since = "2026-11-01T08:15:30Z";
     const until = "2026-11-17T06:30:45Z";
@@ -792,6 +792,10 @@ describe("dispatch plans on the command line", () => {
       [["--since", since], [`GET ${plansPath("INFRA")}?${from}${PAGE}`]],
       [["--until", until], defaultReads("INFRA", to)],
       [["--since", since, "--until", until], [`GET ${plansPath("INFRA")}?${from}${to}${PAGE}`]],
+      [["--since", ` ${since}\n`], [`GET ${plansPath("INFRA")}?${from}${PAGE}`]],
+      [["--until", ` ${until}\n`], defaultReads("INFRA", to)],
+      [["--until", ""], defaultReads()],
+      [["--since", since, "--until", "\n"], [`GET ${plansPath("INFRA")}?${from}${PAGE}`]],
     ];
     for (const [bounds, reads] of cases) {
       const before = server.reads.length;

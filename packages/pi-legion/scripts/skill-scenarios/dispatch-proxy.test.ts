@@ -180,10 +180,11 @@ test("with --plans, answers a run's plans read from the recording under the run'
     total: 3,
     finished_total: 9,
   });
+  const scratch = { project: RUN_PROJECT, issues: [], items: [], total: 0 };
   const upstream = Bun.serve({
     hostname: loopbackHost(),
     port: 0,
-    fetch: () => new Response("upstream", { status: 404 }),
+    fetch: () => Response.json(scratch),
   });
   try {
     await withProxy(
@@ -191,9 +192,13 @@ test("with --plans, answers a run's plans read from the recording under the run'
       upstream.url.origin,
       ["--plans", recording.answerFile, RUN_PROJECT],
       async (url) => {
-        const page = async (query: string) =>
-          (await fetch(`${url}${plansRoute(RUN_PROJECT)}?${query}`)).json();
-        const { issues } = plansAnswer(RUN_PROJECT, (n) => worldIssueKey(40 + n), planIds);
+        const get = async (route: string) => (await fetch(`${url}${route}`)).json();
+        const page = (query: string) => get(`${plansRoute(RUN_PROJECT)}?${query}`);
+        const { issues, ...answer } = plansAnswer(
+          RUN_PROJECT,
+          (n) => worldIssueKey(40 + n),
+          planIds
+        );
         const items = issues.map((issue) => ({
           ...issue,
           ratings: issue.ratings.map((rating) => ({
@@ -213,8 +218,21 @@ test("with --plans, answers a run's plans read from the recording under the run'
           limit: 1,
           offset: 0,
         });
-        for (const other of [`/api/v1/projects/${RUN_PROJECT}/plans`, plansRoute("OTHER")]) {
-          expect((await fetch(`${url}${other}`)).status, other).toBe(404);
+        for (const query of ["", "?planned_or_rated=true&limit=20"]) {
+          const old = `/api/v1/projects/${RUN_PROJECT}/plans${query}`;
+          expect(await get(old), old).toEqual({
+            ...answer,
+            issues: items,
+            total: 3,
+            finished_total: 9,
+          });
+        }
+        for (const other of [
+          "/api/v1/projects/OTHER/plans",
+          plansRoute("OTHER"),
+          `${plansRoute(RUN_PROJECT)}?limit=0`,
+        ]) {
+          expect(await get(other), other).toEqual(scratch);
         }
       }
     );

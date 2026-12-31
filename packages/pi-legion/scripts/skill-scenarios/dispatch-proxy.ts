@@ -5,6 +5,7 @@ import type * as TypeScript from "typescript";
 import { isDispatchDocumentEdit } from "./dispatch-routes";
 import {
   mapRecordedKeys,
+  oldPlansRoute,
   plansRoute,
   type RecordedPlansFiles,
   readRecordedPlans,
@@ -55,23 +56,20 @@ async function writeLog(tokenFile: string, file: string) {
 
 const writes = rest[0] === "--writes" ? await writeLog(rest[1] ?? "", rest[2] ?? "") : undefined;
 
-function recordedPlans(
-  answerFile: string,
-  project: string
-): { readonly path: string; readonly page: (query: URLSearchParams) => string } {
+function recordedPlans(answerFile: string, project: string): (asked: URL) => string | undefined {
   let recording: RecordedPlansFiles;
   try {
     recording = readRecordedPlans(answerFile, project);
   } catch (error) {
     refuse(`the recording ${error instanceof Error ? error.message : String(error)}`);
   }
-  return {
-    path: plansRoute(encodeURIComponent(project)),
-    page: (query) =>
-      mapKeys(
-        JSON.stringify(recordedPlansPage(recording.held.answer, query)),
-        recording.source.keyMap
-      ),
+  const { raw, source, held } = recording;
+  const encoded = encodeURIComponent(project);
+  const old = mapKeys(raw.toString("utf8"), source.keyMap);
+  return ({ pathname, searchParams }) => {
+    if (pathname === oldPlansRoute(encoded)) return old;
+    if (pathname !== plansRoute(encoded) || searchParams.get("limit") === "0") return undefined;
+    return mapKeys(JSON.stringify(recordedPlansPage(held.answer, searchParams)), source.keyMap);
   };
 }
 
@@ -363,12 +361,11 @@ const server = Bun.serve({
       request.method === "GET" || request.method === "HEAD"
         ? undefined
         : await request.arrayBuffer();
+    const recorded = request.method === "GET" ? plans?.(url) : undefined;
     const response =
-      plans !== undefined && request.method === "GET" && url.pathname === plans.path
-        ? new Response(plans.page(url.searchParams), {
-            headers: { "Content-Type": "application/json" },
-          })
-        : await forward(request, url, body);
+      recorded === undefined
+        ? await forward(request, url, body)
+        : new Response(recorded, { headers: { "Content-Type": "application/json" } });
     const line: DispatchProxyLine = {
       at: new Date().toISOString(),
       method: request.method,

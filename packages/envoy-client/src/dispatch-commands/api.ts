@@ -158,7 +158,7 @@ const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
   methods.map((method) => ({ method, pattern, commands: ["config"] }))
 );
 
-export const V1_PROJECT_WRITE_ROUTES: readonly WriteRoute[] = [
+const V1_PROJECT_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
   {
     method: "POST",

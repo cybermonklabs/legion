@@ -2,7 +2,11 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { everyRow, type ListPage } from "../../packages/contracts/src/whole-list.ts";
+import {
+  everyRow,
+  type ListPage,
+  WholeListUnread,
+} from "../../packages/contracts/src/whole-list.ts";
 import { flag } from "../owner-proxy/graph/args.ts";
 import {
   captureCommand,
@@ -235,7 +239,7 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
       if (repo !== "" && !repoProjects.has(repo)) repoProjects.set(repo, stringField(row, "key"));
     }
   } catch (error) {
-    if (!(error instanceof Error)) throw error;
+    if (!(error instanceof Unreadable || error instanceof WholeListUnread)) throw error;
     return unknown(error.message);
   }
   const work = flag(argv, "--work") ?? (await mkdtemp(join(tmpdir(), "graph-backtest-")));

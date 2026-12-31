@@ -60,14 +60,19 @@ function issueLine(issue: FinishedIssue): string {
   ].join(" ");
 }
 
+function givenTime(args: CommandContext["args"], name: string): string | undefined {
+  const given = optionalString(args, name)?.trim();
+  return given === "" ? undefined : given;
+}
+
 export async function plansCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const project = stringArg(args, "project");
-  const since = optionalString(args, "since");
-  const to = optionalString(args, "until");
+  const from = givenTime(args, "since");
+  const to = givenTime(args, "until");
   try {
-    if (since !== undefined && since.trim() !== "") {
-      const finished = await client.listFinishedIssues(project, { from: since, to });
+    if (from !== undefined) {
+      const finished = await client.listFinishedIssues(project, { from, to });
       return {
         text: [`${project}: ${finished.length} finished issues`, ...finished.map(issueLine)].join(
           "\n"

@@ -342,6 +342,16 @@ describe("the read of earlier plans before the plan's first write", () => {
     expect(read([stored, write])).toMatchObject({ pass: true, counts: { reads: 1 } });
   });
 
+  test.each([
+    [`/api/v1/projects/${WORLD_PROJECT.key}/plans`, "limit=1"],
+    [plansRoute(WORLD_PROJECT.key), "planned_or_rated=true&limit=1"],
+  ])("counts a read of one issue at %s?%s", (route, query) => {
+    expect(read([{ method: "GET", path: route, query }, write])).toMatchObject({
+      pass: true,
+      counts: { reads: 1 },
+    });
+  });
+
   test("is one read with the count that `dispatch plans` asks for beside it", () => {
     const count = { method: "GET", path: plansRoute(WORLD_PROJECT.key), query: "limit=1" };
     const listed = { ...count, query: "planned_or_rated=true&limit=20" };

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { bearerCredential } from "../bearer";
-import { V1_PROJECT_WRITE_ROUTES, WRITE_ROUTES, writeRoute } from "../dispatch-commands/api";
+import { WRITE_ROUTES, writeRoute } from "../dispatch-commands/api";
 import { DispatchClient } from "../dispatch-http";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
 
@@ -16,6 +16,25 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };
+
+const UNSENT_V1_PROJECT_WRITES = [
+  ["/api/v1/projects", "/api/v1/projects", "project"],
+  [
+    "/api/v1/projects/CORE/architecture-sources/sync",
+    "/api/v1/projects/{key}/architecture-sources/sync",
+    "architecture-sync",
+  ],
+  [
+    "/api/v1/projects/CORE/architecture-source/sync",
+    "/api/v1/projects/{key}/architecture-source/sync",
+    "architecture-sync",
+  ],
+  [
+    "/api/v1/projects/CORE/architecture-sources/acme/repo/sync",
+    "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
+    "architecture-sync",
+  ],
+] as const;
 
 // If this test fails because it is brittle, delete it.
 test("every write DispatchClient sends has a row in dispatch api's table", async () => {
@@ -52,7 +71,7 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
     }
   }
   expect(rowless).toEqual([]);
-  const unsent = V1_PROJECT_WRITE_ROUTES.map((row) => `${row.method} ${row.pattern}`);
+  const unsent = UNSENT_V1_PROJECT_WRITES.map(([, pattern]) => `POST ${pattern}`);
   expect([...reached, ...unsent].sort()).toEqual(
     WRITE_ROUTES.filter((row) => !row.commands.includes("config"))
       .map((row) => `${row.method} ${row.pattern}`)
@@ -66,6 +85,13 @@ test("the shared conversation write route offers both authoring commands", () =>
     "check",
   ]);
 });
+
+test.each(UNSENT_V1_PROJECT_WRITES)(
+  "the old project write %s still names its command",
+  (path, pattern, command) => {
+    expect(writeRoute("POST", path)).toEqual({ method: "POST", pattern, commands: [command] });
+  }
+);
 
 test("settings write routes name dispatch config", () => {
   expect(writeRoute("PUT", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");

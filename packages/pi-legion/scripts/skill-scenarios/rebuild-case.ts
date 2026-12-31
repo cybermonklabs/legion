@@ -4,7 +4,7 @@ import { z } from "zod";
 import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
 import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
-import { caseKeys, filedPlans } from "./planning-capture";
+import { caseKeys, filedPlans, PLANS_ROUTE } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
 import {
   GhRoute,
@@ -468,6 +468,21 @@ function refineStagedTask(
     });
 }
 
+function refineCapturedPlans(
+  kase: { dispatch: readonly CapturedRead[] },
+  context: z.RefinementCtx
+): void {
+  const old = kase.dispatch.find(
+    (read) => PLANS_ROUTE.test(read.path) && read.path.startsWith("/api/v1/")
+  );
+  if (old !== undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["dispatch"],
+      message: `the case holds the answer of GET ${old.path}, which dispatch plans no longer asks: stage the case again`,
+    });
+}
+
 export const StagedCase = z
   .strictObject({
     version: z.literal(1),
@@ -486,5 +501,6 @@ export const StagedCase = z
   .superRefine(refineActs)
   .superRefine(refineStagedTask)
   .superRefine(refineCatchUpRecord)
+  .superRefine(refineCapturedPlans)
   .superRefine(refineCatchUpPatch);
 export type StagedCase = z.infer<typeof StagedCase>;

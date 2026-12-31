@@ -231,7 +231,7 @@ export function capturedReads(staged: StagedCase): CapturedRead[] {
   });
 }
 
-export const PLANS_ROUTE = /^\/api\/v2\/projects\/[^/?]+\/plans(?:\?|$)/;
+export const PLANS_ROUTE = /^\/api\/v[12]\/projects\/[^/?]+\/plans(?:\?|$)/;
 
 const AnswerTime = z.string().refine((value) => parseInstant(value) !== undefined);
 const PlansAnswer = z.looseObject({

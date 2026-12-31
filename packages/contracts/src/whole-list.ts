@@ -7,6 +7,8 @@ export interface ListPage<Row> {
   readonly total: number;
 }
 
+export class WholeListUnread extends Error {}
+
 type ReadPage<Row> = (page: { limit: number; offset: number }) => Promise<ListPage<Row>>;
 
 async function readOnce<Row>(
@@ -23,7 +25,7 @@ async function readOnce<Row>(
     });
     const { items, total } = answer ?? {};
     if ((items !== null && !Array.isArray(items)) || typeof total !== "number") {
-      throw new Error("Dispatch returned an invalid list.");
+      throw new WholeListUnread("Dispatch returned an invalid list.");
     }
     listed ??= total;
     if (total !== listed) return undefined;
@@ -49,5 +51,5 @@ export async function everyRow<Row>(
     const rows = await readOnce(readPage, keyOf);
     if (rows !== undefined) return rows;
   }
-  throw new Error(keptChanging);
+  throw new WholeListUnread(keptChanging);
 }
