@@ -1798,16 +1798,21 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 // appends its template's name and fifty clone names to its own names file; the record binary appends
 // nothing in the first case. The record package's file is judged on its own, before the replay merges
 // the packages, so the run says UNKNOWN for it. With both files full, the run reads every name cleanly.
+// When each binary also appends a line that testdb.RandomName does not draw, the run returns that
+// parse error, though every file holds enough names for its templates.
 func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		recordNames bool
-		wantUnknown string
+		malformed   string
+		wantError   string
 	}{
-		{"one package's file is empty, the other's is full", false,
+		{"one package's file is empty, the other's is full", false, "",
 			"UNKNOWN: the database hook wrote 0 legion_record_test_template_ names for 1 migrated legion_record_test templates on the untouched schema"},
-		{"both packages' files are full", true, ""},
+		{"both packages' files are full", true, "", ""},
+		{"both packages' files are full and end with a line that is not a drawn name", true, "rollback replay database outbox_0123456789abcdef",
+			`hold "rollback replay database outbox_0123456789abcdef", which testdb.RandomName does not draw`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1825,6 +1830,9 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 					}
 					script += ` >> "$` + replayDatabases + `"` + "\n"
 				}
+				if tc.malformed != "" {
+					script += "printf '%s\\n' '" + tc.malformed + `' >> "$` + replayDatabases + `"` + "\n"
+				}
 				script += "echo 'testdb: migrated template legion_" + short + "_test in 1.2s'\n" +
 					"echo '=== RUN   TestOldRead'\necho '--- PASS: TestOldRead (0.00s)'\necho PASS\n"
 				if err := os.WriteFile(filepath.Join(build, short+".test"), []byte(script), 0o700); err != nil {
@@ -1832,8 +1840,8 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 				}
 			}
 			suite, err := runReplayTests(io.Discard, tree, build, "", "", 0)
-			if tc.wantUnknown == "" && err != nil || tc.wantUnknown != "" && (err == nil || !strings.Contains(err.Error(), tc.wantUnknown)) {
-				t.Errorf("runReplayTests = %v, want it to hold %q", err, tc.wantUnknown)
+			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
+				t.Errorf("runReplayTests = %v, want it to hold %q", err, tc.wantError)
 			}
 			if want := map[bool]int{false: 51, true: 102}[tc.recordNames]; len(suite.databases) != want {
 				t.Errorf("runReplayTests read %d names, want %d", len(suite.databases), want)
