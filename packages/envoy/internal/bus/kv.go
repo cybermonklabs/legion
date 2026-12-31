@@ -409,8 +409,8 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 		err     error
 	)
 	if kv.owner != nil && kv.owner.streamMessageReads {
-		message, err = leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), "KV_"+kv.Bucket(), func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-			return kv.newestMessage(key, opt)
+		message, err = leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), "KV_"+kv.Bucket(), func(ctx context.Context) (*nats.RawStreamMsg, error) {
+			return kv.newestMessage(key, nats.Context(ctx))
 		})
 	} else {
 		message, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()))

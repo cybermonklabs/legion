@@ -542,7 +542,7 @@ var (
 	}
 	ProcessRegistry = Row{
 		Name: "process-registry", Key: single(literal(ProcessRegistryKey)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "Admission of a process into the live registry and return of a lapsed heartbeat, against the reads that must see them: the dashboard prune's read of the live builds (dashboard.Prune) and of the live command-bar run capability (processes.LiveGoingRunShape).",
+		Guards:     "Admission of a process into the live registry and return of a lapsed heartbeat, against the read that must see them: the dashboard prune's read of the live builds (dashboard.Prune).",
 		Why:        "Two boots, or a boot and a returning process, must take turns so the second observes the first's live row.",
 		Statements: []Statement{{Exclusive, Transaction, processRegistrySQL}},
 	}
@@ -583,10 +583,10 @@ var (
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
 	}
-	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go:
-	// ahead of a session-group write (delivery's queueLockChanges), and for a move of the waiting
-	// changes, which waits for the key (delivery.DrainPending) or tries it (delivery.ChangeMover).
-	// The registry times the session-group write's take alone.
+	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go: for
+	// a move of the waiting changes, which waits for the key (delivery.DrainPending) or tries it
+	// (delivery.ChangeMover), and in a testhooks build ahead of a session-group write (delivery's
+	// queueLockChanges). The registry times the session-group write's take alone.
 	DeliveryChangeLog = Row{
 		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive | Tried, Scopes: Transaction, Extent: Deployment,
 		Guards:            "The order of delivery change sequence numbers as seen by a reader's watermark.",
