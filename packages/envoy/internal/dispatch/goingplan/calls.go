@@ -228,8 +228,12 @@ func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMess
 	case status == http.StatusNotFound || status == http.StatusForbidden || status == http.StatusGone:
 		return nil, "", refusal("the target does not exist or is not available to this person")
 	}
-	return nil, "", fmt.Errorf("the read of a change's target answered %d", status)
+	return nil, "", fmt.Errorf("%w: the read of a change's target answered %d", ErrUnread, status)
 }
+
+// ErrUnread is a read of a change's record that answered neither the record nor a refusal of it,
+// so the record could not be checked.
+var ErrUnread = errors.New("the record could not be read")
 
 func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) error {
 	_, _, err := callTarget(ctx, lookups, operation, values)

@@ -5,6 +5,7 @@ package testserver
 import (
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -39,6 +40,18 @@ func (w CommandWitness) DuringEachReadOf(path string, then func()) {
 		if r.URL.Path == path {
 			then()
 		}
+	})
+}
+
+func (w CommandWitness) RefuseTheNextReadOf(path string, refuse http.HandlerFunc) {
+	reads := (*api.ServerAgentReadsForTest(w.Server))
+	refused := new(atomic.Bool)
+	(*api.ServerAgentReadsForTest(w.Server)) = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == path && refused.CompareAndSwap(false, true) {
+			refuse(out, r)
+			return
+		}
+		reads.ServeHTTP(out, r)
 	})
 }
 

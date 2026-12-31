@@ -668,7 +668,7 @@
   {"set": "seen", "kind": "new_issue", "line": "file", "page": {"path": "/projects/DEMO", "project": "DEMO"}, "words": "log an issue, customers ask for an export to Excel", "from": "file-line"},
   {"set": "dev", "kind": "new_issue_bare", "line": "file", "page": {"path": "/projects/DEMO/issues", "project": "DEMO"}, "words": "Board: let a person pin a column to the left"},
   {"set": "dev", "kind": "new_issue_bare", "line": "file", "page": {"path": "/projects/DEMO/issues", "project": "DEMO"}, "words": "Board: export the board as a CSV file"},
-  {"set": "dev", "kind": "new_issue_bare", "line": "file", "page": {"path": "/projects/OPS/issues", "project": "OPS"}, "words": "Alert: disk use over 90 percent on the backup host"},
+  {"set": "dev", "kind": "fault_report", "line": "search", "page": {"path": "/projects/OPS/issues", "project": "OPS"}, "words": "Alert: disk use over 90 percent on the backup host"},
   {"set": "dev", "kind": "new_issue_bare", "line": "file", "page": {"path": "/projects/DEMO/issues", "project": "DEMO"}, "words": "History: filter the runs by the person who started them"},
   {"set": "dev", "kind": "new_issue_bare", "line": "file", "page": {"path": "/projects/OPS/issues", "project": "OPS"}, "words": "Backups: keep thirty days of nightly snapshots"},
   {"set": "dev", "kind": "new_issue_bare", "line": "file", "page": {"path": "/projects/DEMO", "project": "DEMO"}, "words": "let people reorder the agents they pinned"},
