@@ -77,7 +77,7 @@ type Claim struct {
 	Role                         claim.Role
 	Generation                   uint64
 	NativeTaskStartBinding       string `json:"-"`
-	TreeEpoch                    uint64
+	OperatorTree                 bool
 	WakePlace                    *wakepace.SavedPlace `json:"-"`
 	Session                      string
 	SessionFile                  string
@@ -247,6 +247,10 @@ func IsPluginRound(round string) bool { return strings.HasPrefix(round, PluginRo
 func (c Claim) LeftPodRound(round string) bool {
 	return IsPodRound(round) && c.UpdateRound == round && c.UpdateLeftRound == round
 }
+
+// InOpenPodRound says that this claim is in an open update round, which replaces its pod, and that
+// the daemon has not started it again in another pod since.
+func (c Claim) InOpenPodRound() bool { return c.InPodRound() && !c.LeftPodRound(c.UpdateRound) }
 
 func (c Claim) HoldsSession(session string) bool { return c.Session == storetext.Text(session) }
 
@@ -1561,10 +1565,6 @@ func (m *Machine) releaseUnfinishedLaunch(ctx context.Context, check func(contex
 	return true, nil
 }
 
-func (m *Machine) PodUpdateTold(ctx context.Context, round string) (bool, error) {
-	return m.markRound(ctx, round, &m.claim.UpdateToldAt)
-}
-
 var ErrMachineBusy = errors.New("the claim's machine is busy")
 
 type UpdateAskOutcome int
@@ -1635,25 +1635,6 @@ func (m *Machine) askHeld() error {
 func writesHeldUntil(at time.Time) error {
 	return wait.Until(at, fmt.Sprintf("its claim writes are held after a claim write the store refused, until %s",
 		at.UTC().Format(time.RFC3339)))
-}
-
-func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time) (bool, error) {
-	m.mu.Lock()
-	defer m.unlock()
-	m.section = "PodUpdateTold"
-	if err := m.rereadWait(); err != nil {
-		return false, err
-	}
-	if m.claim.UpdateRound != round || *mark != nil {
-		return false, nil
-	}
-	at := m.deps.Clock.Now()
-	*mark = &at
-	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
-		*mark = nil
-		return false, err
-	}
-	return true, nil
 }
 
 func (c Claim) Launched() bool { return c.Generation > 0 }
@@ -3802,7 +3783,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	mayHaveLostBackground := m.recordEnd(ctx, cause, "", false, false, false)
 	if m.claim.Locator != nil && mayHaveLostBackground {
-		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
+		m.invalidateWork(fmt.Sprintf("loss:%d:%s", m.claim.Generation, m.claim.Locator.Incarnation))
 	}
 	m.disarmAll()
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}

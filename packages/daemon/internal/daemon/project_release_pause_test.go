@@ -153,7 +153,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	t.Parallel()
 	const check = "E18"
 	implementer := []claim.Role{claim.RoleImplementer}
-	answers := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 2}, AnswerRelease: true}
+	answers := idleRigPlan{TakeTurn: true}
 	rig := newIdleRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			pauseReleaseConfiguration(cfg)
@@ -178,6 +178,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	rig.awaitReported(token, "async-job")
 
 	rig.awaitReportsSinceLastTurn()
+	rig.reportRunningTasks()
 	args := rig.releaseArgs("--bound", "40s")
 	done := make(chan idleRigCommand, 1)
 	go func() { done <- legionRun(legion, args...) }()
@@ -188,7 +189,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 		}
 		line, ok := releaseLineNow(running, waiting.pod)
 		cleanLine, listed := releaseLineNow(running, clean.pod)
-		return ok && line.Outcome == api.ReleaseWaiting && len(line.Asked) == 1 && line.Asked[0].AnsweredAt != nil && listed && cleanLine.Deleted()
+		return ok && line.Outcome == api.ReleaseWaiting && listed && cleanLine.Deleted()
 	})
 	running, _ := rig.readRelease()
 	before := rig.roleStates()
@@ -231,6 +232,15 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	released := rig.roleStates()
 	t.Logf("%s: legion project release exited %d; release %d finished at %s; each role's state: %v", check, ran.code, finished.ID,
 		finished.FinishedAt.UTC().Format(time.RFC3339), released)
+	idleRigEventually(t, "the finish starting again each claim the release stopped", func() bool {
+		states := rig.roleStates()
+		for token := range released {
+			if states[token] == string(api.ClaimQueued) {
+				return false
+			}
+		}
+		return true
+	})
 
 	taken := rig.operatorCommand(check, legion, "project", "pause", "--reason", "E18: a pause once the release has finished")
 	paused := rig.roleStates()
@@ -241,14 +251,18 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	if n := rig.count(`select count(*) from project_pauses where ended_at is null`); n != 1 {
 		t.Fatalf("the store holds %d open pauses after the pause was taken, want one", n)
 	}
-	if n := rig.count(`select count(*) from project_pause_stops`); n != 0 {
-		t.Errorf("the pause after the release asked %d stops, want none", n)
+	if n := rig.count(`select count(*) from project_pause_stops`); n != len(released) {
+		t.Errorf("the pause after the release asked %d stops, want one for each of the %d claims the finish started again", n, len(released))
 	}
-	for token, state := range released {
-		if paused[token] != state {
-			t.Errorf("the claim %s is %s after the pause, want it as the release left it, %s", token, paused[token], state)
+	idleRigEventually(t, "the pause stopping each claim the finish started again", func() bool {
+		states := rig.roleStates()
+		for token := range released {
+			if states[token] != stoppedByAPause {
+				return false
+			}
 		}
-	}
+		return true
+	})
 }
 
 func TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused(t *testing.T) {

@@ -124,7 +124,7 @@ func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskW
 	if err != nil {
 		return taskWorkUnread, err
 	}
-	if found && release.EndedAt.IsZero() {
+	if found && release.Runs() {
 		return taskWorkReleased, nil
 	}
 	_, paused, err := w.bootStore.OpenPause(ctx, w.dispatchProject)
@@ -855,6 +855,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		binding.Session = heldSession
 	}
 	if heldSession != "" && binding.Session != heldSession {
+		return nil
+	}
+	// An open update round replaces the pod of this live session, so a task not yet bound to it starts
+	// in the new pod: the process that the replacement ends wakes this launch again.
+	if binding.Session != "" && heldSession == "" && launch.ProcessGeneration == 0 && c.InOpenPodRound() {
 		return nil
 	}
 	if (recoverNotice != nil || attachRecoverySession) && replaceSession != "" {

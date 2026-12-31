@@ -342,12 +342,6 @@ func (r *scriptedRelease) Read(ctx context.Context) (api.ProjectReleaseResponse,
 	return r.views[min(r.reads, len(r.views)-1)], true, nil
 }
 
-func (*scriptedRelease) AskRound() string { return "" }
-
-func (*scriptedRelease) Answer(context.Context, legionclaim.Token, string, uint64, string) error {
-	return errors.New("the scripted release takes no answer")
-}
-
 func releaseDaemon(t *testing.T, release *scriptedRelease) *operatorDaemon {
 	t.Helper()
 	poll := projectReleasePoll

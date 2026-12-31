@@ -255,6 +255,14 @@ test("the Legion tool omits guidance for the retired rerun_child operation", () 
   expect(description).not.toContain("rerun_child");
 });
 
+test("the Legion tool tells a controller that a pod update asks no role and has no bound", () => {
+  const { description } = toolFor(CONTROLLER_SESSION);
+  expect(description).toContain("Legion asks no role to answer.");
+  expect(description).toContain("The round replaces the pod once nothing holds it, with no time limit");
+  expect(description).not.toContain("update-stalled");
+  expect(description).not.toContain("its bound");
+});
+
 test("the schema exposed to Oh My Pi includes the phase operation fields", () => {
   const schema = z.toJSONSchema(toolFor(claimSession("implementer")).parameters as z.ZodType);
   const fields = Object.keys(schema.properties ?? {});

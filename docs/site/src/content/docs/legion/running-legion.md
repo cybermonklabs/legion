@@ -653,6 +653,7 @@ Dispatch read them, delete the files, then install every App from
   - `sandboxes`: create, get, list, watch, patch, delete; `sandboxes/status`: get;
   - `secrets`: create, delete, update, get (never list);
   - `pods`: get, list, watch; `pods/log`: get;
+  - `pods/eviction`: create, so a due image update evicts a worker pod by its UID;
   - `services`: list, watch, so a launch checks its repository cache's Service is the cache's
     own before an issue pod is told its address;
   - `events`: list;
@@ -660,7 +661,9 @@ Dispatch read them, delete the files, then install every App from
     `agent-sandbox-controller` in `agent-sandbox-system`.
 
   The daemon never creates or deletes a pod and has no volume permissions: Agent Sandbox does
-  both.
+  both. An eviction goes through the pod's disruption budgets and admission; an admission policy
+  in the namespace must refuse an eviction of a pod of another project
+  (`docs/kubernetes/rbac-the-go-daemon-needs.md` in the repository, "An eviction stays in its project").
 
 ## The worker image
 
@@ -1292,9 +1295,11 @@ What each part is for:
   or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
 
-- **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
-  waits for its roles; decimals are allowed.
-  A repository cache that is not ready can keep the pod past that bound.
+- **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a project release
+  waits for the roles of each pod before it cuts the turns that still run; decimals are allowed.
+  It does not end the release's wait for a started agent whose task is unfinished, which has no
+  time limit.
+  Pod update rounds do not read it: a round waits, with no time limit, until nothing holds its pod.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the
@@ -2513,9 +2518,9 @@ The daemon keeps no pod because no reader can read its workspace.
 It reads no workspace before an update round replaces a pod, or before it closes the pod of an issue that left the workflow.
 When an issue other than its tree's root leaves the workflow while its tree still runs, the daemon's idle pass, which runs once a minute, closes the issue's pod unless a hold stands, such as a paused project or a role in a turn.
 That close ends the issue's sessions and deletes the issue's Sandbox, and the pod and its disk go with it.
-`legion project release` still reads each pod, and it also deletes a pod whose read failed or could not be made (`deleted_read_refused` or `deleted_unread`).
+`legion project release` reads no workspace either, and deletes each pod of the project with its disk.
 So work that only the pod's disk holds goes with the pod.
-If a pod that no reader can read may hold work that you need, stop and ask the Legion owner before its issue leaves the workflow.
+If a pod that no reader can read may hold work that you need, stop and ask the Legion owner before its issue leaves the workflow or its project is released.
 [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read) says how to find out what keeps a pod.
 
 ## Replay or discard a message the intake gave up
