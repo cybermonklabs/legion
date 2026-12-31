@@ -1115,9 +1115,19 @@ class TargetlessRows(unittest.TestCase):
     def test_a_row_for_one_part_needs_that_part(self):
         rules = [rule("//pkg:go_test", "small"), rule("//pkg:go_test_shard_2", "small")]
         self.assertEqual(self.refusals("//pkg:go_test_shard_2\t-\t-\tmoved from //pkg:old_test\n", rules), [])
-        refusals = self.refusals("//pkg:go_test_shard_3\t-\t-\tmoved from //pkg:old_test\n", rules)
+        gone = "//pkg:go_test_shard_3"
+        for held, parts in (("go_test and go_test_shard_2", rules),
+                            ("go_test_shard_3_shard_2", [rule("//pkg:go_test_shard_3_shard_2", "small")])):
+            with self.subTest(held=held):
+                refusals = self.refusals(f"{gone}\t-\t-\tmoved from //pkg:old_test\n", parts)
+                self.assertEqual(refusals, [f"{ROWS_FILE}: {gone} -: no test target is {gone}; remove the row"])
+
+    def test_a_row_whose_target_moved_to_a_package_of_its_own_is_refused(self):
+        # //pkg:nested/go_test and //pkg/nested:go_test write their reports to one path, but they
+        # are two targets: the row of the first does not cover the second.
+        refusals = self.refusals("//pkg:nested/go_test\tTestSlow\t75\tslow\n", [rule("//pkg/nested:go_test", "small")])
         self.assertEqual(len(refusals), 1, refusals)
-        self.assertIn("//pkg:go_test_shard_3 -: no test target", refusals[0])
+        self.assertIn("//pkg:nested/go_test TestSlow: no test target", refusals[0])
 
     def test_a_rule_that_is_no_test_keeps_no_row(self):
         binary = json.dumps({"type": "RULE", "rule": {"name": "//pkg:tool", "ruleClass": "go_binary", "attribute": []}})

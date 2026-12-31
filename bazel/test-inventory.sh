@@ -368,10 +368,11 @@ except (QueryFailed, AttributeError, KeyError, OSError, TypeError, ValueError,
         subprocess.CalledProcessError) as error:
     problems.append(f"slow tests: comparison UNKNOWN: {error}")
 # A row whose test target is gone shows in the tree alone, with or without a change base. A file that
-# does not parse is the refusal slow_tests.check gave above, so it is not given twice.
+# cannot be read or parsed already gave a finding in the block above (slow_tests.check's refusal, or
+# comparison UNKNOWN), so it gives no second one here.
 try:
     slow_rows = slow_tests.read_rows(slow_tests.Tree().read(slow_tests.EXCEPTIONS) or "", slow_tests.EXCEPTIONS)
-except ValueError:
+except (OSError, ValueError):
     slow_rows = {}
 problems.extend(f"slow tests: {problem}" for problem in slow_tests.targetless_rows(graph, slow_rows))
 go_name_status = go_names.wait()

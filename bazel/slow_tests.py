@@ -32,7 +32,8 @@ The static check also accepts the exact native Envoy refill declaration under it
 budget exception. That exception requires no row in this file.
 
 targetless_rows(), which bazel/test-inventory.sh also runs, needs no change base: it refuses each row
-whose label is no test target of the tree, nor a target whose _shard_<n> parts the row covers.
+whose label is no test target of the tree. A row for //pkg:name also stays while a target
+//pkg:name_shard_<n> exists; a row that names one part needs that part.
 """
 
 import argparse
@@ -665,13 +666,23 @@ def base_graph_at(base, scratch):
 
 
 def targetless_rows(graph, rows):
-    """A refusal for each row whose label names no test of the tree: no test target, and no target
-    split into _shard_<n> parts that the row covers. Such a row outlives the test it was written for:
-    it allows nothing, and it reads as an allowance that still holds."""
-    named = {path_of(label) for label in graph.tests()}
-    named |= {unshard(path) for path in named}
-    return [f"{EXCEPTIONS}: {label} {case}: no test target is {label} or one of its _shard_<n> parts; "
-            "remove the row" for label, case in sorted(rows) if path_of(label) not in named]
+    """A refusal for each row whose label is no test target of the tree. A row for //pkg:name also
+    stays while a target //pkg:name_shard_<n> exists, since it covers those parts; a row that names
+    one part needs that part. Labels are compared as Bazel writes them, so a target that moved to
+    another package leaves its old row refused. Such a row outlives the test it was written for: it
+    allows nothing, and it reads as an allowance that still holds."""
+    tests = set(graph.tests())
+    families = {unshard(label) for label in tests}
+    refused = []
+    for label, case in sorted(rows):
+        if label in tests:
+            continue
+        if re.search(SHARD_PART, label):
+            refused.append(f"{EXCEPTIONS}: {label} {case}: no test target is {label}; remove the row")
+        elif label not in families:
+            refused.append(f"{EXCEPTIONS}: {label} {case}: no test target is {label} or one of its "
+                           "_shard_<n> parts; remove the row")
+    return refused
 
 
 def check(graph, base_graph, head=None, base=None):
