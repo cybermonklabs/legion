@@ -22,8 +22,9 @@ import (
 )
 
 // answerRelay relays a client's connections to a hub and acts on the client's requests on one
-// subject. Each such request is counted, and dropRequest keeps it from the hub. cutSnapshots passes on
-// the first half of each piece of a stream's snapshot, whatever the subject. Each hub answer to
+// subject. Each such request is counted, and dropRequest keeps it from the hub. Of a stream's
+// snapshot, whatever the subject, it keeps the part that loses names from the client, and counts it
+// (lost). Each hub answer to
 // one of them is held until hold is closed, when hold is set, before it is passed on, or kept from
 // the client for ever when dropAnswer is set; holding, which startAnswerRelay makes, is closed when
 // the relay first holds such an answer. Every publish the client sends is counted by its subject
@@ -40,12 +41,23 @@ type answerRelay struct {
 	dropRequest bool
 	requests    atomic.Int32
 
-	cutSnapshots bool
+	loses snapshotPart
+	lost  atomic.Int32
 
 	mu        sync.Mutex
 	replies   map[string]bool
 	published map[string]int
 }
+
+// snapshotPart is a part of a snapshot that reaches the client with no reply subject, so that the hub
+// never learns that it was lost: its last piece, which is shorter than the others, or the empty
+// message that ends it.
+type snapshotPart string
+
+const (
+	lastPiece snapshotPart = "last piece"
+	endMarker snapshotPart = "end marker"
+)
 
 // sent is how many publishes on subject the client sent.
 func (r *answerRelay) sent(subject string) int {
@@ -139,6 +151,7 @@ func (r *answerRelay) requestsTo(hub, client net.Conn) {
 func (r *answerRelay) answersTo(client, hub net.Conn) {
 	defer func() { _ = hub.Close(); _ = client.Close() }()
 	reader := bufio.NewReader(hub)
+	var snapshot string
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
@@ -160,10 +173,17 @@ func (r *answerRelay) answersTo(client, hub net.Conn) {
 		if _, err := io.ReadFull(reader, body); err != nil {
 			return
 		}
-		if r.cutSnapshots && len(fields) == 5 && strings.HasPrefix(fields[3], "$JS.SNAPSHOT.ACK.") {
-			half := size / 2
-			line = strings.Join(append(fields[:4], strconv.Itoa(half)), " ") + "\r\n"
-			body = append(body[:half], "\r\n"...)
+		if len(fields) == 5 && strings.HasPrefix(fields[3], "$JS.SNAPSHOT.ACK.") {
+			snapshot = fields[1]
+		} else if fields[1] == snapshot {
+			part := lastPiece
+			if fields[0] == "HMSG" {
+				part = endMarker
+			}
+			if part == r.loses {
+				r.lost.Add(1)
+				continue
+			}
 		}
 		r.mu.Lock()
 		noted := r.replies[fields[1]]

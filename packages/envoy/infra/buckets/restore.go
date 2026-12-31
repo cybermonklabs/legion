@@ -10,18 +10,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/jsm.go"
 	"github.com/nats-io/jsm.go/api"
-	jsmbackup "github.com/nats-io/jsm.go/backup"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	streamsapi "github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 )
@@ -35,21 +32,33 @@ type Manifest struct {
 }
 
 // Archive is one bucket's archive in a backup: the stream it is a snapshot of, the sha256 of its
-// data file and of jsm.go's meta file (backup.json), and the stream's state the snapshot recorded,
-// which a restore of it must reproduce.
+// data file and of jsm.go's meta file (backup.json), the last sequence the snapshot recorded, and
+// how many messages the archive holds. A restore of it must reproduce both, less the messages that
+// have passed the bucket's age since (unexpired).
 type Archive struct {
 	Stream     string `json:"stream"`
 	SHA256     string `json:"sha256"`
 	MetaSHA256 string `json:"meta_sha256"`
 	LastSeq    uint64 `json:"last_seq"`
 	Messages   uint64 `json:"messages"`
+
+	// maxAge is the bucket's age, 0 for none, and expires the time each message passes it, in
+	// UnixNano and in order (proveArchive).
+	maxAge  time.Duration
+	expires []int64
+	// ownLifetimes says the stream allows a message an age of its own, or the marker that the
+	// server writes when one expires.
+	ownLifetimes bool
 }
 
-// snapshotMeta is the part of jsm.go's backup.json the manifest records: the stream's name and
-// state at the snapshot.
+// snapshotMeta is the part of jsm.go's backup.json that a restore is judged by: the stream's name,
+// what makes its messages expire, and its state at the snapshot's start.
 type snapshotMeta struct {
 	Config struct {
-		Name string `json:"name"`
+		Name                   string        `json:"name"`
+		MaxAge                 time.Duration `json:"max_age"`
+		AllowMsgTTL            bool          `json:"allow_msg_ttl"`
+		SubjectDeleteMarkerTTL time.Duration `json:"subject_delete_marker_ttl"`
 	} `json:"config"`
 	State struct {
 		Msgs    uint64 `json:"messages"`
@@ -58,19 +67,24 @@ type snapshotMeta struct {
 }
 
 // Backup snapshots each of buckets' streams on nc into dir/<bucket> (jsm.go's
-// SnapshotToDirectory, which takes its replies under nc's inbox prefix), reads each archive to its
-// own end, since jsm.go ends a snapshot at the server's end marker and a reconnect of nc can have
-// lost pieces of it before that, then writes dir's manifest, and returns the done entry's outputs:
+// SnapshotToDirectory, which takes its replies under nc's inbox prefix), proves that each archive
+// restores (proveArchive), since jsm.go ends a snapshot at the server's end marker and a reconnect
+// of nc can have lost pieces of it before that, then writes dir's manifest, and returns the done entry's outputs:
 // each bucket's archive sha256, and the manifest's absolute path (BackupManifestOutput), by which
 // `buckets recreate` reads what the backup covered.
 // It runs only inside a hold, as `buckets backup`, the first command of the buckets-recreate and
 // buckets-restore workflows, since a snapshot names its own deliver subject. A dir that already
 // holds a manifest is refused, so a backup never overwrites one.
 func Backup(ctx context.Context, nc *nats.Conn, dir string, buckets []string, stdout io.Writer) (map[string]string, error) {
+	return backupWithin(ctx, productionWaits(clock.Real()), nc, dir, buckets, stdout)
+}
+
+// backupWithin is Backup with the waits w.
+func backupWithin(ctx context.Context, w waits, nc *nats.Conn, dir string, buckets []string, stdout io.Writer) (map[string]string, error) {
 	if _, err := os.Stat(filepath.Join(dir, ManifestFile)); err == nil {
 		return nil, fmt.Errorf("%s already holds a backup's manifest: back up into a new directory", dir)
 	}
-	mgr, err := jsm.New(nc, jsm.WithTimeout(30*time.Second))
+	mgr, err := jsm.New(nc, jsm.WithTimeout(w.request))
 	if err != nil {
 		return nil, err
 	}
@@ -85,15 +99,15 @@ func Backup(ctx context.Context, nc *nats.Conn, dir string, buckets []string, st
 		if err := os.MkdirAll(bucketDir, 0o700); err != nil {
 			return nil, err
 		}
-		if _, err := stream.SnapshotToDirectory(ctx, bucketDir); err != nil {
+		if err := snapshot(ctx, w, stream, bucketDir); err != nil {
 			return nil, fmt.Errorf("snapshot KV_%s: %w", bucket, err)
-		}
-		if _, err := jsmbackup.Verify(bucketDir); err != nil {
-			return nil, fmt.Errorf("the snapshot of KV_%s did not arrive whole: %w", bucket, err)
 		}
 		archive, err := readArchive(bucketDir)
 		if err != nil {
 			return nil, fmt.Errorf("the snapshot of KV_%s: %w", bucket, err)
+		}
+		if archive, err = proveArchive(bucketDir, archive); err != nil {
+			return nil, fmt.Errorf("the snapshot of KV_%s cannot be restored: %w", bucket, err)
 		}
 		archive.Stream = stream.Name()
 		manifest.Buckets[bucket] = archive
@@ -133,7 +147,7 @@ const (
 // covers it by its signed record, never by the manifest file alone: the latest done `buckets
 // backup` entry of the hold's journal d names a manifest that hashes to the sha256 the entry
 // records, the entry records the bucket's archive sha256, and the archive is there, readable, of
-// stream KV_<bucket>, and hashes to that sha256 and to the manifest's (decodeManifest). The
+// stream KV_<bucket>, hashes to that sha256 and to the manifest's, and restores (decodeManifest). The
 // manifest is read once, and the bytes hashed are the bytes decoded, so a manifest replaced after
 // that read is never read in its place. No such entry, and a manifest that is missing or hashes to
 // another sha256 (one edited to name a bucket the backup never took), refuse every bucket. `buckets
@@ -206,7 +220,8 @@ func readArchive(bucketDir string) (Archive, error) {
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return Archive{}, fmt.Errorf("%s does not decode: %w", metaPath, err)
 	}
-	return Archive{Stream: meta.Config.Name, SHA256: sum, MetaSHA256: bytesSHA256(raw), LastSeq: meta.State.LastSeq, Messages: meta.State.Msgs}, nil
+	return Archive{Stream: meta.Config.Name, SHA256: sum, MetaSHA256: bytesSHA256(raw), LastSeq: meta.State.LastSeq, Messages: meta.State.Msgs,
+		maxAge: meta.Config.MaxAge, ownLifetimes: meta.Config.AllowMsgTTL || meta.Config.SubjectDeleteMarkerTTL > 0}, nil
 }
 
 // bytesSHA256 is raw's sha256, in hex.
@@ -240,7 +255,10 @@ func ReadManifest(dir string, buckets []string) (*Manifest, error) {
 
 // decodeManifest decodes raw, dir's manifest as read, and validates each of buckets' archives
 // against it: the entry names KV_<bucket>, the archive is there, its data and meta files hash to
-// what the manifest records, its meta file names KV_<bucket>, and its state matches the manifest.
+// what the manifest records, its meta file names KV_<bucket>, and its last sequence is the
+// manifest's. Then it proves that the archive restores (proveArchive) and that the manifest's
+// messages are the archive's own, or those of its meta file, which a manifest may record instead.
+// The manifest it returns holds each archive as proved.
 func decodeManifest(dir string, raw []byte, buckets []string) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -258,7 +276,8 @@ func decodeManifest(dir string, raw []byte, buckets []string) (*Manifest, error)
 			problems = append(problems, fmt.Sprintf("%s's manifest entry names stream %q, not %s", bucket, want.Stream, wantStream))
 			continue
 		}
-		got, err := readArchive(filepath.Join(dir, bucket))
+		bucketDir := filepath.Join(dir, bucket)
+		got, err := readArchive(bucketDir)
 		switch {
 		case err != nil:
 			problems = append(problems, fmt.Sprintf("%s's archive: %v", bucket, err))
@@ -266,8 +285,18 @@ func decodeManifest(dir string, raw []byte, buckets []string) (*Manifest, error)
 			problems = append(problems, fmt.Sprintf("%s's archive does not hash to the manifest's sha256", bucket))
 		case got.Stream != wantStream:
 			problems = append(problems, fmt.Sprintf("%s's archive is of stream %q, not %s", bucket, got.Stream, wantStream))
-		case got.LastSeq != want.LastSeq || got.Messages != want.Messages:
+		case got.LastSeq != want.LastSeq:
 			problems = append(problems, fmt.Sprintf("%s's archive's state is not the manifest's", bucket))
+		default:
+			proved, err := proveArchive(bucketDir, got)
+			switch {
+			case err != nil:
+				problems = append(problems, fmt.Sprintf("%s's archive cannot be restored: %v", bucket, err))
+			case want.Messages != proved.Messages && want.Messages != got.Messages:
+				problems = append(problems, fmt.Sprintf("%s's archive's state is not the manifest's", bucket))
+			default:
+				m.Buckets[bucket] = proved
+			}
 		}
 	}
 	if len(problems) > 0 {
@@ -294,7 +323,8 @@ type waits struct {
 	start time.Duration
 	// request bounds each request a restore sends and waits on: each of jsm.go's (restoreRun) and
 	// each delete of the stream it replaces or of a cut run's leftover (deleteNow), in place of
-	// nats.go's 5 s default, which a loaded hub's answer to a delete can outlast.
+	// nats.go's 5 s default, which a loaded hub's answer to a delete can outlast. It is also how long
+	// a backup's snapshot waits for its next piece (snapshot).
 	request time.Duration
 	// leftover is how long deleteLeftover watches for a cut restore's stream to appear: on a
 	// clustered hub STREAM.INFO answers 10059 for about 10 s after the cut, then an empty stream
@@ -310,10 +340,14 @@ func productionWaits(clk clock.Clock) waits {
 // restoreRuns is how many times a restore of one bucket is run before it stops: 2, its one rerun.
 const restoreRuns = 2
 
+// clockAllowance is how far this host's clock may run behind the hub's.
+const clockAllowance = time.Minute
+
 // restoreAll restores each of buckets from dir/<bucket> on nc, each with restoreOne, a restore
-// JetStream cannot place yet made again within bound. Each bucket's change states the archive and
-// the stream's own reading right after its restore (writerhold.Change.Restored), which restoreOne
-// has already found equal to the archive. A restore that stops is a *writerhold.Left naming what
+// JetStream cannot place yet made again within bound. Each bucket's change states the archive, how
+// many of its messages the bucket's age leaves at a later time, and the stream's own reading right
+// after its restore (writerhold.Change.Restored), which restoreOne has already judged against the
+// archive. A restore that stops is a *writerhold.Left naming what
 // the command left: each bucket restored before it, and the stopped one's stream deleted, or
 // perhaps left when its delete did not complete (leftoverRemains).
 func restoreAll(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer, dir string, m *Manifest, buckets []string, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
@@ -332,10 +366,11 @@ func restoreAll(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer, d
 			return nil, nil, &writerhold.Left{What: strings.Join(left, ", "), Err: err}
 		}
 		left = append(left, "KV_"+bucket+" restored")
-		fmt.Fprintf(stdout, "restored %s: %d messages to seq %d\n", bucket, archive.Messages, archive.LastSeq)
+		fmt.Fprintf(stdout, "restored %s: %d messages to seq %d\n", bucket, restored.Msgs, restored.LastSeq)
 		changes["KV_"+bucket] = writerhold.Change{Kind: writerhold.ChangeRestored,
-			Archive:  writerhold.ArchiveState{LastSeq: archive.LastSeq, Messages: archive.Messages},
-			Restored: writerhold.ArchiveState{LastSeq: restored.LastSeq, Messages: restored.Msgs}}
+			Archive:   writerhold.ArchiveState{LastSeq: archive.LastSeq, Messages: archive.Messages},
+			Unexpired: archive.unexpired,
+			Restored:  writerhold.ArchiveState{LastSeq: restored.LastSeq, Messages: restored.Msgs}}
 		outputs["sha256."+bucket] = archive.SHA256
 	}
 	return changes, outputs, nil
@@ -352,7 +387,8 @@ func restoreAll(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer, d
 // nothing and is sent again (writerhold.RetryPlacementUntil), the runs sharing one placement limit
 // of bound; the limit passing is UNKNOWN naming the restore and the code, and no cut: no run
 // follows and no leftover is searched for, since the server stored nothing. A restored stream whose
-// state is not the archive's stops it too. It returns the restored stream's state it read.
+// state is not the archive's stops it too, but messages that have passed the bucket's age may be
+// missing. It returns the restored stream's state it read.
 func restoreOne(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer, bucket, bucketDir string, archive Archive, bound time.Duration) (streamState, error) {
 	stream := "KV_" + bucket
 	if err := deleteNow(ctx, w, nc, stream, "delete "+stream+" before its restore"); err != nil {
@@ -372,7 +408,9 @@ func restoreOne(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer, b
 			return err
 		})
 		if err == nil {
-			if state.LastSeq != archive.LastSeq || state.Msgs != archive.Messages {
+			// The hub's clock decides what has expired, and this host's may differ from it.
+			least := archive.unexpired(w.clock.Now().Add(clockAllowance))
+			if state.LastSeq != archive.LastSeq || state.Msgs > archive.Messages || state.Msgs < least {
 				errs = append(errs, fmt.Errorf("run %d restored %d messages to seq %d, and the archive holds %d to seq %d", run, state.Msgs, state.LastSeq, archive.Messages, archive.LastSeq))
 				break
 			}
@@ -492,12 +530,11 @@ func deleteLeftover(ctx context.Context, w waits, nc *nats.Conn, stream string) 
 }
 
 // deleteNow deletes stream if it is there, what naming the delete in an error. The delete is sent
-// once, never again, and waited on for w.request. When no answer comes within it, the hub's stream
-// names are read, within w.request too: a stream that they do not list is gone, by this delete or
-// another before it, and the restore goes on. The stream's own `stream not found` would not show
-// that, since a member without a copy answers it while the stream's group has no leader. A stream
-// still listed, or names that are not read whole, is UNKNOWN naming the stream (a leftoverRemains),
-// since the command cannot say whether the delete will still land.
+// once, never again, and waited on for w.request. When no answer comes within it,
+// writerhold.AbsentStreams is asked, within w.request too: an absent stream is gone, by this delete
+// or another before it, and the restore goes on. A stream that is there, or no whole answer, is
+// UNKNOWN naming the stream (a leftoverRemains), since the command cannot say whether the delete
+// will still land.
 func deleteNow(ctx context.Context, w waits, nc *nats.Conn, stream, what string) error {
 	js, err := nc.JetStream()
 	if err != nil {
@@ -515,17 +552,16 @@ func deleteNow(ctx context.Context, w waits, nc *nats.Conn, stream, what string)
 	}
 	reading, end := context.WithTimeout(ctx, w.request)
 	defer end()
-	names, readErr := streamsapi.ListStreamNames(reading, nc)
+	absent, readErr := writerhold.AbsentStreams(reading, nc, writerhold.StepPostcheck, []string{stream}, nil)
 	switch {
-	case readErr == nil && !slices.Contains(names, stream):
-		return nil
-	case readErr == nil:
+	case readErr != nil:
+		return remainsAfter(&writerhold.Unknown{Step: writerhold.StepPostcheck, Err: errors.Join(err, readErr),
+			What: fmt.Sprintf("%s: the delete had no answer within %s, and whether %s is still there is not known", what, w.request, stream)})
+	case len(absent) == 0:
 		return remainsAfter(&writerhold.Unknown{Step: writerhold.StepPostcheck, Err: err,
 			What: fmt.Sprintf("%s: the delete had no answer within %s, and %s is still there", what, w.request, stream)})
-	default:
-		return remainsAfter(&writerhold.Unknown{Step: writerhold.StepPostcheck, Err: errors.Join(err, readErr),
-			What: fmt.Sprintf("%s: the delete had no answer within %s, and the hub's stream names, which would show whether %s is still there, were not read whole", what, w.request, stream)})
 	}
+	return nil
 }
 
 // leftoverRemains is a restore stopped where a delete of its stream did not complete, so the

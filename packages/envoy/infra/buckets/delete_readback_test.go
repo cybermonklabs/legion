@@ -2,6 +2,7 @@ package buckets
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -164,46 +165,62 @@ func TestARestoresUnansweredDeleteOfAListedStreamThatAMemberAnswersNotFoundIsUnk
 	}
 }
 
-// The operator's connection connects again by itself, so pieces of a snapshot can be lost on their
-// way and its end marker still arrive, at which jsm.go ends the snapshot without an error. A backup
-// whose archive arrived cut is an error and leaves no manifest, since `buckets recreate` deletes what
-// a manifest covers. The control is the same backup with every piece whole.
-func TestABackupWhoseArchiveArrivedCutWritesNoManifest(t *testing.T) {
+// The operator's connection connects again by itself, so the last part of a snapshot, which the hub
+// expects no answer to, can be lost on its way. With its last piece lost, the end marker still ends
+// the snapshot without an error of jsm.go's; with the end marker lost, jsm.go waits for it for ever.
+// Either backup is an error and leaves no manifest, since `buckets recreate` deletes what a manifest
+// covers. The control is the same backup with nothing lost.
+func TestABackupThatLostTheEndOfItsSnapshotWritesNoManifest(t *testing.T) {
 	t.Parallel()
 	const bucket = "backup_cut"
 	for _, row := range []struct {
-		name string
-		cut  bool
+		name  string
+		loses snapshotPart
+		want  string
 	}{
-		{"a cut archive", true},
-		{"control: a whole archive", false},
+		{"its last piece is lost", lastPiece, "the snapshot of KV_" + bucket + " cannot be restored: it does not read to its end"},
+		{"its end marker is lost", endMarker, "snapshot KV_" + bucket + ": the hub sent nothing more for 2s"},
+		{"control: nothing is lost", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			relayed, direct := relayedStream(t, "KV_"+bucket, &answerRelay{cutSnapshots: row.cut})
+			relay := &answerRelay{loses: row.loses}
+			relayed, direct := relayedStream(t, "KV_"+bucket, relay)
 			js, err := direct.JetStream()
 			if err != nil {
 				t.Fatal(err)
 			}
+			// More than one piece of random bytes, which do not compress.
+			value := make([]byte, 4096)
 			for key := range 50 {
-				if _, err := js.Publish(fmt.Sprintf("$KV.%s.%d", bucket, key), []byte("kept")); err != nil {
+				if _, err := rand.Read(value); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := js.Publish(fmt.Sprintf("$KV.%s.%d", bucket, key), value); err != nil {
 					t.Fatalf("store a record: %v", err)
 				}
 			}
 			dir := t.TempDir()
-			_, err = Backup(t.Context(), relayed, dir, []string{bucket}, io.Discard)
+			w := productionWaits(clock.Real())
+			w.request = 2 * time.Second
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			_, err = backupWithin(ctx, w, relayed, dir, []string{bucket}, io.Discard)
 			_, noManifest := os.Stat(filepath.Join(dir, ManifestFile))
-			if !row.cut {
+			if row.loses == "" {
 				if err != nil || noManifest != nil {
 					t.Fatalf("control: the backup of a whole archive = %v, its manifest %v; want both there", err, noManifest)
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "KV_"+bucket+" did not arrive whole") {
-				t.Fatalf("the backup of an archive that arrived cut = %v, want an error that names it", err)
+			if lost := relay.lost.Load(); lost != 1 {
+				t.Fatalf("the relay kept back %d messages, want the snapshot's %s alone", lost, row.loses)
+			}
+			if err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("the backup whose %s was lost = %v, want an error that says %q", row.loses, err, row.want)
 			}
 			if !errors.Is(noManifest, os.ErrNotExist) {
-				t.Fatalf("the backup of an archive that arrived cut left a manifest (%v), by which recreate would delete the bucket", noManifest)
+				t.Fatalf("the backup whose %s was lost left a manifest (%v), by which recreate would delete the bucket", row.loses, noManifest)
 			}
 		})
 	}

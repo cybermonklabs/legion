@@ -330,8 +330,8 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 | `cutover` | `create-bucket`, `replay` (repeatable), `convert`, `streams census` |
 | `rollback` | `restore --prepare`, `restore --key` (repeatable), `restore --finish` |
 | `selection-recovery` | `create-bucket --after-loss`, `replay` (repeatable), `replay --final` |
-| `buckets-recreate` | `buckets backup`, `buckets recreate`, which deletes only buckets the backup's signed done entry covers, each archive there and hashing to the sha256 it records |
-| `buckets-restore` | `buckets backup`, `buckets restore --from` |
+| `buckets-recreate` | `buckets backup`, `buckets recreate`, which deletes only buckets the backup's signed done entry covers, each archive there, hashing to the sha256 it records, and read to its end |
+| `buckets-restore` | `buckets backup`, `buckets restore --from`, which reads each archive to its end before it deletes a bucket. From a backup older than a bucket's age, the hub removes the messages that have passed it, and the command allows those alone to be missing |
 | `streams-update` | `streams update` |
 | `streams-census` | `streams census` |
 | `hub-restore` | `hold prove` (repeatable), `streams census`, `hold abort` |

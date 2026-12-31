@@ -3,6 +3,7 @@ package writerhold
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -24,9 +25,8 @@ const (
 	ChangeRestored ChangeKind = "restored"
 )
 
-// ArchiveState is the state of the archive a command restored a stream from, as the archive's own
-// snapshot answer stated it and the command validated it before the restore: its last sequence and
-// its message count.
+// ArchiveState is the state of the archive a command restored a stream from, as the command proved
+// it before the restore, or of the stream restored from it: its last sequence and its message count.
 type ArchiveState struct {
 	LastSeq  uint64 `json:"last_seq"`
 	Messages uint64 `json:"messages"`
@@ -37,17 +37,23 @@ type ArchiveState struct {
 // one, after the restore for a restored one), how many of those writes replaced a key the stream
 // already held (Replaced: a KV put to a key there raises last_seq and leaves the message count, as
 // a census barrier replaces an existing hold.barrier), and, for a restore, the archive's
-// state (Archive) and the stream's own reading taken right after the restore, before any write
-// (Restored), which must be the archive's: the counts after the writes cannot tell a key the
-// restore lost and the command wrote again from one the command replaced. Replaced is never more
+// state (Archive), how many of the archive's messages the stream's age leaves at a time (Unexpired,
+// nil for a stream with no age), and the stream's own reading taken right after the restore, before
+// any write (Restored), which must be the archive's: the counts after the writes cannot tell a key
+// the restore lost and the command wrote again from one the command replaced. Replaced is never more
 // than Writes. A write whose answer was lost counts when the command read its own record or
 // revision back: the command states it here, and the postcheck does not guess.
 type Change struct {
-	Kind     ChangeKind
-	Writes   uint64
-	Replaced uint64
-	Archive  ArchiveState
-	Restored ArchiveState
+	Kind      ChangeKind
+	Writes    uint64
+	Replaced  uint64
+	Archive   ArchiveState
+	Unexpired func(at time.Time) uint64
+	Restored  ArchiveState
+
+	// expired is how many of the archive's messages had passed the stream's age when the hub took
+	// the reading that compare judges (Postcheck).
+	expired uint64
 }
 
 // Postcheck is the postcheck of a held command, per stream incarnation and per operation, on nc,
@@ -66,7 +72,8 @@ type Change struct {
 //     the archive's (stream.go:9622-9623). Its reading right after the restore, before any write
 //     (Change.Restored), must be the archive's, and from it its `last_seq` is that reading's plus
 //     the command's writes, and its message count that reading's plus those writes less the ones
-//     that replaced a key (Replaced);
+//     that replaced a key (Replaced). In both readings, messages that have passed the stream's age
+//     by the hub's clock (Change.Unexpired) may be missing, since the hub removes them by itself;
 //   - a stream step 1 found absent and the command did not create stays absent, and no other
 //     stream is absent (AbsentStreams).
 //
@@ -129,6 +136,9 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 			return nil, err
 		}
 		now := readingOf(info)
+		if change.Unexpired != nil {
+			change.expired = change.Archive.Messages - change.Unexpired(info.Taken)
+		}
 		if err := compare(name, was, now, change); err != nil {
 			return nil, err
 		}
@@ -144,7 +154,8 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 // compare refuses a stream whose reading after the command, now, is not what step 1's reading,
 // was, and the command's change make it. A restored stream's created is not compared: nats-server
 // 2.15.1 gives a restored stream a new created and 2.10.29 keeps the archive's
-// (TestHoldThePostcheck), so its last_seq and messages against the archive's are the check.
+// (TestHoldThePostcheck), so its last_seq and messages against the archive's are the check, less at
+// most the messages whose age has passed (Change.expired).
 func compare(name string, was, now StreamReading, change Change) error {
 	switch change.Kind {
 	case ChangeKept:
@@ -169,16 +180,18 @@ func compare(name string, was, now StreamReading, change Change) error {
 			return refusef(StepPostcheck, "%s's last_seq is %d, and the command states %d writes to the stream it created", name, now.LastSeq, change.Writes)
 		}
 	case ChangeRestored:
-		restored := change.Restored
-		if restored != change.Archive {
-			return refusef(StepPostcheck, "%s held %d messages to seq %d right after the restore, and not the archive's %d messages to seq %d: the restore lost or added messages",
-				name, restored.Messages, restored.LastSeq, change.Archive.Messages, change.Archive.LastSeq)
+		restored, least := change.Restored, change.Archive.Messages-change.expired
+		if restored.LastSeq != change.Archive.LastSeq || restored.Messages > change.Archive.Messages || restored.Messages < least {
+			return refusef(StepPostcheck, "%s held %d messages to seq %d right after the restore, and not the archive's %d messages to seq %d, of which %d have passed its age: the restore lost or added messages",
+				name, restored.Messages, restored.LastSeq, change.Archive.Messages, change.Archive.LastSeq, change.expired)
 		}
 		if now.LastSeq != restored.LastSeq+change.Writes {
 			return refusef(StepPostcheck, "%s's last_seq is %d, and its %d right after the restore plus the command's %d writes after it is %d", name, now.LastSeq, restored.LastSeq, change.Writes, restored.LastSeq+change.Writes)
 		}
-		if now.Messages != restored.Messages+change.Writes-change.Replaced {
-			return refusef(StepPostcheck, "%s holds %d messages, and its %d right after the restore plus the command's %d writes after it less its %d replaced keys is %d", name, now.Messages, restored.Messages, change.Writes, change.Replaced, restored.Messages+change.Writes-change.Replaced)
+		written := change.Writes - change.Replaced
+		if now.Messages > restored.Messages+written || now.Messages < least+written {
+			return refusef(StepPostcheck, "%s holds %d messages, and its %d right after the restore plus the command's %d writes after it less its %d replaced keys is %d, of which at most %d have passed its age",
+				name, now.Messages, restored.Messages, change.Writes, change.Replaced, restored.Messages+written, change.expired)
 		}
 	}
 	return nil

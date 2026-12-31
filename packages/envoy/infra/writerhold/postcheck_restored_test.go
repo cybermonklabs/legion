@@ -74,6 +74,40 @@ func TestThePostcheckCountsARestoredStreamFromItsReadingAfterTheRestore(t *testi
 	}
 }
 
+// The hub removes a restored message that has passed the stream's age by itself, at the restore or at
+// any time after it. So both readings may miss as many messages as have expired, and one more is a
+// lost message.
+func TestThePostcheckLetsARestoredStreamMissOnlyExpiredMessages(t *testing.T) {
+	archive := ArchiveState{LastSeq: 10, Messages: 8}
+	was := StreamReading{Name: "KV_envoy_sessions", Created: time.Unix(1, 0), LastSeq: 10, Messages: 8}
+	for _, row := range []struct {
+		name          string
+		restored, now uint64
+		refusal       string
+	}{
+		{"none is removed yet", 8, 9, ""},
+		{"both are removed after the restore", 8, 7, ""},
+		{"both are missing right after the restore", 6, 7, ""},
+		{"one is missing right after the restore, and one after that", 7, 7, ""},
+		{"one more is missing", 8, 6, "holds 6 messages"},
+		{"the restore lost one more", 5, 6, "held 5 messages to seq 10 right after the restore"},
+		{"the restore added one", 9, 10, "held 9 messages to seq 10 right after the restore"},
+		{"another client wrote one", 8, 10, "holds 10 messages"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			change := Change{Kind: ChangeRestored, Writes: 1, Archive: archive, expired: 2, Restored: ArchiveState{LastSeq: 10, Messages: row.restored}}
+			err := compare(was.Name, was, StreamReading{Name: was.Name, Created: time.Unix(2, 0), LastSeq: 11, Messages: row.now}, change)
+			if row.refusal == "" {
+				require.NoError(t, err)
+				return
+			}
+			var refused *Refusal
+			require.ErrorAs(t, err, &refused)
+			require.ErrorContains(t, err, row.refusal)
+		})
+	}
+}
+
 // A restored stream's change must state its reading after the restore: one that states the
 // archive and no reading (a zero reading for an archive that holds messages) is refused, so a
 // caller that forgets it fails closed. Control: a postcheck with no reading to check.

@@ -35,7 +35,7 @@ _HOLD_PARTS = {
     "buckets_hold_create_test": ["TestCreateUnderAHoldMakesNoBucket"],
     "buckets_hold_interrupted_restore_test": ["TestHoldPreflightAnInterruptedRestore"],
     "buckets_hold_jsm_test": ["TestHoldBackupAndRestoreThroughJsm"],
-    "buckets_hold_other_archive_test": ["TestRestoreRefusesAnotherStreamsArchiveBeforeDeletingTheBucket"],
+    "buckets_hold_other_archive_test": ["TestARestoreThatRefusesItsArchiveLeavesTheBucketAsItWas"],
     "buckets_hold_recreate_backup_test": ["TestHoldRecreateDeletesOnlyWhatItsBackupCovered"],
     "buckets_hold_recreate_placement_test": ["TestHoldARecreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible"],
     "buckets_hold_recreate_signed_test": ["TestHoldRecreateTakesItsCoverageFromTheSignedBackup"],

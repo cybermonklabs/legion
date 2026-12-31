@@ -9,8 +9,11 @@ body: |-
   Before the first restart, after a command's change, and after a restore's delete that got no answer, the
   hub's list of streams says whether a stream is there, not one server's "not found". If the hub lists a
   stream that the hold's first step read as absent, the hold ends as UNKNOWN before it restarts a server or
-  runs the command. `buckets backup` reads each archive to its end before it names it in the manifest, so an
-  archive that arrived cut no longer lets `buckets recreate` delete the bucket.
+  runs the command. `buckets backup`, `buckets restore` and `buckets recreate` now each read an archive to
+  its end before the manifest names it or a bucket is deleted for it, so an archive that arrived cut costs
+  no bucket. A backup ends with an error after 30 seconds without a new piece from the hub, where it waited
+  for ever if the snapshot's end was lost. A restore no longer deletes the bucket and then rejects its own
+  backup because messages have passed the bucket's age since, or while the backup ran.
 time: 2026-12-31T10:00:00Z
 custom:
     Issue: INFRA-7052

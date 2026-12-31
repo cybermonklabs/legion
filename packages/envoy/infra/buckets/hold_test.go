@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jsm.go"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -1007,15 +1008,17 @@ func TestCreateUnderAHoldMakesNoBucket(t *testing.T) {
 	nc.Close()
 }
 
-// A restore whose manifest or archive meta file names another stream is refused by ReadManifest,
-// naming both streams, before any hold entry is written or the target bucket is deleted.
-func TestRestoreRefusesAnotherStreamsArchiveBeforeDeletingTheBucket(t *testing.T) {
+// A restore whose manifest or archive meta file names another stream, or whose archive does not read
+// to its end, is refused by ReadManifest before any hold entry is written, and the target bucket
+// stays with all its messages.
+func TestARestoreThatRefusesItsArchiveLeavesTheBucketAsItWas(t *testing.T) {
 	h := newHeldBuckets(t)
 	ctx := context.Background()
 	const wantKeys = 3
 	h.bigBucket(bus.SessionBucket, wantKeys)
 	h.bigBucket(bus.InterestBucket, 2)
-	srcDir := h.backupNow(bus.InterestBucket)
+	srcDir := h.backupNow(bus.InterestBucket, bus.SessionBucket)
+	cutArchive(t, srcDir, bus.SessionBucket)
 	srcManifest, err := ReadManifest(srcDir, []string{bus.InterestBucket})
 	if err != nil {
 		t.Fatal(err)
@@ -1077,20 +1080,23 @@ func TestRestoreRefusesAnotherStreamsArchiveBeforeDeletingTheBucket(t *testing.T
 	}
 
 	for _, tc := range []struct {
-		name           string
-		manifestStream string
+		name string
+		dir  string
+		want []string
 	}{
-		{"manifest entry names another stream", "KV_" + bus.InterestBucket},
-		{"archive meta file names another stream", "KV_" + bus.SessionBucket},
+		{"manifest entry names another stream", makeBadDir("KV_" + bus.InterestBucket), []string{"KV_" + bus.InterestBucket, "KV_" + bus.SessionBucket}},
+		{"archive meta file names another stream", makeBadDir("KV_" + bus.SessionBucket), []string{"KV_" + bus.InterestBucket, "KV_" + bus.SessionBucket}},
+		{"archive does not read to its end", srcDir, []string{bus.SessionBucket + "'s archive cannot be restored: it does not read to its end"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			badDir := makeBadDir(tc.manifestStream)
-			code, _, stderr := h.run("restore", "--hold", id, "--bucket", bus.SessionBucket, "--from", badDir)
+			code, _, stderr := h.run("restore", "--hold", id, "--bucket", bus.SessionBucket, "--from", tc.dir)
 			if code == 0 {
 				t.Fatalf("restore with %s succeeded", tc.name)
 			}
-			if !strings.Contains(stderr, "KV_"+bus.InterestBucket) || !strings.Contains(stderr, "KV_"+bus.SessionBucket) {
-				t.Fatalf("restore refusal does not name both KV_%s and KV_%s:\n%s", bus.InterestBucket, bus.SessionBucket, stderr)
+			for _, want := range tc.want {
+				if !strings.Contains(stderr, want) {
+					t.Fatalf("the restore's refusal does not say %q:\n%s", want, stderr)
+				}
 			}
 			msgs, present := sessionMsgs()
 			if !present || msgs != wantKeys {
@@ -1104,6 +1110,43 @@ func TestRestoreRefusesAnotherStreamsArchiveBeforeDeletingTheBucket(t *testing.T
 				t.Fatalf("restore wrote an intent before validating the archive stream: %+v", d.Ops)
 			}
 		})
+	}
+}
+
+// cutArchive drops the last half of bucket's archive in dir, and records the rest's sha256 in the
+// manifest, as a backup that did not read its archive would have.
+func cutArchive(t *testing.T, dir, bucket string) {
+	t.Helper()
+	path, err := jsm.SnapshotDataPath(filepath.Join(dir, bucket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, info.Size()/2); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(dir, ManifestFile)
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	archive := m.Buckets[bucket]
+	if archive.SHA256, err = fileSHA256(path); err != nil {
+		t.Fatal(err)
+	}
+	m.Buckets[bucket] = archive
+	if raw, err = json.Marshal(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestPath, raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

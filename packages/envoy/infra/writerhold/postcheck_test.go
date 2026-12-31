@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -223,6 +224,29 @@ func TestHoldThePostcheck(t *testing.T) {
 		interests, readingOfStream(t, after, interests).Created.Format(time.RFC3339Nano), readingOfStream(t, after, interests).LastSeq,
 		roles, readingOfStream(t, after, roles).Created.Format(time.RFC3339Nano), readingOfStream(t, step1, roles).Created.Format(time.RFC3339Nano),
 		readingOfStream(t, after, roles).LastSeq, readingOfStream(t, after, roles).Messages, backup.ArchiveState)
+
+	// The hub removes a restored message that has passed the bucket's age: how many may be missing is
+	// asked for the hub's own time. Control: a message is missing, and none has expired.
+	restoredRoles, err := js.Stream(ctx, roles)
+	require.NoError(t, err)
+	require.NoError(t, restoredRoles.Purge(ctx, jetstream.WithPurgeSubject("$KV."+bus.RoleClaimBucket+".a")))
+	for _, unexpired := range []uint64{2, 3} {
+		var asked time.Time
+		aged := maps.Clone(changes)
+		change := aged[roles]
+		change.Unexpired = func(at time.Time) uint64 {
+			asked = at
+			return unexpired
+		}
+		aged[roles] = change
+		_, err := Postcheck(ctx, held, step1, aged)
+		require.WithinDuration(t, time.Now(), asked, time.Minute, "the time at which the hub took its reading")
+		if unexpired == 2 {
+			require.NoError(t, err, "one restored message has expired and is gone")
+			continue
+		}
+		requireRefusal(t, err, StepPostcheck, roles, "holds 3 messages")
+	}
 
 	// Control: one write by another raw client stops the command naming the stream, in each case,
 	// taken in the reverse of the order the postcheck reads the streams, so each refusal is the

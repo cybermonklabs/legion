@@ -217,15 +217,18 @@ type Info struct {
 	// AllowMsgSchedules is config.allow_msg_schedules: messages the server publishes later, on a
 	// subject the message names.
 	AllowMsgSchedules bool
+	// Taken is when the hub took the info, by its own clock (ts).
+	Taken time.Time
 }
 
 // UnmarshalJSON reads raw, one stream's info as nats-server sends it: nats.go's StreamInfo, and
-// config.allow_msg_schedules beside it.
+// config.allow_msg_schedules and ts beside it.
 func (i *Info) UnmarshalJSON(raw []byte) error {
 	var newer struct {
 		Config struct {
 			AllowMsgSchedules bool `json:"allow_msg_schedules"`
 		} `json:"config"`
+		Taken time.Time `json:"ts"`
 	}
 	if err := json.Unmarshal(raw, &newer); err != nil {
 		return err
@@ -233,7 +236,7 @@ func (i *Info) UnmarshalJSON(raw []byte) error {
 	if err := json.Unmarshal(raw, &i.StreamInfo); err != nil {
 		return err
 	}
-	i.AllowMsgSchedules = newer.Config.AllowMsgSchedules
+	i.AllowMsgSchedules, i.Taken = newer.Config.AllowMsgSchedules, newer.Taken
 	return nil
 }
 
