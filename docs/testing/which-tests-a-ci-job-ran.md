@@ -25,7 +25,7 @@ When the change selects `//:gazelle_test` or the architecture notes test, the ch
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the run has no parts, checks the test inventory against the comparison base.
-A pull request from a branch of this repository has no parts: `ci` runs its whole selection.
+A pull request from a branch of this repository, other than Dependabot's, has no parts: `ci` runs its whole selection.
 Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
 On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
 The separate `Full CI` workflow is not required for merging.

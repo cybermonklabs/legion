@@ -23,8 +23,8 @@ concurrency:
 
 jobs:
   prepare-packages:
-    # A pull request from a branch of this repository signs in to the build service, so ci runs all of
-    # its required tests itself and waits for a runner once. The plan and its parts serve the others.
+    # A pull request from a branch of this repository, other than Dependabot's, signs in to the build service,
+    # so ci runs all of its required tests itself and waits for a runner once. The plan and its parts serve the others.
     if: >-
       github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') &&
       (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')
