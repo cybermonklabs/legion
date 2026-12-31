@@ -44,7 +44,9 @@ type SessionCredential struct {
 	clientKey sessionCacheKey
 	held      *sessionAccess
 	refused   string
-	deviceKey string
+
+	deviceKey          string
+	deviceNeedsRefresh bool
 }
 
 // NewSessionCredential checks the config and defers file reads and network calls to the first
@@ -172,6 +174,10 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 			return kept, nil
 		}
 	}
+	if login, ok := client.Client.subject.(*DeviceLoginIdentity); ok && c.deviceNeedsRefresh {
+		login.refreshBeforeTrade = true
+		client.Client.held.Store(nil)
+	}
 	if key.Scope == oauthwire.ScopeRead {
 		client := c.client.Client
 		if held := client.held.Load(); held != nil && held.Expiry.Sub(client.Now()) < sessionReadLeastLife {
@@ -185,6 +191,7 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	c.held = access
 	if client.deviceKey != "" {
 		c.deviceKey = client.deviceKey
+		c.deviceNeedsRefresh = false
 	}
 	if cache != nil && sessionTokenFresh(access.token, key.Scope, c.client.Client.Now()) {
 		cache.store(access)
@@ -216,6 +223,9 @@ func (c *SessionCredential) drop(ctx context.Context, access *sessionAccess) {
 		if c.held == nil || c.held.token.AccessToken == token {
 			c.held = nil
 			c.refused = token
+			if c.client.deviceKey != "" {
+				c.deviceNeedsRefresh = true
+			}
 		}
 		c.client.Client.drop(ctx, access.token)
 	}

@@ -55,6 +55,8 @@ type DeviceLoginIdentity struct {
 
 	mu      ctxlock.Mutex
 	binding deviceLoginBinding
+
+	refreshBeforeTrade bool
 }
 
 type deviceLoginBinding struct {
@@ -204,7 +206,7 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 		}
 		original := login
 		least := leastAccessLifeMs(leastLife, login.accessLifeSeconds)
-		refreshed := login.accessToken == "" || login.accessExpiresAt.Sub(time.Now().Truncate(time.Millisecond)) < least
+		refreshed := d.refreshBeforeTrade || login.accessToken == "" || login.accessExpiresAt.Sub(time.Now().Truncate(time.Millisecond)) < least
 		if refreshed {
 			login, err = d.refreshDeviceLogin(ctx, login, held)
 			if err != nil {
