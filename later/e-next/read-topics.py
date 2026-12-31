@@ -20,3 +20,19 @@ for run in sys.argv[1:]:
             short = lambda ts: None if ts is None else [t.split("issue.")[-1] for t in ts if "issue." in t]
             print("==", run, f[len(root):].split("/")[0], order, {k: s.get(k) for k in ("isDecided", "endedAfterMs", "rows", "rowsAfterARestart")}, "held", short(s.get("followsWhileHeld")), "after", short(s.get("follows")), "restart", short(s.get("followsAfterARestart")))
             print("     registrations", [(c.get("held"), [t.split("issue.")[-1] for t in c["topics"] if "issue." in t]) for c in s.get("registrations", [])][-3:])
+        holds = sorted({(c["at"], c.get("answeredAt"), tuple(t.split("issue.")[-1] for t in c["topics"] if "issue." in t)) for g in glob.glob(f.rsplit("/", 1)[0] + "/**/listener-gate.jsonl", recursive=True) for c in map(json.loads, open(g)) if c.get("held") == "request"})
+        taken = {}
+        def walk(v):
+            if isinstance(v, dict):
+                if v.get("kind") == "removal" and isinstance(v.get("payload"), dict) and v["payload"].get("state") == "taken-out": taken[v["payload"]["eventId"]] = (v.get("recordedAt"), [t.split("issue.")[-1] for t in v["payload"]["topics"]])
+                for x in v.values(): walk(x)
+            elif isinstance(v, list):
+                for x in v: walk(x)
+        for g in glob.glob(f.rsplit("/", 1)[0] + "/**/*.jsonl", recursive=True):
+            for l in open(g, errors="replace"):
+                if "taken-out" in l:
+                    try: walk(json.loads(l))
+                    except ValueError: pass
+        for at, names in sorted(taken.values()):
+            during = [h for h in holds if h[0] <= at <= (h[1] or at)]
+            print("     removal decided", at, names, "DURING a hold, ms after its start / before its end:" if during else "NOT during a hold", [(at - h[0], (h[1] or at) - at) for h in during])
