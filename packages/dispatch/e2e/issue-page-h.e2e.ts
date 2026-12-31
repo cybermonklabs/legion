@@ -52,6 +52,7 @@ import {
   openDetails,
   openMenu,
   phase,
+  presetToggle,
   viewportAt,
 } from "./issue-page";
 import {
@@ -1130,6 +1131,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect(marginShell(page), "Add's Assignee left Details open").toBeHidden();
     await page.keyboard.press("Escape");
     await expect(listOf(assignee)).toHaveCount(0);
+    await presetToggle(page, "conversation").focus();
     await openDetails(page);
     await addControl(page).click();
     await openMenu(page)
