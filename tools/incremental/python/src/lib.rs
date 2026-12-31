@@ -596,6 +596,19 @@ struct StillOpen {
 // dropped ([`settle`]): then all owners of what is in it are in it, and the mutex gives it to one thread at a time.
 unsafe impl Send for StillOpen {}
 
+/// The host's own questions of each unit that a call kept or put back, as the record it holds on has them, by the store of the
+/// last call of this process that settled units there ([`settle`], [`noted_key`]): what [`noted`] says. A call replaces what
+/// the one before it left for its store, and one that fails leaves nothing.
+type Noted = HashMap<String, Vec<(String, String)>>;
+static NOTED: Mutex<BTreeMap<PathBuf, Noted>> = Mutex::new(BTreeMap::new());
+
+/// The key of a store in [`NOTED`]: the path that it has, where it is there, through links and from the directory of the process.
+fn noted_key(store: &Path) -> PathBuf {
+    store
+        .canonicalize()
+        .unwrap_or_else(|_| std::path::absolute(store).unwrap_or_else(|_| store.to_owned()))
+}
+
 /// The store of a run: the one that the last run of this process left ([`KEPT`]), where the path names it now
 /// ([`Store::is_at`]), it is of the same plug-in and version and takes what came since ([`Store::again`]); else one opened
 /// anew, as each run opened it before. A run that takes results from other stores too opens its own anew.
@@ -732,7 +745,7 @@ fn whole(
     host: Py<PyAny>,
     from: Receiver<Result<Said>>,
     clock: Times,
-) -> Result<(Vec<Told>, Option<StillOpen>)> {
+) -> Result<(Vec<Told>, Option<StillOpen>, Noted)> {
     let open = Span::new(Class::Open);
     // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
     let (mut store, apart) = if asked.does_run {
@@ -880,7 +893,7 @@ fn whole(
                 .map_err(python)
         }));
     }
-    let told = if asked.does_run {
+    let told: Vec<Told> = if asked.does_run {
         let ends = drive(&mut engine, &asked.wanted, asked.jobs)?;
         let told = |(unit, end): (String, End)| {
             let restores = engine.restored(&unit);
@@ -901,6 +914,12 @@ fn whole(
     profile::note("questions_to_the_plug_in", engine.counts().asked as u64);
     profile::note("paths_followed", engine.followed() as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
+    // What `noted` says from now on: of each unit that is kept or put back, what the record that it holds on asked.
+    let noted = told
+        .iter()
+        .filter(|(how, _, _)| matches!(how.as_str(), "kept" | "restored" | "holds" | "restores"))
+        .filter_map(|(_, unit, _)| Some((unit.clone(), engine.own_notes_of_kept(unit)?)))
+        .collect();
     let store = {
         let _span = profile::Span::new(profile::Class::Free);
         engine.into_store()
@@ -912,7 +931,7 @@ fn whole(
     let kept = stays
         .filter(|_| store.stays_open())
         .map(|maker| StillOpen { maker, store });
-    Ok((told, kept))
+    Ok((told, kept, noted))
 }
 
 /// Settles units, or says what would become of each, with the project's own process as the plug-in: `host.began(sink)` gives
@@ -1111,6 +1130,12 @@ fn settle(
         clock: Arc::clone(&clock),
     };
     host.bind(py).call_method1("began", (sink,))?;
+    // What `noted` said of this store is of the call before, which this one replaces, also where it fails.
+    let noted_of = noted_key(&store);
+    NOTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&noted_of);
     let asked = Asked {
         does_run,
         saves,
@@ -1152,7 +1177,7 @@ fn settle(
     if profile::is_on() {
         profile::write(began);
     }
-    let (told, kept) = told.map_err(|error| match error.early() {
+    let (told, kept, noted) = told.map_err(|error| match error.early() {
         Some(early) => ReadTooEarly::new_err((
             error.to_string(),
             early.unit.clone(),
@@ -1169,6 +1194,10 @@ fn settle(
         // It serves who reads from now on, so the other one is only memory.
         *READ.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
+    NOTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(noted_of, noted);
     Ok(given?)
 }
 
@@ -1195,33 +1224,28 @@ fn pickle_digests(
     contents::contents(pickle, leaves).map_err(PyValueError::new_err)
 }
 
-/// What the host put into the newest record of each of these units with a question of its own of this kind: the second text of
-/// the question. A unit whose newest record has none is left out.
+/// What the host put, with a question of its own of this kind, into the record that each of these units holds on: the record
+/// that the last call of this process that settled units of this store ([`settle`]) kept it from or put it back from. The
+/// second text of the question. A unit that ran or would run, one whose record has no such question, and each where no call of
+/// this process settled units of the store, is left out: a record that another run wrote since, or one that is newer and does
+/// not hold, is not what was kept. It reads nothing.
 #[pyfunction]
-fn noted(
-    py: Python,
-    store: PathBuf,
-    kind: String,
-    units: Vec<String>,
-) -> PyResult<HashMap<String, String>> {
-    let found = py.detach(|| {
-        let found = with_store_there(&store, |store| {
-            let of = |unit: &String| {
-                let record = store.records(unit).first()?;
-                let mut notes = record.notes.iter().flat_map(|list| list.iter());
-                notes.find_map(|note| match store.facts.question(*note) {
-                    Question::Own(own, text) if *own == kind => Some(text.clone()),
-                    _ => None,
-                })
-            };
-            let units = units.into_iter();
-            units
-                .filter_map(|unit| of(&unit).map(|text| (unit, text)))
-                .collect::<HashMap<_, _>>()
-        })?;
-        Ok(found.unwrap_or_default())
-    });
-    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+fn noted(store: PathBuf, kind: String, units: Vec<String>) -> HashMap<String, String> {
+    let noted = NOTED.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(of) = noted.get(&noted_key(&store)) else {
+        return HashMap::new();
+    };
+    let text = |unit: &String| {
+        let notes = of.get(unit)?;
+        notes
+            .iter()
+            .find(|(own, _)| *own == kind)
+            .map(|(_, text)| text.clone())
+    };
+    units
+        .into_iter()
+        .filter_map(|unit| text(&unit).map(|text| (unit, text)))
+        .collect()
 }
 
 /// The newest record of a good run of this unit, to be carried to another machine ([`Store::packed`]), or `None`: `name` and

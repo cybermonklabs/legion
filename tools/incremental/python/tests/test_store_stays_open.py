@@ -2,9 +2,10 @@
 that are gone, and reads no file of records again that it read before. A file of records is written once, under the digest
 of what it holds.
 
-What only reads a store (`asked`, `noted`, `packed`, `given_by_hand`, `incomplete`, `outputs_in_place`, `outputs_named`,
+What only reads a store (`asked`, `packed`, `given_by_hand`, `incomplete`, `outputs_in_place`, `outputs_named`,
 `answers_now`) reads that one too, where it has the records of each version that are in the store. Else the store that was
-opened to be read stays open for the next of these.
+opened to be read stays open for the next of these. `noted` reads no store: it says what the record that the last call of
+the process kept a unit from asked, so a record that another process wrote since is not in it.
 
 Each session runs in a process of its own, which writes the engine's profile line after each run (`INCREMENTAL_PROFILE`):
 its count `record_files_read` says how many files of records were read, and `store_kept_open` how often a run or `asked`
@@ -153,7 +154,8 @@ def _hold(path: pathlib.Path, seconds: float) -> subprocess.Popen[str]:
 
 
 def _readers(root: pathlib.Path, store: pathlib.Path) -> dict[str, Any]:
-    """What each function that only reads the store at `store` says of `u0` and of `u1`, which never had a record."""
+    """What each function that only reads the store at `store` says of `u0` and of `u1`, which never had a record, and what
+    `noted` says of them."""
     module, at, units = _module(), str(store), ["u0", "u1"]
     packed = module.packed(at, "u0")
     return {
@@ -444,7 +446,7 @@ def test_each_reader_takes_the_store_that_stayed_open_with_what_came_since(
     steps += [f"store {tmp_path / 'apart'}", "settle"]
     _, before, now, last = _session(tmp_path, steps)
 
-    assert before["noted"] == {"u0": "1"} and now["noted"] == {"u0": "2"}, now
+    assert before["noted"] == now["noted"] == {}, ("`u0` ran, and no call of this process kept it since", before, now)
     assert before["packed"]["name"] != now["packed"]["name"]
     assert len(now["outputs_named"]) == 2, "each good run has its output"
     [anew] = _session(tmp_path, ["readers"])
@@ -460,7 +462,9 @@ def test_readers_without_a_run_read_each_file_once(tmp_path: pathlib.Path) -> No
     steps += ["in 3", "other 2", "readers", f"store {tmp_path / 'apart'}", "settle"]
     *said, last = _session(tmp_path, steps)
 
-    assert [one["noted"]["u0"] for one in said] == ["2", "2", "3"], said
+    assert [one["noted"] for one in said] == [{}, {}, {}], ("no call of this process settled units", said)
+    names = [one["packed"]["name"] for one in said]
+    assert names[0] == names[1] != names[2], ("the readers take the record that another process wrote between them", said)
     assert said[0] == said[1]
     [anew] = _session(tmp_path, ["readers"])
     odd = {
@@ -480,7 +484,7 @@ def test_readers_beside_records_of_another_version_open_the_store_once(
     steps += [f"store {tmp_path / 'apart'}", "settle"]
     _, one, two, last = _session(tmp_path, steps)
 
-    assert one["noted"] == {"u0": "2"} and one == two, (one, two)
+    assert one["noted"] == {} and one == two, (one, two)
     assert last["read"] == 1 + 2, (
         "the run's store reads the new file, the readers' both"
     )
@@ -494,7 +498,8 @@ def test_readers_say_nothing_of_a_store_that_was_removed(
     steps += ["in 2", "other 1", "readers", f"store {tmp_path / 'none'}", "readers"]
     first, gone, new, none = _session(tmp_path, steps)
 
-    assert first["noted"] == {"u0": "1"} and new["noted"] == {"u0": "2"}, (first, new)
+    assert first["noted"] == new["noted"] == {}, ("no call of this process settled units", first, new)
+    assert first["packed"]["name"] != new["packed"]["name"], (first, new)
     assert gone["noted"] == {} and gone["outputs_named"] == [] and not gone["packed"]
     assert len(new["outputs_named"]) == 1, (
         "the output of the removed store is not named"
@@ -557,27 +562,57 @@ def test_a_path_through_a_link_names_the_store_that_the_link_leads_to_now(
     _names_the_store_there(tmp_path, steps, "s1", "s2")
 
 
-def test_noted_after_a_look_says_what_another_process_wrote_since(
+def test_noted_after_a_look_says_what_the_record_that_the_look_kept_asked(
     tmp_path: pathlib.Path,
 ) -> None:
-    """A look, as a status, then `noted`. Then another process writes a record, and `noted` says that one; then another
-    process collects the store, and `noted` says what a process that opens the store anew says."""
-    steps = ["says", "in 1", "other 1", "look", "noted", "in 2", "other 1", "noted"]
+    """A look, as a status, then `noted`: what the record that `u0` holds on asked. Then another process writes a newer record
+    of `u0`, and then collects the store so that the one that the look kept goes: `noted` still says what the look kept, since
+    a status line of the look is of that record. A process that looked at nothing says nothing. (Another process runs `u0`
+    twice first: here a run right after the first run of a unit runs it once more, and a look then says that it runs.)"""
+    steps = ["says", "in 1", "other 1", "other 1", "look", "noted", "in 2", "other 1", "noted"]
     steps += ["other-collect 0 1", "noted"]
     one, two, three = _session(tmp_path, steps)
 
     assert one["noted"] == {"u0": "1"}, one
-    assert two["noted"] == {"u0": "2"}, ("the record that the other process wrote", two)
+    assert two["noted"] == {"u0": "1"}, ("not the record that the other process wrote since", two)
+    assert three["noted"] == {"u0": "1"}, ("nor what a process that opens the store anew would read", three)
     [anew] = _session(tmp_path, ["noted"])
-    assert three == anew, ("a process that opens the store is the control", three, anew)
+    assert anew["noted"] == {}, anew
 
 
-def test_noted_after_a_look_takes_the_store_of_the_look(tmp_path: pathlib.Path) -> None:
-    """After a look, `noted` takes the store that the look read, and reads no file of records again. The last run is in a store
-    of its own and only gives the counts."""
+def test_noted_after_a_look_says_what_the_record_that_holds_asked_not_the_newest(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Runs of `u0` for `1` and for `2`, then `in` holds 1 again: the look puts back the result of the record of 1, which holds,
+    and `noted` says what that one asked, not what the newest record asked. Where `in` holds 3, `u0` would run: `noted` says
+    nothing of it. (The first run of `u0` is followed by one more, as a run right after the first run of a unit runs it once
+    more: the record of that first run would not hold.)"""
+    steps = ["says", "in 1", "other 1", "other 1", "in 2", "other 1", "in 1", "look", "noted", "in 3", "look", "noted"]
+    put_back, runs = _session(tmp_path, steps)
+
+    assert put_back["noted"] == {"u0": "1"}, put_back
+    assert runs["noted"] == {}, ("a unit that would run holds on no record", runs)
+
+
+def test_noted_after_a_run_says_what_the_record_that_it_kept_asked(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A run that runs `u0` keeps nothing of it, so `noted` says nothing; the next run keeps it, and `noted` says what the record
+    that it kept asked. (Another process ran it first: here a run right after the first run of a unit runs it once more.)"""
+    steps = ["says", "in 1", "other 1", "settle", "noted", "settle", "noted"]
+    ran, after_the_run, kept_run, kept = _session(tmp_path, steps)
+
+    assert ran["ran"] == ["u0"] and kept_run["ran"] == [], (ran, kept_run)
+    assert after_the_run == {"noted": {}}, ("it ran", after_the_run)
+    assert kept["noted"] == {"u0": "1"}, kept
+
+
+def test_noted_after_a_look_reads_no_store(tmp_path: pathlib.Path) -> None:
+    """After a look, `noted` says what the look kept, and opens and reads no store. The last run is in a store of its own and
+    only gives the counts."""
     steps = ["says", "in 1", "other 1", "in 2", "other 1", "look", "noted"]
     steps += [f"store {tmp_path / 'apart'}", "settle"]
     noted, last = _session(tmp_path, steps)
 
     assert noted["noted"] == {"u0": "2"}, noted
-    assert last["kept"] == 1 and last["read"] == 0, last
+    assert last["kept"] == 0 and last["read"] == 0, last

@@ -6075,6 +6075,18 @@ impl<'a> Engine<'a> {
         self.as_is.contains(unit)
     }
 
+    /// The host's own questions in the record that this unit is kept from or put back from, each as its kind and text, in the
+    /// order of the record. `None` where it was decided to run, or not decided. A later record of the unit is not what holds.
+    pub fn own_notes_of_kept(&self, unit: &str) -> Option<Vec<(String, String)>> {
+        let held = self.held.get(unit).filter(|held| held.kept.is_some())?;
+        let notes = held.record.iter().flat_map(|record| record.notes.iter()).flat_map(|list| list.iter());
+        let own = notes.filter_map(|note| match self.store.facts.question(*note) {
+            Question::Own(kind, text) => Some((kind.clone(), text.clone())),
+            _ => None,
+        });
+        Some(own.collect())
+    }
+
     /// Asks the plug-in to run these units. Gives the number of the request.
     pub fn start(&mut self, units: Vec<(String, Why)>) -> Result<u64> {
         // The units can write anything: no look from before serves a later decision, nor what they read ([`Engine::hold`]).
