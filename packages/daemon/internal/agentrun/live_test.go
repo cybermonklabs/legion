@@ -329,6 +329,10 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	if err != nil {
 		t.Fatalf("ask %s for its version: %v", program, err)
 	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("the run's directory: %s, and the program: %s", dir, strings.TrimSpace(string(version)))
 	for _, name := range []string{"work", "home", "codex"} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
@@ -368,7 +372,7 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 		Log:            slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelInfo})),
 	}}}
 	r.codex = codex.Settings{
-		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")},
+		Adapter:     []string{node, filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")},
 		Codex:       program,
 		Environment: environment,
 		Directory:   r.settings.Directory,
