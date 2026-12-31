@@ -547,13 +547,13 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	for round := range apitest.RaceRounds {
 		apitest.RestoreV2(t, handler, "alice", threadMarks(threads)...)
 		unreadAgain(t, database, threads)
-		gate, marks := raceGate(t, database, threads)
+		marks := raceGate(t, database, threads)
 		if left := slices.DeleteFunc(slices.Clone(threads), func(thread string) bool { return slices.Contains(marks, thread) }); len(left) > 0 {
 			testserver.DismissV2(t, handler, database, "alice", threadMarks(left)...)
 		}
 		mark := testserver.DatabaseNow(t, database.Pool)
 		dismissing := apitest.SetThroughV2("dismissed_through", mark, nil)
-		held := apitest.HoldGateThread(t, database, gate)
+		held := apitest.HoldGateThread(t, database)
 		first, second, queued := raceBehindGate(t, round, held,
 			[2]string{"the dismiss in thread_id order", "the dismiss in heap order"},
 			func() *httptest.ResponseRecorder {
