@@ -120,10 +120,11 @@ func (s *runServer) fillReadCache(t *testing.T) docs.ReadCacheFigures {
 		t.Fatal(err)
 	}
 	copies := int(empty.ReadCache.Budget/weight) + 3
-	ids := make([]string, copies)
-	for index := range ids {
-		ids[index] = cloneColdReadArtifact(t, s.memory, s.targets[0].PrimaryArtifactID, index)
+	update, err := docs.SeededUpdateForTest(s.spec())
+	if err != nil {
+		t.Fatalf("encode the spec: %v", err)
 	}
+	ids := storeColdReadCopies(t, s.memory, update, copies)
 	var reads sync.WaitGroup
 	failures := make([]error, copies)
 	slots := make(chan struct{}, 4)
