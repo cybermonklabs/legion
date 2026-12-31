@@ -685,6 +685,7 @@ export const CommandPayloadSchema = /* @__PURE__ */ lazySchema("CommandPayloadSc
       .passthrough(),
   ])
 );
+const builtOnlyWhereGiven = (schema: z.ZodType) => z.union([z.undefined(), z.lazy(() => schema)]);
 const FollowListsSchema = /* @__PURE__ */ lazySchema("FollowListsSchema", () =>
   z
     .object({
@@ -701,14 +702,14 @@ export const FollowPayloadSchema = /* @__PURE__ */ lazySchema("FollowPayloadSche
       topics: z.array(text),
       since: z.record(text, time).optional(),
       ended: z.record(text, time).optional(),
-      native: z.optional(NativeSessionPayloadSchema),
+      native: builtOnlyWhereGiven(NativeSessionPayloadSchema),
     }),
     z
       .object({
         operation: z.literal("change"),
         added: FollowListsSchema,
         removed: FollowListsSchema,
-        native: z.optional(NativeSessionPayloadSchema),
+        native: builtOnlyWhereGiven(NativeSessionPayloadSchema),
       })
       .passthrough(),
   ])
