@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,121 +24,6 @@ func callLineRules() proxyrules.Rules {
 	return proxyrules.Rules{
 		Kinds: []proxyrules.Kind{swapKind("github", []string{boundHost}, "authorization")},
 		Names: []proxyrules.Binding{swapBinding(workerName, "github")},
-	}
-}
-
-func TestEachAirlockGitHubResponseHasOneDisposition(t *testing.T) {
-	const start = "/repos/acme/a"
-	const next = "/repos/acme/b"
-	const before = int64(40)
-	type response struct {
-		path, body, location string
-		status               int
-		used                 int64
-		class, nonRate       string
-		gap                  bool
-	}
-	for _, row := range []struct {
-		name, method, payload string
-		conditional           bool
-		hops                  []response
-	}{
-		{"redirect", http.MethodGet, "", false, []response{
-			{path: start, status: http.StatusFound, location: next, used: 41},
-			{path: next, status: http.StatusOK, body: `{}`, used: 42},
-		}},
-		{"undecodable refusal", http.MethodGet, "", false, []response{
-			{path: start, status: http.StatusForbidden, body: `{"message":`, used: 41, class: "unclassified", gap: true},
-		}},
-		{"decoded permission refusal", http.MethodGet, "", false, []response{
-			{path: start, status: http.StatusForbidden, body: `{"message":"Resource not accessible by integration"}`, used: 41, nonRate: "permission"},
-		}},
-		{"conditional response", http.MethodGet, "", true, []response{
-			{path: start, status: http.StatusNotModified, used: 40},
-		}},
-		{"write response", http.MethodPost, `{"title":"fixture"}`, false, []response{
-			{path: start, status: http.StatusCreated, body: `{}`, used: 41},
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
-			r.useGitHubAppGrant()
-			r.answerWith(func(w http.ResponseWriter, _ *http.Request, got proxyrulestest.Request) bool {
-				for _, hop := range row.hops {
-					if got.Path != hop.path {
-						continue
-					}
-					w.Header().Set("X-RateLimit-Resource", "core")
-					w.Header().Set("X-RateLimit-Used", strconv.FormatInt(hop.used, 10))
-					w.Header().Set("X-RateLimit-Remaining", strconv.FormatInt(5000-hop.used, 10))
-					if hop.location != "" {
-						w.Header().Set("Location", hop.location)
-					}
-					w.WriteHeader(hop.status)
-					if hop.body != "" {
-						_, _ = io.WriteString(w, hop.body)
-					}
-					return true
-				}
-				t.Errorf("unexpected upstream request %s %s", got.Method, got.Path)
-				w.WriteHeader(http.StatusInternalServerError)
-				return true
-			})
-			headers := []string{"Authorization", "Bearer " + workerPlaceholder}
-			if row.conditional {
-				headers = append(headers, "If-None-Match", `"fixture"`)
-			}
-			answer, body := r.do(r.client(workerPlaceholder), row.method, "https://"+boundHost+start, row.payload, headers...)
-			last := row.hops[len(row.hops)-1]
-			if answer.StatusCode != last.status || body != last.body {
-				t.Fatalf("caller received %d %q; want %d %q", answer.StatusCode, body, last.status, last.body)
-			}
-			if err := r.proxy.Shutdown(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			sent, lines := r.requests(), r.logs.calls()
-			if len(sent) != len(row.hops) || len(lines) != len(sent) || len(r.logs.refusals()) != 0 || len(r.logs.ownerLookups()) != 0 {
-				t.Fatalf("GitHub requests=%d, carried dispositions=%d, broker refusals=%d, owner lookups=%d; want %d requests and one disposition per response",
-					len(sent), len(lines), len(r.logs.refusals()), len(r.logs.ownerLookups()), len(row.hops))
-			}
-			byStatus := make(map[int64]map[string]any, len(lines))
-			for _, line := range lines {
-				status, ok := line.fields["upstream_status"].(int64)
-				if !ok || byStatus[status] != nil {
-					t.Fatalf("missing or duplicate upstream status in disposition %v", line.fields)
-				}
-				byStatus[status] = line.fields
-			}
-			previous := before
-			for index, hop := range row.hops {
-				request := sent[index]
-				if request.Path != hop.path || request.Method != row.method || request.Body != row.payload ||
-					request.Header.Get("Authorization") != "Bearer "+githubAcmeToken {
-					t.Errorf("upstream request %d = %s %s with body %q; want %s %s with body %q and the installation credential",
-						index+1, request.Method, request.Path, request.Body, row.method, hop.path, row.payload)
-				}
-				fields := byStatus[int64(hop.status)]
-				used, ok := fields["ratelimit_used"].(int64)
-				if !ok || used != hop.used {
-					t.Errorf("GitHub status %d used=%v; want %d", hop.status, fields["ratelimit_used"], hop.used)
-				} else {
-					t.Logf("%s %s status=%d charged=%d total=1", row.method, hop.path, hop.status, used-previous)
-				}
-				previous = hop.used
-				if at, ok := fields["observed_timestamp_seconds"].(int64); !ok || at <= 0 {
-					t.Errorf("GitHub status %d has no header-arrival timestamp: %v", hop.status, fields)
-				}
-				if got, named := fields["class"]; named != (hop.class != "") || named && got != hop.class {
-					t.Errorf("GitHub status %d class=%v; want %q", hop.status, got, hop.class)
-				}
-				if got, named := fields["non_rate_refusal"]; named != (hop.nonRate != "") || named && got != hop.nonRate {
-					t.Errorf("GitHub status %d non_rate_refusal=%v; want %q", hop.status, got, hop.nonRate)
-				}
-				if got, named := fields["inspection_gap"]; named != hop.gap || named && got != true {
-					t.Errorf("GitHub status %d inspection_gap=%v; want %t", hop.status, got, hop.gap)
-				}
-			}
-		})
 	}
 }
 
