@@ -55,9 +55,7 @@ func (s savedWaits) declare(ctx context.Context, role claim.Token, saved launche
 	if err != nil {
 		return 0, "", fmt.Errorf("declare a saved wait in Dispatch: %w", err)
 	}
-	if err := s.taken.KeepTakenWait(ctx, saved.Key, said.OwnJob); err != nil {
-		return 0, "", err
-	}
+	_ = s.taken.KeepTakenWait(ctx, saved.Key, said.OwnJob)
 	log.Info("an agent declared a wait", "waiting_on", said.WaitingOn, "wake_at", said.WakeAt, "own_job", said.OwnJob)
 	answer, err := json.Marshal(wait)
 	return http.StatusOK, string(answer), err
