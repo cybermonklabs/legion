@@ -439,7 +439,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
-		"user_thread_state.updated", "workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":
+		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":
 	default:
 		t.Errorf("the seed's event type %q has no independent tree expectation; add its text fields", kind)
 	}

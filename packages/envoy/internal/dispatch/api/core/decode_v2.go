@@ -440,7 +440,7 @@ func queryRefusalf(code apicode.Code, format string, args ...any) *QueryRefusal 
 	return &QueryRefusal{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
-func (field QueryField) Decode(values []string, present bool, into reflect.Value, bounds ListBounds, position PositionField) ([]string, *QueryRefusal) {
+func (field QueryField) Decode(values []string, present bool, into reflect.Value, bounds ListBounds) ([]string, *QueryRefusal) {
 	switch field.Kind {
 	case QueryLimit:
 		return values, field.decodeLimit(values, present, into, bounds)
@@ -451,11 +451,6 @@ func (field QueryField) Decode(values []string, present bool, into reflect.Value
 		offset, err := strconv.ParseInt(SoleValue(values), 10, 0)
 		if len(values) != 1 || err != nil || offset < 0 {
 			return nil, queryRefusalf(apicode.InvalidOffset, "offset must be one integer of 0 or more")
-		}
-		if offset > 0 && position.Moves {
-			return nil, queryRefusalf(apicode.InvalidOffset,
-				"offset reads only 0 on this list; page by after=<%s>, the position of the last row a page answered",
-				strings.ReplaceAll(position.Field, ",", ">,<"))
 		}
 		into.SetInt(offset)
 		return values, nil

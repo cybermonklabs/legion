@@ -21,7 +21,7 @@ func init() {
 		ReadRowDrives["GET /api/v2"+v2] = drive
 	}
 	for _, path := range []string{
-		"", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
+		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
@@ -68,10 +68,6 @@ func init() {
 	copyRead("/limit-set", "/limits", "/limit-set")
 	copyRead("/me", "/whoami", "/me")
 	copyRead("/me/signins", "/signins", "/me/signins")
-	copyRead("/me/inbox/dismissed", "/me/replies", "/me/inbox/dismissed")
-	dismissed := ReadRowDrives["GET /api/v2/me/inbox/dismissed"]
-	dismissed.Statement = apitest.StatementOf(`\bselect\s+1\s+from\s+user_threads\s+kept\b`)
-	ReadRowDrives["GET /api/v2/me/inbox/dismissed"] = dismissed
 	copyRead("/me/threads", "/me/replies", "/me/threads?state=inbox")
 	copyRead("/messages/{id}", "/messages/{id}", "/messages/$message?include=blocks")
 	copyRead("/messages/{id}/corrections", "/messages/{id}/history", "/messages/$correctedMessage/corrections")
@@ -103,7 +99,6 @@ func init() {
 	read := func(pattern, target, sql string) {
 		ReadRowDrives["GET /api/v2"+pattern] = apitest.RowDrive{Target: "/api/v2" + target, Statement: apitest.StatementOf(sql)}
 	}
-	read("/agents", "/agents", `\bfrom\s+agent_roster\s+r\b`)
 	read("/agents/{session_id}/artifacts", "/agents/$session/artifacts", `\bfrom\s+artifacts\s+where\b`)
 	read("/agents/{session_id}/unsubscribe-requests", "/agents/$session/unsubscribe-requests", `\bfrom\s+events\b`)
 	read("/artifacts/{id}/versions", "/artifacts/$notes/versions", `\bfrom\s+artifact_versions\s+v\s+where\b`)
@@ -118,7 +113,6 @@ func init() {
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
 	read("/issues/{key}/pull-requests", "/issues/$pullRequestIssue/pull-requests", `\bfrom\s+pull_request_heads\s+h\b`)
-	read("/me/inbox/dismissed/{kind}/{id}", "/me/inbox/dismissed/reply/$comment", `\bjoin\s+user_threads\s+t\s+on\s+t\.login\s*=\s*\$1\b`)
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)

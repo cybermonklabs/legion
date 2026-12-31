@@ -83,7 +83,6 @@ const (
 type PositionField struct {
 	Field string
 	Type  PositionType
-	Moves bool
 }
 
 type ListBounds struct {
@@ -259,7 +258,6 @@ type RouteRow struct {
 	NoSession              bool
 	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
-	RefuseNewKeyedWrite    func() *apicode.Refused
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool
