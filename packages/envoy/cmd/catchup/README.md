@@ -266,6 +266,8 @@ Whether a replica itself reaches the store shows in the newest of its `written` 
 The [alert rules](../../alerts/README.md) with the owner `catchup` read these series.
 `envoy_catchup_away` fires when no replica has seen an own record of the last 90 seconds, or none serves its series while the Deployment is meant to run.
 `envoy_catchup_lists_uncompared` fires when `envoy_catchup_lists_uncompared` stands above 0 for ten minutes: the lists of that many sessions could not be compared with the log, and these sessions can hear `unavailable` for each `list` until they are.
+`envoy_catchup_renewal_late` fires when for ten minutes the newest `envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}` of all replicas has been more than an hour old, or none serves it while the Deployment is meant to run: the lists of all sessions end 72 hours after their last write.
+It fires too for as long as the hub has no `envoy_session_records`, so it may watch a stack only once that store stands there.
 `envoy_catchup_replaced_unread` fires when heartbeats have called the mail unknown for ten minutes since a replaced session cannot be read.
 `envoy_catchup_heartbeats_refused` fires when more than 5 percent of at least 20 heartbeats in 5 minutes were refused or not written, or the server refused their answer.
 

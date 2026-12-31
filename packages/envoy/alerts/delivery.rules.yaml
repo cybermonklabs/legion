@@ -84,6 +84,19 @@ rules:
         value: 0
         reason: The service tries such a list again every 5 seconds, so a store that was away for a moment does not show for 10 minutes. What is left then is a value that this build cannot read, and nothing repairs it by itself. Only the replica that holds the duty counts, and one that takes the duty over begins with the sessions that were left, so a change of the replica ends the count for a moment at most, and the 10 minutes can begin anew.
 
+  - name: envoy_catchup_renewal_late
+    owner: catchup
+    summary: The last pass in which the read service renews the lists of the sessions ended more than an hour ago, or no replica reports one, and a list ends 72 hours after its last write.
+    expr: 'time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}'
+    for: 10m
+    params:
+      seconds:
+        value: 3600
+        reason: A pass comes every 5 minutes, and it has to come within the hour for which a presence stands. After that nobody can tell when a session left, and the last renewal of its list would be missing. The newest pass of all replicas counts, since one of them renews for all. The 10-minute range keeps the samples from before a failed scrape. Without any sample in it, a Deployment that is meant to run counts as one whose last pass is from the epoch. After a start of all replicas each one shows 0 until the first pass has ended, so the condition has to hold for 10 minutes.
+      replicas:
+        value: 0
+        reason: A Deployment that asks for one replica is meant to run. One that asks for none, or no Deployment, is no fault.
+
   - name: envoy_catchup_replaced_unread
     owner: catchup
     summary: For 10 minutes the read service has not been able to read a session that another one replaced, so the heartbeats of the newer session do not learn whether mail waits for it.

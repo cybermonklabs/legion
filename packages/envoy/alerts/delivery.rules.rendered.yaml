@@ -43,6 +43,12 @@ groups:
         annotations:
           owner: catchup
           summary: For 10 minutes the read service has not been able to compare the lists of some sessions with the log, so the service can refuse these sessions a sign-in or a change of what they follow.
+      - alert: envoy_catchup_renewal_late
+        expr: time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0)) > 3600
+        for: 10m
+        annotations:
+          owner: catchup
+          summary: The last pass in which the read service renews the lists of the sessions ended more than an hour ago, or no replica reports one, and a list ends 72 hours after its last write.
       - alert: envoy_catchup_replaced_unread
         expr: sum(increase(envoy_catchup_cases_total{case="replaced_unread"}[5m])) > 5
         for: 10m

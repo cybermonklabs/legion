@@ -1128,6 +1128,297 @@ tests:
       - {eval_time: 10m30s, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
       - {eval_time: 20m, alertname: envoy_catchup_lists_uncompared, exp_alerts: []}
 
+  # The last pass ended 50 minutes before the start, so it is exactly an hour old at 10m, and more from 10m30s
+  # on. The other duty has just run, and does not count. A pass that ends at 22m ends the alert.
+  - name: 'envoy_catchup_renewal_late: the passes stop'
+    interval: 30s
+    start_timestamp: 36000
+    input_series:
+      - series: 'envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '33000x43 37320x16'
+      - series: 'envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '0x60'
+      - series: 'envoy_catchup_duty_last_run_timestamp_seconds{duty="lists",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '36000x60'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-catchup",namespace="example"}'
+        values: '2x60'
+    promql_expr_test:
+      - expr: 'time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 3600
+      - expr: 'time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0))'
+        eval_time: 20m30s
+        exp_samples:
+          - labels: '{}'
+            value: 4230
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - eval_time: 20m30s
+        alertname: envoy_catchup_renewal_late
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: The last pass in which the read service renews the lists of the sessions ended more than an hour ago, or no replica reports one, and a list ends 72 hours after its last write.
+      - {eval_time: 22m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+
+  # Both replicas are gone after the first sample, while the Deployment still asks for two. The range holds the
+  # last pass until 9m30s, and the alert still fires when it has long held no sample.
+  - name: 'envoy_catchup_renewal_late: both replicas end'
+    interval: 30s
+    start_timestamp: 36000
+    input_series:
+      - series: 'envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '36000 stale _x358'
+      - series: 'envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '0 stale _x358'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-catchup",namespace="example"}'
+        values: '2x360'
+    promql_expr_test:
+      - expr: 'time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0))'
+        eval_time: 9m30s
+        exp_samples:
+          - labels: '{}'
+            value: 570
+      - expr: 'kube_deployment_spec_replicas{deployment=~".+-catchup"}'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{__name__="kube_deployment_spec_replicas",deployment="envoy-catchup",namespace="example"}'
+            value: 2
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - eval_time: 20m
+        alertname: envoy_catchup_renewal_late
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: The last pass in which the read service renews the lists of the sessions ended more than an hour ago, or no replica reports one, and a list ends 72 hours after its last write.
+      - eval_time: 3h
+        alertname: envoy_catchup_renewal_late
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: The last pass in which the read service renews the lists of the sessions ended more than an hour ago, or no replica reports one, and a list ends 72 hours after its last write.
+
+  # Both replicas run and serve 0, as they do where the hub has no envoy_session_records.
+  - name: 'envoy_catchup_renewal_late: a first pass that does not end'
+    interval: 30s
+    start_timestamp: 36000
+    input_series:
+      - series: 'envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x360'
+      - series: 'envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '0x360'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-catchup",namespace="example"}'
+        values: '2x360'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - eval_time: 10m
+        alertname: envoy_catchup_renewal_late
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: The last pass in which the read service renews the lists of the sessions ended more than an hour ago, or no replica reports one, and a list ends 72 hours after its last write.
+      - eval_time: 3h
+        alertname: envoy_catchup_renewal_late
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: The last pass in which the read service renews the lists of the sessions ended more than an hour ago, or no replica reports one, and a list ends 72 hours after its last write.
+
+  # The first pass ends at 9m40s, so the last evaluation before the 10 minutes still sees 0.
+  - name: 'envoy_catchup_renewal_late: a start of all replicas'
+    interval: 30s
+    start_timestamp: 36000
+    input_series:
+      - series: 'envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x19 36580x9 36880x9 37180x9'
+      - series: 'envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '0x49'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-catchup",namespace="example"}'
+        values: '2x49'
+    promql_expr_test:
+      - expr: 'time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0))'
+        eval_time: 9m30s
+        exp_samples:
+          - labels: '{}'
+            value: 36570
+      - expr: 'time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 20
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+
+  # The replica that had the duty two hours ago still serves the time of its last pass, and the other one goes on
+  # every 5 minutes. The scrapes of both fail from 5m30s to 20m, longer than the 10 minutes of the rule. The range
+  # is empty from 15m on, and the scrape at 20m30s comes in time.
+  - name: 'envoy_catchup_renewal_late: another replica has the duty, and the scrapes fail for 15 minutes'
+    interval: 30s
+    start_timestamp: 36000
+    input_series:
+      - series: 'envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '28800x10 stale _x29 28800x20'
+      - series: 'envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '35900x6 36200x3 stale _x29 37100x5 37400x9 37700x4'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-catchup",namespace="example"}'
+        values: '2x61'
+    promql_expr_test:
+      - expr: 'time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0))'
+        eval_time: 14m30s
+        exp_samples:
+          - labels: '{}'
+            value: 670
+      - expr: 'time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0))'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 37200
+      - expr: 'time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0))'
+        eval_time: 20m30s
+        exp_samples:
+          - labels: '{}'
+            value: 130
+    alert_rule_test:
+      - {eval_time: 10m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 20m30s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 25m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+
+  - name: 'envoy_catchup_renewal_late: no Deployment of the read service, and one that asks for no replica'
+    interval: 30s
+    start_timestamp: 36000
+    input_series:
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-listener",namespace="example"}'
+        values: '1x60'
+      - series: 'kube_deployment_spec_replicas{deployment="envoy-catchup",namespace="stopped"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: 'kube_deployment_spec_replicas{deployment=~".+-catchup"}'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{__name__="kube_deployment_spec_replicas",deployment="envoy-catchup",namespace="stopped"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_catchup_renewal_late, exp_alerts: []}
+
   - name: 'envoy_catchup_replaced_unread: one session for 10 minutes'
     interval: 30s
     input_series:
