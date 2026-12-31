@@ -489,7 +489,9 @@ func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient re
 	if _, raises := stopNoticeRaisesHold(recipient, by); raises || !recipient.Behind(seq-1) {
 		return 0, nil
 	}
-	if done, err := q.stopShowsDone(ctx, recipient); err != nil || !done {
+	if done, err := store.ReadOnly(ctx, q.work.pool, "read the status Dispatch shows of the recipient of a stop notice", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return q.stopShownDone(ctx, tx, recipient)
+	}); err != nil || !done {
 		return 0, err
 	}
 	moved, err := intake.ReadNewestStatusChangeThrough(ctx, q.work.dispatch.EventsPage, recipient.Key, recipient.LastDispatchSeq, seq-1)
@@ -529,12 +531,6 @@ func stopNoticeRaisesHold(held record.Issue, by string) (string, bool) {
 		return "", false
 	}
 	return held.StoppedBy, true
-}
-
-func (q *taskIssueQueue) stopShowsDone(ctx context.Context, recipient record.Issue) (bool, error) {
-	return store.ReadOnly(ctx, q.work.pool, "read the status Dispatch shows of the recipient of a stop notice", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		return q.stopShownDone(ctx, tx, recipient)
-	})
 }
 
 func (q *taskIssueQueue) stopShownDone(ctx context.Context, tx pgx.Tx, recipient record.Issue) (bool, error) {
