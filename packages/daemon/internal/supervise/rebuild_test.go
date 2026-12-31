@@ -438,7 +438,7 @@ var rebuildFields = map[string]string{
 	"goneDeath":             built,
 	"relaunch":              built + ", and set for a row that names a launch no process carries (D4)",
 	"launchCheckWaiting":    built,
-	"taskStartAsked":        built + ": the start the task roster was asked for lives in the machine's memory, so a rebuild drops it as a daemon start does",
+	"taskStartAsked":        built + ": the start the task roster was asked for lives in the machine's memory, so a rebuild drops it as a daemon start does; the start row that asked stays open while it stands (TaskStartWait) and makes the start",
 	"podRoundWaiting":       built,
 	"awaitsPod":             built,
 	"credentialWaits":       built,
