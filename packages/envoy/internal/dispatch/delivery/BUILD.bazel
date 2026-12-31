@@ -392,6 +392,7 @@ go_test(
         "window_file_recovery_publication_test.go",
         "window_github_readiness_coverage_test.go",
         "window_github_readiness_fence_test.go",
+        "window_github_readiness_landing_test.go",
         "window_github_readiness_push_census_test.go",
         "window_github_readiness_push_rule_test.go",
         "window_github_readiness_run_test.go",

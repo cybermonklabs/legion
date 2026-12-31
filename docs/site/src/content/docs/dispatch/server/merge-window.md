@@ -162,7 +162,7 @@ An owed census can cover that retry.
 If a census request fails, the repair can read the pull by number while the census backs off.
 A pull request ineligible for a full read gets at most one five-minute retry while its head and base stay the same.
 A base move makes a pull in a passed or landing staging run due immediately, even when an earlier head read failed for another base.
-A landing pull targeting the default branch remains due while mergeability is unknown, subject to the repair worker's minimum interval and any retry delay for the same base.
+A landing pull targeting the default branch is due at once while its mergeability is unknown, until GitHub answers unknown at its head and base; after such an answer it is read again 15 seconds after that read, then 30 seconds, then every 60 seconds while the answer stays unknown at the same head and base, unless an earlier retry above is due first.
 A landing pull targeting another branch is due at once when a push leaves its mergeability unknown, and an unknown answer from GitHub is retried as pending mergeability.
 When a repository spends the repair pass's budget, other eligible repositories get a turn before its next retry.
 The exhausted repository can retry as soon as those repositories have no more work in that pass, or after five minutes.

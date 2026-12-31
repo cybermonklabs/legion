@@ -827,7 +827,8 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	samePendingMerge := held != nil && o != nil && held.MergeabilityPending && o.MergeabilityPending &&
 		held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base && held.NonCandidate == o.NonCandidate
 	pendingCandidate := o != nil && o.MergeabilityPending && !o.NonCandidate
-	if fence == nil && (!covered || pendingCandidate || repairing && samePendingMerge) {
+	landingUnknown := repairing && repair.landing && o != nil && o.Conflict == "UNKNOWN" && (o.BaseRef == repo.trunk || !o.MergeabilityPending)
+	if fence == nil && (!covered || pendingCandidate || repairing && samePendingMerge || landingUnknown) {
 		fence = &windowReadinessFence{Head: p.Head}
 	}
 	if fence != nil {
@@ -851,6 +852,14 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			}
 			if fence.MergeabilityRetried {
 				fence.PendingMergeAt = nil
+			}
+			switch {
+			case !landingUnknown:
+				fence.LandingUnknown = 0
+			case fence.LandingUnknown > 0 && held != nil && held.Conflict == "UNKNOWN" && held.Head == o.Head && held.Base == o.Base:
+				fence.LandingUnknown++
+			default:
+				fence.LandingUnknown = 1
 			}
 		}
 		interrupted := !covered && !newerHeld && p.State == "OPEN" && errors.Is(context.Cause(readCtx), errReadinessRepairBudget)

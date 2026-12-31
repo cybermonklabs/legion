@@ -243,6 +243,7 @@ type windowReadinessFence struct {
 	HeadRepairHead      string                         `json:"head_repair_head,omitempty"`
 	HeadRepairBaseRef   string                         `json:"head_repair_base_ref,omitempty"`
 	HeadRepairBaseSHA   *string                        `json:"head_repair_base_sha,omitempty"`
+	LandingUnknown      int                            `json:"landing_unknown,omitempty"`
 	RefusedAt           *time.Time                     `json:"refused_at,omitempty"`
 	RefusedHead         string                         `json:"refused_head,omitempty"`
 	RefusedBase         string                         `json:"refused_base,omitempty"`

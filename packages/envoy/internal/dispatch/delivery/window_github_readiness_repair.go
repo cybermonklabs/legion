@@ -83,6 +83,7 @@ const windowReadinessDue = `with open_pulls as (
 		coalesce((f.github_readiness_fence->>'refused_quick')::int, 0) as refused_quick,
 		(f.github_readiness_fence->>'refused_head' = h.head_sha) as refused_same_head,
 		f.github_readiness_fence->>'refused_base' as refused_base,
+		coalesce((f.github_readiness_fence->>'landing_unknown')::int, 0) as landing_unknown,
 		workflow_task_readiness_base_tip(h.base_ref, tip.sha, tip.observed_at,
 			w.default_branch, w.base_sha, greatest(w.read_at, w.base_moved_at)) as base_sha,
 		case when h.base_ref = w.default_branch then w.base_sha else tip.sha end as moved_to,
@@ -101,9 +102,14 @@ const windowReadinessDue = `with open_pulls as (
 	select o.*, least(
 		case when invalidated_at >= coalesce(read_at, '-infinity') then invalidated_at end,
 		case when retry then '-infinity'::timestamptz end,
-		case when landing and (evidence->>'base' is distinct from base_sha or (evidence->>'conflict' = 'UNKNOWN'
-			and (base_ref = trunk or evidence->>'mergeability_pending' is distinct from 'true')))
-			then '-infinity'::timestamptz end,
+		case when landing and evidence->>'base' is distinct from base_sha then '-infinity'::timestamptz end,
+		-- A landing pull with unknown mergeability is due at once. Once GitHub has answered unknown at
+		-- the head and base it holds, it is read again 15 s after that read, then 30 s, then every 60 s
+		-- (storeReadinessSubject counts those answers).
+		case when landing and evidence->>'conflict' = 'UNKNOWN'
+			and (base_ref = trunk or evidence->>'mergeability_pending' is distinct from 'true')
+			then case when landing_unknown < 1 then '-infinity'::timestamptz
+				else coalesce(read_at, '-infinity') + $3::interval * power(2, least(landing_unknown - 1, 2)) end end,
 		case when read_at is null then known_at + $2::interval end,
 		case when not listing_owed and evidence->>'base' is distinct from moved_to
 			and read_at >= moved_at and read_at < moved_at + $2::interval then read_at + $2::interval end,
