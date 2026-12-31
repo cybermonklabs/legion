@@ -47,8 +47,8 @@ type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Durati
 //
 // keyFills lists the steps of the key fill in the order in which they run. A change that adds a step to the fill is
 // released before the fill starts, or its migration sets paused = true in key_fill_control. After the fill has ended the
-// row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would
-// begin the new step at once, with nobody watching it. A release that takes a step out of the fill deletes the step's row
+// row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release can
+// begin the new step without supervision. A release that takes a step out of the fill deletes the step's row
 // in a migration, because every row without a done_at keeps the fill from being done.
 //
 // The steps comment_deliveries_error_author and message_deliveries_error_author run just before the step of their table,
