@@ -301,6 +301,47 @@ func TestACallRowsUndoTakesItsBodyFromTheMemberOfTheAnswerItsRouteNames(t *testi
 	}
 }
 
+func TestTheUndoOfARecordARowMadeStandsOnlyWhileItHoldsWhatTheAnswerHeld(t *testing.T) {
+	t.Parallel()
+	post := goingapi.Operation{
+		Name: "POST /api/v2/issues/{key}/comments", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments", Group: "issues",
+		Body: json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"string"}}}`),
+		Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/api/v2/comments/{id}"},
+	}
+	catalogue, err := goingapi.New([]goingapi.Operation{post,
+		{Name: "GET /api/v2/comments/{id}", Method: http.MethodGet, Pattern: "/api/v2/comments/{id}", Group: "comments"},
+		{Name: "GET /api/v2/issues/{key}", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}", Group: "issues"},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	world := &callWorld{catalogue: catalogue, records: map[string]string{"/api/v2/issues/DEMO-1": `{"key":"DEMO-1"}`}, tags: map[string]string{}}
+	row := callRow(t, 0, `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"Sent words. "}}`)
+	row.Fields = []string{"body"}
+	effect, err := CallEffect(world.lookups(), row, http.StatusCreated, json.RawMessage(`{"id":"c9","body":"Sent words.","edited_at":null}`))
+	if err != nil || effect.Kind != "made" || effect.Undo == nil || effect.Undo.Path != "/api/v2/comments/c9" {
+		t.Fatalf("the landing records %+v (%v), want the made comment and the call that deletes it", effect, err)
+	}
+	if effect.Read != "/api/v2/comments/c9" || strings.Join(effect.Compare, ",") != "body,edited_at" {
+		t.Fatalf("the Undo reads %q and compares %v, want the comment's own read with its body and its edit time", effect.Read, effect.Compare)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, record string
+		stands       bool
+	}{
+		{"as the answer held it", `{"id":"c9","body":"Sent words.","edited_at":null}`, true},
+		{"with new words", `{"id":"c9","body":"Other words.","edited_at":"2026-12-31T09:00:00Z"}`, false},
+		{"edited with the same words", `{"id":"c9","body":"Sent words.","edited_at":"2026-12-31T09:00:00Z"}`, false},
+		{"deleted", `{"id":"c9","body":"","edited_at":null,"deleted_at":"2026-12-31T09:00:00Z"}`, false},
+	} {
+		world.records["/api/v2/comments/c9"] = tc.record
+		if stands, _, err := UndoStands(ctx, world.lookups(), effect); err != nil || stands != tc.stands {
+			t.Errorf("the Undo of the comment %s stands=%t (%v), want %t", tc.name, stands, err, tc.stands)
+		}
+	}
+}
+
 func TestAReviewEditsTheQueryValueOfACallRow(t *testing.T) {
 	t.Parallel()
 	row := Row{Tool: agentwire.ToolDispatch, Editable: []string{"include", "limit", "exact"},

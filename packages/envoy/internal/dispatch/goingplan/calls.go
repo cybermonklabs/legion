@@ -461,7 +461,8 @@ func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing)
 // CallEffect is what a call row's landing records: the record it made where it made one, the
 // members it wrote with their values before and after, and the call that takes it back where the
 // route's declaration states one. Undo writes the earlier values back only into a record that
-// still holds what the row wrote.
+// still holds what the row wrote, and takes away a record the row made only while the record's own
+// read still answers what the row's answer held of it: its written members and its edit time.
 func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*Effect, error) {
 	call, err := parseCall(row.Arguments)
 	if err != nil {
@@ -512,10 +513,31 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 				effect.Compare = append(effect.Compare, member)
 			}
 		}
+	} else if effect.Kind == "made" {
+		effect.Read, err = madeRecordRead(lookups.Catalogue, operation, values, answer, effect)
 	} else if read, found := nearestRead(lookups.Catalogue, operation.Pattern); found {
 		effect.Read, err = goingapi.Path(read.Pattern, values)
 	}
 	return effect, err
+}
+
+func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation, values map[string]string, answer json.RawMessage, effect *Effect) (string, error) {
+	read, found := nearestRead(catalogue, operation.Undo.Pattern)
+	if !found || read.Pattern != operation.Undo.Pattern {
+		if read, found = nearestRead(catalogue, operation.Pattern); !found {
+			return "", nil
+		}
+		return goingapi.Path(read.Pattern, values)
+	}
+	var made map[string]json.RawMessage
+	_ = json.Unmarshal(answer, &made)
+	for _, member := range append(slices.Clone(effect.Fields), "edited_at") {
+		if value, held := made[member]; held && !slices.Contains(effect.Compare, member) {
+			effect.Compare = append(effect.Compare, member)
+			effect.After[member] = value
+		}
+	}
+	return goingapi.Path(read.Pattern, values)
 }
 
 // UndoStands reads, as the person, the record a call row's landing changed, and says whether the
