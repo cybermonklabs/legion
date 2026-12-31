@@ -142,7 +142,7 @@ func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, model.Event, error) {
 	var project string
 	err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !core.ProjectSeen(ctx)(project) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return model.UserIssueState{}, model.Event{}, core.Errorf(apicode.NotFound, "issue %s not found", key)
 	}
 	if err != nil {

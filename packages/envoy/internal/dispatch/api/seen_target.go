@@ -69,8 +69,6 @@ func markedTargetUnseen(ctx context.Context, q core.Queryer, path core.PathValue
 	switch path.PathValue("kind") {
 	case "ask", "thread":
 		return askUnseen(ctx, q, path, viewer)
-	case "issue":
-		return issueMissingOrUnseen(ctx, q, path, viewer)
 	}
 	return false, nil
 }
