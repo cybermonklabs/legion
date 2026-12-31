@@ -11,12 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -47,8 +43,8 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 	}
 	b := &planBackend{server: s, person: person, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
 		writer: issueWriter{actor: person, credential: credential}, issues: make(map[string]model.Issue)}
-	b.lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID}, SessionID: credential.Session,
-		Read: b.read, Document: b.documentIDs, Catalogue: &s.goingAPI, Get: b.get}
+	b.lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID},
+		Read: b.read, Catalogue: &s.goingAPI, Get: b.get}
 	return b, nil
 }
 
@@ -71,33 +67,7 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 	if goingplan.IsCall(change.Tool) {
 		return nil
 	}
-	var args struct {
-		Issue    string `json:"issue"`
-		Artifact string `json:"artifact"`
-		Ask      string `json:"ask"`
-	}
-	if err := json.Unmarshal(change.Arguments, &args); err != nil {
-		return goingplan.Refusal{Reason: "the change's arguments do not match its operation"}
-	}
-	switch change.Tool {
-	case "dispatch_follow", "dispatch_unfollow":
-		if b.lookups.SessionID == "" {
-			return goingplan.Refusal{Reason: "following an ask needs the caller's bound session"}
-		}
-		_, err := b.ask(ctx, args.Ask)
-		return err
-	case "dispatch_suggest", "dispatch_doc_edit":
-		issue, _, err := b.document(ctx, args.Issue, args.Artifact)
-		if err != nil {
-			return err
-		}
-		if issue.ClosedAt != nil {
-			return goingplan.Refusal{Reason: "a closed issue's document cannot be changed"}
-		}
-	default:
-		return goingplan.Refusal{Reason: "the operation has no plan authority check"}
-	}
-	return nil
+	return goingplan.Refusal{Reason: "the operation has no plan authority check"}
 }
 
 func goingPlanPermission(err error) error {
@@ -109,11 +79,8 @@ func goingPlanPermission(err error) error {
 }
 
 func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
-	if change.Tool == "dispatch_doc_edit" || change.Tool == "dispatch_suggest" {
-		return b.observeDocument(ctx, change)
-	}
 	shown, err := goingplan.Observe(ctx, b.lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs})
-	if err != nil || goingplan.IsCall(change.Tool) && shown.Keeps == "" {
+	if err != nil || shown.Keeps == "" {
 		return shown, err
 	}
 	if err := shown.FilterRelationships(ctx, b.visibleIssues); err != nil {
@@ -122,116 +89,6 @@ func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 	return shown, nil
 }
 
-func (b *planBackend) documentIDs(ctx context.Context, issue, artifact string) (string, string, error) {
-	target, document, err := b.document(ctx, issue, artifact)
-	return target.Key, document.ID, err
-}
-
-func (b *planBackend) document(ctx context.Context, issueRef, artifactRef string) (issue model.Issue, artifact model.Artifact, err error) {
-	if issueRef == "" {
-		artifact, err = loadLiveArtifactRowByID(ctx, b.q, artifactRef)
-		if err != nil {
-			var refused *apiError
-			if errors.As(err, &refused) || errors.Is(err, pgx.ErrNoRows) {
-				return issue, artifact, planTargetRefusal()
-			}
-			return issue, artifact, err
-		}
-		if artifact.IssueKey == nil {
-			return issue, artifact, planTargetRefusal()
-		}
-		issueRef = *artifact.IssueKey
-	}
-	issue, err = b.issue(ctx, issueRef)
-	if err != nil {
-		return issue, artifact, err
-	}
-	if artifact.ID == "" {
-		if artifactRef == "" {
-			artifactRef = issue.PrimaryArtifactID
-		}
-		artifact, err = liveArtifact(b.server.readAnchorArtifact(ctx, b.q, issueOwner(issue.Key), artifactRef))
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return issue, artifact, planTargetRefusal()
-			}
-			return issue, artifact, goingPlanPermission(err)
-		}
-	}
-	if artifact.Kind != "doc" || artifact.Retired {
-		return issue, artifact, planTargetRefusal()
-	}
-	return issue, artifact, nil
-}
-
-type goingDocumentBase struct {
-	Token   string `json:"token"`
-	Version int    `json:"version"`
-}
-
-func (b *planBackend) observeDocument(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
-	var shown goingplan.Observation
-	var args struct {
-		editArtifactInput
-		Issue       string `json:"issue"`
-		Artifact    string `json:"artifact"`
-		Quote       string `json:"quote"`
-		Occurrence  *int   `json:"occurrence"`
-		ReplaceWith string `json:"replace_with"`
-		Body        string `json:"body"`
-	}
-	if err := json.Unmarshal(change.Arguments, &args); err != nil {
-		return shown, goingplan.Refusal{Reason: "invalid document operation arguments"}
-	}
-	issue, artifact, err := b.document(ctx, args.Issue, args.Artifact)
-	if err != nil {
-		return shown, err
-	}
-	heads, err := readArtifactHeads(ctx, b.q, []string{artifact.ID})
-	if err != nil {
-		return shown, err
-	}
-	base := goingDocumentBase{Version: heads[artifact.ID].newest()}
-	if base.Version == 0 {
-		return shown, goingplan.Refusal{Reason: "the document has no version to review"}
-	}
-	var before, after string
-	summary := args.Summary
-	descriptor := "Edit " + artifact.Name + " directly"
-	if change.Tool == "dispatch_suggest" {
-		descriptor, summary = "Suggest an edit of "+artifact.Name, args.Body
-		before, after, base.Token, err = b.server.deps.Docs.PreviewSuggestion(ctx, artifact.ID, args.Quote, args.ReplaceWith, args.Occurrence)
-	} else {
-		if args.Precondition == nil {
-			return shown, goingplan.Refusal{Reason: "a direct document edit needs a precondition"}
-		}
-		if err := replaceFieldsRefusal(args.Ops, change.Arguments); err != nil {
-			return shown, goingPlanPermission(err)
-		}
-		before, after, base.Token, err = b.server.deps.Docs.PreviewEdit(ctx, artifact.ID, args.Ops, *args.Precondition)
-	}
-	if err != nil {
-		if docs.IsProposalRefusal(err) {
-			return shown, goingplan.Refusal{Reason: err.Error()}
-		}
-		return shown, err
-	}
-	if before == after {
-		return shown, goingplan.Refusal{Reason: "the operation does not change the document"}
-	}
-	shown.Item, shown.Issue = artifact.ID, issue.Key
-	shown.Fields = []string{string(goingtools.DocumentEdit)}
-	if issue.Claim != nil {
-		shown.Claim = &goingplan.Holder{Kind: issue.Claim.Actor.Kind, ID: issue.Claim.Actor.ID}
-	}
-	shown.Before = goingValue(base)
-	shown.After = goingValue(struct {
-		Title   string `json:"title"`
-		Summary string `json:"summary"`
-		Diff    string `json:"diff"`
-	}{descriptor, summary, text.UnifiedDiff(before, after)})
-	return shown, nil
-}
 func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
 	for i := range plan.Rows {
 		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {
@@ -272,21 +129,6 @@ func (b *planBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 		return json.Marshal(struct {
 			Key string `json:"key"`
 		}{key})
-	case "ask", "ask_followers":
-		ask, err := b.ask(ctx, ref)
-		if err != nil {
-			return nil, err
-		}
-		if kind == "ask" {
-			return json.Marshal(ask)
-		}
-		followers, err := asks.Followers(ctx, b.q, ask.ID)
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(struct {
-			Followers []model.AskFollower `json:"followers"`
-		}{followers})
 	default:
 		return nil, fmt.Errorf("unknown plan lookup %q", kind)
 	}
@@ -360,32 +202,4 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	}
 	b.issues[ref], b.issues[issue.Key] = issue, issue
 	return issue, nil
-}
-
-type goingPlanAsk struct {
-	ID       string  `json:"id"`
-	IssueKey *string `json:"issue_key"`
-}
-
-func (b *planBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error) {
-	id, whole := postgresUUID(ref)
-	if !whole {
-		viewer := refs.Viewer{Human: true, Session: b.lookups.SessionID, Origins: b.server.deps.Origins, Projects: b.viewer}
-		candidate, err := refs.ResolvePrefix(ctx, b.q, b.writer.actor.Recorded(), "ask", refs.Scope{}, ref, viewer)
-		var ambiguous *refs.ErrPrefixAmbiguous
-		if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &ambiguous) {
-			return goingPlanAsk{}, planTargetRefusal()
-		}
-		if err != nil {
-			return goingPlanAsk{}, err
-		}
-		id = candidate.ID
-	}
-	var ask goingPlanAsk
-	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key from asks a where a.id = $1::uuid and `+
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return goingPlanAsk{}, planTargetRefusal()
-	}
-	return ask, err
 }

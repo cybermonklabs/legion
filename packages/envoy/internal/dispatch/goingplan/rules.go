@@ -3,15 +3,9 @@ package goingplan
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf16"
-
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 func decodeArguments(raw json.RawMessage) (map[string]any, error) {
@@ -22,145 +16,6 @@ func decodeArguments(raw json.RawMessage) (map[string]any, error) {
 		return nil, refusal("arguments must be one JSON object")
 	}
 	return args, nil
-}
-
-func checkArguments(tool goingtools.Tool, args map[string]any) error {
-	if why := objectProblem(tool.Spec.Arguments, args); why != "" {
-		return refusal("%s", why)
-	}
-	if tool.Class == goingtools.DocumentEdit {
-		if _, named := args["project"]; named {
-			return refusal("document plan rows need an issue document")
-		}
-		if _, named := args["ref"]; named {
-			return refusal("name the issue document with issue and artifact, not ref")
-		}
-		if !hasText(args["artifact"]) && !hasText(args["issue"]) {
-			return refusal("name an issue or a document artifact")
-		}
-		if tool.Spec.Name == "dispatch_doc_edit" {
-			if _, fenced := args["precondition"]; !fenced || len(args["ops"].([]any)) == 0 {
-				return refusal("a direct edit needs operations and a document precondition")
-			}
-		} else if !hasText(args["quote"]) {
-			return refusal("a suggestion needs a non-blank quote")
-		}
-		return nil
-	}
-	// E1 has one route shape for each of these actions, except the guarded
-	// claim/release pair. Every bound path argument names an existing item.
-	for _, route := range tool.Routes {
-		for _, name := range route.Path {
-			if name != goingtools.CallerSession && !hasText(args[name]) {
-				return refusal("argument %q must name the target", name)
-			}
-		}
-	}
-	if _, named := args["comment"]; named && tool.Class == goingtools.Link {
-		return refusal("argument %q has no registered thread operation", "comment")
-	}
-	return nil
-}
-
-// Check the generated fields in declaration order, using their actual bounds.
-func objectProblem(fields []toolspec.ToolField, args map[string]any) string {
-	remaining := len(args)
-	for _, field := range fields {
-		value, exists := args[field.Name]
-		if !exists {
-			if field.Required {
-				return fmt.Sprintf("argument %q is required", field.Name)
-			}
-			continue
-		}
-		remaining--
-		if why := valueProblem(field, value); why != "" {
-			return fmt.Sprintf("argument %q %s", field.Name, why)
-		}
-	}
-	if remaining > 0 {
-		var unknown string
-		found := false
-		for name := range args {
-			if (!found || name < unknown) && !slices.ContainsFunc(fields, func(field toolspec.ToolField) bool { return field.Name == name }) {
-				unknown, found = name, true
-			}
-		}
-		return fmt.Sprintf("unknown argument %q", unknown)
-	}
-	return ""
-}
-
-func valueProblem(field toolspec.ToolField, value any) string {
-	if value == nil {
-		if field.Nullable {
-			return ""
-		}
-		return "must not be null"
-	}
-	var size float64
-	switch field.Kind {
-	case toolspec.ToolFieldString:
-		text, ok := value.(string)
-		if !ok {
-			return "must be a string"
-		}
-		if field.Min != nil || field.Max != nil {
-			units := 0
-			for _, r := range text {
-				units += utf16.RuneLen(r)
-			}
-			size = float64(units)
-		}
-	case toolspec.ToolFieldNumber:
-		number, ok := value.(json.Number)
-		if !ok {
-			return "must be a number"
-		}
-		var err error
-		if size, err = number.Float64(); err != nil {
-			return "is outside the numeric range"
-		}
-		if _, err := number.Int64(); err != nil {
-			return "must be an integer"
-		}
-	case toolspec.ToolFieldBoolean:
-		if _, ok := value.(bool); !ok {
-			return "must be true or false"
-		}
-	case toolspec.ToolFieldEnum:
-		if text, ok := value.(string); !ok || !slices.Contains(field.Values, text) {
-			return "must be one of " + strings.Join(field.Values, ", ")
-		}
-	case toolspec.ToolFieldArray:
-		items, ok := value.([]any)
-		if !ok || field.Item == nil {
-			return "must be an array of declared values"
-		}
-		size = float64(len(items))
-		for i, item := range items {
-			if why := valueProblem(*field.Item, item); why != "" {
-				return fmt.Sprintf("item %d %s", i, why)
-			}
-		}
-	case toolspec.ToolFieldObject:
-		object, ok := value.(map[string]any)
-		if !ok {
-			return "must be an object"
-		}
-		return objectProblem(field.Fields, object)
-	case toolspec.ToolFieldAny:
-		return ""
-	default:
-		return "has no supported argument type"
-	}
-	if field.Min != nil && size < *field.Min {
-		return fmt.Sprintf("must be at least %g", *field.Min)
-	}
-	if field.Max != nil && size > *field.Max {
-		return fmt.Sprintf("must be at most %g", *field.Max)
-	}
-	return ""
 }
 
 func hasText(value any) bool {
@@ -179,15 +34,4 @@ func issueRef(value any) (int, bool) {
 		return -1, true
 	}
 	return index, true
-}
-
-func checkIssueRefs(tool goingtools.Tool, args map[string]any) error {
-	for _, route := range tool.Routes {
-		for _, name := range route.Path {
-			if _, ref := issueRef(args[name]); ref {
-				return refusal("argument %q is the target and cannot name a new issue", name)
-			}
-		}
-	}
-	return nil
 }

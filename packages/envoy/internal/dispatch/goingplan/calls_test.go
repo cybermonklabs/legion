@@ -263,6 +263,44 @@ func TestAReviewOfCallRowsReadsOnlyWhatItSawBeforeItsTransaction(t *testing.T) {
 	}
 }
 
+func TestACallRowsUndoTakesItsBodyFromTheMemberOfTheAnswerItsRouteNames(t *testing.T) {
+	t.Parallel()
+	edits := goingapi.Operation{
+		Name: "POST /api/v2/artifacts/{id}/block-edits", Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/block-edits", Group: "artifacts",
+		Body: json.RawMessage(`{"type":"object","properties":{"version":{"type":"integer"},"edits":{"type":"array"}}}`),
+		Undo: goingapi.Undo{Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/block-edits", Answer: "undo"},
+	}
+	read := goingapi.Operation{Name: "GET /api/v2/artifacts/{id}", Method: http.MethodGet, Pattern: "/api/v2/artifacts/{id}", Group: "artifacts"}
+	catalogue, err := goingapi.New([]goingapi.Operation{edits, read}, nil, nil)
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	lookups := Lookups{Person: Holder{Kind: "user", ID: "alice@d.example"}, Catalogue: &catalogue,
+		Get: func(context.Context, string) (int, json.RawMessage, string, error) {
+			return http.StatusOK, json.RawMessage(`{}`), "", nil
+		}}
+	row := callRow(t, 0, `{"method":"POST","path":"/api/v2/artifacts/a1/block-edits","body":{"version":3,"edits":[{"block":"b1","markdown":"New words."}]}}`)
+	effect, err := CallEffect(lookups, row, http.StatusOK,
+		json.RawMessage(`{"version":{"number":4},"undo":{"version":4,"edits":[{"block":"b9","markdown":"Old words."}]}}`))
+	if err != nil || effect.Undo == nil {
+		t.Fatalf("the landing records %+v (%v), want the call that takes it back", effect, err)
+	}
+	body, _ := json.Marshal(effect.Undo.Body)
+	if effect.Undo.Method != http.MethodPost || effect.Undo.Path != "/api/v2/artifacts/a1/block-edits" || effect.Read != "/api/v2/artifacts/a1" ||
+		!SameValue(body, json.RawMessage(`{"version":4,"edits":[{"block":"b9","markdown":"Old words."}]}`)) {
+		t.Errorf("the undo is %+v read at %q, want the answer's undo sent back to the route", *effect.Undo, effect.Read)
+	}
+	for _, answer := range []string{`{"version":{"number":4}}`, `{"undo":null}`, `{"undo":"Old words."}`, `not json`} {
+		if _, err := CallEffect(lookups, row, http.StatusOK, json.RawMessage(answer)); err == nil {
+			t.Errorf("an answer %s with no undo object gave a landing with no error", answer)
+		}
+	}
+	if _, err := goingapi.New([]goingapi.Operation{{Name: edits.Name, Method: edits.Method, Pattern: edits.Pattern,
+		Undo: goingapi.Undo{Method: http.MethodPost, Pattern: edits.Pattern, Answer: "undo", Earlier: []string{"edits"}}}}, nil, nil); err == nil {
+		t.Error("an Undo that takes its body from the answer and also names earlier members was taken")
+	}
+}
+
 func TestAReviewEditsTheQueryValueOfACallRow(t *testing.T) {
 	t.Parallel()
 	row := Row{Tool: agentwire.ToolDispatch, Editable: []string{"include", "limit", "exact"},

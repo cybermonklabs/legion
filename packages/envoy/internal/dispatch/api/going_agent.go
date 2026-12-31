@@ -319,7 +319,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 				refusal := goingAgentRefusal(agentwire.CodeCallRefused, "saved evidence has no readable source")
 				return nil, a.finishRefusedClaim(ctx, run, refusal)
 			}
-			if goingWriteTool(tool) || goingDispatchWrite(tool, args) {
+			if goingDispatchWrite(tool, args) {
 				saved, err := a.savedGoingWrite(ctx, run.ID, step.Number)
 				if err != nil {
 					return nil, a.finishRefusedClaim(ctx, run, goingAgentRefusal(agentwire.CodeCallFailed, "the server could not check saved write evidence"))
