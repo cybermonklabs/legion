@@ -1,8 +1,8 @@
 package pmdoc
 
 import (
-	"math"
 	"slices"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -48,8 +48,9 @@ type PlacePart struct {
 // textblocks whose marked text contains the quote, and one for what is left on each side of such a group. Marked text
 // that does not contain the quote stands for the stretch of the document that is the quote, where the stretch holds it,
 // some of the stretch has no mark and no other such stretch holds all the marked text of this one.
-// A stretch takes no words of a textblock without the mark while other marked words, which are no copy of the ones it
-// holds, are left outside it, in the named block where that holds the stretch.
+// A stretch over several textblocks begins and ends in one that holds marked text of it. It takes no words of a textblock
+// without the mark between them while other marked words, which are no copy of the ones it holds, are left outside it, in
+// the named block where that holds the stretch.
 type PlaceFinder struct {
 	text   *QuoteFinder
 	marks  map[MarkRef][]MarkFound
@@ -323,26 +324,53 @@ func noQuoteShows(node *Node) bool {
 	return node.Type == "hr"
 }
 
-func (f *PlaceFinder) takesAnotherBlock(row PlaceRow, stretch clearStretch, parts, pieces []markedPart) bool {
-	inside := Range{To: math.MaxInt}
-	if blocks := f.blocksNamed(row.BlockID); len(blocks) > 0 {
-		inside = blocks[0].Content
-		if stretch.From < inside.From || inside.To < stretch.To {
-			return false
-		}
-	}
-	held := pieces[stretch.first : stretch.last+1]
-	left := func(piece markedPart) bool {
-		return overlap(piece.Range, inside) &&
-			!slices.ContainsFunc(held, func(own markedPart) bool { return own.text == piece.text })
-	}
-	if !slices.ContainsFunc(pieces[:stretch.first], left) && !slices.ContainsFunc(pieces[stretch.last+1:], left) {
+func (f *PlaceFinder) takesAnotherBlock(row PlaceRow, stretch clearStretch, parts, pieces []markedPart, texts pieceTexts) bool {
+	worded := f.wordedTextblocks()
+	from := sort.Search(len(worded), func(index int) bool { return worded[index].To > stretch.From })
+	to := sort.Search(len(worded), func(index int) bool { return worded[index].From >= stretch.To })
+	blocks := worded[from:to]
+	if len(blocks) < 2 {
 		return false
 	}
-	return slices.ContainsFunc(f.wordedTextblocks(), func(block Range) bool {
-		return overlap(block, stretch.Range) &&
-			!slices.ContainsFunc(parts, func(part markedPart) bool { return overlap(part.Range, block) })
-	})
+	last := len(blocks) - 1
+	if !overlap(blocks[0], pieces[stretch.first].Range) || !overlap(blocks[last], pieces[stretch.last].Range) {
+		return true
+	}
+	if named := f.blocksNamed(row.BlockID); len(named) > 0 && (stretch.From < named[0].Content.From || named[0].Content.To < stretch.To) {
+		return false
+	}
+	return slices.ContainsFunc(blocks[1:last], func(block Range) bool {
+		at := sort.Search(len(parts), func(index int) bool { return parts[index].To > block.From })
+		return at == len(parts) || parts[at].From >= block.To
+	}) && texts.holdOthersThan(pieces[stretch.first:stretch.last+1])
+}
+
+type pieceTexts struct {
+	times  map[string]int
+	pieces int
+}
+
+func (f *PlaceFinder) textsOf(row PlaceRow, pieces []markedPart) pieceTexts {
+	texts := pieceTexts{times: map[string]int{}}
+	named := f.blocksNamed(row.BlockID)
+	for _, piece := range pieces {
+		if len(named) == 0 || overlap(piece.Range, named[0].Content) {
+			texts.times[piece.text]++
+			texts.pieces++
+		}
+	}
+	return texts
+}
+
+func (t pieceTexts) holdOthersThan(held []markedPart) bool {
+	others, seen := t.pieces, map[string]bool{}
+	for _, piece := range held {
+		if !seen[piece.text] {
+			seen[piece.text] = true
+			others -= t.times[piece.text]
+		}
+	}
+	return others > 0
 }
 
 type markedPart struct {
@@ -402,8 +430,9 @@ func (f *PlaceFinder) places(row PlaceRow, runs []MarkFound, parts []markedPart)
 	if err != nil {
 		return nil, err
 	}
+	texts := f.textsOf(row, pieces)
 	for _, stretch := range stretches {
-		if f.crossesCells(stretch.Range) || f.takesAnotherBlock(row, stretch, parts, pieces) {
+		if f.crossesCells(stretch.Range) || f.takesAnotherBlock(row, stretch, parts, pieces, texts) {
 			continue
 		}
 		run := runs[pieces[stretch.first].run]

@@ -126,6 +126,63 @@ func TestAnAcceptTakesTheWholePhraseWhicheverWordLostTheMark(t *testing.T) {
 	}
 }
 
+func TestNoWordsOfTheNextParagraphAreTheComments(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	const text = "Intro.\n\nA blue sky\n\nskyline report.\n\nTail.\n"
+	for _, kind := range []struct {
+		onePlaceKind
+		left string
+	}{
+		{onePlaceReplace, "Intro. | A green | skyline report. | Tail."},
+		{onePlaceDelete, "Intro. | A  | skyline report. | Tail."},
+	} {
+		for _, settled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, settled before the accept %t", kind.name, settled), func(t *testing.T) {
+				d := newOnePlaceDocument(t, service, text, "blue sky", kind.onePlaceKind)
+				d.peerEdits(t, deleteWords(1, " sky"))
+				if settled {
+					d.settle(t)
+				}
+				if err := d.accept(bob); err != nil {
+					t.Fatalf("accept %s: %v", kind.name, err)
+				}
+				d.requireDrawnUntilSettled(t, "after the accept", kind.left)
+			})
+		}
+	}
+	t.Run("comments and asks", func(t *testing.T) {
+		d := newOnePlaceDocument(t, service, text, "blue sky", onePlaceOpenComment, onePlaceOpenAsk)
+		d.run(t, []onePlaceStep{{[]onePlaceEdit{deleteWords(1, " sky")},
+			onePlaceWant{drawn: "Intro. | A [blue] | skyline report. | Tail.", quote: "blue"}}})
+	})
+}
+
+func TestACopyBetweenTheHalvesOfASplitParagraphIsNotTheComments(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	const text = "Intro.\n\nA blue sky end.\n\nTail.\n"
+	for _, row := range []struct{ name, copy string }{
+		{"the second half", " sky end."},
+		{"the first half", "A blue"},
+	} {
+		split := []onePlaceEdit{splitBlock(1, "A blue"), writeParagraph(2, row.copy)}
+		t.Run(row.name+", comments and asks", func(t *testing.T) {
+			d := newOnePlaceDocument(t, service, text, "blue sky", onePlaceOpenComment, onePlaceOpenAsk)
+			d.run(t, []onePlaceStep{{split, onePlaceWant{drawn: "Intro. | A [blue] | " + row.copy + " |  sky end. | Tail.", quote: "blue"}}})
+		})
+		t.Run(row.name+", a suggestion to replace", func(t *testing.T) {
+			d := newOnePlaceDocument(t, service, text, "blue sky", onePlaceReplace)
+			d.peerEdits(t, split...)
+			if err := d.accept(model.Actor{Kind: "user", ID: "bob"}); err != nil {
+				t.Fatalf("accept the replace: %v", err)
+			}
+			d.requireDrawnUntilSettled(t, "after the accept", "Intro. | A green | "+row.copy+" |  sky end. | Tail.")
+		})
+	}
+}
+
 func TestAnAcceptAfterASettlementTakesTheWordThatLostTheMark(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
