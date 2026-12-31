@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -47,6 +48,8 @@ type Settings struct {
 	DispatchURL string
 	Title       string
 	Dir         string
+	// Role is the one that Legion gave this agent. Empty: the agent can take one itself.
+	Role string
 	// StateDir keeps what must outlive the program. Empty keeps nothing.
 	StateDir string
 	Version  string
@@ -56,6 +59,10 @@ type Settings struct {
 	Resumed bool
 	Log     *slog.Logger
 }
+
+// firstTurnWait is how long the role from Legion waits for the agent's first turn. A message that was kept for
+// the role would else take that turn, before the agent's task.
+const firstTurnWait = 30 * time.Second
 
 // Main is Run, and answers the program's status. Status 0 tells the launcher that everything is given
 // back (legionacp.ResumedVariable), so the end of the agent's session has another one.
@@ -74,6 +81,14 @@ func Main(ctx context.Context, s Settings) int {
 
 // Run joins the agent and carries its messages until the agent's session or ctx ends.
 func Run(ctx context.Context, s Settings) error {
+	if s.Role != "" {
+		// The listener lists a role by this key.
+		name, err := contracts.RoleClaimOf(s.Role)
+		if err != nil {
+			return fmt.Errorf("the role %q from Legion: %w", s.Role, err)
+		}
+		s.Role = name.Key
+	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	conversation := NewConversation(func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -107,10 +122,6 @@ func Run(ctx context.Context, s Settings) error {
 	if l.asked, err = readAsked(s.askedFile()); err != nil {
 		s.Log.Error("what the agent asked of Envoy earlier cannot be read", "error", err)
 	}
-	if s.Resumed {
-		// This program gave the role back itself, so it claims it at the first look.
-		l.given, l.missing = l.asked.Given, time.Now().Add(-givenBack)
-	}
 	if l.asked.Instance == "" {
 		l.asked.Instance = id.New()
 		if err := l.asked.save(s.askedFile()); err != nil {
@@ -140,6 +151,16 @@ func Run(ctx context.Context, s Settings) error {
 		l.say(one)
 	}
 	go l.mail.Run(ctx)
+	if s.Role != "" && !s.Resumed {
+		l.early.Store(true)
+		go func() {
+			first, stop := context.WithTimeout(ctx, firstTurnWait)
+			defer stop()
+			_ = conversation.FirstTurn(first)
+			l.early.Store(false)
+			l.again()
+		}()
+	}
 	go l.keepRegistered(ctx)
 	agent.link = l
 	close(agent.joined)
@@ -181,16 +202,14 @@ type link struct {
 	put     func(Message, func(refused string))
 	changed chan struct{}
 
+	// early: the agent's first turn has not begun, and the role from Legion waits for it.
+	early atomic.Bool
+
 	// changing is held for one registration or change at a time, mu for the fields.
 	changing sync.Mutex
-	// given is the role from Legion. It is on the disk only while it is given back: at each other start of
-	// this program, whoever claimed the role starts again too, and must find it free.
-	given claimed
-	// missing is since when nobody has that role.
-	missing time.Time
-	mu      sync.Mutex
-	asked   asked
-	trouble error
+	mu       sync.Mutex
+	asked    asked
+	trouble  error
 }
 
 func (l *link) connection(up bool, err error) {
@@ -245,13 +264,10 @@ func (l *link) register(ctx context.Context) error {
 		return err
 	}
 	// Without an answer about a role, the session is registered all the same: it can send and receive.
-	if err := l.keepRoles(ctx, own); err != nil {
+	if err := l.keepRole(ctx, own); err != nil {
 		return fmt.Errorf("the session's role: %w", err)
 	}
-	if own.Given == (claimed{}) {
-		return nil
-	}
-	return l.change(func(a *asked) { a.Given = claimed{} })
+	return nil
 }
 
 // registerAsked registers for a request of the agent. The next pass comes at once: it tries again after a

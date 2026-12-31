@@ -2,6 +2,7 @@ package beside
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -19,18 +20,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
 )
-
-const (
-	legionsRole = "infra-lead"
-	plugin      = "plugin-1"
-)
-
-// pluginClaims is how the agent's plugin takes Legion's role: from no other process.
-func (p *pod) pluginClaims(t *testing.T, process string) {
-	t.Helper()
-	status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: hubSession, Role: legionsRole, Soft: true, ClientInstanceID: process})
-	require.Equal(t, http.StatusOK, status, "%s", answer)
-}
 
 // sendBoth sends one message to the session and one to the role.
 func (p *pod) sendBoth(t *testing.T, role string) {
@@ -50,37 +39,27 @@ func (p *pod) leaves(t *testing.T) int {
 	return p.program.Cmd.ProcessState.ExitCode()
 }
 
-func (p *pod) saved(t *testing.T) asked {
-	t.Helper()
-	a, err := readAsked(Settings{StateDir: p.state}.askedFile())
-	require.NoError(t, err)
-	return a
-}
-
 func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 	t.Parallel()
-	for _, own := range []bool{false, true} {
-		name, role := "Legion's role", legionsRole
-		if own {
-			name, role = "a role of the agent", "lead"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, given := range []bool{false, true} {
+		t.Run(fmt.Sprintf("from Legion=%t", given), func(t *testing.T) {
 			t.Parallel()
+			role, legions := "lead", ""
+			if given {
+				role, legions = legionsRole, legionsRole
+			}
 			server := listenerservertest.Start(t, listenerservertest.WithRetryWindow(time.Second))
-			p := newPodAt(t, server, server.URL, http.NotFoundHandler(), func(*hub) {})
+			p := newPodAt(t, server, server.URL, legions, http.NotFoundHandler(), (*hub).begin)
 			testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
-			p.begin()
 			wakes, err := testnats.Connect(t, server.NATSURL()).SubscribeSync(bus.LegionWakeTopic)
 			require.NoError(t, err)
 			var said map[string]any
 			require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
-			if own {
+			if !given {
 				require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": role}, &said))
-			} else {
-				p.pluginClaims(t, plugin)
 			}
-			holder := p.holder(t, role)
-			require.Equal(t, hubSession, holder.Holder)
+			p.awaitRole(t, role)
+			before := p.holder(t, role).ClientInstanceID
 
 			require.Zero(t, p.leaves(t), "%s", p.program.Output.String())
 			require.Empty(t, p.registered(t).SessionID)
@@ -105,12 +84,11 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 			p.resumed = true
 			began := time.Now()
 			p.startProgram(t)
-			testwait.Eventually(t, "the agent to have its role again", func() bool { return p.holder(t, role).Holder == hubSession })
+			p.awaitRole(t, role)
 			require.Less(t, time.Since(began), 20*time.Second, "the role came only with a second look")
-			require.Equal(t, holder.ClientInstanceID, p.holder(t, role).ClientInstanceID)
+			require.Equal(t, before, p.holder(t, role).ClientInstanceID)
 			p.awaitWaiting(t, 2)
 			require.Contains(t, p.described(t).Topics, followed{team, "both"})
-			testwait.Eventually(t, "nothing to be given back any more", func() bool { return p.saved(t).Given == claimed{} })
 		})
 	}
 }
@@ -118,8 +96,7 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 // A launcher that asked for a give-back in that moment must not take this end for one.
 func TestTheEndOfTheSessionIsNoGiveBack(t *testing.T) {
 	t.Parallel()
-	p := startPod(t, http.NotFoundHandler())
-	p.pluginClaims(t, plugin)
+	p := startLegionsPod(t)
 	p.sayEnded()
 	p.stop()
 	p.program.WaitExit(t, "the end of the session")
@@ -128,32 +105,11 @@ func TestTheEndOfTheSessionIsNoGiveBack(t *testing.T) {
 	require.Equal(t, hubSession, p.holder(t, legionsRole).Holder)
 }
 
-// The plugin starts again too then, and would wait minutes for a role that the program claimed before it.
-func TestAStartOfTheWholeAgentLeavesLegionsRoleToThePlugin(t *testing.T) {
-	t.Parallel()
-	p := startPod(t, http.NotFoundHandler())
-	p.pluginClaims(t, plugin)
-	require.Zero(t, p.leaves(t), "%s", p.program.Output.String())
-	require.Equal(t, claimed{legionsRole, plugin}, p.saved(t).Given)
-	p.startProgram(t)
-	testwait.Eventually(t, "the first look at the roles", func() bool { return p.saved(t).Given == claimed{} })
-	require.Empty(t, p.holder(t, legionsRole).Holder)
-	p.pluginClaims(t, "plugin-2")
-}
-
 // Legion does not suspend the agent then: the launcher starts the program again.
 func TestAnEndWithoutAnAnswerOfEnvoyLosesNothing(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		away  func(r *http.Request) bool
-		hangs bool
-	}{
-		{"Envoy hangs", func(*http.Request) bool { return true }, true},
-		{"Envoy hangs when the role is back", func(r *http.Request) bool { return r.Method == http.MethodDelete }, true},
-		{"Envoy refuses", func(*http.Request) bool { return true }, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
+	for _, hangs := range []bool{true, false} {
+		t.Run(fmt.Sprintf("Envoy hangs=%t", hangs), func(t *testing.T) {
 			t.Parallel()
 			server := listenerservertest.Start(t)
 			target, err := url.Parse(server.URL)
@@ -162,24 +118,23 @@ func TestAnEndWithoutAnAnswerOfEnvoyLosesNothing(t *testing.T) {
 			var away atomic.Bool
 			met := make(chan struct{}, 100)
 			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if !away.Load() || !row.away(r) {
+				if !away.Load() {
 					proxy.ServeHTTP(w, r)
 					return
 				}
 				met <- struct{}{}
-				if row.hangs {
+				if hangs {
 					<-r.Context().Done()
 				}
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}))
 			t.Cleanup(front.Close)
-			p := newPodAt(t, server, front.URL, http.NotFoundHandler(), func(*hub) {})
-			testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
-			p.begin()
-			p.pluginClaims(t, plugin)
+			p := newPodAt(t, server, front.URL, legionsRole, http.NotFoundHandler(), (*hub).begin)
+			p.awaitRole(t, legionsRole)
+			before := p.holder(t, legionsRole).ClientInstanceID
 
 			away.Store(true)
-			if row.hangs {
+			if hangs {
 				p.program.Terminate(t)
 				testwait.Receive(t, "the program to ask Envoy", met)
 				// The launcher's limit.
@@ -193,8 +148,8 @@ func TestAnEndWithoutAnAnswerOfEnvoyLosesNothing(t *testing.T) {
 			p.resumed = true
 			p.startProgram(t)
 			p.awaitWaiting(t, 2)
-			testwait.Eventually(t, "the agent to have its role", func() bool { return p.holder(t, legionsRole).Holder == hubSession })
-			require.Equal(t, plugin, p.holder(t, legionsRole).ClientInstanceID)
+			p.awaitRole(t, legionsRole)
+			require.Equal(t, before, p.holder(t, legionsRole).ClientInstanceID)
 			require.False(t, strings.Contains(p.program.Output.String(), "no longer has the role"))
 		})
 	}

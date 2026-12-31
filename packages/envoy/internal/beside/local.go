@@ -182,16 +182,13 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 		Session: l.session, Title: l.Title, MachineID: listed.MachineID, Dir: l.Dir,
 		Connected: trouble == "" && l.hub.IsConnected(), Topics: []followed{}, Refused: append([]TopicRefusal{}, l.asked.Refused...), RegistrationError: trouble,
 	}
-	own := l.asked.Role
-	switch given := l.asked.given(listed.Roles); {
-	case own != "" && (unsure != nil || slices.Contains(listed.Roles, own)):
+	if own := l.roleOf(l.asked); own != "" && !l.asked.Lost {
 		answer.Role = own
-	case len(given) > 0:
-		answer.Role = given[0]
-	}
-	if own != "" && answer.Role != own {
-		// Another agent took it. The registration finds that out and tells the agent.
-		l.again()
+		if unsure == nil && !slices.Contains(listed.Roles, own) {
+			answer.Role = ""
+			// Another agent took it. The registration finds that out and tells the agent.
+			l.again()
+		}
 	}
 	following := forms(l.asked.Topics)
 	for _, topic := range listed.Topics {
@@ -336,9 +333,8 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 	role := name.Key
 	l.changing.Lock()
 	defer l.changing.Unlock()
-	listed, err := l.listed(ctx)
-	if err != nil {
-		return nil, &fault{http.StatusServiceUnavailable, "not_connected", "Envoy does not answer: " + err.Error()}
+	if l.Role != "" && role != l.Role {
+		return nil, &fault{http.StatusConflict, "role_fixed", "Legion gave this agent the role " + l.Role + ", and it stays"}
 	}
 	taken := struct {
 		Role     string   `json:"role"`
@@ -346,14 +342,8 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 		Warnings []string `json:"warnings"`
 	}{Role: role, Warnings: []string{}}
 	was := l.wants()
-	switch given := was.given(listed.Roles); {
-	case slices.Contains(given, role):
-		return taken, nil
-	case len(given) > 0:
-		return nil, &fault{http.StatusConflict, "role_fixed", "Legion gave this agent the role " + given[0] + ", and it stays"}
-	}
 	topic := []string{contracts.RoleTopicPrefix + role}
-	if role != was.Role {
+	if role != l.roleOf(was) {
 		// The listener may give the role without this program hearing or saving that. Then it goes back.
 		if err := l.change(func(a *asked) { a.Leaving = append(without(a.Leaving, topic), topic...) }); err != nil {
 			return nil, err
@@ -362,7 +352,7 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 	answer, err := l.claim(ctx, listenerwire.RoleSetRequest{Role: asking, ClientInstanceID: was.Instance})
 	if err == nil {
 		err = l.change(func(a *asked) {
-			a.Role, a.Session, a.Leaving = role, l.session, without(a.Leaving, topic)
+			a.Role, a.Session, a.Lost, a.Leaving = role, l.session, false, without(a.Leaving, topic)
 			if was.Role != "" && was.Role != role {
 				a.Leaving = append(a.Leaving, contracts.RoleTopicPrefix+was.Role)
 			}
