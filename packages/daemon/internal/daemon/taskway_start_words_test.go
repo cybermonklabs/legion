@@ -492,12 +492,13 @@ func TestTheEndOfAStartThatTellsOfTheDesignWaitsForAPassBeforeItsFirstRow(t *tes
 				r.takeTheImplementersTask()
 				r.startTheImplementersProcess()
 				r.changeTheDesign()
-				row := claimedRow(t, r.runner, r.architectStart(tc.start(r)))
+				start := tc.start(r)
+				row := claimedRow(t, r.runner, r.architectStart(start))
 				ended := r.runner.execute(r.ctx, row)
 				testwait.Returns(t, "the architect's machine's decisions in flight to end", r.architect().Wait)
 				var finished *finishedWith
-				if !errors.As(ended, &finished) || finished.told == nil || record.NamesKept(row) != (len(tc.passes) > 1) {
-					t.Fatalf("UNKNOWN: the start ended with %v and names kept decisions: %t, want one that tells of the design", ended, record.NamesKept(row))
+				if !errors.As(ended, &finished) || finished.told == nil || (start.Kept != nil) != (len(tc.passes) > 1) {
+					t.Fatalf("UNKNOWN: the start ended with %v and names kept decisions: %t, want one that tells of the design", ended, start.Kept != nil)
 				}
 				if err := duringAPass(t, r.pool, longPasses[held], func() error {
 					r.runner.settle(r.ctx, row, ended)
