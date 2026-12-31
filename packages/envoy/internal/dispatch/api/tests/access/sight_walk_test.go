@@ -43,7 +43,8 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
-	"GET /api/v2/merge-bot/first-readiness":                    "the walk's server does not record merge bot readiness for pull requests",
+	"GET /api/v2/merge-bot/first-readiness": "the walk's server does not record merge bot readiness for pull requests; " +
+		"TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory holds it",
 	"GET /api/v2/merge-bot/groups": "the merge bot's queue of pull requests, which the walk's server does not record; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/shadow": "the merge bot's shadow queue of pull requests, which the walk's server does not record; " +

@@ -168,7 +168,11 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 		t.Fatalf("record carried group: %t %v", recorded, err)
 	}
 	stagingID := uuid.Must(uuid.NewV7())
-	members, err := json.Marshal(floor.Members)
+	members, err := json.Marshal([]stagingDayMemberRow{{
+		Number: floor.Members[0].Number,
+		Head:   floor.Members[0].Head,
+		Rank:   stagingDayRankRow{Known: true, HasIssue: true, IssueKey: "PUB-1", Project: "PUB", BoardRank: "public-rank"},
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}

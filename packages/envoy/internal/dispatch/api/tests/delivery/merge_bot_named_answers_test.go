@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -22,9 +23,9 @@ import (
 func TestThePullRequestsThatAMergeBotTextNamesChangeNoAnswerAndNoNotice(t *testing.T) {
 	t.Parallel()
 	const repo, line, departure = "acme/widgets", "#10 waits for #9.", "#9 waits for #10."
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	bot := mergebotstore.New(database.Pool)
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(day.AddDate(0, 0, 1))})
+	bot := mergebotstore.New(database.Pool)
 	passAt := day.Add(time.Hour)
 	members := []mergebot.Member{{Number: 9, Head: "head-nine"}}
 	recorded, err := bot.RecordGroup(t.Context(), mergebot.Group{
