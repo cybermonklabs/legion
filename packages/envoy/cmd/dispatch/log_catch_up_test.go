@@ -13,9 +13,11 @@ import (
 
 var logCatchUps atomic.Int64
 
+const devSignInHost = "127.0.0.1"
+
 func (p *dispatchProcess) awaitLinesQueuedSoFar(t *testing.T) {
 	t.Helper()
-	p.awaitLinesQueuedSoFarAt(t, "")
+	p.awaitLinesQueuedSoFarAt(t, devSignInHost)
 }
 
 func (p *dispatchProcess) awaitLinesQueuedSoFarAt(t *testing.T, host string) {

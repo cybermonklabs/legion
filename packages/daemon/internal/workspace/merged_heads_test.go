@@ -277,8 +277,10 @@ func TestAReadGivenEachTasksMergedHeadCountsOnlyTheUnmergedTask(t *testing.T) {
 func TestAReadRefusesAMergedHeadThatIsNoCommitIDBeforeAnyCommand(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("a", 40)
+	head64 := strings.Repeat("b", 64)
+	bads := []string{"", "main", "all()", head[:39], head + "a", strings.ToUpper(head), head64[:63], head64 + "a", strings.ToUpper(head64), head[:38] + ")|", head[:20] + " " + head[:19]}
 	for _, read := range mergedReads {
-		for _, bad := range []string{"", "main", "all()", head[:39], head + "a", strings.ToUpper(head), head[:38] + ")|", head[:20] + " " + head[:19]} {
+		for _, bad := range bads {
 			ran := 0
 			_, _, _, err := read.read(func(...string) (string, error) {
 				ran++
@@ -288,5 +290,47 @@ func TestAReadRefusesAMergedHeadThatIsNoCommitIDBeforeAnyCommand(t *testing.T) {
 				t.Errorf("%s given the merged head %q: %v after %d commands, want it refused by name before any", read.name, bad, err, ran)
 			}
 		}
+	}
+	for _, bad := range bads {
+		ran := 0
+		_, _, err := ReadReleaseWork(func(...string) (string, error) {
+			ran++
+			return "", nil
+		}, "jj", "/legion/workspaces/acme/widgets/widgets-42", "", []string{head64, bad})
+		if err == nil || !strings.Contains(err.Error(), `"`+bad+`" is not a commit id`) || ran != 0 {
+			t.Errorf("ReadReleaseWork given the merged head %q: %v after %d commands, want it refused by name before any", bad, err, ran)
+		}
+	}
+}
+
+func TestMergedHeadsOfAnotherFormatNeverReachGitTraversal(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			f := newMergedFixture(t, origin.runner(), "")
+			runSetup(t, f.issue.Dir, "jj", "commit", "-m", "local work")
+			local := commitOf(t, f.issue.Dir, "@-")
+			width := 64
+			if format == "sha256" {
+				width = 40
+			}
+			foreign := strings.Repeat("f", width)
+			var traversals int
+			read := func(args ...string) (string, error) {
+				if args[0] == "git" && slices.Contains(args, "rev-list") {
+					traversals++
+					if slices.Contains(args, foreign) {
+						t.Errorf("another format's merged head reached Git traversal: %q", args)
+					}
+				}
+				return RunCommand(t.Context(), procgroup.NoReaper, testTimeout, time.Now(), setupEnvironment(), f.issue.Dir, nil, args)
+			}
+			_, changed, work, err := ReadWork(read, "jj", f.issue.Dir, t.TempDir(), []string{foreign})
+			if err != nil || changed || !slices.Contains(work, local) || traversals == 0 {
+				t.Fatalf("read = changed %t, work %q, %v after %d traversals; want local work %s", changed, work, err, traversals, local)
+			}
+		})
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,6 +20,7 @@ import (
 type CIWindow struct {
 	Repos        []string
 	VerdictAppID string
+	ReadClock    func() time.Time
 	Projections  *ProjectionTimer
 }
 
@@ -65,6 +67,11 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
 	if err != nil || !record.Known {
 		return err
 	}
+	readClock := w.ReadClock
+	if readClock == nil {
+		readClock = time.Now
+	}
+	ctx = withWindowReadAt(ctx, readClock())
 	var errs []error
 	for _, number := range numbers {
 		if _, err := recordWindowObservation(ctx, pool, repo, number, sha, view, nil); err != nil {

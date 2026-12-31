@@ -310,7 +310,7 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.readRetained(ctx, repo, nil, &windowPassCost{}); err != nil {
+		if err := r.readRetained(ctx, repo, nil, &windowPassCost{}, nil); err != nil {
 			t.Fatal(err)
 		}
 		fake.mu.Lock()

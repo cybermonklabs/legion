@@ -3,6 +3,7 @@ title: Dispatch agents
 parent: dispatch-server
 depends_on:
   contracts: build
+  dispatch-api: build
   dispatch-asks: build
   dispatch-asks-rows: build
   dispatch-identity: build
@@ -23,6 +24,7 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/agents_conditions.go
   - packages/envoy/cmd/dispatch/settings_pod_view.go
   - packages/envoy/cmd/dispatch/settings_pod_view_test.go
+  - packages/envoy/cmd/dispatch/boot_config_agents.go
   - packages/envoy/internal/dispatch/api/deps_agents.go
   - packages/envoy/internal/dispatch/api/core/deps_agents.go
   - packages/envoy/internal/dispatch/api/server_agents_state.go

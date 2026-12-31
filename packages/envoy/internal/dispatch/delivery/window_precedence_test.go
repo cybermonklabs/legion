@@ -103,8 +103,8 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 	h.Dequeue(1)
 	h.ReadGitHub(1)
 	unsettle("dequeued")
-	if run := posted("dequeued, its decision unread", one); run.Conclusion != "failure" || run.Title != "Not judged: GitHub's review decision for #1" {
-		t.Fatalf("#1's run out of the queue with its decision unread = %+v, want failure naming GitHub's review decision", run)
+	if run := posted("dequeued, its decision unread", one); run.Conclusion != "action_required" || run.Title != "Not judged: #1 waits for GitHub's review decision for it" {
+		t.Fatalf("#1's run out of the queue with its decision unread = %+v, want action_required naming GitHub's review decision", run)
 	}
 
 	h.Clock.Advance(mergewindow.GitHubReadBound + time.Second)

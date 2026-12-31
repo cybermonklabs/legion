@@ -585,6 +585,60 @@ func TestTheFirstReadinessReadCoversARepositoryBesideAnUnansweredPullRequest(t *
 	}
 }
 
+// TestTheFirstReadinessReadLeavesAnUnansweredPullRequestsOlderObservationUnread: an earlier read
+// left #7 with an observation that reads it ready, at the head and the base it still has. The first
+// read that lists every open pull request leaves #7 out of GitHub's answer and records the
+// repository's coverage. #7 is then unread on its own, as no read of this coverage answered it, and
+// #8, which the read answered, is judged ready.
+//
+// Fails where the first coverage keeps the observation of a pull request the read did not answer:
+// the window reads #7 ready from the earlier read.
+func TestTheFirstReadinessReadLeavesAnUnansweredPullRequestsOlderObservationUnread(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	sibling := readinessTestPull("MERGEABLE", "base")
+	sibling["number"], sibling["headRefOid"], sibling["headRefName"] = 8, "head-8", "branch-8"
+	sibling["potentialMergeCommit"] = map[string]any{"oid": "merge-8", "statusCheckRollup": nil,
+		"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": "head-8"}}}}
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base"), sibling}
+	fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+	primeReadiness(t, r)
+	verdicts := func() (string, map[int]mergewindow.Readiness) {
+		t.Helper()
+		s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[int]mergewindow.Readiness{}
+		for _, p := range s.PullRequests {
+			got[p.Number] = mergewindow.GitHubAdmission(p, s.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
+		}
+		return s.Unread, got
+	}
+	if unread, got := verdicts(); unread != "" || !got[7].Ready || !got[8].Ready {
+		t.Fatalf("control: after a complete read the window is unread %q with verdicts %+v; want #7 and #8 ready", unread, got)
+	}
+	clearReadinessCoverage(t, r)
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("the read without #7 ended with %v, want it incomplete", err)
+	}
+	if got := readinessCoverage(t, r); got == nil {
+		t.Fatal("the first read that listed every open pull request recorded no coverage")
+	}
+	unread, got := verdicts()
+	if unread != "" || !got[8].Ready {
+		t.Errorf("after the first read the window is unread %q and #8 is %+v; want the window read and #8 ready", unread, got[8])
+	}
+	if seven, ok := got[7]; !ok || seven.Ready || seven.Unread == "" {
+		t.Errorf("after the first read left #7 out, #7 is %+v (in the window: %t); want it unread on its own, not ready from the earlier read", seven, ok)
+	}
+}
+
 // TestTheReadinessReadAtStartEndsOnceEveryRepositoryIsCovered: an incomplete read at start, where
 // each readiness repository already holds coverage, hands over to the sweep's schedule and its
 // lease instead of reading every repository again: a pull request GitHub leaves out of each answer

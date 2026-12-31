@@ -13,14 +13,14 @@ import (
 func TestWindowIssueFromExternalLink(t *testing.T) {
 	t.Parallel()
 	const (
-		q, p        = "head-20", "head-30"
-		qURL        = "https://github.com/acme/widgets/pull/20"
-		pending     = "failure Not judged: the Dispatch issue of #20"
-		peerPending = "failure Not judged: whether #20 holds it; the Dispatch issue of #20"
+		q, p     = "head-20", "head-30"
+		qURL     = "https://github.com/acme/widgets/pull/20"
+		qPending = "action_required Not judged: #20 waits for its Dispatch issue"
+		pPending = "action_required Not judged: #30 waits for whether #20 holds it; the Dispatch issue of #20"
 	)
 	qFirst := map[string]string{q: windowFree(20), p: "failure Held by #20"}
 	pFirst := map[string]string{q: "failure Held by #30", p: windowFree(30)}
-	notJudged := map[string]string{q: pending, p: peerPending}
+	notJudged := map[string]string{q: qPending, p: pPending}
 	type link struct{ issue, url string }
 	for _, row := range []struct {
 		name       string
@@ -245,7 +245,7 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 		t.Fatal(err)
 	}
 	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited, LastEditedAt: &edited, Draft: true}
-	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
+	if _, err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
 		t.Fatal(err)
 	}
 	check(true, "")
@@ -255,7 +255,7 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 	fake.mu.Lock()
 	fake.restRefused = true
 	fake.mu.Unlock()
-	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
+	if _, err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
 		t.Fatal(err)
 	}
 	check(false, "")
@@ -302,7 +302,7 @@ func TestMergeBotSnapshotKeepsAClaimAnEventPublishedDuringAFailedRead(t *testing
 		t.Fatal(err)
 	}
 	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited, LastEditedAt: &edited}
-	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
+	if _, err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
 		t.Fatal(err)
 	}
 	s, err := a.LoadEveryWindowSnapshot(ctx, r.pool, repo, windowSnapshotNow(t, ctx, r.pool))

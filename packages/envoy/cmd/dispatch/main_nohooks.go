@@ -26,6 +26,8 @@ func applyStagedSetting(bootConfig) {}
 
 func applyCoverageSettings(bootConfig) {}
 
+func openAPIAtBoot(bootConfig) bool { return true }
+
 func documentTestHooks(bootConfig, *docs.Deps) {}
 
 func appTestHooks(bootConfig, *routes.AppContextOptions) {}
@@ -37,8 +39,6 @@ func recordRequestStarts(handler http.Handler) http.Handler { return handler }
 func repairTestHooks(*core.Deps) {}
 
 func logOutsideTurns() {}
-
-func logDeferredIndexBuildDone() {}
 
 func applyMigrateRetryBudget(*store.Store, bootConfig) {}
 

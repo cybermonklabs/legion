@@ -26,6 +26,7 @@ type DrivenStatement struct {
 	Sql      string
 	Writes   []string
 	Readable bool
+	parsed   bool
 	Marked   bool
 	oracle   bool
 }
@@ -40,11 +41,13 @@ type PoolStatements struct {
 	CheckGaps  bool
 }
 
+// Record keeps the statement's text alone. Its writes are read when a window or an audit reads the
+// statement (Since): most statements of a case no window reads, and reading every statement's
+// writes as it ran cost a stored-text walk half its CPU (INFRA-9347).
 func (p *PoolStatements) Record(ctx context.Context, sql string) {
-	writes, readable := DriveWritesOf(sql)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.statements = append(p.statements, DrivenStatement{Sql: sql, Writes: writes, Readable: readable, Marked: ctx.Value(CountedRead{}) != nil, oracle: ctx.Value(WritingOracle{}) != nil})
+	p.statements = append(p.statements, DrivenStatement{Sql: sql, Marked: ctx.Value(CountedRead{}) != nil, oracle: ctx.Value(WritingOracle{}) != nil})
 }
 
 func (p *PoolStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -80,6 +83,12 @@ func (p *PoolStatements) Count() int {
 func (p *PoolStatements) Since(from int) []DrivenStatement {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	for at := from; at < len(p.statements); at++ {
+		if statement := &p.statements[at]; !statement.parsed {
+			statement.Writes, statement.Readable = DriveWritesOf(statement.Sql)
+			statement.parsed = true
+		}
+	}
 	return slices.Clone(p.statements[from:])
 }
 
@@ -157,18 +166,29 @@ var (
 		`\b.*\bwhere\b.*\brefresh_claimant\s*=\s*\$\d+::uuid)`)
 )
 
+// driveStatementWrites holds DriveWritesOf's answer for each statement text it has read, as
+// writesOfStatements does for WritesOf: the traced pool records every statement of every
+// request, and the same texts come again and again.
+var driveStatementWrites sync.Map
+
 func DriveWritesOf(statement string) ([]string, bool) {
-	read := driveUpdateColumn.ReplaceAllStringFunc(statement, func(column string) string {
-		return updateWord.ReplaceAllString(column, "update_column")
-	})
-	return WritesOf(read)
+	known, ok := driveStatementWrites.Load(statement)
+	if !ok {
+		read := driveUpdateColumn.ReplaceAllStringFunc(statement, func(column string) string {
+			return updateWord.ReplaceAllString(column, "update_column")
+		})
+		writes, readable := WritesOf(read)
+		known, _ = driveStatementWrites.LoadOrStore(statement, statementWrites{writes: writes, readable: readable})
+	}
+	answer := known.(statementWrites)
+	return slices.Clone(answer.writes), answer.readable
 }
 
 var continuedIssueLists = []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"}
 
 func ReadMayWrite(row, verb, table, statement string) bool {
 	switch table {
-	case "dpop_proofs", "session_owners", "text_trees", "route_roster", "event_horizon", "search_records":
+	case "dpop_proofs", "session_owners", "agent_sessions", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
 	case "agent_tokens", "agent_read_tokens":
 		return verb == "update" && LastUsedUpdate.MatchString(statement)

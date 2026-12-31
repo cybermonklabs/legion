@@ -18,7 +18,7 @@ import (
 
 func TestAListenersRenderedGrantStoresAndReadsItsNotice(t *testing.T) {
 	t.Parallel()
-	grant := natsgrant.Listener("notice-writer")
+	grant := natsgrant.Listener("notice-writer", storeWords)
 	seed, public := testnats.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},

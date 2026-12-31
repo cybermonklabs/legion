@@ -76,6 +76,10 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	r.b.Truncate(from)
+	if firstReads == 0 && (needs.colons || needs.dots) && (needs.held == delimitersTildes || escapesNearAddress(written)) {
+		r.writeBesideAddresses(nodes, prefix, context)
+		return
+	}
 	r.b.WriteString(written)
 }
 

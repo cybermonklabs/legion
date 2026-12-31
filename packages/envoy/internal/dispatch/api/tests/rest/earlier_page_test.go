@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
@@ -27,9 +28,9 @@ import (
 // (TestEveryRowThatDoesNotAnswerAsOfRefusesIt), so a chain that dropped routeContext fails here.
 func TestARowsContextSaysWhetherAnEarlierPageSentIt(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	const name = "GET /api/v1/issues/{key}"
-	table := testserver.ReadOnlyTable()
+	table := apptest.ReadOnlyTable()
 	index := slices.IndexFunc(table, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name })
 	if index < 0 {
 		t.Fatalf("the route table holds no row %s", name)

@@ -15,11 +15,7 @@ body: |-
   the repository whole, whose list answers each open pull request's `mergeable`. Each repair pass
   reads, per repository, the merge queue (which also answers the base, so a lost push to it is
   repaired) and the branch rules (a conditional read), then one direct
-  read of each pull request that owes a repair, at most 40; and the CODEOWNERS file only where a
-  push to the base touched it or says too little to tell. After every repository, one step reads
-  the changed files of each repository the pass read, chosen by their own state: each pull request
-  with none recorded at its head, its base and the body's `changed_files`, `additions` and
-  `deletions`, which a read that moves the head forgets, at most 100 a repository a pass. A repository is read whole at its cold start: never read
+  read of each pull request that owes a repair, at most 40. A repository is read whole at its cold start: never read
   whole, or a gap of the window's events recorded since (the delivery durable created at the
   stream's next message with no start of its own, the stream created again by its identity, an
   outage past the stream's MaxAge, a malformed or undecodable envelope of the repository, or the

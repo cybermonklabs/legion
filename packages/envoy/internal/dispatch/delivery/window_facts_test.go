@@ -86,7 +86,7 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	for _, head := range []PullRequestHead{
-		{Number: 1, HeadSHA: "fork", HeadRef: "main", BaseRef: "main", State: "open"},
+		{Number: 1, HeadSHA: "fork", HeadRef: "main", BaseRef: "release", State: "open"},
 		{Number: 2, HeadSHA: "bottom", HeadRef: "layer-1", BaseRef: "main", State: "open"},
 		{Number: 3, HeadSHA: "top", HeadRef: "layer-2", BaseRef: "layer-1", State: "open"},
 		{Number: 4, HeadSHA: "alone", HeadRef: "alone", BaseRef: "main", State: "open"},
@@ -102,7 +102,7 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
 		t.Fatal(err)
 	}
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": "1", "head_sha": "fork", "base_ref": "main", "draft": "true"})
+	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": "1", "head_sha": "fork", "base_ref": "release", "draft": "true", "stack_read": "true"})
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": "4", "head_sha": "alone", "base_ref": "main", "draft": "true"})
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
 	if err != nil {
@@ -112,8 +112,8 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 	for _, p := range read.PullRequests {
 		numbers = append(numbers, fmt.Sprint(p.Head.Number))
 	}
-	if got := strings.Join(numbers, " "); got != "2 3" {
-		t.Fatalf("ReadWindow answered #%s, want #2 and #3: the subject #3 and the layer below it, and not the fork #1 whose head branch is named main", got)
+	if got := strings.Join(numbers, " "); got != "2 3 4" {
+		t.Fatalf("ReadWindow answered #%s, want #2, #3 and #4: the subject #3 and the layer below it, draft #4, and not the fork #1 whose head branch is named main and which lands on release", got)
 	}
 }
 
@@ -175,7 +175,7 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 		number           int
 		head, base, from string
 	}{
-		{10, "layer-1", "main", "stranger/widgets"},
+		{10, "layer-1", "release", "stranger/widgets"},
 		{20, "layer-1", "main", "acme/widgets"},
 		{30, "layer-2", "layer-1", "acme/widgets"},
 	} {
@@ -184,7 +184,7 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 			t.Fatalf("seed #%d: %v", pr.number, err)
 		}
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(pr.number),
-			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": strconv.FormatBool(pr.number == 10)})
+			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": strconv.FormatBool(pr.number == 10), "stack_read": strconv.FormatBool(pr.number == 10)})
 	}
 	seedWindowObservation(t, ctx, pool, 30, "head-30")
 	if _, err := pool.Exec(ctx, `

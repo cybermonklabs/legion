@@ -215,8 +215,19 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		}
 	}
 	if err := readinessCoverageError(uncovered); err != nil {
-		_, stampErr := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2
-			where repo = $1 and github_readiness_complete_at is null`, repo.full, queue.started)
+		_, stampErr := r.pool.Exec(ctx, `
+			with covered as (
+				update merge_window_repositories set github_readiness_complete_at = $2
+				where repo = $1 and github_readiness_complete_at is null
+				returning repo)
+			update pull_request_window_facts f
+			set github_readiness = (f.github_readiness - 'mergeability_pending' - 'non_candidate')
+					|| jsonb_build_object('review', '', 'conflict', 'UNKNOWN', 'head_checks', null, 'merge_checks', null),
+				github_readiness_invalidated_at = clock_timestamp()
+			from covered
+			where f.repo = covered.repo and f.number = any($3::int[]) and f.github_readiness is not null
+				and coalesce((f.github_readiness->>'read_at')::timestamptz < $2, true)`,
+			repo.full, queue.started, slices.Sorted(maps.Keys(uncovered)))
 		return errors.Join(err, stampErr)
 	}
 	tag, err := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2
@@ -497,7 +508,13 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
 				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
 				if !p.ReviewsUnread {
-					observation.HeadApprovals, observation.AllApprovalsCurrent = currentHeadApprovals(p)
+					classicOff := false
+					if rules := observation.Rules; rules != nil && !rules.Reviews.LastPushApproval && slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
+						return v.State == "APPROVED" && v.Commit != nil && v.Commit.OID != p.Head
+					}) {
+						classicOff = r.readinessClassicOff(ctx, repo.windowRepo, rules.Ref, cost)
+					}
+					observation.HeadApprovals, observation.AllApprovalsCurrent = readinessApprovals(p, observation.Rules, classicOff)
 					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
 				}
 			}
@@ -520,7 +537,8 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	return incomplete, nil
 }
 
-func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
+func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRules, classicOff bool) (count int, allCurrent bool) {
+	anyCommit := rules != nil && !rules.Reviews.LastPushApproval && classicOff
 	approvals := make(map[string]bool)
 	allCurrent = true
 	for _, review := range p.Reviews.Nodes {
@@ -530,7 +548,7 @@ func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
 		if !review.opinion() || review.Author.Login == "" || review.Commit.OID == "" {
 			return 0, false
 		}
-		if review.Commit.OID != p.Head {
+		if review.Commit.OID != p.Head && !anyCommit {
 			allCurrent = false
 			continue
 		}
@@ -600,20 +618,22 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	var held *mergewindow.GitHubReadiness
 	var fence *windowReadinessFence
 	var invalidated, settled *time.Time
-	var settlement []byte
-	var checkVersion *int64
+	var settlement, view []byte
+	var checkVersion, viewVersion *int64
 	observed := ""
 	if o != nil {
 		observed = o.Head
 	}
 	if err := tx.QueryRow(ctx, `
-		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
+		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version, e.settlement, e.version,
 			(select max(p.recorded_at) + $4::float8 * interval '1 second'
 				from merge_window_readiness_policy_fences p where p.repo = f.repo)
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
+		left join pull_request_event_window_checks e
+			on e.repo = f.repo and e.number = f.number and e.head_sha = $3 and not e.unread and (select serving from ci_lane_serving)
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, observed, mergewindow.RulesSettle.Seconds()).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &settled); err != nil {
+		repo.full, p.Number, observed, mergewindow.RulesSettle.Seconds()).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &view, &viewVersion, &settled); err != nil {
 		return false, err
 	}
 	// A read is as old as its oldest part. A pass reads a branch's rules once and keeps them for each
@@ -665,7 +685,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			}
 			fence.applyChecks(o, recent)
 		}
-		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
+		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement, view) {
 			o.HeadChecks = nil
 		}
 	}
@@ -695,13 +715,15 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		with checks as materialized (
 			select $3 = '' or $4::bigint is not distinct from (
 				select version from pull_request_window_checks
-				where repo = $1 and number = $2 and head_sha = $3 and not unread) as unchanged
+				where repo = $1 and number = $2 and head_sha = $3 and not unread) and $7::bigint is not distinct from (
+				select version from pull_request_event_window_checks
+				where repo = $1 and number = $2 and head_sha = $3 and not unread and (select serving from ci_lane_serving)) as unchanged
 		), written as (
 			update pull_request_window_facts f set github_readiness = $5, github_readiness_fence = $6
 			from checks where f.repo = $1 and f.number = $2 and checks.unchanged
 				and (f.github_readiness is distinct from $5 or f.github_readiness_fence is distinct from $6)
 		)
-		select unchanged from checks`, repo.full, p.Number, checkHead, checkVersion, o, fence).Scan(&checksUnchanged)
+		select unchanged from checks`, repo.full, p.Number, checkHead, checkVersion, o, fence, viewVersion).Scan(&checksUnchanged)
 	if err != nil {
 		return false, err
 	}

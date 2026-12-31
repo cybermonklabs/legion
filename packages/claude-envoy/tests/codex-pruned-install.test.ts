@@ -258,7 +258,7 @@ describe("a Codex plugin server whose plugin version Codex deleted", () => {
       generation: crypto.randomUUID(),
       session_id: thread,
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     })
     const standby = await until("the standby's entry", () => {
       if (stderr.includes("could not start the Codex Envoy standby")) throw new Error(stderr)

@@ -36,9 +36,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 const recipientPrefer = `return=representation; include="dispatch-recipients"`
@@ -102,7 +102,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			rows := []map[string]any{}
 			for session, topics := range f.interests {
 				matched := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
-					return !slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+					return !slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return topicmatch.Match(form, subject) })
 				})
 				if len(matched) > 0 {
 					rows = append(rows, map[string]any{"session_id": session, "topics": matched, "updated_at": time.Now().UnixMilli()})
@@ -582,7 +582,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 			}
 			for session, topics := range f.interests {
 				if session != publisher.actors[key] && slices.ContainsFunc(topics, func(topic string) bool {
-					return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+					return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return topicmatch.Match(form, subject) })
 				}) {
 					received[session] = true
 				}

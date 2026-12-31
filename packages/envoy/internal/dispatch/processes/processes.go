@@ -31,11 +31,12 @@
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
-// highest version form the process reads (VersionForms, migration 20261222010750), which the
-// version pass reads before it writes a delta row (LackingVersionForms). admit writes each in the
-// statement that writes the process's server_processes row, and deregister and prune delete each
-// in the statement that deletes it.
+// before it takes any lock (EarlierRankLockOrder); server_process_session_recording records whether
+// it records each use of an agent session (SessionRecording), which the start of the key fill
+// waits for; and server_process_version_forms records the highest version form the process reads
+// (VersionForms, migration 20261222010750), which the version pass reads before it writes a delta
+// row (LackingVersionForms). admit writes each in the statement that writes the process's
+// server_processes row, and deregister and prune delete each in the statement that deletes it.
 package processes
 
 import (
@@ -245,6 +246,11 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 // 0, is of an earlier build, which takes its project's rank lock before the owner locks.
 const RankLockOrder = 1
 
+// SessionRecording is what this build registers in server_process_session_recording (admit): 1, each
+// use of an agent session is recorded in agent_sessions before the request writes anything. A
+// process with no row there is of an earlier build, which records no use.
+const SessionRecording = 1
+
 const selectEarlierRankLockOrder = `
 	select exists (
 		select from server_processes
@@ -294,7 +300,8 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 // other unstamped one, so a fleet of test binaries or devbox builds serves one build, and a fleet
 // that mixes stamped and unstamped processes does not. A step whose effect a process of another
 // build would undo or misread waits while this answers false: the check states settler's backlog
-// (api's checkStatesSettler.pass) and the move of the parent pull requests
+// (api's checkStatesSettler.pass), the file text extractor's backlog lane (api's
+// RunFileTextExtractor) and the move of the parent pull requests
 // (delivery.Reconcile.ReadParentPullRequests).
 func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool, error) {
 	live, err := Live(ctx, db)
@@ -617,6 +624,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
 			select instance, $13::integer from registered
 			on conflict (instance) do nothing
+		), recording as (
+			insert into server_process_session_recording (instance, session_recording)
+			select instance, $15::bigint from registered
+			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
@@ -635,7 +646,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -828,6 +839,8 @@ const deregisterStatement = `
 		returning instance
 	), ranks as (
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
+	), recording as (
+		delete from server_process_session_recording s using removed where s.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), upkeep as (
@@ -870,6 +883,8 @@ const pruneStatement = `
 		returning instance
 	), ranks as (
 		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
+	), recording as (
+		delete from server_process_session_recording s using pruned where s.instance = pruned.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), upkeep as (

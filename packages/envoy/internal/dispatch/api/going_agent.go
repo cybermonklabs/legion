@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	goingCallSlots = 16
+	goingCallSlots = core.GoingCallSlots
 )
 
 func (s *server) listenAgentAtItsDirectory(runtime string) (*core.AgentListener, error) {

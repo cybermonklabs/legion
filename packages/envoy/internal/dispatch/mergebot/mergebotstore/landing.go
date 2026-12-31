@@ -393,12 +393,17 @@ func (s *Store) Drained(ctx context.Context, repo, drainID string) (bool, error)
 }
 
 // JournalDrained records a fresh drain ID. An existing ID is idempotent only while its row remains newest.
+// The write names no conflict target, because its unique index (merge_bot_merges_drain_id) is a
+// marked build that can be owed, and PostgreSQL takes no index that is not valid as an arbiter.
+// While that index is owed, two writers of one ID at once could both add it; the merge bot
+// writes under one lease.
 func (s *Store) JournalDrained(ctx context.Context, repo, drainID string) error {
 	if repo == "" || drainID == "" {
 		return errors.New("a drained row needs its repository and its drain id")
 	}
-	tag, err := duty.ExecFenced(ctx, s.pool, `insert into merge_bot_merges(repo,action,drain_id) values ($1,'drained',$2)
-		on conflict (repo,drain_id) where action='drained' and drain_id<>'' do nothing`, repo, drainID)
+	tag, err := duty.ExecFenced(ctx, s.pool, `insert into merge_bot_merges(repo,action,drain_id) select $1,'drained',$2
+		where not exists (select 1 from merge_bot_merges where repo=$1 and action='drained' and drain_id=$2)
+		on conflict do nothing`, repo, drainID)
 	if err != nil || tag.RowsAffected() == 1 {
 		return err
 	}

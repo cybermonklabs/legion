@@ -142,11 +142,12 @@ func failureMarkdownCell(value string) string {
 }
 
 func (s *server) appendMainFailureRows(ctx context.Context, artifact model.Artifact, run, group, commit string, rows []mainFailureRow) error {
-	release, err := s.Deps.Docs.AcquireConditionalEdit(ctx, artifact.ID)
+	loaded, release, err := s.Deps.Docs.LoadBeforeLock(ctx, artifact.ID, true)
 	if err != nil {
 		return err
 	}
 	defer release()
+	ctx = loaded
 	text, token, err := s.Deps.Docs.TextWithToken(ctx, artifact.ID)
 	if err != nil {
 		return err

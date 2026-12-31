@@ -287,8 +287,8 @@ func TestAStaleReadKeepsNativeGiveWayButNotLegionSuccess(t *testing.T) {
 		kind mergewindow.VerdictKind
 		post string
 	}{
-		{"native", false, mergewindow.GivesWay, "success"},
-		{"Legion", true, mergewindow.NotJudged, "failure"},
+		{"native", false, mergewindow.GivesWay, "action_required"},
+		{"Legion", true, mergewindow.NotJudged, "action_required"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := mergewindow.BuildSnapshot(mergewindow.SnapshotInput{

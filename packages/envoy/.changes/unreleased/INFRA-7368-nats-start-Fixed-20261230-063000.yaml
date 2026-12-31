@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch waits once, not once for each of its connections, for a NATS server that answers nothing at start. All the connections of a start share one limit: 12 seconds after the first try of the first one, each server not tried yet is left to the background, and one try lasts up to 5 seconds. Each later connection first tries the server that the first one reached. While the first one has no answer, each later one leaves its tries to the background. The start's check of the notification stream ends after 5 seconds, where it could last 10. A start with a NATS that answers is unchanged, unless more than 12 seconds pass before it reaches a later connection: that one then opens in the background.
+time: 2026-12-30T06:30:00Z
+custom:
+  Issue: INFRA-7368

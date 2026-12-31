@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  The codecs of `mail` and `receipt` in `listenerwire/native` and `src/envoy-native-session-mail.ts` follow
-  version 55 of the calls. A page says with `more_mailboxes` how many mailboxes `through` leaves out. A
+  The codecs of `mail` and `receipt` in `listenerwire/native` and `src/envoy-native-session-mail.ts` have
+  more fields. A page says with `more_mailboxes` how many mailboxes `through` leaves out. A
   gap of the kind `went_to` names in `to` the session that got the mail, and neither it nor `went_back`
   has a `last_lost`. A gap of a page (`SessionMailPageGap`) can have `open_start`, where nobody knows when the
   loss began. A receipt names the gap without it. A copy given again has `given_at`, and a receipt names it by `given_at`, `session` and

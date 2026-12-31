@@ -1460,10 +1460,10 @@ legion_targets_run '[]'
 check "an empty list: exits 1 printing nothing, saying so" "$(is "$rc|$out|$err" "1||$empty_list")"
 # Each entry is named as JSON, so an empty one, a padded one and one holding a newline are seen.
 for entry in '""' '" darwin/arm64"' '"darwin/arm64 "' '"/arm64"' '"darwin/"' '"linux/amd64/v3"' \
-  '"Linux/amd64"' '"linux/amd64\ndarwin/arm64"' '1' 'null' '["darwin/arm64"]'; do
+  '"Linux/amd64"' '"linux/amd64\ndarwin/arm64"' '"darwin/arm64\n"' '1' 'null' '["darwin/arm64"]'; do
   legion_targets_run "[\"linux/amd64\", $entry]"
   check "the entry $entry: exits 1 printing nothing, naming it" \
-    "$(is "$rc|$out|$err" "1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, two names of lower-case letters and digits on each side of one /; refusing the list")"
+    "$(is "$rc|$out|$err" "1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, a name of lower-case letters and digits on each side of one /; refusing the list")"
 done
 legion_targets_run '"linux/amd64"'
 check "a legion key that is no list: exits 1 printing nothing, saying it could not read it" \
@@ -1490,6 +1490,124 @@ rc=$?
 set -e
 check "an argument: exits 1 printing nothing, with the usage" \
   "$(is "$rc|$out|$(contains "$(<"$lt/err")" '^::error::release-push.sh legion-targets takes no argument; usage: release-push.sh legion-targets$')" '1||true')"
+legion_targets_run '["linux/amd64", "darwin/arm64", "darwin/arm64"]'
+check "a target listed twice: exits 1 printing nothing, naming it" \
+  "$(is "$rc|$out|$err" '1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target "darwin/arm64" is listed twice, and each target is built once; refusing the list')"
+legion_targets_run '["darwin/arm64", "linux/arm64"]'
+check "no linux/amd64: exits 1 printing nothing, saying the smoke test needs it" \
+  "$(is "$rc|$out|$err" '1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: .github/go-release-targets.json lists no linux/amd64 legion target, and the release smoke-tests the legion build of linux/amd64; refusing the list')"
+
+echo
+echo "Case: infra-targets prints the envoy-infra targets with the checks of legion-targets"
+infra_targets_run() {
+  printf '{\n  "envoy-infra": %s\n}\n' "$1" > "$lt/.github/envoy-infra-targets.json"
+  set +e
+  out=$("$lt/.github/scripts/release-push.sh" infra-targets 2>"$lt/err")
+  rc=$?
+  set -e
+  err=$(<"$lt/err")
+}
+infra_refusal='::error file=.github/envoy-infra-targets.json::release-push.sh infra-targets:'
+infra_targets_run '["linux/amd64", "darwin/arm64"]'
+check "the real shape: exits 0, printing each target on a line of its own in the list's order" \
+  "$(is "$rc|$out|$err" $'0|linux/amd64\ndarwin/arm64|')"
+infra_targets_run '["darwin/arm64"]'
+check "no linux/amd64: exits 1 printing nothing, saying the smoke test needs it" \
+  "$(is "$rc|$out|$err" "1||$infra_refusal .github/envoy-infra-targets.json lists no linux/amd64 envoy-infra target, and the release smoke-tests the envoy-infra build of linux/amd64; refusing the list")"
+printf '{"envoy-infra": ["linux/amd64"]}\n{"envoy-infra": ["darwin/arm64"]}\n' > "$lt/.github/envoy-infra-targets.json"
+set +e
+out=$("$lt/.github/scripts/release-push.sh" infra-targets 2>"$lt/err")
+rc=$?
+set -e
+check "a file of two JSON documents: exits 1 printing nothing, saying so" \
+  "$(is "$rc|$out|$(contains "$(<"$lt/err")" '^::error file=\.github/envoy-infra-targets\.json::release-push\.sh infra-targets: could not read the envoy-infra targets of .*it holds 2 JSON documents, not one')" '1||true')"
+
+echo
+echo "Case: gather-assets moves exactly the archives of each artifact, named by its target's index, into a new directory"
+ga="$work/gather-assets"
+gather_run() {
+  local layout=$1 entry
+  shift
+  rm -rf "$ga" && mkdir -p "$ga"
+  [ "$layout" = absent ] || mkdir "$ga/dl"
+  for entry in $layout; do
+    [ "$entry" != absent ] || continue
+    if [[ $entry == */ ]]; then
+      mkdir -p "$ga/dl/$entry"
+      continue
+    fi
+    mkdir -p "$(dirname "$ga/dl/${entry%:empty}")"
+    if [[ $entry == *:empty ]]; then
+      : > "$ga/dl/${entry%:empty}"
+    else
+      printf '%s\n' "$entry" > "$ga/dl/$entry"
+    fi
+  done
+  set +e
+  out=$(cd "$ga" && "$release_push" gather-assets "$@" 2>&1)
+  rc=$?
+  set -e
+  gathered=$(cd "$ga" && { [ ! -d out ] || find out -type f -o -type d -empty; } | LC_ALL=C sort | tr '\n' ' ')
+  downloaded=$(cd "$ga" && { [ ! -d dl ] || find dl -type f; } | LC_ALL=C sort | tr '\n' ' ')
+}
+ga_args=(dl out a- 'x-{}.tgz' 'y-{}.tgz' -- linux/amd64 darwin/arm64)
+ga_good='a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-1/x-darwin-arm64.tgz a-1/y-darwin-arm64.tgz'
+gather_run "$ga_good" "${ga_args[@]}"
+check "each artifact holds its target's archives: exits 0, moving all four into out" \
+  "$(is "$rc|$out|$gathered|$(<"$ga/out/x-darwin-arm64.tgz")" '0||out/x-darwin-arm64.tgz out/x-linux-amd64.tgz out/y-darwin-arm64.tgz out/y-linux-amd64.tgz |a-1/x-darwin-arm64.tgz')"
+gather_run "$ga_good a-extra/x-linux-amd64.tgz" "${ga_args[@]}"
+check "an artifact of another name, holding an archive of the same name: refused, naming it, nothing moved" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl holds artifacts the build does not upload: a-extra|")"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz" "${ga_args[@]}"
+check "an artifact missing: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl lacks the artifacts a-1|")"
+gather_run absent "${ga_args[@]}"
+check "nothing downloaded, so no dl: refused, naming every artifact" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl lacks the artifacts a-0 a-1|")"
+gather_run "$ga_good a-0/z.tgz" "${ga_args[@]}"
+check "a file the build does not make: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl/a-0 holds what the build of linux/amd64 does not make: z.tgz|")"
+gather_run "a-0/x-darwin-arm64.tgz a-0/y-darwin-arm64.tgz a-1/x-linux-amd64.tgz a-1/y-linux-amd64.tgz" "${ga_args[@]}"
+check "each artifact holding another target's archives: refused" \
+  "$(is "$rc|$(contains "$out" '^::error::release-push\.sh gather-assets: dl/a-0 lacks x-linux-amd64\.tgz y-linux-amd64\.tgz$')|$gathered" "1|true|")"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-1/x-darwin-arm64.tgz a-1/y-darwin-arm64.tgz:empty" "${ga_args[@]}"
+check "an empty archive: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl/a-1/y-darwin-arm64.tgz is empty|")"
+gather_run "$ga_good" "${ga_args[@]}"
+set +e
+out=$(cd "$ga" && "$release_push" gather-assets "${ga_args[@]}" 2>&1)
+rc=$?
+set -e
+check "a directory to gather into that is there already: refused" \
+  "$(is "$rc|$out" "1|::error::release-push.sh gather-assets: out is there already; gather-assets makes it")"
+ga_one=(dl out a- 'x-{}.tgz' 'y-{}.tgz' -- linux/amd64)
+gather_run "x-linux-amd64.tgz y-linux-amd64.tgz" "${ga_one[@]}"
+check "one target, its one artifact downloaded straight into dl, as download-artifact does for one match: exits 0, moving both" \
+  "$(is "$rc|$out|$gathered" '0||out/x-linux-amd64.tgz out/y-linux-amd64.tgz ')"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz" "${ga_one[@]}"
+check "one target, its artifact in a directory of its own: exits 0, moving both" \
+  "$(is "$rc|$out|$gathered" '0||out/x-linux-amd64.tgz out/y-linux-amd64.tgz ')"
+gather_run "x-linux-amd64.tgz y-linux-amd64.tgz z.tgz" "${ga_one[@]}"
+check "one target, one artifact straight in dl with a file the build does not make: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl holds what the build of linux/amd64 does not make: z.tgz|")"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-extra/x-linux-amd64.tgz" "${ga_one[@]}"
+check "one target and an artifact of another name: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl holds artifacts the build does not upload: a-extra|")"
+ga_refusal='::error::release-push.sh gather-assets:'
+ga_usage='usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>...'
+ga_kept='dl/a-0/x-linux-amd64.tgz dl/a-0/y-linux-amd64.tgz dl/a-1/x-darwin-arm64.tgz dl/a-1/y-darwin-arm64.tgz '
+gather_run "$ga_good" dl out a- 'x-{}.tgz' linux/amd64
+check "no -- before the targets: refused with the usage, nothing made or moved" \
+  "$(is "$rc|$out|$gathered|$downloaded" "1|$ga_refusal $ga_usage||$ga_kept")"
+gather_run "$ga_good" dl out
+check "fewer than three arguments: refused with the usage, nothing made or moved" \
+  "$(is "$rc|$out|$gathered|$downloaded" "1|$ga_refusal $ga_usage||$ga_kept")"
+gather_run '' dl out a- 'x-{}.tgz' --
+check "no target after --: refused, saying so, nothing made" \
+  "$(is "$rc|$out|$gathered" "1|$ga_refusal no <target> follows --; $ga_usage|")"
+gather_run 'a-0/' dl out a- -- linux/amd64
+check "no file before --: refused, saying so, nothing made" \
+  "$(is "$rc|$out|$gathered" "1|$ga_refusal no <file> comes before --; $ga_usage|")"
 
 echo
 echo "Case: no-credential names a reachable credential and never shows it"

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A new issue pod no longer fetches the `legion/<ISSUE>-kept-*` branches, the copies a
+    controller pushes of a pod's unpushed commits. It still fetches the issue branch and the
+    issue's other branches. A clone that already holds a kept ref, or whose default branch is
+    named like a kept copy, fetches the kept branches as before, so its kept refs follow GitHub
+    and go when GitHub deletes them; the next provision that starts with no kept ref in the
+    clone and no such default leaves them out too.
+time: 2026-12-30T02:05:10Z
+custom:
+    Issue: INFRA-4651

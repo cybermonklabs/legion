@@ -92,6 +92,9 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 			return capCandidate{}, false
 		case Free:
 			i := h.members[m]
+			if w.draft(i) {
+				continue
+			}
 			c.subjects = append(c.subjects, i)
 			c.ready = c.ready || w.rankReady(i)
 		}
@@ -245,7 +248,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 				switch {
 				case w.keptAsRecorded(i):
 					freed[i] = true
-				case w.onItsWayIn(i) || h.at(m).kind == Free:
+				case w.onItsWayIn(i) || h.at(m).kind == Free && !w.draft(i):
 					taken = append(taken, w.prs[i].Number)
 					freed[i] = true
 				}
@@ -281,7 +284,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			continue
 		}
 		for m, i := range h.members {
-			if h.at(m).kind == Queued || w.onItsWayIn(i) || h.queued < 0 && h.at(m).kind != Free {
+			if h.at(m).kind == Queued || w.onItsWayIn(i) || h.queued < 0 && h.at(m).kind != Free || w.draft(i) {
 				continue
 			}
 			taken = append(taken, w.prs[i].Number)
@@ -312,7 +315,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 	case limit == 0:
 		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: Free}, w.s.Repo+" has no queue cap")
 	case w.s.QueueUnread != "":
-		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
+		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "", 0)}, "not judged: "+w.s.QueueUnread+" not read")
 	}
 	for _, c := range uncharged {
 		admissions = w.admitted(admissions, heads[c.head], c, NotJudged,

@@ -760,7 +760,7 @@ func TestNoGitHubObservationAtTheMovedBaseLeavesTheSubjectNotJudged(t *testing.T
 	t.Parallel()
 	s := windowAt("base 1", pull(1, issueAt("ACME", 1)))
 	s.BaseSHA = "base 2"
-	requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: the GitHub facts of #1 at its current head and base")
+	requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: #1 waits for its GitHub facts at its current head and base")
 	s.PullRequests[0].GitHubReadiness = nil
-	requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: the GitHub facts of #1 at its current head and base")
+	requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: #1 waits for its GitHub facts at its current head and base")
 }

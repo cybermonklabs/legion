@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -347,8 +346,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Statement: apitest.StatementOf(`\bfrom\s+messages\s+m\s+where\s+m\.id\s*=\s*\$1\b`)},
 }
 
-var GetRows = sync.OnceValue(func() *http.ServeMux { return GetRowsOf(ReadOnlyTable()) })
-
 func GetRowsOf(table []core.ApiRouteForTest) *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, route := range table {
@@ -484,7 +481,7 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 	t.Helper()
 	target := w.Fill(t, path)
 	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
-	if !apitest.SendsItsRow(GetRows(), pattern, target) {
+	if !apitest.SendsItsRow(w.Rows, pattern, target) {
 		t.Fatalf("the filled target %s is no request of %s", target, name)
 	}
 	status := drive.Status

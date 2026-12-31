@@ -347,7 +347,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Errorf("the check flipped before the bound: %+v", kept)
 				}
 				if name == "worker_crosses_bound" {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound - time.Second)
+					r.h.Clock.Advance(15*time.Minute - time.Second)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 					newBase := r.h.Commit(r.base, "unrelated base change", map[string]string{"base.txt": "base\n"})
 					load := r.h.Evaluator.Load
@@ -365,7 +365,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Cleanup(server.Close)
 					r.h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 				} else {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound)
+					r.h.Clock.Advance(15 * time.Minute)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 				}
 				r.pass(false)
@@ -387,7 +387,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Fatalf("confirmed hold did not replace success: %+v", after)
 				}
 			case "expired", "worker_crosses_bound":
-				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+				if after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("expired peer read did not replace success: %+v", after)
 				}
 			case "subject_refused":
@@ -417,7 +417,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Errorf("want a recorded refusal decision without a peer deadline: deadline=%v err=%v", deadline, err)
 				}
 				if before.Name != "merge-window" || after.Name != "merge-window" ||
-					after.ID == before.ID || after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+					after.ID == before.ID || after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("a confirmed subject refusal did not replace success: before %+v; after %+v", before, after)
 				}
 			default:
@@ -429,7 +429,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_events
 						where repo = $1 and number = 1 and head = $2 and kind = 'peer_read_decision' and verdict = 'unread' and changed`,
 						mergewindowtest.Repo, subject).Scan(&got)
-					if err != nil || !got.Equal(r.h.Clock.Now().Add(mergewindow.GitHubReadBound)) {
+					if err != nil || !got.Equal(r.h.Clock.Now().Add(15*time.Minute)) {
 						t.Fatalf("peer push did not journal the affected head's deadline: deadline=%v err=%v", got, err)
 					}
 				}
@@ -474,17 +474,19 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 }
 
 // TestMergeWindowVerdictForEveryPullRequest holds one case for each fault of c-verdict's control:
-// for a repository whose bot mode is not off, each open pull request that is not a draft gets a
-// verdict, approved or not; a held verdict names each holder; a pull request holds others only
-// while the bot would take it at its current head (not excluded at it, and every fact of R1 holding
-// there); a member of a group in flight holds at any rank; a ready pull request of lower rank holds
-// nothing of higher rank; a pull request whose rank was not read is unread, which the bot does not
-// take; and a pull request whose results could not be read leaves a lower one that conflicts with
-// it not judged rather than free. R11's cases move a held pull request's issue to position 0 of the
-// board (moveToTop): the next decision frees it of a ready pull request of higher rank, a member of
-// a group in flight still holds it, and it and an unfinished prerequisite of its issue, which then
-// share one effective rank, hold nothing for each other outside a group in flight (INFRA-6648's
-// R3), while that prerequisite's pull request, as a member of a group in flight, still holds it.
+// for a repository whose bot mode is not off, each open pull request gets a verdict, approved or
+// not, draft or not (a loader or a window that leaves drafts out gives a draft none), and a draft
+// holds nothing until it is ready for review; a held verdict names each holder; a pull request
+// holds others only while the bot would take it at its current head (not excluded at it, and every
+// fact of R1 holding there); a member of a group in flight holds at any rank; a ready pull request
+// of lower rank holds nothing of higher rank; a pull request whose rank was not read is unread,
+// which the bot does not take; and a pull request whose results could not be read leaves a lower
+// one that conflicts with it not judged rather than free. R11's cases move a held pull request's
+// issue to position 0 of the board (moveToTop): the next decision frees it of a ready pull request
+// of higher rank, a member of a group in flight still holds it, and it and an unfinished
+// prerequisite of its issue, which then share one effective rank, hold nothing for each other
+// outside a group in flight (INFRA-6648's R3), while that prerequisite's pull request, as a member
+// of a group in flight, still holds it.
 func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
 
@@ -506,6 +508,27 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		if run, ok := r.h.GitHub.LatestCheckRun(unapproved); !ok || run.Conclusion != "failure" || run.Title != "Held by #1" {
 			t.Fatalf("the check run at #2's head %s is %+v (posted %t); want a failure titled Held by #1", unapproved, run, ok)
 		}
+	})
+
+	t.Run("a draft gets a verdict and holds nothing until it is ready for review", func(t *testing.T) {
+		t.Parallel()
+		r := newVerdictRig(t)
+		r.issue("ACME-1", "ACME", 1, "A")
+		r.issue("ACME-2", "ACME", 2, "M")
+		r.issue("ACME-3", "ACME", 2, "T")
+		r.open(1, "ACME-1", true, "s.txt")
+		drafted := r.open(2, "ACME-2", true, "s.txt", "t.txt")
+		r.open(3, "ACME-3", true, "t.txt")
+		r.h.Draft(2, true)
+		r.pass(true)
+		r.requireHeld(t, "the pass after #2 became a draft", 2, 1)
+		if run, ok := r.h.GitHub.LatestCheckRun(drafted); !ok || run.Conclusion != "failure" || run.Title != "Held by #1" {
+			t.Fatalf("the check run at draft #2's head %s is %+v (posted %t); want a failure titled Held by #1", drafted, run, ok)
+		}
+		r.requireFree(t, "the pass after #2 became a draft", 3)
+		r.h.Draft(2, false)
+		r.pass(true)
+		r.requireHeld(t, "the pass after #2 became ready for review", 3, 2)
 	})
 
 	t.Run("a held verdict names each holder and the files of the conflict", func(t *testing.T) {

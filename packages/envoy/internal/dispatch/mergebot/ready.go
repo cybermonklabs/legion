@@ -32,6 +32,8 @@ type IssueResults struct {
 	AcceptancePassed   bool
 	Failing            []string
 	NoBranchNoResult   []string
+	NotCompleted       []string
+	NotCompletedRuns   []string
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
@@ -86,14 +88,15 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admissi
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
 	}
-	if pr.CrossRepository {
-		return Readiness{Reason: LeftOutFromFork}
+	refusal := mergewindow.BotRefuses(pr)
+	if refusal == mergewindow.BotRefusesFork {
+		return Readiness{Reason: LeftOutReason(refusal)}
 	}
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
-	if pr.ClaimIssueMissing {
-		return Readiness{Reason: LeftOutDispatchClaimUnknownIssue}
+	if refusal != "" {
+		return Readiness{Reason: LeftOutReason(refusal)}
 	}
 	if admission != nil {
 		switch admission.Kind {
@@ -139,6 +142,10 @@ func readyWithIssue(pr mergewindow.PullRequest, results IssueResults) Readiness 
 }
 
 func issueReadiness(claimed bool, results IssueResults) Readiness {
+	return issueReadinessWithWait(claimed, results, false)
+}
+
+func issueReadinessWithWait(claimed bool, results IssueResults, allowWaiting bool) Readiness {
 	if results.DesignGateNotOpen {
 		return Readiness{Reason: LeftOutDesignGateNotOpen}
 	}
@@ -148,13 +155,31 @@ func issueReadiness(claimed bool, results IssueResults) Readiness {
 	if claimed && (!results.AcceptanceRequired || !results.AcceptancePassed) {
 		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed}
 	}
-	if failing := slices.DeleteFunc(slices.Clone(results.Failing), func(check string) bool { return slices.Contains(results.NoBranchNoResult, check) }); len(failing) > 0 {
+	if failing := slices.DeleteFunc(slices.Clone(results.Failing), func(check string) bool {
+		return slices.Contains(results.NoBranchNoResult, check) || allowWaiting && slices.Contains(results.NotCompleted, check)
+	}); len(failing) > 0 {
 		if !slices.ContainsFunc(failing, func(check string) bool { return !slices.Contains(results.RecordUndecided, check) }) {
 			return notRead(LeftOutFactChecks)
 		}
 		return Readiness{Reason: LeftOutIssueResultsNotPassed}
 	}
 	return Readiness{Ready: true}
+}
+
+func requiredChecksWhileRunning(pr mergewindow.PullRequest, s mergewindow.Snapshot, base string) ([]mergewindow.RunningCheck, bool) {
+	if s.DefaultBranch == "" || mergewindow.BotRefuses(pr) != "" || !pr.Rank.Known {
+		return nil, false
+	}
+	producer := CheckProducer()
+	producer.DispatchApp = s.Producer.DispatchApp
+	return mergewindow.RunningHolder(pr, base, producer, mergewindow.RequireHeadCIOK)
+}
+
+func gitHubRequired(pr mergewindow.PullRequest) []string {
+	if o := pr.GitHubReadiness; o != nil && o.Rules != nil {
+		return o.Rules.Required
+	}
+	return nil
 }
 
 func notPassed(name string) Readiness {

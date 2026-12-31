@@ -227,6 +227,8 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
+// windowReadinessFence holds what review and status events said about a pull request until a
+// GitHub read proves it.
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
@@ -404,6 +406,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				return err
 			}
 		}
+		if p["action"] == "dismissed" {
+			// GitHub keeps an approval at an earlier commit across pushes, so its dismissal
+			// matters whichever head the event names.
+			sha = ""
+		}
 	case "pr":
 		switch p["action"] {
 		case "opened", "reopened", "synchronize", "edited", "converted_to_draft", "ready_for_review", "closed", "review_requested", "review_request_removed":
@@ -541,12 +548,14 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if h.o == nil {
 				continue
 			}
-			var settlement []byte
+			var settlement, view []byte
 			if err := tx.QueryRow(ctx, `select (select settlement from pull_request_window_checks
-				where repo = $1 and number = $2 and head_sha = $3)`, source.repo, h.number, h.head).Scan(&settlement); err != nil {
+				where repo = $1 and number = $2 and head_sha = $3), (select settlement from pull_request_event_window_checks
+				where repo = $1 and number = $2 and head_sha = $3 and (select serving from ci_lane_serving))`,
+				source.repo, h.number, h.head).Scan(&settlement, &view); err != nil {
 				return err
 			}
-			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement) {
+			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement, view) {
 				continue
 			}
 			h.o.HeadChecks = nil
@@ -673,7 +682,7 @@ func (r *WindowReconcile) readVerifiedReadinessReviews(ctx context.Context, repo
 		if _, err := r.query(ctx, repo, `query($id:ID!){node(id:$id){... on PullRequestReview{
 		   id state commit{oid} pullRequest{number headRefOid reviewDecision repository{nameWithOwner}}
 		}} rateLimit{cost}}`, windowReviewNodeVariables{ID: d.Node}, &data, cost); err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_review")
+			cost.leftUnreadError(repo.full, p.Number, "could not verify the readiness review", err, "github_readiness_review")
 			continue
 		}
 		n := data.Node

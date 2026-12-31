@@ -74,6 +74,8 @@ var CheckStatesSettlerReadBacklogForTest = (*checkStatesSettler).readBacklog
 
 func CheckStatesSettlerRefusedForTest(v *checkStatesSettler) *refusedIssues { return &v.refused }
 
+var CheckStatesSettlerRetryAfterForTest = (*checkStatesSettler).retryAfter
+
 func CheckStatesSettlerScheduleForTest(v *checkStatesSettler) *core.CheckStatesSchedule {
 	return &v.schedule
 }
@@ -255,3 +257,5 @@ var ValidDeployFingerprintForTest = validDeployFingerprint
 var ValidDeployGenerationForTest = validDeployGeneration
 
 var ValidSpecCheckResultInputForTest = validSpecCheckResultInput
+
+var WithoutNewestFailuresForTest = withoutNewestFailures

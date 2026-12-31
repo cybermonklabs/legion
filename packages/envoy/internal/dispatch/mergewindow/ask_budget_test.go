@@ -76,7 +76,7 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 				s.PullRequests[i].GitHubReadiness = nil
 			}
 		}
-		requireKind(t, evaluate(s).Heads, 60, mergewindow.NotJudged, "Not judged: the GitHub facts of #60 at its current head and base")
+		requireKind(t, evaluate(s).Heads, 60, mergewindow.NotJudged, "Not judged: #60 waits for its GitHub facts at its current head and base")
 	})
 	for _, c := range []struct {
 		name         string

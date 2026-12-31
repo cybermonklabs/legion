@@ -3,23 +3,31 @@ package mergewindow
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The copy of the merge-window check run: its titles, and each pull request's line of its
 // summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix,
-// queueCapPrefix, layerWaitPrefix and gaveWayPrefix, a success the merger may merge on).
+// queueCapPrefix, layerWaitPrefix and gaveWayPrefix, action_required as notJudgedPrefix is).
 const (
 	heldPrefix      = "Held by "
 	notJudgedPrefix = "Not judged: "
-	gaveWayPrefix   = "Could not judge, holds nothing: "
+	gaveWayPrefix   = "Could not judge: "
 	queueCapPrefix  = "Waiting for the queue cap: "
 	layerWaitPrefix = "Waiting for #"
 	mergeGroupTitle = "Merge group: the queued pull requests land"
+)
+
+const (
+	unreadConclusion = string(cievidence.ConclusionActionRequired)
+	settlementNotice = "The GitHub REST API returns the latest run by default for `check_name=merge-window`. Add `filter=all` to see prior settlements.\n\n"
 )
 
 // MaxSummaryBytes bounds a check run's summary, below GitHub's 65,535 characters.
@@ -34,7 +42,10 @@ const maxCauseRunes = 200
 
 // headTitle is the title for a head with no queued pull request: a hold names every holder, also
 // where the pull request may have more of them (PullRequestVerdict.confirmed);
-// else the first unread fact or give-way names its reason; else the first pull request that waits
+// else the first pull request Not judged with an unread fact names itself and then one fact it
+// waits for, a fact of its own before a fact of another pull request (waitFact), and the pull
+// request whose hold that fact decides where a judgement recorded one (holderWords); else a
+// give-way names its first unread fact; else the first pull request that waits
 // gives the title, naming the layer below it in its stack where it waits for that layer, and itself
 // and the cap where it waits for the queue cap; else a pass names a pull request, preferring a top
 // one. No wait's title names anything that moves as the queue does, so while a head's conclusion
@@ -56,25 +67,16 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		return clipTitle(heldPrefix, pullNames(holders, nil))
 	}
 	for _, v := range verdicts {
-		var prefix string
-		switch v.Kind {
-		case NotJudged:
-			prefix = notJudgedPrefix
-		case GivesWay:
-			prefix = gaveWayPrefix
-		default:
+		if len(v.Unread) == 0 {
 			continue
 		}
-		if len(v.Unread) > 0 {
-			fact := v.Unread[0]
-			for _, other := range verdicts {
-				if n, asked := other.Asked[fact]; asked {
-					fact = fmt.Sprintf("whether #%d holds it; %s", n, fact)
-					break
-				}
-			}
-			title, _ := text.HeadBytes(prefix+fact, maxTitleBytes)
-			return title
+		switch v.Kind {
+		case NotJudged:
+			fact := waitFact(v)
+			lead := fmt.Sprintf("%s#%d waits for %s", notJudgedPrefix, v.Number, holderWords(verdicts, v, fact))
+			return fitTitle(lead, factAbout(fact, v.Number))
+		case GivesWay:
+			return fitTitle(gaveWayPrefix, v.Unread[0])
 		}
 	}
 	for _, v := range verdicts {
@@ -103,6 +105,125 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		return fmt.Sprintf("No ready pull request of higher delivery rank conflicts with #%d", n)
 	}
 	return ""
+}
+
+func waitFact(v PullRequestVerdict) string {
+	if k := slices.IndexFunc(v.Unread, func(f string) bool { return v.pulls[f] == v.Number }); k >= 0 {
+		return v.Unread[k]
+	}
+	return v.Unread[0]
+}
+
+func holderWords(verdicts []PullRequestVerdict, v PullRequestVerdict, fact string) string {
+	if n, asked := v.Asked[fact]; asked {
+		return fmt.Sprintf("whether #%d holds it; ", n)
+	}
+	for _, other := range verdicts {
+		if n, asked := other.Asked[fact]; asked {
+			return fmt.Sprintf("whether #%d holds #%d; ", n, other.Number)
+		}
+	}
+	return ""
+}
+
+func pullAt(fact string, n int) int {
+	ref := "#" + strconv.Itoa(n)
+	if _, owner, owners := ownersPath(fact); owners {
+		if owner == ref {
+			return len(fact) - len(ref)
+		}
+		return -1
+	}
+	for from := 0; ; {
+		k := strings.Index(fact[from:], " "+ref)
+		if k < 0 {
+			return -1
+		}
+		at := from + k + len(" ")
+		end := at + len(ref)
+		if rest := fact[end:]; rest == "" || strings.IndexByte(" ,)", rest[0]) >= 0 || rest == "'s" || strings.HasPrefix(rest, "'s ") {
+			return at
+		}
+		from = end
+	}
+}
+
+func factAbout(fact string, n int) string {
+	if fact == notReadYet {
+		return "a complete read of GitHub"
+	}
+	k := pullAt(fact, n)
+	if k < 0 {
+		return fact
+	}
+	before, rest := fact[:k], fact[k+len("#")+len(strconv.Itoa(n)):]
+	head, of := strings.CutSuffix(before, " of ")
+	if after, possessive := strings.CutPrefix(rest, "'s"); of && possessive {
+		return before + "its" + after
+	}
+	the := strings.LastIndex(" "+head, " the ")
+	if !of || the < 0 {
+		return before + "it" + rest
+	}
+	return head[:the] + "its " + head[the+len("the "):] + rest
+}
+
+func fitTitle(lead, fact string) string {
+	if path, ref, owners := ownersPath(fact); owners {
+		head, tail := lead+ownersOf+`"`, ownersIn+ref
+		if whole, fits := keepShown(path, maxTitleBytes-len(head)-len(`"`)-len(tail), quotedSegment, false); fits {
+			return head + whole + `"` + tail
+		}
+		cut, _ := keepShown(path, maxTitleBytes-len(head)-len(`"…`)-len(tail), quotedSegment, true)
+		return head + cut + `"…` + tail
+	}
+	if whole, fits := keepShown(fact, maxTitleBytes-len(lead), titleSegment, false); fits {
+		return lead + whole
+	}
+	cut, _ := keepShown(fact, maxTitleBytes-len(lead)-len("…"), titleSegment, false)
+	return strings.TrimRight(lead+cut, " ") + "…"
+}
+
+const (
+	ownersOf = "the owners of "
+	ownersIn = " in "
+)
+
+func ownersPath(fact string) (path, ref string, owners bool) {
+	rest, owners := strings.CutPrefix(fact, ownersOf)
+	at := strings.LastIndex(rest, ownersIn)
+	if !owners || at < 0 {
+		return "", "", false
+	}
+	return rest[:at], rest[at+len(ownersIn):], true
+}
+
+func keepShown(s string, budget int, show func(string) string, stopAtHash bool) (string, bool) {
+	var kept strings.Builder
+	for s != "" {
+		_, size := utf8.DecodeRuneInString(s)
+		shown := show(s[:size])
+		if stopAtHash && s[0] == '#' || kept.Len()+len(shown) > budget {
+			return kept.String(), false
+		}
+		kept.WriteString(shown)
+		s = s[size:]
+	}
+	return kept.String(), true
+}
+
+func titleSegment(segment string) string {
+	r, _ := utf8.DecodeRuneInString(segment)
+	if strconv.IsPrint(r) {
+		return string(r)
+	}
+	quoted := strconv.QuoteRune(r)
+	return quoted[1 : len(quoted)-1]
+}
+
+func quotedSegment(segment string) string {
+	quoted := strconv.Quote(segment)
+	return quoted[1 : len(quoted)-1]
 }
 
 // clipTitle is prefix and names joined, within maxTitleBytes: the names that fit, then how many
@@ -185,6 +306,7 @@ func layerWaitText(below int) string {
 // that fit whole, then how many were left out.
 func summary(verdicts []PullRequestVerdict) string {
 	var b strings.Builder
+	b.WriteString(settlementNotice)
 	for k, v := range verdicts {
 		line := v.Line
 		if k > 0 {
@@ -193,12 +315,12 @@ func summary(verdicts []PullRequestVerdict) string {
 		left := len(verdicts) - k
 		note := fmt.Sprintf("\n\nThe lines of %d more pull requests at this head are left out: a summary holds %d bytes at most.", left, MaxSummaryBytes)
 		if b.Len()+len(line) > MaxSummaryBytes-len(note) && k < len(verdicts)-1 || b.Len()+len(line) > MaxSummaryBytes {
-			if b.Len() == 0 {
-				head, _ := text.HeadBytes(v.Line, MaxSummaryBytes-len(note))
-				return head + note
+			if b.Len() == len(settlementNotice) {
+				head, _ := text.HeadBytes(v.Line, MaxSummaryBytes-b.Len()-len(note))
+				b.WriteString(head)
 			}
 			b.WriteString(note)
-			return b.String()
+			break
 		}
 		b.WriteString(line)
 	}
@@ -214,7 +336,7 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	head := fmt.Sprintf("The merge queue could not be read again, and its last read found %s queued at this commit, with no queue move recorded since. "+
 		"This check keeps the result it was given at this commit until a read of the queue says whether %s is still queued. "+
 		"Judged without that queue place:", who, who)
-	result, _ := text.HeadBytes(head+"\n\n"+v.Summary, MaxSummaryBytes)
+	result, _ := text.HeadBytes(settlementNotice+head+"\n\n"+strings.TrimPrefix(v.Summary, settlementNotice), MaxSummaryBytes)
 	return result
 }
 
@@ -396,7 +518,7 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames)
 		return fmt.Sprintf("%s is not judged%s. Not read: %s.%s", name, askedText(v), unreadText(v), notes)
 	case GivesWay:
 		names.copied = true
-		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
+		return fmt.Sprintf("%s: the window could not judge it. Not read: %s.%s", name, unreadText(v), notes)
 	case WaitsForCap:
 		names.add(v.Wait.Taken...)
 		names.add(v.Wait.counted...)
@@ -468,7 +590,43 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 	if w.headOfNumber(h.Layer) != p.Head {
 		change = fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s.", h.Layer, holder, files)
 	}
-	return fmt.Sprintf("%s #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", change, h.Number, w.s.DefaultBranch)
+	sentence := fmt.Sprintf("%s #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", change, h.Number, w.s.DefaultBranch)
+	if w.runningHolder(q) {
+		sentence += " " + w.runningSentence(q)
+	}
+	return sentence
+}
+
+func (w *window) runningSentence(q int) string {
+	n := w.prs[q].Number
+	var shown []string
+	for _, check := range w.running[q].checks {
+		if check.Evidence == "" {
+			shown = append(shown, check.Name+" shows it")
+		} else {
+			shown = append(shown, fmt.Sprintf("%s has no run yet, and %s shows it", check.Name, check.Evidence))
+		}
+	}
+	if w.s.Bot != nil {
+		take := w.s.Bot.Takes[n]
+		hidden := readsAsNoPublicIssue(w.prs[q].Rank, w.s.Private)
+		for _, check := range take.Checks {
+			if hidden {
+				shown = append(shown, check+" shows it")
+				continue
+			}
+			shown = append(shown, fmt.Sprintf("%s shows it, and a before_merge result of its issue waits for it", check))
+		}
+		switch {
+		case len(shown) > 0 || !take.Running:
+		case hidden:
+			shown = append(shown, "a check it needs shows it")
+		default:
+			shown = append(shown, "a before_merge result of its issue waits for it")
+		}
+	}
+	return fmt.Sprintf("#%d's CI still runs at its head: %s. #%d holds as a running holder until its limit ends at %s, and the first window pass after then ends that hold.",
+		n, strings.Join(shown, "; "), n, w.running[q].ends.UTC().Format(time.RFC3339))
 }
 
 // pathCode makes author-controlled paths inert Markdown. A delimiter longer than any run of
@@ -518,7 +676,7 @@ func (w *window) headOfNumber(n int) string {
 func mergeGroupVerdict(head string) HeadVerdict {
 	return HeadVerdict{
 		Head: head, Conclusion: "success", Title: mergeGroupTitle,
-		Summary:      "This commit is a merge group of the merge queue: the pull requests queued in it land.",
+		Summary:      settlementNotice + "This commit is a merge group of the merge queue: the pull requests queued in it land.",
 		PullRequests: []PullRequestVerdict{{Kind: MergeGroup}},
 	}
 }

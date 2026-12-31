@@ -82,7 +82,7 @@ func TestAPushNoEventReachedRepairsTheHeadRow(t *testing.T) {
 		t.Fatalf("#40's head row after the pass = %s on %s, %s; want head-40b on main, LINK-1, read", got.HeadSHA, got.BaseRef, headIssue(got))
 	}
 	for _, head := range []string{"head-40b", "head-41"} {
-		if verdict := windowVerdicts(t, ctx, r.pool)[head]; !strings.HasPrefix(verdict, "failure Not judged:") {
+		if verdict := windowVerdicts(t, ctx, r.pool)[head]; !strings.HasPrefix(verdict, "action_required Not judged:") {
 			t.Fatalf("the ordinary pass let %s proceed without a current readiness observation: %q", head, verdict)
 		}
 	}
@@ -131,7 +131,7 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 	if reads == 0 {
 		t.Fatal("#40's commit message read was not attempted")
 	}
-	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: whether #40 holds it; the Dispatch issue of #40"; got != want {
+	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "action_required Not judged: #41 waits for whether #40 holds it; the Dispatch issue of #40"; got != want {
 		t.Fatalf("#41 while #40's commit messages are unread: %q, want %q", got, want)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#40"]; got != 1 {
@@ -284,9 +284,9 @@ func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
 			if got := readHead(t, ctx, r.pool, "acme/widgets", 44); got.HeadSHA != row.head {
 				t.Fatalf("#44's head row after the repair = %s, want %s", got.HeadSHA, row.head)
 			}
-			const unread = "failure Not judged: the GitHub facts of #44 at its current head and base"
+			const unread = "action_required Not judged: #44 waits for its GitHub facts at its current head and base"
 			requireVerdicts(t, "after a repair "+row.name, windowVerdicts(t, ctx, r.pool),
-				map[string]string{row.head: unread, "head-45": "failure Not judged: whether #44 holds it; the GitHub facts of #44 at its current head and base"})
+				map[string]string{row.head: unread, "head-45": "action_required Not judged: #45 waits for whether #44 holds it; the GitHub facts of #44 at its current head and base"})
 			if got := windowRESTReads(fake)["acme/widgets#44"]; got != 1 {
 				t.Fatalf("the pass read #44 over REST %d times, want once: a read GitHub did not answer is no busy retry", got)
 			}
@@ -458,7 +458,7 @@ func TestALowerLayerGitHubAnswersClosedLeavesTheChain(t *testing.T) {
 				if err := r.Pass(ctx); err != nil {
 					t.Fatalf("%s: %v", step, err)
 				}
-				want := map[string]string{"head-51": "failure Not judged: the stack of #51"}
+				want := map[string]string{"head-51": "action_required Not judged: #51 waits for its stack"}
 				if got := windowVerdicts(t, ctx, r.pool); !maps.Equal(got, want) {
 					t.Errorf("%s: the window judges %v, want %v", step, got, want)
 				}
@@ -522,7 +522,7 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 					t.FailNow()
 				}
 			}
-			unjudged := map[string]string{"head-51": "failure Not judged: the stack of #51"}
+			unjudged := map[string]string{"head-51": "action_required Not judged: #51 waits for its stack"}
 			for pass := range 2 {
 				step := fmt.Sprintf("pass %d after #50 merged", pass+1)
 				if err := r.Pass(ctx); err != nil {
@@ -549,7 +549,7 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 			recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "reopened", "number": "50",
 				"head_sha": "head-50", "base_ref": "main", "state": "open", "draft": "false", "updated_at": "2026-03-02T00:00:00Z"})
 			judge("after a newer event reopens #50 without a new observation", map[string]string{
-				"head-50": "failure Not judged: GitHub's conflict result for #50",
+				"head-50": "action_required Not judged: #50 waits for GitHub's conflict result for it",
 				"head-51": windowFree(51),
 			}, []int{50, 51})
 			seedWindowObservation(t, ctx, r.pool, 50, "head-50")

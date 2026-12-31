@@ -6,12 +6,13 @@ body: >-
   with 304, which does not count against the primary rate limit. GitHub gives each token its own
   ETag for the same rules, so the rules' own hash is their version. A read that fails decides
   nothing: the repository's pull requests stay not judged, and the pass reads again at its stored
-  retry time. The reconcile pass no longer reads the rules every five minutes. A repository_ruleset
-  delivery of the merge window App's webhook, for a repository or for its organization, carries no
-  rules: it only starts a decision of each window repository it can reach. The merge bot reads the
-  rules again only where it starts or lands a staging, and acts only where they are the ones the
-  window judged under; it lands only where they allow squash. The advisory lock
-  MergeWindowReadinessPolicy is gone.
+  retry time. The reconcile pass reads the rules only to time the first read of each head's
+  required checks, and records no rules on the repository. A repository_ruleset delivery of the
+  merge window App's webhook, for a repository or for its organization, carries no rules: it only
+  starts a decision of each window repository it can reach. The merge bot reads the rules again
+  only where it starts or lands a staging, and acts only where they are the ones the window judged
+  under; it lands only where they allow squash. The advisory lock MergeWindowReadinessPolicy is
+  gone.
 time: 2026-12-30T18:23:11Z
 custom:
   Issue: INFRA-7964

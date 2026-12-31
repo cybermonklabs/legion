@@ -78,7 +78,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		check := apitest.CheckOf(t, readResultsAt(t, r.handler, r.issue, apitest.HeadCommit), "c1")
 		requireMatrixCI(t, check, "not_derived_at", model.PassStandsNo, model.PassStandsReasonNoResult)
 		requireMatrixGate(t, r, apitest.HeadCommit, 70, nil, notPassed, c1, nil)
-		classified, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, c1, true, nil)
+		classified, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, c1, true, nil, "acme/widgets")
 		classified.AcceptanceRequired, classified.AcceptancePassed = true, true
 		requireMatrixReadiness(t, classified, botReadiness(r.issue, apitest.HeadCommit, 70, classified), notPassed, c1, nil)
 	})
@@ -97,7 +97,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "acme/widgets#70") {
 			t.Fatalf("gate with no stored head for the issue: results=%+v error=%v; want the missing head of acme/widgets#70", results, err)
 		}
-		classified, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, c1, true, nil)
+		classified, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, c1, true, nil, "acme/widgets")
 		classified.AcceptanceRequired, classified.AcceptancePassed = true, true
 		requireMatrixReadiness(t, classified, botReadiness(r.issue, apitest.HeadCommit, 70, classified), notPassed, c1, nil)
 	})

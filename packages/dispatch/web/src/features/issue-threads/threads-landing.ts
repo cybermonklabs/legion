@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 
+import { keptThreadsSwitch } from "../issue/conversation-switch";
 import type { ItemLanding, ItemRoute } from "../issue/useItemLanding";
-import { buildIssuePath, type IssueRoute, threadsTabOn } from "../refs/page-routes";
+import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 
 function itemRoute(route: IssueRoute): ItemRoute | undefined {
@@ -13,10 +14,10 @@ function itemRoute(route: IssueRoute): ItemRoute | undefined {
 export function useThreadsLanding(
   route: IssueRoute,
   landing: ItemLanding | undefined,
+  threads: boolean,
   search: string
 ): string | undefined {
-  const on = threadsTabOn(search);
-  const item = on ? itemRoute(route) : undefined;
+  const item = threads ? itemRoute(route) : undefined;
   const comment = useQuery({
     ...commentQuery(item?.id),
     enabled: item?.kind === "comment",
@@ -25,9 +26,9 @@ export function useThreadsLanding(
     ...messageQuery(route.key, item?.id),
     enabled: item?.kind === "message",
   }).data?.message;
-  if (on && route.kind === "handoff") {
-    return buildIssuePath({ key: route.key, kind: "threads", record: route.handoffId });
-  }
+  const threadsAt = (record: string) =>
+    `${buildIssuePath({ key: route.key, kind: "threads", record })}${keptThreadsSwitch(search)}`;
+  if (threads && route.kind === "handoff") return threadsAt(route.handoffId);
   if (item === undefined || landing === undefined) return undefined;
   if (landing.kind !== "turn" && !(landing.kind === "redirect" && landing.owner === undefined)) {
     return undefined;
@@ -42,7 +43,5 @@ export function useThreadsLanding(
         : message === undefined
           ? undefined
           : (message.in_reply_to ?? message.id);
-  return thread === undefined
-    ? undefined
-    : buildIssuePath({ key: route.key, kind: "threads", record: thread });
+  return thread === undefined ? undefined : threadsAt(thread);
 }

@@ -83,7 +83,7 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 }
 
 // LoadEveryWindowSnapshot is LoadWindowSnapshot for a repository whose merge bot is on, which
-// judges every open pull request that is not a draft, approved or not (readWindow's every).
+// judges every open pull request, draft or not, approved or not (readWindow's every).
 // The bot and its window use explicit claims for both rank and issue readiness
 // (WindowSnapshotInput).
 func (a *Attributor) LoadEveryWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
@@ -226,6 +226,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.NotPassedChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.NotPassedChecks
 	pr.SuccessfulChecks, pr.CheckRuns = f.SuccessfulChecks, f.CheckRuns
 	pr.Labels = f.Labels
+	pr.RequiredCheckStart = f.RequiredCheckStart
 	pr.GitHubReadiness = f.GitHubReadiness
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
