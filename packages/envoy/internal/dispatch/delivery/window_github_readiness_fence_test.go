@@ -55,7 +55,7 @@ func earlierApprovalReadiness(t *testing.T) (r *WindowReconcile, fake *windowTes
 	pull = readinessTestPull("MERGEABLE", "base")
 	alice = map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
 		"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "approved-7"}}
-	pull["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{alice}
+	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{alice}}
 	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
 		"parameters": map[string]any{"required_approving_review_count": 1}}}
 	fake.pulls = []map[string]any{pull}

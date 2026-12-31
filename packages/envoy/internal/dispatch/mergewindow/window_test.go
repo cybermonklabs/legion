@@ -336,7 +336,7 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 		}{
 			{"read ready", func(*mergewindow.PullRequest) {}, mergewindow.Held, "", []int{21}},
 			{"read not ready", changesRequested, mergewindow.Free, freeTitle(23), nil},
-			{"checks unread", checksUnread, mergewindow.NotJudged, "Not judged: #23 waits for the required checks of #22", nil},
+			{"checks unread", checksUnread, mergewindow.NotJudged, "Not judged: #23 waits for whether #21 holds it; the required checks of #22", nil},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				s := window(
@@ -389,7 +389,7 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{21: {Take: true}, 23: {Take: true}}}
 			edges := conflictEdges(headOf(23), headOf(21))
 			heads := mergewindow.Evaluate(s, answer(s, edges...)).Heads
-			requireKind(t, heads, 23, mergewindow.NotJudged, "Not judged: #23 waits for the required checks of #22")
+			requireKind(t, heads, 23, mergewindow.NotJudged, "Not judged: #23 waits for whether #21 holds it; the required checks of #22")
 			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 22, Head: headOf(22)}}
 			heads = mergewindow.Evaluate(s, answer(s, edges...)).Heads
 			requireKind(t, heads, 23, mergewindow.Free, freeTitle(23))
@@ -404,7 +404,7 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			pull(12, issueAt("ACME", 3)),
 		)
 		edges := []edge{{"h1", "h12"}}
-		requireHeadKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2, "action_required", mergewindow.NotJudged, "Not judged: #2 waits for the required checks of #3")
+		requireHeadKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2, "action_required", mergewindow.NotJudged, "Not judged: #2 waits for whether #12 holds #11; the required checks of #3")
 		requireHeadKind(t, mergewindow.Evaluate(s, answer(s)).Heads, 2, "success", mergewindow.Free, freeTitle(11))
 		restoreChecks(&s.PullRequests[2])
 		requireHeadKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2, "failure", mergewindow.Held, "", 12)
@@ -805,11 +805,11 @@ func TestADraftIsJudgedAndHoldsNobody(t *testing.T) {
 			if head, _ := verdictOf(t, e.Heads, 1); head.Conclusion != "success" {
 				t.Fatalf("the check at #1's head = %q, title %q; want success\nsummary:\n%s", head.Conclusion, head.Title, head.Summary)
 			}
-			requireKind(t, e.Heads, 1, mergewindow.Free, freeTitle(1))
+			requireHeadKind(t, e.Heads, 1, "success", mergewindow.Free, freeTitle(1))
 			if !slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 && a.Kind == mergewindow.Free }) {
 				t.Fatalf("the list does not free #1: %+v", e.Admissions)
 			}
-			requireKind(t, e.Heads, 2, mergewindow.Free, freeTitle(1))
+			requireHeadKind(t, e.Heads, 2, "success", mergewindow.Free, freeTitle(1))
 			notAdmitted(t, e, 2)
 		})
 		t.Run(mode+", a draft at a queued pull request's head under a queue cap", func(t *testing.T) {
@@ -1705,7 +1705,7 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 		requireKind(t, route(true, queueUnread), 2, mergewindow.NotJudged, "")
 	})
 	t.Run("its own queue place not read in print mode, on the bot's route without strict head checks", func(t *testing.T) {
-		requireKind(t, route(false, queueUnread), 2, mergewindow.ConflictsWithBase, "")
+		requireHeadKind(t, route(false, queueUnread), 2, "action_required", mergewindow.ConflictsWithBase, "")
 	})
 	t.Run("its queue place read outside the queue under strict head checks", func(t *testing.T) {
 		requireKind(t, route(true, asIs), 2, mergewindow.ConflictsWithBase, "")

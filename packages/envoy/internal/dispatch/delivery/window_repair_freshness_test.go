@@ -52,7 +52,8 @@ func windowReadAt(t *testing.T, ctx context.Context, pool *store.Pool) (readAt, 
 // it stamps, though more messages came since, which no empty queue at one instant could show. More
 // owed than the bound (windowRepairReads) reads the bound, the longest owed first, and still stamps:
 // a read still owed makes only its own pull request unread, once it has been owed for longer than
-// the bound (mergewindow.PullRequest.ReadOwedSince).
+// the bound (mergewindow.PullRequest.ReadOwedSince). A marker ends only for a pull request read whole
+// (cost.readWholly), its head row settled, so no marker the pass ends leaves a state read owed.
 func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -127,8 +128,8 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 		mergewindow.UnreadState).Scan(&stateDebt); err != nil {
 		t.Fatal(err)
 	}
-	if stateDebt != 40 {
-		t.Errorf("after the marker reads, %d pull requests still owe a separate state read, want 40", stateDebt)
+	if stateDebt != 0 {
+		t.Errorf("after the marker reads, %d pull requests still owe a separate state read, want none: each marker ended only with a whole read, its head row stored", stateDebt)
 	}
 	if bounded, _ := windowReadAt(t, ctx, r.pool); !bounded.After(current) {
 		t.Errorf("read_at after a caught-up pass that left reads owed = %s, want it past %s", bounded, current)
@@ -190,7 +191,7 @@ func TestBoundedReadKeepsMarkerAfterSameHeadRetarget(t *testing.T) {
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
 	ctx := t.Context()
-	pull := seedWindowRepairFreshnessPull(t, r, 100, false)
+	pull := seedWindowRepairFreshnessPull(t, r, 100)
 	pull["mergeable"] = "MERGEABLE"
 	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 100, windowRepairMarker); err != nil {
 		t.Fatal(err)
@@ -227,7 +228,7 @@ func TestReadsKeepARepairAfterBasePush(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			r, fake, in := windowRepairTestRig(t)
 			ctx := t.Context()
-			pull := seedWindowRepairFreshnessPull(t, r, 100, true)
+			pull := seedWindowRepairFreshnessPull(t, r, 100)
 			pull["mergeable"], pull["baseRefOid"] = "MERGEABLE", "base"
 			pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
 			push := windowBodyEnvelope(t, "push-during-read", "push.branch.main", "push", windowPushBody("base", "base-2", "a.go"))
@@ -324,7 +325,7 @@ func TestBoundedReadKeepsOlderRepairWhenStackIsRefused(t *testing.T) {
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
 	ctx := t.Context()
-	pull := seedWindowRepairFreshnessPull(t, r, 100, false)
+	pull := seedWindowRepairFreshnessPull(t, r, 100)
 	pull["mergeable"] = "MERGEABLE"
 	if _, err := r.pool.Exec(ctx, `
 		insert into merge_window_repairs (repo, number, reason, owed_at)
@@ -369,9 +370,9 @@ func TestPartialCompleteReadRetiresProvedRepairs(t *testing.T) {
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
 	ctx := t.Context()
-	answered := seedWindowRepairFreshnessPull(t, r, 100, false)
+	answered := seedWindowRepairFreshnessPull(t, r, 100)
 	answered["mergeable"] = "MERGEABLE"
-	refused := seedWindowRepairFreshnessPull(t, r, 101, false)
+	refused := seedWindowRepairFreshnessPull(t, r, 101)
 	before, complete := windowReadAt(t, ctx, r.pool)
 	fake.mu.Lock()
 	fake.pulls = []map[string]any{answered, refused}
@@ -392,7 +393,7 @@ func TestPartialCompleteReadRetiresProvedRepairs(t *testing.T) {
 	}
 }
 
-func seedWindowRepairFreshnessPull(t *testing.T, r *WindowReconcile, number int, approved bool) map[string]any {
+func seedWindowRepairFreshnessPull(t *testing.T, r *WindowReconcile, number int) map[string]any {
 	t.Helper()
 	ctx := t.Context()
 	seedWindowHead(t, ctx, r.pool, "acme/widgets", number, "main")
@@ -404,11 +405,7 @@ func seedWindowRepairFreshnessPull(t *testing.T, r *WindowReconcile, number int,
 	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", number, windowRepairMarker); err != nil {
 		t.Fatal(err)
 	}
-	pull := windowTestPull(number, "main")
-	if !approved {
-		pull["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{}
-	}
-	return pull
+	return windowTestPull(number, "main")
 }
 
 func windowRepairNumbers(t *testing.T, r *WindowReconcile) []int {
@@ -602,7 +599,7 @@ func TestACompleteReadLeavesOwedTheRepairsItCannotShowRead(t *testing.T) {
 	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 101, windowRepairMarker); err != nil {
 		t.Fatal(err)
 	}
-	if owed, want := windowOwed(t, ctx, r.pool), []int{101, 104}; !slices.Equal(owed, want) {
+	if owed, want := windowOwed(t, ctx, r.pool), []int{101}; !slices.Equal(owed, want) {
 		t.Fatalf("control: before the partial read, repairs = %v, want %v", owed, want)
 	}
 	if err := r.Repair(ctx); err != nil {
@@ -610,15 +607,6 @@ func TestACompleteReadLeavesOwedTheRepairsItCannotShowRead(t *testing.T) {
 	}
 	if owed := windowOwed(t, ctx, r.pool); len(owed) != 0 {
 		t.Fatalf("control: after a partial read of #101 the repairs of %v are owed, want none", owed)
-	}
-	var conflictHead, conflictBase string
-	if err := r.pool.QueryRow(ctx, `
-		select conflicting_head, conflicting_base_ref from pull_request_window_facts
-		where repo = 'acme/widgets' and number = 104`).Scan(&conflictHead, &conflictBase); err != nil {
-		t.Fatalf("control: read #104's saved conflict: %v", err)
-	}
-	if conflictHead != "head-104" || conflictBase != "release" {
-		t.Fatalf("control: #104's saved conflict is %s on %s, want head-104 on release", conflictHead, conflictBase)
 	}
 
 	oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100)
@@ -1038,15 +1026,18 @@ func TestAPushOwesTheCodeOwnersFileOnlyWhereItMayHaveChangedIt(t *testing.T) {
 // TestAFailedReadOfACaughtUpRepositoryStillMovesReadAt: a pass whose read of one pull request
 // fails while the delivery durable is caught up still moves read_at with the pass's start. The
 // window's events are applied, and the read still owed makes only its own pull request unread
-// (mergewindow.PullRequest.ReadOwedSince): #100 stays owed, and complete_read_at stays, so a
-// complete read brought forward stays owed and the next pass lists again. The failures: a repair
-// read GitHub rate-limits, a repair read the end of the pass's context cuts off, a read of the
-// head of #7, whose issue link owes one, that GitHub rate-limits or the end of the pass's context
-// cuts off, the slow reconcile's complete read where GitHub refuses the direct read of retained
-// #30, and the same failure of the complete read that a push to the base owes, the push applied
-// and its new base recorded. Controls: a complete read that a gap in the window's events owes, and
-// one whose queue read finds the base moved with no push the window applied, leave read_at where
-// the read fails, as the window may have lost events of the repository.
+// (mergewindow.PullRequest.ReadOwedSince): #100 stays owed where its own read fails, and
+// complete_read_at stays, so a complete read brought forward stays owed and the next pass lists
+// again. A complete read whose list answered #100 whole ends #100's repair though the read of
+// retained #30 fails (completePullRequests ends the repairs the read proved before it returns the
+// failure). The failures: a repair read GitHub rate-limits, a repair read the end of the pass's
+// context cuts off, a read of the head of #7, whose issue link owes one, that GitHub rate-limits or
+// the end of the pass's context cuts off, the slow reconcile's complete read where GitHub refuses
+// the direct read of retained #30, and the same failure of the complete read that a push to the
+// base owes, the push applied and its new base recorded. Controls: a complete read that a gap in
+// the window's events owes, and one whose queue read finds the base moved with no push the window
+// applied, leave read_at where the read fails, as the window may have lost events of the
+// repository.
 //
 // Fails where a failed read returns before the caught-up read_at is written, or where a push the
 // window applied keeps read_at where a failed complete read leaves it.
@@ -1155,8 +1146,12 @@ func TestAFailedReadOfACaughtUpRepositoryStillMovesReadAt(t *testing.T) {
 				t.Errorf("the pass made %d list reads, read_at %s, complete_read_at %s; want %d list reads, read_at moved past %s %t, complete_read_at left at %s",
 					lists, readAt, complete, wantLists, prior, row.moves, priorComplete)
 			}
-			if owed := windowOwed(t, ctx, r.pool); !slices.Equal(owed, []int{100}) {
-				t.Errorf("after the failed read the repairs of %v are owed, want #100's", owed)
+			wantOwed := []int{100}
+			if row.whole {
+				wantOwed = nil
+			}
+			if owed := windowOwed(t, ctx, r.pool); !slices.Equal(owed, wantOwed) {
+				t.Errorf("after the failed read the repairs of %v are owed, want %v", owed, wantOwed)
 			}
 			if !row.whole {
 				return

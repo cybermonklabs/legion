@@ -246,7 +246,7 @@ func TestAStaleReadKeepsNativeGiveWayButNotLegionSuccess(t *testing.T) {
 		post string
 	}{
 		{"native", false, mergewindow.GivesWay, "action_required"},
-		{"Legion", true, mergewindow.NotJudged, "action_required"},
+		{"Legion", true, mergewindow.GivesWay, "action_required"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := mergewindow.BuildSnapshot(mergewindow.SnapshotInput{
