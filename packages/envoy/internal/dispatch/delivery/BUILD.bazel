@@ -469,7 +469,6 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bodybudget",  # keep
         "//packages/envoy/internal/bus",  # keep
-        "//packages/envoy/internal/bus/addressedtest",
         "//packages/envoy/internal/bus/bustest",  # keep
         "//packages/envoy/internal/cistore",  # keep
         "//packages/envoy/internal/contracts",
@@ -510,7 +509,6 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
-        "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",

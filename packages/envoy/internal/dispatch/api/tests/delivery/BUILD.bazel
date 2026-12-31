@@ -130,7 +130,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",

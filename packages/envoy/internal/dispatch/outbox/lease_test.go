@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -251,9 +250,9 @@ func (s countingSender) Request(subject string, item contracts.Envelope, opts en
 // none, and the outbox then sends them one at a time. An outcome answered as the call returns is
 // counted and passed on as such, since the outbox reads that stop at once; a later one is counted
 // before the outbox reads the batch's outcome, while each of its answers passes on as it comes.
-func (s countingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (s countingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
 	sends := s.Sender.PublishBatchAsync(ctx, items)
-	count := func(answered bus.BatchOutcome) {
+	count := func(answered envoybustest.BatchOutcome) {
 		for _, item := range items[:min(answered.Sent, len(items))] {
 			s.counter.add(item)
 		}
@@ -261,9 +260,9 @@ func (s countingSender) PublishBatchAsync(ctx context.Context, items []contracts
 	select {
 	case answered := <-sends.Outcome:
 		count(answered)
-		counted := make(chan bus.BatchOutcome, 1)
+		counted := make(chan envoybustest.BatchOutcome, 1)
 		counted <- answered
-		return bus.BatchSends{Answers: sends.Answers, Outcome: counted}
+		return envoybustest.BatchSends{Answers: sends.Answers, Outcome: counted}
 	default:
 		return relayBatch(sends, count)
 	}
@@ -1256,11 +1255,11 @@ func (w connectsTooLateWindow) PublishAsync(item contracts.Envelope) <-chan erro
 	answer := make(chan error, 1)
 	go func() {
 		<-w.waitEnds
-		cause := bus.ErrUnavailable
+		cause := envoybustest.ErrUnavailable
 		if !w.holdClock.Now().Before(w.deadline()) {
-			cause = bus.ErrWindowDeadline
+			cause = envoybustest.ErrWindowDeadline
 		}
-		answer <- fmt.Errorf("%w: %w", bus.ErrUnsent, cause)
+		answer <- fmt.Errorf("%w: %w", envoybustest.ErrUnsent, cause)
 	}()
 	return answer
 }

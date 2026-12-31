@@ -184,8 +184,6 @@ go_test(
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
