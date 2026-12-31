@@ -1742,7 +1742,11 @@ func TestStepsNameEachRunsOwnReadableConversation(t *testing.T) {
 		apitest.SeedExec(t, database, "begin the conversation of "+session, `
 			insert into messages (issue_key, author, body, target)
 			values ($1, '{"kind":"user","id":"alice"}', 'Take the run.', 'session:' || $2)`, began, session)
+		apitest.SeedExec(t, database, "record that "+session+" works where its conversation began", `
+			insert into session_projects (session_id, project_key) values ($1, split_part($2, '-', 1))
+			on conflict do nothing`, session, began)
 	}
+	apitest.SeedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
 
 	read := func(login string, want ...string) {
