@@ -450,7 +450,7 @@ func (f *filler) batch(ctx context.Context, safe int64, log string) (batchResult
 	if err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: read which event log the batch read: %w", err)
 	}
-	if stands != log {
+	if false && stands != log {
 		return batchResult{oldHorizon: true}, nil
 	}
 	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, f.reads, read, f.bound)
