@@ -309,7 +309,38 @@ func sessionPage(total, next, items string) listenerclienttest.Answer {
 	return listenerclienttest.Answer{Header: header, Body: items}
 }
 
-func TestSessionsAllRefusesPagesThatDoNotAddUp(t *testing.T) {
+func TestSessionsAllTakesSessionsThatComeAndGoDuringTheWalk(t *testing.T) {
+	page := sessionPage
+	for _, tc := range []struct {
+		name    string
+		answers []listenerclienttest.Answer
+		want    []string
+	}{
+		{"a session leaves before its page", []listenerclienttest.Answer{page("3", "/v1/sessions?page_token=a", `[{"session_id":"a"}]`), page("3", "", `[{"session_id":"c"}]`)}, []string{"a", "c"}},
+		{"a session registers after page 1", []listenerclienttest.Answer{page("2", "/v1/sessions?page_token=a", `[{"session_id":"a"}]`), page("2", "", `[{"session_id":"b"},{"session_id":"c"}]`)}, []string{"a", "b", "c"}},
+		{"one leaves and one registers", []listenerclienttest.Answer{page("3", "/v1/sessions?page_token=a", `[{"session_id":"a"}]`), page("3", "/v1/sessions?page_token=c", `[{"session_id":"c"}]`), page("3", "", `[{"session_id":"d"},{"session_id":"e"}]`)}, []string{"a", "c", "d", "e"}},
+		{"a later page carries another total", []listenerclienttest.Answer{page("2", "/v1/sessions?page_token=a", `[{"session_id":"a"}]`), page("3", "", `[{"session_id":"b"}]`)}, []string{"a", "b"}},
+		{"every session after page 1 left", []listenerclienttest.Answer{page("2", "/v1/sessions?page_token=a", `[{"session_id":"a"}]`), page("2", "", `[]`)}, []string{"a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := listenerclienttest.New(t)
+			f.Script("GET", "/v1/sessions", tc.answers...)
+			c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
+			list, err := c.AllSessions(t.Context(), listenerwire.SessionsQuery{})
+			var got []string
+			for _, item := range list.Items {
+				got = append(got, item.SessionID)
+			}
+			first, _ := listenerwire.SessionsTotal(tc.answers[0].Header)
+			if err != nil || !slices.Equal(got, tc.want) || list.Total != first || len(f.Requests()) != len(tc.answers) {
+				t.Fatalf("AllSessions = %v total %d, %v after %d requests; want %v with page 1's total %d after %d requests",
+					got, list.Total, err, len(f.Requests()), tc.want, first, len(tc.answers))
+			}
+		})
+	}
+}
+
+func TestSessionsAllRefusesOnlyAListenerThatGivesNoWayOn(t *testing.T) {
 	page := sessionPage
 	for _, tc := range []struct {
 		name    string
@@ -317,13 +348,13 @@ func TestSessionsAllRefusesPagesThatDoNotAddUp(t *testing.T) {
 		code    string
 		calls   int
 	}{
-		{"short of the total", []listenerclienttest.Answer{page("3", "/v1/sessions?page_token=1", `[{"session_id":"a"}]`), page("3", "", `[{"session_id":"b"}]`)}, "INVALID_SESSION_TOTAL", 2},
-		{"total changes", []listenerclienttest.Answer{page("2", "/v1/sessions?page_token=1", `[{"session_id":"a"}]`), page("3", "", `[{"session_id":"b"}]`)}, "INVALID_SESSION_TOTAL", 2},
+		{"a larger set with no next link", []listenerclienttest.Answer{page("3", "", `[{"session_id":"a"}]`)}, "ALL_NEEDS_ONE_PAGE", 1},
 		{"unreadable total", []listenerclienttest.Answer{page("two", "", `[{"session_id":"a"}]`)}, "INVALID_SESSION_TOTAL", 1},
 		{"no total", []listenerclienttest.Answer{{Body: `[{"session_id":"a"}]`}}, "UNPAGED_ANSWER", 1},
 		{"later page from a listener that does not page", []listenerclienttest.Answer{page("2", "/v1/sessions?page_token=1", `[{"session_id":"a"}]`), {Body: `[{"session_id":"a"},{"session_id":"b"}]`}}, "UNPAGED_ANSWER", 2},
 		{"link to another origin", []listenerclienttest.Answer{page("2", "https://elsewhere.test/v1/sessions?page_token=1", `[{"session_id":"a"}]`)}, "ALL_NEEDS_ONE_PAGE", 1},
 		{"link to another host", []listenerclienttest.Answer{page("2", "//elsewhere.test/v1/sessions?page_token=1", `[{"session_id":"a"}]`)}, "ALL_NEEDS_ONE_PAGE", 1},
+		{"a repeated next link", []listenerclienttest.Answer{page("3", "/v1/sessions?page_token=a", `[{"session_id":"a"}]`), page("3", "/v1/sessions?page_token=a", `[{"session_id":"b"}]`)}, "INVALID_SESSION_LINK", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := listenerclienttest.New(t)
@@ -380,12 +411,19 @@ func TestSessionReadsWaitOutTheRefillingAnswer(t *testing.T) {
 			t.Fatalf("the second request came after %v, want 5 s", waited)
 		}
 	})
-	t.Run("a second refilling answer is a retryable refusal", func(t *testing.T) {
+	t.Run("a second refilling answer is waited out too", func(t *testing.T) {
+		t.Parallel()
+		page, _, req, err := read(t, t.Context(), refilling("0"), refilling("0"), one)
+		if err != nil || len(page.Value) != 1 || len(req) != 3 {
+			t.Fatalf("page = %+v, %v after %d requests, want the page after 3", page, err, len(req))
+		}
+	})
+	t.Run("a third refilling answer is a retryable refusal", func(t *testing.T) {
 		t.Parallel()
 		_, _, req, err := read(t, t.Context(), refilling("0"))
 		e := wantError(t, err, "refilling", "no")
-		if !e.Retryable || e.Status != http.StatusServiceUnavailable || len(req) != 2 {
-			t.Fatalf("error = %+v after %d requests, want a retryable 503 after 2", e, len(req))
+		if !e.Retryable || e.Status != http.StatusServiceUnavailable || len(req) != 3 {
+			t.Fatalf("error = %+v after %d requests, want a retryable 503 after 3", e, len(req))
 		}
 	})
 	t.Run("the context ends the wait", func(t *testing.T) {
@@ -401,12 +439,12 @@ func TestSessionReadsWaitOutTheRefillingAnswer(t *testing.T) {
 	t.Run("a followed page", func(t *testing.T) {
 		t.Parallel()
 		f := listenerclienttest.New(t)
-		f.Script("GET", "/v1/sessions", sessionPage("2", "/v1/sessions?limit=1000&page_token=1", `[{"session_id":"a"}]`), refilling("0"), sessionPage("2", "", `[{"session_id":"b"}]`))
+		f.Script("GET", "/v1/sessions", sessionPage("2", "/v1/sessions?limit=1000&page_token=1", `[{"session_id":"a"}]`), refilling("0"), refilling("0"), sessionPage("2", "", `[{"session_id":"b"}]`))
 		c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
 		list, err := c.AllSessions(t.Context(), listenerwire.SessionsQuery{})
 		req := f.Requests()
-		if err != nil || len(list.Items) != 2 || len(req) != 3 || req[1].Query.Encode() != req[2].Query.Encode() || req[2].Query.Get("page_token") != "1" {
-			t.Fatalf("list = %+v, %v after requests %+v", list, err, req)
+		if err != nil || len(list.Items) != 2 || len(req) != 4 || req[1].Query.Encode() != req[3].Query.Encode() || req[3].Query.Get("page_token") != "1" {
+			t.Fatalf("list = %+v, %v after requests %+v; want the same next link three times and no restart from page 1", list, err, req)
 		}
 	})
 }
