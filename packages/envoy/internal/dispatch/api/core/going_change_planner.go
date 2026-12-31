@@ -132,7 +132,7 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 		return
 	}
 	if errors.Is(err, errRowsUnwritten) {
-		a.S.Log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, "error", err)
+		a.S.Log().Warn("dispatch: approved command-bar changes wait to be written", loggedChange(run.ID, err)...)
 		releasing, done := context.WithTimeout(a.storeContext(context.WithoutCancel(ctx)), changeEndTime)
 		defer done()
 		if err := goingrun.ReleaseUnfinished(releasing, a.S.Deps.Store.Pool, run.ID, run.LeaseToken); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -144,7 +144,7 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 		Used: agentwire.Budget{WorkingMS: time.Since(started).Milliseconds(), Tokens: w.tokens}}
 	if err != nil {
 		end.State, end.Reason = changeEnding(err)
-		a.S.Log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, "error", err)
+		a.S.Log().Warn("dispatch: a command-bar change did not finish", append(loggedChange(run.ID, err), "state", end.State)...)
 	}
 	ending, done := context.WithTimeout(context.WithoutCancel(ctx), changeEndTime)
 	defer done()
@@ -298,7 +298,7 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	case refusal == nil:
 		return agentwire.StateWaiting, nil
 	case refusal.Code == apicode.AgentCallRefused.FrameName():
-		w.a.S.Log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "error", refusal)
+		w.a.S.Log().Warn("dispatch: a planned change was refused", loggedChange(w.run.ID, refusal)...)
 		return agentwire.StateDone, w.reply(ctx, changeRefusedReply)
 	default:
 		return "", refusal
@@ -307,6 +307,11 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 
 func (w *changeWork) reply(ctx context.Context, words string) error {
 	return w.show(ctx, "Replied", goingReplyFrame, map[string]string{"text": words})
+}
+
+func loggedChange(run string, err error) []any {
+	_, reason := changeEnding(err)
+	return append([]any{"run", run, "reason", reason}, apirefusal.LogFields(err)...)
 }
 
 func changeEnding(err error) (state, reason string) {

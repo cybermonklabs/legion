@@ -601,7 +601,7 @@ func specFormMarkdown(ctx context.Context, q Queryer, artifact model.Artifact, v
 		return "", 0, Errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
 	}
 	if err != nil {
-		return "", 0, fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)
+		return "", 0, fmt.Errorf("read version %d of %s: %w", version, artifact.ID, err)
 	}
 	return stored.Text, stored.SchemaVersion, nil
 }

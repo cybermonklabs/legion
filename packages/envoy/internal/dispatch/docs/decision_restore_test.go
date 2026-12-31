@@ -1372,18 +1372,19 @@ func TestTheConversionLeavesASectionWhoseAnsweredAskStandsInADeletedDocument(t *
 func TestThePassRefusesASectionWhoseReadingItWroteIntoNoBlock(t *testing.T) {
 	t.Parallel()
 	reading := &pmdoc.Node{Type: readingType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("r9")}}
+	heading := &pmdoc.Node{Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("h9")}}
 	spec := issueDocument{id: "spec-id", address: "dispatch://DOC-1/spec"}
 	r := &issueRestore{
 		issue: "DOC-1", decisions: &issueDocument{address: "dispatch://DOC-1/artifact/decisions-md"},
 		readingsWritten: map[string]map[string]bool{spec.id: {}},
 		sections: []*convertedSection{{
-			section: decisionSection{title: "Readings come from the seeded database"},
+			section: decisionSection{heading: heading, title: "Readings come from the seeded database"},
 			fate:    fateReading, ask: "a1", reading: reading, askDocument: spec, askBlock: "q-left",
 		}},
 	}
 	err := r.refuseUnwrittenReadings()
-	if err == nil || !strings.Contains(err.Error(), "Readings come from the seeded database") || !strings.Contains(err.Error(), "q-left") {
-		t.Fatalf("the pass answered %v for a reading it wrote into no block, want a refusal naming the section and the ask block", err)
+	if err == nil || !strings.Contains(err.Error(), "section h9 ") || strings.Contains(err.Error(), "seeded database") || !strings.Contains(err.Error(), "q-left") {
+		t.Fatalf("the pass answered %v for a reading it wrote into no block, want a refusal naming the section by its id and the ask block", err)
 	}
 	r.readingsWritten[spec.id]["r9"] = true
 	if err := r.refuseUnwrittenReadings(); err != nil {
