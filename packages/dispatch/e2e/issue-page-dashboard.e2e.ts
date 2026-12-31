@@ -40,12 +40,14 @@ import { PAGE_COLORS } from "../web/src/theme/classes";
 import { getComment, getIssue } from "./api";
 import {
   ASK_TODAY,
+  awaitDashboardCheckEvents,
   type DashboardSeed,
   type ItemKind,
   READER,
   type RoundIds,
   SEEDED_LEGION,
   seedDashboard,
+  seedDashboardThreadIssue,
   seedPhaseIssue,
   type WaitingItem,
   writeRounds,
@@ -99,7 +101,7 @@ import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
 import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
-import { expectNothingLater, watchLoad } from "./traffic";
+import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 const PART_M_DETAILS = existsSync(
@@ -115,6 +117,10 @@ const PHONE_WIDTH = 390;
 const TOOLBAR_FROM = 1280;
 
 const COLD_LOAD_AT_MOST = 40;
+
+function seeded(): Promise<DashboardSeed> {
+  return seedDashboard();
+}
 
 async function seededRounds(): Promise<{ readonly key: string; readonly rounds: RoundIds }> {
   const key = await seedPhaseIssue(SEEDED_LEGION);
@@ -226,7 +232,7 @@ function wordsBeside(
 
 // SLOW(>=2s): the whole Dashboard seed - an issue with seven children, six handoffs, five checks
 test("Dashboard is the first tab and each of its numbers is the seed's", async ({ browser }) => {
-  await phase(browser, seedDashboard, async (page, seed) => {
+  await phase(browser, seeded, async (page, seed) => {
     await gotoIssue(page, `/issues/${seed.key}`);
     await expectDashboardFirst(page, DESKTOP_WIDTH);
     await expectDashboard(page, "the bare address");
@@ -330,7 +336,7 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
   browser,
 }) => {
   test.setTimeout(240_000);
-  await phase(browser, seedDashboard, async (page, seed) => {
+  await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;
     const widths =
       test.info().project.name === "iphone" ? [PHONE_WIDTH] : [DESKTOP_WIDTH, PHONE_WIDTH];
@@ -447,7 +453,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
   browser,
 }) => {
   test.setTimeout(180_000);
-  await phase(browser, seedDashboard, async (page, seed) => {
+  await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;
     const waiting = waitingOf(issuePage(page));
     const counted = (items: number) => `Waiting on you (${items})`;
@@ -536,9 +542,9 @@ test("the header counts Dashboard's items on every view and drops one per act", 
   });
 });
 
-// SLOW(>=2s): the whole Dashboard seed, then two loads of Dashboard, each followed by a thread's
+// SLOW(>=2s): two loads of Dashboard, each followed by opening an unread thread.
 test("a thread item's link opens the thread", async ({ browser }) => {
-  await phase(browser, seedDashboard, async (page, seed) => {
+  await phase(browser, seedDashboardThreadIssue, async (page, seed) => {
     for (const id of [seed.threads.message, seed.threads.comment]) {
       const thread = {
         address: buildIssuePath({ key: seed.key, kind: "threads", record: id }),
@@ -568,7 +574,7 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     "Details draws a focused node's facts only with part M's FocusedNodeFacts.tsx, " +
       "which this head does not hold; part M's branch runs this row"
   );
-  await phase(browser, seedDashboard, async (page, seed) => {
+  await phase(browser, seeded, async (page, seed) => {
     const ask = seed.asks.byOption.id;
     const reference = `dispatch://${seed.key}/ask/${ask}`;
     const reads = await watchLoad(page);
@@ -638,7 +644,7 @@ test("Dashboard at rest draws neither the writing box nor the read mark, and Con
       "which this head does not hold; the row runs once this branch holds part L"
   );
   test.setTimeout(120_000);
-  await phase(browser, seedDashboard, async (page, seed) => {
+  await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;
     const box = page.getByTestId("issue-composer");
     const mark = page.locator("[data-outline-end]");
@@ -667,9 +673,17 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
   browser,
 }) => {
   test.setTimeout(120_000);
-  await phase(browser, seedDashboard, async (page, seed) => {
+  await phase(browser, seeded, async (page, seed) => {
+    await awaitDashboardCheckEvents(page, seed.key);
+    const issuePath = `/api/v1/issues/${seed.key}`;
+    const issueReads = (traffic: ApiRequests) =>
+      traffic.requests
+        .filter((sent) => sent.method === "GET" && sent.path.split("?")[0] === issuePath)
+        .map((sent) => sent.path);
     const reads = await watchLoad(page);
     await expectNothingLater(page, reads, () => gotoIssue(page, presetPath(seed.key, "spec")));
+    const specIssueReads = issueReads(reads);
+    expect(specIssueReads, "Spec reads the issue once").toHaveLength(1);
     const control = await page.context().newPage();
     await control.setViewportSize(viewportAt(DESKTOP_WIDTH));
     const shell = await watchLoad(control);
@@ -687,6 +701,7 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     await expectNothingLater(page, reads, () =>
       expect(itemsOf(waitingOf(issuePage(page)))).toHaveCount(5)
     );
+    expect(issueReads(reads), "Dashboard reuses the issue read from Spec").toEqual([]);
     expect(
       reads.requests
         .filter((sent) => sent.method === "GET")
@@ -715,6 +730,9 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     await expectDashboard(cold, "a cold load of /dashboard");
     await expectNothingLater(cold, coldReads, () =>
       expect(itemsOf(waitingOf(issuePage(cold)))).toHaveCount(5)
+    );
+    expect(issueReads(coldReads), "cold Dashboard uses the same issue read as Spec").toEqual(
+      specIssueReads
     );
     expect(
       coldReads.total(),
@@ -858,7 +876,7 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
   browser,
 }) => {
   test.setTimeout(120_000);
-  await phase(browser, seedDashboard, async (page, seed) => {
+  await phase(browser, seeded, async (page, seed) => {
     const waiting = waitingOf(issuePage(page));
     const roles = SEEDED_LEGION.roles.filter((role) => role.state !== "retired");
     const labels = [
@@ -949,7 +967,7 @@ function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
 
 // SLOW(>=2s): the whole Dashboard seed, then one load of the bare address, one press of the
 test("Dashboard draws only the page's colours, in light and in dark", async ({ browser }) => {
-  await phase(browser, seedDashboard, async (page, seed) => {
+  await phase(browser, seeded, async (page, seed) => {
     await page.emulateMedia({ colorScheme: "light" });
     await gotoIssue(page, `/issues/${seed.key}`);
     await expectDashboard(page, "the bare address");
