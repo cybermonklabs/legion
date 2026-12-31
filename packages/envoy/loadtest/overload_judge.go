@@ -31,22 +31,24 @@ const (
 )
 
 // overloadTry is one try of a request: what its client saw, and its own request line at the server.
+// Its firstWaitMs is 1 more than the line's db_first_wait_ms, and 0 where the line has none.
 type overloadTry struct {
-	entry    int
-	sent     int64
-	ms       float32
-	serverMs float32
-	waitMs   int32
-	dbMs     int32
-	status   int16
-	line     int16
-	server   int8
-	code     string
-	lineCode string
-	failure  string
-	aborted  bool
-	first    bool
-	again    bool
+	entry       int
+	sent        int64
+	ms          float32
+	serverMs    float32
+	waitMs      int32
+	firstWaitMs int32
+	dbMs        int32
+	status      int16
+	line        int16
+	server      int8
+	code        string
+	lineCode    string
+	failure     string
+	aborted     bool
+	first       bool
+	again       bool
 }
 
 func (t overloadTry) refusedAtStart() bool { return t.code == codeOverloaded }
@@ -216,6 +218,9 @@ func (d *overloadData) readServerLog(path string, server int, agent string, inde
 			case "db_wait_ms":
 				n, _ := strconv.ParseInt(field.Value, 10, 32)
 				t.waitMs = int32(n)
+			case "db_first_wait_ms":
+				n, _ := strconv.ParseInt(field.Value, 10, 32)
+				t.firstWaitMs = int32(n) + 1
 			case "code":
 				t.lineCode = strings.Clone(field.Value)
 			case "aborted":
@@ -977,63 +982,76 @@ func (d *overloadData) facts() overloadFacts {
 	return out
 }
 
-// overloadWaitBounds are the two bounds that a request's wait for a connection is measured against:
-// the first for one that has not started, the later for one that has.
-var overloadWaitBounds = []time.Duration{time.Second, 2 * time.Second}
+// overloadWaitBounds are the waits for a connection that the requests of a step are counted against.
+// The first three are the values among which the bound of a request that has not started is chosen.
+var overloadWaitBounds = []time.Duration{500 * time.Millisecond, time.Second, 1500 * time.Millisecond, 2 * time.Second}
 
-// overloadWait is how long the requests of a step waited for connections, with the waits of each
-// request added up, as its request line gives them.
+const (
+	waitsAll   = "all of its waits, added up"
+	waitsFirst = "its first wait"
+)
+
+// overloadWait is how long the requests of a step waited for connections. A build that does not
+// give the first wait of a request in its request line has no row for it.
 type overloadWait struct {
 	Step     string   `json:"step"`
+	Of       string   `json:"of"`
 	Requests int      `json:"requests"`
 	P99Ms    float64  `json:"p99_ms"`
 	P999Ms   float64  `json:"p99_9_ms"`
 	Longest  float64  `json:"longest_ms"`
 	Above    []int    `json:"above"`
-	Routes   []string `json:"routes_above_the_first_bound"`
+	Routes   []string `json:"routes_above_the_shortest"`
 }
 
 func (d *overloadData) waits() []overloadWait {
 	var out []overloadWait
 	for _, s := range d.steps {
-		w := overloadWait{Step: s.Name, Above: make([]int, len(overloadWaitBounds))}
-		var waits []float64
-		routes := map[string]int{}
-		for _, t := range d.tries {
-			if t.serverMs < 0 || t.sent < s.From.UnixNano() || t.sent >= s.To.UnixNano() {
-				continue
-			}
-			waits = append(waits, float64(t.waitMs))
-			for i, bound := range overloadWaitBounds {
-				if int64(t.waitMs) > bound.Milliseconds() {
-					w.Above[i]++
-					if i == 0 {
-						routes[d.entries[t.entry].name()]++
+		for _, of := range []string{waitsAll, waitsFirst} {
+			w := overloadWait{Step: s.Name, Of: of, Above: make([]int, len(overloadWaitBounds))}
+			var waits []float64
+			routes := map[string]int{}
+			for _, t := range d.tries {
+				ms := t.waitMs
+				if of == waitsFirst {
+					ms = t.firstWaitMs - 1
+				}
+				if ms < 0 || t.serverMs < 0 || t.sent < s.From.UnixNano() || t.sent >= s.To.UnixNano() {
+					continue
+				}
+				waits = append(waits, float64(ms))
+				for i, bound := range overloadWaitBounds {
+					if int64(ms) > bound.Milliseconds() {
+						w.Above[i]++
+						if i == 0 {
+							routes[d.entries[t.entry].name()]++
+						}
 					}
 				}
 			}
-		}
-		if w.Requests = len(waits); w.Requests > 0 {
+			if w.Requests = len(waits); w.Requests == 0 {
+				continue
+			}
 			slices.Sort(waits)
 			w.P99Ms, w.P999Ms, w.Longest = nearestRankOf(waits, 0.99), nearestRankOf(waits, 0.999), waits[len(waits)-1]
+			w.Routes = topCounts(routes)
+			out = append(out, w)
 		}
-		w.Routes = topCounts(routes)
-		out = append(out, w)
 	}
 	return out
 }
 
 func waitsMarkdown(waits []overloadWait) string {
 	var b strings.Builder
-	fmt.Fprint(&b, "\n## Waits for a connection, each request's added up\n\n| Step | Requests with a request line | p99 | p99.9 | Longest |")
+	fmt.Fprint(&b, "\n## Waits for a connection\n\n| Step | Of each request | Requests | p99 | p99.9 | Longest |")
 	for _, bound := range overloadWaitBounds {
 		fmt.Fprintf(&b, " Above %v |", bound)
 	}
-	fmt.Fprint(&b, " Routes above the first |\n| --- | --- | --- | --- | --- |"+strings.Repeat(" --- |", len(overloadWaitBounds)+1)+"\n")
+	fmt.Fprint(&b, " Routes above the shortest |\n| --- | --- | --- | --- | --- | --- |"+strings.Repeat(" --- |", len(overloadWaitBounds)+1)+"\n")
 	for _, w := range waits {
-		fmt.Fprintf(&b, "| %s | %d | %.0f ms | %.0f ms | %.0f ms |", w.Step, w.Requests, w.P99Ms, w.P999Ms, w.Longest)
+		fmt.Fprintf(&b, "| %s | %s | %d | %.0f ms | %.0f ms | %.0f ms |", w.Step, w.Of, w.Requests, w.P99Ms, w.P999Ms, w.Longest)
 		for _, n := range w.Above {
-			fmt.Fprintf(&b, " %d (%.3f %%) |", n, 100*float64(n)/float64(max(w.Requests, 1)))
+			fmt.Fprintf(&b, " %d (%.3f %%) |", n, 100*float64(n)/float64(w.Requests))
 		}
 		fmt.Fprintf(&b, " %s |\n", mdCell(strings.Join(w.Routes, ", ")))
 	}

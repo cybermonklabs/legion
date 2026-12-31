@@ -53,7 +53,8 @@ On a cluster, the pods' events and the readings come from its own records, in th
   In a family that is judged on failures alone, it counts as a failure.
 - **Successful answers** are counted in the minute in which they arrive.
 - **The waits for a connection** of one request are added up, as `db_wait_ms` of its request line gives them.
-  Each run's page counts, for each step, the requests that waited longer than 1 s and longer than 2 s.
+  Each run's page counts, for each step, the requests that waited longer than 0.5, 1, 1.5 and 2 s.
+  It counts the first wait of each request beside it where the build's request line has `db_first_wait_ms`, which only a build made for that measurement writes.
 - **A void run** is named with its reason, kept beside the others and made again once.
 - **The control** is the overload on the base, with the schedule that the head needed.
   It has to fail line (e), or the half of (c) that asks for 90 % of the answers.
