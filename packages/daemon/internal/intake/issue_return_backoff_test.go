@@ -120,3 +120,65 @@ func TestARetainedEventWhoseIssueKeepsFailingComesBackLaterEachTimeAndSettlesOnc
 	}
 	warnedOnceAtFirstFailure(t, logs, "could not reconcile the issue affected by a retained event")
 }
+
+// TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce: the issue worker answers that Dispatch
+// stores no event of the notification's id, under its issue, at its revision. The intake writes one
+// warning and acknowledges the notification, so it is not read again. A failed read of the event, or a
+// not-stored answer about another notification's event, returns the notification to be read again.
+func TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce(t *testing.T) {
+	t.Parallel()
+	example := dependencyWakeExample(t)
+	var envelope envoyEnvelope
+	if err := json.Unmarshal(example, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	errUnavailable := errors.New("Dispatch answered 503 to the read of the event")
+	for _, tc := range []struct {
+		name    string
+		answer  func(IssueHint) error
+		dropped bool
+	}{
+		{name: "Dispatch stores no such event", dropped: true, answer: func(hint IssueHint) error {
+			return errors.Join(errors.New("workflow behind"),
+				&DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Answer: "[]"})
+		}},
+		{name: "the read of the event fails", answer: func(IssueHint) error { return errUnavailable }},
+		{name: "Dispatch stores no event another notification named", answer: func(hint IssueHint) error {
+			return &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event + 1, Revision: hint.Revision + 1, Answer: "[]"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			logs := &lockedBuffer{}
+			spec := returnSpec(t, logs)
+			var offered []IssueHint
+			spec.HandoffIssue = func(_ context.Context, hint IssueHint, complete func(error)) bool {
+				offered = append(offered, hint)
+				complete(tc.answer(hint))
+				return true
+			}
+			run := consumerRun{spec: spec, pool: testpg.ForProject(migratedPool(t)), names: &issueNames{}, remade: &remadeFailures{}, warned: &issueWarnings{}}
+			delivery := newDelivery(t, dispatchConsumerName(spec.Project), envelope.Topic, example, 1, spec.Clock.Now())
+			consumers := Consumers{spec: spec}
+			if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, run, &consumerProgress{}) || len(offered) != 1 {
+				t.Fatalf("the issue receiver passed over the notification; offered %v", offered)
+			}
+			acks, terms, naks := delivery.asked()
+			dropLines := warnings(logs, DispatchEventNotStoredLine)
+			if !tc.dropped {
+				if acks != 0 || terms != 0 || len(naks) != 1 || len(dropLines) != 0 {
+					t.Fatalf("a notification whose event the worker could not settle: %d acks, %d terms, returns %v, drop lines %q; want one return and no drop",
+						acks, terms, naks, dropLines)
+				}
+				return
+			}
+			if acks != 1 || terms != 0 || len(naks) != 0 {
+				t.Fatalf("a notification whose event Dispatch does not store: %d acks, %d terms, returns %v; want it acknowledged once", acks, terms, naks)
+			}
+			if len(dropLines) != 1 || !strings.Contains(dropLines[0], "event_id="+DispatchEventID(offered[0].Event)) ||
+				!strings.Contains(dropLines[0], "subject="+envelope.Topic) {
+				t.Fatalf("the drop lines = %q; want one naming event_id %s and subject %s", dropLines, DispatchEventID(offered[0].Event), envelope.Topic)
+			}
+		})
+	}
+}

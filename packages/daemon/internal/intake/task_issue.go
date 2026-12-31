@@ -121,6 +121,41 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	return event, true, nil
 }
 
+// DispatchEventNotStoredError is an issue worker's answer to a notification whose event Dispatch does
+// not store: no event of the notification's id under its issue, at its revision and of its kind. The
+// intake drops such a notification once, as the read back of each Dispatch event drops it.
+type DispatchEventNotStoredError struct {
+	Issue    string
+	Event    int64
+	Revision int64
+	Answer   string
+}
+
+func (e *DispatchEventNotStoredError) Error() string {
+	return fmt.Sprintf("Dispatch stores no event %d for %s at revision %d: %s", e.Event, e.Issue, e.Revision, e.Answer)
+}
+
+// TaskEventStored reads the event that a notification names and reports whether Dispatch stores it
+// under the notification's issue, at its revision and of its kind. An answer of false with no error is
+// Dispatch's own: answer says what Dispatch showed.
+func TaskEventStored(ctx context.Context, read taskIssueEventReader, hint IssueHint) (stored bool, answer string, err error) {
+	raw, found, err := read(ctx, hint.Issue, hint.Event)
+	if err != nil {
+		return false, "", err
+	}
+	if !found {
+		return false, "[]", nil
+	}
+	var event dispatchEvent
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return false, "", fmt.Errorf("decode Dispatch event %d: %w", hint.Event, err)
+	}
+	if event.ID != hint.Event || event.Seq != hint.Revision || event.Type != hint.Kind || event.IssueKey != hint.Issue {
+		return false, fmt.Sprintf("event %d of %s at revision %d is %s", event.ID, event.IssueKey, event.Seq, event.Type), nil
+	}
+	return true, "", nil
+}
+
 // ReadTaskIssueFact reads an actionable event by its stored identity before applying it.
 func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint IssueHint) (Fact, error) {
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
@@ -1026,6 +1061,15 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	}
 	complete := func(err error) {
 		if ctx.Err() != nil {
+			return
+		}
+		var unstored *DispatchEventNotStoredError
+		if errors.As(err, &unstored) && unstored.Issue == hint.Issue && unstored.Event == hint.Event && unstored.Revision == hint.Revision {
+			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
+				"issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", unstored.Answer)
+			if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
+				progress.settle(metadata, c.spec.Clock.Now())
+			}
 			return
 		}
 		if err != nil {

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -64,9 +65,14 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 		dropped(t, delivered)
 		next := r.issueUpdated(sequenced, "in_progress", 2)
 		r.store(next)
-		r.applied(next)
+		// The issue's worker takes a status event by reading the issue, and marks no processed event
+		// for it: the event is taken once its notification is acknowledged and the record holds it.
+		r.handled(r.publish(next))
 		if root := r.recorded(sequenced); root.LastDispatchSeq != 2 {
 			t.Fatalf("%s's recorded sequence after its next real event = %d, want 2", sequenced, root.LastDispatchSeq)
+		}
+		if lines := r.notStoredLines(dispatchSubject(sequenced, next.Type), next.ID); len(lines) != 0 {
+			t.Fatalf("the drop lines naming %s's real event dispatch-%d = %v, want none", sequenced, next.ID, lines)
 		}
 	})
 
@@ -98,12 +104,13 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 				other, root.LastDispatchSeq, root.DispatchStatus, own.ID, stored, other)
 		}
 		dropped(t, onOther)
-		r.applied(own)
+		r.handled(r.publish(own))
 		if root := r.recorded(stored); root.LastDispatchSeq != 2 {
 			t.Fatalf("%s's recorded sequence after its own envelope of dispatch-%d = %d, want 2", stored, own.ID, root.LastDispatchSeq)
 		}
-		if reads := r.board.idReadsOf(own.ID); len(reads) != 2 || reads[1] != (liveDispatchIDRead{Issue: stored, ID: own.ID}) {
-			t.Fatalf("the fake's reads of event %d = %v, want the other root's and then %s's", own.ID, reads, stored)
+		if reads := r.board.idReadsOf(own.ID); len(reads) == 0 || reads[0].Issue != other ||
+			slices.ContainsFunc(reads[1:], func(read liveDispatchIDRead) bool { return read.Issue != stored }) {
+			t.Fatalf("the fake's reads of event %d = %v, want the other root's once and then only %s's", own.ID, reads, stored)
 		}
 		if lines := r.notStoredLines(dispatchSubject(stored, own.Type), own.ID); len(lines) != 0 {
 			t.Fatalf("the drop lines naming %s's own envelope = %v, want none", stored, lines)
