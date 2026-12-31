@@ -12,6 +12,8 @@ import {
   createStoreHold,
   createStoreSilence,
   type DeliveryRequest,
+  retryPauseMs,
+  STORE_RETRY_MS,
 } from "@legion/envoy-client/host/record-delivery";
 import type {
   Binding,
@@ -39,7 +41,6 @@ import { createEntryRecords, type HandledOutcome, type RecordHost } from "./host
 import type { HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
-const STORE_RETRY_MS = 250;
 const ROW_WAIT_FIRST_MS = 25;
 const ROW_WAIT_MS = 1_000;
 const OUTAGE_LINE_MS = 60_000;
@@ -148,7 +149,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       clearTimeout(timer);
     }
   };
-  const waitOut = async (reason: string): Promise<void> => {
+  const waitOut = async (reason: string, tries = 0): Promise<void> => {
     if (!records.isOpen()) throw new RecordsClosedError();
     const now = Date.now();
     if (outage?.reason !== reason || now - outage.at >= OUTAGE_LINE_MS) {
@@ -158,7 +159,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         sessionID: binding.sessionId,
       });
     }
-    await pause(STORE_RETRY_MS);
+    await pause(retryPauseMs(tries));
   };
   const silence = createStoreSilence();
   const hold = createStoreHold({
