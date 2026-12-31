@@ -252,7 +252,6 @@ type RequestReady struct {
 
 type RequestEnd struct {
 	Claim          claim.Token
-	Tree           string
 	Reason         string
 	Pause          int64
 	CutsTurn       bool
@@ -262,6 +261,9 @@ type RequestEnd struct {
 	TurnStart      *time.Time
 	StartRow       int64
 	StartAttempt   string
+	// run is the run of the claim the end was decided on: Of or AnyRun names it. The daemon's and the API's
+	// senders always name one; the machine refuses an end whose run the claim no longer holds (ErrEndOutdated).
+	run endRun
 }
 
 type RequestFreshSession struct {
