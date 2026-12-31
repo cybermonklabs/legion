@@ -441,7 +441,7 @@ func TestAHandOverWithoutACompleteVerifiedCallerIsRefusedBeforeTheRouteRuns(t *t
 		{name: "a read-only scope", caller: caller(map[string]any{"scope": scope(map[string]any{"read_only": true})})},
 		{name: "an approve-only scope", caller: caller(map[string]any{"scope": scope(map[string]any{"approve_only": true})})},
 		{name: "a session of every project", caller: caller(map[string]any{"scope": scope(map[string]any{"scope": "all", "projects": []string{}})}), says: "holds a service's scope"},
-		{name: "Dispatch of one project", caller: caller(map[string]any{"kind": "dispatch", "identity": "example-dispatch", "session": ""}), says: "Dispatch sends to every project"},
+		{name: "Dispatch of one project", caller: caller(map[string]any{"kind": "dispatch", "identity": "example-dispatch", "session": ""}), says: "Dispatch reaches every project"},
 		{name: "a daemon of two projects", caller: caller(map[string]any{"kind": "daemon", "identity": "example-daemon", "session": "", "scope": scope(map[string]any{"projects": []string{"INFRA", "PRIV"}})})},
 		{name: "a daemon of every project", caller: caller(map[string]any{"kind": "daemon", "identity": "example-daemon", "session": "", "scope": scope(map[string]any{"scope": "all", "projects": []string{}})})},
 	} {
@@ -727,9 +727,10 @@ func TestAStopAfterTheSubscriptionWasSentAgainAnswersNewHandOversBusy(t *testing
 	if late := rig.send(t, request).require(t, "a send after the stop", http.StatusServiceUnavailable); late.refusal.Code != listenerwire.CodeListenerStopping {
 		t.Fatalf("the send after the stop answered %s, want the code %s", late.body, listenerwire.CodeListenerStopping)
 	}
-	if lines := passLines(t, rig.harness.logs.String(), map[string]any{"msg": "listener publish", "outcome": listenerwire.CodeListenerStopping, "publication_id": request.PublicationID}); len(lines) != 1 {
-		t.Fatalf("the send after the stop has %d lines with the outcome %s, want one:\n%s", len(lines), listenerwire.CodeListenerStopping, rig.harness.logs.String())
-	}
+	testwait.Eventually(t, "the refused send's line, which says that the listener stops", func() bool {
+		return len(passLines(t, rig.harness.logs.String(), map[string]any{"msg": "listener publish", "outcome": listenerwire.CodeListenerStopping,
+			"publication_id": request.PublicationID})) == 1
+	})
 	if !rig.pass.await(testwait.Context(t)) {
 		t.Fatal("the stop waited for a subscription that is gone")
 	}
@@ -1002,9 +1003,12 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
 		key := "shared-" + id.New()
+		startSessionStandIn(t, rig.url, passHolder, answerDone)
 		rig.claimed(t, passHolder, passRole, "INFRA")
 		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
 			require(t, "the first sender's send", http.StatusOK)
+		handed := rig.stored(t, contracts.LegacyAgentSubject(passHolder))
+		awaitAcked(t, rig.consumers, passHolder, handed[len(handed)-1].Sequence)
 		rig.logsRead = rig.harness.logs.Len()
 		rig.released(t, passHolder, passRole)
 		const next = "ses_pass_next"
@@ -1172,36 +1176,46 @@ func TestASessionsHandOverIsReadByItsExactlyNamedMembers(t *testing.T) {
 	}
 }
 
-func TestTheStoredCopyOfAHandOverNamesItsRolesTopicAsItsOrigin(t *testing.T) {
+func TestTheStoredCopyOfAHandOverNamesTheSubjectItsCallerSentItOn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		caller native.VerifiedDelegatedCaller
 		item   contracts.Envelope
+		origin string
+		keeps  bool
 	}{
-		{"a session's message", passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "origin-"+id.New(), "from a session")},
-		{"Dispatch's post", passDispatch(), passPost(passRole)},
-		{"Dispatch's event", passDispatch(), passEvent(passRole)},
+		{"a session's message", passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "origin-"+id.New(), "from a session"), contracts.RoleTopicPrefix + passRole, true},
+		{"a daemon's notice", passDaemon("INFRA"), passEnvelope(passRole, "agent", "", "legion-notice:"+id.New(), "from a daemon"), contracts.RoleTopicPrefix + passRole, false},
+		{"Dispatch's post", passDispatch(), passPost(passRole), passDispatchSends, true},
+		{"Dispatch's event", passDispatch(), passEvent(passRole), passDispatchSends, true},
 	} {
-		for _, held := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, held %t", row.name, held), func(t *testing.T) {
-				t.Parallel()
-				rig := newPassRig(t)
-				subject, status := bus.KeptRoleSubject(passRole), http.StatusAccepted
-				if held {
-					subject, status = contracts.LegacyAgentSubject(passHolder), http.StatusOK
-					rig.claimed(t, passHolder, passRole, "INFRA")
-				}
-				rig.send(t, passOf(t, row.caller, row.item)).require(t, "the hand-over", status)
-				stored, err := readStored(testwait.Context(t), rig.harness.client, subject)
-				if err != nil || len(stored) != 1 {
-					t.Fatalf("%s holds %d copies (%v), want 1", subject, len(stored), err)
-				}
-				if origin := stored[0].Keep.Origin; origin != row.item.Topic {
-					t.Fatalf("the copy on %s names the origin %q, want %q", subject, origin, row.item.Topic)
-				}
-			})
+		requireOrigin := func(t *testing.T, rig *passRig, subject string) {
+			t.Helper()
+			stored := rig.stored(t, subject)
+			if len(stored) != 1 || stored[0].Keep.Origin != row.origin {
+				t.Fatalf("%s holds %+v, want one copy from the origin %s", subject, stored, row.origin)
+			}
 		}
+		t.Run(row.name+" for a live holder", func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			rig.send(t, passOf(t, row.caller, row.item)).require(t, "the hand-over", http.StatusOK)
+			requireOrigin(t, rig, contracts.LegacyAgentSubject(passHolder))
+		})
+		if !row.keeps {
+			continue
+		}
+		t.Run(row.name+" kept for the next holder", func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.send(t, passOf(t, row.caller, row.item)).require(t, "the hand-over", http.StatusAccepted)
+			requireOrigin(t, rig, bus.KeptRoleSubject(passRole))
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			testwait.Eventually(t, "the holder to be sent the kept message", func() bool { return len(rig.forwards(t, passHolder)) == 1 })
+			requireOrigin(t, rig, contracts.LegacyAgentSubject(passHolder))
+		})
 	}
 }
 
