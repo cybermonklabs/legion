@@ -1631,6 +1631,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It rests on clocks that agree: an act that uses the time stops where the service's clock and the store's are more than 10 seconds apart.
   Two such clocks can still differ by 20 seconds, so for 30 seconds after the noted loss nobody gets a role that has no lease.
   A replica can go by the groups' records from before the note, so whoever makes the bucket again waits 30 seconds after the note.
+  Whoever makes a stream of role mail again waits as long, for the same reason.
+  A page from before the note shows no gap, so a holder that reads on after its last number gets newer mail before the mail that is stored below that number.
 
 - What is in a role's mailbox is unread, also after its holder has read it: only a receipt, a refusal or its age takes a message out, and nothing records how far a reader got.
   So a new holder starts at the oldest message, and a message whose push was lost is still there for the next read.
