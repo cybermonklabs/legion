@@ -120,8 +120,7 @@ func (f *roleForwarder) publish(sessionID string) {
 		go func() {
 			ack, err := wait()
 			err = lateForwardFailure(f.cfg, forward, err)
-			finishRoleForward(f.cfg, forward, err)
-			if err == nil {
+			if finishRoleForward(f.cfg, forward, err) {
 				recordLaneForward(f.cfg, forward, item, ack)
 			}
 			f.release()

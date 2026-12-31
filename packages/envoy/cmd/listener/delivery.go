@@ -525,11 +525,13 @@ func clearLedgerAttempt(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 	}
 }
 
-func recordLedgerAttempt(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
+func recordLedgerAttempt(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) bool {
 	if err := cfg.ledger.Record(attempt); err != nil {
 		cfg.logger.Warn(ledgerUnavailableLine, slog.String("operation", "record"), slog.String("session_id", sessionID),
 			slog.String("event_id", item.EventID), slog.String("dedupe_key", item.DedupeKey), slog.String("error", err.Error()))
+		return false
 	}
+	return attempt.Verdict == dedupe.Proceed
 }
 
 func ledgerAttempt(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) (attempt dedupe.Attempt, deliver bool, retryIn time.Duration) {
@@ -971,7 +973,7 @@ func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, 
 	return outcome
 }
 
-func finishRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, err error, attrs ...slog.Attr) {
+func finishRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, err error, attrs ...slog.Attr) bool {
 	item, sessionID := forward.item, forward.sessionID
 	switch {
 	case err == nil:
@@ -982,8 +984,8 @@ func finishRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, e
 			log: func(logger *logging.Logger) {
 				logger.DeliveryLog(slog.LevelInfo, "listener role forwarded", sessionID, item.Topic, item.EventID, "delivered", attrs...)
 			},
-			settle: settleRecord,
 		})
+		return recordLedgerAttempt(cfg, item, sessionID, forward.attempt)
 	default:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
@@ -1000,6 +1002,7 @@ func finishRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, e
 			settle:          settleClear,
 		})
 	}
+	return false
 }
 
 const deliverySessionReadTimeout = 2 * time.Second

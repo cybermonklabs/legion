@@ -10,16 +10,19 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -381,6 +384,144 @@ func TestAKeptRepeatOfAMessageAnotherPodOfTheMachineForwardedReachesTheHolderOnc
 	rig.awaitLaneDrained(t)
 	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 {
 		t.Fatalf("pod B's drain of the unchanged repeat left the holder %d copies under the key, want pod A's one: %+v", len(got), got)
+	}
+}
+
+type skippingClock struct {
+	clock.Clock
+	ahead atomic.Int64
+}
+
+func (c *skippingClock) Now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+
+func (c *skippingClock) advance(d time.Duration) { c.ahead.Add(int64(max(d, 0))) }
+
+func (c *skippingClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.advance(d)
+	return ctx.Err()
+}
+
+func TestAKeptCopyThatAnotherPodOfTheMachineIsAttemptingIsTakenOverWithinOneDrain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name               string
+		daemons, attempted bool
+	}{
+		{"a key that names the message, no other pod", true, false},
+		{"a key that names the message, another pod's attempt", true, true},
+		{"the caller's key, another pod's attempt", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			machine := "machine-" + id.New()
+			clk := &skippingClock{Clock: clock.Real()}
+			podB := rig.harness.config
+			podB.clock = clk
+			podB.ledger = testDeliveryLedgerOn(t, rig.harness.client.Conn, machine, "boot-pod-b", clk.Now)
+			podB = wireTestRoleForwarder(t, podB)
+			rig.deps.delivery = &podB
+			rig.goesSilent()
+			item, token := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "the kept message"), rig.token
+			if row.daemons {
+				rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+				item.DedupeKey, item.SourceSession, token = "legion-outbox:"+id.New(), passDaemonSession, "daemon"
+			}
+			rig.route(t, token, item, nil).require(t, "the message for a silent holder", http.StatusAccepted)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			kept, ok := readKeptRoleMessage(t, rig.harness.client, passRole)
+			if sent := len(rig.forwards(t, passHolder)); !ok || sent != 0 {
+				t.Fatalf("UNKNOWN: the lane keeps %+v (%v) and the holder has %d copies, want the copy kept and none sent", kept, ok, sent)
+			}
+			key := bus.MsgIDKey(kept).String()
+			if row.attempted {
+				podA := testDeliveryLedger(t, rig.harness.client.Conn, machine, "boot-pod-a")
+				if attempt, err := podA.Attempt(key, passHolder); err != nil || attempt.Verdict != dedupe.Proceed {
+					t.Fatalf("UNKNOWN: pod A's attempt = %v, %v; want it to proceed", attempt.Verdict, err)
+				}
+			}
+			rig.isLiveAgain()
+			if err := drainKeptRole(testwait.Context(t), podB, passRole, time.Now); err != nil {
+				t.Fatalf("drain the lane: %v", err)
+			}
+			head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: passRole})
+			copies, waited := len(rig.forwards(t, passHolder)), time.Duration(clk.ahead.Load())
+			if err != nil || copies != 1 || head.left {
+				t.Fatalf("after one drain that waited %s: holder copies=%d, lane left=%v (%v); want the kept copy sent once and the lane drained", waited, copies, head.left, err)
+			}
+			if !ledgerDelivered(t, podB, key, passHolder) {
+				t.Fatalf("pod B holds no delivered record of %s after the drain that waited %s, want its take-over recorded", key, waited)
+			}
+			if waited > testLedgerTakeoverAfter || row.attempted && waited < testLedgerTakeoverAfter-5*time.Second || !row.attempted && waited != 0 {
+				t.Fatalf("the drain waited %s, want about the time pod A's attempt had left before its take-over (at most %s), not the %s claim window, and nothing without that attempt", waited, testLedgerTakeoverAfter, bus.KeptRoleClaimWindow)
+			}
+		})
+	}
+}
+
+func TestALiveRepeatOfAChangedMessageForwardedLateInTheDeliveredWindowReachesTheHolderOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		after time.Duration
+	}{
+		{"inside the first window", dedupe.DeliveredAge - 5*time.Second},
+		{"40 s past the first window", dedupe.DeliveredAge + 40*time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			skew := &skippingClock{Clock: clock.Real()}
+			podB := rig.harness.config
+			podB.ledger = testDeliveryLedgerOn(t, rig.harness.client.Conn, "machine-"+id.New(), "boot-pod-b", skew.Now)
+			podB = wireTestRoleForwarder(t, podB)
+			rig.deps.delivery = &podB
+			keepAndDrain := func(item *contracts.Envelope) {
+				t.Helper()
+				rig.goesSilent()
+				rig.sendsItsOwn(t, item, http.StatusAccepted)
+				awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+				rig.isLiveAgain()
+				if err := drainKeptRole(testwait.Context(t), podB, passRole, time.Now); err != nil {
+					t.Fatalf("drain the lane: %v", err)
+				}
+			}
+			live := func(item contracts.Envelope) {
+				t.Helper()
+				coreNATSDeliveryHandler(podB)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
+				podB.roleForwards.settled(t)
+			}
+			first := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "the first words")
+			keepAndDrain(&first)
+			late := dedupe.DeliveredAge - 20*time.Second
+			skew.advance(late)
+			changed := first
+			changed.PayloadSummary = "the changed words"
+			keepAndDrain(&changed)
+			if got := len(rig.forwards(t, passHolder)); got != 2 {
+				t.Fatalf("UNKNOWN: the holder has %d messages after the drains of the message and its change, want both", got)
+			}
+			skew.advance(row.after - late)
+			fresh := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a fresh message")
+			live(fresh)
+			if got := len(rig.forwards(t, passHolder)); got != 3 {
+				t.Fatalf("UNKNOWN: the holder has %d messages after the live lane passed on a fresh one, want 3: the lane forwards nothing", got)
+			}
+			again := changed
+			again.EventID = id.New()
+			live(again)
+			copies := 0
+			for _, item := range rig.forwards(t, passHolder) {
+				if item.PayloadSummary == changed.PayloadSummary {
+					copies++
+				}
+			}
+			if copies != 1 {
+				t.Fatalf("DUPLICATE: the holder has %d copies of the changed message, want 1", copies)
+			}
+		})
 	}
 }
 

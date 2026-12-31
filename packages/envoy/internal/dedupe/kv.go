@@ -166,6 +166,9 @@ func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn
 	}
 	switch {
 	case record.State == stateDelivered:
+		if record.At != 0 {
+			age = l.cfg.Now().Sub(time.UnixMilli(record.At))
+		}
 		return Delivered, 0, record.forwards(), deliveredStops(age)
 	case record.State == stateAttempted && record.Boot == l.cfg.Boot:
 		return InFlight, 0, nil, l.holds(pair, entry.Revision())
@@ -262,7 +265,7 @@ func (l *KV) RecordForward(dedupeKey, sessionID string, forward Forward) error {
 		if json.Unmarshal(entry.Value(), &record) != nil || record.State != stateDelivered {
 			return nil
 		}
-		record.Forwards = kvForwards(withForward(record.forwards(), forward))
+		record.Forwards, record.At = kvForwards(withForward(record.forwards(), forward)), l.cfg.Now().UnixMilli()
 		value, err := json.Marshal(record)
 		if err != nil {
 			return fmt.Errorf("encode delivery record %s: %w", key, err)

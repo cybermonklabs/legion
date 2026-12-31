@@ -58,9 +58,10 @@ func recordForwarded(cfg listenerDeliveryHandlerConfig, holder string, item, for
 	}
 	recorded := dedupe.Forward{Digest: forwardDigest(holder, forward.SourceSession, item.DedupeKey, forward), Holder: holder, Sequence: sequence}
 	if err := cfg.ledger.RecordForward(bus.MsgIDKey(item).String(), holder, recorded); err != nil {
-		cfg.logger.LogEvent(slog.LevelDebug, "listener could not record its role forward in the delivery ledger",
-			slog.String("event_id", item.EventID),
+		cfg.logger.Warn(ledgerUnavailableLine,
+			slog.String("operation", "record_forward"),
 			slog.String("session_id", holder),
+			slog.String("event_id", item.EventID),
 			slog.Uint64("sequence", sequence),
 			slog.String("error", err.Error()))
 	}

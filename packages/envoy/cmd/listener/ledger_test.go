@@ -348,6 +348,37 @@ func TestAnUnavailableLedgerLetsTheRoleLaneForwardToTheHolder(t *testing.T) {
 	noException(t, probe)
 }
 
+type unwritableLedger struct{ dedupe.Ledger }
+
+func (unwritableLedger) Record(dedupe.Attempt) error { return errLedgerDown }
+
+func (unwritableLedger) RecordForward(string, string, dedupe.Forward) error { return errLedgerDown }
+
+func TestARoleForwardWhoseDeliveredRecordCouldNotBeWrittenLogsOneWarn(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role, holder = "ledger-unwritable", "ses_ledger_unwritable_holder"
+	claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
+	cfg := harness.config
+	cfg.ledger = unwritableLedger{Ledger: dedupe.NewMemory(testLedgerTakeoverAfter)}
+	cfg = wireTestRoleForwarder(t, cfg)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "ledger-unwritable-"+id.New())
+	item.Payload = `{"type":"worker-queued"}`
+
+	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
+	cfg.roleForwards.settled(t)
+	if count := storedForwards(t, harness.client, contracts.LegacyAgentSubject(holder)); count != 1 {
+		t.Fatalf("UNKNOWN: the stream holds %d messages for the holder, want the one forward", count)
+	}
+	logs := harness.logs.String()
+	if got := strings.Count(logs, `"operation":"record"`); got != 1 {
+		t.Fatalf("UNKNOWN: logged %d failed records of the forward's attempt, want 1:\n%s", got, logs)
+	}
+	if got := strings.Count(logs, `"msg":"`+ledgerUnavailableLine+`"`); got != 1 {
+		t.Fatalf("logged %d %q WARNs for one forward whose delivered record could not be written, want 1:\n%s", got, ledgerUnavailableLine, logs)
+	}
+}
+
 // A role message another pod of the machine is attempting for its holder, an attempt younger than
 // its takeover age whose forward may still land, is skipped on the role lane, which retries nothing
 // (ledgerAttempt): a forward from this pod as well would send the holder a second copy. Nothing is

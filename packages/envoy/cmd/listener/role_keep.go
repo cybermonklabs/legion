@@ -948,6 +948,7 @@ type roleKeepDrainResult struct {
 	ended       int
 	waiting     uint64
 	unconfirmed bool
+	deferredFor time.Duration
 	searched    bus.KeptSearch
 }
 
@@ -1089,7 +1090,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		var ledgered dedupe.Attempt
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, func(key bus.MsgKey, recipient string) bool {
 			ledgered, ledgerErr = cfg.ledger.Attempt(key.String(), recipient)
-			if ledgerErr != nil || ledgered.Verdict == dedupe.Proceed {
+			if ledgerErr != nil || ledgered.Verdict != dedupe.Delivered {
 				return false
 			}
 			var took bool
@@ -1130,6 +1131,9 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			_ = lane.release(ctx, kept, unconfirmed, nil)
 			result.end = roleKeepLaneBusy
+			if attempt.Verdict == dedupe.Deferred {
+				result.deferredFor = attempt.RetryIn
+			}
 			return result, nil
 		}
 		handed := roleForward{item: item, sessionID: holder, holderEpoch: holderEpoch, attempt: attempt}
@@ -1171,7 +1175,9 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			slog.String("source_session", item.SourceSession),
 			slog.String("dedupe_key", held.DedupeKey),
 			slog.Int64("kept_at", keptAt))
-		recordForwarded(cfg, holder, item, held, sequence)
+		if ledgerErr == nil {
+			recordForwarded(cfg, holder, item, held, sequence)
+		}
 		landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 		if !landed {
 			result.unconfirmed = true

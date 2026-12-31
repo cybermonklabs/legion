@@ -618,6 +618,82 @@ func TestKV_AForwardRecordedOverAnotherPodsForwardKeepsBoth(t *testing.T) {
 	}
 }
 
+type writeTimedKV struct {
+	nats.KeyValue
+	now     func() time.Time
+	mu      sync.Mutex
+	written map[uint64]time.Time
+}
+
+type writeTimedEntry struct {
+	nats.KeyValueEntry
+	created time.Time
+}
+
+func (e writeTimedEntry) Created() time.Time { return e.created }
+
+func (w *writeTimedKV) stamped(revision uint64, err error) (uint64, error) {
+	if err == nil {
+		w.mu.Lock()
+		w.written[revision] = w.now()
+		w.mu.Unlock()
+	}
+	return revision, err
+}
+
+func (w *writeTimedKV) Create(key string, value []byte) (uint64, error) {
+	return w.stamped(w.KeyValue.Create(key, value))
+}
+
+func (w *writeTimedKV) Put(key string, value []byte) (uint64, error) {
+	return w.stamped(w.KeyValue.Put(key, value))
+}
+
+func (w *writeTimedKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	return w.stamped(w.KeyValue.Update(key, value, last))
+}
+
+func (w *writeTimedKV) Get(key string) (nats.KeyValueEntry, error) {
+	entry, err := w.KeyValue.Get(key)
+	if err != nil {
+		return entry, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return writeTimedEntry{KeyValueEntry: entry, created: w.written[entry.Revision()]}, nil
+}
+
+func TestALedgersForwardRecordRestartsTheDeliveredWindow(t *testing.T) {
+	kv := openTestBucket(t)
+	for name, ledgerOn := range map[string]func(clock *testClock) Ledger{
+		"memory": func(clock *testClock) Ledger { return newTestMemory(clock) },
+		"kv": func(clock *testClock) Ledger {
+			timed := &writeTimedKV{KeyValue: kv.Legacy(), now: clock.Now, written: map[uint64]time.Time{}}
+			return newTestKV(bus.NewKeyValue(timed, kv.WatchHandle(), kv.Streams()), "boot-a", clock)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			ledger := ledgerOn(clock)
+			key := "publish.forwarded-" + name
+			if err := ledger.Record(mustAttempt(t, ledger, key, "ses_target", Proceed)); err != nil {
+				t.Fatalf("Record: %v", err)
+			}
+			clock.Advance(DeliveredAge - time.Second)
+			forward := Forward{Digest: "digest", Holder: "ses_target", Sequence: 7}
+			if err := ledger.RecordForward(key, "ses_target", forward); err != nil {
+				t.Fatalf("RecordForward a second before the window ends: %v", err)
+			}
+			clock.Advance(2 * time.Second)
+			if got := mustAttempt(t, ledger, key, "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{forward}) {
+				t.Fatalf("forwards 2 s past the first window = %+v, want the one recorded", got)
+			}
+			clock.Advance(DeliveredAge - time.Second)
+			mustAttempt(t, ledger, key, "ses_target", Proceed)
+		})
+	}
+}
+
 // A listener that joins the machine's lease after it started without the bucket keeps every pair
 // it forwarded, attempted or kept in process before the join out of a second delivery for as long
 // as that record stops one (Joining): a pair its Memory delivered, or has an attempt of in flight,

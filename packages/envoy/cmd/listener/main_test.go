@@ -2966,6 +2966,13 @@ func newListenerDeliveryHarnessLedger(t *testing.T, client *bus.Client, interest
 
 func testDeliveryLedger(t testing.TB, conn *natsgo.Conn, machineID, boot string) *dedupe.KV {
 	t.Helper()
+	return testDeliveryLedgerOn(t, conn, machineID, boot, nil)
+}
+
+const testLedgerTakeoverAfter = 5*time.Second + ledgerTakeoverMargin
+
+func testDeliveryLedgerOn(t testing.TB, conn *natsgo.Conn, machineID, boot string, now func() time.Time) *dedupe.KV {
+	t.Helper()
 	kv, err := openListenerState(t.Context(), conn, 1, listenerStateRequestWait)
 	if err != nil {
 		t.Fatalf("open the listener state bucket: %v", err)
@@ -2973,7 +2980,8 @@ func testDeliveryLedger(t testing.TB, conn *natsgo.Conn, machineID, boot string)
 	return dedupe.NewKV(func() bus.KeyValue { return kv }, dedupe.KVConfig{
 		Durable:       bus.ListenerDurable(machineID),
 		Boot:          boot,
-		TakeoverAfter: 5*time.Second + ledgerTakeoverMargin,
+		TakeoverAfter: testLedgerTakeoverAfter,
+		Now:           now,
 	})
 }
 
