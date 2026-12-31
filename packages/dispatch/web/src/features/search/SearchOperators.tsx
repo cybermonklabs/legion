@@ -26,16 +26,18 @@ export function SearchOperators({ inUse }: { inUse: readonly SearchOperator[] })
         const used = inUse.includes(name);
         return (
           <li
-            className="inline-flex items-center gap-1.5"
+            className="inline-flex items-center gap-1"
             data-in-use={used}
             data-operator={name}
             key={name}
           >
-            <code className={`rounded px-1 py-0.5 ${surfaceMutedBg}`}>{form}</code>
+            <code className={`inline-flex min-h-5 items-center rounded-md px-1 ${surfaceMutedBg}`}>
+              {form}
+            </code>
             <span>{what}</span>
             {used ? (
               <span
-                className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
+                className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
                 data-testid={`search-operator-in-use-${name}`}
               >
                 in use
