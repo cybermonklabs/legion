@@ -547,8 +547,8 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 // as under request load, an observation - the shape of the batch events.Horizon sends, one short
 // transaction that takes a transaction id and then reads pg_locks for the event writers - and the
 // stall diagnosis's single-row read are still served. Queued behind the shared pool, the
-// observation holds back every live reader of the event log for as long as the requests ahead of
-// it take.
+// observation holds back the live stream and the other readers that read up to the safe horizon for
+// as long as the requests ahead of it take.
 func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

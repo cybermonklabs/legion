@@ -206,3 +206,19 @@ func TestAWakeNobodyReadsFoldsItsSignalsAndBlocksNothing(t *testing.T) {
 	testwait.Receive(t, "the wake", wake)
 	wantNoSignal(t, wake, "the wake once read")
 }
+
+func TestSignalReachesEveryRegistrationOfItsChannelWithNoConnection(t *testing.T) {
+	t.Parallel()
+	hub := &Hub{}
+	first, second, other := hub.Wake("hub_test_a"), hub.Wake("hub_test_a"), hub.Wake("hub_test_b")
+	heard := make(chan string, 4)
+	hub.Handle("hub_test_a", func(payload string) { heard <- payload })
+
+	hub.Signal("hub_test_a")
+	testwait.Receive(t, "the first wake of hub_test_a", first)
+	testwait.Receive(t, "the second wake of hub_test_a", second)
+	if got := testwait.Receive(t, "the handler of hub_test_a", heard); got != "" {
+		t.Fatalf("the handler heard %q, want the empty payload", got)
+	}
+	wantNoSignal(t, other, "the wake of hub_test_b")
+}

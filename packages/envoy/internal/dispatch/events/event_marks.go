@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 )
 
@@ -65,4 +66,31 @@ func (m *EventMarks) WriterFloor(ctx context.Context, horizon *Horizon) (floor i
 	}
 	persisted, err := horizon.Persisted(ctx)
 	return max(floor, persisted), false, mark.Newest, err
+}
+
+// LiveReadFloor answers the id at or below which no event can still be open, from which a live
+// reader of the log starts. It waits for bootMark, the channel that closes once the process's boot
+// mark is in m or could not be taken; nil waits for none.
+func (m *EventMarks) LiveReadFloor(ctx context.Context, horizon *Horizon, bootMark <-chan struct{}) (int64, error) {
+	if bootMark != nil {
+		select {
+		case <-bootMark:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	floor, ok, _, err := m.WriterFloor(ctx, horizon)
+	if err != nil {
+		return 0, err
+	}
+	if !ok && floor == 0 {
+		slog.Warn("dispatch: a live reader's start reads the whole event log: an event insert of this database has been open since before every mark this process keeps, and no horizon is proven or persisted")
+	}
+	return floor, nil
+}
+
+// LogWasReset forgets what m and horizon say of the log before its reset.
+func (m *EventMarks) LogWasReset(horizon *Horizon) {
+	horizon.Reset()
+	m.forget()
 }

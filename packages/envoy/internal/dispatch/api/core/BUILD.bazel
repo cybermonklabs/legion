@@ -111,6 +111,7 @@ go_library(
         "delivery_live_diff.go",
         "delivery_live_hub.go",
         "delivery_live_hub_access.go",
+        "delivery_live_hub_events.go",
         "delivery_live_hub_freshness.go",
         "delivery_live_hub_intake.go",
         "delivery_live_hub_view.go",

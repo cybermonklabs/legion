@@ -94,11 +94,6 @@ func (p *dispatchProcess) kill(t *testing.T) {
 	<-p.Exited
 }
 
-func (p *dispatchPair) startProcess(t *testing.T, env map[string]string) *dispatchProcess {
-	t.Helper()
-	return p.startProcessSettling(t, env, 0)
-}
-
 func startPair(t *testing.T, env map[string]string) *dispatchPair {
 	t.Helper()
 	pair := newPair(t)
