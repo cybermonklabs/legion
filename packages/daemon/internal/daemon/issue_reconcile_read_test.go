@@ -1186,6 +1186,13 @@ func TestReplayDoesNotReadmitAFirstTodoWithdrawnDuringTheHold(t *testing.T) {
 	if got := readIssue(t, rig.w.pool, key); got != nil {
 		t.Fatalf("replay restored %s's first Todo at revision %d despite its withdrawal at %d: %+v", key, todo.Seq, takenBack.Seq, got)
 	}
+
+	newTodo := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+	_, _, eventID := rig.envelopeOf(t, newTodo)
+	rig.deliver(t, eventID, newTodo)
+	if got := readIssue(t, rig.w.pool, key); got == nil || got.Generation != 1 || got.LastDispatchSeq != newTodo.Seq {
+		t.Fatalf("%s after a newer Todo = %+v, want first admission at revision %d", key, got, newTodo.Seq)
+	}
 }
 
 func TestOrdinaryAdmissionReadsKeepTheirWakeWhenRetried(t *testing.T) {
@@ -1210,32 +1217,40 @@ func TestOrdinaryAdmissionReadsKeepTheirWakeWhenRetried(t *testing.T) {
 				todo.Key, got, rig.w.admission.HoldsIssue(todo.Key), todo.Seq)
 		}
 	})
-	t.Run("the listing must retry an unreadable stop history", func(t *testing.T) {
-		rig := newNativeIssueReconcileRig(t)
-		backlog := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
-		rig.consume(t, backlog)
-		if got := readIssue(t, rig.w.pool, backlog.Key); got == nil || got.StoppedBy != backlog.Key {
-			t.Fatalf("after its Backlog move %s has record %+v, want its stop recorded", backlog.Key, got)
-		}
-		rig.client.move(t, backlog.Key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
-		rig.client.mu.Lock()
-		rig.client.logErrs = map[string]error{backlog.Key: errors.New("the fixture cannot read the stopped root's history")}
-		rig.client.mu.Unlock()
-		rig.w.wakeTaskAdmission(backlog.Key)
-		rig.w.reconcileOwed(t.Context())
-		if !rig.w.taskIssues.owesRetry() {
-			t.Fatal("failing the stopped root's listing did not owe a retry")
-		}
+	for _, tc := range []struct {
+		name    string
+		catchUp bool
+	}{
+		{name: "the ordinary listing must retry an unreadable stop history"},
+		{name: "control: the recovery listing keeps its catch-up requirement", catchUp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newNativeIssueReconcileRig(t)
+			backlog := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+			rig.consume(t, backlog)
+			if got := readIssue(t, rig.w.pool, backlog.Key); got == nil || got.StoppedBy != backlog.Key {
+				t.Fatalf("after its Backlog move %s has record %+v, want its stop recorded", backlog.Key, got)
+			}
+			rig.client.move(t, backlog.Key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+			rig.client.mu.Lock()
+			rig.client.logErrs = map[string]error{backlog.Key: errors.New("the fixture cannot read the stopped root's history")}
+			rig.client.mu.Unlock()
+			rig.w.wakeIssueRead(backlog.Key, tc.catchUp)
+			rig.w.reconcileOwed(t.Context())
+			if !rig.w.taskIssues.owesRetry() {
+				t.Fatal("failing the stopped root's listing did not owe a retry")
+			}
 
-		rig.w.taskIssues.retry(t.Context())
-		rig.w.issueReconcileMu.Lock()
-		catchUp, owed := rig.w.issueReconcileOwed.issues[backlog.Key]
-		rig.w.issueReconcileMu.Unlock()
-		if !owed || catchUp {
-			t.Fatalf("after retrying the failed ordinary read of %s: owed=%t, catch-up=%t; want an ordinary read",
-				backlog.Key, owed, catchUp)
-		}
-	})
+			rig.w.taskIssues.retry(t.Context())
+			rig.w.issueReconcileMu.Lock()
+			catchUp, owed := rig.w.issueReconcileOwed.issues[backlog.Key]
+			rig.w.issueReconcileMu.Unlock()
+			if !owed || catchUp != tc.catchUp {
+				t.Fatalf("after retrying the failed read of %s: owed=%t, catch-up=%t; want it owed with catch-up=%t",
+					backlog.Key, owed, catchUp, tc.catchUp)
+			}
+		})
+	}
 }
 
 func TestAReleaseDuringAnUnlabelledListingRecordsTheStop(t *testing.T) {
