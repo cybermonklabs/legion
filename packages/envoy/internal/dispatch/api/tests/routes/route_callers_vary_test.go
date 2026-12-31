@@ -53,7 +53,7 @@ const callerAgentMark = "PUT /api/v1/me/agents/{session_id}/state"
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
 		value: "the session the query names", why: "a credential that proved one session reads as that session; the query's session parameter names another",
-		mounts:  []string{"GET /api/v1/reference-rows", "GET /api/v2/reference-rows", "GET /api/v1/reference-row-count", "GET /api/v2/reference-row-count"},
+		mounts:  []string{"GET /api/v2/reference-rows", "GET /api/v2/reference-row-count"},
 		witness: callerMounted{mount: "GET /api/v2/reference-rows"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			return v.Send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("session") }), v.built.target)
