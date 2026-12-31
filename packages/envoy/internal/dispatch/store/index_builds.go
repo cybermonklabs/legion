@@ -394,7 +394,7 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 			if left < indexBuildBudgetFloor {
 				return errIndexBuildBudgetSpent
 			}
-			if _, err := conn.Exec(ctx, `select set_config('statement_timeout', $1, false)`, pgx.QueryExecModeExec, strconv.FormatInt(left.Milliseconds(), 10)+"ms"); err != nil {
+			if _, err := conn.Exec(ctx, `select set_config('statement_timeout', $1, false)`, pgx.QueryExecModeExec, strconv.FormatInt(left.Milliseconds()/2, 10)+"ms"); err != nil {
 				return fmt.Errorf("migration %s: bound the build by the budget's remainder, statement_timeout %s: %w", build.migration.Name, left, err)
 			}
 			return nil
