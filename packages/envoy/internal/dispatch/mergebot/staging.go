@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -666,9 +665,8 @@ func (b *Bot) finishStagings(ctx context.Context, repo string) error {
 	if b.Teller != nil {
 		left, err := b.Stagings.UntoldLeft(ctx, repo, 100)
 		pending = errors.Join(pending, err)
-		pass := store.WithBackgroundPass(ctx)
 		for _, l := range left {
-			if _, err := b.Teller.Tell(pass, l); err != nil {
+			if _, err := b.Teller.Tell(ctx, l); err != nil {
 				pending = errors.Join(pending, fmt.Errorf("tell #%d in staging %s: %w", l.Number, l.Staging, err))
 			}
 		}

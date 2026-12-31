@@ -84,9 +84,10 @@ type backgroundPass struct{ gaveWay atomic.Int64 }
 
 // WithBackgroundPass makes the steps that run with the context it returns one pass: together they let
 // the writes go first for no longer than one step may (BackgroundStep.GiveWay), and once that time is
-// used up each step takes its place in the order at once. A loop that runs one step after another
-// needs it, since each item of the loop waits while a step before it gives way. A pass within a pass
-// is part of the outer one.
+// used up each step takes its place in the order at once. Steps that run at once each start with what
+// was left then, so together they can give way for up to two times that time. A loop that runs one step
+// after another needs it, since each item of the loop waits while a step before it gives way. A pass
+// within a pass is part of the outer one.
 func WithBackgroundPass(ctx context.Context) context.Context {
 	if backgroundPassOf(ctx) != nil {
 		return ctx

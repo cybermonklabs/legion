@@ -34,6 +34,7 @@ const (
 )
 
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
+	ctx = store.WithBackgroundPass(ctx)
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
@@ -221,7 +222,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	var records []expiryRecord
 	var cannot []cannotKeep
 	defer func() {
-		record, cancel := context.WithTimeout(store.WithBackgroundPass(context.WithoutCancel(ctx)), recordTimeout)
+		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 		defer cancel()
 		switch recorded, err := recordExpiredCopies(record, deps, instance, records); {
 		case err != nil:

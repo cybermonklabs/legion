@@ -50,3 +50,29 @@ func TestTheBatchesOfAFanOutLetTheWritesGoFirstForOneTime(t *testing.T) {
 		return err
 	})
 }
+
+func TestASweepOfTheMergeWindowLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.broker = events.NewBroker()
+	ctx := t.Context()
+	seedLinkIssues(t, ctx, r.pool, 2)
+	for number, issue := range map[int]string{20: "LINK-1", 21: "LINK-2"} {
+		seedReadHead(t, ctx, r.pool, "acme/widgets", number, "open", "")
+		fake.mu.Lock()
+		fake.rest[number] = linkTestPull(number, issue+": the work")
+		fake.mu.Unlock()
+	}
+	for _, number := range []int{20, 21} {
+		markLinks(t, ctx, r.pool, windowAttributor(), fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number))
+	}
+	storetest.RequireOneTimeToGiveWay(t, &store.Store{Pool: r.pool}, store.IssueOwner("LINK-1"), store.IssueOwner("LINK-2"), func(ctx context.Context) error {
+		if err := r.Pass(ctx); err != nil {
+			return err
+		}
+		if reads := windowRESTReads(fake); reads["acme/widgets#20"] != 1 || reads["acme/widgets#21"] != 1 {
+			return fmt.Errorf("the pass read %v from GitHub, want #20 and #21 once each", reads)
+		}
+		return nil
+	})
+}
