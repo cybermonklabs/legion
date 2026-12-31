@@ -19,5 +19,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:    core.SuccessorIs(http.MethodGet, "/issues/{key}/events"),
 	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route pages only the events written at or before the cut. For callers who are not limited members, the ETag covers the cut and the answer's own bytes. " + core.AsOfEventLogAtACut},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: []core.ScopedEvent{}, Params: core.EventListQuery{}},
-	AbsentFields: asof.EventLogFields(),
+	AbsentFields: asof.EventLogFields("/*"),
 })

@@ -36,10 +36,6 @@ type RouteShape struct {
 	TaggedAtV1         string
 }
 
-type AsOfQuery struct {
-	AsOf string `query:"as_of"`
-}
-
 type EventListQuery struct {
 	After        int    `query:"after"`
 	Before       int    `query:"before"`
