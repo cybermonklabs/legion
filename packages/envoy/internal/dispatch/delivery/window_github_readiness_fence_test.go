@@ -637,7 +637,8 @@ func TestAFirstReadinessWriteWaitsForARulesetWakeOfItsRepository(t *testing.T) {
 	}()
 	queuedBehind(t, wake, "the readiness write", stored)
 	if _, err := wake.Exec(ctx, `insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
-		values ('acme/widgets', 0, clock_timestamp(), '{}') on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at`); err != nil {
+		values ('acme/widgets', $1, clock_timestamp(), '{}') on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at`,
+		mergewindow.RulesetWakeFenceID); err != nil {
 		t.Fatal(err)
 	}
 	if err := wake.Commit(ctx); err != nil {
@@ -757,7 +758,7 @@ func TestARulesetWakeWaitsForTheRecordOfItsRepository(t *testing.T) {
 	// The fence of an earlier wake, past its settle margin: the test holds its row to stop the wake
 	// before it writes its own fence. The wake is the test's one delivery, as each has one id.
 	if _, err := r.pool.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
-		values ('acme/widgets', 0, clock_timestamp() - interval '1 hour', '{}')`); err != nil {
+		values ('acme/widgets', $1, clock_timestamp() - interval '1 hour', '{}')`, mergewindow.RulesetWakeFenceID); err != nil {
 		t.Fatal(err)
 	}
 	scope, p, started, o := readFirstObservation(t, r, fake)
@@ -778,7 +779,8 @@ func TestARulesetWakeWaitsForTheRecordOfItsRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = fence.Rollback(context.WithoutCancel(ctx)) }()
-	tag, err := fence.Exec(ctx, `select from merge_window_readiness_policy_fences where repo = 'acme/widgets' and ruleset_id = 0 for update`)
+	tag, err := fence.Exec(ctx, `select from merge_window_readiness_policy_fences where repo = 'acme/widgets' and ruleset_id = $1 for update`,
+		mergewindow.RulesetWakeFenceID)
 	if err != nil {
 		t.Fatal(err)
 	}

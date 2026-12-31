@@ -12,7 +12,9 @@ body: >-
   starts a decision of each window repository it can reach. The merge bot reads the rules again
   only where it starts or lands a staging, and acts only where they are the ones the window judged
   under; it lands only where they allow squash. The advisory lock MergeWindowReadinessPolicy is
-  gone.
+  gone. A repository_ruleset delivery records the repository's wake in
+  merge_window_readiness_policy_fences as a deleted ruleset with the id 9223372036854775807, a row
+  that legion-envoy-v67.4.1 reads as met after a roll back.
 time: 2026-12-30T18:23:11Z
 custom:
   Issue: INFRA-7964

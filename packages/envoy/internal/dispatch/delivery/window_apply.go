@@ -514,11 +514,13 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, sou
 		// first read may have begun before it, and times the settle margin. The rules recorded on
 		// the repository's row are unread until a read of them after the margin
 		// (mergewindow.recordBranchRules): until then the intake journals each status, not only
-		// those of the checks the old rules required.
+		// those of the checks the old rules required. The row takes the reserved ruleset id and a
+		// deleted ruleset's witness, the form the release before this one reads as met
+		// (mergewindow.RulesetWakeFenceID).
 		if _, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
-			select repo, 0, clock_timestamp(), '{}'::jsonb from unnest($1::text[]) repo
+			select repo, $2::bigint, clock_timestamp(), jsonb_build_object('action', 'deleted', 'id', $2::bigint) from unnest($1::text[]) repo
 			on conflict (repo, ruleset_id) do update set recorded_at = greatest(p.recorded_at, excluded.recorded_at)`,
-			source.wakes); err != nil {
+			source.wakes, mergewindow.RulesetWakeFenceID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `update merge_window_repositories set reviews_read = false where repo = any($1::text[]) and reviews_read`,
