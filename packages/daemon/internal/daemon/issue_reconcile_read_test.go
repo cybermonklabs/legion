@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -641,6 +643,101 @@ func TestEachReadOfARowGivesTheRecordItsLinks(t *testing.T) {
 		}
 		linked(t, rig, reconcileRunning, "the listing's read alone", want)
 	})
+}
+
+// TestAGapListingGivesARunningRootTheLinkWhoseOnlyNoticeWasLost holds R53 (spec v193, line 429: "A
+// lost publication does not lose the committed fact"). Dispatch links a pull request to a running
+// root, and its notification is lost: no event reaches the issue worker and the intake records no
+// give-up, so no replay follows. The running root's status does not change, so neither admission nor
+// a stop moves its record. The next gap listing shows the record behind Dispatch, reads its row and
+// gives the record the link.
+func TestAGapListingGivesARunningRootTheLinkWhoseOnlyNoticeWasLost(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	rig.useTaskIssueWorker(t)
+	rig.client.linkPullRequest(t, reconcileRunning, "https://github.com/acme/widgets/pull/8")
+	rig.settleTaskAdmission(t)
+	if got := linksOf(t, rig, reconcileRunning); len(got) != 0 {
+		t.Fatalf("premise: %s before any listing holds links %+v, want none: the notification was lost, so only the listing can carry the link", reconcileRunning, got)
+	}
+
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	rig.settleTaskAdmission(t)
+
+	if _, rows, _ := rig.client.reads(); rows[reconcileRunning] != 1 {
+		t.Fatalf("the gap listing read the rows %v, want %s's once: its record is behind Dispatch", rows, reconcileRunning)
+	}
+	linked(t, rig, reconcileRunning, "the gap listing after the lost notification", linkedPull{Repo: "acme/widgets", Number: 8})
+	if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || got.DispatchStatus != "in_progress" {
+		t.Fatalf("%s after the gap listing = %+v, want it still at work with Dispatch's in_progress: a link changes nothing else", reconcileRunning, got)
+	}
+}
+
+// TestAGapListingReadsTheRowOfEachBehindRecordOnce bounds the cost of R53's listing reads: each gap
+// listing reads the row of each record behind Dispatch once, and reads no row of a record level with
+// Dispatch.
+func TestAGapListingReadsTheRowOfEachBehindRecordOnce(t *testing.T) {
+	t.Parallel()
+	const behind, level = 3, 1
+	rig := newIssueReconcileRig(t)
+	rig.w.admission = admit.New(rig.w.records, rig.w.engine, 1+behind+level, "CAPTURE", rig.w.log)
+	roots := []string{reconcileRunning}
+	for i := range behind + level - 1 {
+		key := "CAPTURE-97" + strconv.Itoa(i)
+		roots = append(roots, key)
+		putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: key, Tree: key, Project: "CAPTURE", Title: key,
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C" + strconv.Itoa(i), HandedOver: true,
+			LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+		seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 1 + i, AdmittedAt: catchUpClock()}); err != nil {
+				return err
+			}
+			return openTreeTx(ctx, tx, "CAPTURE", key)
+		})
+		rig.client.mu.Lock()
+		rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: key,
+			Status: "in_progress", Rank: "C" + strconv.Itoa(i), HandedOver: true, LastSeq: 1})
+		rig.client.mu.Unlock()
+	}
+	rig.useTaskIssueWorker(t)
+	for i, key := range roots[:behind] {
+		rig.client.linkPullRequest(t, key, "https://github.com/acme/widgets/pull/"+strconv.Itoa(10+i))
+	}
+	behindNow := func() map[string]int {
+		rig.client.mu.Lock()
+		listed := slices.Clone(rig.client.listed)
+		rig.client.mu.Unlock()
+		want := map[string]int{}
+		for _, summary := range listed {
+			if got := readIssue(t, rig.w.pool, summary.Key); got != nil && got.Behind(summary.LastSeq) {
+				want[summary.Key] = 1
+			}
+		}
+		return want
+	}
+	read := map[string]int{}
+	for listing := 1; listing <= 2; listing++ {
+		want := behindNow()
+		if listing == 1 && len(want) != behind {
+			t.Fatalf("premise: before the first listing the records behind Dispatch are %v, want the %d linked roots %v", want, behind, roots[:behind])
+		}
+		rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+		rig.settleTaskAdmission(t)
+		_, rows, _ := rig.client.reads()
+		got := map[string]int{}
+		for key, n := range rows {
+			if n -= read[key]; n != 0 {
+				got[key] = n
+			}
+		}
+		read = rows
+		if !maps.Equal(got, want) {
+			t.Fatalf("gap listing %d read the rows %v, want each record behind Dispatch read once and no other: %v", listing, got, want)
+		}
+	}
+	for i, key := range roots[:behind] {
+		linked(t, rig, key, "the gap listings", linkedPull{Repo: "acme/widgets", Number: 10 + i})
+	}
 }
 
 // TestALateLinkEventLeavesTheLinksOfANewerRead: a read at sequence 3 gave a level root the links
