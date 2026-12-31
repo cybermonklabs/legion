@@ -395,6 +395,46 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
+  test("a topic followed by its own name stays when its wide form is unfollowed at a listener that does not answer, also after a crash", async () => {
+    const sessionID = "ses_rows_named_beside_wide"
+    const topic = "notifications.team.rows-named"
+    const wide = `${topic}.>`
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, kill } = scheduledClaude(listener, { seed: 107, product })
+    const first = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, first, stateDirectory, sessionID)
+    const seen = (topics: readonly string[] = []) =>
+      [topic, wide].filter((each) => topics.includes(each))
+    await acted(scheduler, first, "follow", () => session.follow([topic, wide]))
+    const held = listener.holdNext(removes(wide), "before-apply")
+    await act(scheduler, first, "unfollow-wide", () => session.unfollow([wide]))
+    const { topics: asked } = await held.reached
+    const beforeTheCrash = seen(session.topics())
+    kill(first)
+    held.drop()
+    const restart = start("p2", { offset: 2_000 })
+    const restarted = await started(scheduler, restart, stateDirectory, sessionID)
+    try {
+      await scheduler.advance(HEARTBEAT_MS)
+      await takeDueTimers(scheduler, "p2")
+
+      expect({
+        asked,
+        beforeTheCrash,
+        followed: seen(restarted.topics()),
+        registered: seen(listener.row(sessionID)?.topics),
+      }).toEqual({
+        asked: [wide],
+        beforeTheCrash: [topic],
+        followed: [topic],
+        registered: [topic],
+      })
+    } finally {
+      await stopped(scheduler, restart, restarted)
+    }
+  })
+
   test("an unfollow of a Dispatch topic in one spelling ends a follow in the other one, here and at the listener", async () => {
     const sessionID = "ses_rows_two_spellings"
     const legacy = "notifications.dispatch.issue.INFRA-35"
