@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -435,7 +437,11 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	const landed = "WARN store: a transaction whose outcome was unknown committed; its commit hooks run now"
 	const dropped = "INFO store: a transaction whose outcome was unknown did not commit; its commit hooks are dropped"
 	const closed = "ERROR store: the pool closed before the store said whether a transaction committed; its commit hooks did not run"
-	outcomes := func(counts ...[2]int) string {
+	// outcomes is the receipt for the counts of the five commit outcome messages, each {untouched,
+	// candidate-migrated}, with the C and U that each case writes out in replies: {C on the untouched
+	// schema, U on the untouched schema, C on the candidate-migrated schema, U on the
+	// candidate-migrated schema}.
+	outcomes := func(replies [4]int, counts ...[2]int) string {
 		messages := []struct {
 			line    int
 			message string
@@ -443,22 +449,17 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		var all [5][2]int
 		copy(all[:], counts)
 		var lines strings.Builder
-		var total, committed, unresolved [2]int
+		var total [2]int
 		for i, message := range messages {
 			fmt.Fprintf(&lines, "%s store commit outcome records of commit.go:%d, %s: %d on the untouched schema, %d on the candidate-migrated schema\n",
 				record, message.line, message.message, all[i][0], all[i][1])
-		}
-		for side := range 2 {
-			for i := range all {
-				total[side] += all[i][side]
-			}
-			committed[side] = all[0][side] + all[2][side]
-			unresolved[side] = all[1][side] - all[2][side] - all[3][side]
+			total[0] += all[i][0]
+			total[1] += all[i][1]
 		}
 		return fmt.Sprintf("%s store commit outcome records, whose text holds the transaction id and depends on timing: %d on the untouched schema, %d on the candidate-migrated schema\n",
 			record, total[0], total[1]) + lines.String() +
 			fmt.Sprintf("%s lost commit replies, C proved committed (commit.go:435 and :542) and U unresolved (commit.go:442 less :542 and :546): C %d and U %d on the untouched schema, C %d and U %d on the candidate-migrated schema\n",
-				record, committed[0], unresolved[0], committed[1], unresolved[1])
+				record, replies[0], replies[1], replies[2], replies[3])
 	}
 	lostDiffer := func(untouched, migrated [2]int, untouchedLines, migratedLines []string) string {
 		message := fmt.Sprintf("%s lost commit replies differ after the candidate migrations: C %d and U %d on the untouched schema allow %d to %d committed, C %d and U %d on the candidate-migrated schema allow %d to %d committed",
@@ -835,12 +836,20 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			wantCounts: counted(0, 1, 1, 1) + retried(exclusiveCause, 1, 1),
 		},
 		{
+			name:       "records with the tree lock's retry message and another field in place of a cause, whose number differs",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+needsExclusive+" attempt=2")),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+needsExclusive+" attempt=2", "2026/12/31 01:14:18 "+needsExclusive+" attempt=2")),
+			wantError:  recordsDiffer(nil, []string{"2026/12/31 01:14:18 " + needsExclusive + " attempt=2"}),
+			wantCounts: counted(1, 2, 0, 0),
+		},
+		{
 			name:     "commit outcome records whose transactions, status errors and hooks differ",
 			baseline: run(false, measured("18.93s", captured, lostOld, landedOld)),
 			migrated: run(true, measured("8.82s", captured, strings.Replace(lostNew, "hooks=1", "hooks=2", 1),
 				"2026/12/31 01:16:31 "+landed+" transaction=277488 hooks=2")),
 			wantOutput: notCovered(test, compared(captured)),
-			wantCounts: counted(0, 0, 0, 0) + outcomes([2]int{}, [2]int{1, 1}, [2]int{1, 1}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{1, 0, 1, 0}, [2]int{}, [2]int{1, 1}, [2]int{1, 1}),
 		},
 		{
 			name:       "a lost commit reply that committed on one schema and did not commit on the other",
@@ -849,35 +858,35 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			migrated:   run(true, measured("8.82s", captured, lostNew, "2026/12/31 01:16:31 "+dropped+" transaction=277488 hooks=1")),
 			wantError: lostDiffer([2]int{1, 0}, [2]int{0, 0}, []string{lostOld, landedOld},
 				[]string{lostNew, "2026/12/31 01:16:31 " + dropped + " transaction=277488 hooks=1"}),
-			wantCounts: counted(0, 0, 0, 0) + outcomes([2]int{}, [2]int{1, 1}, [2]int{1, 0}, [2]int{0, 1}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{1, 0, 0, 0}, [2]int{}, [2]int{1, 1}, [2]int{1, 0}, [2]int{0, 1}),
 		},
 		{
 			name:       "a slow abort on the candidate-migrated schema only",
 			baseline:   run(false, measured("18.93s", captured)),
 			migrated:   run(true, measured("8.82s", captured, slowNew, "2026/12/31 01:16:33 "+dropped+" transaction=277490 hooks=1")),
 			wantOutput: notCovered(test, compared(captured)),
-			wantCounts: counted(0, 0, 0, 0) + outcomes([2]int{}, [2]int{0, 1}, [2]int{}, [2]int{0, 1}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 0, 0, 0}, [2]int{}, [2]int{0, 1}, [2]int{}, [2]int{0, 1}),
 		},
 		{
 			name:       "a slow commit on the untouched schema only",
 			baseline:   run(false, measured("18.93s", captured, slowOld, "2026/12/31 05:46:27 "+landed+" transaction=6944 hooks=1")),
 			migrated:   run(true, measured("8.82s", captured, readNew)),
 			wantOutput: notCovered(test, compared(captured)),
-			wantCounts: counted(0, 0, 0, 0) + outcomes([2]int{0, 1}, [2]int{1, 0}, [2]int{1, 0}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{1, 0, 1, 0}, [2]int{0, 1}, [2]int{1, 0}, [2]int{1, 0}),
 		},
 		{
 			name:       "a pool that closed before the store read the outcome on one schema, against a commit the store read on the other",
 			baseline:   run(false, measured("18.93s", captured, lostOld, closedOld)),
 			migrated:   run(true, measured("8.82s", captured, readNew)),
 			wantOutput: notCovered(test, compared(captured)),
-			wantCounts: counted(0, 0, 0, 0) + outcomes([2]int{0, 1}, [2]int{1, 0}, [2]int{}, [2]int{}, [2]int{1, 0}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 1, 1, 0}, [2]int{0, 1}, [2]int{1, 0}, [2]int{}, [2]int{}, [2]int{1, 0}),
 		},
 		{
 			name:       "a lost commit reply whose watcher wrote nothing before the test process ended, on one schema only",
 			baseline:   run(false, measured("18.93s", captured)),
 			migrated:   run(true, measured("8.82s", captured, lostNew)),
 			wantOutput: notCovered(test, compared(captured)),
-			wantCounts: counted(0, 0, 0, 0) + outcomes([2]int{}, [2]int{0, 1}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 0, 0, 1}, [2]int{}, [2]int{0, 1}),
 		},
 		{
 			name:       "a lost commit reply that the store read as committed on the candidate-migrated schema only",
@@ -885,7 +894,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:   run(false, measured("18.93s", captured)),
 			migrated:   run(true, measured("8.82s", captured, readNew)),
 			wantError:  lostDiffer([2]int{0, 0}, [2]int{1, 0}, nil, []string{readNew}),
-			wantCounts: counted(0, 0, 0, 0) + outcomes([2]int{0, 1}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 0, 1, 0}, [2]int{0, 1}),
 		},
 		{
 			name:       "a watcher's commit record with no lost commit reply before it",
@@ -893,7 +902,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:   run(false, measured("18.93s", captured, landedOld)),
 			migrated:   run(true, measured("8.82s", captured, readNew)),
 			wantError:  inconsistent([4]int{0, 1, 0, 0}, landedOld),
-			wantCounts: counted(0, 0, 0, 0) + outcomes([2]int{0, 1}, [2]int{}, [2]int{1, 0}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{1, -1, 1, 0}, [2]int{0, 1}, [2]int{}, [2]int{1, 0}),
 		},
 		{
 			name:       "a watcher's pool close record with no lost commit reply before it",
@@ -901,7 +910,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:   run(false, measured("18.93s", captured, closedOld)),
 			migrated:   run(true, measured("8.82s", captured)),
 			wantError:  inconsistent([4]int{0, 0, 0, 1}, closedOld),
-			wantCounts: counted(0, 0, 0, 0) + outcomes([2]int{}, [2]int{}, [2]int{}, [2]int{}, [2]int{1, 0}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 0, 0, 0}, [2]int{}, [2]int{}, [2]int{}, [2]int{}, [2]int{1, 0}),
 		},
 		{
 			name:       "two pool close records for one lost commit reply",
@@ -909,7 +918,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:   run(false, measured("18.93s", captured, lostOld, closedOld, closedOld)),
 			migrated:   run(true, measured("8.82s", captured, lostNew)),
 			wantError:  inconsistent([4]int{1, 0, 0, 2}, lostOld, closedOld, closedOld),
-			wantCounts: counted(0, 0, 0, 0) + outcomes([2]int{}, [2]int{1, 1}, [2]int{}, [2]int{}, [2]int{2, 0}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 1, 0, 1}, [2]int{}, [2]int{1, 1}, [2]int{}, [2]int{}, [2]int{2, 0}),
 		},
 		{
 			name:       "a record with a lost commit reply's message and its fields in another order",
@@ -917,7 +926,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:   run(false, measured("18.93s", captured, "2026/12/31 05:46:25 "+lost+` transaction=6943 error="conn closed" hooks=1 status_error="closed pool"`)),
 			migrated:   run(true, measured("8.82s", captured, lostNew)),
 			wantError:  recordsDiffer([]string{"2026/12/31 05:46:25 " + lost + ` transaction=6943 error="conn closed" hooks=1 status_error="closed pool"`}, nil),
-			wantCounts: counted(1, 0, 0, 0) + outcomes([2]int{}, [2]int{0, 1}),
+			wantCounts: counted(1, 0, 0, 0) + outcomes([4]int{0, 0, 0, 1}, [2]int{}, [2]int{0, 1}),
 		},
 		{
 			name:       "a record with a watcher's message and another field",
@@ -925,7 +934,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:   run(false, measured("18.93s", captured, "2026/12/31 05:46:28 "+closed+` transaction=6943 hooks=1 error="closed pool"`)),
 			migrated:   run(true, measured("8.82s", captured)),
 			wantError:  recordsDiffer([]string{"2026/12/31 05:46:28 " + closed + ` transaction=6943 hooks=1 error="closed pool"`}, nil),
-			wantCounts: counted(1, 0, 0, 0) + outcomes(),
+			wantCounts: counted(1, 0, 0, 0) + outcomes([4]int{}),
 		},
 		{
 			name:       "a lost commit reply record whose hooks count is negative, on one schema only",
@@ -933,7 +942,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:   run(false, measured("18.93s", captured)),
 			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:16:30 "+lost+" transaction=123 hooks=-1 error=closed status_error=closed")),
 			wantError:  recordsDiffer(nil, []string{"2026/12/31 01:16:30 " + lost + " transaction=123 hooks=-1 error=closed status_error=closed"}),
-			wantCounts: counted(0, 1, 0, 0) + outcomes(),
+			wantCounts: counted(0, 1, 0, 0) + outcomes([4]int{}),
 		},
 		{
 			name:       "a lost commit reply record whose transaction is not a number, on one schema only",
@@ -941,7 +950,17 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:   run(false, measured("18.93s", captured)),
 			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:16:30 "+lost+` transaction=tx277488 hooks=1 error="conn closed" status_error="closed pool"`)),
 			wantError:  recordsDiffer(nil, []string{"2026/12/31 01:16:30 " + lost + ` transaction=tx277488 hooks=1 error="conn closed" status_error="closed pool"`}),
-			wantCounts: counted(0, 1, 0, 0) + outcomes(),
+			wantCounts: counted(0, 1, 0, 0) + outcomes([4]int{}),
+		},
+		{
+			name:       "lost commit reply records whose transaction is 0 or has a leading zero, on one schema only",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured)),
+			migrated: run(true, measured("8.82s", captured, "2026/12/31 01:16:30 "+lost+` transaction=0 hooks=1 error="conn closed" status_error="closed pool"`,
+				"2026/12/31 01:16:31 "+lost+` transaction=0277488 hooks=1 error="conn closed" status_error="closed pool"`)),
+			wantError: recordsDiffer(nil, []string{"2026/12/31 01:16:30 " + lost + ` transaction=0 hooks=1 error="conn closed" status_error="closed pool"`,
+				"2026/12/31 01:16:31 " + lost + ` transaction=0277488 hooks=1 error="conn closed" status_error="closed pool"`}),
+			wantCounts: counted(0, 2, 0, 0) + outcomes([4]int{}),
 		},
 		{
 			name:       "a watcher's commit record whose hooks count has a leading zero, on one schema only",
@@ -949,7 +968,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:   run(false, measured("18.93s", captured, lostOld)),
 			migrated:   run(true, measured("8.82s", captured, lostNew, "2026/12/31 01:16:31 "+landed+" transaction=277488 hooks=01")),
 			wantError:  recordsDiffer(nil, []string{"2026/12/31 01:16:31 " + landed + " transaction=277488 hooks=01"}),
-			wantCounts: counted(0, 1, 0, 0) + outcomes([2]int{}, [2]int{1, 1}),
+			wantCounts: counted(0, 1, 0, 0) + outcomes([4]int{0, 1, 0, 1}, [2]int{}, [2]int{1, 1}),
 		},
 		{
 			name:       "an equal store logger record in the store package on one schema and in the record package on the other",
@@ -1653,8 +1672,8 @@ func TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt(t *testing.T) 
 	hook := filepath.Join(dir, "hook")
 	build := exec.Command("go", "build", "-o", hook, ".")
 	build.Dir, build.Env = dir, append(slices.Clone(environment), "CGO_ENABLED=0", "GOWORK=off")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the database hook: %v\n%s", err, output)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build the database hook: %v", err)
 	}
 	draw := func(variables []string, names ...string) (string, error) {
 		cmd := exec.Command(hook, names...)
@@ -1710,7 +1729,10 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 		var stream strings.Builder
 		for _, pkg := range []string{store, record} {
 			if templates {
-				stream.WriteString(event(pkg, "", "output", "testdb: migrated template legion_"+pkg[strings.LastIndexByte(pkg, '/')+1:]+"_test in 1.2s\n"))
+				// testdb prints this line while a test runs, so go test -json gives it to that test, as
+				// here for the store package; the record package's line is outside any test.
+				test := map[string]string{store: "TestOldRead"}[pkg]
+				stream.WriteString(event(pkg, test, "output", "testdb: migrated template legion_"+pkg[strings.LastIndexByte(pkg, '/')+1:]+"_test in 1.2s\n"))
 			}
 			if migrated {
 				stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
@@ -1750,6 +1772,7 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 		{name: "one package's names fill the file and the other package's are missing", templates: true, untouched: names(1, 0, 500), migrated: names(1, 1, 0),
 			wantUnknown: []string{unknown(0, "record", "untouched")}},
 		{name: "one name for each template", templates: true, untouched: names(1, 1, 0), migrated: names(1, 1, 3)},
+		{name: "more template names than templates", templates: true, untouched: names(2, 1, 0), migrated: names(1, 3, 2)},
 		{name: "no migrated template and no name", untouched: "", migrated: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1835,7 +1858,7 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 				}
 				script += "echo 'testdb: migrated template legion_" + short + "_test in 1.2s'\n" +
 					"echo '=== RUN   TestOldRead'\necho '--- PASS: TestOldRead (0.00s)'\necho PASS\n"
-				if err := os.WriteFile(filepath.Join(build, short+".test"), []byte(script), 0o700); err != nil {
+				if err := testexec.WriteFile(filepath.Join(build, short+".test"), []byte(script), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -34,5 +34,9 @@ go_test(
     srcs = ["rollback_test.go"],
     embed = [":migration-rollback-check_lib"],
     tools = ["go_stdlib"],  # keep
-    deps = ["//packages/daemon/internal/store/migrations"],
+    deps = [
+        "//packages/daemon/internal/store/migrations",
+        "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
+    ],
 )
