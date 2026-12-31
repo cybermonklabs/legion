@@ -43,8 +43,10 @@ const CheckStatesGitHubCaller = "check_states"
 
 const checkStatesLeasePrefix = "check-states:"
 
+const checkStatesBaseWaitSteps = 64
+
 var checkStatesProduction = core.CheckStatesSchedule{
-	MinGap: time.Second, Retry: 30 * time.Second, RetryMax: 10 * time.Minute,
+	MinGap: time.Second, Retry: 30 * time.Second, RetryMax: 10 * time.Minute, HeldBackstop: time.Hour,
 	Batch: 20, Rounds: 5, Part: 50,
 }
 
@@ -318,7 +320,8 @@ const checkStatePullScopeOwed = `pull_checks->>'event_seq' is distinct from even
 const deleteCheckStatePullScopeMarks = `delete from check_state_pull_scope_owed
 	where issue_key = $1 and generation in (select id::xid8 from unnest($2::text[]) as observed(id))`
 
-const checkStateRetryWaiting = `retry.failures > 0 and retry.due_at > now()`
+const checkStateRetryWaiting = `retry.failures > 0 and retry.due_at > now()
+	and not exists (select from check_states_base_waits parked where parked.mark = retry.id)`
 
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
@@ -448,13 +451,12 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			}
 		}
 		if c.taskGate != nil && len(marks) != 0 {
-			held, err := c.taskGate.returnUncarriedTaskHeads(ctx, issue)
+			retry, waits, err := c.taskGate.returnUncarriedTaskHeads(ctx, issue)
 			if err != nil {
 				slog.Warn("dispatch: return a task delivery whose head moved", "issue", issue, "error", err)
 			}
-			// A held return is decided again after the retry delay: the base move it waits for
-			// owes no issue without a non-attesting input.
-			computed.retry = computed.retry || held || err != nil
+			computed.retry = computed.retry || retry || err != nil
+			computed.baseWaits = waits
 		}
 		if computed.ciReadErr != nil && ctx.Err() == nil {
 			slog.Warn("dispatch: check states CI read failed", "issue", issue, "error", computed.ciReadErr)
@@ -481,6 +483,11 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			return false, err
 		}
 		c.refused.release(issue)
+		if settled.parked != 0 {
+			if err := c.wakeMovedBases(ctx, settled.parked, computed.baseWaits); err != nil {
+				return false, err
+			}
+		}
 	}
 	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", settled.events, "heads", heads,
 		"parts", settled.parts, "longest_transaction", settled.longest)
@@ -575,6 +582,7 @@ type checkStatesComputed struct {
 	heads             []headStates
 	retry             bool
 	recheckJoined     bool
+	baseWaits         []checkStateBaseWait
 	ciReadErr         error
 	expiries          []checkStateExpiry
 	wholeReads        []checkStateWholeReads
@@ -1069,6 +1077,7 @@ func removalWakesFollowers(head headStates, before []string, published map[check
 type checkStatesSettled struct {
 	events, parts int
 	longest       time.Duration
+	parked        int64
 }
 
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (checkStatesSettled, error) {
@@ -1356,6 +1365,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			issue, delay.Seconds(), failures+1); err != nil {
 			return settled, fmt.Errorf("leave a mark of %s to retry its evidence reads: %w", issue, err)
 		}
+	} else if len(computed.baseWaits) != 0 {
+		parked, err := c.park(ctx, tx, issue, failures, computed.baseWaits)
+		if err != nil {
+			return settled, err
+		}
+		settled.parked = parked
 	}
 	if !computed.expiresAt.IsZero() {
 		if _, err := tx.Exec(ctx, `
@@ -1482,6 +1497,53 @@ func deleteCheckStateSets(ctx context.Context, tx pgx.Tx, issue string, gone []c
 
 func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 	return retry.Backoff{Base: c.schedule.Retry, Cap: c.schedule.RetryMax}.Ceiling(int(failures) + 1)
+}
+
+func (c *checkStatesSettler) park(ctx context.Context, tx pgx.Tx, issue string, failures int64, waits []checkStateBaseWait) (int64, error) {
+	var chain []float64
+	var at time.Duration
+	for len(chain) == 0 || at < c.schedule.HeldBackstop && len(chain) < checkStatesBaseWaitSteps {
+		at += c.retryAfter(failures + int64(len(chain)))
+		chain = append(chain, at.Seconds())
+	}
+	var mark int64
+	if err := tx.QueryRow(ctx, `
+		insert into check_states_owed (issue_key, due_at, failures)
+		values ($1, now() + make_interval(secs => $2), $3) returning id`,
+		issue, at.Seconds(), failures+int64(len(chain))).Scan(&mark); err != nil {
+		return 0, fmt.Errorf("leave a mark of %s to wait for the base it read: %w", issue, err)
+	}
+	repos := make([]string, len(waits))
+	for index, wait := range waits {
+		repos[index] = wait.repo
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into check_states_base_waits (mark, repo, chain)
+		select $1, waited.repo, array(select now() + make_interval(secs => step.at)
+			from unnest($3::float8[]) with ordinality as step (at, n) order by step.n)
+		from unnest($2::text[]) as waited (repo)`, mark, repos, chain); err != nil {
+		return 0, fmt.Errorf("store the bases that the mark of %s waits for: %w", issue, err)
+	}
+	return mark, nil
+}
+
+func (c *checkStatesSettler) wakeMovedBases(ctx context.Context, mark int64, waits []checkStateBaseWait) error {
+	repos, branches, bases := make([]string, len(waits)), make([]string, len(waits)), make([]string, len(waits))
+	for index, wait := range waits {
+		repos[index], branches[index], bases[index] = wait.repo, wait.branch, wait.base
+	}
+	if _, err := duty.ExecFenced(ctx, c.pool, `
+		with stored as materialized (
+			select repo, default_branch, base_sha from merge_window_repositories where repo = any($2) order by repo for share
+		)
+		select check_states_wake_base_wait($1) where exists (
+			select from unnest($2::text[], $3::text[], $4::text[]) as seen (repo, branch, base)
+			where not exists (select from stored
+				where stored.repo = seen.repo and stored.default_branch = seen.branch and stored.base_sha = seen.base))`,
+		mark, repos, branches, bases); err != nil {
+		return fmt.Errorf("wake the mark %d whose base moved before it was stored: %w", mark, err)
+	}
+	return nil
 }
 
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -32,8 +33,10 @@ import (
 // The read is against merge_window_repositories.base_sha, which a push event on the default
 // branch (delivery/window_facts.go) or a reconcile (delivery/window_reconcile.go) moves, so it can
 // lag the branch: a merge of a newer main then reads as not carrying. So the return is held,
-// with no write, unless GitHub's head of the default branch is the recorded base; the move of
-// base_sha owes the issue again (check_states_owe_merge_basis), and the next settle decides.
+// with no write, unless GitHub's head of the default branch is the recorded base. A held return
+// names the repository in waits, and the caller's mark then waits for the next write of that base
+// (check_states_base_waits), with an hourly backstop. While such a mark of the issue waits, its
+// repository's pull requests are not read again.
 //
 // The return marks the producer's report stale under the issue lock and moves readiness, so the
 // producer's task runs again and reports the new head; the checks that attest it, and the
@@ -42,60 +45,68 @@ import (
 //
 // Every GitHub and conflict-worker read (ordinaryTaskHead) is made before the issue lock is taken.
 // Under the lock (returnTaskHead) only stored rows are compared with what those reads were made
-// from. held is true when a decision is left open: GitHub's branch head is not the recorded base,
-// or a stored row moved between the reads and the lock. A base move owes the issue only when it
-// has a non-attesting input (check_states_owe_merge_basis), so the caller leaves a retry mark for
-// a held decision.
-func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (held bool, err error) {
+// from. retry is true when a stored row moved between the reads and the lock, and the caller then
+// leaves a retry mark. waits holds each repository whose branch head GitHub answered other than
+// the recorded base, with the branch and the base that were read.
+func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (retry bool, waits []checkStateBaseWait, err error) {
 	type candidate struct {
-		repo, head, base, branch string
-		number                   int
+		repo, window, head, base, branch string
+		number                           int
+		waiting                          bool
 	}
 	rows, err := g.s.Deps.Store.Pool.Query(ctx, `
-		select h.repo, h.head_sha, b.base_sha, b.default_branch, h.number
+		select h.repo, b.repo, h.head_sha, b.base_sha, b.default_branch, h.number,
+		       exists (select from check_states_base_waits w join check_states_owed o on o.id = w.mark
+		               where w.repo = b.repo and o.issue_key = h.issue_key and o.due_at > now())
 		from pull_request_heads h
 		join merge_window_repositories b on b.repo = lower(h.repo) and b.default_branch = h.base_ref
 		where h.issue_key = $1 and h.state = 'open' and h.attribution_complete
 		order by h.repo, h.number`, issue)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
 		var c candidate
-		err := row.Scan(&c.repo, &c.head, &c.base, &c.branch, &c.number)
+		err := row.Scan(&c.repo, &c.window, &c.head, &c.base, &c.branch, &c.number, &c.waiting)
 		return c, err
 	})
 	if err != nil || len(candidates) == 0 {
-		return false, err
+		return false, nil, err
 	}
 	snapshot, err := g.s.readIssueWorkflow(ctx, issue)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	w := snapshot.TaskWorkflow
 	if !w.Open || !w.Plan.TaskForm() {
-		return false, nil
+		return false, nil, nil
 	}
 	for _, c := range candidates {
 		producer := uncarriedTaskProducer(w, c.repo, c.number, c.head)
-		if producer == nil {
+		if producer == nil || c.waiting {
 			continue
 		}
 		ordinary, unknown, err := g.ordinaryTaskHead(ctx, issue, c.repo, c.base, c.branch, producer.Report.Commit, c.head)
 		if err != nil {
-			return held, err
+			return retry, waits, err
 		}
-		held = held || unknown
+		if unknown && !slices.ContainsFunc(waits, func(held checkStateBaseWait) bool { return held.repo == c.window }) {
+			waits = append(waits, checkStateBaseWait{repo: c.window, branch: c.branch, base: c.base})
+		}
 		if !ordinary {
 			continue
 		}
 		moved, err := g.returnTaskHead(ctx, issue, c.repo, c.number, c.head, c.base, producer)
 		if err != nil {
-			return held, err
+			return retry, waits, err
 		}
-		held = held || moved
+		retry = retry || moved
 	}
-	return held, nil
+	return retry, waits, nil
+}
+
+type checkStateBaseWait struct {
+	repo, branch, base string
 }
 
 // uncarriedTaskProducer returns the attempt whose standing pass delivers the open pull request at

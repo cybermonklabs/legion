@@ -276,12 +276,13 @@ func CheckStatesHooksAfterComputeForTest(v *CheckStatesHooks) *func(issue string
 type CheckStatesHooksForTest = CheckStatesHooks
 
 type CheckStatesScheduleFieldsForTest struct {
-	Batch    int
-	MinGap   time.Duration
-	Part     int
-	Retry    time.Duration
-	RetryMax time.Duration
-	Rounds   int
+	Batch        int
+	HeldBackstop time.Duration
+	MinGap       time.Duration
+	Part         int
+	Retry        time.Duration
+	RetryMax     time.Duration
+	Rounds       int
 }
 
 func CheckStatesSchedulePartForTest(v *CheckStatesSchedule) *int { return &v.Part }
@@ -805,7 +806,7 @@ func NewCheckStateSubjectForTest(f CheckStateSubjectFieldsForTest) *CheckStateSu
 }
 
 func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckStatesSchedule {
-	return &CheckStatesSchedule{Batch: f.Batch, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
+	return &CheckStatesSchedule{Batch: f.Batch, HeldBackstop: f.HeldBackstop, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
 }
 
 func NewDeliveryLiveSpecForTest(f DeliveryLiveSpecFieldsForTest) *deliveryLiveSpec {

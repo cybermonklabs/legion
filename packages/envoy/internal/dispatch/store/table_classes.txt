@@ -63,6 +63,7 @@ check_state_pull_scope_owed server content
 check_state_serials project content
 check_state_sets link content
 check_states link content
+check_states_base_waits server content
 check_states_owed server content
 ci_check_map_heads owned repositories
 ci_check_maps owned repositories

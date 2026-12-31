@@ -43,8 +43,8 @@ import (
 // tester's on its check set at H), no slot is ready and no attempt is added. Case 8 merges a main
 // whose change conflicts with the reported commit and resolves it by hand. Case 9b merges a main
 // newer than the recorded base_sha: GitHub's branch head is ahead of the record, so nothing is
-// decided, the return answers held, and the settler leaves a retry mark for when the record
-// catches up.
+// decided, the return names the repository as a wait, and the settler's mark waits for the next
+// write of the record; the repository is then not read again.
 //
 // Red controls (approval-commit dir): rc0 returnUncarriedTaskHeads does nothing (the stale rows
 // and case 9b fail); rc0w the settler does not call it (the stale rows fail before the direct
@@ -56,7 +56,7 @@ import (
 // so the stale rows fail, and so does every row of TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock); rc6
 // every two-parent merge counts as a forward merge of main (cases 11 and 12 fail); rc7 the read
 // against a recorded base behind the branch is trusted (case 9b fails); rc9 a held return leaves
-// no retry mark (case 9b fails); rc10 a tester's pass stands without its input (the stale rows
+// no waiting mark (case 9b fails); rc10 a tester's pass stands without its input (the stale rows
 // fail).
 func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T) {
 	t.Parallel()
@@ -168,12 +168,13 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 				return
 			}
 			unknown := c.name == "case9b_merge_of_main_newer_than_recorded_base"
-			if unknown && r.retryMarks(t) == 0 {
-				t.Fatalf("the held return at %s left no retry mark for %s", moved, r.f.Issue.Key)
+			if unknown && apitest.CountRows(t, r.f.Database, `select count(*) from check_states_base_waits w
+				join check_states_owed o on o.id = w.mark where o.issue_key = $1 and o.due_at > now()`, r.f.Issue.Key) == 0 {
+				t.Fatalf("the held return at %s left no mark that waits for the base of %s", moved, r.f.Issue.Key)
 			}
-			held, err := api.GateReaderReturnUncarriedTaskHeadsForTest((*api.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
-			if err != nil || held != unknown {
-				t.Fatalf("the direct return at %s answered held=%t, %v; want held=%t", moved, held, err, unknown)
+			retry, waits, err := api.GateReaderReturnUncarriedTaskHeadsForTest((*api.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
+			if err != nil || retry || len(waits) != 0 {
+				t.Fatalf("the direct return at %s answered retry=%t waits=%v, %v; want neither", moved, retry, waits, err)
 			}
 			r.requireStanding(t, moved, false)
 		})
@@ -309,9 +310,9 @@ func TestASameHeadCorrectionOrCancellationReachesTheGateAndKeepsTheDelivery(t *t
 // pass, it has one attempt, it is not ready, and the return answers not held and writes nothing.
 func (r *approvalCommitRig) requireDeliveryKept(t *testing.T, head string) {
 	t.Helper()
-	held, err := api.GateReaderReturnUncarriedTaskHeadsForTest((*api.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
-	if err != nil || held {
-		t.Fatalf("the return at the unchanged head %s answered held=%t, %v; want not held", head, held, err)
+	retry, waits, err := api.GateReaderReturnUncarriedTaskHeadsForTest((*api.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
+	if err != nil || retry || len(waits) != 0 {
+		t.Fatalf("the return at the unchanged head %s answered retry=%t waits=%v, %v; want not held", head, retry, waits, err)
 	}
 	if decision := r.Decision(t); decision != "pass" {
 		t.Fatalf("join's receipt %s is %q at the unchanged head %s; want pass", r.receipt, decision, head)

@@ -16,8 +16,8 @@ import (
 )
 
 type CheckStatesSchedule struct {
-	MinGap, Retry, RetryMax time.Duration `json:"-" dispatch:"private"`
-	Batch, Rounds, Part     int           `json:"-" dispatch:"private"`
+	MinGap, Retry, RetryMax, HeldBackstop time.Duration `json:"-" dispatch:"private"`
+	Batch, Rounds, Part                   int           `json:"-" dispatch:"private"`
 }
 
 type CheckStatesHooks struct {
