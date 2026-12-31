@@ -181,7 +181,8 @@ func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
 		return claude.Background()
 	}
 	ofASubagent := `{"task_id":"b2","task_type":"local_bash","description":"Other","parent_task_id":"acca1d51b32894221"}`
-	if got := list(command + "," + ofASubagent); len(got) != 1 || got[0].Name != "Sleep (btcmzsq2v)" {
+	ofClaudeCode := `{"task_id":"b3","task_type":"local_bash","description":"Watch","ambient":true}`
+	if got := list(command + "," + ofASubagent + "," + ofClaudeCode); len(got) != 1 || got[0].Name != "Sleep (btcmzsq2v)" {
 		t.Errorf("the jobs are %+v, want the command", got)
 	}
 	if got := list(""); len(got) != 0 {
