@@ -606,7 +606,6 @@ admitted_as() {
   local listed
   listed=$(hub_connections "$1") && [ "$listed" != '[]' ]
 }
-# Hub admission and the listener's live session entry are published separately.
 session_ready() {
   admitted_as "$1" && live_registration "$1"
 }
@@ -706,9 +705,20 @@ send_to() {
 
 message_each() {
   local step=$1 label session marker code floor sequence acked
+  local -A unready=()
+  if [[ $step = receives || $step = receives-after-switch ]]; then
+    for label in omp claude "${codex_labels[@]}"; do
+      wait_for 60 session_ready "$(session_of "$label")" || unready[$label]=1
+    done
+  fi
   [ "$hosts" = real ] || send omp '{"op":"heartbeat"}'
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
+    if [ -n "${unready[$label]:-}" ]; then
+      failed "$step ($label)" "session/$session did not become admitted and registered within 60 s"
+      look_at_dial "$label" "$session" "$step"
+      continue
+    fi
     marker="nats-callout-sessions $step $label $run"
     floor=$(delivered_through "$session")
     code=$(send_to "$session" "$marker" "$step-$label-send")
@@ -789,9 +799,9 @@ message_each_while_away() {
     marker="nats-callout-sessions $step $label $run"
     code=${codes[$label]}
     if [ "${away[$label]}" = unread ]; then
-      failed "$step ($label)" "the hub's list of connections could not be read when the message was sent"
+      failed "$step ($label)" "the hub's list of connections could not be read when the message was sent (send answered $code)"
     elif [ "${away[$label]}" != '[]' ]; then
-      failed "$step ($label)" "the hub listed a connection admitted as session/$session when the message was sent"
+      failed "$step ($label)" "the hub listed a connection admitted as session/$session when the message was sent (send answered $code)"
     elif [[ $code != 2* ]]; then
       failed "$step ($label)" "the send answered $code while the session was away"
     elif ! wait_for 60 acked_past "$session" "${floors[$label]}" >/dev/null; then
@@ -821,10 +831,6 @@ renewed_since() {
     jq -en --argjson now "$now" --argjson before "$2" '[$now[].cid] - [$before[].cid] | length > 0' >/dev/null
 }
 
-for label in omp claude "${codex_labels[@]}"; do
-  wait_for 60 session_ready "$(session_of "$label")" ||
-    note "$label did not become admitted and registered within 60 s"
-done
 message_each receives
 
 if [ "$packed" = true ]; then
@@ -868,10 +874,6 @@ if [ "$hosts" = plugins ]; then
     codex_session[$label]=$(cat /proc/sys/kernel/random/uuid)
     register_session "${codex_session[$label]}"
     send "$label" "$(jq -cn --arg s "${codex_session[$label]}" '{op: "new", session: $s}')"
-  done
-  for label in omp claude "${codex_labels[@]}"; do
-    wait_for 60 session_ready "$(session_of "$label")" ||
-      note "$label did not become admitted and registered after switch within 60 s"
   done
   message_each receives-after-switch
   for label in "${over_wss[@]}"; do
