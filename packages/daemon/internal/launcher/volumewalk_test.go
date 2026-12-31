@@ -362,6 +362,39 @@ func TestAListingGoesOnWithTheNameAfterTheLastOneItRead(t *testing.T) {
 	}
 }
 
+func TestReadingOneLargeDirectoryRestsAfterEachBatchOfNames(t *testing.T) {
+	t.Parallel()
+	const batches = 3
+	root := t.TempDir()
+	for at := range batches * walkEntriesBatch {
+		mkdirFixture(t, filepath.Join(root, "large", strconv.Itoa(at)))
+	}
+	held, err := openVolumeDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	over, end := context.WithCancel(context.Background())
+	end()
+	var names []os.DirEntry
+	var cut bool
+	var readErr error
+	reading := &measuring{share: over, list: func(turn walkTurn) {
+		names, cut, readErr = sizeWalk{root: root}.readChild(turn, held, "large")
+	}}
+	sizeWalk{root: root}.begin(context.Background(), held, reading, time.Now())
+	t.Cleanup(reading.end)
+
+	rests := 0
+	for _, more := reading.next(); more; _, more = reading.next() {
+		rests++
+	}
+
+	if rests < batches-1 || len(names) != batches*walkEntriesBatch || cut || readErr != nil {
+		t.Errorf("the read of a directory of %d batches rested %d times and ended with %d names (cut short %t, %v), want a rest between the batches and each name", batches, rests, len(names), cut, readErr)
+	}
+}
+
 func TestAListingThatRestsWhenTheMinuteIsOverNamesWhatItDidNotReach(t *testing.T) {
 	t.Parallel()
 	root := walkTree(t, time.Now())
