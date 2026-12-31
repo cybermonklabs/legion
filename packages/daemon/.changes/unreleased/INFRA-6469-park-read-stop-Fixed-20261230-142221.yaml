@@ -5,12 +5,15 @@ body: >-
   the daemon's walk and the reconciliation listing take the managing parent's
   park at its own event: the child stays unmarked, so its managing parent can
   run it again, and work that joined the tree after the park keeps running.
-  The park counts only where Dispatch marks its session as proven and, where
-  Dispatch names the writer of the status, only where the park's session is
-  that writer. Where Dispatch names a person or the controller as the writer,
-  the daemon takes that stop without reading the history. A later move of the
-  child, or a later explicit backlog by a person or the controller, decides its
-  stop, not the earlier park.
+  The park counts as the managing parent's only where Dispatch marks its
+  session as proven, whether the daemon receives the event, reads it by its id
+  or reads it from the history; a park without that proof marks the child, as
+  any other park does. Where Dispatch names the writer of the status, the park
+  counts only where its session is that writer. Where Dispatch names a person
+  or the controller as the writer, the daemon takes that stop without reading
+  the history. A later move of the child, a later explicit backlog by a person
+  or the controller, or a later removal of the legion label decides its stop,
+  not the earlier park.
 time: 2026-12-30T14:22:21Z
 custom:
   Issue: INFRA-6469
