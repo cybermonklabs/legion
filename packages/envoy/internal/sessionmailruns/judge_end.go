@@ -293,7 +293,7 @@ func (w *world) notOwn(topics []string) []string {
 // receiptComesTooLate says that the next try of a receipt can fall into the presence's own share: an end need not wait for it (rule 14).
 func (w *world) receiptComesTooLate() bool {
 	p := w.paceOf(native.SessionCallVerbReceipt)
-	return p.open == nil && p.tries > 0 && p.until.After(w.endAt.Add(w.endWithin-time.Second))
+	return p.open == nil && (p.tries > 0 || p.named) && p.until.After(w.endAt.Add(w.endWithin-time.Second))
 }
 
 // mayHoldTheEnd says that a receipt is out, or that the first place of this program still has no answer. The end may wait for it, and

@@ -54,6 +54,7 @@ type UnreadableReads struct {
 type unreadableRead struct {
 	kind    ReadKind
 	subject string
+	seq     uint64
 }
 
 const (
@@ -109,7 +110,14 @@ func (u *UnreadableReads) URL() string { return u.relay.URL() }
 func (u *UnreadableReads) Fail(kind ReadKind, subject string, reads int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.faults[unreadableRead{kind, subject}] = reads
+	u.faults[unreadableRead{kind: kind, subject: subject}] = reads
+}
+
+// FailAt is Fail for the reads by stream sequence seq alone.
+func (u *UnreadableReads) FailAt(seq uint64, reads int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.faults[unreadableRead{kind: SequenceRead, seq: seq}] = reads
 }
 
 // FailWhere makes each read that where chooses answer "no message found" until Heal, beside those that
@@ -139,6 +147,23 @@ func (u *UnreadableReads) Reads() []StoredRead {
 	return slices.Clone(u.reads)
 }
 
+// RequireNoSearch fails t unless every read sent through u was of one message at its place: at a
+// sequence, the newest on a subject, or the first of the whole stream. nats-server crosses blocks for
+// any other, with every publish waiting.
+func (u *UnreadableReads) RequireNoSearch(t testing.TB) {
+	t.Helper()
+	sent := u.Reads()
+	if len(sent) == 0 {
+		t.Fatal("the relay saw no stored-message read")
+	}
+	for _, read := range sent {
+		first := read.Kind == NextRead && read.Subject == ">" && read.Seq <= 1
+		if (read.Kind == NextRead || read.Kind == SinceRead) && !first {
+			t.Errorf("a read at a known sequence asked the server for the first message on %s from %d on, which holds the stream while it searches", read.Subject, read.Seq)
+		}
+	}
+}
+
 func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	var request struct {
 		Seq       uint64     `json:"seq,omitempty"`
@@ -160,11 +185,12 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 		read.Kind, read.Subject = NextRead, request.NextFor
 	}
 	u.mu.Lock()
-	key := unreadableRead{read.Kind, read.Subject}
-	if left, ok := u.faults[key]; ok && left != 0 {
-		read.Unread = true
-		if left > 0 {
-			u.faults[key] = left - 1
+	for _, key := range []unreadableRead{{kind: read.Kind, subject: read.Subject}, {kind: read.Kind, subject: read.Subject, seq: read.Seq}} {
+		if left := u.faults[key]; left != 0 && !read.Unread {
+			read.Unread = true
+			if left > 0 {
+				u.faults[key] = left - 1
+			}
 		}
 	}
 	if u.where != nil && u.where(read) {

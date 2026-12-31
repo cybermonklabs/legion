@@ -76,7 +76,7 @@ func TestAnEditOfACarriedMessageReachesTheMessagesSession(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterCarried: answersStored}, nil))
 	db := rig.database
-	laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	laterExec(t, db, "T-1's route to s-carried", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterCarried)
 	post := seedLaterCarriedRows(t, db, "s-carried, the text before the edit.", laterCarried)
 	laterExec(t, db, "the message's delivery to s-carried", `
@@ -139,7 +139,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 			}
 			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterPaired: answersStored}, holders))
 			db := rig.database
-			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+			laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 			routeRole := laterHeldRole
 			if row.otherRoute {
 				routeRole = otherRole
@@ -217,7 +217,7 @@ func TestTheOutboxSendsNoMentionOfALaterReleasesAnswer(t *testing.T) {
 	answerer := model.Actor{Kind: "session", ID: laterReplied}
 	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterHeld: answersStored}, map[string]string{laterHeldRole: laterHeld}))
 	db := rig.database
-	laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	thread := seedLaterCarriedRows(t, db, "a carried thread", laterCarried)
 	answer := seedComment(t, db, relayIssue, answerer, "An answer of the later release.", &thread)
 	laterExec(t, db, "the answer's message", `
@@ -264,7 +264,7 @@ func laterBaseMessageIntentRow(t *testing.T) {
 			ctx := testwait.Context(t)
 			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterMoved: answersStored}, nil))
 			db := rig.database
-			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+			laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 			post := seedLaterCarriedMessageOwed(t, db)
 			target := "session:" + laterMoved
 			laterExec(t, db, "the competing mention's session route", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterEdited)
@@ -338,7 +338,7 @@ func laterFailedAttemptRow(t *testing.T) {
 		t.Parallel()
 		rig := newRelayRig(t, newStandInListener(t, nil, nil))
 		db := rig.database
-		laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+		laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 		laterExec(t, db, "the addressee's session route", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterPaired)
 		claimIssue(t, db, relayIssue, model.Actor{Kind: "session", ID: laterHeld})
 		thread := seedLaterCarriedRows(t, db, "a carried thread", laterCarried)
@@ -373,7 +373,7 @@ func laterHistoricalMentionKeys(t *testing.T) {
 		t.Parallel()
 		rig := newRelayRig(t, newStandInListener(t, nil, map[string]string{laterHeldRole: laterPaired}))
 		db := rig.database
-		laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+		laterExec(t, db, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 		post := seedLaterCarriedRows(t, db, "a carried post with genuine historical mention outcomes", laterCarried)
 		for _, attempt := range []struct {
 			target, session, state string

@@ -104,12 +104,16 @@ type bend struct {
 const bentAt = 5 * time.Second
 
 type sample struct {
-	owesNames                                                 bool
-	askNext                                                   func()
-	missed                                                    map[inBox]missed
-	readTries                                                 map[int]bool
-	left                                                      map[string]bool
-	droppedOne                                                bool
+	owesNames  bool
+	askNext    func()
+	missed     map[inBox]missed
+	readTries  map[int]bool
+	left       map[string]bool
+	droppedOne bool
+	// bentOnce says that a bend has seen the first refusal.
+	bentOnce bool
+	// bentAt are the topics whose removal a bend has seen saved once.
+	bentAt                                                    []string
 	firstEnd                                                  time.Time
 	pageNamed                                                 *native.SessionHandled
 	givenBox                                                  map[string]string
@@ -592,6 +596,9 @@ func (c *sample) send(a *asking, verb string, body []byte, err error, take func(
 			}
 		}
 		if !mine() {
+			if h, err := native.DecodeHeartbeatAnswer(raw); a == &c.beat && c.is(confirmsWhatIsNotSaved) && err == nil && h.Mail != nil && h.Mail.ListRead {
+				c.status.ListConfirmedAt = sentAt
+			}
 			if a == &c.list && c.is(forgetsASignInForAnotherAnswer) {
 				clear(c.startTries)
 			}
@@ -1232,6 +1239,9 @@ func (c *sample) sendRead() {
 	}
 	if len(request.After) > 0 || request.Reach > 0 {
 		request.MailboxID = c.mailbox
+	}
+	if c.is(returnsByAPage) && c.boxAsks {
+		request.MailboxID, request.After, request.Reach = "", nil, 0
 	}
 	if c.waitsForOther(native.SessionCallVerbMail, request.MailboxID) && (c.firstPage || !c.is(namesTheMailboxInAFirstRead)) {
 		if c.firstPage || c.is(waitsWithAFirstRead) {

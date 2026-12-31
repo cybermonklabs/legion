@@ -24,7 +24,7 @@ type listKnown struct {
 	quiet     map[string]bool
 	moved     map[string]bool
 	mayRepeat map[string]string
-	// mayStillSay are the topics whose saved removal no list has named before a newer list had them again.
+	// mayStillSay are the topics whose saved removal no list has named before a newer list had them again, until they are taken off anew.
 	mayStillSay   map[string]bool
 	mayStaySilent map[string]bool
 	// carriedOn is the base of each try with changes that has no answer: once a newer list is taken in, the try can no longer have
@@ -105,6 +105,7 @@ type listKnown struct {
 	call       int
 	settled    map[string]bool
 	made       map[string]Change
+	madeAt     map[string]time.Time
 	laterFrom  map[string]time.Time
 	laterUntil map[string]time.Time
 	adoptions  []*adoption
@@ -141,9 +142,10 @@ type listKnown struct {
 	restated     map[string]time.Time
 	restatedSent map[string]time.Time
 	lastOff      map[string][]string
-	// savedRow counts the answers in a row that named a removal although their call confirmed one. savedFrom and savedUntil bound
-	// the pause before a list that goes only for that, and savedOnce are the removals that such a call has confirmed.
-	savedRow              int
+	// savedRow counts the answers in a row that named a removal although their call confirmed one, and savedAtOnce those after
+	// which a list may go at once. savedFrom and savedUntil bound the pause before a list that goes only for that, and savedOnce
+	// are the removals that such a call has confirmed.
+	savedRow, savedAtOnce int
 	savedFrom, savedUntil time.Time
 	savedOnce             map[string]bool
 	lost                  map[string]time.Time
@@ -190,6 +192,8 @@ type adoption struct {
 	had       []string
 	refused   []TopicWord
 	settles   []string
+	// maySettle are follows of the library's own that a whole list has named: its answer settles them, or they go out again.
+	maySettle []string
 	changes   []string
 	missing   []Missing
 	open      map[string]time.Time
@@ -215,6 +219,11 @@ func newListKnown() listKnown {
 func (w *world) startsWith(s Saved) {
 	w.isNew, w.mark, w.startedAt = s.IsNew, s.ListWasAsked, time.Now()
 	w.confirmedAt, w.context = s.ListConfirmedAt, w.rights
+	for _, c := range w.host.Changes {
+		if !strings.HasPrefix(c.ID, "change-") {
+			w.made[c.Topic] = c
+		}
+	}
 	w.lost = maps.Clone(w.openLosses)
 	if w.lost == nil {
 		w.lost = map[string]time.Time{}
@@ -256,7 +265,9 @@ func (w *world) tryOfThisList(c call) bool {
 }
 
 func (w *world) stepsForward(c call) bool {
-	return c.list != nil && w.afterFollow || w.replacesOpenList(c) || c.receipt != nil && w.paceOf(c.verb).repairs && c.receipt.Places[sessionID].Seq > w.sentHighest
+	isNew := func(g native.SessionGapID) bool { return !w.confirms[gapName(g.GapID)] }
+	return c.list != nil && w.afterFollow || w.replacesOpenList(c) || c.receipt != nil && w.paceOf(c.verb).repairs &&
+		(slices.ContainsFunc(c.receipt.Gaps, isNew) || c.receipt.Places[sessionID].Seq > w.sentHighest)
 }
 
 func (w *world) judgeWishes(changes []Change) {
@@ -315,6 +326,9 @@ func (w *world) judgeList(c call) {
 	clear(w.mayHearOff)
 	for _, ids := range w.tries[c.requestID].ids {
 		w.carrying[c.requestID] = append(w.carrying[c.requestID], ids...)
+	}
+	if r.Start && r.Base != nil && !r.Whole && !w.owesStart && w.untilStored && w.mailNoList {
+		w.owesStart = true
 	}
 	if r.Start && r.Base == nil && w.mayStart && !w.owesStart {
 		w.base, w.owesStart = nil, true
@@ -510,6 +524,11 @@ func (w *world) waitInLater() (must, may []string) {
 			must = append(must, topic)
 		}
 	}
+	for _, c := range w.host.Changes {
+		if c.ID == w.made[c.Topic].ID && !c.Ends && !w.settled[c.ID] && !slices.Contains(w.topics, c.Topic) && !slices.Contains(may, c.Topic) {
+			may = append(may, c.Topic)
+		}
+	}
 	return must, may
 }
 
@@ -590,11 +609,15 @@ func (w *world) hearsSaved(t carried, l *native.SessionListResult) {
 	removals := len(l.List.TakenOff) > 0
 	switch {
 	case removals && len(t.request.Saved) > 0:
-		pause := ownPauses[min(w.savedRow, len(ownPauses)-1)]
+		least, most := ownPauses[min(w.savedRow-w.savedAtOnce, len(ownPauses)-1)], ownPauses[min(w.savedRow, len(ownPauses)-1)]
+		if l.Status == native.SessionListStatusChanged && w.changedRow < 2 {
+			w.savedAtOnce++
+			least = 0
+		}
 		w.savedRow++
-		w.savedFrom, w.savedUntil = time.Now().Add(pause), time.Now().Add(aQuarterMore(pause))
+		w.savedFrom, w.savedUntil = time.Now().Add(least), time.Now().Add(aQuarterMore(most))
 	case !removals && l.Status == native.SessionListStatusStored:
-		w.savedRow, w.savedFrom, w.savedUntil = 0, time.Time{}, time.Time{}
+		w.savedRow, w.savedAtOnce, w.savedFrom, w.savedUntil = 0, 0, time.Time{}, time.Time{}
 	}
 	w.savedOnce = map[string]bool{}
 	for _, topic := range t.request.Saved {
@@ -701,6 +724,7 @@ func (w *world) hearsWords(off map[string][]string, log string, seq uint64) {
 	for reason, topics := range off {
 		for _, topic := range topics {
 			if w.wordsHeard[topic] == "" {
+				delete(w.mayStillSay, topic)
 				w.wordsHeard[topic], w.offLog[topic], w.offSeq[topic], w.strikes[topic] = reason, log, seq, w.followsAgain(topic)
 				w.offAt[topic] = time.Now()
 				w.topics = slices.DeleteFunc(slices.Clone(w.topics), func(x string) bool { return x == topic })
@@ -739,6 +763,11 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 	}
 	had := slices.Clone(w.topics)
 	a := w.takesIn(result.List, t, true)
+	for _, topic := range t.request.Add {
+		if own := w.made[topic]; t.request.Whole && t.request.Base != nil && own.ID != "" && !w.settled[own.ID] && !slices.Contains(later, topic) {
+			a.maySettle, a.mayOn = append(a.maySettle, own.ID), append(a.mayOn, topic)
+		}
+	}
 	for topic, ids := range inOrder(t.ids) {
 		delete(a.on, topic)
 		delete(a.off, topic)
@@ -756,6 +785,10 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 		if !w.counts(topic) && slices.Contains(had, topic) {
 			a.changes = append(a.changes, topic)
 			w.made[topic] = Change{Topic: topic}
+			if w.madeAt == nil {
+				w.madeAt = map[string]time.Time{}
+			}
+			w.madeAt[topic] = time.Now()
 		}
 	}
 	for _, topic := range result.Added {
@@ -1034,7 +1067,7 @@ func (w *world) hearsListNumber(c call, m *native.HeartbeatMail) {
 			if m.ListSeq == nil {
 				w.restateFrom, w.restateBy = time.Time{}, time.Now()
 			}
-		case m.ListRead && !m.Gaps && !(w.saveOut && w.saveNow.hasList()) && (w.saveAgain == nil || !w.saveAgain.hasList()) && !slices.ContainsFunc(w.adoptions, func(a *adoption) bool { return a.at.LogID != "" }):
+		case m.ListRead && !m.Gaps && w.listIsSaved():
 			confirmed, nothing := w.confirmedHere, w.nothingAt
 			w.lateBeats, w.lateNothing = nil, nil
 			w.confirmedAt, w.confirmedHere = c.at, c.at
@@ -1096,9 +1129,15 @@ func (w *world) hearsListNumber(c call, m *native.HeartbeatMail) {
 	clear(w.savedOnce)
 }
 
+// listIsSaved says that the host has saved the list that the library compares with: no answer confirms one that a crash would lose.
+func (w *world) listIsSaved() bool {
+	return !(w.saveOut && w.saveNow.hasList()) && (w.saveAgain == nil || !w.saveAgain.hasList()) &&
+		!slices.ContainsFunc(w.adoptions, func(a *adoption) bool { return a.at.LogID != "" })
+}
+
 // mayConfirm notes a heartbeat whose answer came after a newer one had gone out. A library may count it, by the time when it went out.
 func (w *world) mayConfirm(c call, m *native.HeartbeatMail) {
-	if m == nil || m.State != native.HeartbeatMailStateKnown || !m.ListRead || m.Gaps || w.base == nil || m.LogID != w.base.LogID ||
+	if !w.listIsSaved() || m == nil || m.State != native.HeartbeatMailStateKnown || !m.ListRead || m.Gaps || w.base == nil || m.LogID != w.base.LogID ||
 		m.ListSeq == nil || *m.ListSeq != w.base.ListSeq || m.ListWrite != w.base.Write {
 		return
 	}
@@ -1404,6 +1443,13 @@ func (w *world) judgeNews(n News) {
 	for _, x := range n.TakenOff {
 		if off[x.Topic] == "" && w.mayRepeat[x.Topic] == x.Reason {
 			off[x.Topic] = x.Reason
+		}
+	}
+	for _, a := range taken {
+		for _, id := range a.maySettle {
+			if struck[id] = true; slices.Contains(n.Answered, id) {
+				w.settle([]string{id})
+			}
 		}
 	}
 	w.compareMissing(missing, n.Missing)

@@ -73,10 +73,6 @@ func newCIVerificationRig(t *testing.T, serving testserver.TestServerOptions) *c
 
 const ciVerificationReadToken = "ci-verification-read-only-token"
 
-func ciVerificationPath(version, issue string, head cirecord.State) string {
-	return "/api/" + version + "/ci-verification?" + apitest.CiVerificationQueryValues(issue, head).Encode()
-}
-
 func (rig *ciVerificationRig) Put(t *testing.T, head cirecord.State) {
 	t.Helper()
 	encoded, err := json.Marshal(head)
@@ -95,7 +91,7 @@ func (rig *ciVerificationRig) putRaw(t *testing.T, key string, value []byte) {
 
 func (rig *ciVerificationRig) Read(t *testing.T, version, issue string, head cirecord.State) *httptest.ResponseRecorder {
 	t.Helper()
-	return rig.Send(t, ciVerificationReadToken, http.MethodGet, ciVerificationPath(version, issue, head), nil)
+	return rig.Send(t, ciVerificationReadToken, http.MethodGet, apitest.CiVerificationPath(version, issue, head), nil)
 }
 
 func requireCIStamp(t *testing.T, response *httptest.ResponseRecorder, revision, stream string) {
@@ -186,11 +182,11 @@ func TestCIVerificationAuthorizesBeforeReadingCI(t *testing.T) {
 			}
 		}
 		before := rig.reader.calls.Load()
-		anonymous := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, ciVerificationPath(version, rig.issue, head), nil, "", ""))
+		anonymous := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, apitest.CiVerificationPath(version, rig.issue, head), nil, "", ""))
 		if anonymous.Code != http.StatusUnauthorized || rig.reader.calls.Load() != before || strings.Contains(anonymous.Body.String(), "verified_") {
 			t.Errorf("%s anonymous read: status=%d body=%s, CI calls before=%d after=%d", version, anonymous.Code, anonymous.Body.String(), before, rig.reader.calls.Load())
 		}
-		privateRead := rig.Send(t, apitest.NamingToken, http.MethodGet, ciVerificationPath(version, hidden, head), nil)
+		privateRead := rig.Send(t, apitest.NamingToken, http.MethodGet, apitest.CiVerificationPath(version, hidden, head), nil)
 		requireCIStamp(t, privateRead, "18446744073709551615", "9007199254740993")
 	}
 }
@@ -204,9 +200,9 @@ func TestCIVerificationWithoutReaderStillAuthorizesBeforeFailing(t *testing.T) {
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "A private CI repository", map[string]any{"repo": "acme/widgets"})
 	rig.MakePrivate(t)
 	for _, version := range []string{"v1", "v2"} {
-		response := rig.Send(t, ciVerificationReadToken, http.MethodGet, ciVerificationPath(version, hidden, apitest.CiVerificationHead()), nil)
+		response := rig.Send(t, ciVerificationReadToken, http.MethodGet, apitest.CiVerificationPath(version, hidden, apitest.CiVerificationHead()), nil)
 		requireNoCIStamp(t, version+" a hidden issue", response, http.StatusNotFound, "NOT_FOUND")
-		response = rig.Send(t, ciVerificationReadToken, http.MethodGet, ciVerificationPath(version, issue, apitest.CiVerificationHead()), nil)
+		response = rig.Send(t, ciVerificationReadToken, http.MethodGet, apitest.CiVerificationPath(version, issue, apitest.CiVerificationHead()), nil)
 		requireNoCIStamp(t, version+" a visible issue", response, http.StatusInternalServerError, "INTERNAL")
 	}
 }
@@ -319,7 +315,7 @@ func TestCIVerificationRejectsMutationsWithoutChangingCI(t *testing.T) {
 		requireCIStamp(t, rig.Read(t, version, rig.issue, head), "18446744073709551615", "9007199254740993")
 		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 			reads := rig.reader.calls.Load()
-			response := rig.Send(t, apitest.ScopedToken, method, ciVerificationPath(version, rig.issue, head), map[string]string{"verified_rev": "0", "verified_stream": "0"})
+			response := rig.Send(t, apitest.ScopedToken, method, apitest.CiVerificationPath(version, rig.issue, head), map[string]string{"verified_rev": "0", "verified_stream": "0"})
 			if response.Code < 400 || response.Code >= 500 || rig.reader.calls.Load() != reads {
 				t.Errorf("%s %s: status=%d body=%s, CI calls %d -> %d, want refusal and no CI read", method, version, response.Code, response.Body.String(), reads, rig.reader.calls.Load())
 			}

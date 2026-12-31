@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,6 +31,7 @@ type fakeGitHub struct {
 	suspended     bool
 	reads         []string
 	lookups       int
+	mints         int
 	mint          http.HandlerFunc
 	read          http.HandlerFunc
 	expiresIn     time.Duration
@@ -81,6 +83,9 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 		_ = json.NewEncoder(w).Encode(installation)
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.mints++
+		f.mu.Unlock()
 		if f.mint != nil {
 			f.mint(w, r)
 			return
@@ -120,6 +125,12 @@ func (f *fakeGitHub) lookedUp() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.lookups
+}
+
+func (f *fakeGitHub) minted() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mints
 }
 
 func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, *fakeGitHub) {
@@ -366,7 +377,7 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 		{"the token mint answered 403 naming a secondary limit", &limitedAnswer{http.StatusForbidden, nil}, nil, "60", "60s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, fake := newProxyRig(t, githubapp.WithRateLimitClock(clocktest.New(now)))
+			client, fake := newProxyRig(t, githubapptest.WithRateLimitClock(clocktest.New(now)))
 			if tc.mint != nil {
 				fake.mint = tc.mint.handle
 			}

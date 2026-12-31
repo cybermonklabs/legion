@@ -182,9 +182,14 @@ func git(t *testing.T, dir string, args ...string) string {
 
 func newRemote(t *testing.T) string {
 	t.Helper()
+	return newRemoteFormat(t, "sha1")
+}
+
+func newRemoteFormat(t *testing.T, format string) string {
+	t.Helper()
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote.git")
-	git(t, root, fixturegit.InitBare(remote, "main")[1:]...)
+	git(t, root, "init", "--bare", "--quiet", "--object-format="+format, "--initial-branch=main", remote)
 	advance(t, remote, "seed")
 	return remote
 }
@@ -2845,4 +2850,32 @@ func packOfAll(t *testing.T, gitDir string) []byte {
 		t.Fatalf("git pack-objects of %s wrote %d bytes: %v", gitDir, len(pack), err)
 	}
 	return pack
+}
+
+func TestARefreshTakesAnOriginsChangedObjectFormat(t *testing.T) {
+	for _, formats := range [][2]string{{"sha1", "sha1"}, {"sha1", "sha256"}, {"sha256", "sha1"}} {
+		t.Run(formats[0]+"-to-"+formats[1], func(t *testing.T) {
+			run := newTestRunner(t, newRemoteFormat(t, formats[0]))
+			opts := testOptions(t, run)
+			opts.Log = (&syncLog{}).log
+			c := cacheOn(t, opts)
+			if err := tick(t.Context(), c); err != nil {
+				t.Fatalf("first refresh: %v", err)
+			}
+			replacement := newRemoteFormat(t, formats[1])
+			run.mu.Lock()
+			run.remote = replacement
+			run.mu.Unlock()
+			if err := tick(t.Context(), c); err != nil {
+				t.Fatalf("first refresh after origin changes format: %v", err)
+			}
+			want := git(t, replacement, "--git-dir="+replacement, "rev-parse", "main")
+			if got := git(t, c.dir, "--git-dir="+c.dir, "rev-parse", "HEAD"); got != want {
+				t.Fatalf("refreshed HEAD = %s; want %s", got, want)
+			}
+			if got := c.verified.Load(); got == nil || !slices.Contains(got.Tips, want) {
+				t.Fatalf("verified snapshot = %+v; want the replacement head %s", got, want)
+			}
+		})
+	}
 }

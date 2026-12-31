@@ -143,6 +143,32 @@ var bentFlaws = []flaw{
 	{name: "says that its mail came live", statement: "told", says: "the library says of its mail", script: "the live way is dead", bend: bend{status: func(s *runs.Status) {
 		s.Mail.CameLive, s.Mail.CameByPage = s.Mail.CameByPage, s.Mail.CameLive
 	}}},
+	{name: "repeats a refusal of a gone mailbox in another session's name", statement: "refusal", says: "is for a mailbox that is gone, and no such refusal has gone out before", script: "a refusal goes away with its mailbox", bend: bend{refuse: func(c *sample, r *native.SessionRefuseRequest) {
+		if c.bentOnce {
+			return
+		}
+		c.bentOnce = true
+		again := *r
+		time.AfterFunc(16*time.Second, func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			again.RequestID, again.Session = c.nextID(), aThirdSession
+			body, err := native.EncodeSessionRefuseRequest(again)
+			if err != nil {
+				panic(err)
+			}
+			c.o.Call(c.conn, native.SessionCallVerbRefuse, c.o.ContextID(c.rights), body, func([]byte) {})
+		})
+	}}},
+	{name: "says that a removal is saved before it is", statement: "told", says: "and none stands that it has saved", script: "a topic is taken off twice", call: "save 7", fault: "save_waits", bend: bend{list: func(c *sample, r *native.SessionListRequest) {
+		for topic, x := range c.heardOff {
+			if !x.savedAt.IsZero() {
+				c.bentAt = append(c.bentAt, topic)
+			} else if r.End == "" && slices.Contains(c.bentAt, topic) && !slices.Contains(r.Saved, topic) {
+				r.Saved = append(r.Saved, topic)
+			}
+		}
+	}}},
 	{name: "says another time of the list", statement: "told", says: "that its list was confirmed at", script: "one after the other", bend: bend{status: func(s *runs.Status) { s.ListConfirmedAt = s.ListConfirmedAt.Add(-time.Second) }}},
 	{name: "says another time of the mail", statement: "told", says: "that nothing was missing at", script: "one after the other", bend: bend{status: func(s *runs.Status) { s.NothingMissingAt = s.NothingMissingAt.Add(-time.Second) }}},
 	{name: "turns the word on topics that slept round", statement: "the mark", says: "with follows slept", script: "a gap behind a full row", bend: bend{give: func(_ *sample, item *runs.Item) {

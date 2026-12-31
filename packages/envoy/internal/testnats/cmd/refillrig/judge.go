@@ -7,11 +7,13 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
 	refillingMessage    = "envoy: the agent list is refilling; try again in a moment"
-	refillingCode       = "refilling"
+	refillingCode       = listenerwire.CodeRefilling
 	refillingRetryAfter = "5"
 )
 
