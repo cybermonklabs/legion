@@ -65,7 +65,6 @@ func LossesSince(ctx context.Context, q store.Queryer, viewer model.Viewer, sinc
 //
 // Under a context that carries a span (WithSpan), the call is inside it.
 func GainedBetween(ctx context.Context, q store.Queryer, viewer model.Viewer, since, through int64) (bool, error) {
-	defer Span(ctx)()
 	if viewer.All {
 		return false, nil
 	}
