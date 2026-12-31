@@ -248,14 +248,21 @@ function owned(message: StreamInput): StreamInput {
   }
 }
 
+function heldLimit(message: StreamInput): number {
+  if (message.role === "event" || message.delivered !== undefined) {
+    return AGENT_STREAM_LIMITS.historyBytes
+  }
+  if (message.role !== "toolResult" || message.toolCallId === undefined) {
+    return AGENT_STREAM_LIMITS.partChars
+  }
+  return typeof message.content === "string"
+    ? AGENT_STREAM_LIMITS.toolChars
+    : AGENT_STREAM_LIMITS.historyBytes
+}
+
 function heldRow(row: ProjectedRow): HeldRow {
   const message = row[1]
-  const limit =
-    message.role === "toolResult" &&
-    message.toolCallId !== undefined &&
-    typeof message.content === "string"
-      ? AGENT_STREAM_LIMITS.toolChars
-      : AGENT_STREAM_LIMITS.historyBytes
+  const limit = heldLimit(message)
   const kept = withMessage(
     row,
     owned(withWords(message, (text) => cut(text, limit), heldArguments)),

@@ -599,3 +599,76 @@ test.each(["body", "notes"] as const)(
     }
   },
 )
+
+const PROMPTS = 24
+const PROMPT_CHARS = 100_000
+
+function composerPrompt(index: number): Extract<ModEvent, { kind: "append" }> {
+  return {
+    at: AT,
+    door: "prompt",
+    kind: "append",
+    message: {
+      content: [{ text: body(index, PROMPT_CHARS), type: "text" }],
+      role: "user",
+      type: "user",
+    },
+    origin: { kind: "composer" },
+    uuid: `prompt-${index}`,
+  }
+}
+
+test("24 prompts of 100,000 characters that wait for their transcript lines draw as the prompts placed at once", () => {
+  const direct = live()
+  for (let index = 0; index < PROMPTS; index += 1) {
+    direct.placement.place(`prompt-${index}`, AT + index, true, false)
+    direct.stream.record(SUBJECT, composerPrompt(index))
+  }
+  const held = live()
+  for (let index = 0; index < PROMPTS; index += 1)
+    held.stream.record(SUBJECT, composerPrompt(index))
+  expect(held.drawn()).toEqual([])
+  for (let index = 0; index < PROMPTS; index += 1) {
+    held.placement.place(`prompt-${index}`, AT + index, true, false)
+  }
+  const whole = direct.drawn()
+  expect(whole.map((message) => message.parts.map((part) => part.text?.length))).toEqual(
+    Array.from({ length: PROMPTS }, () => [
+      AGENT_STREAM_LIMITS.partChars + AGENT_STREAM_TRUNCATION_SUFFIX.length,
+    ]),
+  )
+  expect(held.drawn()).toEqual(whole)
+})
+
+function conversation(index: number): StreamInput {
+  const words = body(index, PROMPT_CHARS)
+  return {
+    content:
+      index % 3 === 0
+        ? words
+        : [
+            ...(index % 3 === 2
+              ? [{ thinking: body(index + 100, PROMPT_CHARS), type: "thinking" }]
+              : []),
+            { text: words, type: "text" },
+          ],
+    role: index % 3 === 2 ? "assistant" : "user",
+    streamId: `conversation-${index}`,
+    timestamp: AT + index,
+  }
+}
+
+test("held prompts and replies keep each text and thinking part only as far as the view draws it, so 24 rows of 100,000-character parts draw as rows placed at once", () => {
+  const { direct, held, waiting } = heldAndDirect(conversation, PROMPTS)
+  expect(waiting).toEqual([])
+  expect(direct.flatMap((message) => message.parts.map((part) => part.text?.length))).toEqual(
+    Array.from({ length: PROMPTS }, (_, index) => (index % 3 === 2 ? 2 : 1)).flatMap((parts) =>
+      Array.from(
+        { length: parts },
+        () => AGENT_STREAM_LIMITS.partChars + AGENT_STREAM_TRUNCATION_SUFFIX.length,
+      ),
+    ),
+  )
+  expect(held).toHaveLength(PROMPTS)
+  expect(held).toEqual(direct)
+})
