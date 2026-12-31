@@ -305,6 +305,10 @@ _PARTS = {
             "source_tree",
         ],
     ),
+    "task_take_races_test": _part(
+        ["task_take_races"],
+        check = _SKIPS_CHECK,
+    ),
     "unreadable_rows_test": _part(
         ["unreadable_rows"],
         check = _SKIPS_CHECK,
