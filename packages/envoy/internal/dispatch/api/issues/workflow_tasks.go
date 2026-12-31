@@ -406,6 +406,12 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, core.TaskWriteError(err)
 	}
+	if workflowstore.PlanTask(a.Definition).Testing() && placement.PullRequest == 0 &&
+		placement.Repository != "" && placement.Revision != "" && launch.Session != "" && !core.HasBoundTaskSession(a, number) {
+		if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
+			return nil, err
+		}
+	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, core.TaskWriteError(err)
 	}
@@ -577,6 +583,19 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	place := &report.Placement{Workspace: workspace, PlaceKey: workflow.Issue, Repository: repo,
 		Revision: input.Revision, PullRequest: input.PullRequest}
+	if assigned == nil && place.PullRequest == 0 {
+		joined, unjoined, err := workflow.JoinedAttestationInput(ctx, tx, a)
+		if err != nil {
+			return nil, err
+		}
+		if len(unjoined) != 0 {
+			return nil, core.Errorf(apicode.RunReportInput,
+				"no attested task holds the others: add a task that joins them (%s)", strings.Join(unjoined, ", "))
+		}
+		if joined != nil {
+			place.Revision = joined.Report.Commit
+		}
+	}
 	if assigned != nil {
 		if !strings.EqualFold(place.Repository, assigned.Repository) ||
 			input.PullRequest != 0 && input.PullRequest != assigned.Number ||

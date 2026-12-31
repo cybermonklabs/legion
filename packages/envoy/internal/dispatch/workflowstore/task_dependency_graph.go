@@ -322,6 +322,60 @@ func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
 	return inputs
 }
 
+// JoinedAttestationTask finds the first candidate whose needs reach every attested target.
+func (g *DependencyGraph) JoinedAttestationTask(ctx context.Context, plan *Plan, candidates, inputs []string) (string, error) {
+	for _, id := range candidates {
+		start := plan.taskByID(id)
+		if start == nil {
+			continue
+		}
+		seen := make(map[DependencyNode]bool)
+		if err := g.visitAttestationNeeds(ctx, plan, plan, *start, seen); err != nil {
+			return "", err
+		}
+		if !slices.ContainsFunc(inputs, func(input string) bool {
+			task := plan.taskByID(input)
+			return task == nil || !seen[taskMilestone(plan.Issue, *task, TaskResult)]
+		}) {
+			return id, nil
+		}
+	}
+	return "", nil
+}
+
+func (g *DependencyGraph) visitAttestationNeeds(ctx context.Context, root, plan *Plan, task PlanTask, seen map[DependencyNode]bool) error {
+	node := taskMilestone(plan.Issue, task, TaskResult)
+	if seen[node] {
+		return nil
+	}
+	seen[node] = true
+	for _, id := range taskNeeds(task) {
+		if input := plan.taskByID(id); input != nil {
+			if err := g.visitAttestationNeeds(ctx, root, plan, *input, seen); err != nil {
+				return err
+			}
+		}
+	}
+	for _, need := range task.QualifiedNeeds {
+		if need.TaskKey == "" {
+			continue
+		}
+		target := root
+		if need.Issue != root.Issue {
+			if err := g.load(ctx, []string{need.Issue}); err != nil {
+				return err
+			}
+			target = g.issues[need.Issue].plan
+		}
+		if input := target.TaskByKey(need.TaskKey); input != nil {
+			if err := g.visitAttestationNeeds(ctx, root, target, *input, seen); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (p *Plan) mergeContributors(task PlanTask) map[string]bool {
 	included := make(map[string]bool)
 	var visit func(PlanTask)
