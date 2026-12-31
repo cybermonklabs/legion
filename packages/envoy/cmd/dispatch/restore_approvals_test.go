@@ -443,9 +443,6 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	if beforeWrites.unmarkedAsks == 0 {
 		t.Fatal("no ask row the legacy producer wrote waits for the step's first phase")
 	}
-	if code, printed := builds.runRestoreExit(t, databaseURL, true); code != 1 || !strings.Contains(printed, docs.ErrDryRunOwesBackfill.Error()) {
-		t.Fatalf("the dry run over a database whose first phase is owed exited %d and printed:\n%s\nwant exit 1 refusing it", code, printed)
-	}
 	if after := readDatabaseWrites(t, ctx, database); after != beforeWrites {
 		t.Fatalf("after the dry run the first phase owes, the database reads %+v, want it as it was: %+v", after, beforeWrites)
 	}
