@@ -241,6 +241,8 @@ impl Names {
 
     fn look_at(&mut self, dir: &[u8]) -> Option<(Vec<u8>, bool)> {
         let there = answer::directory(dir);
+        #[cfg(test)]
+        let there = tests::NEXT_LOOK.take().or(there);
         let text = there.and_then(|there| self.text_of(dir, there.number));
         let now = there.filter(|_| text.as_deref() == Some(dir) && !self.is_by_link(dir));
         if let Some(had) = self.plain.remove(dir)
@@ -302,6 +304,11 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+
+    std::thread_local! {
+        /// What the next look of this thread at a directory finds, in place of what is there.
+        pub static NEXT_LOOK: std::cell::Cell<Option<answer::Directory>> = const { std::cell::Cell::new(None) };
+    }
 
     fn ready(name: &str) -> PathBuf {
         let at = std::env::temp_dir().join(format!("observer-name-{name}-{}", std::process::id()));
@@ -491,6 +498,24 @@ mod tests {
         mode();
         names.look_again(bytes(&sub));
         assert_eq!(names.swapped, [], "the work gave it other rights itself");
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    /// A look that comes between the two times of one change finds what a move would leave. The next look tells them apart.
+    #[test]
+    fn a_look_in_the_middle_of_a_change_is_made_again() {
+        let at = ready("middle");
+        let mut names = Names::default();
+        names.dir(bytes(&at));
+        let was = answer::directory(bytes(&at)).expect("a directory");
+        std::thread::sleep(Duration::from_millis(15));
+        std::fs::write(at.join("one"), "").expect("a name comes");
+        let middle = answer::directory(bytes(&at)).expect("a directory").in_the_middle_since(&was);
+        assert!(middle.was_away_since(&was), "alone it looks like a move");
+        NEXT_LOOK.set(Some(middle));
+        names.look_again(bytes(&at));
+        assert_eq!(NEXT_LOOK.take(), None, "the look found it");
+        assert_eq!(names.swapped, []);
         std::fs::remove_dir_all(at).expect("it goes");
     }
 

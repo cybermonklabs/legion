@@ -145,6 +145,11 @@ impl Directory {
     pub fn told(self, is_told: bool) -> Self {
         Self { changed: self.changed.filter(|_| is_told), ..self }
     }
+
+    /// The same as a look finds it that comes between the two times of the change since it `was` so.
+    pub fn in_the_middle_since(self, was: &Self) -> Self {
+        Self { written: was.written, ..self }
+    }
 }
 
 /// The directory at a path.
