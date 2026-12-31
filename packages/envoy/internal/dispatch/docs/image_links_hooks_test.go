@@ -54,6 +54,19 @@ func TestAWriteKeepsTheLinkOfEachPictureThatItBrings(t *testing.T) {
 		}
 	}
 	documents := 0
+	newDocument := func(t *testing.T, markdown string) string {
+		t.Helper()
+		documents++
+		return createIssueDocument(t, database, documents, markdown)
+	}
+	storeUnloadable := func(t *testing.T, artifactID string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(context.Background(), `
+			insert into doc_updates (artifact_id, version, update, content_changed) values ($1, 1, $2, true)
+		`, artifactID, refusedDeleteRangeUpdate(7, 1<<53, 2)); err != nil {
+			t.Fatalf("store a history that cannot load: %v", err)
+		}
+	}
 	for _, way := range []struct {
 		name          string
 		before, after string
@@ -111,16 +124,13 @@ func TestAWriteKeepsTheLinkOfEachPictureThatItBrings(t *testing.T) {
 			write: putBack(model.EditOp{Op: "insert", After: "none", Markdown: "| " + linked + " |"})},
 	} {
 		for held, picture := range map[string]string{"a linked picture": linked, "the picture without a link": plain} {
-			documents++
 			before := strings.ReplaceAll(way.before, "PICTURE", picture)
-			artifactID := createIssueDocument(t, database, documents, before)
+			artifactID := newDocument(t, before)
 			t.Run(way.name+" in a document that holds "+held, func(t *testing.T) {
 				if !way.cannotLoad {
 					seedServiceText(t, service, artifactID, before)
-				} else if _, err := database.Pool.Exec(context.Background(), `
-					insert into doc_updates (artifact_id, version, update, content_changed) values ($1, 1, $2, true)
-				`, artifactID, refusedDeleteRangeUpdate(7, 1<<53, 2)); err != nil {
-					t.Fatalf("store a history that cannot load: %v", err)
+				} else {
+					storeUnloadable(t, artifactID)
 				}
 				way.write(t, artifactID)
 				want := strings.ReplaceAll(way.after, "PICTURE", linked)
@@ -130,7 +140,67 @@ func TestAWriteKeepsTheLinkOfEachPictureThatItBrings(t *testing.T) {
 			})
 		}
 	}
-
+	for _, from := range []RebuildFrom{FromStoredUpdates, FromSavedVersion} {
+		t.Run("a rebuild from "+string(from)+" of a document that holds a linked picture", func(t *testing.T) {
+			before := "Before " + linked + " after.\n"
+			artifactID := newDocument(t, before)
+			rebuilding, held, _ := newUnloadableService(t, database)
+			if from == FromStoredUpdates {
+				seedServiceText(t, rebuilding, artifactID, before)
+				breakHistory(t, rebuilding, held, artifactID)
+			} else {
+				storeUnloadable(t, artifactID)
+			}
+			report, _, err := rebuildDocument(t, rebuilding, artifactID, nil)
+			if err != nil || report.Source != from {
+				t.Fatalf("the rebuild took its text from %q (%v), want %q", report.Source, err, from)
+			}
+			if stored, err := rebuilding.Text(context.Background(), artifactID); err != nil || stored != before {
+				t.Errorf("after the rebuild the document reads %q (%v), want %q", stored, err, before)
+			}
+		})
+	}
+	t.Run("an upload that rebuilds the history past the decode cap", func(t *testing.T) {
+		const after = "Before " + linked + " after.\n"
+		artifactID := newDocument(t, "Before.\n")
+		seedServiceText(t, service, artifactID, "Before.\n")
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			op, err := service.openLiveOperation(ctx, artifactID)
+			if err != nil {
+				return err
+			}
+			defer op.abandon()
+			held, err := service.readForkTree(op.fork)
+			if err != nil {
+				return err
+			}
+			written, err := pmdoc.ParseForWrite(after, held.Node())
+			if err != nil {
+				return err
+			}
+			op.capRebuild = capRebuildUpload
+			_, _, err = service.rebuildUpload(ctx, &op, written)
+			return err
+		}); err != nil {
+			t.Fatalf("rebuild the document: %v", err)
+		}
+		if stored, err := service.Text(context.Background(), artifactID); err != nil || stored != after {
+			t.Errorf("after the rebuild the document reads %q (%v), want %q", stored, err, after)
+		}
+	})
+	t.Run("an ask's option that holds a linked picture", func(t *testing.T) {
+		before := fmt.Sprintf(ask, "Ship it?") + "\n" + linked + "\n"
+		before = strings.Replace(before, "- Hold: Wait for review\n", "- Hold: Wait for review\n\n  "+linked+"\n", 1)
+		artifactID := newDocument(t, before)
+		seedServiceText(t, service, artifactID, before)
+		options := []model.AskOption{{Label: "Ship", Description: "Release it"}, {Label: "Hold", Description: "Wait for one more review"}}
+		if err := sendAskBlockEdit(service, artifactID, "flip", AskBlockEdit{Options: &options}); err != nil {
+			t.Fatalf("write the ask's options: %v", err)
+		}
+		if stored, err := service.Text(context.Background(), artifactID); err != nil || strings.Count(stored, linked) != 2 || !strings.Contains(stored, "Wait for one more review") {
+			t.Errorf("after the write the document reads %q (%v), want the new wording and both links", stored, err)
+		}
+	})
 	// kept for one release: decisions-step
 	t.Run("a question that the decisions step puts back into a spec that holds no picture", func(t *testing.T) {
 		const spec = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n"
