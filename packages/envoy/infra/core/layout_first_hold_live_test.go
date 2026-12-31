@@ -814,13 +814,12 @@ func TestOnlyStoredMailboxFramesReachTheirSession(t *testing.T) {
 				require.NoError(t, err)
 				mailB, err := native.SessionMailboxSubject("ses_b", contextID)
 				require.NoError(t, err)
-				session := func(id, live string) *rigStatic {
-					grant, err := natsgrant.Session(id)
+				session := func(id string) *rigStatic {
+					grant, err := natsgrant.NativeSession(id, contextID)
 					require.NoError(t, err)
-					grant.Subscribe = append(grant.Subscribe, live)
 					return &rigStatic{name: id, account: natslayout.ClientsAccount, grant: grant}
 				}
-				a, b := session("ses_a", liveA), session("ses_b", liveB)
+				a, b := session("ses_a"), session("ses_b")
 				admin := adminIn(holder)
 				s := startRigServer(t, "layout-mailbox-live", "", withStatic(t, h.text(t, l), admin, a, b))
 				store := connectStatic(t, s.url, admin)
