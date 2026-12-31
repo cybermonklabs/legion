@@ -162,7 +162,7 @@ func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
 		tally.countDocument()
 		for _, change := range blockChangesOf(t, doc, mint) {
 			name := corpus.name + ": " + change.name
-			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, change.next, change.runs)
+			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, change.next, change.runs)
 			tally.count(change.kind, false, ok)
 			if ok {
 				continue
@@ -218,7 +218,7 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 			t.Fatalf("%s: the old render is not one Splice continues", row.name)
 		}
 		change := newBlockChanger(row.doc, "deleted", "block 1 deleted").keep(1).remove().done()
-		if got := assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs); got != row.spliced {
+		if got := assertSpliceIsWhole(t, row.name, markdown, offsets, layout, row.doc, change.next, change.runs); got != row.spliced {
 			t.Errorf("%s: Splice answered %t, want %t", row.name, got, row.spliced)
 		}
 		if !row.spliced && spliceGuardOf(row.doc, layout, change) == "" {
@@ -245,9 +245,7 @@ func TestSpliceKeepsTwoHorizontalRulesWhenTheOpeningParagraphMoves(t *testing.T)
 
 	check := func(change blockChange, wantMarkdown string) {
 		t.Helper()
-		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, change.runs, func(at int) (*Node, error) {
-			return change.next.Children[at], nil
-		})
+		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, change.runs, blocksOf(change.next), blocksOf(doc))
 		if !ok {
 			t.Fatalf("%s: Splice declined two opening rules", change.name)
 		}
@@ -272,12 +270,10 @@ func TestSpliceKeepsTwoHorizontalRulesWhenTheOpeningParagraphMoves(t *testing.T)
 	check(newBlockChanger(doc, "changed", "replace the first rule").replace(replacement).done(), "***\n\n---\n\nAfter é.\n")
 
 	dropSecondRule := newBlockChanger(doc, "deleted", "drop the second rule").keep(1).remove().done()
-	if _, ok := layout.readChange(dropSecondRule.runs, func(at int) (*Node, error) {
-		return dropSecondRule.next.Children[at], nil
-	}); ok {
+	if _, ok := layout.readChange(dropSecondRule.runs, blocksOf(dropSecondRule.next)); ok {
 		t.Fatal("Splice prepared an edit that leaves a single opening rule")
 	}
-	if assertSpliceIsWhole(t, dropSecondRule.name, markdown, offsets, layout, dropSecondRule.next, dropSecondRule.runs) {
+	if assertSpliceIsWhole(t, dropSecondRule.name, markdown, offsets, layout, doc, dropSecondRule.next, dropSecondRule.runs) {
 		t.Fatal("Splice accepted a single opening rule")
 	}
 }
