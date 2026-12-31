@@ -600,11 +600,24 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
         await sender.settled();
         return tool?.text;
       };
+      // Each task the old recipient gets as a message starts a turn of its own once the recipient is
+      // idle, and the old recipient's model reads the task's text there.
+      const readsTask: NonNullable<Parameters<typeof recipient.nextTurn>[1]> = (turn) => {
+        const received = ownMessages(turn.request.body);
+        const lastAssistant = received.findLastIndex((message) => z.object({ role: z.literal("assistant") }).safeParse(message).success);
+        return received.slice(lastAssistant + 1).some((message) => {
+          const parsed = nativeUserRow.shape.message.safeParse(message);
+          return parsed.success && nativeText(parsed.data).includes(unsupported);
+        });
+      };
       await registration(false, supported.client_instance_id);
       const busyReply = await attempt("busy");
       redelivery.reply([text("Ordinary redelivery observed.")]);
+      (await recipient.nextTurn("the old recipient's turn for the task sent while it was busy", readsTask)).reply([text("Task read.")]);
       await recipient.settled();
       const idleReply = await attempt("idle");
+      (await recipient.nextTurn("the idle old recipient's turn for the task", readsTask)).reply([text("Task read.")]);
+      await recipient.settled();
       console.log("genuine old Envoy restart", JSON.stringify({
         oldEntry, routineModel: true, routineSequence: parked, senderStatuses: [200, 200],
         busyReply, idleReply, taskWakes: wakes.length - wakesBeforeRestart,
