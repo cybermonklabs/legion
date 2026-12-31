@@ -34,6 +34,7 @@ import (
 type AsOfWorld struct {
 	Parent, child, other                                      string
 	spec, notes, verification, Removed, handbook, withdrawn   string
+	withdrawnDraft                                            string
 	notesSlug, handbookSlug, uploadSlug                       string
 	threadRoot, longComment                                   string
 	delivered, editedMessage                                  string
@@ -74,6 +75,8 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 	}).Key
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent,
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")
+	w.withdrawnDraft = apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.child, "draft.md", "# Draft\n\nA draft withdrawn before the cut.\n").ID
+	apitest.MarkDeleted(t, database, w.withdrawnDraft, 1)
 	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.child+"/claim", map[string]any{})
 
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
@@ -264,10 +267,9 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 		t.Fatalf("record a result after the cut: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 	apitest.UnmarkDeleted(t, database, w.withdrawn)
-	for _, document := range [apitest.AsOfDocumentsRemoved]string{w.Removed} {
-		if removed := apitest.RemoveDocument(t, handler, document); removed.Code != http.StatusNoContent {
-			t.Fatalf("remove the empty document: status=%d body=%s", removed.Code, removed.Body.String())
-		}
+	apitest.UnmarkDeleted(t, database, w.withdrawnDraft)
+	if removed := apitest.RemoveDocument(t, handler, w.Removed); removed.Code != http.StatusNoContent {
+		t.Fatalf("remove the empty document: status=%d body=%s", removed.Code, removed.Body.String())
 	}
 }
 
@@ -430,7 +432,10 @@ var AsOfEqualityRows = []AsOfRow{
 	}},
 	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/issues/" + w.Parent + "/artifacts"
-		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}, {Target: list + "?limit=2&offset=1"}}
+		return []apitest.AsOfRead{
+			{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}, {Target: list + "?limit=2&offset=1"},
+			{Target: "/api/v2/issues/" + w.child + "/artifacts"}, {Target: "/api/v2/issues/" + w.child + "/artifacts?include_deleted=true"},
+		}
 	}, Window: apitest.PageWindow},
 	{Route: "GET /api/v2/issues/{key}/comments", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/issues/" + w.Parent + "/comments"
@@ -489,6 +494,36 @@ var AsOfEqualityRows = []AsOfRow{
 		return []apitest.AsOfRead{
 			{Target: "/api/v2/events"}, {Target: "/api/v2/events?after=3&limit=5&offset=2"}, {Target: "/api/v2/events?sort=-id&limit=5"},
 		}
+	}},
+	{Route: "GET /api/v2/artifacts/{id}/asks", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/artifacts/" + w.handbook + "/asks"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?state=open&include=thread"}, {Target: list + "?limit=1"}}
+	}},
+	{Route: "GET /api/v2/artifacts/{id}/comments", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/artifacts/" + w.handbook + "/comments"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?limit=1"}, {Target: list + "?limit=1&offset=1"}}
+	}},
+	{Route: "GET /api/v2/artifacts/{id}/events", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/artifacts/" + w.handbook + "/events"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?limit=1&offset=1"}, {Target: list + "?sort=-seq&limit=2"}}
+	}},
+	{Route: "GET /api/v2/artifacts/{id}/versions", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/artifacts/" + w.notes + "/versions"},
+			{Target: "/api/v2/artifacts/" + w.notes + "/versions?limit=1&offset=1"},
+			{Target: "/api/v2/artifacts/" + w.spec + "/versions?sort=-number&limit=1"},
+			{Target: "/api/v2/artifacts/" + w.Removed + "/versions", Removed: true},
+		}
+	}},
+	{Route: "GET /api/v2/artifacts/{id}/versions/{number}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		versions := "/api/v2/artifacts/" + w.notes + "/versions/"
+		return []apitest.AsOfRead{
+			{Target: versions + "2"}, {Target: versions + "2?include=blocks&task-identities=true"}, {Target: versions + "3", Missing: true},
+		}
+	}},
+	{Route: "GET /api/v2/agents/{session_id}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		file := "/api/v2/agents/" + apitest.AsOfAgentSession + "/artifacts?slug=" + w.uploadSlug
+		return []apitest.AsOfRead{{Target: file}, {Target: file + "&sort=-created_at&limit=1"}, {Target: file + "&limit=1&offset=1"}}
 	}},
 	{Route: "GET /api/v2/me/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v2/me/inbox" }), Window: apitest.MeInboxWindow},
 }

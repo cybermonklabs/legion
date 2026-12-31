@@ -139,15 +139,15 @@ func IssueListingFields(prefix string) []AbsentField {
 	}
 }
 
-// EventLogFields are the fields of an event of an event log whose events are the elements of the
-// array at prefix. A deleted post's own events lose their body, as attachPostMarks marks them.
+// EventLogFields are the fields of an event of an event log at prefix. A deleted post's own
+// events lose their body, as attachPostMarks marks them.
 func EventLogFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{Pointer: prefix + "/*/payload/referenced_by_count", Reason: ReasonGraph},
-		{Pointer: prefix + "/*/payload/revision", Reason: ReasonParts},
-		{Pointer: prefix + "/*/payload/options/*/id", Reason: ReasonParts},
-		{Pointer: prefix + "/*/payload/answer/id", Reason: ReasonParts},
-		{Pointer: prefix + "/*/payload/body", Reason: reasonBody},
+		{Pointer: prefix + "/payload/referenced_by_count", Reason: ReasonGraph},
+		{Pointer: prefix + "/payload/revision", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/options/*/id", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/answer/id", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/body", Reason: reasonBody},
 	}
 }
 
