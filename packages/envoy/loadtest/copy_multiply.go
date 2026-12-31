@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1789,11 +1788,7 @@ type copyRoomsKept struct {
 const copyRoomOtherRefusal = "a refusal of no known class"
 
 func copyRoomRefusal(err error) string {
-	class := docs.RefusalClass(err)
-	if class == "" && errors.Is(err, pmdoc.ErrPanic) {
-		class = pmdoc.ErrPanic.Error()
-	}
-	return cmp.Or(class, copyRoomOtherRefusal)
+	return cmp.Or(docs.RefusalClass(err), copyRoomOtherRefusal)
 }
 
 func (mp *copyMultiplier) rooms(ctx context.Context, logger *log.Logger, r int) error {
@@ -1849,12 +1844,9 @@ func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 		persist := docs.NewPgVersioned(mp.db)
 		kept := copyRoomsKept{Refusals: map[string]int64{}}
 		for _, x := range seeds {
-			// CopySeedUpdate reads the text alone, so each of its errors is about the text.
-			seed, err := docs.CopySeedUpdate(x.markdown)
+			seed, err := copyDocumentSeed(x.id, x.markdown)
 			if err != nil {
-				kept.Documents++
-				kept.Refusals[copyRoomRefusal(err)]++
-				continue
+				return nil, err
 			}
 			if err := reseedOneDocumentRoomTx(ctx, tx, persist, x.id, seed); err != nil {
 				return nil, fmt.Errorf("seed room of %s: %w", x.id, err)

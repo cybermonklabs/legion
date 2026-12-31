@@ -1443,12 +1443,7 @@ func parseWriteTargetsWindow(day, fromRaw, toRaw string) (time.Time, time.Time, 
 // copyLogHandler writes the lines of the server's own packages. Where the parser panics they hold the
 // panic's value, which can quote a document, and a Job's log is kept, so it writes that value's type.
 func copyLogHandler(w io.Writer) slog.Handler {
-	return slog.NewTextHandler(w, &slog.HandlerOptions{ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
-		if attr.Key == "panic" {
-			attr.Value = slog.StringValue(fmt.Sprintf("%T", attr.Value.Any()))
-		}
-		return attr
-	}})
+	return slog.NewTextHandler(w, nil)
 }
 
 func runCopy(args []string) error {
