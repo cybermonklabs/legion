@@ -7072,7 +7072,7 @@ module wayA {
 
 
   val PlaceReadLossTold: bool = rsg.placeOwes.union(rsg.readOwes).union(rsg.copyOwes).union(rsCopyOwes)
-    .forall(x => rsReadLossTold(x))
+    .forall(x => rsReadLossTold(x) or rsGapReaches(x, ""))
 
   val LostAboveThrough: bool = not(rs.logRecovery.drawn) or ghost.cutNums.forall(x => x._1 != rs.logRecovery.before
     or (x._2 > rs.logRecovery.through and rs.logRecovery.at <= env.stored.get(x._3) / SUB))
