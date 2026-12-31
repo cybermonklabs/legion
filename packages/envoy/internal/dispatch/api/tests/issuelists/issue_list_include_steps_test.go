@@ -932,7 +932,7 @@ func TestAContinuedPageWhoseStepsCannotBeReadLinksNoNextPage(t *testing.T) {
 		later, _ := apitest.NextTargetOf(t, alice(t, first))
 		firstSteps := first + "&include=steps"
 		laterSteps, _ := apitest.NextTargetOf(t, alice(t, firstSteps))
-		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_nodes rename to workflow_nodes_away`); err != nil {
+		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_step_order rename to workflow_step_order_away`); err != nil {
 			t.Fatal(err)
 		}
 		for _, target := range []string{first, later} {
@@ -947,7 +947,7 @@ func TestAContinuedPageWhoseStepsCannotBeReadLinksNoNextPage(t *testing.T) {
 			}
 			requireNoNextLink(t, target, resp)
 		}
-		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_nodes_away rename to workflow_nodes`); err != nil {
+		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_step_order_away rename to workflow_step_order`); err != nil {
 			t.Fatal(err)
 		}
 	}
