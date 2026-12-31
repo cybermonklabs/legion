@@ -625,8 +625,20 @@ function describeNativeRow(
   ]
 }
 
-function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeRow[] {
-  if (inFileOrder) return [...native.rows.values()]
+function activeRows(native: JsonlIndex<NativeRow>, child: boolean): Iterable<NativeRow> {
+  let inFileOrder = true
+  if (!child) {
+    let parent: string | undefined
+    for (const row of native.rows.values()) {
+      if (row.parent !== parent) {
+        inFileOrder = false
+        break
+      }
+      parent = row.uuid
+    }
+    inFileOrder &&= parent === native.leaf
+  }
+  if (inFileOrder) return { [Symbol.iterator]: () => native.rows.values() }
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
@@ -644,6 +656,7 @@ function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeR
     for (const result of row.append?.results ?? []) seenResults.add(result.toolCallId)
     leaf = row.parent
   }
+  if (chain.length === native.rows.size) return chain.reverse()
 
   const lastBatchResult = new Map<string, number>()
   for (const row of chain) {
