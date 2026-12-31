@@ -32,6 +32,7 @@ from incremental_watch._things import (
     TooMuchError,
     address,
     all_in,
+    is_part,
     module_of,
     names_in,
 )
@@ -408,15 +409,23 @@ class Reach:
             if not one.things.isdisjoint(things) or any(itertools.starmap(self._has, one.names))
         ]
 
-    def _has(self, at: int, name: str) -> bool:
+    def _has(self, at: int, name: str | None) -> bool:
         asked = self._asked.get(at)
-        return asked is not None and (asked.names is None or name in asked.names)
+        return asked is not None and (name is None or asked.names is None or name in asked.names)
+
+    def _is_part(self, at: int, name: str | None) -> bool:
+        """That a module is in its package now is no news: whoever needs it imports it."""
+        space = self._asked[at].space if at in self._asked else {}
+        value = space.get(name)
+        is_module = issubclass(type(value), types.ModuleType)
+        return is_module and is_part(value, space.get("__name__"), name)
 
     def leaves(self) -> tuple[set[Name], set[int]] | None:
         """What the stage changed for those after it. None where nobody knows that."""
         if self._is_unknown() or self._after is None:
             return None
         names, things = self._after.changed_since(self._before)
+        names = {one for one in names if not self._is_part(*one)}
         assigned = {one for one in self._assigned_names if one[0] in self._asked}
         whole = {at for at, name in assigned if name is None}
         names |= {one for one in self._before.names.keys() | self._after.names if one[0] in whole}

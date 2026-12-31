@@ -3,6 +3,7 @@ stages one after the other."""
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import hashlib
 import json
@@ -18,7 +19,7 @@ import textwrap
 import threading
 import time
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any, cast
 
 import pytest
@@ -64,17 +65,6 @@ long look(const char *path) {
 type Stages = Callable[..., list[watch.Record]]
 
 
-@pytest.fixture(scope="session")
-def library(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """`WATCH_LIBRARY` names another build of it to test."""
-    given = os.environ.get("WATCH_LIBRARY")
-    made = pathlib.Path(given or tmp_path_factory.mktemp("library") / "watch.so")
-    if not given:
-        flags = shlex.split((CRATE / "watch/cflags").read_text())
-        subprocess.run(["cc", *flags, "-o", made, CRATE / "watch/watch.c"], check=True)
-    return watch.write_library(made.read_bytes(), str(tmp_path_factory.mktemp("cache")))
-
-
 @pytest.fixture
 def root(tmp_path: pathlib.Path) -> pathlib.Path:
     made = tmp_path / "project"
@@ -85,13 +75,20 @@ def root(tmp_path: pathlib.Path) -> pathlib.Path:
 
 
 def do(
-    root: pathlib.Path, library: str, *stages: str, before: str = "", **variables: str
+    root: pathlib.Path,
+    library: str,
+    *stages: str,
+    before: str = "",
+    inside: Sequence[str] = (),
+    **variables: str,
 ) -> tuple[list[watch.Record], list[list[str]]]:
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
-    given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1"} | variables
+    given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1"}
+    given |= variables
     texts = json.dumps([textwrap.dedent(stage) for stage in stages])
     done = subprocess.run(
         [
+            *inside,
             sys.executable,
             "-c",
             WORKER,
@@ -455,14 +452,39 @@ def test_what_c_code_reads_between_two_stages_counts_for_the_later_ones(
     assert "words.txt" in of_project(one) and "words.txt" in of_project(two)
 
 
+LISTER = """
+import functools, os
+@functools.cache
+def answers(): return 1
+answers()
+def lists(): return os.listdir("notes")
+"""
+
+
 @pytest.mark.parametrize(
-    "lists", ["os.listdir('notes')", "glob.glob('notes/*/')", "[*pathlib.Path('notes').glob('*/')]"]
+    "lists",
+    [
+        "os.listdir('notes')",
+        "glob.glob('notes/*/')",
+        "[*pathlib.Path('notes').glob('*/')]",
+        "import lister; lister.lists()",
+    ],
 )
 def test_what_python_opens_itself_is_not_noted_twice(
     lists: str, root: pathlib.Path, library: str
 ) -> None:
+    """The watch asks what a function of a library holds as that lists a directory."""
+    (root.parent / "outside").mkdir()
+    (root.parent / "outside/lister.py").write_text(LISTER)
     ((one,), (*_, raw)) = do(
-        root, library, f"import glob, os, pathlib, wave; open('words.txt').read(); {lists}"
+        root,
+        library,
+        f"import glob, os, pathlib, wave; open('words.txt').read(); {lists}",
+        before=f"""
+            sys.path.append({str(root.parent / "outside")!r})
+            watch._hooks._libraries += (sys.path[-1],)
+            import lister
+        """,
     )
     assert (of_project(one), one["dirs"]) == (["words.txt"], ["notes"])
     assert [line for line in raw if str(root) in line] == []
@@ -521,8 +543,10 @@ def test_a_program_that_nobody_can_hear_is_said(
         given.write_text(what)
     ((one,), _) = do(root, str(given), "import os; os.system('cat words.txt')")
     assert one["files"] == [] and one["missed"] == []
-    (said,) = one["unheard"]
-    assert said.startswith("nobody watched what sh used: ") and str(given) in said
+    of_all, of_sh = sorted(one["unheard"])
+    assert of_all.startswith("nobody hears what C code and programs use here: ")
+    assert of_sh.startswith("nobody watched what sh used: ")
+    assert str(given) in of_all and str(given) in of_sh
 
 
 def test_a_stage_that_watches_programs_itself_is_said(root: pathlib.Path, library: str) -> None:
@@ -1224,18 +1248,37 @@ HELPERS = {
 def tool(root: pathlib.Path) -> Callable[..., list[watch.Record]]:
     for name in ("words.txt", "notes/one.txt"):
         (root / name).write_text(name + "\n")
-    return lambda library, *texts, before="": do(
+    return lambda library, *texts, before="", inside=(): do(
         root,
         library,
         *texts,
+        inside=inside,
         before=f"import types; sys.modules['tool'] = tool = types.ModuleType('tool'); exec({TOOL!r}, vars(tool))\n"
         + textwrap.dedent(before),
     )[0]
 
 
+OVERLAY = """
+mkdir layers scratch && mount -t tmpfs none layers && mkdir layers/lower layers/upper layers/work &&
+mount -t overlay none -o lowerdir=layers/lower,upperdir=layers/upper,workdir=layers/work scratch && cd "$0" && exec "$@"
+"""
+
+
+@pytest.fixture(params=["this disk", "an overlay"])
+def scratch_on(request: pytest.FixtureRequest, root: pathlib.Path) -> list[str]:
+    """The words before a command that give it the scratch directory there."""
+    if request.param == "this disk":
+        return []
+    words = ["unshare", "-Urm", "sh", "-c", f"cd {shlex.quote(str(root.parent))} && {OVERLAY}", str(root)]
+    if subprocess.run([*words, "true"], capture_output=True).returncode:
+        pytest.skip("no user namespace here to mount an overlay in")
+    shutil.rmtree(root.parent / "layers"), shutil.rmtree(root.parent / "scratch")
+    return words
+
+
 @pytest.mark.parametrize("line", HELPERS.values(), ids=HELPERS)
 def test_what_a_process_that_an_earlier_stage_left_reads_counts_for_the_stage_that_asks_it(
-    library: str, line: str, tool: Callable[..., list[watch.Record]]
+    library: str, line: str, scratch_on: list[str], tool: Callable[..., list[watch.Record]]
 ) -> None:
     ask = "import tool; assert tool.ask({0!r}) == {0!r}"
     first, second, third, last = tool(
@@ -1245,6 +1288,7 @@ def test_what_a_process_that_an_earlier_stage_left_reads_counts_for_the_stage_th
         ask.format("words.txt"),
         ask.format("notes/one.txt"),
         "1",
+        inside=scratch_on,
     )
     assert (first["files"], second["files"]) == (["notes/one.txt"], ["words.txt"])
     assert "notes/one.txt" in third["files"], (
@@ -1275,9 +1319,17 @@ def test_what_a_process_reads_between_two_stages_counts_for_the_next_one(
     assert first["began"] < second["as_of"]["words.txt"] < second["began"]
 
 
-@pytest.mark.parametrize("way", ["as a child", "left behind"])
+SLOW_TO_SAY = """
+import time
+from incremental_watch import _stage
+says = _stage._Forked.is_here
+_stage._Forked.is_here = lambda self, number: (time.sleep(0.5), says(self, number))
+"""
+
+
+@pytest.mark.parametrize("way", ["as a child", "left behind", "as a child that is slow to say that it is there"])
 def test_what_a_forked_process_reads_after_its_stage_counts_for_the_next_one(
-    library: str, way: str, tool: Callable[..., list[watch.Record]]
+    library: str, way: str, scratch_on: list[str], tool: Callable[..., list[watch.Record]]
 ) -> None:
     forks = f"""
     import os, tool
@@ -1293,7 +1345,7 @@ def test_what_a_forked_process_reads_after_its_stage_counts_for_the_next_one(
     tool.helper = ask, answered
     """
     asks = "import os, tool; os.write(tool.helper[0], b'x'); assert os.read(tool.helper[1], 99) == b'words.txt\\n'"
-    first, second = tool(library, forks, asks)
+    first, second = tool(library, forks, asks, before=SLOW_TO_SAY if "slow" in way else "", inside=scratch_on)
     assert (first["files"], second["files"]) == ([], ["words.txt"])
     assert second["missed"] == []
 
@@ -1321,33 +1373,83 @@ def test_a_program_that_nobody_hears_is_said_for_each_stage_beside_it(
     """
     alone = compiled(root.parent, text, "-static", "-nostdlib", "-ffreestanding")
     starts = f"import tool; tool.start('exec 3<&0; {alone} <&3 &'); assert tool.ask('a') == 'a'"
-    first, second, third = tool(library, starts, "import tool; tool.ask('b'); tool.end()", "1")
+    ends = "import tool; tool.ask('b'); tool.end()"
+    first, second, third = tool(library, starts, ends, "1")
     said = _stage._GOES_ON.format(alone)
     assert [said in one["unheard"] for one in (first, second, third)] == [False, True, False]
     assert not any(said in one["missed"] for one in (first, second, third))
 
 
+COUNTS = "import os; print(len([one for one in os.listdir(%r) if one.endswith('.notes')]), file=open('there', 'a'))"
+# The overlay is in a user namespace of its own. No process outside of it says there what it has, and none was started by a stage.
+ALONE_THERE = """
+from incremental_watch import _stage
+_stage._is_younger = lambda process: False
+"""
+# On an overlay each process is asked who has the notes, but only once so many stayed: here after each stage.
+ASKS_EACH_TIME = ALONE_THERE + """
+finds = _stage._find_writers
+def _find_writers():
+    _stage._most_notes = 1
+    finds()
+_stage._find_writers = _find_writers
+"""
+
+
 def test_the_notes_go_once_nobody_can_write_into_them(
-    root: pathlib.Path, library: str, tool: Callable[..., list[watch.Record]]
+    root: pathlib.Path, library: str, scratch_on: list[str], tool: Callable[..., list[watch.Record]]
 ) -> None:
-    lists = "import os; print(len([one for one in os.listdir(%r) if one.endswith('.notes')]), file=open('there', 'a'))"
-    lists %= str(root.parent / "scratch")
+    lists = COUNTS % str(root.parent / "scratch")
     line = HELPERS["itself, left behind"]
     soon = "import time; time.sleep(0.3)"  # the kernel lets go of what an ended process had a moment after its pipes
-    tool(
-        library,
-        f"import tool; tool.start({line!r}); {lists}",
-        lists,
-        f"import tool; {lists}; tool.end()",
-        soon,
-        lists,
-    )
+    texts = (f"import tool; tool.start({line!r}); {lists}", lists, f"import tool; {lists}; tool.end()", soon, lists)
+    tool(library, *texts, before=ASKS_EACH_TIME, inside=scratch_on)
     assert (root / "there").read_text().split() == ["1", "2", "2", "1"]
 
 
-def test_no_notes_stay_behind(root: pathlib.Path, stages: Stages) -> None:
-    stages("import os; os.system('cat words.txt')", "1")
-    assert list((root.parent / "scratch").glob("*.notes")) == []
+def test_no_notes_stay_behind(
+    root: pathlib.Path, library: str, scratch_on: list[str], tool: Callable[..., list[watch.Record]]
+) -> None:
+    starts = "import os; os.system('cat words.txt')"
+    tool(library, starts, "1", COUNTS % str(root.parent / "scratch"), before=ASKS_EACH_TIME, inside=scratch_on)
+    assert (root / "there").read_text() == "1\n"
+
+
+def test_the_notes_of_many_stages_do_not_add_up_and_who_has_some_is_heard_after_them(
+    root: pathlib.Path, library: str, scratch_on: list[str], tool: Callable[..., list[watch.Record]]
+) -> None:
+    """The process that the first stage leaves notes nothing for a long time."""
+    starts = f"import os, tool; os.system('cat notes/one.txt'); {COUNTS % str(root.parent / 'scratch')}"
+    first = f"import tool; tool.start({HELPERS['itself, left behind']!r})"
+    asks = "import tool; assert tool.ask('words.txt') == 'words.txt'; tool.end()"
+    *_, last = tool(library, first, *[starts] * 40, asks, before=ALONE_THERE, inside=scratch_on)
+    assert last["files"] == ["words.txt"]
+    assert max(map(int, (root / "there").read_text().split())) <= _stage._MANY_NOTES + 2
+
+
+def test_where_nobody_may_see_what_a_later_process_has_the_notes_stay(monkeypatch: pytest.MonkeyPatch) -> None:
+    left = [_library.Notes(f"/nowhere/{n}.notes") for n in range(_stage._MANY_NOTES)]
+    for one in left:
+        one.goes_on = one._has_others = True
+    monkeypatch.setitem(_library._knows_mapped, "/nowhere", False)
+    monkeypatch.setattr(_stage, "_left", left)
+    monkeypatch.setattr(_stage, "_most_notes", _stage._MANY_NOTES)
+    real = builtins.open
+
+    def refuses(path: str, *given: Any) -> Any:
+        if str(path).endswith("/maps"):
+            raise PermissionError(path)
+        return real(path, *given)
+
+    monkeypatch.setattr(builtins, "open", refuses)
+    monkeypatch.setattr(_stage, "_is_younger", lambda process: True)
+    _stage._find_writers()
+    assert all(one._has_others for one in left)
+    assert _stage._most_notes == 2 * _stage._MANY_NOTES
+    monkeypatch.setattr(_stage, "_most_notes", _stage._MANY_NOTES)
+    monkeypatch.setattr(_stage, "_is_younger", lambda process: False)
+    _stage._find_writers()
+    assert not any(one._has_others for one in left), "the others can be none that a stage started"
 
 
 LOOKS_BY_C = "import ctypes; ctypes.CDLL(None).access(b'{}', 0)"
@@ -1607,7 +1709,8 @@ ACCESS = "import ctypes; ctypes.CDLL(None).syscall"
 def test_which_rights_a_program_was_given(
     line: str, may: dict[str, dict[str, bool]], may_write: dict[str, bool], rights: pathlib.Path, stages: Stages
 ) -> None:
-    (one,) = stages(f"import subprocess; subprocess.run({line!r}, shell=True, stderr=subprocess.DEVNULL)")
+    run = f"import subprocess; subprocess.run({line!r}, shell=True, stderr=subprocess.DEVNULL)"
+    (one,) = stages(run, TMPDIR=str(rights.parent))
     of_project = {path: asked for path, asked in one["may"].items() if not path.startswith("/")}
     assert (of_project, one["may_write"]) == (may, may_write)
 
@@ -1662,7 +1765,8 @@ def test_which_rights_a_process_of_the_stage_was_given(
     rights: pathlib.Path,
     stages: Stages,
 ) -> None:
-    (one,) = stages("import contextlib, os\n" + textwrap.dedent(OF_THE_STAGE[process]).format(line))
+    text = "import contextlib, os\n" + textwrap.dedent(OF_THE_STAGE[process]).format(line)
+    (one,) = stages(text, TMPDIR=str(rights.parent))
     assert (one["may"], one["may_write"], one["unheard"]) == (may, may_write, [])
 
 

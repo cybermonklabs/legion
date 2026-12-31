@@ -144,7 +144,8 @@ def test_a_path_with_dots_is_the_same_file(root: pathlib.Path, stage: Finish) ->
 def test_a_file_outside_the_project_has_its_whole_path(root: pathlib.Path, stage: Finish) -> None:
     other = root.parent / "other.txt"
     other.write_text("old")
-    assert used(stage(other.read_text)) == {"files": [str(other)]}
+    dated = {str(other): other.stat().st_ctime_ns}
+    assert used(stage(other.read_text)) == {"files": [str(other)], "dated": dated}
 
 
 def test_what_it_only_writes_does_not_count(root: pathlib.Path, stage: Finish) -> None:
@@ -1561,6 +1562,7 @@ def test_the_short_way_of_a_new_file_gives_the_same_record(
         for path in (place, place / "b", place / "b/x.txt"):
             os.utime(path, (1, 1))
         monkeypatch.chdir(place)
+        time.sleep(2 * _stage._TICK_NS / 1e9)  # so that these are older than the stage each time
         found = stage(lambda: _do(steps))
         return {**found, "began": None, "ended": None, "as_of": [*found["as_of"]]}
 
@@ -1735,19 +1737,20 @@ def test_the_script_of_a_program_counts_for_its_own_stage_alone(root: pathlib.Pa
     assert in_a_new_process(program, root).splitlines() == ['[["tool.sh"], []]', "[[], []]"]
 
 
-def test_a_module_kept_as_missing_counts_for_a_later_stage(root: pathlib.Path) -> None:
+def test_a_module_kept_as_missing_counts_for_each_later_stage(root: pathlib.Path) -> None:
     (root / "helpers.py").write_text(TRIES)
     program = """
         import json, os
         import incremental_watch as watch
         watch.install(own=[])
-        for work in ("import helpers", "", "import json"):
+        def uses(): import helpers
+        for work in (uses, uses, lambda: None):
             watch.begin(os.getcwd(), "/tmp")
-            exec(work)
-            print(json.dumps(watch.finish_stage()["links"]))
+            work()
+            print(json.dumps("plugin.py" in watch.finish_stage()["links"]))
     """
-    for links in map(json.loads, in_a_new_process(program, root).splitlines()):
-        assert "plugin.py" in links
+    has = [json.loads(line) for line in in_a_new_process(program, root).splitlines()]
+    assert has == [True, True, True]
 
 
 def test_what_a_stage_removes_is_as_it_left_it(root: pathlib.Path, stage: Finish) -> None:
@@ -2433,6 +2436,51 @@ FROM_A_FOLDER: dict[str, tuple[Callable[[], object], dict[str, object]]] = {
 }
 
 
+def test_a_file_with_a_name_for_a_while_changes_no_other_one_there(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "sub").mkdir()
+    record = stage(lambda: tempfile.NamedTemporaryFile(dir="sub", prefix="own").close())
+    [changed] = record["own_changed"]
+    assert changed.startswith("sub/own")
+    assert (record["own_seen"], record["wrote_in"]) == ([], ["sub"])
+
+
+def _refuses_a_directory(path: str) -> None:
+    with pytest.raises(IsADirectoryError):
+        open(path, "w")
+
+
+NO_CHANGES: dict[str, tuple[Callable[[], object], dict[str, dict[str, bool]]]] = {
+    "a file without a name": (
+        lambda: tempfile.TemporaryFile(dir="sub").close(),
+        {"sub": {"write": True}},
+    ),
+    "one that the stage opens itself": (
+        lambda: os.close(os.open("sub", os.O_RDWR | os.O_TMPFILE)),
+        {"sub": {"write": True}},
+    ),
+    "one through a link": (
+        lambda: os.close(os.open("link", os.O_RDWR | os.O_TMPFILE)),
+        {"sub": {"write": True}},
+    ),
+    "an open that fails": (lambda: _refuses_a_directory("sub"), {}),
+}
+
+
+@pytest.mark.parametrize(("work", "may"), NO_CHANGES.values(), ids=NO_CHANGES)
+def test_an_open_of_a_directory_to_write_changes_nothing(
+    work: Callable[[], object], may: object, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "sub").mkdir()
+    (root / "link").symlink_to("sub")
+    record = stage(work)
+    assert (record["files"], record["left"], record["dirs"], record["missed"]) == ([], [], [], [])
+    assert "sub" in record["links"]
+    assert (record["may"], record["may_write"]) == (may, {})
+    assert (record["own_changed"], record["own_seen"], record["wrote_in"]) == ([], [], [])
+
+
 def _fails_to_open(name: str, at: int) -> None:
     with pytest.raises(FileNotFoundError):
         os.open(name, os.O_RDONLY, dir_fd=at)
@@ -2606,6 +2654,63 @@ def test_a_right_that_it_does_not_have_is_not_that_nothing_is_there(
     (root / "it").touch(mode=0o600)
     record = stage(lambda: os.access("it", os.X_OK))
     assert (record["links"], record["got"]) == (["it"], {})
+
+
+LISTS_ITS_OWN: dict[str, Callable[[], object]] = {
+    "all are its own": lambda: os.listdir("made"),
+    "a walk": lambda: list(os.walk("made")),
+    "it stops at the first": lambda: next(os.scandir("made")),
+    "one of another": lambda: (_others("made/theirs"), os.listdir("made")),
+    "one of another comes after the list": lambda: (os.listdir("made"), _others("made/theirs")),
+    "nobody hears what it gave": lambda: _names_by_c_code("made"),
+}
+
+
+def _others(path: str) -> None:
+    """As another process does it, that nobody listens to here."""
+    with _hooks.quiet():
+        pathlib.Path(path).touch()
+
+
+def _names_by_c_code(folder: str) -> None:
+    seen = _stage._running
+    assert seen is not None
+    _stage._hear_path(seen, "d", os.path.abspath(folder))
+
+
+@pytest.mark.parametrize("lists", LISTS_ITS_OWN.values(), ids=LISTS_ITS_OWN)
+def test_a_directory_that_it_made_and_listed_is_said_whatever_was_there(
+    lists: Callable[[], object], root: pathlib.Path, stage: Finish
+) -> None:
+    """Another stage that runs at the same time and makes something there changes what the list
+    gives, also where that came after it."""
+
+    def work() -> None:
+        os.mkdir("made")
+        pathlib.Path("made/own").touch()
+        lists()
+
+    record = stage(work)
+    assert (record["own_listed"], record["own_changed"]) == (["made"], ["made/", "made/own"])
+
+
+def test_when_what_it_read_outside_of_the_project_had_changed_is_said(
+    root: pathlib.Path, tmp_path: pathlib.Path, stage: Finish
+) -> None:
+    there, inside = tmp_path / "there", root / "inside"
+    there.write_text("one"), inside.write_text("one")
+    then = there.stat().st_ctime_ns
+    time.sleep(0.03)  # some ticks of the file system's clock
+
+    def work() -> None:
+        inside.read_text(), there.stat().st_size
+        with _hooks.quiet():
+            there.write_text("two")
+        there.read_text()
+
+    record = stage(work)
+    assert record["dated"] == {str(there): then}
+    assert stage(lambda: there.unlink())["dated"] == {}
 
 
 @pytest.mark.parametrize("is_open", [True, False])

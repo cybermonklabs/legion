@@ -204,6 +204,8 @@ class _Load:
 
     def network(self, address: object) -> None: ...
     def set_variable(self, name: str) -> None: ...
+    def imports(self) -> None: ...
+
     def imported(self, module: str) -> None: ...
 
     def line_number(self) -> None: ...
@@ -280,6 +282,8 @@ def load_goes_on() -> None:
     if _held is not None and _load.scratch is not None and _load.notes is None:
         try:
             _load.notes = _held.begin(_load.scratch, _load._places)
+            if not _held.hears_names:
+                _missed[_library.BY_NAME] = None
         except OSError as error:
             _missed[f"nobody watched the C code of the load: {error}"] = None
 

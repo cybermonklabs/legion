@@ -35,7 +35,7 @@ def loaded(owner: str) -> None:
 
 def unheard() -> str | None:
     """The packages with C code, without Python's own, in words for the user."""
-    for name in [name for name in sys.modules.copy() if name not in _looked_at]:
+    for name in sys.modules.keys() - _looked_at:
         _looked_at.add(name)
         module: Any = sys.modules.get(name)
         is_module = issubclass(type(module), types.ModuleType)  # and does not only say so
