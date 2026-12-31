@@ -6,8 +6,7 @@ import { taskSubagentAddress } from "@legion/envoy-client/transport";
 import { decode } from "@toon-format/toon";
 import { settle } from "../test/extension-harness";
 import {
-  CHILD_STOPPED_UNANSWERED,
-  ChildHoldsMailError,
+  ChildRefusedError,
   ENDED_SUBAGENT_MAIL_ENTRY,
   EndedSubagentMail,
   endedSubagentNotice,
@@ -214,9 +213,9 @@ function mailHeldBySubagent() {
           const end = Promise.withResolvers<never>();
           copies.push({
             mayBeRepeat,
-            stops: () => end.reject(new Error(CHILD_STOPPED_UNANSWERED)),
+            stops: () => end.reject(new ChildRefusedError("stopped-unanswered")),
           });
-          throw new ChildHoldsMailError(end.promise);
+          throw new ChildRefusedError("at-work", end.promise);
         },
       },
       sessionOpen: () => true,
@@ -260,6 +259,55 @@ test("a message that a replaced subagent held comes to the next one once, as a p
   }
 });
 
+test("a late answer that is still being saved when its subagent is replaced brings the next one no copy", async () => {
+  const save = Promise.withResolvers<void>();
+  const [message] = mail(["are you there?"]);
+  if (message === undefined) throw new Error("no message");
+  let isSaved = false;
+  let end: Promise<void> | undefined;
+  const steps: string[] = [];
+  const module = new EndedSubagentMail({
+    sessionFile: () => undefined,
+    tell: async () => true,
+    delivered: () => isSaved,
+    connectedEpoch: () => undefined,
+    release: () => undefined,
+  });
+  const deliver = () =>
+    module.deliver({
+      topic: "scout",
+      name: "Scout",
+      message,
+      subagent: {
+        wake: async () => undefined,
+        attached: () => true,
+        write: async (writtenLate) => {
+          steps.push("written");
+          end = writtenLate(save.promise);
+          throw new ChildRefusedError("at-work", end);
+        },
+      },
+      sessionOpen: () => true,
+      failed: () => undefined,
+      taken: () => steps.push("taken"),
+      refuse: () => steps.push("refused"),
+    });
+  try {
+    await deliver();
+    module.back("scout", "Scout");
+    await deliver();
+    expect(steps).toEqual(["written", "refused", "refused"]);
+    isSaved = true;
+    save.resolve();
+    await end;
+    await settle();
+    await deliver();
+    expect(steps).toEqual(["written", "refused", "refused", "taken"]);
+  } finally {
+    module.clear();
+  }
+});
+
 test("a late answer whose save ends after the session was left gives up no address", async () => {
   jest.useFakeTimers();
   const epoch = {};
@@ -286,7 +334,7 @@ test("a late answer whose save ends after the session was left gives up no addre
         attached: () => true,
         write: async (writtenLate) => {
           end = writtenLate(save.promise);
-          throw new ChildHoldsMailError(end);
+          throw new ChildRefusedError("at-work", end);
         },
       },
       sessionOpen: () => isOpen,

@@ -21,6 +21,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -1104,4 +1106,141 @@ func (r *catchUpStreamRows) Err() error {
 		return r.err
 	}
 	return r.Rows.Err()
+}
+
+type timedRoomLoad struct {
+	VersionedStore
+	loading func()
+}
+
+func (s timedRoomLoad) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	s.loading()
+	return s.VersionedStore.LoadRoom(ctx, room)
+}
+
+type finishedCopyClock struct {
+	clock.Clock
+	write *liveWrite
+}
+
+func (c finishedCopyClock) Now() time.Time {
+	if c.write.fork == nil {
+		return c.Clock.Now()
+	}
+	return c.Clock.Now().Add(30 * time.Millisecond)
+}
+
+func TestAnEditsRequestLineCountsTheLoadOfACopyItMakesAgain(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, preloadedText)
+	service := newPreloadServiceOn(t, database, timedRoomLoad{
+		VersionedStore: NewPgVersioned(database), loading: func() { fake.Advance(200 * time.Millisecond) },
+	}, nil)
+	seedServiceText(t, service, artifactID, preloadedText)
+	for _, again := range []struct {
+		name string
+		fork func(context.Context, *liveWrite) (*crdt.Doc, error)
+	}{
+		{"to judge its size near the decode limit", func(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+			return service.rebuildFork(ctx, write, nil)
+		}},
+		{"after the document closed", service.forkFromTransaction},
+	} {
+		t.Run(again.name, func(t *testing.T) {
+			write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), cold: true}
+			line := editRequestLine(t, finishedCopyClock{Clock: fake, write: write}, func(ctx context.Context) error {
+				_, err := again.fork(ctx, write)
+				return err
+			})
+			if !slices.Contains(strings.Fields(line), "edit_load_ms=230") {
+				t.Errorf("the request line of an edit whose second copy took 200 ms to load and 30 ms to complete has no edit_load_ms=230:\n%s", line)
+			}
+		})
+	}
+}
+
+type crashingLoads struct {
+	VersionedStore
+	crash func()
+}
+
+func (s crashingLoads) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	s.crash()
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
+}
+
+func (s crashingLoads) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
+	s.crash()
+	return s.VersionedStore.LoadDocument(ctx, room)
+}
+
+type crashingCatchUpTx struct {
+	pgx.Tx
+	crash func()
+}
+
+func (tx *crashingCatchUpTx) Query(ctx context.Context, statement string, args ...any) (pgx.Rows, error) {
+	if statement == catchUpStatement {
+		tx.crash()
+	}
+	return tx.Tx.Query(ctx, statement, args...)
+}
+
+func TestAnEditsRequestLineCountsALoadThatPanics(t *testing.T) {
+	t.Parallel()
+	const crashed = "the load of the document panicked"
+	fake := clocktest.New(time.Now())
+	crash := func() {
+		fake.Advance(200 * time.Millisecond)
+		panic(crashed)
+	}
+	service, database, _, artifactID := newPreloadService(t, preloadedText)
+	crashing := newPreloadServiceOn(t, database, crashingLoads{VersionedStore: NewPgVersioned(database), crash: crash}, nil)
+	for _, row := range []struct {
+		name string
+		load func(context.Context) error
+	}{
+		{"before the lock", func(ctx context.Context) error {
+			_, load := crashing.LoadBeforeLock(ctx, artifactID, store.ArtifactOwner(artifactID))
+			return load.Load(ctx)
+		}},
+		{"of the updates stored since that load", func(ctx context.Context) error {
+			loaded, load := service.LoadBeforeLock(ctx, artifactID, store.ArtifactOwner(artifactID))
+			if err := load.Load(ctx); err != nil {
+				return err
+			}
+			tx, err := database.Pool.Begin(loaded)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(context.Background())
+			joined, ledger := service.Join(loaded, &crashingCatchUpTx{Tx: tx, crash: crash})
+			defer ledger.Discard()
+			if _, err := service.joinLiveWrite(joined, ledger, artifactID); err != nil {
+				return err
+			}
+			_, err = service.prevalidationTree(joined, artifactID)
+			return err
+		}},
+		{"of the stored document", func(ctx context.Context) error {
+			_, err := crashing.storedTree(ctx, artifactID)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			line := editRequestLine(t, fake, func(ctx context.Context) (err error) {
+				defer func() {
+					if recovered := recover(); recovered != crashed {
+						t.Errorf("the load ended with the error %v and the panic %v, want the panic %q", err, recovered, crashed)
+					}
+				}()
+				return row.load(ctx)
+			})
+			if !slices.Contains(strings.Fields(line), "edit_load_ms=200") {
+				t.Errorf("the request line of an edit whose load panicked after 200 ms has no edit_load_ms=200:\n%s", line)
+			}
+		})
+	}
 }

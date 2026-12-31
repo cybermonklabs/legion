@@ -272,7 +272,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			var planMarkdown, planID, planArtifact string
 			currentWorkflow := func() workflowstore.TaskWorkflow {
 				t.Helper()
-				return heldTaskWorkflow(t, contract, f.TaskWorkflowRig)
+				return f.HeldWorkflow(t, contract)
 			}
 			planWrite := f.RequireMounted(t, http.MethodPut, "/issues/{key}/plans/{id}")
 			launchConfirm := f.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/launches/{number}")
@@ -1308,13 +1308,14 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					if want != http.StatusOK {
 						return
 					}
+					contract.Hold(t, launchConfirm, response)
 					if confirmed := apitest.DecodeBody[report.Confirmation](t, response); confirmed.Placement == nil ||
 						confirmed.Placement.Revision != head || confirmed.Placement.PullRequest != pull {
 						t.Fatalf("the merger's launch %d has placement %+v, want #%d at %s", number, confirmed.Placement, pull, head)
 					}
 				}
 				if tc.relaunchMerger {
-					slots := f.Workflow(t).Tasks
+					slots := currentWorkflow().Tasks
 					at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })
 					if at < 0 {
 						t.Fatalf("the joined sink at %s has no ready merger: %+v", joinHead, slots)
@@ -1373,13 +1374,13 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					}
 					if tc.relaunchMerger {
 						settle("publish the checks of the forward merge for the merger")
-						if !apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady {
+						if !apitest.TaskSlotIn(t, currentWorkflow(), merger.ID).LaunchReady {
 							t.Fatalf("the merger cannot launch at the forward merge %s on the joined approval", next)
 						}
 						apitest.WantStatus(t, "the daemon retires the merger's launch 1 at a handoff", f.Call(t, http.MethodDelete,
 							"/runs/"+mergerAttempt+"/launches/1", f.Daemon, nil), http.StatusOK)
 						settle("retire the merger's launch 1")
-						if !apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady {
+						if !apitest.TaskSlotIn(t, currentWorkflow(), merger.ID).LaunchReady {
 							t.Fatalf("the merger cannot launch at the forward merge %s after its launch 1 retired", next)
 						}
 						launchMerger(2, joinPull, joinHead, http.StatusConflict)

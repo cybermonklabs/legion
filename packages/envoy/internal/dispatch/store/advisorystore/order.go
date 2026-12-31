@@ -441,12 +441,13 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // (delivery.UpsertPullRequestHead), as the walk of stored merged pull requests takes its
 // repositories' and then its pull requests' (delivery.AttributePullRequests), and a write of a
 // repository's default branch takes that lock exclusive before the owner locks of the finalized
-// pull requests it corrects (delivery.RefreshRepositoryBranches); the lens catalogue's add
+// pull requests it corrects (delivery's refreshRepositoryBranches); the lens catalogue's add
 // takes a kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors'
 // owner lock comes after every lock a writer of embeddings holds, since the triggers of that write
 // take it, shared, and the fill's batch, a move of a project's vectors, which holds the partition
-// attach's lock, and the owner repair, which has locked its queue entry before, only try it; a merge
-// bot staging's start, the snippet
+// attach's lock, the stale sweep, the owner repair, which has locked its queue entry before, and the
+// marking of repeats, which can have deleted its queue rows before, only try it; a merge bot
+// staging's start, the snippet
 // cache's publication, the write of a merged head's kept CI runs, a session move's reservation,
 // consumption and assignment, a CI lane control's apply, a receipt debt's claim, the push waits'
 // comparison and an enrollment's seed of them (pushstore.LockWaits), a storetest binary's claim of
