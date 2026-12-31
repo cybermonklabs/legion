@@ -392,13 +392,49 @@ export function carriesTaskNotification(text: string): boolean {
   )
 }
 
+const TEAMMATE_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$/
+const NO_TEAMMATE_NAME = "(sender not recorded)"
+
+function teammateEvent(
+  attachment: Record<string, unknown>,
+  base: Pick<AgentStreamEvent, "id" | "role" | "timestamp">,
+): AgentStreamEvent | undefined {
+  const messages = items(attachment["messages"]).flatMap((value) => {
+    const message = fields(value)
+    const text = message?.["text"]
+    if (typeof text !== "string" || text === "") return []
+    const from = message?.["from"]
+    return [
+      {
+        from: typeof from === "string" && TEAMMATE_NAME.test(from) ? from : NO_TEAMMATE_NAME,
+        text,
+      },
+    ]
+  })
+  if (messages.length === 0) return undefined
+  const senders = [...new Set(messages.map(({ from }) => from))].sort(
+    (left, right) => Number(left === NO_TEAMMATE_NAME) - Number(right === NO_TEAMMATE_NAME),
+  )
+  const words = messages
+    .map(({ from, text }) => (senders.length > 1 ? `${from}: ${text}` : text))
+    .join("\n\n")
+  return {
+    ...base,
+    content: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars),
+    origin:
+      senders.length === 1 && senders[0] === NO_TEAMMATE_NAME
+        ? "Claude Code teammate"
+        : `Claude Code teammate ${senders.join(", ")}`,
+  }
+}
+
 export function readClaudeTranscriptEvent(
   row: Record<string, unknown>,
   id: string,
   time: number | undefined,
   child = false,
 ): AgentStreamEvent | undefined {
-  const base = { role: "event", id, timestamp: time } as const
+  const base = { role: "event", id, timestamp: time, eventKind: "notice" } as const
 
   if (row["type"] === "user") {
     const message = fields(row["message"])
@@ -416,6 +452,23 @@ export function readClaudeTranscriptEvent(
       }
     }
     return undefined
+  }
+
+  if (row["type"] === "assistant") {
+    if (row["isApiErrorMessage"] !== true) return undefined
+    const content = fields(row["message"])?.["content"]
+    const words = (typeof content === "string" ? [content] : items(content))
+      .flatMap((value) => {
+        const block = typeof value === "string" ? { text: value, type: "text" } : fields(value)
+        const text = block?.["text"]
+        return block?.["type"] === "text" && typeof text === "string" && text !== "" ? [text] : []
+      })
+      .join("\n")
+    return {
+      ...base,
+      origin: "Claude Code reply failed",
+      ...(words !== "" && { content: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars) }),
+    }
   }
 
   if (row["type"] !== "attachment") return undefined
@@ -447,6 +500,10 @@ export function readClaudeTranscriptEvent(
     }
   }
   if (isPrivateAttachment(type) || type === "queued_command") return undefined
+  if (type === "teammate_mailbox") {
+    const event = teammateEvent(attachment, { id, role: "event", timestamp: time })
+    if (event !== undefined) return event
+  }
   if (type === "hook_success") {
     const event = attachment["hookEvent"]
     if (
@@ -754,7 +811,13 @@ export function followClaudeTranscriptEvents({
             if (position === undefined || compaction?.event.id === id) return
             finishCompaction()
             compaction = {
-              event: { id, origin: "Claude Code compaction", role: "event", timestamp: time },
+              event: {
+                eventKind: "compaction",
+                id,
+                origin: "Claude Code compaction",
+                role: "event",
+                timestamp: time,
+              },
               position,
             }
             return

@@ -9,6 +9,8 @@ is the workflow's matrix. A target belongs to the part that names the deepest di
 package. The Dispatch layout suite and its shards run together outside the other web tests.
 Expand the browser suite e2e_all before dividing targets: it includes those same layout shards.
 The agent-session tests share a job with their control inventory.
+The listener's controls run apart from its other targets, since each compiles and links its own copy
+of a large test binary. A selection gives labels and no rule class, so the name tells a control.
 The runner-bound tests of .github/scripts/ci-larger-parts.py, the shards that one runner cannot finish,
 go to the parts runner-bound-1 to runner-bound-K, dealt as its hosted_parts() deals them. Those jobs
 test every size of test; the others run only the small tests. build-parts, for disk-cache.yaml,
@@ -20,8 +22,8 @@ It fails, and prints no list, unless the files hold each selected target exactly
 For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
 that as one target where a package has a target of the name `all`, so a BUILD file that names one
 is refused. One that a macro, `exports_files` or `outs` makes is not seen. Bazel lists the non-manual
-rules of the web and scripts packages, and of each package of a runner-bound test, to separate their
-targets even on a full selection.
+rules of the web, scripts and listener packages, and of each package of a runner-bound test, to separate
+their targets even on a full selection.
 """
 
 import json
@@ -39,7 +41,7 @@ BOUND = 'runner-bound'
 REST = 'rest'
 PARTS = {
     'daemon': ('packages/daemon',),
-    'sessions': ('packages/daemon/internal/agentsession',),
+    'sessions': ('packages/daemon/internal/agentsession', 'packages/daemon/internal/runtime'),
     'envoy': ('packages/envoy',),
     'libraries': ('packages/envoy/internal',),
     'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),
@@ -57,15 +59,16 @@ PARTS = {
     'telemetry': ('packages/envoy/internal/dispatch/telemetry',),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
-    'layout': ('packages/design', 'packages/envoy-client', 'packages/proof-editor'),
+    'layout': ('packages/design', 'packages/envoy-client', 'packages/pi-envoy', 'packages/proof-editor'),
     'web': ('packages/dispatch',),
 }
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
 WEB = '//packages/dispatch:'
 SCRIPTS = '//scripts:'
+LISTENER = '//packages/envoy/cmd/listener:'
 # The packages of the runner-bound tests, whose shards a full selection must name one by one.
 BOUND_PACKAGES = tuple(sorted({test.partition(':')[0] + ':' for test in LARGER['RUNNER_BOUND']}))
-EXPANDED = (WEB, SCRIPTS, *BOUND_PACKAGES)
+EXPANDED = (WEB, SCRIPTS, LISTENER, *BOUND_PACKAGES)
 
 
 def part_of(label):
@@ -74,6 +77,8 @@ def part_of(label):
         return 'sessions'
     if local.startswith(WEB) and re.fullmatch(r'e2e_layout(_shard_[0-9]+)?', local[len(WEB):]):
         return 'layout'
+    if local.startswith(LISTENER + 'control_'):
+        return 'controls'
     package = local.removeprefix('//').partition(':')[0]
     owners = {
         directory: part

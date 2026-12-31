@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+
 	"strings"
 	"sync"
 	"time"
@@ -151,7 +152,6 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client,
 			if err != nil {
 				return GitHubSnippetFile{}, err
 			}
-			reader.CachedAppOnly = a.Reader.CachedAppOnly
 			if verdict, _ := githubauthority.Judge(a.State); verdict == githubauthority.Deny {
 				return GitHubSnippetFile{}, githubapp.ErrRepositoryUnreadable
 			}
@@ -174,24 +174,8 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client,
 				_ = backing.Release(ctx, claim)
 				return GitHubSnippetFile{}, err
 			}
-			reader.CachedAppOnly = a.Reader.CachedAppOnly
-			if verdict, _ := githubauthority.Judge(a.State); verdict == githubauthority.Deny {
-				_ = backing.Release(ctx, claim)
-				return GitHubSnippetFile{}, githubapp.ErrRepositoryUnreadable
-			}
 			credential := as
-			if !a.Reader.Linked {
-				credential = githubapp.Credential{}
-			}
-			switch {
-			case a.Reader.CachedAppOnly:
-				token, ok := github.CachedRepositoryToken(owner, name)
-				if !ok {
-					_ = backing.Release(ctx, claim)
-					return GitHubSnippetFile{}, githubapp.ErrRepositoryUnreadable
-				}
-				credential = githubapp.InstallationCredential(token)
-			case credential.GitHubUserID() == 0:
+			if credential.GitHubUserID() == 0 {
 				token, tokenErr := github.RepositoryToken(ctx, owner, name)
 				if tokenErr != nil {
 					_ = backing.Release(ctx, claim)
@@ -202,21 +186,12 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client,
 			found, fetchErr := github.FileAtRefs(ctx, credential, owner, name, candidates)
 			var limited *githubapp.RateLimitError
 			if credential.GitHubUserID() != 0 && errors.As(fetchErr, &limited) {
-				a, err = backing.Authority(ctx, repository, reader)
-				if err != nil {
-					_ = backing.Release(ctx, claim)
-					return GitHubSnippetFile{}, err
-				}
-				if verdict, _ := githubauthority.Judge(a.State); a.Reader.CachedAppOnly || verdict == githubauthority.Deny {
-					_ = backing.Release(ctx, claim)
-					return GitHubSnippetFile{}, githubapp.ErrRepositoryUnreadable
-				}
 				if token, tokenErr := github.RepositoryToken(ctx, owner, name); tokenErr == nil {
 					credential = githubapp.InstallationCredential(token)
 					found, fetchErr = github.FileAtRefs(ctx, credential, owner, name, candidates)
 				}
 			}
-			publication := GitHubSnippetPublication(claim, a.Generation, a.Reader, credential, found.Repository, fetchErr)
+			publication := GitHubSnippetPublication(claim, a.Generation, reader, credential, found.Repository, fetchErr)
 			file := GitHubSnippetFile{}
 			if found.Commit != "" {
 				file = GitHubSnippetFile{Commit: found.Commit, Path: candidates[found.Candidate].Path, Content: found.Content, resolvedAt: c.now()}

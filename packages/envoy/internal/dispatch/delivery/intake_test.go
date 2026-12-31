@@ -76,7 +76,6 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		mergedHeadClock:         from.mergedHeadClock,
 		headWriteMaxDeliveries:  from.headWriteMaxDeliveries,
 		headWriteRedeliverAfter: from.headWriteRedeliverAfter,
-		envelopeParkAge:         from.envelopeParkAge,
 		createDurable:           from.createDurable,
 		fallbackRetry:           from.fallbackRetry,
 		metrics:                 from.metrics,
@@ -316,15 +315,16 @@ func publishPullRequestEnvelope(t *testing.T, natsClient *envoybustest.Client, o
 	return stored.Sequence
 }
 
-func publishGitHubEnvelope(t *testing.T, natsClient *envoybustest.Client, topic, payload string) {
+func publishGitHubEnvelope(t *testing.T, natsClient *envoybustest.Client, topic, payload string) (id string) {
 	t.Helper()
-	id := testID(t)
+	id = testID(t)
 	if err := natsClient.Publish(contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: id, Topic: topic, Payload: payload,
 		TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
+	return id
 }
 
 var testSerials atomic.Uint64

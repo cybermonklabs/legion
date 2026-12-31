@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,20 +12,25 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const windowGapHandedBack = "dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back"
+func renameTable(t *testing.T, ctx context.Context, pool *store.Pool, from, to string) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `alter table `+from+` rename to `+to); err != nil {
+		t.Fatalf("rename %s to %s: %v", from, to, err)
+	}
+}
 
+// An envelope of the merge window that does not decode is handed back while its gap cannot be
+// recorded, past its delivery limit too, and given up once the gap is recorded.
+//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAMalformedWindowEnvelopeKeepsItsAckFloorUntilItsGapIsRecorded(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	logs := captureIntakeLogs(t)
-	const parkAge = time.Hour
-	tuningFor(t).envelopeParkAge = parkAge
 	capHeadWriteDeliveriesAt(t, 2)
-	shift, _ := shiftIntakeClock(t)
 	tuningFor(t).headWriteRedeliverAfter = 100 * time.Millisecond
 	ackWaitPastTheRun(t)
 	client := intakeTestClient(t)
@@ -33,11 +39,6 @@ func TestAMalformedWindowEnvelopeKeepsItsAckFloorUntilItsGapIsRecorded(t *testin
 	intake.windowRepos = []string{"acme/widgets"}
 	startIntake(t, intake)
 	awaitBoundDurable(t, client)
-	countHandBacks(t, ctx, pool, intake, func(attempt int32) {
-		if attempt == 2 {
-			shift(parkAge)
-		}
-	})
 	renameTable(t, ctx, pool, "merge_window_event_gaps", "merge_window_event_gaps_away")
 
 	subject := contracts.GithubResourceSubject("acme", "widgets", "pr", "7")
@@ -45,29 +46,12 @@ func TestAMalformedWindowEnvelopeKeepsItsAckFloorUntilItsGapIsRecorded(t *testin
 	if err != nil {
 		t.Fatalf("publish an envelope that does not decode on %s: %v", subject, err)
 	}
-	subjectOf := func(records []map[string]any, message string) []map[string]any {
-		var found []map[string]any
-		for _, record := range records {
-			if record["msg"] == message && record["subject"] == subject {
-				found = append(found, record)
-			}
-		}
-		return found
-	}
-	waitFor(t, func() bool { return len(subjectOf(logs(), windowGapHandedBack)) >= 2 }, func() string {
-		return fmt.Sprintf("the envelope was not handed back twice below the park age: %v", logs())
-	})
-	for _, record := range subjectOf(logs(), windowGapHandedBack)[:2] {
-		if age := loggedAge(t, record); age >= parkAge {
-			t.Fatalf("the envelope reached age %s before the clock was shifted past %s: %v", age, parkAge, record)
-		}
-	}
-	var postShiftOutcome string
+	var pastTheLimit string
 	waitFor(t, func() bool {
 		for _, line := range lines.Entries(t) {
 			if line["event"] == "envoy.durable_ack" && line["durable"] == bus.DispatchDeliveryDurable &&
 				line["stream_seq"] == float64(published.Sequence) && line["delivery_count"] == float64(3) {
-				postShiftOutcome, _ = line["outcome"].(string)
+				pastTheLimit, _ = line["outcome"].(string)
 				return true
 			}
 		}
@@ -75,11 +59,11 @@ func TestAMalformedWindowEnvelopeKeepsItsAckFloorUntilItsGapIsRecorded(t *testin
 	}, func() string {
 		return fmt.Sprintf("no outcome for the third delivery of stream sequence %d", published.Sequence)
 	})
-	if postShiftOutcome != string(eventline.AckNak) {
-		t.Fatalf("third delivery past the park age and delivery limit with its gap still refused: outcome %q, want %q", postShiftOutcome, eventline.AckNak)
+	if pastTheLimit != string(eventline.AckNak) {
+		t.Fatalf("third delivery past the delivery limit with its gap still refused: outcome %q, want %q", pastTheLimit, eventline.AckNak)
 	}
 	if info := deliveryConsumerInfo(t, client); info.AckFloor.Stream >= published.Sequence {
-		t.Fatalf("the envelope was acknowledged past the park age %s while its gap was still refused: %+v", parkAge, info)
+		t.Fatalf("the envelope was acknowledged past its delivery limit while its gap was still refused: %+v", info)
 	}
 
 	renameTable(t, ctx, pool, "merge_window_event_gaps_away", "merge_window_event_gaps")

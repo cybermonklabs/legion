@@ -75,7 +75,17 @@ CONTAINER_PARTS = {
         "TestLegionReaderReadsTheDeploysOfAPublicProjectAlone",
     ],
     "telemetry_containers_timeline_refresh_test": [
-        "TestTheStoredTimelineFollowsEachChange",
+        "TestFollowsEachChangePartsTileTheSteps",
+        "TestTheStoredTimelineFollowsEachChangeBehindItsMark",
+        "TestTheStoredTimelineFollowsEachChangeOfACredit",
+        "TestTheStoredTimelineFollowsEachChangeOfADefault",
+        "TestTheStoredTimelineFollowsEachChangeOfADeletion",
+        "TestTheStoredTimelineFollowsEachChangeOfAMoveBack",
+        "TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd",
+        "TestTheStoredTimelineFollowsEachChangeOfLateDeliveries",
+        "TestTheStoredTimelineFollowsEachChangeOfRepairedCredits",
+        "TestTheStoredTimelineFollowsEachChangeOfRepairedDeletions",
+        "TestTheStoredTimelineFollowsEachChangeOnItsSchedule",
     ],
     "telemetry_containers_timeline_refresh_batch_test": [
         "TestTheRefreshCoversMoreStaleIssuesThanItsBatchAcrossRuns",
@@ -123,7 +133,13 @@ CONTAINER_PARTS = {
         "TestAResultStoredBeforeCheckAttemptsReachesNoPublicView",
     ],
     "telemetry_containers_timeline_volume_test": [
-        "TestTheTimelineReadsOneIssueInUnderASecond",
+        "TestTheTimelineReadsOneIssueInUnderASecondReadsIssueViews",
+        "TestTheTimelineReadsOneIssueInUnderASecondReadsWindowsAndPulls",
+        "TestTheTimelineReadsOneIssueInUnderASecondRefreshes",
+        "TestTheTimelineReadsOneIssueInUnderASecondRefreshesFollowTheViews",
+        "TestTheTimelineReadsOneIssueInUnderASecondSeeds",
+        "TestTheTimelineReadsOneIssueInUnderASecondStoresEveryIssue",
+        "TestTheTimelineReadsOneIssueInUnderASecondStoresTheFirstBatches",
         "TestTimelineRefreshKeepsFullBatchMemoryBounded",
     ],
     "telemetry_containers_timeline_unknown_test": [
@@ -196,7 +212,11 @@ CONTAINER_PARTS = {
         "TestTheLinearViewsGiveTheQuadraticViewsRows",
     ],
     "telemetry_containers_linear_views_claims_test": [
-        "TestTheRefreshStoresIssuesOfTenThousandClaimChanges",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesReadsOneIssue",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticSpansControl",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticIntervalsControl",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesSelects",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesRefreshes",
     ],
     "telemetry_containers_claim_visits_tl_test": [
         "TestStageVisitsMatchTheFormerViewOnTL",
@@ -236,6 +256,9 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_check_steps_memory_test": [
         "TestACheckHeavyIssuesVisitsReadInMemoryThatFollowsTheirSum",
+    ],
+    "telemetry_containers_visit_lists_test": [
+        "TestTheVisitListsGiveTheFormerViewsRows",
     ],
     "telemetry_containers_1_test": [
         "TestStoreFixtureResetsTheDatabaseAndStreams",
@@ -436,8 +459,14 @@ CONTAINER_PARTS = {
     "telemetry_containers_public_view_isolation_issue_events_test": [
         "TestThePublicViewOfIssueEventsReturnsItsPublicRowsAlone",
     ],
+    "telemetry_containers_reader_settings_test": [
+        "TestAReadersQuerySetsTheListedSettingsAlone",
+    ],
     "telemetry_containers_public_view_isolation_repository_test": [
         "TestAPublicViewOfARepositorysCIReturnsItsSourcesRows",
+    ],
+    "telemetry_containers_node_changed_audience_test": [
+        "TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads",
     ],
 }
 
@@ -459,7 +488,9 @@ _PART_BUDGETS = {
     "telemetry_containers_public_view_isolation_derived_ci_test": ("small", 60),
     "telemetry_containers_public_view_isolation_github_use_test": ("small", 60),
     "telemetry_containers_public_view_isolation_issue_events_test": ("small", 60),
+    "telemetry_containers_reader_settings_test": ("small", 60),
     "telemetry_containers_public_view_isolation_repository_test": ("small", 60),
+    "telemetry_containers_node_changed_audience_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempt_request_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
@@ -475,6 +506,7 @@ _PART_BUDGETS = {
     "telemetry_containers_check_steps_memory_test": ("small", 60),
     "telemetry_containers_check_steps_next_test": ("small", 60),
     "telemetry_containers_check_steps_public_test": ("small", 60),
+    "telemetry_containers_visit_lists_test": ("small", 60),
     "telemetry_containers_ci_stale_open_test": ("small", 60),
     "telemetry_containers_ci_unknown_attempt_test": ("small", 60),
     "telemetry_containers_ci_wait_volume_test": ("medium", 120),
@@ -563,6 +595,10 @@ _EXPANDED_MIGRATED_CLICKHOUSE = ("clickhouse_volume_migrated", 2500)
 
 _TIMELINE_CLICKHOUSE = ("clickhouse_volume_timeline", 2500)
 
+# The stored-timeline parts and the volume cases restore the store with its refreshable views held
+# and start each view they refresh (telemetrytest.RestoreHeldFixture).
+_TIMELINE_HELD_CLICKHOUSE = ("clickhouse_volume_timeline_held", 2500)
+
 _CLICKHOUSE_SERVICE = {
     "telemetry_containers_10_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_11_test": _MIGRATED_CLICKHOUSE,
@@ -588,7 +624,9 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_public_view_isolation_derived_ci_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_github_use_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_issue_events_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_reader_settings_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_repository_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_node_changed_audience_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempt_request_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -605,6 +643,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_check_steps_memory_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_steps_next_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_steps_public_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_visit_lists_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_marker_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_receipts_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_stale_open_test": _MIGRATED_CLICKHOUSE,
@@ -677,10 +716,10 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_timeline_figures_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_refresh_batch_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_timeline_refresh_test": _TIMELINE_CLICKHOUSE,
+    "telemetry_containers_timeline_refresh_test": _TIMELINE_HELD_CLICKHOUSE,
     "telemetry_containers_timeline_reopen_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_unknown_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_timeline_volume_test": _TIMELINE_CLICKHOUSE,
+    "telemetry_containers_timeline_volume_test": _TIMELINE_HELD_CLICKHOUSE,
     "telemetry_containers_tree_facts_cache_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_tree_facts_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_unknown_interval_test": _MIGRATED_CLICKHOUSE,
@@ -736,6 +775,7 @@ go_test(
         "later_migrations_test.go",
         "linear_views_test.go",
         "no_loss_test.go",
+        "node_changed_audience_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",
@@ -744,6 +784,7 @@ go_test(
         "repository_ci_test.go",
         "review_rounds_test.go",
         "snapshot_update_test.go",
+        "stage_visit_lists_test.go",
         "stage_visits_next_check_test.go",
         "store_schema_test.go",
         "store_test.go",
@@ -796,7 +837,6 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
@@ -833,8 +873,6 @@ _PART_CASE_CAPS = {
         "no_loss_controls",
         "no_loss",
         "one_record",
-        "timeline_refresh",
-        "timeline_volume",
         "two_replicas",
     ]
 }

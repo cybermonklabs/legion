@@ -209,6 +209,14 @@ export interface AgentStreamMessage {
   readonly model?: string;
   readonly images?: readonly AgentStreamImage[];
   readonly imagesOmitted?: number;
+  readonly eventKind?: AgentStreamEventKind;
+}
+
+export const AGENT_STREAM_EVENT_KINDS = ["notice", "compaction"] as const;
+export type AgentStreamEventKind = (typeof AGENT_STREAM_EVENT_KINDS)[number];
+
+export function readAgentStreamEventKind(value: unknown): AgentStreamEventKind | undefined {
+  return AGENT_STREAM_EVENT_KINDS.find((kind) => kind === value);
 }
 
 export interface AgentStreamImage {
@@ -287,8 +295,8 @@ export type AgentStreamTurnFrame = {
   readonly seq: number;
   readonly transcriptSources?: TranscriptSources;
 } & (
-  | { readonly running: true; readonly turnId: string }
-  | { readonly running: false; readonly turnId?: never }
+  | { readonly running: true; readonly turnId: string; readonly idle?: never }
+  | { readonly running: false; readonly turnId?: never; readonly idle?: true }
 ) &
   (
     | { readonly stoppable: true; readonly reason?: never }
@@ -323,6 +331,7 @@ export interface AgentStreamPlanFrame {
   readonly seq: number;
   readonly entries: readonly AgentStreamPlanEntry[];
   readonly omitted?: number;
+  readonly kept?: true;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -353,6 +362,7 @@ export interface AgentStreamSubagentsFrame {
   readonly seq: number;
   readonly subagents: readonly AgentStreamSubagent[];
   readonly omitted?: number;
+  readonly kept?: true;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -493,6 +503,7 @@ export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurn
     (value["running"]
       ? isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
       : !("turnId" in value)) &&
+    (!("idle" in value) || (!value["running"] && value["idle"] === true)) &&
     (value["stoppable"]
       ? !("reason" in value)
       : isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars))
@@ -552,6 +563,7 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
+  readonly seq?: number;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -663,7 +675,8 @@ function isWorkFrame(value: unknown, kind: "plan" | "subagents"): value is Recor
     value["v"] === AGENT_STREAM_PROTOCOL &&
     value["kind"] === kind &&
     Number.isSafeInteger(value["seq"]) &&
-    (value["omitted"] === undefined || isWorkCount(value["omitted"]))
+    (value["omitted"] === undefined || isWorkCount(value["omitted"])) &&
+    (value["kept"] === undefined || value["kept"] === true)
   );
 }
 

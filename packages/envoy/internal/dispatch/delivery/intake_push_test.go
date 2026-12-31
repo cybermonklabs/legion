@@ -190,7 +190,7 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 // push of another delivery still is.
 //
 // Fails where the intake hands a push over without reading whether its delivery was applied before
-// (handlePushEnvelope without its effectPushHandOff check).
+// (eventApply.push without its effectPushHandOff check).
 func TestAPushDeliveryThatComesBackIsNotHandedToTheImporterAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -199,13 +199,13 @@ func TestAPushDeliveryThatComesBackIsNotHandedToTheImporterAgain(t *testing.T) {
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: pushes, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	first := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
 	for range 2 {
-		if _, err := in.route(ctx, nil, &first); err != nil {
-			t.Fatalf("route the push of delivery %s: %v", first.SourceEventID, err)
+		if _, failures := in.route(ctx, nil, &first); failures != nil {
+			t.Fatalf("route the push of delivery %s: %v", first.SourceEventID, joined(failures))
 		}
 	}
 	other := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
-	if _, err := in.route(ctx, nil, &other); err != nil {
-		t.Fatalf("route the push of delivery %s: %v", other.SourceEventID, err)
+	if _, failures := in.route(ctx, nil, &other); failures != nil {
+		t.Fatalf("route the push of delivery %s: %v", other.SourceEventID, joined(failures))
 	}
 	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
@@ -235,12 +235,12 @@ func TestAPushWhoseHandOffFailedIsHandedOverAtItsRedeliveryAndThenNoMore(t *test
 	pushes.failures.Store(1)
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: pushes, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	envelope := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
-	if _, err := in.route(ctx, nil, &envelope); !errors.Is(err, errPushNotHandedOver) {
-		t.Fatalf("the refused hand-off answered %v, want %v", err, errPushNotHandedOver)
+	if _, failures := in.route(ctx, nil, &envelope); !errors.Is(joined(failures), errPushNotHandedOver) {
+		t.Fatalf("the refused hand-off answered %v, want %v", joined(failures), errPushNotHandedOver)
 	}
 	for delivery := range 2 {
-		if _, err := in.route(ctx, nil, &envelope); err != nil {
-			t.Fatalf("route redelivery %d of the push: %v", delivery+1, err)
+		if _, failures := in.route(ctx, nil, &envelope); failures != nil {
+			t.Fatalf("route redelivery %d of the push: %v", delivery+1, joined(failures))
 		}
 	}
 	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}

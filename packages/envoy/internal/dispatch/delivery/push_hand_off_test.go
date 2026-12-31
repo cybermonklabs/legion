@@ -152,11 +152,11 @@ func TestAPushWhoseHandOffDoesNotCommitStartsNoImportAndItsRedeliveryStartsOne(t
 				t.Fatalf("make the database refuse the push's claim: %v", err)
 			}
 
-			_, err := in.route(ctx, nil, &envelope)
+			_, failures := in.route(ctx, nil, &envelope)
 			if started := pushes.imports(); len(started) != 0 {
 				t.Fatalf("the refused hand-off started %d imports; want none before the source claim and mark commit", len(started))
 			}
-			if !errors.Is(err, errPushNotHandedOver) {
+			if err := joined(failures); !errors.Is(err, errPushNotHandedOver) {
 				t.Fatalf("the hand-off whose transaction did not commit answered %v; want %v, so the envelope is handed back", err, errPushNotHandedOver)
 			}
 			if got := readPushWrites(t, ctx, pool, envelope.SourceEventID); got != (pushWrites{unread: true}) {
@@ -171,8 +171,8 @@ func TestAPushWhoseHandOffDoesNotCommitStartsNoImportAndItsRedeliveryStartsOne(t
 				t.Fatalf("let the database take the push's claim: %v", err)
 			}
 			for delivery := range 2 {
-				if _, err := in.route(ctx, nil, &envelope); err != nil {
-					t.Fatalf("route delivery %d of the push: %v", delivery+2, err)
+				if _, failures := in.route(ctx, nil, &envelope); failures != nil {
+					t.Fatalf("route delivery %d of the push: %v", delivery+2, joined(failures))
 				}
 				if got := unreadMark(); got != marked {
 					t.Fatalf("delivery %d repeated the head update: unread generation %d, want it still at %d", delivery+2, got, marked)
@@ -189,6 +189,10 @@ func TestAPushWhoseHandOffDoesNotCommitStartsNoImportAndItsRedeliveryStartsOne(t
 	}
 }
 
+// A push whose lost-close write the database refuses still hands its source over at its first
+// delivery. The refused write is one of the push's failures, so the envelope goes back until the
+// write commits, and its redeliveries write the lost-close mark without handing the push over
+// again; a replay after that writes nothing and starts nothing.
 func TestAPushWhoseLostCloseWriteFailsStillImportsOnItsFirstDelivery(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -218,9 +222,14 @@ func TestAPushWhoseLostCloseWriteFailsStillImportsOnItsFirstDelivery(t *testing.
 
 	want := []recordedPush{{repo: "acme/widgets", branch: "main"}}
 	handBacks := countHandBacks(t, ctx, pool, in, func(attempt int32) {
-		if attempt == 1 {
-			if got := pushes.imports(); !slices.Equal(got, want) {
-				t.Errorf("at the end of the first delivery, the push started imports %+v; want %+v", got, want)
+		if handed, started := pushes.recorded(), pushes.imports(); !slices.Equal(handed, want) || !slices.Equal(started, want) {
+			t.Errorf("at hand-back %d, with the lost-close write refused, the push handed over %+v and started %+v; want %+v each: the first delivery's alone",
+				attempt, handed, started, want)
+		}
+		if attempt == 2 {
+			if _, err := pool.Exec(ctx, `drop trigger refuse_lost_close_writes on pull_request_heads;
+				update architecture_sources set succeeded_at = now() where project_key = 'ARCH'`); err != nil {
+				t.Errorf("allow the head update and record the source import as complete: %v", err)
 			}
 		}
 	})
@@ -228,26 +237,20 @@ func TestAPushWhoseLostCloseWriteFailsStillImportsOnItsFirstDelivery(t *testing.
 		t.Fatalf("publish push: %v", err)
 	}
 	awaitAcknowledged(t, client)
-	if got := pushes.imports(); !slices.Equal(got, want) {
-		t.Errorf("the acknowledged push started imports %+v; want %+v", got, want)
-	}
-	if got := reads.Load(); got != 1 {
-		t.Errorf("the acknowledged push made %d GitHub requests; want the first import's one request", got)
-	}
-	if got := readPushWrites(t, ctx, pool, envelope.SourceEventID); got != (pushWrites{due: true, claimed: true}) {
-		t.Errorf("the acknowledged push left %+v; want the source due, the source claim stored, and the head still checked", got)
+	if got := handBacks.Load(); got != 2 {
+		t.Fatalf("the push was handed back %d times; want 2: at each delivery whose lost-close write was refused, and not once that write commits", got)
 	}
 	if !strings.Contains(fmt.Sprint(logs()), "the test refuses the lost-close write") {
 		t.Errorf("the lost-close refusal was not reported: %v", logs())
 	}
-	if got, delivered := handBacks.Load(), deliveryConsumerInfo(t, client).Delivered.Consumer; got != 0 || delivered != 1 {
-		t.Fatalf("with its lost-close write still refused, the push took %d deliveries and was handed back %d times; want one delivery and no hand-back", delivered, got)
+	if got := readPushWrites(t, ctx, pool, envelope.SourceEventID); got != (pushWrites{unread: true, claimed: true}) {
+		t.Fatalf("the acknowledged push left %+v; want the head unread, the source claim stored, and the source current", got)
+	}
+	var marked int64
+	if err := pool.QueryRow(ctx, `select unread_marks from pull_request_heads where repo = 'acme/widgets' and number = 81`).Scan(&marked); err != nil {
+		t.Fatalf("read the head's unread generation: %v", err)
 	}
 
-	if _, err := pool.Exec(ctx, `drop trigger refuse_lost_close_writes on pull_request_heads;
-		update architecture_sources set succeeded_at = now() where project_key = 'ARCH'`); err != nil {
-		t.Fatalf("allow the head update and record the source import as complete: %v", err)
-	}
 	raw, err := json.Marshal(envelope)
 	if err != nil {
 		t.Fatalf("encode push for replay: %v", err)
@@ -256,11 +259,18 @@ func TestAPushWhoseLostCloseWriteFailsStillImportsOnItsFirstDelivery(t *testing.
 		t.Fatalf("replay push: %v", err)
 	}
 	awaitAcknowledged(t, client)
-	if got := readPushWrites(t, ctx, pool, envelope.SourceEventID); got != (pushWrites{claimed: true}) {
-		t.Fatalf("after replay the push left %+v; want its receipt, the source still current, and the head still checked", got)
+	if got := readPushWrites(t, ctx, pool, envelope.SourceEventID); got != (pushWrites{unread: true, claimed: true}) {
+		t.Fatalf("after replay the push left %+v; want its receipt, the head unread, and the source still current", got)
+	}
+	var replayed int64
+	if err := pool.QueryRow(ctx, `select unread_marks from pull_request_heads where repo = 'acme/widgets' and number = 81`).Scan(&replayed); err != nil {
+		t.Fatalf("read the head's unread generation: %v", err)
+	}
+	if replayed != marked {
+		t.Fatalf("the replay repeated the lost-close write: unread generation %d, want it still at %d", replayed, marked)
 	}
 	if handed, started := pushes.recorded(), pushes.imports(); !slices.Equal(handed, want) || !slices.Equal(started, want) {
-		t.Fatalf("the initial delivery and its replays handed over %+v and started %+v; want %+v each", handed, started, want)
+		t.Fatalf("the initial delivery and its redeliveries and replay handed over %+v and started %+v; want %+v each", handed, started, want)
 	}
 	if got := reads.Load(); got != 1 {
 		t.Fatalf("after replay the push made %d GitHub requests; want the first import's one request", got)
@@ -318,9 +328,16 @@ func TestAPushWhoseHeadExhaustsItsBudgetStillHandsOffItsSource(t *testing.T) {
 	if delivered := deliveryConsumerInfo(t, client).Delivered.Consumer; delivered != 1 {
 		t.Fatalf("the push took %d deliveries; want one", delivered)
 	}
+	var kept int
+	if err := pool.QueryRow(ctx, `select count(*) from delivery_owed_envelopes where delivery_guid = $1 and kind = 'push'`,
+		envelope.SourceEventID).Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("the push whose lost-close write timed out at its last delivery is kept %d times (%v); want once, for the reconcile", kept, err)
+	}
 }
 
-func TestAnUnkeyedPushWhoseLostCloseWriteFailsStillImportsWithoutRetry(t *testing.T) {
+// A push with no delivery ID claims neither effect. Its refused lost-close write is one of its
+// failures, so it is handed back, and its source is still handed over.
+func TestAnUnkeyedPushWhoseLostCloseWriteFailsStillImportsAndIsHandedBack(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedPushedSource(t, ctx, pool)
@@ -333,8 +350,9 @@ func TestAnUnkeyedPushWhoseLostCloseWriteFailsStillImportsWithoutRetry(t *testin
 		t.Fatalf("make the database refuse the lost-close write: %v", err)
 	}
 
-	if _, err := in.route(ctx, nil, &envelope); err != nil {
-		t.Fatalf("route an unkeyed push with a refused lost-close update: %v; want no retry after starting the import", err)
+	_, failures := in.route(ctx, nil, &envelope)
+	if len(failures) != 1 || failures[0].part != partPush || !strings.Contains(failures[0].err.Error(), "the test refuses the lost-close write") {
+		t.Fatalf("an unkeyed push with a refused lost-close update answered %v; want the push's refused lost-close write, so it is handed back", joined(failures))
 	}
 	want := []recordedPush{{repo: "acme/widgets", branch: "main"}}
 	if got := pushes.imports(); !slices.Equal(got, want) {
@@ -345,7 +363,9 @@ func TestAnUnkeyedPushWhoseLostCloseWriteFailsStillImportsWithoutRetry(t *testin
 	}
 }
 
-func TestAPushWithAHistoricalHandOffReceiptIsNotAppliedAgain(t *testing.T) {
+// A push whose hand-off receipt is stored, from an earlier delivery whose lost-close write failed,
+// is not handed over again; its lost-close write, which claims its own effect, is written.
+func TestAPushWithAHandOffReceiptIsNotHandedOverAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedPushedSource(t, ctx, pool)
@@ -354,16 +374,16 @@ func TestAPushWithAHistoricalHandOffReceiptIsNotAppliedAgain(t *testing.T) {
 	in := &Intake{pool: pool, github: noGitHubRequests(t), attributor: NewAttributor(), pushes: pushes, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	envelope := closingPushEnvelope(t)
 	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, 'push_hand_off')`, envelope.SourceEventID); err != nil {
-		t.Fatalf("store the receipt written by the previous push handler: %v", err)
+		t.Fatalf("store the receipt of the earlier hand-off: %v", err)
 	}
-	if _, err := in.route(ctx, nil, &envelope); err != nil {
-		t.Fatalf("replay a push with a historical hand-off receipt: %v", err)
+	if _, failures := in.route(ctx, nil, &envelope); failures != nil {
+		t.Fatalf("redeliver a push with a hand-off receipt: %v", joined(failures))
 	}
 	if got := pushes.recorded(); len(got) != 0 {
-		t.Fatalf("the historical receipt allowed another hand-off of %+v", got)
+		t.Fatalf("the receipt allowed another hand-off of %+v", got)
 	}
-	if got := readPushWrites(t, ctx, pool, envelope.SourceEventID); got != (pushWrites{claimed: true}) {
-		t.Fatalf("the replay left %+v; want only the historical receipt", got)
+	if got := readPushWrites(t, ctx, pool, envelope.SourceEventID); got != (pushWrites{unread: true, claimed: true}) {
+		t.Fatalf("the redelivery left %+v; want the receipt and the head left unread by the lost-close write, and the source not due", got)
 	}
 }
 
@@ -456,19 +476,19 @@ func TestAPushHandOffOfAFormerHolderOfTheDurableWritesNothingAndStartsNoImport(t
 	}
 	former, successor := hold(), hold()
 
-	_, err := in.route(former, nil, &envelope)
+	_, failures := in.route(former, nil, &envelope)
 	if started := pushes.imports(); len(started) != 0 {
 		t.Fatalf("the former holder's push started %d imports; want none", len(started))
 	}
-	if !errors.Is(err, duty.ErrFenced) {
+	if err := joined(failures); !errors.Is(err, duty.ErrFenced) {
 		t.Fatalf("the former holder's push answered %v; want %v", err, duty.ErrFenced)
 	}
 	if got := readPushWrites(t, ctx, pool, envelope.SourceEventID); got != (pushWrites{}) {
 		t.Fatalf("the former holder's push left %+v; want nothing written: the source not due, #81 not left unread, and no claim", got)
 	}
 
-	if _, err := in.route(successor, nil, &envelope); err != nil {
-		t.Fatalf("control: the later holder's push: %v", err)
+	if _, failures := in.route(successor, nil, &envelope); failures != nil {
+		t.Fatalf("control: the later holder's push: %v", joined(failures))
 	}
 	want := []recordedPush{{repo: "acme/widgets", branch: "main"}}
 	if started := pushes.imports(); !slices.Equal(started, want) {

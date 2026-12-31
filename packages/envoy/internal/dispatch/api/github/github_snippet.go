@@ -96,7 +96,9 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	stop := core.AuthTimeOf(r.Context()).Span()
 	named, err := issues.ProjectsNameRepository(r.Context(), pool, viewer.Sees, repository)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -114,10 +116,10 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	reader, as, err := s.snippetReader(r, caller, human)
 	if err != nil {
 		warn("dispatch: the linked reader of a GitHub snippet could not be read, so it reads public source only", err)
-		as = githubapp.Credential{}
+		reader, as = githubauthority.Reader{}, githubapp.Credential{}
 	}
 	backing := store.GitHubSnippets{Pool: pool}
-	authority, err := backing.Authority(r.Context(), repository, reader)
+	authority, err := snippetAuthority(r.Context(), backing, repository, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -145,7 +147,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		authority, err = backing.Authority(r.Context(), repository, reader)
+		authority, err = snippetAuthority(r.Context(), backing, repository, reader)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

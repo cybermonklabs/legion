@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"hash"
@@ -181,7 +182,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			s.RefuseKeyed(w, r, route, prepared.err, nil)
 			return
 		case prepared.err != nil:
-			s.RefuseKeyed(w, r, route, core.Errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", prepared.err), nil)
+			s.RefuseKeyed(w, r, route, core.UnreadableBody(r, prepared.err), nil)
 			return
 		case prepared.size > mounted.BodyLimit.Bytes:
 			s.RefuseKeyed(w, r, route, core.BodyLimitRefusal(mounted.BodyLimit), nil)
@@ -507,7 +508,7 @@ func (prepared *preparedKeyedRequest) restoreBody(r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("reread a keyed request's body: %w", err)
 	}
-	r.Body = io.NopCloser(body)
+	r.Body = fixedTextFor(core.RequestRefusalForm(r), io.NopCloser(body))
 	return nil
 }
 
@@ -643,6 +644,14 @@ func takeFilePickerUpload(headers http.Header) core.FilePickerUpload {
 		return core.FilePickerUpload{}
 	}
 	return core.FilePickerUpload{ArtifactID: values[0], Version: version}
+}
+
+const storedOwnRefusal = core.StoredSuccessorValue + "own refusal"
+
+func takeOwnRefusal(headers http.Header) bool {
+	_, marked := headers[storedOwnRefusal]
+	delete(headers, storedOwnRefusal)
+	return marked
 }
 
 const storedProblemRepresentation = core.StoredSuccessorValue + "problem representation"
@@ -842,6 +851,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 			return held, false, fmt.Errorf("read a kept problem: %w", err)
 		}
 	}
+	held.OwnRefusal = takeOwnRefusal(held.Headers)
 	held.Recipients = takeStoredWriteRecipients(held.Headers)
 	held.LinkValues = takeSuccessorValues(held.Headers)
 	held.FilePickerUpload = takeFilePickerUpload(held.Headers)
@@ -1046,6 +1056,10 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route core
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
 	}
+	if route.Replay != nil && held.Recovery == nil && held.Kept && !held.Succeeded() && !ended {
+		route.Replay(w, r, held, nil)
+		return
+	}
 	s.ReplayStoredAnswer(w, r, route, held, ended)
 }
 
@@ -1081,59 +1095,139 @@ type answerHoldings struct {
 
 func answerHoldingsOf(stored []byte) answerHoldings {
 	var holdings answerHoldings
-	decoder := json.NewDecoder(bytes.NewReader(stored))
-	decoder.UseNumber()
-	var answer any
-	if decoder.Decode(&answer) == nil {
-		holdings.hold(answer)
+	reader := answerReader{decoder: jsontext.NewDecoder(bytes.NewBuffer(stored),
+		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))}
+	if reader.value() != nil {
+		return holdings
+	}
+	for _, object := range reader.held {
+		if object.id == "" {
+			continue
+		}
+		holdings.ids = append(holdings.ids, object.id)
+		for _, number := range object.versions {
+			holdings.versionDocuments = append(holdings.versionDocuments, object.id)
+			holdings.versionNumbers = append(holdings.versionNumbers, number)
+		}
 	}
 	return holdings
 }
 
-func (h *answerHoldings) hold(value any) {
-	switch value := value.(type) {
-	case []any:
-		for _, item := range value {
-			h.hold(item)
-		}
-	case map[string]any:
-		id, named := answerID(value["id"])
-		if _, carriesBody := value["body"]; !named && carriesBody {
-			id, named = answerID(value["message_id"])
-		}
-		if named {
-			h.ids = append(h.ids, id)
-			versions, _ := value["versions"].([]any)
-			for _, version := range versions {
-				if number, numbered := versionNumber(version); numbered {
-					h.versionDocuments = append(h.versionDocuments, id)
-					h.versionNumbers = append(h.versionNumbers, number)
-				}
+type answerReader struct {
+	decoder *jsontext.Decoder
+	held    []heldObject
+}
+
+type heldObject struct {
+	id       string
+	versions []int64
+}
+
+type heldSpan struct{ from, to int }
+
+func (r *answerReader) value() error {
+	switch r.decoder.PeekKind() {
+	case '[':
+		_, err := r.list()
+		return err
+	case '{':
+		_, err := r.object()
+		return err
+	}
+	return r.decoder.SkipValue()
+}
+
+func (r *answerReader) scalar(kind jsontext.Kind) (string, error) {
+	if r.decoder.PeekKind() != kind {
+		return "", r.value()
+	}
+	token, err := r.decoder.ReadToken()
+	if err != nil {
+		return "", err
+	}
+	return token.String(), nil
+}
+
+func (r *answerReader) list() ([]int64, error) {
+	if r.decoder.PeekKind() != '[' {
+		return nil, r.value()
+	}
+	if _, err := r.decoder.ReadToken(); err != nil {
+		return nil, err
+	}
+	var numbers []int64
+	for kind := r.decoder.PeekKind(); kind != ']'; kind = r.decoder.PeekKind() {
+		if kind != '{' {
+			if err := r.value(); err != nil {
+				return nil, err
 			}
+			continue
 		}
-		for _, member := range value {
-			h.hold(member)
+		text, err := r.object()
+		if err != nil {
+			return nil, err
+		}
+		if number, err := strconv.ParseInt(text, 10, 64); err == nil {
+			numbers = append(numbers, number)
 		}
 	}
+	_, err := r.decoder.ReadToken()
+	return numbers, err
 }
 
-func answerID(value any) (string, bool) {
-	text, ok := value.(string)
-	if !ok {
-		return "", false
+func (r *answerReader) object() (string, error) {
+	if _, err := r.decoder.ReadToken(); err != nil {
+		return "", err
 	}
-	id, err := uuid.Parse(text)
-	return id.String(), err == nil
-}
-
-func versionNumber(version any) (int64, bool) {
-	fields, _ := version.(map[string]any)
-	number, ok := fields["number"].(json.Number)
-	if !ok {
-		return 0, false
+	var id, messageID, number string
+	var versions []int64
+	var nested map[string]heldSpan
+	carriesBody := false
+	for r.decoder.PeekKind() == '"' {
+		token, err := r.decoder.ReadToken()
+		if err != nil {
+			return "", err
+		}
+		name := token.String()
+		if replaced, repeated := nested[name]; repeated {
+			clear(r.held[replaced.from:replaced.to])
+			delete(nested, name)
+		}
+		from := len(r.held)
+		switch name {
+		case "id":
+			id, err = r.scalar('"')
+		case "message_id":
+			messageID, err = r.scalar('"')
+		case "number":
+			number, err = r.scalar('0')
+		case "versions":
+			versions, err = r.list()
+		default:
+			carriesBody = carriesBody || name == "body"
+			err = r.value()
+		}
+		if err != nil {
+			return "", err
+		}
+		if len(r.held) > from {
+			if nested == nil {
+				nested = map[string]heldSpan{}
+			}
+			nested[name] = heldSpan{from: from, to: len(r.held)}
+		}
 	}
-	value, err := number.Int64()
-	return value, err == nil
+	if _, err := r.decoder.ReadToken(); err != nil {
+		return "", err
+	}
+	named, notNamed := uuid.Parse(id)
+	if notNamed != nil && carriesBody {
+		named, notNamed = uuid.Parse(messageID)
+	}
+	if notNamed == nil {
+		r.held = append(r.held, heldObject{id: named.String(), versions: versions})
+	}
+	return number, nil
 }
 
 func storedStatus(status int) bool {
@@ -1199,6 +1293,9 @@ func (s *server) settleRequestKey(
 		}
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
+		}
+		if route, mounted := core.MountedRoute(r.Context()); status/100 != 2 && mounted && s.keepsOwnRefusals(*route) {
+			headers[storedOwnRefusal] = []string{}
 		}
 	}
 	if _, err := s.Deps.Store.Pool.Exec(bookkeeping, `

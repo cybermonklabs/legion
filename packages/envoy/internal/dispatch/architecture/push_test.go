@@ -46,7 +46,7 @@ func pendingPushes(importer *Importer) int {
 }
 
 // handPush hands a push of branch on repo to importer as the delivery intake does
-// (handlePushEnvelope): Pushed marks the sources in a transaction of the importer's pool, the
+// (delivery's eventApply.push): Pushed marks the sources in a transaction of the importer's pool, the
 // transaction commits, and only then does the start Pushed answered run.
 func handPush(ctx context.Context, importer *Importer, repo, branch string) error {
 	tx, err := importer.store.Pool.Begin(ctx)
