@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -107,13 +106,12 @@ type Progress struct {
 }
 
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
-	state, err := w.KV().ReadStreamState(ctx)
-	eventline.APIError("Watcher.WaitCaughtUp", "STREAM.INFO", err)
+	state, err := w.KV().ReadLeadersState(ctx)
+	if errors.Is(err, bus.ErrNotFromLeader) {
+		return Progress{}, fmt.Errorf("read %s's stream: %w", w.bucket, ErrNotFromLeader)
+	}
 	if err != nil {
 		return Progress{}, err
-	}
-	if !state.FromLeader {
-		return Progress{}, fmt.Errorf("read %s's stream: %w", w.bucket, ErrNotFromLeader)
 	}
 	expired := bound <= 0
 	var passed <-chan struct{}

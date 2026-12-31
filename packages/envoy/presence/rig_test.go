@@ -39,8 +39,6 @@ const subjectsPerPage = natsserver.JSMaxSubjectDetails
 
 const publishBatch = 2000
 
-const askedInASecond = 100
-
 type rig struct {
 	url     string
 	cluster *testnats.Cluster
@@ -453,6 +451,8 @@ func standInRead(t *testing.T, sid string, pages ...string) (presence.SessionPre
 	s.serve(t, pages...)
 	return presence.ReadSession(testnats.Context(t), s.client, sid)
 }
+
+func atEachAsk(page string) []string { return slices.Repeat([]string{page}, 64) }
 
 type streamState struct {
 	Messages uint64

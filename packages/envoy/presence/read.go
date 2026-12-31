@@ -36,7 +36,7 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 	if !native.ValidNativeSessionID(sid) {
 		return nil, &Refused{Op: op, Err: fmt.Errorf("%q is not a session id of the native path", sid)}
 	}
-	ctx, cancel := withinDefault(ctx, js)
+	ctx, cancel := withinDefault(bus.ShareLeaderAsks(ctx), js)
 	defer cancel()
 	conn := js.Conn()
 	before := conn.LastError()
@@ -169,15 +169,15 @@ func apiPrefix(options jetstream.JetStreamOptions) string {
 }
 
 type streamInfoPage struct {
-	Error   *jetstream.APIError    `json:"error"`
-	Total   int                    `json:"total"`
-	Offset  int                    `json:"offset"`
-	Limit   int                    `json:"limit"`
-	Cluster *jetstream.ClusterInfo `json:"cluster"`
-	Config  struct {
-		Copies int `json:"num_replicas"`
+	Error  *jetstream.APIError `json:"error"`
+	Total  int                 `json:"total"`
+	Offset int                 `json:"offset"`
+	Limit  int                 `json:"limit"`
+	Config struct {
+		Replicas int `json:"num_replicas"`
 	} `json:"config"`
-	State struct {
+	Cluster *jetstream.ClusterInfo `json:"cluster"`
+	State   struct {
 		streamState
 		Subjects map[string]uint64 `json:"subjects"`
 	} `json:"state"`
@@ -189,19 +189,21 @@ type streamState struct {
 }
 
 func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byte) (streamInfoPage, error) {
-	reply, err := conn.RequestWithContext(ctx, request, body)
-	if err != nil {
-		return streamInfoPage{}, err
-	}
-	var page streamInfoPage
-	if err := json.Unmarshal(reply.Data, &page); err != nil {
-		return streamInfoPage{}, fmt.Errorf("decode a page of the presence stream's info: %w", err)
-	}
-	if page.Error != nil {
-		eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
-		return streamInfoPage{}, page.Error
-	}
-	return page, bus.AnsweredByLeader(page.Cluster, page.Config.Copies)
+	return bus.AskStreamLeader(ctx, conn, func(ctx context.Context) (streamInfoPage, error) {
+		reply, err := conn.RequestWithContext(ctx, request, body)
+		if err != nil {
+			return streamInfoPage{}, err
+		}
+		var page streamInfoPage
+		if err := json.Unmarshal(reply.Data, &page); err != nil {
+			return streamInfoPage{}, fmt.Errorf("decode a page of the presence stream's info: %w", err)
+		}
+		if page.Error != nil {
+			eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
+			return streamInfoPage{}, page.Error
+		}
+		return page, nil
+	}, func(page streamInfoPage) (*jetstream.ClusterInfo, int) { return page.Cluster, page.Config.Replicas })
 }
 
 func processSubjects(ctx context.Context, conn *nats.Conn, request, filter string) (subjects []string, lastSeq uint64, err error) {
@@ -216,7 +218,7 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 		if err != nil {
 			return nil, 0, err
 		}
-		page, err := bus.AskLeader(ctx, func(ctx context.Context) (streamInfoPage, error) { return leaderPage(ctx, conn, request, body) })
+		page, err := leaderPage(ctx, conn, request, body)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -243,7 +245,7 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 		return nil, 0, fmt.Errorf("the presence stream's info named %d distinct subjects of the %d it counts", len(seen), total)
 	}
 	if pages > 1 {
-		after, err := bus.AskLeader(ctx, func(ctx context.Context) (streamInfoPage, error) { return leaderPage(ctx, conn, request, nil) })
+		after, err := leaderPage(ctx, conn, request, nil)
 		if err != nil {
 			return nil, 0, err
 		}
