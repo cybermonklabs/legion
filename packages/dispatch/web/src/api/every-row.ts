@@ -12,9 +12,7 @@ type PageSlot = <Page>(read: () => Promise<Page>) => Promise<Page>;
 export interface PagedList<Row> {
   readonly ifItKeepsMoving: "rows" | { readonly error: string };
   readonly keyOf: (row: Row) => string;
-  readonly meets?: (last: Row, first: Row) => boolean;
   readonly slot: PageSlot;
-  readonly totalsMustHold?: boolean;
 }
 
 export function pageSlots(): PageSlot {
@@ -40,13 +38,7 @@ export function pageSlots(): PageSlot {
 
 export async function everyRow<Row>(
   readPage: (offset: number) => Promise<RowsPage<Row>>,
-  {
-    ifItKeepsMoving,
-    keyOf,
-    meets = (last, first) => keyOf(last) === keyOf(first),
-    slot,
-    totalsMustHold = false,
-  }: PagedList<Row>
+  { ifItKeepsMoving, keyOf, slot }: PagedList<Row>
 ): Promise<Row[]> {
   let failure: { error: unknown } | undefined;
   const read = (offset: number) =>
@@ -83,11 +75,10 @@ export async function everyRow<Row>(
       for (const row of page.items ?? []) rows.set(keyOf(row), row);
     }
     const consistent = pages.every((page, index) => {
-      if (totalsMustHold && page.total !== rows.size) return false;
       if (index === 0) return true;
       const last = pages[index - 1]?.items?.at(-1);
       const next = page.items?.[0];
-      return last !== undefined && next !== undefined && meets(last, next);
+      return last !== undefined && next !== undefined && keyOf(last) === keyOf(next);
     });
     if (consistent) return [...rows.values()];
     if (walk === WALKS) {
