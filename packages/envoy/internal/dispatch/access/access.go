@@ -36,7 +36,7 @@ import (
 )
 
 // ErrUnresolvedActor is Resolve's refusal of an actor that carries no credential: one a write
-// recorded (model.Actor.Recorded), or the person actingPerson answers. What a caller may see is
+// recorded (model.Actor.Recorded), or the person ActingPerson answers. What a caller may see is
 // read off the request's credential - its list of projects, and whether the broker proved its
 // session - so such an actor has nothing to resolve, and answering it as a credential that lists
 // nothing would quietly widen or narrow what it sees.
@@ -583,12 +583,12 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 }
 
 // Resolve answers what actor may see, in one read of VisibleProjectsSQL. actor is the request's
-// caller as optionalActor resolved it, with its credential: one that carries none is refused with
+// caller as OptionalActor resolved it, with its credential: one that carries none is refused with
 // ErrUnresolvedActor before any read. The person is a browser's login or the person an agent
 // credential acts for; a broker token is the credential whose session the broker proved; the list
 // is the credential's Projects. A caller is a browser when it is a person at their own sign-in: one
 // acting with no agent, or a run of the command bar started there, which no token, session or list
-// bounds. A person-scope token acting for its person (actingPerson) is a user that carries an act,
+// bounds. A person-scope token acting for its person (ActingPerson) is a user that carries an act,
 // and it sees what its own list lets it see, never everything its person sees.
 //
 // A list decides what its credential reads (CredentialCovers): for a restricted member's

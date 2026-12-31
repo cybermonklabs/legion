@@ -157,6 +157,14 @@ class RoutingTest(unittest.TestCase):
                           other=['//packages/envoy/internal/dispatch/api/tests/delivery:envoy_gofmt_test',
                                  '//packages/envoy:go_vet_linux'])
 
+    def test_an_api_subject_plans_as_the_api_package(self):
+        scripts, api = 'packages/envoy/scripts', 'packages/envoy/internal/dispatch/api'
+        whole = ROUTER['plan']({scripts, api})
+        self.assertNotEqual(whole, ROUTER['plan']({scripts}))
+        self.assertEqual(ROUTER['plan']({scripts, api + '/issues'}), whole)
+        for support in ('/tests/delivery', '/apitest', '/apitest/testserver'):
+            self.assertEqual(ROUTER['plan']({scripts, api + support}), ROUTER['plan']({scripts}))
+
     def test_dispatch_and_listener_share_work_with_existing_api_part(self):
         listener = '//packages/envoy/cmd/listener:listener_multiprocess_election_6_to_10_test'
         sibling = '//packages/envoy/cmd/listener-tools:test'

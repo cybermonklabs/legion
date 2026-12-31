@@ -448,7 +448,7 @@ const keptIfPresent: Readonly<Record<string, string>> = {
   agent_activity_fill: keptFillOwed,
   user_agent_unread_fill: keptFillOwed,
   agent_sessions:
-    "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/session_use.go)",
+    "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/session_use.go)",
   key_fills:
     "how far the key fill has come in each table (migration 20261229080201): without a table's row, triggers leave rows without keys for a fill that has already ended",
   key_fill_control:

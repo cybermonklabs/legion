@@ -504,7 +504,7 @@ func TestAProjectScopedTokenChangesNoAccess(t *testing.T) {
 // other issues by that one project: a status change's cascade, and the children a 409
 // FOREIGN_CHILD_OPEN lists. The member is listed on BRK and on OTHER, both public, and its token
 // names BRK alone. Two things hold it there, each alone enough: the credential those checks build
-// is restricted (api's listedCredential sets Restricted from the viewer's member kind, so its list
+// is restricted (api's ListedCredential sets Restricted from the viewer's member kind, so its list
 // narrows every project), and Resolve narrows a restricted member's viewer to its credential's
 // list, which both places read beside the credential (the cascade's left-out rule, seenByViewer).
 // So:

@@ -1110,7 +1110,7 @@ func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, 
 // two statements of that phase. Nothing writes a pointer at those blocks between the read and the
 // write phase: the pass holds the document's owner lock (store.LockOwner) from before its read,
 // and a prevented_by write takes the owner lock of its check's document before it reads that
-// document (api's lockReasoningOwners).
+// document (api's LockReasoningOwners).
 //
 // It logs how many it retracts at each block, with the block's address, and answers the number to
 // no reader: the risk a check covered may be one only its author may see, and a count served
@@ -1894,7 +1894,7 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 //
 // It reads no document's address and follows no document's move: it takes the two documents by
 // uuid, and a document the pre-mortem conversion retired, whose address moved to a lens
-// (api.ConvertPremortem), keeps its row, its uuid, its versions and its blocks, so the links to its
+// (documents.ConvertPremortem), keeps its row, its uuid, its versions and its blocks, so the links to its
 // blocks from a third document read as they did before it was retired.
 func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtifact, toArtifact string) ([]model.BlockLink, error) {
 	rows, err := q.Query(ctx, `

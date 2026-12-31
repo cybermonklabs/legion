@@ -301,7 +301,7 @@ func itemBodySource(kind ItemKind, body string, origins text.Origins, located []
 // transaction:
 //
 //   - the block index, which the caller indexes again from the empty body, planned in its read
-//     phase (api's clearDeletedPostBody, planItemWrite): the empty body splits into no block, so
+//     phase (api's clearDeletedPostBody, PlanItemWrite): the empty body splits into no block, so
 //     each block's position is nulled, removed_at is stamped, a null text is written at the new
 //     revision for a kind that records one, and each block mention goes (PlanItemIndex,
 //     ItemIndexing.Queue).
@@ -556,7 +556,7 @@ func PlanItemIndex(
 // links located's mentions write. For binds it to each new item it indexes. It lets a write plan
 // that body before its transaction takes a transaction id, rather than read and index the item
 // after its insert (IndexItem): a write holds its transaction id only for its database
-// statements. Its caller is the api piece's createStoredMessage (api/messages.go), which plans
+// statements. Its caller is the api piece's CreateStoredMessage (api/core/messages.go), which plans
 // the body of a direct message that has a fresh id and answers no message, and binds the plan to
 // the message's id and created_at in its write's batch.
 type NewItemPlan struct {
@@ -865,7 +865,7 @@ type raisedItem struct {
 // reply's comment list and marks the reply with it. A reply carries the text of the block it
 // answers, and whether it is removed, read from these rows (ReplyBlocks): a block of the comment
 // it answers, or a part of the ask it was asked under. The list's validator stands on that
-// watermark (api's readCommentListBasis), and the triggers that mark a comment watch comments,
+// watermark (api's ReadCommentListBasis), and the triggers that mark a comment watch comments,
 // comment_mentions and comment_deliveries, none of which an index of an item's blocks writes. The
 // block-index reconciliation (IndexOwedItemBlocks) and a re-index under this build's grammar
 // (ReindexOwed, ReindexScopeSource) write an item's blocks with no event and no row of those tables, so without
@@ -947,7 +947,7 @@ func replyListsRaiseStatement(values []any) (string, string, []any) {
 // leaves the item owed its windows rather than silently windowless.
 //
 // An item indexed to no block is marked like any other, and the arm lists it: a comment whose
-// body is empty holds none (api's writeComment takes such a comment when it carries a
+// body is empty holds none (api's WriteComment takes such a comment when it carries a
 // suggestion), and so does one whose last block an edit removed, which still holds the windows
 // of the text it had. The sum written here is what the arm finds it by, since it has no current
 // block row to be found by (ItemsOwedWindows, INFRA-988).
@@ -1512,7 +1512,7 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 //
 // Five writers take no owner lock, in three exceptions, and cost this one nothing:
 // cmd/dispatch-seed's three item loaders fill a database before any server is started on it;
-// api's writeBroadcast writes direct messages, whose conversation is no owner (store.OwnerOf);
+// api's WriteBroadcast writes direct messages, whose conversation is no owner (store.OwnerOf);
 // and RebuildAll raises the owed markers of every comment, message and ask so the index
 // re-derives them, and writes no item row and no other column of a state row. Every other writer
 // holds the owner this takes, by taking it itself or through the lock its caller took.
@@ -1697,7 +1697,7 @@ func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables it
 // does (documentsOwedWindowsQuery): an item the block index has reached - its state row
 // carries the sum of the text it was indexed from - and an item holding a current block, which
 // an index older than that sum left behind. An item indexed to no block at all is the first
-// kind and not the second: a comment whose body is empty, which api's writeComment takes
+// kind and not the second: a comment whose body is empty, which api's WriteComment takes
 // when the comment carries a suggestion, and an item whose last block an edit removed, whose
 // block rows all read `position is null`. The arm windows such an item to no window, which
 // deletes the windows its old text left and clears the marker in the one statement

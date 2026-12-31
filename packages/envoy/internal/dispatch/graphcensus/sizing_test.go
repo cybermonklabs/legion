@@ -793,7 +793,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 	}, {
 		// The backfill's passes over the rows the build before the store wrote: the blocks of the
 		// window's document, which it states a block's node and membership of and leaves the
-		// parent of to the index; that document's reference; the comment, as api's commentStored
+		// parent of to the index; that document's reference; the comment, as api's CommentStored
 		// and graphstore.QueueAuthored state one (graphstore.CommentFacts,
 		// graphstore.AuthorFacts), so its kinds are the comment path's; the role sizer and its
 		// page; and the sessions the census holds to a node.
@@ -1102,7 +1102,7 @@ func publishTheLog(t *testing.T, database *store.Store) {
 }
 
 // appendTheMentionReceipt appends the receipt of the comment's mention's attempt to ses_sized, as
-// the mention's settle appends one (api's settleRelayIntent) once the listener took the
+// the mention's settle appends one (api's SettleRelayIntent) once the listener took the
 // send: owned by the comment's document and notifying nobody.
 func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 	t.Helper()

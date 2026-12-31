@@ -249,17 +249,17 @@ func (rec *recorder) log() *slog.Logger {
 // operator can split its elapsed_ms: its database statements, as db_ms and db_calls (the store's
 // pool tracer adds each statement's time from its send to its end, and how many it sent), its
 // waits for a pooled connection, as db_wait_ms (that tracer again), its reads of the listener's
-// session list, as roster_wait_ms (api's readRouteRoster), the waits of its since reads for a
-// safe horizon of the event log, as horizon_wait_ms (api's sinceHorizon, so not the wait of a live
+// session list, as roster_wait_ms (api's ReadRouteRoster), the waits of its since reads for a
+// safe horizon of the event log, as horizon_wait_ms (api's SinceHorizon, so not the wait of a live
 // socket's first subscription), and its requests to GitHub, as github_calls (GitHubTransport).
 // horizon_wait_ms overlaps db_ms and db_wait_ms: a request that starts an
 // observation of the horizon is charged that observation's statements and its wait for a connection
 // there too. They add through the request's context (TimingOf), so work run
 // on another context - the server's lifetime, a background worker's, a context Detached masks -
 // adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
-// the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
+// the stored copy (api's ReadRouteRoster), the work a request hands to the background, which is a
 // broadcast's delivery, a question's answering run and the store of display trees (api's
-// detachedFrom, each on a context that masks the request's line), and a websocket's credential
+// DetachedFrom, each on a context that masks the request's line), and a websocket's credential
 // checks of its caller, once a second (api's whileCallerResolves, api.Deps.CredentialCheck). Each
 // add is atomic: statements a request runs side by side each add their own time, so db_ms can
 // pass elapsed_ms.
@@ -1216,7 +1216,7 @@ func NoteRefusal(w http.ResponseWriter, name string) {
 }
 
 // NoteAdvancesForm records on ctx's request's line the form of an issue list's advances filter, as
-// advances_form, from what the listing read of it (api's parseAdvancesFilter): priorities, how many
+// advances_form, from what the listing read of it (api's ParseAdvancesFilter): priorities, how many
 // distinct priority ids it names, and keyword, whether it names none or any. One id alone is one,
 // the list of one priority; none, any or both, with no id, are keyword; any other set, two ids or
 // an id beside a keyword, is several; a filter that names nothing names no form. It takes no id, so
@@ -1611,7 +1611,7 @@ func queryCanceled(err error) bool {
 }
 
 // Member writes the line of one member of a read of several single reads (api's
-// listReferenceReads) whose single read answered a server fault (5xx), beside the line of the
+// ListReferenceReads) whose single read answered a server fault (5xx), beside the line of the
 // request it is a member of, which reads 200: the route and status that single read's own line
 // would read had it been sent alone, so a reader of the log's statuses still sees the fault. r is
 // that request, whose line names it as member_of and whose caller, host, address, peer and user
