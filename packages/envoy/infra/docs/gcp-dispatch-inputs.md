@@ -660,9 +660,9 @@ Pass `--enable-row-security`.
 While every project is public, the policies admit every row to such a login.
 A dump by the tables' owner needs no option.
 
-While a project is private, a dump login that inherits `dispatch_reader` or `dispatch_row_limited` also needs the role `dispatch_dump_reader`.
+While a project is private or is being made private, a dump login that inherits `dispatch_reader` or `dispatch_row_limited` also needs the role `dispatch_dump_reader`.
 Without it the dump lacks every row of `going_request_sources` and `going_request_posts` and each row of `going_events` whose `name` is `item`, and `pg_dump` still ends with exit code 0.
-No migration and no bootstrap makes the role, so a database administrator makes it and gives it to the dump login before a project turns private:
+No migration and no bootstrap makes the role, so a database administrator makes it and gives it to the dump login before anyone starts to make a project private:
 
 ```sql
 CREATE ROLE dispatch_dump_reader NOLOGIN;

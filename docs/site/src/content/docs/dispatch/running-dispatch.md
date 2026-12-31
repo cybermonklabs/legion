@@ -1882,6 +1882,9 @@ CREATE ROLE dispatch_open NOLOGIN NOBYPASSRLS NOINHERIT;
 CREATE ROLE dispatch_row_limited NOLOGIN;
 ```
 
+No migration makes a fifth role, `dispatch_dump_reader`, which an administrator gives to [a login that dumps the database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own).
+Where the dumped database's server had it, make it on the target server too, because the dump holds a grant to it: `CREATE ROLE dispatch_dump_reader NOLOGIN`.
+
 Then let Dispatch's login act as `dispatch_app` and as `dispatch_open`, the two roles of its requests: `GRANT dispatch_app, dispatch_open TO <service login> WITH SET TRUE, INHERIT FALSE`.
 No dump holds the roles or these grants, because both belong to the server.
 The dump holds the database's grants and row policies for the roles, so without a role each statement that names it fails, for example with `role "dispatch_reader" does not exist`.

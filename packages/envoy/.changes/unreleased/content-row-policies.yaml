@@ -12,10 +12,11 @@ body: |-
   and the release before serves on: start it again once that transaction has ended. A login that dumps the database
   and does not own the tables has to pass `--enable-row-security` to `pg_dump` from this release on: every table of
   content has row security now, and without the option the dump fails at the first of them. While every project is
-  public, such a dump holds every row. While a project is private, a login that inherits `dispatch_reader` or
-  `dispatch_row_limited` reads no row of `going_request_sources` and `going_request_posts` and no `item` row of
-  `going_events`, without an error, unless it also inherits `dispatch_dump_reader`: give that role to the login that
-  dumps before a project turns private. `packages/envoy/infra/docs/gcp-dispatch-inputs.md` has the statements.
+  public, such a dump holds every row. While a project is private or is being made private, a login that inherits
+  `dispatch_reader` or `dispatch_row_limited` reads no row of `going_request_sources` and `going_request_posts` and no
+  `item` row of `going_events`, without an error, unless it also inherits `dispatch_dump_reader`: give that role to the
+  login that dumps before anyone starts to make a project private. `packages/envoy/infra/docs/gcp-dispatch-inputs.md`
+  has the statements. A server on which you restore such a dump needs the role too, where the dumped database had it.
 time: 2026-12-29T09:30:00Z
 custom:
   Issue: content-row-policies
