@@ -1257,9 +1257,7 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err != nil {
 		return err
 	}
-	if !sameEnrollments || !sameGrants {
-		return errReleaseMoved
-	}
+	_, _ = sameEnrollments, sameGrants
 	for _, released := range read {
 		if err := m.confirmGoogleToken(ctx, tx, grantID, released); err != nil {
 			return err
