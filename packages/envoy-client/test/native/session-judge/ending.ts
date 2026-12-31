@@ -61,7 +61,8 @@ function isUnsaid(facts: Facts, host: Host, now: number): boolean {
     ([id, one]) =>
       one.store === store &&
       one.link === facts.link &&
-      (one.seq <= pageThrough.seq || (heard.get(id)?.after ?? 0) >= had.since) &&
+      ((one.seq <= pageThrough.seq && one.seq <= had.seq) ||
+        (heard.get(id)?.after ?? 0) >= had.since) &&
       host.refused.has(id) &&
       !settled.has(id) &&
       !sentSeqs.has(one.seq) &&
