@@ -184,7 +184,7 @@ func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, 
 		required = []string{}
 	}
 	reviews := rules.Reviews
-	_, err := duty.ExecFenced(ctx, e.Pool, `
+	_, err := duty.ExecFenced(context.WithoutCancel(context.Background()), e.Pool, `
 		with settled as (
 			select not exists (select from merge_window_readiness_policy_fences p
 				where p.repo = lower($1) and p.recorded_at > clock_timestamp() - $11::float8 * interval '1 second') as rules_read
