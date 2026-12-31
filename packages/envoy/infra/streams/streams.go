@@ -14,11 +14,8 @@
 //     topology service's own rules (internal/topology.Apply), makes every other missing declared
 //     stream with the build's configuration and raises one by today's reconcile rules, and stops
 //     on any other difference.
-//   - Census, as the operator inside a hold: it lists every stream and consumer and removes what the
-//     declared set does not name, and updates each declared stream the hold's preflight does not
-//     read back to the build's configuration when the server writes it with no client; one the
-//     preflight reads it updates nowhere, since the preflight refuses such a stream before any held
-//     command runs (Census).
+//   - Census, as the operator inside a hold: it lists every stream and consumer and reports what the
+//     declared set does not name or what differs from it. It changes nothing and deletes nothing.
 //
 // Each operator command reads the hold's phase first and refuses, naming it, any phase but its own
 // (ErrWrongPhase), so a deploy during a hold changes nothing.
@@ -26,6 +23,7 @@ package streams
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -68,8 +66,11 @@ func requirePhase(ctx context.Context, command string, phase Phase, want natsgra
 type Finding struct {
 	// Stream is the stream's name, and Consumer the consumer's, empty for a stream's finding.
 	Stream, Consumer string
-	// What is the finding: "missing", a setting's difference, "made", "raised", "removed" and so on.
+	// What is the finding: "missing", a setting's difference, "made", "raised" and so on.
 	What string
+	// Info is a consumer the census left, as the hub answered its configuration and its position, and
+	// nil for any other finding.
+	Info *nats.ConsumerInfo
 	// Err is the error a failure came from, kept whole so a caller can read the hub's own answer
 	// with errors.As, and nil for a finding no error made. An update's failure holds one of the
 	// types answered reads: *nats.APIError, *reconcile.APIError or *reconcile.Refusal. What already
@@ -78,25 +79,33 @@ type Finding struct {
 }
 
 func (f Finding) String() string {
-	if f.Consumer != "" {
-		return fmt.Sprintf("%s consumer %s: %s", f.Stream, f.Consumer, f.What)
+	if f.Consumer == "" {
+		return f.Stream + ": " + f.What
 	}
-	return f.Stream + ": " + f.What
+	line := fmt.Sprintf("%s consumer %s: %s", f.Stream, f.Consumer, f.What)
+	if f.Info == nil {
+		return line
+	}
+	info, err := json.Marshal(f.Info)
+	if err != nil {
+		return line + "; its info: " + err.Error()
+	}
+	return line + "; its info: " + string(info)
 }
 
 // Report is what one command found and did.
 type Report struct {
 	// Failures are what makes the run fail, each named: a missing stream, a drift, an undeclared
-	// stream or consumer.
+	// stream made since the hold began.
 	Failures []Finding
-	// Changes are what the run made, raised, updated or removed.
+	// Changes are what the run made or raised.
 	Changes []Finding
 	// Unknown is what the run could not read, each naming why: a run with any is UNKNOWN, never
 	// clean.
 	Unknown []string
-	// Left are what the run left as it was on purpose, each named with why: a consumer of a family
-	// whose store is gone (the gone names CensusInput.RecordedFreshNames reads). They are neither a
-	// change nor a failure.
+	// Left are what the census found outside the declared set and left as it was, each named with why
+	// and with what puts it right: an undeclared stream older than the hold, and a consumer that is
+	// undeclared or differs from its declaration. They are neither a change nor a failure.
 	Left []Finding
 }
 

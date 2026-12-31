@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -113,6 +114,7 @@ func pagedCensus() streams.CensusInput {
 		Cutovers: func(context.Context) (map[string]string, error) {
 			return map[string]string{"session": streams.CutoverDone}, nil
 		},
+		HeldSince:                time.Now(),
 		Barrier:                  func(context.Context, string) error { return nil },
 		MetaBarrier:              oneMetaLeader,
 		Consumers:                streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub"}}),
@@ -130,7 +132,7 @@ func pagedCensus() streams.CensusInput {
 // that repeats an entry of the one before it answers a total the repeat makes up; and STREAM.NAMES
 // repeating a name makes check report a stream it never listed as missing. Control: the offsets
 // asked at len(seen) with only the last total compared, which took each of these lists as
-// complete, and removed the consumers the census found.
+// complete, and reported the consumers the census found.
 func TestAListingThatShiftsBetweenPagesIsUnknown(t *testing.T) {
 	notifications := map[int]page{0: {total: 1, names: []string{bus.Stream}}}
 	for name, consumers := range map[string]map[int]page{
@@ -153,7 +155,7 @@ func TestAListingThatShiftsBetweenPagesIsUnknown(t *testing.T) {
 			report, err := streams.Census(t.Context(), conn, pagedCensus())
 			require.NoError(t, err)
 			require.Equal(t, 2, report.ExitCode(), "%v", report.Lines())
-			require.Empty(t, report.Changes, "an UNKNOWN census changed something")
+			require.Empty(t, report.Left, "an UNKNOWN census reported part of its listing")
 			require.Empty(t, api.writes(), "an UNKNOWN census sent a write")
 		})
 	}

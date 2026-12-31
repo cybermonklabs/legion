@@ -358,7 +358,7 @@ what it left. Once `hold release` or `hold abort` is `done`, the hold has ended 
 admitted in it: "the hold has ended: hold release is done".
 
 A held command's stop records every change its runs in the hold made and did not undo: each stream
-it made or changed, each consumer or stream it removed, and this hold's barrier key in each bucket
+it made or changed, and this hold's barrier key in each bucket
 the census put it in, which stays until `hold release` or `hold abort` removes it. It records
 `unchanged` only when no run changed anything outside the journal and every reading was whole.
 After an UNKNOWN it records `unknown: read <what the run read since its intent>; unread <what it
@@ -371,8 +371,27 @@ none of set's entries.
 abort reads the daemon ones, and its convert check refuses one whose row is not `done`. The broker
 takes a row of the family `session` alone; a `dispatch` or `daemon/<P>` row is one that an older
 broker stored. `--family` is optional; when any is given, the values must be exactly the rows'
-families, or the census is UNKNOWN, naming each one missing or extra, before it reads or removes
-anything.
+families, or the census is UNKNOWN, naming each one missing or extra, before it reads anything.
+
+The census changes nothing and deletes nothing on the hub but its own barrier key: a stream or a
+consumer that nobody declares can hold a reader's only position or the only copy of a message.
+
+| It finds | It prints | Who acts, and when |
+|---|---|---|
+| An undeclared stream older than the hold | `LEFT`, with its creation time, its subjects and what it holds. No failure | Its owner declares it, or an administrator deletes it by hand once the hold is over, after a reading that shows that nobody uses it |
+| An undeclared stream made since the hold began | A failure: a program that the hold should have stopped still makes streams | The operator finds and stops that program. Then the stream's owner declares it, or an administrator deletes it by hand |
+| A declared stream with a source, a mirror, a republish or a subject transform that its declaration does not have | A failure, naming the setting. The census sends no update | The operator takes the setting out by hand |
+| A declared stream that is sealed, or that allows message schedules or a per-message TTL that its declaration does not | A failure: nats-server cannot turn the setting off | The operator restores the stream from its backup under the hold |
+| A consumer that is undeclared, or whose configuration differs from its declaration | `LEFT`, with its configuration, its position and its owner. No failure | Its owner puts it right. Where no owner is known, an administrator deletes it only once the declaration names it as retired and nobody uses it |
+
+The hub writes a stream's creation time by its own clock, and the hold's time is another machine's.
+So a stream counts as older only when it was made more than 5 minutes before the hold's row was
+signed `held`, and the hub's clock reads no more than 5 minutes behind the operator's. In any doubt
+the census fails and says why. A stream in doubt stays in doubt for that hold.
+
+A failed census writes a stop, so `hold release` waits for a census that passes. Put right what the
+failure names and run the census again with `--hold`, or end the hold with `hold abort`, which the
+stop admits.
 
 The census's three readers (the recorded session consumers, the recorded fresh names and the daemon
 stores' stream-id writer) are `envoy-infra consumer-names`', which this build does not carry:
@@ -380,8 +399,6 @@ stores' stream-id writer) are `envoy-infra consumer-names`', which this build do
 every `streams census` ends UNKNOWN (exit 2), naming the reader it lacks, before it sets or takes a
 hold, and a hub-restore abort with daemon stores to reconcile ends UNKNOWN (see "Abort"). Both stay
 UNKNOWN until a build sets those readers.
-In a build that sets them, the census deletes every stream that the build does not keep.
-It keeps those of `streamset.Declared`, `KV_envoy_session_consumers` and `KV_legion_tasks`: compare the hub's list of streams with those before `hold set`.
 
 ## Abort
 

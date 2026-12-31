@@ -62,7 +62,7 @@ type Stream struct {
 	// barrier and most of the topology table's stores.
 	Protected bool
 	// Transient is the writer hold's barrier (natsgrant.HoldBarrierStream), which the hold makes and
-	// removes: the census keeps it while it stands, and nothing else makes it or misses it.
+	// removes: the census takes it as declared while it stands, and nothing else makes it or misses it.
 	Transient bool
 	// Copied is a bucket a listener keeps a watcher-fed copy of (bus.CopiedBuckets). Only the
 	// operator's `envoy-infra buckets` makes one, inside its own held workflows: a write one of
@@ -132,9 +132,8 @@ func Find(streams []Stream, name string) (Stream, bool) {
 // records, each one whose STREAM.INFO the prepare grant holds (natsgrant.Operator). The names come
 // from internal/bus, never from the grant, so a grant that loses one of them leaves the preflight
 // UNKNOWN on it rather than blind to it. The preflight refuses one that the server writes with no
-// client, so the census (envoy-infra streams census) updates none of them back; a declared stream
-// outside them that the server writes, the census updates back to the build's configuration. Each
-// call returns a fresh slice.
+// client, and the census (envoy-infra streams census) fails on any declared stream that the server
+// writes by a setting its declaration does not have. Each call returns a fresh slice.
 func HoldStreams() []string {
 	names := []string{bus.Stream, "KV_" + bus.SessionConsumersBucket}
 	for _, bucket := range bus.CopiedBuckets() {
@@ -283,8 +282,7 @@ func (w ServerWrite) String() string {
 // ServerWrites names each setting of info's configuration through which the server writes with no
 // client, in this order: sources, mirror, republish, subject_transform and allow_msg_schedules. It
 // is the one reading of them: the writer hold's preflight, census and postcheck refuse a protected
-// stream by it, the census updates a declared stream back without them, and Drift names each as a
-// difference.
+// stream by it, the census fails on a declared stream by it, and Drift names each as a difference.
 func ServerWrites(info Info) []ServerWrite {
 	config := info.Config
 	var writes []ServerWrite

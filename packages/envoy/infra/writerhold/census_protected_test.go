@@ -35,9 +35,8 @@ func streamConfigOf(t *testing.T, nc *nats.Conn, stream string) map[string]json.
 // edit KV_envoy_interests --no-republish --force` and that listener's token. What that command
 // sends, as the same listener (STREAM.INFO, then STREAM.UPDATE of the configuration it read without
 // the republish), removes it, and the rerun `hold set --hold` is admitted. In that hold `streams
-// census`, through StreamsCommand, updates ENVOY_MEASURE, a declared stream the preflight does not
-// read, back to the build's configuration without its republish, and changes no stream the
-// preflight reads.
+// census`, through StreamsCommand, fails naming the republish of ENVOY_MEASURE, a declared stream the
+// preflight does not read, and leaves it there.
 func TestHoldSetNamesHowToRemoveAProtectedStreamsRepublish(t *testing.T) {
 	t.Parallel()
 	h := newHeldStackWith(t, holdtest.Options{StreamsNotOperatorMade: true})
@@ -83,6 +82,10 @@ func TestHoldSetNamesHowToRemoveAProtectedStreamsRepublish(t *testing.T) {
 	require.NoError(t, err)
 	code, stdout, _ := h.streamsRunWith(stub, noStores, "census", "--hold", id, "--family", "session")
 	require.Equal(t, 1, code, "the census that found %s's republish", streamset.MeasureStream)
-	require.Contains(t, stdout, "CHANGED "+streamset.MeasureStream+": updated back to the build's configuration, without republish")
-	require.NotContains(t, stdout, "CHANGED "+interests, "the census changed a protected stream")
+	require.Contains(t, stdout, streamset.MeasureStream+`: republish "envoy-measure.k -> plant.measure", which its declaration does not have`)
+	require.NotContains(t, stdout, "CHANGED ")
+	operator, err := h.s.ConnectOperator(ctx)
+	require.NoError(t, err)
+	defer operator.Close()
+	require.Contains(t, streamConfigOf(t, operator, streamset.MeasureStream), "republish", "the census took the republish out")
 }

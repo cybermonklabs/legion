@@ -402,12 +402,12 @@ func TestHoldReleaseAfterAStreamsCensus(t *testing.T) {
 }
 
 // The census reads the recorded fresh consumer names (CensusReaders.FreshNames; envoy-infra
-// consumer-names' reader, which this build does not carry) before it removes anything, and
+// consumer-names' reader, which this build does not carry) before it reports anything, and
 // passes them to streams.Census as RecordedFreshNames. It gives the reader its --family values,
 // --dispatch-database-file and each --daemon-database entry. With no reader, or a reader that
 // cannot read a store, the census is UNKNOWN (exit 2) and writes no done entry. The control is the
-// same census with a reader, which is done. That an unrecorded fresh-form consumer is removed and a
-// recorded one kept is streams.Census's own rule, which its package's tests show.
+// same census with a reader, which is done. That an unrecorded fresh-form consumer is named and a
+// recorded one is not is streams.Census's own rule, which its package's tests show.
 func TestHoldTheCensusReadsTheRecordedFreshNames(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -468,12 +468,31 @@ func TestHoldTheCensusReadsTheRecordedFreshNames(t *testing.T) {
 	require.Contains(t, h.journalCommands(id), CommandStreamsCensus+" done")
 }
 
+// The census judges a stream's age against the row under which hold set is done, whatever later entry
+// a later signing carries, and a journal with no such row leaves it UNKNOWN.
+func TestTheCensusTakesTheHoldsBeginFromItsSetEntry(t *testing.T) {
+	began := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	set := holdrecord.Operation{Command: holdrecord.CommandSet, State: holdrecord.StateDone, Row: &holdrecord.RowRef{Gen: 2, SignedAt: began}}
+	prove := holdrecord.Operation{Command: holdrecord.CommandProve, State: holdrecord.StateDone, Row: &holdrecord.RowRef{Gen: 3, SignedAt: began.Add(time.Hour)}}
+	since, err := heldSince(holdrecord.Done{Ops: []holdrecord.Operation{set, prove}})
+	require.NoError(t, err)
+	require.Equal(t, began, since)
+
+	intent, rowless := set, set
+	intent.State, rowless.Row = holdrecord.StateIntent, nil
+	for _, ops := range [][]holdrecord.Operation{{prove}, {intent}, {rowless}} {
+		_, err := heldSince(holdrecord.Done{Ops: ops})
+		var unknown *Unknown
+		require.ErrorAs(t, err, &unknown, "a journal of %v", ops)
+	}
+}
+
 // A streams run's changes reach the postcheck for the hold's protected streams alone
 // (streamset.HoldStreams): a made protected stream is recreated, and the made ENVOY_MEASURE, the one
 // declared stream the hold does not protect (streamset.MeasureStream), and the made Legion task
 // bucket (legiontasks.Bucket), a declared bucket outside the hold's list, are left out. The
 // postcheck compares only what step 1 read, so a change it is handed to either stops every update
-// that makes it UNKNOWN. A raised stream and a consumer's removal are not a stream's make.
+// that makes it UNKNOWN. A raised stream is not a made one.
 func TestHoldTheMeasureStreamIsNotPostchecked(t *testing.T) {
 	roles := kvStreamPrefix + bus.RoleClaimBucket
 	changes := streamChanges(streams.Report{Changes: []streams.Finding{
@@ -481,7 +500,6 @@ func TestHoldTheMeasureStreamIsNotPostchecked(t *testing.T) {
 		{Stream: kvStreamPrefix + legiontasks.Bucket, What: streams.Made},
 		{Stream: roles, What: streams.Made},
 		{Stream: bus.Stream, What: "raised"},
-		{Stream: bus.Stream, Consumer: "old", What: "removed"},
 	}})
 	require.Equal(t, map[string]Change{roles: {Kind: ChangeRecreated}}, changes)
 }

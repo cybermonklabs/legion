@@ -454,3 +454,42 @@ func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {
 		require.False(t, natsserver.SubjectMatchesFilter("notifications.legion.wake", deny), "%s", deny)
 	}
 }
+
+// ProtectedConsumerOwner names who puts each protected consumer right, reading a daemon's or a
+// reader's project and a listener's machine from the name, and names no one for any other.
+func TestProtectedConsumerOwnerNamesWhoPutsEachNameRight(t *testing.T) {
+	for _, name := range protectedTestNames() {
+		var want string
+		switch name.family {
+		case "dispatch", "dispatch-reader", "dispatch-ci":
+			want = "Dispatch, at its start"
+		case "provisioned":
+			want = "the topology Job, by its next run"
+		case "ci-repairs":
+			want = "the webhook listener, at its start"
+		case "clickhouse":
+			want = "the session listener that makes it"
+		case "ossv-find":
+			want = "OSS Verify's job, at its start"
+		case "catchup":
+			want = "catch-up, by its recovery procedure and never by a delete, since its position matters"
+		case "retention":
+			want = "the session listener, at its start"
+		case "listener":
+			want = "the listener of machine " + strings.TrimSuffix(strings.TrimPrefix(name.name, "listener-"), "%2") + ", at its start"
+		case "daemon":
+			want = "the Legion daemon of project " + name.key + ", at its start"
+		case "proof-frontier":
+			want = "the proof-frontier reader of project " + name.key + ", at its start"
+		}
+		stream := name.stream
+		if stream == "" {
+			stream = bus.Stream
+		}
+		require.Equal(t, want, natsgrant.ProtectedConsumerOwner(stream, name.name), "%s on %s", name.name, stream)
+	}
+	for _, name := range []string{"stray", "s-ses_a", "listener-", "legion-go-infra-dispatch", "proof-frontier-dispatch-infra"} {
+		require.Empty(t, natsgrant.ProtectedConsumerOwner(bus.Stream, name), name)
+	}
+	require.Empty(t, natsgrant.ProtectedConsumerOwner("ENVOY_MEASURE", "delivery-events"))
+}

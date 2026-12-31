@@ -8,13 +8,9 @@ body: |-
   copied bucket and names `envoy-infra buckets create`, which alone makes one. Where the hub's
   programs start with `ENVOY_STREAMS_OPERATOR_MADE=1`, it makes each missing store but a copied
   bucket, whichever step a program's error names.
-  `envoy-infra streams census` removes every undeclared stream and consumer the held operator may
-  delete. At a protected consumer it does not declare it fails, naming it, and leaves it. It takes
-  every listing it relies on inside the hold's meta barrier. It updates each declared
-  stream that `hold set`'s preflight does not read, `ENVOY_MEASURE` and most other stores of the
-  topology table, back to the build's configuration when the server writes it with no client. It
-  updates none the preflight
-  reads: `hold set` refuses one before any held command runs.
+  `envoy-infra streams census` reports each stream and consumer that the build does not declare or
+  that differs from its declaration, and changes and deletes nothing. It takes every listing it
+  relies on inside the hold's meta barrier.
   In this release every `streams census` ends UNKNOWN (exit 2), before it sets a hold, and a
   hub-restore `hold abort` with daemon stores to reconcile ends UNKNOWN too: the census's readers of
   the recorded session consumers and fresh names, and the daemon stores' stream-id writer, are

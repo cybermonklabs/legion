@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -38,7 +39,7 @@ const (
 type RecordedSessionConsumers func(ctx context.Context, nc *nats.Conn) ([]streams.ConsumerShape, error)
 
 // ErrNoRecordReader is a census run with no reader of the recorded session consumers: it cannot
-// tell a session's consumer from a planted one, so it is UNKNOWN rather than remove either.
+// tell a session's consumer from a planted one, so it is UNKNOWN rather than report either.
 var ErrNoRecordReader = errors.New("this build passes the census no reader of the recorded session consumers")
 
 const streamsUsage = `usage: envoy-infra streams update [--hold ID] --reason R [settings] <the hold's flags>
@@ -49,24 +50,33 @@ const streamsUsage = `usage: envoy-infra streams update [--hold ID] --reason R [
 
 The writer hold's two stream commands. update makes each missing protected stream with the build's
 configuration and raises each by a start's own rules, inside a streams-update hold; census, once
-every cutover row's family is done, removes each stream and consumer the declared set does not
-name, inside a streams-census, cutover or hub-restore hold. With no --hold each prepares and sets a
+every cutover row's family is done, reports each stream and consumer that the declared set does not
+name or that differs from it, and changes and deletes nothing, inside a streams-census, cutover or
+hub-restore hold. With no --hold each prepares and sets a
 hold of its own workflow (streams-update, streams-census), as hold set does; with --hold it runs in
 that hold, setting it first when its hold set is not done. The hold stays set: envoy-infra hold
 release --hold ID --reason R --nats URL... ends it.
 
+The census prints LEFT, and passes over, each undeclared stream older than the hold and each
+consumer that is undeclared or differs from its declaration, with who puts it right. It fails on an
+undeclared stream made since the hold began, since a program that the hold should have stopped still
+makes streams, and on a declared stream that the server writes by a setting that its declaration
+does not have. A stream made less than 5 minutes before the hold counts as made since, because the
+hub's clock and the hold's can differ. After a failure, put right what it names and run the census
+again with --hold, or end the hold with envoy-infra hold abort.
+
 The census's families are every family of the broker's cutover rows. The broker takes a row of the
 family session alone; a dispatch or daemon/<P> row is one that an older broker stored. --family is
 optional: when any is given, the values must be exactly the rows' families, or the census is
-UNKNOWN, naming each one missing or extra, before it reads or removes anything.
+UNKNOWN, naming each one missing or extra, before it reads anything.
 
 The census reads each --daemon-database store only at the address one source names: its daemon's
 Deployment in namespace legion (its envoy-infra.consumer-names/project, store-database and
 store-instance annotations), or, for a project retired after the cutover, which has none, its entry
 of ConfigMap envoy-operator/envoy-operator-retired-stores (keys <project>.database and
 <project>.instance). The file's URL must name that database and its second line that instance. A
-store whose database does not exist there is gone: the census prints it GONE, removes none of that
-daemon's consumers and prints each LEFT. A store it cannot match or read leaves it UNKNOWN.
+store whose database does not exist there is gone: the census prints it GONE, and prints each of that
+daemon's consumers LEFT. A store it cannot match or read leaves it UNKNOWN.
 
 settings: --replicas (ENVOY_NATS_REPLICAS), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
           --session-max-age (ENVOY_SESSION_MAX_AGE),
@@ -299,18 +309,17 @@ type FreshNamesRead struct {
 	// RecordedFreshNames).
 	Names map[string][]string
 	// Gone are the consumer names of each daemon whose store is gone, each to why (the gone map
-	// CensusInput.RecordedFreshNames returns): the census keeps each of their consumers and names it.
+	// CensusInput.RecordedFreshNames returns): the census names each of their consumers with it.
 	Gone map[string]string
 }
 
 // ErrNoFreshNamesReader is a census run with no reader of the recorded fresh names: every consumer
-// in a fresh form would read as a crashed create's orphan and be removed, so the census is UNKNOWN
-// and removes nothing.
+// in a fresh form would read as a crashed create's orphan, so the census is UNKNOWN.
 var ErrNoFreshNamesReader = errors.New("this build passes the census no reader of the recorded fresh consumer names")
 
 // CensusReaders are the census's readers and writer: the recorded session consumers, the recorded
 // fresh names, and the writer of the daemon stores' stream ids. A census with any of the three nil
-// is UNKNOWN (exit 2) and removes nothing. They are envoy-infra consumer-names', whose package
+// is UNKNOWN (exit 2). They are envoy-infra consumer-names', whose package
 // imports this one, so only cmd/envoy-infra can set them, as Deps.Readers on the Deps RealDeps
 // gives. This build does not carry that package, and cmd/envoy-infra sets none: so every `streams
 // census` is UNKNOWN before it sets or takes a hold (censusReady), and a hub-restore abort with
@@ -446,8 +455,7 @@ type heldWord struct {
 	reads []string
 }
 
-// phase is the hold row's phase now, which streams.Update and streams.Census check before they
-// change anything.
+// phase is the hold row's phase now, which streams.Update and streams.Census check first.
 func (w *heldWord) phase(ctx context.Context) (natsgrant.OperatorPhase, error) {
 	row, err := w.records.Row(ctx)
 	return row.Phase, err
@@ -508,17 +516,17 @@ func (w *heldWord) census() HeldCommand {
 			return nil, nil, err
 		}
 		// The families are the cutover rows', checked against any --family value again inside
-		// the hold, before anything is read or removed.
+		// the hold, before anything is read.
 		families, err := censusFamilies(ctx, w.records, w.o.families)
 		if err != nil {
 			return nil, nil, err
 		}
 		// The fresh names are read by streams.Census itself, after its phase and convert checks
 		// and its barrier on the selection bucket, so a record written before the barrier is
-		// read: with a reader that cannot read a store, the census is UNKNOWN and removes
-		// nothing. The daemons' Deployments and the retired projects' entries, which both
-		// readers of the daemon stores check each store's address against, are read with the
-		// hold's own Kubernetes client (Operator.Kube).
+		// read: with a reader that cannot read a store, the census is UNKNOWN. The daemons'
+		// Deployments and the retired projects' entries, which both readers of the daemon stores
+		// check each store's address against, are read with the hold's own Kubernetes client
+		// (Operator.Kube).
 		deployments := w.op.daemonDeployments()
 		// The census's listings run inside the hold's meta barrier on the declared servers, the
 		// Host's as they stand now (the StatefulSet's pods), on the census's own connection: it
@@ -535,6 +543,14 @@ func (w *heldWord) census() HeldCommand {
 			declared[index] = DeclaredServer{Pod: pod}
 		}
 		metaBarrier := w.op.metaBarrier(declared, holdID)
+		journal, _, err := w.records.Journal(ctx, holdID)
+		if err != nil {
+			return nil, nil, err
+		}
+		since, err := heldSince(journal)
+		if err != nil {
+			return nil, nil, err
+		}
 		barriers := map[string]uint64{}
 		barrierReplaced := map[string]uint64{}
 		r, err := streams.Census(ctx, nc, streams.CensusInput{
@@ -571,6 +587,7 @@ func (w *heldWord) census() HeldCommand {
 				}
 				return holdrecord.Barrier(ctx, js, bucket, holdID)
 			},
+			HeldSince: since,
 			MetaBarrier: func(ctx context.Context, listing func(context.Context) error) error {
 				return metaBarrier.Run(ctx, nc, listing)
 			},
@@ -623,11 +640,20 @@ func (w *heldWord) census() HeldCommand {
 	return c
 }
 
+// heldSince is when journal's hold began: the signing time of the held row under which its hold set is
+// done. The row as it stands now can be signed later, by a restore.
+func heldSince(journal holdrecord.Done) (time.Time, error) {
+	set, ok := journal.Latest(holdrecord.CommandSet, holdrecord.StateDone)
+	if !ok || set.Row == nil {
+		return time.Time{}, unknownf(StepCensus, nil, "the hold's journal names no held row under which %s is done, so no stream's age against the hold can be judged", holdrecord.CommandSet)
+	}
+	return set.Row.SignedAt, nil
+}
+
 // leftBy is err, a streams run's failure after its intent, as the stop's record of what the run
-// left: a *Left naming each change the report made (a stream made or raised, a consumer or stream
-// removed), this hold's barrier key in each bucket of barriers, which the census put and nothing it
-// does deletes (a stop names every change its command's runs made and did not undo), and each
-// change a *Left err carries (a daemon store's stream id rewritten before the census stopped,
+// left: a *Left naming each change the report made (a stream made or raised), this hold's barrier
+// key in each bucket of barriers, which the census put and nothing it does deletes (a stop names
+// every change its command's runs made and did not undo), and each change a *Left err carries (a daemon store's stream id rewritten before the census stopped,
 // reconcileStreamIDs) when there is any, else err itself, which RunHeld records as
 // holdrecord.LeftUnchanged, or as an UNKNOWN's account (unknownLeft).
 func leftBy(r streams.Report, holdID string, barriers map[string]uint64, err error) error {
@@ -819,8 +845,8 @@ func daemonFamilies(rows []holdrecord.CutoverRow) []string {
 // state; the census's convert check then refuses one whose row is not done. The --family values are
 // optional: given, they are a check of the operator's intent against those rows, and when the two
 // sets differ the census is UNKNOWN, naming each family a row holds that the values leave out and
-// each value no row holds, before it reads or removes anything. So it never removes a consumer of a
-// family whose fresh names it did not read, nor reconciles fewer daemon stores than the rows name.
+// each value no row holds, before it reads anything. So it never reports a consumer of a family whose
+// fresh names it did not read, nor reconciles fewer daemon stores than the rows name.
 func censusFamilies(ctx context.Context, records *holdrecord.Client, given []string) ([]string, error) {
 	rows, err := records.Cutovers(ctx)
 	if err != nil {
@@ -901,17 +927,17 @@ func streamsRefusal(r streams.Report, err error) error {
 }
 
 // streamChanges is what a streams run did to each protected stream, for the postcheck: a stream it
-// made is recreated, with no write of its own; one it raised or put back is kept. A stream outside
-// streamset.HoldStreams that update makes or changes, or that the census updates back, is not the
-// postcheck's, since step 1 reads only those: ENVOY_MEASURE (streamset.MeasureStream), which the
-// hold does not protect, and each other stream of the topology table outside that list. Under a
+// made is recreated, with no write of its own; one it raised is kept. A stream outside
+// streamset.HoldStreams that update makes or changes is not the postcheck's, since step 1 reads only
+// those: ENVOY_MEASURE (streamset.MeasureStream), which the hold does not protect, and each other
+// stream of the topology table outside that list. Under a
 // hold only the operator writes, and those changes alter a stream's configuration and store no
 // message, so none of them holds an application write the hold must account for.
 func streamChanges(r streams.Report) map[string]Change {
 	protected := streamset.HoldStreams()
 	changes := map[string]Change{}
 	for _, f := range r.Changes {
-		if f.Consumer == "" && f.What == streams.Made && slices.Contains(protected, f.Stream) {
+		if f.What == streams.Made && slices.Contains(protected, f.Stream) {
 			changes[f.Stream] = Change{Kind: ChangeRecreated}
 		}
 	}
@@ -921,8 +947,7 @@ func streamChanges(r streams.Report) map[string]Change {
 // daemonShapes reads each --daemon-consumer, <name>=<filter>[,<filter>...], as a Legion daemon's
 // pull consumer of the notification stream, acknowledged one message at a time. An empty filter,
 // between, before or after the commas, is refused: no daemon's consumer holds one, so as a filter
-// of the declared shape it would make the daemon's own consumer read as undeclared, which the
-// census deletes.
+// of the declared shape it would make the census report the daemon's own consumer as different.
 func daemonShapes(entries []string) ([]streams.ConsumerShape, error) {
 	var shapes []streams.ConsumerShape
 	for _, entry := range entries {

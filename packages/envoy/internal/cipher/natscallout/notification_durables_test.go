@@ -19,8 +19,8 @@ import (
 // wildcard or as natsgrant.NotificationDurables lists it, by its name or its family's prefix:
 // each kind with a grant at the hub, under every operator phase, read from the grants themselves
 // (admittedServiceGrants), and the grants no kind reaches, the hosts' and a session's. The writer
-// hold's census keeps a consumer of each listed durable (packages/envoy/infra/streams), so a kind a
-// merge adds whose grant reads another durable fails here, before a hold deletes that durable.
+// hold's census declares a consumer of each listed durable (packages/envoy/infra/streams), so a kind
+// whose grant reads another durable fails here, before a census names that durable as undeclared.
 func TestEveryNotificationDurableAGrantNamesIsListed(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
@@ -51,7 +51,7 @@ func TestEveryNotificationDurableAGrantNamesIsListed(t *testing.T) {
 		for _, grant := range admitted {
 			for _, durable := range notificationDurables(grant.Publish) {
 				named[durable] = true
-				require.True(t, listed(durable), "the %s grant names the notification stream's durable %q, which natsgrant.NotificationDurables does not list, so a hold's census deletes it", name, durable)
+				require.True(t, listed(durable), "the %s grant names the notification stream's durable %q, which natsgrant.NotificationDurables does not list, so a hold's census names it as undeclared", name, durable)
 			}
 		}
 	}

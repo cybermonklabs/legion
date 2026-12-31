@@ -292,7 +292,7 @@ func recordedNames(shapes []streams.ConsumerShape) []string {
 // queues behind the held apply; (4) the census has sent its barrier and has not read the bucket;
 // (5) the hold is released; (6) the census ends clean, and the consumer survives. Control, run
 // first: a census that takes no barrier, run between (2) and (5), reads the bucket while the apply
-// is held, misses the record and removes the recorded consumer, naming it. It fails when the census
+// is held, misses the record and names the recorded consumer as undeclared. It fails when the census
 // reads the records before its barrier on their bucket is acknowledged, or takes none.
 func TestForcedOrderCensusBarrier(t *testing.T) {
 	f := startForcedCensus(t)
@@ -306,8 +306,7 @@ func TestForcedOrderCensusBarrier(t *testing.T) {
 		controlConsumer, recorded, report.Lines())
 	stillHeld(t, written, "control")
 	require.NotContains(t, recorded, controlConsumer, "control: the census with no barrier read the record whose apply the leader held")
-	requireFinding(t, report.Failures, bus.Stream, controlConsumer, "matches no declared consumer")
-	require.NotContains(t, f.consumers(), controlConsumer, "control: the census with no barrier kept the recorded consumer")
+	requireFinding(t, report.Left, bus.Stream, controlConsumer, "matches no declared consumer")
 	hold.Release()
 	acknowledged(t, written, "control: the record's write")
 
@@ -329,8 +328,7 @@ func TestForcedOrderCensusBarrier(t *testing.T) {
 	report, recorded = run.ended(t, "the census behind its barrier")
 	t.Logf("the census behind its barrier read %v and reported %v", recorded, report.Lines())
 	require.Contains(t, recorded, sessionConsumer, "the census's read after its barrier missed the record")
-	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
-	require.Contains(t, f.consumers(), sessionConsumer, "the census removed the recorded consumer")
+	require.Equal(t, []string{"CLEAN"}, report.Lines(), "the census named the recorded consumer")
 	acknowledged(t, written, "the record's write")
 }
 

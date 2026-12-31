@@ -14,7 +14,7 @@ import (
 
 // The census's reader of the recorded fresh names runs after the census's checks and its barrier on
 // the selection bucket (streams.Census calls it, CensusInput.RecordedFreshNames), so a record
-// written before the barrier is read and its consumer is not removed as unrecorded. The reader here
+// written before the barrier is read and its consumer is not named as unrecorded. The reader here
 // reads the barrier's own record, $KV.envoy_session_consumers.hold.barrier, on the
 // census's connection when it is called: present, so the barrier came first. A census refused at
 // its convert check calls the reader not at all. The control is a census that reads the fresh

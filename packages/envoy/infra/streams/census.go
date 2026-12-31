@@ -7,29 +7,27 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/streamset"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
 // recordsStream is the stream of the bucket that records each listener session consumer's name
 // and shape (bus.SessionConsumersBucket), which the census reads, after its barrier on the bucket,
-// for the session consumers it keeps. The census keeps the stream: it is the hold's own, made by
-// the writer hold's create-bucket step, and not of the declared set the build configures.
+// for the declared session consumers. The census takes the stream as declared: it is the hold's own,
+// made by the writer hold's create-bucket step, and not of the declared set the build configures.
 const recordsStream = "KV_" + bus.SessionConsumersBucket
 
-// retainedTaskStream is a physical stream retained after its active declaration retires. This
-// prevents only undeclared-stream deletion: the census still checks settings the server cannot
-// turn off, removes server writes it can turn off and reconciles consumers. Retention neither
-// creates the stream nor adds it to streams update's declared set.
-const retainedTaskStream = "KV_" + legiontasks.Bucket
+const clockMargin = signedrecord.SignedAtSkew
 
 // CutoverDone is a family's cutover row's state once the writer hold's convert has moved it.
 const CutoverDone = "done"
@@ -134,7 +132,7 @@ type ConsumerSet struct {
 // daemons'; and on each declared bucket, its watchers' ordered consumers, delivering under _INBOX
 // or any listener machine's edge prefix. A push consumer under any of the CI intake, CI repairs,
 // merge bot runner, OSS Verify, consumer drill, ClickHouse, retention or proof-frontier names takes no shape:
-// a deliver subject is its creator's choosing, so the census takes it for undeclared (Census).
+// a deliver subject is its creator's choosing, so the census names it as different (Census).
 func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	edges := make([]string, len(set.ListenerMachineIDs))
 	for index, machineID := range set.ListenerMachineIDs {
@@ -227,12 +225,15 @@ type CensusInput struct {
 	// Barrier takes the hold's bucket barrier on bucket (holdrecord.Barrier with this hold's id),
 	// so a record committed before it whose apply the leader still holds is read.
 	Barrier func(ctx context.Context, bucket string) error
-	// MetaBarrier runs listing, the census's listing of every stream and of each kept stream's
+	// HeldSince is when the hold began: the signing time of the held row under which the hold's journal
+	// records hold set as done. An undeclared stream made since then is a failure.
+	HeldSince time.Time
+	// MetaBarrier runs listing, the census's listing of every stream and of each declared stream's
 	// consumers, inside the hold's meta barrier on the census's connection (writerhold's
 	// MetaBarrier.Run with this hold's id): it answers nil only when one meta leader answered the
 	// barrier and the listing, every declared server's /raftz?group=_meta_ answering the same term
 	// and leader before the barrier and after the listing, and it returns listing's own error as
-	// listing returned it. The census decides and changes nothing until it answers nil, and a census
+	// listing returned it. The census decides nothing until it answers nil, and a census
 	// given none is UNKNOWN: a meta leader that has not applied its log can list a stream or a
 	// consumer short.
 	MetaBarrier func(ctx context.Context, listing func(context.Context) error) error
@@ -247,59 +248,58 @@ type CensusInput struct {
 	// names the selection records name, family to names: each name in its fresh form,
 	// <base>~<nuid>, as a convert or a create gives it, for the listeners' durables, Dispatch's two
 	// durables and each daemon's, current and retiring. Under a hold no creator runs, so a consumer
-	// in a fresh form no family's list names is a crashed create's orphan, and the census removes
-	// it, naming it. It is a plain set per family, which the writer hold reads from the
+	// in a fresh form no family's list names is a crashed create's orphan, and the census names it
+	// so. It is a plain set per family, which the writer hold reads from the
 	// consumer-names records; the census reads their union, since every family's fresh names begin
 	// with that family's own base names. With them it reads the gone names: the base names of the
 	// notification stream's consumers whose family's store is gone (its database no longer
 	// exists), each to why. A consumer of the stream named one of them, or in its fresh form
-	// <name>~<nuid>, is left as it is and named (Report.Left), whatever its configuration: the
-	// records that alone tell an orphan from a selected name are gone with the store, which is no
-	// evidence to delete anything, so the census removes none of them.
+	// <name>~<nuid>, is named with that reason, whatever its configuration: the records that alone
+	// tell an orphan from a selected name are gone with the store.
 	RecordedFreshNames func(ctx context.Context) (fresh map[string][]string, gone map[string]string, err error)
 }
 
 // ErrNotConverted is a census asked for before every family's cutover row is done.
 var ErrNotConverted = errors.New("the census runs only after convert")
 
-// Census lists every stream of the account on conn and every consumer of each stream it keeps, and
-// removes what the declared set does not name, except retainedTaskStream: a stream outside it,
-// removed with STREAM.DELETE; a consumer whose name matches no shape, or whose configuration
-// differs from its shape's, removed with CONSUMER.DELETE. The auth service denies the held operator
-// that delete on a protected consumer (natsgrant.ProtectedConsumers.Deny) but for dispatch-ci and the
-// retention generations before the build's: there the census fails naming the consumer, stops and
-// leaves it. Retention exempts only stream deletion:
-// the same setting checks, repairs and consumer reconciliation still apply. A declared or retained
-// stream that the server writes with no client
-// (streamset.ServerWrites: a source, a mirror, a republish or a subject transform) it fails naming
-// the setting, and one that the hold's preflight does not read (each declared stream outside
-// streamset.HoldStreams) it updates back to the build's configuration with
-// STREAM.UPDATE, never deleted. One the preflight reads it updates nowhere: the preflight refuses
-// such a stream before any held command runs (the writer hold's ReadProtectedStreams), naming how
-// to remove the setting before the hold, so under a hold the census never meets one. A declared or
-// retained stream that is sealed, or allows message schedules or a per-message TTL its declaration
-// does not (the notification stream's under in.Settings.NotificationsAllowMsgTTL alone), settings
-// nats-server cannot turn off, fails the census naming the setting, and it stops: the hold's
-// window restores that stream from its backup. Every listing it relies on runs inside
-// in.MetaBarrier, and the census decides and changes nothing until that barrier and its listings
-// were answered by one meta leader; a listing is complete only when STREAM.LIST's own total equals
-// the streams it returned,
-// its missing list is empty and STREAM.NAMES agrees (ListStreams), and each kept stream's
-// CONSUMER.LIST is whole (ListConsumers); otherwise the census is UNKNOWN and changes nothing. A
-// consumer in a shape's fresh form, <base>~<nuid>, is kept only when in.RecordedFreshNames names
-// it: under a hold no creator runs, so an unrecorded one is a crashed create's orphan, removed and
-// named. A consumer of a family whose store is gone (the gone names in.RecordedFreshNames reads) is
-// left as it is and named, neither a change nor a failure. The census writes, so it runs only as
-// the operator inside a hold (held; check is the read-only word), only once every family is
-// converted, and reads the recorded session consumers and fresh names only after its barrier on
-// their bucket.
+// Census lists every stream of the account on conn and every consumer of each declared one, and
+// reports what differs from the declared set. It changes nothing and deletes nothing: it sends no
+// stream update, no stream delete and no consumer delete.
+//
+// It names in Report.Left, neither a change nor a failure:
+//   - an undeclared stream older than the hold, with its creation time, its subjects and what it
+//     holds: its owner declares it, or an administrator deletes it by hand once the hold is over;
+//   - a consumer whose name matches no shape, or whose configuration differs from its shape's, with
+//     the consumer's info as the hub answered it and its owner, who puts it right. A consumer in a
+//     shape's fresh form, <base>~<nuid>, matches it only when in.RecordedFreshNames names it: under
+//     a hold no creator runs, so an unrecorded one is a crashed create's orphan.
+//
+// It fails, naming each:
+//   - an undeclared stream made since the hold began (in.HeldSince): a program that the hold should
+//     have stopped still makes streams. The hub writes a stream's creation time by its own clock and
+//     the hold's time is another machine's, so a stream counts as older only when it was made more
+//     than signedrecord.SignedAtSkew before the hold, the most by which the broker lets a hold row's
+//     time stand off its own clock, and the hub's clock does not read further than that behind this
+//     machine's. In any doubt the census fails and says why;
+//   - a declared stream that the server writes with no client (streamset.ServerWrites: a source, a
+//     mirror, a republish or a subject transform) by a setting its declaration does not have;
+//   - a declared stream that is sealed, or allows message schedules or a per-message TTL its
+//     declaration does not (the notification stream's under in.Settings.NotificationsAllowMsgTTL
+//     alone), settings nats-server cannot turn off: the hold's window restores that stream from its
+//     backup.
+//
+// Every listing it relies on runs inside in.MetaBarrier, and the census decides nothing until that
+// barrier and its listings were answered by one meta leader; a listing is complete only when
+// STREAM.LIST's own total equals the streams it returned, its missing list is empty and STREAM.NAMES
+// agrees (ListStreams), and each declared stream's CONSUMER.LIST is whole (ListConsumers); otherwise
+// the census is UNKNOWN. It runs only as the operator inside a hold (held; check is the word for any
+// other time), only once every family is converted, and reads the recorded session consumers and
+// fresh names only after its barrier on their bucket.
 func Census(ctx context.Context, conn Requester, in CensusInput) (Report, error) {
 	return census(ctx, conn, in, streamset.Declared(in.Settings))
 }
 
-// census uses the active declarations supplied by Census. Keeping them as an argument also lets
-// the real-server regression exercise a later build whose active set no longer names a retained
-// stream, without changing the declarations of concurrent calls.
+// census is Census against the declarations given, which a test can choose.
 func census(ctx context.Context, conn Requester, in CensusInput, declared []streamset.Stream) (Report, error) {
 	if err := requirePhase(ctx, "streams census", in.Phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
@@ -331,103 +331,133 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 			fresh[name] = true
 		}
 	}
-	held := streamset.HoldStreams()
 
 	var streams []streamset.Info
+	var listedAt time.Time
 	var consumers map[string][]*nats.ConsumerInfo
 	err = in.MetaBarrier(ctx, func(ctx context.Context) error {
 		listed, _, err := ListStreams(ctx, conn, nil)
 		if err != nil {
 			return err
 		}
+		at := time.Now()
 		listedConsumers := map[string][]*nats.ConsumerInfo{}
 		for _, info := range listed {
 			name := info.Config.Name
-			if _, ok := keptStream(declared, name); !ok {
+			if _, ok := declaredStream(declared, name); !ok {
 				continue
 			}
 			if listedConsumers[name], err = ListConsumers(ctx, conn, name); err != nil {
 				return err
 			}
 		}
-		streams, consumers = listed, listedConsumers
+		streams, listedAt, consumers = listed, at, listedConsumers
 		return nil
 	})
 	if err != nil {
 		return Report{Unknown: []string{"the listing inside the meta barrier: " + err.Error()}}, nil
 	}
 	var report Report
-	var kept []string
 	for _, info := range streams {
 		name := info.Config.Name
-		stream, ok := keptStream(declared, name)
+		stream, ok := declaredStream(declared, name)
 		if !ok {
-			if err := Request(ctx, conn, "$JS.API.STREAM.DELETE."+name, nil, nil); err != nil {
-				report.Failures = append(report.Failures, Finding{Stream: name, What: "undeclared, and its delete failed: " + err.Error()})
-				return report, nil
+			finding, older := undeclaredStream(info, in.HeldSince, listedAt)
+			if older {
+				report.Left = append(report.Left, finding)
+			} else {
+				report.Failures = append(report.Failures, finding)
 			}
-			report.Failures = append(report.Failures, Finding{Stream: name, What: "undeclared"})
-			report.Changes = append(report.Changes, Finding{Stream: name, What: "removed"})
 			continue
 		}
-		kept = append(kept, name)
+		for _, consumer := range consumers[name] {
+			why, ok := goneName(gone, name, consumer.Name)
+			if !ok {
+				why = shapeMismatch(shapes, fresh, name, consumer)
+			}
+			if why != "" {
+				report.Left = append(report.Left, Finding{Stream: name, Consumer: consumer.Name, What: why + "; " + consumerOwner(name, consumer.Name), Info: consumer})
+			}
+		}
 		if stream.Transient {
 			continue
 		}
 		if stop := unswitchable(stream, info); stop != "" {
-			report.Failures = append(report.Failures, Finding{Stream: name, What: stop + ", which nats-server cannot turn off: the census stops; restore the stream from its backup under the hold"})
-			return report, nil
-		}
-		writes := streamset.ServerWrites(info)
-		if len(writes) == 0 {
+			report.Failures = append(report.Failures, Finding{Stream: name, What: stop + ", which nats-server cannot turn off: restore the stream from its backup under the hold"})
 			continue
 		}
-		settings := make([]string, len(writes))
-		for index, write := range writes {
-			settings[index] = write.Setting
-		}
-		named := strings.Join(settings, ", ")
-		if slices.Contains(held, name) {
-			report.Failures = append(report.Failures, Finding{Stream: name, What: named + ": the census updates no stream the hold's preflight reads; `hold set`'s preflight refuses one, naming how to remove it before the hold"})
-			continue
-		}
-		restored := info.Config
-		restored.Sources, restored.Mirror, restored.RePublish, restored.SubjectTransform = nil, nil, nil, nil
-		report.Failures = append(report.Failures, Finding{Stream: name, What: named})
-		if err := Request(ctx, conn, "$JS.API.STREAM.UPDATE."+name, restored, nil); err != nil {
-			report.Failures = append(report.Failures, Finding{Stream: name, What: "its update back to the build's configuration failed: " + err.Error()})
-			return report, nil
-		}
-		report.Changes = append(report.Changes, Finding{Stream: name, What: "updated back to the build's configuration, without " + named})
-	}
-	for _, name := range kept {
-		for _, consumer := range consumers[name] {
-			if why, ok := goneName(gone, name, consumer.Name); ok {
-				report.Left = append(report.Left, Finding{Stream: name, Consumer: consumer.Name, What: why})
-				continue
-			}
-			if reason := shapeMismatch(shapes, fresh, name, consumer); reason != "" {
-				if err := Request(ctx, conn, "$JS.API.CONSUMER.DELETE."+name+"."+consumer.Name, nil, nil); err != nil {
-					report.Failures = append(report.Failures, Finding{Stream: name, Consumer: consumer.Name, What: reason + ", and its delete failed: " + err.Error()})
-					return report, nil
-				}
-				report.Failures = append(report.Failures, Finding{Stream: name, Consumer: consumer.Name, What: reason})
-				report.Changes = append(report.Changes, Finding{Stream: name, Consumer: consumer.Name, What: "removed"})
-			}
+		if writes := undeclaredWrites(stream, info); len(writes) > 0 {
+			report.Failures = append(report.Failures, Finding{Stream: name, What: strings.Join(writes, ", ") +
+				", which its declaration does not have: the server writes the stream with no client; the census sends no update, so take it out of the stream by hand and run the census again"})
 		}
 	}
 	return report, nil
 }
 
-// keptStream is the declared stream named name, the intake's stores among them (rows of the
-// topology table), or a protected stream with no configuration of the build's: the records
-// bucket, which the writer hold's create-bucket step makes, or the retained task stream. An active
-// declaration always takes precedence.
-func keptStream(declared []streamset.Stream, name string) (streamset.Stream, bool) {
+func undeclaredStream(info streamset.Info, heldSince, listedAt time.Time) (finding Finding, older bool) {
+	made, began := info.Created.UTC().Format(time.RFC3339), heldSince.UTC().Format(time.RFC3339)
+	why := "before the hold began at " + began
+	behind := listedAt.Sub(info.Taken)
+	switch {
+	case !info.Created.Before(heldSince):
+		why = "since the hold began at " + began + ": a program that the hold should have stopped still makes streams"
+	case !info.Created.Before(heldSince.Add(-clockMargin)):
+		why = fmt.Sprintf("less than %s before the hold began at %s, and the two times come from two clocks: a program that the hold should have stopped may have made it", clockMargin, began)
+	case behind > clockMargin:
+		why = fmt.Sprintf("before the hold began at %s by a clock of the hub that reads %s, %s behind this machine's: a program that the hold should have stopped may have made it",
+			began, info.Taken.UTC().Format(time.RFC3339), behind.Round(time.Second))
+	default:
+		older = true
+	}
+	next := "find that program and stop it; then the stream's owner declares it, or an administrator deletes it by hand, and the census runs again in this hold, or `envoy-infra hold abort` ends the hold"
+	if older {
+		next = "its owner declares it, or an administrator deletes it by hand once the hold is over, after a reading that shows that nobody uses it"
+	}
+	return Finding{Stream: info.Config.Name, What: fmt.Sprintf("undeclared, made at %s, %s; subjects %q, %d messages, %d bytes, %d consumers; the census leaves it: %s",
+		made, why, info.Config.Subjects, info.State.Msgs, info.State.Bytes, info.State.Consumers, next)}, older
+}
+
+func undeclaredWrites(stream streamset.Stream, info streamset.Info) []string {
+	declared := streamset.ServerWrites(streamset.Info{StreamInfo: nats.StreamInfo{Config: stream.Config}})
+	var writes []string
+	for _, write := range streamset.ServerWrites(info) {
+		if !slices.Contains(declared, write) {
+			writes = append(writes, write.String())
+		}
+	}
+	return writes
+}
+
+func consumerOwner(stream, consumer string) string {
+	base := consumer
+	if cut := strings.LastIndexByte(consumer, '~'); cut > 0 && nuidLike(consumer[cut+1:]) {
+		base = consumer[:cut]
+	}
+	owner := natsgrant.ProtectedConsumerOwner(stream, base)
+	switch {
+	case owner != "":
+	case stream == bus.Stream && (base == consumernames.SessionPrefix || strings.HasPrefix(base, consumernames.SessionFixedPrefix)):
+		owner = "the session listener, when the session registers again"
+	case stream == topology.CIEventsStream && base == topology.ClickHouseCIDurable:
+		owner = "its reader, or the webhook listener that makes it"
+	case slices.ContainsFunc(topology.Declared(), func(store topology.Store) bool {
+		return store.Name() == stream && slices.ContainsFunc(store.Consumers, func(declared topology.Consumer) bool { return declared.Config.Durable == base })
+	}):
+		owner = "the topology Job, by its next run"
+	default:
+		return "no owner is known: an administrator deletes it only once the declaration names it as retired and nobody uses it"
+	}
+	return "its owner puts it right: " + owner
+}
+
+// declaredStream is the declared stream named name, the intake's stores among them (rows of the
+// topology table), or the records bucket, which the writer hold's create-bucket step makes and which
+// has no configuration of the build's.
+func declaredStream(declared []streamset.Stream, name string) (streamset.Stream, bool) {
 	if stream, ok := streamset.Find(declared, name); ok {
 		return stream, true
 	}
-	if name == recordsStream || name == retainedTaskStream {
+	if name == recordsStream {
 		return streamset.Stream{Name: name, Protected: true}, true
 	}
 	return streamset.Stream{}, false

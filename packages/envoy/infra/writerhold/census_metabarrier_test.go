@@ -116,10 +116,10 @@ func (h *heldStack) consumerNames(stream string) []string {
 // The held `streams census` takes its listings inside the hold's meta barrier (MetaBarrier, with
 // the hold's id, on the census's own connection): it reads every declared server's
 // /raftz?group=_meta_ around them, and while no server answers its meta group the census is
-// UNKNOWN and removes nothing, so a consumer planted on the notification stream, which no declared
-// shape names, stays. Then, with every /raftz answered, the transport makes an undeclared consumer
+// UNKNOWN and does not name a consumer planted on the notification stream, which no declared
+// shape names. Then, with every /raftz answered, the transport makes an undeclared consumer
 // before on the notification stream at the barrier's first /raftz read, before its barrier stream
-// and its listing, and another, after, at its first read after the listing: the census removes the
+// and its listing, and another, after, at its first read after the listing: the census names the
 // planted consumer and before, which only a listing inside the barrier sees, and names nothing of
 // after, which a listing after the barrier would see. Each declared server's meta group is read
 // twice, before the barrier and after the listing, so the two plants stand either side of the one
@@ -170,7 +170,6 @@ func TestHoldTheCensusListsInsideTheMetaBarrier(t *testing.T) {
 	require.NotContains(t, stdout, "plant", "a census with no meta barrier answered named the planted consumer")
 	servers := len(h.s.Cluster.Servers)
 	require.NotEmpty(t, raftz.counted(false, map[int]func() error{1: plant("before"), servers + 1: plant("after")}), "the census read no /raftz")
-	require.Contains(t, h.consumerNames(bus.Stream), "plant", "a census with no meta barrier answered removed the planted consumer")
 
 	code, stdout, _ = h.streamsRunWith(stub, noStores, "census", "--hold", id, "--family", "session")
 	require.Empty(t, raftz.planted(), "the plants")
@@ -179,12 +178,9 @@ func TestHoldTheCensusListsInsideTheMetaBarrier(t *testing.T) {
 	for address, reads := range read {
 		require.Equal(t, 2, reads, "the census read %s's /raftz %d times, not once before its barrier and once after its listing, so the plants do not stand either side of one listing", address, reads)
 	}
-	require.Equal(t, 1, code, "the census with every meta group answered")
-	require.Contains(t, stdout, "CHANGED "+bus.Stream+" consumer plant: removed")
-	require.Contains(t, stdout, "CHANGED "+bus.Stream+" consumer before: removed", "the census missed the consumer made inside its barrier, before its listing")
+	require.Zero(t, code, "the census with every meta group answered")
+	require.Contains(t, stdout, "LEFT "+bus.Stream+" consumer plant: its name matches no declared consumer")
+	require.Contains(t, stdout, "LEFT "+bus.Stream+" consumer before: its name matches no declared consumer", "the census missed the consumer made inside its barrier, before its listing")
 	require.NotContains(t, stdout, "consumer after", "the census named the consumer made after its barrier's listing")
-	names := h.consumerNames(bus.Stream)
-	require.NotContains(t, names, "plant", "the census kept the planted consumer")
-	require.NotContains(t, names, "before", "the census kept the consumer made inside its barrier")
-	require.Contains(t, names, "after", "the census removed the consumer made after its barrier's listing")
+	require.Subset(t, h.consumerNames(bus.Stream), []string{"plant", "before", "after"}, "the census removed a consumer")
 }

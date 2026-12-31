@@ -586,10 +586,8 @@ type NotificationDurable struct {
 // (OSSVFindDurable); ClickHouse's (bus.ClickHouseDurable, which ClickHouse and ConsumerAge read);
 // the consumer drill's (ConsumerDrillDurable); and each proof-frontier project's, the family of
 // ProofFrontierDurablePrefix. A grant that reaches the stream's consumers by a wildcard (a
-// session's, a daemon's) names none of them. The writer hold's census deletes each consumer of the
-// stream it does not declare (packages/envoy/infra/streams) and that the held operator may delete
-// (ProtectedConsumers.Deny), so it declares a consumer of each of these, and a durable a grant reads
-// survives a hold.
+// session's, a daemon's) names none of them. The writer hold's census (packages/envoy/infra/streams)
+// declares a consumer of each of these, so its report names none of them as undeclared.
 func NotificationDurables() []NotificationDurable {
 	durables := []NotificationDurable{
 		{Name: bus.ListenerDurable(""), Family: true}, {Name: bus.ListenerCIRepairsDurable},
@@ -942,7 +940,7 @@ const ProofFrontierDurablePrefix = "proof-frontier-dispatch-"
 
 // ProofFrontierFilter is the one filter subject of project's proof-frontier durable: every
 // Dispatch event of an issue of that project. The grant creates the durable with this filter
-// alone (ProofFrontier), and the census keeps it in this shape.
+// alone (ProofFrontier), and the census declares it in this shape.
 func ProofFrontierFilter(project string) string {
 	return contracts.DispatchIssueTopicPrefix + project + ".>"
 }

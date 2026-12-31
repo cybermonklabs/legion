@@ -213,11 +213,13 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 			return refuse("the entries hold parts of one nkey seed")
 		}
 	}
-	pc := &ProtectedConsumers{
-		projects:           slices.Clone(projects),
-		listenerMachineIDs: slices.Clone(listenerMachineIDs),
-		names:              make([]protectedConsumer, 0, 48+2*len(listenerMachineIDs)+25*len(projects)),
-	}
+	pc := &ProtectedConsumers{projects: slices.Clone(projects), listenerMachineIDs: slices.Clone(listenerMachineIDs)}
+	pc.list()
+	return pc, nil
+}
+
+func (pc *ProtectedConsumers) list() {
+	pc.names = make([]protectedConsumer, 0, 48+2*len(pc.listenerMachineIDs)+25*len(pc.projects))
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")
 	}
@@ -238,18 +240,66 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 			pc.retentionGeneration = generation
 		}
 	}
-	for _, machineID := range listenerMachineIDs {
+	for _, machineID := range pc.listenerMachineIDs {
 		pc.addPair(bus.ListenerDurable(machineID), consumerListener, machineID)
 	}
-	for _, project := range projects {
+	for _, project := range pc.projects {
 		for _, name := range consumernames.DaemonDurables(project) {
 			pc.addPair(name, consumerDaemon, project)
 		}
 	}
-	for _, project := range projects {
+	for _, project := range pc.projects {
 		pc.add(ProofFrontierDurablePrefix+project, consumerProofFrontier, project, 0)
 	}
-	return pc, nil
+}
+
+// ProtectedConsumerOwner is who puts right the configuration of stream's consumer name, for a name
+// that NewProtectedConsumers lists for some project or some listener's machine, and "" for any other
+// name. It reads the project or the machine from the name, so it needs no deployment's lists.
+func ProtectedConsumerOwner(stream, name string) string {
+	var pc ProtectedConsumers
+	if machineID, found := strings.CutPrefix(strings.TrimSuffix(name, "%2"), bus.ListenerDurable("")); found && machineID != "" {
+		pc.listenerMachineIDs = []string{machineID}
+	}
+	for _, token := range strings.Split(name, "-") {
+		if project := strings.ToUpper(token); protectedProjectKey.MatchString(project) {
+			pc.projects = append(pc.projects, project)
+		}
+	}
+	pc.list()
+	deletes := jsAPI + "CONSUMER.DELETE." + stream + "." + name
+	for index := range pc.names {
+		if listed := &pc.names[index]; slices.Contains(listed.forms[:], deletes) {
+			return listed.owner()
+		}
+	}
+	return ""
+}
+
+func (c *protectedConsumer) owner() string {
+	switch c.family {
+	case consumerDispatch, consumerDispatchReader, consumerDispatchCI:
+		return "Dispatch, at its start"
+	case consumerProvisioned:
+		return "the topology Job, by its next run"
+	case consumerCIRepairs:
+		return "the webhook listener, at its start"
+	case consumerClickHouse:
+		return "the session listener that makes it"
+	case consumerOSSVFind:
+		return "OSS Verify's job, at its start"
+	case consumerCatchup:
+		return "catch-up, by its recovery procedure and never by a delete, since its position matters"
+	case consumerRetention:
+		return "the session listener, at its start"
+	case consumerListener:
+		return "the listener of machine " + c.key + ", at its start"
+	case consumerDaemon:
+		return "the Legion daemon of project " + c.key + ", at its start"
+	case consumerProofFrontier:
+		return "the proof-frontier reader of project " + c.key + ", at its start"
+	}
+	return ""
 }
 
 func (pc *ProtectedConsumers) addPair(name string, family consumerFamily, key string) {

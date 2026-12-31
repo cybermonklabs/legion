@@ -1,5 +1,7 @@
 package streams
 
-// CensusWithDeclared runs Census with the given active rows, so a real-server test can exercise
-// retention after a later build removes a row without changing any concurrent census's set.
+// CensusWithDeclared runs Census against the given declarations, so a test can give it one that this
+// build does not have.
 var CensusWithDeclared = census
+
+var ConsumerOwner = consumerOwner

@@ -435,7 +435,7 @@ func DispatchDeliveryFilters() []string {
 // DispatchDeliveryFallbackFilter is the one filter of the delivery durable's fallback form, all of
 // GitHub's lane, which the intake creates the durable with while its connection's grant refuses
 // DispatchDeliveryFilters (internal/dispatch/delivery, deliveryFallbackConfig); the operator's
-// census keeps the durable in either form.
+// census takes the durable as declared in either form.
 const DispatchDeliveryFallbackFilter = contracts.GithubTopicPrefix + ">"
 
 // DispatchJobFilter is the subject of the job durable that older builds of Dispatch made: a deploy
@@ -446,8 +446,8 @@ const DispatchJobFilter = NotificationTopicPrefix + "github.*.*.job.>"
 // push consumer over DispatchDeliveryFilters, starting at new messages and acknowledged one
 // message at a time. It names no deliver subject: the intake adds a reply inbox of its own, with
 // its ack wait, pending bound and generation (internal/dispatch/delivery), and the operator's
-// census keeps a consumer of that name only while it has this shape, delivered to a reply inbox
-// (packages/envoy/infra/streams), so the two cannot drift apart.
+// census takes a consumer of that name as declared only while it has this shape, delivered to a reply
+// inbox (packages/envoy/infra/streams), so the two cannot drift apart.
 func DispatchDeliveryConsumer() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:        DispatchDeliveryDurable,
@@ -459,7 +459,8 @@ func DispatchDeliveryConsumer() nats.ConsumerConfig {
 
 // DispatchJobConsumer is the shape of the job durable that older builds of Dispatch made: one push
 // consumer over a deploy run's job events, starting at new messages. Dispatch deletes it once no
-// process holds it (internal/dispatch/delivery), and until then the operator's census keeps it.
+// process holds it (internal/dispatch/delivery), and until then the operator's census takes it as
+// declared.
 func DispatchJobConsumer() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:       DispatchJobDurable,
@@ -477,8 +478,8 @@ const DispatchLegionStateDurable = "legion-state-events"
 // DispatchLegionStateConsumer is the shape of Dispatch's Legion state intake's durable, as
 // DispatchDeliveryConsumer is the delivery intake's: one push consumer over every daemon's state
 // lane, starting at new messages, acknowledged one message at a time. The intake adds its reply
-// inbox, ack wait and pending bound (internal/dispatch/legion), and the operator's census keeps a
-// consumer of that name only while it has this shape (packages/envoy/infra/streams).
+// inbox, ack wait and pending bound (internal/dispatch/legion), and the operator's census takes a
+// consumer of that name as declared only while it has this shape (packages/envoy/infra/streams).
 func DispatchLegionStateConsumer() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:       DispatchLegionStateDurable,
