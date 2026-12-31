@@ -286,7 +286,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	published, taken := r.publishedOn(txn, view)
 	switch {
 	case stale:
-	case taken && published.rendering.madeUnder(served):
+	case taken && published.rendering.madeUnder(served) && false:
 		if r.rereadAsks(view, blocks) {
 			r.paths.noteReused.Add(1)
 			r.take(note, before, published.rendering, view, blocks, inFragment)
