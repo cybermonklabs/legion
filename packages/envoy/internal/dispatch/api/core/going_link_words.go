@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/chips"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -56,7 +58,8 @@ func goingKeepLinkWords(ctx context.Context, q Queryer, run string, caller model
 }
 
 func goingStoredAnswer(text string, results *goingRunResults, items *goingAnswerItems) (string, error) {
-	dropped := chips.DropCodeBlocks(text, results.drawnFence)
+	text = lineending.ToLF(text)
+	dropped := dispatchtext.DropFences(text, results.drawnFence)
 	if results.err != nil {
 		return "", results.err
 	}

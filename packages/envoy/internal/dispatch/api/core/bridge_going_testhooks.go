@@ -91,6 +91,17 @@ func NewChangeWorkForTest(f ChangeWorkFieldsForTest) *changeWork {
 	return &changeWork{a: f.A, run: f.Run}
 }
 
+type GoingRunResultsFieldsForTest struct {
+	Blocks      []any
+	Read, Drawn bool
+}
+
+// GoingStoredAnswerForTest is goingStoredAnswer for a run whose results are f and an answer that
+// names no item.
+func GoingStoredAnswerForTest(text string, f GoingRunResultsFieldsForTest) (string, error) {
+	return goingStoredAnswer(text, &goingRunResults{blocks: f.Blocks, read: f.Read, drawn: f.Drawn}, &goingAnswerItems{})
+}
+
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
 }
