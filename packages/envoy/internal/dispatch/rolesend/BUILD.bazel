@@ -24,7 +24,6 @@ go_test(
     deps = [
         ":rolesend",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/model",
     ],
 )
 

@@ -22,9 +22,10 @@ const (
 	closeByPatch        closePath = "patch"
 	closeByStatusChange closePath = "status_change"
 	closeByDryRun       closePath = "dry_run"
+	closeByState        closePath = "state"
 )
 
-var closePaths = []closePath{closeByPatch, closeByStatusChange, closeByDryRun}
+var closePaths = []closePath{closeByPatch, closeByStatusChange, closeByDryRun, closeByState}
 
 type closeWant struct {
 	status        int
@@ -100,6 +101,8 @@ func (rig closeRig) close(t *testing.T, path closePath) *httptest.ResponseRecord
 	switch path {
 	case closeByPatch:
 		return apitest.DispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+rig.issue, fields, "alice")
+	case closeByState:
+		return apitest.DispatchRequest(t, rig.handler, http.MethodPut, apitest.IssueStatePath(rig.issue), map[string]any{"state": "done"}, "alice")
 	case closeByDryRun:
 		fields["dry_run"] = true
 	}
@@ -118,7 +121,7 @@ type closeRow struct {
 }
 
 // The close matrix: each row is an input the close's recomputation must answer, run on each of the
-// PATCH, the status change and its dry run that one of its cases names an answer for. Each case
+// PATCH, the status change, its dry run and the state PUT that one of its cases names an answer for. Each case
 // asserts the answer of each path it names, the issue's status after it, that no confirmation asks
 // GitHub anything, and that a dry run confirms nothing. Each part runs every closeMatrixParts-th row.
 // If this test fails because it is brittle, delete it.
@@ -203,7 +206,7 @@ func runCloseCase(t *testing.T, c closeCase, path closePath, want closeWant) {
 		apitest.RequireTaken(t, "the close on the "+string(path), answer, http.StatusOK)
 	} else {
 		apitest.CloseCheckRefusal(t, answer, want.status, want.code, want.names...)
-		if path != closeByPatch && want.status == http.StatusConflict {
+		if (path == closeByStatusChange || path == closeByDryRun) && want.status == http.StatusConflict {
 			closeCheckNoChanges(t, answer)
 		}
 	}
@@ -337,6 +340,7 @@ func closeMatrixRows() []closeRow {
 			{name: "turns_before_the_write", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(4), closeNotPassing("k9 (no, no_result)")), build: closeRefusedBranchRig(true)},
 			{name: "stays", want: onEveryPath(closeNotPassing("k9 (no, no_result)").confirmedIn(1)), build: closeRefusedBranchRig(false)},
 		}},
+		{"RF-2", closeRefusedUnstoredCases()},
 		{"LR-A", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeAbsentLinkRig}}},
 		{"P-LOOP", []closeCase{{want: byPath(closeParentLoop, closeEditRefused, closeTaken), build: closeOwnChildParentRig}}},
 		{"G-1", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeLiveDeployRig(false)}}},
