@@ -248,3 +248,19 @@ module tensAnswer30After {
   import wayAHours(HOUR = 6, ASK = 24, SPARE = 46, BACK = 120, LIFE = 72, TEN = 1, LATE = 1, ANSWER = 3, BEHIND = 1,
     AHEAD = 0, AFTER = true, ALL = false).*
 }
+
+
+module tensLate20After {
+  import wayAHours(HOUR = 6, ASK = 24, SPARE = 46, BACK = 120, LIFE = 72, TEN = 1, LATE = 2, ANSWER = 3, BEHIND = 1,
+    AHEAD = 0, AFTER = true, ALL = false).*
+}
+
+module tensLate20Before {
+  import wayAHours(HOUR = 6, ASK = 24, SPARE = 46, BACK = 120, LIFE = 72, TEN = 1, LATE = 2, ANSWER = 2, BEHIND = 1,
+    AHEAD = 0, AFTER = false, ALL = false).*
+}
+
+module tensLate40After {
+  import wayAHours(HOUR = 6, ASK = 24, SPARE = 46, BACK = 120, LIFE = 72, TEN = 1, LATE = 4, ANSWER = 3, BEHIND = 1,
+    AHEAD = 0, AFTER = true, ALL = false).*
+}

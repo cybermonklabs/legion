@@ -26,7 +26,11 @@ green tensAhead10 GapReachesBack and WellFormed
 red tensAhead20 GapReachesBack
 green tensAnswer20 NoSilentLoss and GapReachesBack and WellFormed
 red tensAnswer30 NoSilentLoss
-green tensAnswer30After NoSilentLoss and GapReachesBack and WellFormed'
+green tensAnswer30After NoSilentLoss and GapReachesBack and WellFormed
+green tensLate20After NoSilentLoss and GapReachesBack and WellFormed
+red tensLate20After NeverWroteSpared
+red tensLate20Before NoSilentLoss
+red tensLate40After NoSilentLoss'
 
 case ${1:-all} in
   hours) rows=$HOURS ;; tens) rows=$TENS ;; all) rows=$HOURS$'\n'$TENS ;;
