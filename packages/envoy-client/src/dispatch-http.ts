@@ -4135,9 +4135,9 @@ export class DispatchClient {
     const headers: Record<string, string> = {
       Accept: accept,
       [IDEMPOTENCY_KEY_HEADER]: key,
+      ...(write.prefer === undefined ? {} : { Prefer: write.prefer }),
     };
     if (body !== undefined) headers["Content-Type"] = body.type;
-    if (write.prefer !== undefined) headers.Prefer = write.prefer;
     const {
       pausesMs,
       withinMs,
