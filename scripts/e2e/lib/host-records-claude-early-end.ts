@@ -5503,6 +5503,168 @@ export async function claudeKilledServerOnAnOlderBun(scenarios: Scenarios, dir: 
   await killedServerOnAnOlderBun(scenarios, dir);
 }
 
+/** The hook runs this long at one start alone: the one that takes the first terminal to the session that the second one had. */
+const EXCHANGE_HOOK_SECONDS = 25;
+const SLOW_FOR = "slow-hook-for.txt";
+const SHARE_OVER_MS = 30_000;
+
+/** The processor time that the terminal's servers have used, in ms. The kernel counts it in hundredths of a second. */
+const processorMsOf = (host: Host): number =>
+  serversOf(host).reduce((sum, { pid }) => {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return sum + (Number(fields[11]) + Number(fields[12])) * 10;
+  }, 0);
+
+/**
+ * Both terminals begin in one session, and each goes to a new one. Then the second one takes up the first session again, and the first one takes up the
+ * session that the second one had, with a long start hook. Now each server has the socket that belongs to the other terminal's session.
+ */
+async function terminalsThatExchangeSessions(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay } = scenarios;
+  const own = join(dir, "the-session");
+  const first = scenarios.host(own, true);
+  first.pluginData = PLUGIN_DIR_DATA;
+  reportsItsSessions(first, own);
+  const file = "cwd/.claude/settings.json";
+  const settings = JSON.parse(first.files[file]!) as { hooks: { SessionStart: Json[]; SessionEnd: Json[] } };
+  const slow = `input=$(cat); slow=$(cat '${join(own, SLOW_FOR)}' 2>/dev/null); if [ -n "$slow" ]; then case "$input" in *"$slow"*) sleep ${EXCHANGE_HOOK_SECONDS}; date +%s%3N >> '${join(own, SLOW_HOOK_ENDS)}';; esac; fi`;
+  settings.hooks.SessionStart.push({ hooks: [{ type: "command", command: "sh", args: ["-c", slow], timeout: EXCHANGE_HOOK_SECONDS + 20 }] });
+  first.files[file] = JSON.stringify(settings);
+  const switches = (): Json[] => jsonl(readFileSync(join(own, SWITCHES), "utf8"));
+  const socketsOf = (of: Host): string[] => serverStandings(of).flatMap(({ listens }) => listens).sort();
+  const isIdle = async (terminal: Host, what: string): Promise<void> => orRefuse(`${what} stays busy`, async () => !(await isBusy(terminal)));
+  const opens = async (what: string, act: () => Promise<unknown>, source: string): Promise<{ session: string; namedAt: number }> => {
+    const before = switches().length;
+    await act();
+    const start = (): Json | undefined =>
+      switches()
+        .slice(before)
+        .find((each) => each.hook_event_name === "SessionStart" && each.source === source);
+    await orRefuse(`Claude Code named no session: ${what}`, () => start() !== undefined);
+    return { session: start()!.session_id as string, namedAt: Date.now() };
+  };
+  const showsBefore = async (terminal: Host, session: string, what: string): Promise<void> => {
+    const words = tag(what);
+    const from = model.requests.length;
+    await relay.publish(session, words);
+    await orRefuse(`A message does not show before the exchange: ${what}`, () => model.requests.slice(from).some((request) => reads(request, words)));
+    await isIdle(terminal, what);
+  };
+  await first.start();
+  await answered(scenarios, first, `before-it-${randomUUID()}`);
+  const ofTheFirstSession = socketsOf(first);
+  const second = scenarios.host(join(own, "beside"), true, first.id, undefined, first.root);
+  second.isBeside = true;
+  second.pluginData = first.pluginData;
+  await opens("the second terminal", () => second.start(true, scenarios.rig.plugin, false), "resume");
+  await orRefuse("The second terminal starts no server", () => serversOf(second).length > 0);
+  await Bun.sleep(QUIET_MS);
+  await isIdle(second, "The second terminal");
+  const theirs = await opens("the /clear of the second terminal", () => second.prompt("/clear"), "clear");
+  await showsBefore(second, theirs.session, "in-the-second-terminal-after-its-clear");
+  const ofTheirSession = socketsOf(second);
+  const cleared = await opens("the /clear of the first terminal", () => first.prompt("/clear"), "clear");
+  await showsBefore(first, cleared.session, "in-the-first-terminal-after-its-clear");
+  await opens("the /resume of the second terminal", () => second.prompt(`/resume ${first.id}`), "resume");
+  await showsBefore(second, first.id, "in-the-second-terminal-after-its-resume");
+  const shareOf = async (): Promise<Json> => {
+    const before = { first: processorMsOf(first), second: processorMsOf(second) };
+    await Bun.sleep(SHARE_OVER_MS);
+    return { first: (processorMsOf(first) - before.first) / SHARE_OVER_MS, second: (processorMsOf(second) - before.second) / SHARE_OVER_MS };
+  };
+  const shareBefore = await shareOf();
+  const socketsBefore = { first: socketsOf(first), second: socketsOf(second) };
+  const asked = model.requests.length;
+  writeFileSync(join(own, SLOW_FOR), theirs.session);
+  const exchange = await opens("the /resume of the first terminal", () => first.prompt(`/resume ${theirs.session}`), "resume");
+  const sockets: Json[] = [];
+  let isOver = false;
+  const watching = (async (): Promise<void> => {
+    for (; !isOver; await Bun.sleep(200)) {
+      const listens = { first: socketsOf(first), second: socketsOf(second) };
+      if (JSON.stringify(listens) !== JSON.stringify(sockets.at(-1)?.listens)) sockets.push({ afterMs: Date.now() - exchange.namedAt, listens });
+    }
+  })();
+  void watching.catch(() => undefined);
+  const hookEnds = (): number[] => (existsSync(join(own, SLOW_HOOK_ENDS)) ? readFileSync(join(own, SLOW_HOOK_ENDS), "utf8").split("\n").filter(Boolean).map(Number) : []);
+  const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
+  const refusals: string[] = [];
+  const mails: { which: string; words: string; at: number; terminal: "first" | "second"; session: string }[] = [];
+  const mail = (which: string, terminal: "first" | "second", session: string): string => {
+    const words = tag(which);
+    mails.push({ which, words, at: Date.now(), terminal, session });
+    return words;
+  };
+  let shareAfter: Json;
+  try {
+    await orRefuse("The long hook does not end", () => hookEnds().length > 0);
+    await Bun.sleep(15_000);
+    await relay.publish(theirs.session, mail("an-agent-to-the-first-terminal", "first", theirs.session));
+    await relay.publish(first.id, mail("an-agent-to-the-second-terminal", "second", first.id));
+    const words = mail("a-person-to-the-first-terminal", "first", theirs.session);
+    const end = Date.now() + SHOWS_WITHIN_MS;
+    await sentByAPerson(relay, { to: theirs.session, body: words, end }, () => readBy(words).length > 0, {
+      refused: (reason) => refusals.push(reason),
+      taken: () => undefined,
+    });
+    await soon(() => mails.every((each) => readBy(each.words).length > 0), Math.max(0, end - Date.now()));
+    await Bun.sleep(QUIET_MS);
+    shareAfter = await shareOf();
+  } finally {
+    isOver = true;
+  }
+  await watching;
+  await first.capture("after-the-exchange");
+  await second.capture("after-the-exchange");
+  const screens = { first: unspaced(await first.file("output")), second: unspaced(await second.file("output")) };
+  const inTheirs = scenarios.host(join(own, "their-session"), true, theirs.session, undefined, first.root);
+  inTheirs.pluginData = first.pluginData;
+  const transcripts: Record<string, string> = {
+    [theirs.session]: await inTheirs.stored("transcript"),
+    [first.id]: await first.stored("transcript"),
+  };
+  const seen = {
+    sessions: { atFirst: first.id, theirs: theirs.session, cleared: cleared.session },
+    ofTheFirstSession,
+    ofTheirSession,
+    socketsBefore,
+    sockets,
+    hookEndedAfterMs: hookEnds().map((at) => at - exchange.namedAt),
+    shareBefore,
+    shareAfter,
+    refusals: [...new Set(refusals)],
+    messages: mails.map(({ which, words, at, terminal, session }) => ({
+      which,
+      sentAfterMs: at - exchange.namedAt,
+      readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - at,
+      rows: matching(transcripts[session]!, session, words).length,
+      isOnItsScreen: screens[terminal].includes(words),
+      isOnTheOtherScreen: screens[terminal === "first" ? "second" : "first"].includes(words),
+      most: whatTheAgentHad(scenarios, words, asked),
+      isDone: relay.deliveries.filter(({ data }) => String(data).includes(words)).some((copy) => relay.answers(copy).some(({ data }) => data === "done")),
+    })),
+  };
+  record(join(dir, "terminals-that-exchange-sessions.jsonl"), { at: Date.now(), ...seen });
+  const said = JSON.stringify(seen);
+  const isCrossed = ofTheFirstSession.length === 1 && ofTheirSession.length === 1 && ofTheFirstSession[0] !== ofTheirSession[0];
+  if (!isCrossed || JSON.stringify(socketsBefore) !== JSON.stringify({ first: ofTheFirstSession, second: ofTheirSession }))
+    throw new Refusal(`The servers did not stand at each other's session before the exchange: ${said}`);
+  if (!seen.hookEndedAfterMs.some((after) => after > (EXCHANGE_HOOK_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the exchange: ${said}`);
+  for (const { which, readAfterMs, rows, isOnItsScreen, isOnTheOtherScreen, most, isDone } of seen.messages) {
+    assert(readAfterMs !== null && rows > 0 && isOnItsScreen, `${which} never shows after the exchange: ${said}`);
+    assert(!isOnTheOtherScreen, `${which} shows in the other terminal: ${said}`);
+    assert(most.itself <= 1 && most.quotes <= 1, `The agent has ${which} twice: ${said}`);
+    assert(isDone, `${which} shows and is never settled: ${said}`);
+  }
+  for (const [terminal, share] of Object.entries(shareAfter)) assert((share as number) < 0.2, `The ${terminal} terminal's server is busy without a pause: ${said}`);
+}
+
+export async function claudeTerminalsThatExchangeSessions(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await terminalsThatExchangeSessions(scenarios, dir);
+}
+
 const SLEEPS_MS = 12_000;
 const SLEEP_BESIDE = process.env.HOST_RECORDS_SLEEP_BESIDE ?? "0";
 
