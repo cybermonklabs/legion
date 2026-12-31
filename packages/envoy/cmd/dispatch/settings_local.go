@@ -1,6 +1,8 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/api"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+)
 
 var _ = declareSettingGroup(settingGroup{
 	Order: 120,
@@ -34,7 +36,7 @@ var _ = declareSettingGroup(settingGroup{
 				"The dashboard router returns `421 HOST_MISMATCH` when `Host` does not match the configured dashboard " +
 				"origin. Each process generates a new session signing key at startup unless " +
 				"`DISPATCH_DEV_SIGNIN_SHARED_KEY` gives the local harness a common key. Database writes still " +
-				"persist. A local test session can mint a personal agent token with the `" + api.PersonalAgentTokenPrefix + "` prefix. " +
+				"persist. A local test session can mint a personal agent token with the `" + access.PersonalAgentTokenPrefix + "` prefix. " +
 				"Signing out advances the person's session generation in the database. Every server on that database honors those rows. " +
 				"Use a dedicated test database. A loopback address can reach a " +
 				"shared database through a tunnel or another local process can use it. A process refuses to serve " +
