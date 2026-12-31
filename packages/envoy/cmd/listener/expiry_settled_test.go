@@ -459,11 +459,14 @@ func TestAMessageShownAfterItWasWithheldIsStillTold(t *testing.T) {
 func TestAnAnswerThatTheListenerHasNoRoomToRememberIsNotOwedAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		left bool
+		name                string
+		left, apart, judged bool
 	}{
-		{"while the stream holds the messages", false},
-		{"where the judgement saw that they had left the stream", true},
+		{"while the stream holds the messages", false, false, false},
+		{"where the judgement saw that they had left the stream", true, false, false},
+		{"zz answered apart", true, true, false},
+		{"zz answered apart and judged since", true, true, true},
+		{"zz answered together and judged since", true, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -488,10 +491,22 @@ func TestAnAnswerThatTheListenerHasNoRoomToRememberIsNotOwedAgain(t *testing.T) 
 			if row.left {
 				read.First = second + 1
 			}
-			for _, frame := range frames {
+			for i, frame := range frames {
 				standIn.reply(frame, bus.RelayReplyDone)
+				if row.apart && i == 0 {
+					awaitAckState(t, rig.consumers, rig.sessionID, 1, first)
+				}
 			}
 			awaitAcked(t, rig.consumers, rig.sessionID, second)
+			if row.apart || row.judged {
+				rig.awaitAnswersJudged(t)
+			}
+			if row.judged {
+				if err := rig.relays.judgeExpiry(testwait.Context(t), rig.sessionID); err != nil {
+					t.Fatalf("judge the record as the next cycle does: %v", err)
+				}
+			}
+			t.Logf("zz before the judgement that began before the answers, the record has the open sets %+v", rig.readExpiry(t, rig.sessionID).Open)
 			rig.requireOwed(t, "once the session has answered both messages")
 			if rig.relays.answeredExpiry(rig.sessionID, rig.streamID(t))(session.ExpiryCandidate{Sequence: second}) {
 				t.Fatalf("UNKNOWN: with room for one range the listener remembers the answer to the message at %d too", second)
