@@ -360,6 +360,7 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 		}
 		system = append(system, appended.ID)
 	}
+	t.Logf("the repository's invalidation written as %s is event %d", model.ControllerFeedActor.ID, system[1])
 	testserver.SettleServed(t, rig.Served)
 	head := apitest.EventHead(t, rig.Database)
 	feeds := []int64{written[public].feed, written[private].feed}

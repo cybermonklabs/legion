@@ -286,6 +286,7 @@ func TestTheEventFeedLeavesOutEveryControllerFeedLiveAndInItsReplay(t *testing.T
 				appendRepositoryInvalidation(t, rig.Database, rig.broker(), model.Actor{Kind: "system", ID: "github-events"}),
 				appendRepositoryInvalidation(t, rig.Database, rig.broker(), model.ControllerFeedActor),
 			}
+			t.Logf("the repository's invalidation written as %s is event %d", model.ControllerFeedActor.ID, system[1])
 			for _, project := range []string{"OPEN", "VAULT"} {
 				apitest.RenameIssue(t, rig.Handler, written[project].issue, "Renamed after every feed")
 				written[project].tail = lastUpdate(t, rig.Database, written[project].issue)
