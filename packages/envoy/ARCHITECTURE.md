@@ -1606,9 +1606,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
   The Legion daemon and the auth service each compile the table of the daemon's consumers (`natsgrant.DaemonConsumers`) and deploy apart, so a release of the auth service with a new row comes before the daemon that opens it.
 
-- `natsgrant.NativeSession` alone holds the rights at the hub of a session on `native`, and no sign-in uses it yet.
-  It does not build on `natsgrant.Session`, which holds the deliver subject of `legacy`, since a session takes its mail by one path alone.
-  So a right that `natsgrant.Session` gains reaches no session on `native` until `natsgrant.NativeSession` gains it too.
+- `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and no sign-in uses it yet.
+  A program that is too old for its session's path may only subscribe there, to the session's deliver subject and Dispatch's control subject, and publishes nothing.
+  `natsgrant.NativeSession` does not build on `natsgrant.Session`, which holds the deliver subject of `legacy`, since a session takes its mail by one path alone.
+  Both take the rights for Dispatch's live view and the ACP relay from one helper, `viewers`, so a right added there reaches both paths, and one added to `natsgrant.Session` alone reaches no session on `native`.
 
 - Every grant built from `natsgrant` that the auth service issues or a hub renders denies each protected consumer call its allow reaches unless the owner list keeps that call.
   The inventory is built from the stack's project list and listener machine ids; the auth service starts only with both lists, and a hub requires them beside a static user that it builds from `natsgrant` with a grant that names protected consumers by wildcard.

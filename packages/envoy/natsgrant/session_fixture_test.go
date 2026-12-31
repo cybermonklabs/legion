@@ -45,8 +45,8 @@ func renderSessionFixture(t *testing.T, fixture sessionFixture) []byte {
 func TestTheSessionGrantFixtureIsNatsgrantSession(t *testing.T) {
 	grant, err := natsgrant.Session(sessionFixtureID)
 	require.NoError(t, err)
-	requireSessionFixture(t, sessionFixturePath, sessionFixture{SessionID: sessionFixtureID, Publish: grant.Publish, Subscribe: grant.Subscribe,
-		PublishDeny: grant.PublishDeny, SubscribeDeny: grant.SubscribeDeny})
+	requireSessionFixture(t, sessionFixturePath, "packages/envoy-client/test/nats-server.ts (sessionGrantConfig)", sessionFixture{SessionID: sessionFixtureID,
+		Publish: grant.Publish, Subscribe: grant.Subscribe, PublishDeny: grant.PublishDeny, SubscribeDeny: grant.SubscribeDeny})
 }
 
 func TestTheNativeSessionGrantFixtureIsNatsgrantNativeSession(t *testing.T) {
@@ -54,11 +54,12 @@ func TestTheNativeSessionGrantFixtureIsNatsgrantNativeSession(t *testing.T) {
 	contextID := strings.Repeat("0", 64)
 	grant, err := natsgrant.NativeSession(sessionID, contextID)
 	require.NoError(t, err)
-	requireSessionFixture(t, nativeSessionFixturePath, sessionFixture{SessionID: sessionID, ContextID: contextID, Publish: grant.Publish,
-		Subscribe: grant.Subscribe, PublishDeny: grant.PublishDeny, SubscribeDeny: grant.SubscribeDeny})
+	requireSessionFixture(t, nativeSessionFixturePath, "packages/envoy/nativeclient/wire_live_test.go and packages/envoy-client/src/__tests__/native-roles-hub.test.ts",
+		sessionFixture{SessionID: sessionID, ContextID: contextID, Publish: grant.Publish, Subscribe: grant.Subscribe,
+			PublishDeny: grant.PublishDeny, SubscribeDeny: grant.SubscribeDeny})
 }
 
-func requireSessionFixture(t *testing.T, path string, want sessionFixture) {
+func requireSessionFixture(t *testing.T, path, readers string, want sessionFixture) {
 	t.Helper()
 	rendered := renderSessionFixture(t, want)
 	if *updateSessionFixture {
@@ -69,8 +70,8 @@ func requireSessionFixture(t *testing.T, path string, want sessionFixture) {
 	require.NotEmpty(t, committed.Publish, "%s holds no publish list, so it says nothing about the grant", path)
 	rewrite := "write it again with `go test -run " + t.Name() + " ./natsgrant/ -update`"
 	require.Equal(t, want, committed,
-		"%s is not what natsgrant builds for %q: "+rewrite+", and run the Bun rows that import it",
-		path, want.SessionID)
+		"%s is not what natsgrant builds for %q: "+rewrite+", and run the tests that read it: %s",
+		path, want.SessionID, readers)
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, string(rendered), string(raw),
