@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -259,6 +260,28 @@ func TestLoadgenJudgeNamesEachNamedChangeAndLabelsItsLinesOnREPORTmd(t *testing.
 	}
 	if err := json.Unmarshal(b, &rep); err != nil {
 		t.Fatal(err)
+	}
+	facts := filepath.Join(t.TempDir(), "facts.json")
+	for name, held := range map[string]map[string]bool{"": {change: false}, "commit": {lacks: false}} {
+		writeJudgeStepJSON(t, filepath.Dir(facts), filepath.Base(facts), campaignFacts{Schema: campaignFactsSchema, ServerCommit: lacks, NamedChanges: held})
+		again := t.TempDir()
+		stdout.Reset()
+		stderr.Reset()
+		code, _ := runLoadgen([]string{"judge", "-step", step, "-out", again, "-named-changes", changes, "-facts", facts}, &stdout, &stderr)
+		if name != "" {
+			if code != exitJudgeInputError || !strings.Contains(stderr.String(), c.Name) || !strings.Contains(stderr.String(), "campaign-facts") {
+				t.Errorf("facts that say nothing of the change: exit %d, stderr %q; want %d naming %s and campaign-facts", code, &stderr, exitJudgeInputError, c.Name)
+			}
+			continue
+		}
+		var fromFacts report
+		text, err := os.ReadFile(filepath.Join(again, reportFile))
+		if err == nil {
+			err = json.Unmarshal(text, &fromFacts)
+		}
+		if err != nil || !reflect.DeepEqual(fromFacts.Run.NamedChanges, rep.Run.NamedChanges) || !reflect.DeepEqual(fromFacts.Measures, rep.Measures) {
+			t.Errorf("the judge names the changes %+v (%v) by a file of facts, and %+v by the repository, or gives other measures", fromFacts.Run.NamedChanges, err, rep.Run.NamedChanges)
+		}
 	}
 	if got := rep.Run.NamedChanges; len(got) != 1 || got[0].Name != c.Name || got[0].Link != c.Link || got[0].Commit != change || got[0].BuildCommit != lacks || got[0].Held {
 		t.Errorf("report.json's run names the changes %+v, want %s lacked, with its commit %s and the build's %s", got, c.Name, change, lacks)

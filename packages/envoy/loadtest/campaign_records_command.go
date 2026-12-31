@@ -114,8 +114,7 @@ func deleteCampaignRecords(ctx context.Context, k kubeCampaignRecords, disposed 
 	if err := deleteRecallDispositionClaim(ctx, recallDispositionIdentity{Namespace: k.namespace, Claim: k.name(), UID: claim.Metadata.UID, ResourceVersion: claim.Metadata.ResourceVersion}); err != nil {
 		return fmt.Errorf("deleting the claim %s: %w", k.name(), err)
 	}
-	_, err = k.kubectl(ctx, "wait", "--for=delete", "pvc/"+k.name(), "--timeout="+campaignRecordsPodGoneIn)
-	return err
+	return k.cluster().untilGone(ctx, campaignRecordsPodGoneIn, "pvc", k.name())
 }
 
 func attemptClaims(st *campaignState) []string {

@@ -99,23 +99,10 @@ func TestCampaignGivesEachJobADeadlineThatOutlastsItsInstance(t *testing.T) {
 	if !roles[campaignRolePrepare] || !roles[campaignRoleShape] {
 		t.Fatalf("the campaign made Jobs of the roles %v, want a copy's and a run's", roles)
 	}
-	dir := t.TempDir()
-	script := filepath.Join(dir, "cluster.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/bash\nprintf '%s\\n' \"$LOADTEST_CLUSTER_LOADGEN\" \"$@\" >\"$0.args\"\nwhile [ $# -gt 0 ] && [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	after, err := time.Parse(time.RFC3339, argAfter(tc.cluster.jobs[run].args, "--delete-after"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	announcement := "end-run: deletes what is left of " + run + "'s run at " + stampUTC(after.Add(20*time.Minute))
-	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/bash\ncase \" $* \" in\n*jsonpath*) echo 1 ;;\n*' logs '*) printf '%s\\n' "+strconv.Quote(announcement)+" ;;\n*' --ignore-not-found '*) exit 0 ;;\n*) echo 'Error from server (NotFound): jobs.batch not found' >&2; exit 1 ;;\nesac\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	_, script := fakeEndRunPrograms(t)
 	cfg := st.Config
 	cfg.ClusterSh = script
-	if err := (kubeCampaignCluster{cfg: cfg, dir: dir}).Create(context.Background(), run, tc.cluster.jobs[run].args); err != nil {
+	if err := (kubeCampaignCluster{cfg: cfg, dir: t.TempDir()}).Create(context.Background(), run, tc.cluster.jobs[run].args, "i0002-7"); err != nil {
 		t.Fatal(err)
 	}
 	if given, err := os.ReadFile(script + ".args"); err != nil || !strings.Contains(string(given), "--active-deadline-seconds\n"+strconv.FormatInt(int64(deadline.Seconds()), 10)+"\n") {
