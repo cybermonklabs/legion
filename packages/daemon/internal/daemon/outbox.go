@@ -124,6 +124,8 @@ type outbox struct {
 	releaseStopped        *releaseStoppedClaims
 	hold                  func(record.OutboxRow) bool
 	beforeStartTask       func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	passedStartStop       func(ctx context.Context, row record.OutboxRow)
+	beforeStartRecord     func(ctx context.Context, row record.OutboxRow)
 	beforeStatusWrite     func(record.OutboxRow)
 	failFinish            func(record.OutboxRow) error
 	issueLocks            *issuelock.Locks
@@ -405,7 +407,7 @@ func (r *outbox) logger() *slog.Logger {
 const outboxErrorInFull = "outbox row's error in full; the row and the lines about it keep its start"
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
-	if row.Kind == record.OutboxKindCheckWake && errors.Is(err, record.ErrOutboxLeaseLost) {
+	if (row.Kind == record.OutboxKindCheckWake || row.Kind == record.OutboxKindDispatchStatus) && errors.Is(err, record.ErrOutboxLeaseLost) {
 		return
 	}
 	var finished *finishedWith
@@ -1233,7 +1235,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if !held {
 		r.log.Info("outbox status write finished without reading or writing Dispatch: its row was dropped, or another lane leased it, while it waited on its issue's lock",
 			"row", row.ID, "issue", row.Issue)
-		return nil
+		return record.ErrOutboxLeaseLost
 	}
 	if record.ArchitectDisplayStatus(payload.Status) {
 		if payload.Reason != "" {
@@ -3202,6 +3204,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
 			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
+		if r.passedStartStop != nil {
+			r.passedStartStop(ctx, row)
+		}
 		if checkerStart(payload) && !record.CheckerStartsIn(issue) {
 			r.log.Info("outbox checker start of a stopped or parked issue; finished without acting", "row", row.ID,
 				"issue", issue.Key, "status", issue.Status, "stopped_by", issue.StoppedBy, "role", payload.Role, "look", payload.CheckLook)
@@ -3324,7 +3329,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if found {
-			if err := r.prepareClaimForStep(ctx, machine, issue, payload, work); err != nil {
+			if finished, err := r.prepareClaimForStep(ctx, machine, row, issue, payload, work); err != nil || finished {
 				return err
 			}
 		}
@@ -3393,6 +3398,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.LevelResume() {
 				task.Entry = 0
 			}
+		}
+		if r.beforeStartRecord != nil {
+			r.beforeStartRecord(ctx, row)
 		}
 		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
@@ -3476,6 +3484,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; it starts no process for it", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "readmissionTaken", payload.Readmission != nil, "error", brought)
 			return nil
+		}
+		if errors.Is(brought, supervise.ErrStartSuperseded) {
+			r.log.Info("outbox start of another agent's work reached a claim that holds its task at a newer start; finished without launching it again",
+				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
+			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		if errors.Is(brought, supervise.ErrStartStopped) {
 			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
@@ -4154,6 +4167,18 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 	return r.provisionIn(ctx, key, repo, defaultBranch, true)
 }
 
+func (r *outbox) provisionTask(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error) {
+	located, err := workspace.Location(r.stateDir, repo, issue)
+	if err != nil {
+		return "", err
+	}
+	located.DefaultBranch = defaultBranch
+	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
+	defer releaseStore()
+	return r.acts.ProvisionTask(ctx, r.stateDir, located, task, store, r.reviewOrigin(repo),
+		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "task provisioning: ", Attrs: []any{"issue", issue}})
+}
+
 func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, git, base, head string) error {
 	if r.podsProvision() {
 		return nil
@@ -4162,8 +4187,20 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 	if err != nil {
 		return err
 	}
+	issue, releaseIssue := r.provisions.issues.take(located.Dir)
+	defer releaseIssue()
+	issue.Lock()
+	defer issue.Unlock()
+	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
+	defer releaseStore()
+	return r.acts.PrepareReview(ctx, r.stateDir, reviewObjects{located: located, git: git, base: base, head: head, store: store},
+		r.reviewOrigin(repo),
+		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "review objects: ", Attrs: []any{"issue", key}})
+}
+
+func (r *outbox) reviewOrigin(repo ghrepo.Repository) reviewOrigin {
 	served := r.repositories.serving(repo)
-	readToken := func(ctx context.Context) (string, error) {
+	token := func(ctx context.Context) (string, error) {
 		if r.tokens == nil {
 			return "", errors.New("supervise executor has no GitHub App token manager")
 		}
@@ -4173,15 +4210,7 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 		}
 		return lease.Token, nil
 	}
-	issue, releaseIssue := r.provisions.issues.take(located.Dir)
-	defer releaseIssue()
-	issue.Lock()
-	defer issue.Unlock()
-	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
-	defer releaseStore()
-	return r.acts.PrepareReview(ctx, r.stateDir, reviewObjects{located: located, git: git, base: base, head: head, store: store},
-		reviewOrigin{URL: reviewFetchURL(r.gitOrigin, repo, served), Token: readToken, Git: r.gitOrigin},
-		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "review objects: ", Attrs: []any{"issue", key}})
+	return reviewOrigin{URL: reviewFetchURL(r.gitOrigin, repo, served), Token: token, Git: r.gitOrigin}
 }
 
 func reviewFetchURL(origin workspace.GitOrigin, repo, served ghrepo.Repository) string {

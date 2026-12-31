@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -109,7 +112,7 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
 	route, mounted := MountedRoute(ctx)
-	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) {
+	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
 		return body, nil
 	}
 	refused := status >= http.StatusBadRequest
@@ -171,6 +174,20 @@ func answersIssue(shape RouteShape) bool {
 		return true
 	}
 	return false
+}
+
+func refusesOverIssues(shape RouteShape, status int) bool {
+	listsIssues := func(answer RouteAnswer) bool {
+		if answer.Status != status {
+			return false
+		}
+		switch answer.Body.(type) {
+		case ParentStatusConflictBody, ForeignChildOpenError, StatusChangeConflict, StatusChangeRefusal:
+			return true
+		}
+		return false
+	}
+	return slices.ContainsFunc(shape.Refusals, listsIssues) || slices.ContainsFunc(shape.Also, listsIssues)
 }
 
 type keptIssueSight struct {
@@ -337,14 +354,12 @@ func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetai
 	if err := json.Unmarshal(body, &wire); err != nil {
 		return keptRefusalDetails{}, fmt.Errorf("decode a kept issue refusal: %w", err)
 	}
-	var members map[string]any
-	if err := json.Unmarshal(body, &members); err != nil {
+	named, err := issueKeysIn(body, "changed", apirefusal.InvocationStepsMember(kept))
+	if err != nil {
 		return keptRefusalDetails{}, fmt.Errorf("decode the members of a kept issue refusal: %w", err)
 	}
-	delete(members, "changed")
-	delete(members, apirefusal.InvocationStepsMember(kept))
 	details := keptRefusalDetails{
-		code: wire.Code, reason: wire.Error, issues: make([]keptRefusalIssue, 0, len(wire.Issues)), named: issueKeysIn(members),
+		code: wire.Code, reason: wire.Error, issues: make([]keptRefusalIssue, 0, len(wire.Issues)), named: named,
 	}
 	for _, record := range wire.Issues {
 		issue := keptRefusalIssue{record: record}
@@ -358,21 +373,29 @@ func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetai
 
 var issueKeyInText = regexp.MustCompile(text.IssueKeyShape)
 
-func issueKeysIn(value any) []string {
+func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
 	var keys []string
-	switch value := value.(type) {
-	case string:
-		return issueKeyInText.FindAllString(value, -1)
-	case []any:
-		for _, item := range value {
-			keys = append(keys, issueKeysIn(item)...)
+	decoder := jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	for {
+		token, err := decoder.ReadToken()
+		if errors.Is(err, io.EOF) {
+			return keys, nil
 		}
-	case map[string]any:
-		for _, member := range value {
-			keys = append(keys, issueKeysIn(member)...)
+		if err != nil {
+			return nil, err
+		}
+		if token.Kind() != '"' {
+			continue
+		}
+		depth := decoder.StackDepth()
+		if within, read := decoder.StackIndex(depth); within != '{' || read%2 == 0 {
+			keys = append(keys, issueKeyInText.FindAllString(token.String(), -1)...)
+		} else if depth == 1 && slices.Contains(leftOut, token.String()) {
+			if err := decoder.SkipValue(); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return keys
 }
 
 func (details keptRefusalDetails) hidesIssue(hides func(string) bool) bool {

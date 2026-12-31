@@ -15,12 +15,14 @@ VETS = {
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
 }
 
+# None is the Go that the tested commit's go.work names. A version written here is the comparison base's, so no pull
+# request could raise it together with the go line of a module.
 NATIVE_VETS = {
-    'tools': 'go1.27.3',
-    'scripts/nats-census': 'go1.27.3',
-    'scripts/red-at-base': 'go1.27.3',
-    'packages/atefake': 'go1.27.3',
-    'packages/envoy/alerts/check': 'go1.27.3',
+    'tools': None,
+    'scripts/nats-census': None,
+    'scripts/red-at-base': None,
+    'packages/atefake': None,
+    'packages/envoy/alerts/check': None,
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
@@ -133,6 +135,19 @@ def is_broker_input(path):
     }
 
 
+PROOF_SELECTION_PACKAGES = {
+    'packages/daemon/internal/daemon', 'packages/daemon/internal/runtime/sandbox',
+    'packages/daemon/internal/runtime/tmux', 'packages/envoy/cmd/dispatch', 'scripts/e2e/lib',
+}
+
+
+def is_proof_selection_input(path):
+    """Whether `path` holds a live test or a selection that //scripts:proof_selection_test reads."""
+    parent, _, name = path.rpartition('/')
+    return parent in PROOF_SELECTION_PACKAGES and (name.endswith(('.bzl', '_test.go')) or (
+        parent != 'scripts/e2e/lib' and (name == 'BUILD.bazel' or name.endswith('.sh'))))
+
+
 def changed_inputs(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
@@ -163,6 +178,8 @@ def changed_inputs(base, head):
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
+        if is_proof_selection_input(path):
+            script_tests.add('proof_selection_test')
         if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
             script_tests.add('check_biome_design')
             if PurePosixPath(path).name in DESIGN_CONFIGS:
@@ -186,6 +203,8 @@ def changed_inputs(base, head):
         if path in ('go.mod', 'go.sum') and root_module(paths):
             modules.update(VETS)
             native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
+        if path == 'go.work':
+            native.update(tree for tree, go in NATIVE_VETS.items() if go is None and f'{tree}/go.mod' in paths)
         tree = old_paths if status == 'D' else paths
         for parent in parents:
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
@@ -204,8 +223,28 @@ def owners(base, head):
     return changed_inputs(base, head)[:5]
 
 
+ENVOY = 'packages/envoy'
+DEAD_CODE = ENVOY + '/checks/dead-code'
+SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+
+
+def within(package, tree):
+    return package == tree or package.startswith(tree + '/')
+
+
+def changes_envoy_module(changed):
+    return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
+
+
+def dead_code_targets(changed):
+    if not changes_envoy_module(changed):
+        return {}
+    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
+    return {DEAD_CODE: {'deadcode_test', 'unused_test'} if server else {'deadcode_test'}}
+
+
 def related_targets(changed, definitions, script_tests):
-    targets = {}
+    targets = dead_code_targets(changed)
     if script_tests:
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
@@ -215,7 +254,7 @@ def related_targets(changed, definitions, script_tests):
     if 'packages/envoy/natsgrant' in changed:
         targets['packages/envoy/infra/core'] = {'core_test'}
         targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
-    if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
+    if 'tests/models' in changed or any(within(name, OUTBOX) for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
     if any(name == BROKER_TREE or name.startswith(BROKER_TREE + '/') for name in changed):
         targets[BROKER_PACKAGE] = BROKER_CHECKS
@@ -247,6 +286,19 @@ def has_no_vet(path, paths):
     return True
 
 
+def workspace_go(paths):
+    """The Go that the workspace names, or the one module at the repository's root: its toolchain line, else its go line."""
+    manifest = 'go.mod' if root_module(paths) else 'go.work'
+    if paths.get(manifest) not in ('100644', '100755'):
+        sys.exit(f'Expected a regular tracked {manifest}, which names the Go of the native vets')
+    text = Path(manifest).read_text()
+    line = re.search(r'^toolchain go(.*)$', text, re.MULTILINE) or re.search(r'^go (.*)$', text, re.MULTILINE)
+    version = line[1].strip() if line else ''
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+        sys.exit(f'{manifest} must name the Go of the native vets with a patch number, not {version!r}')
+    return f'go{version}'
+
+
 def vet_native_modules(modules, paths, status_pipe):
     for module in sorted(modules):
         directory = Path(module)
@@ -271,10 +323,11 @@ def vet_native_modules(modules, paths, status_pipe):
             continue
         if paths.get(str(manifest)) not in ('100644', '100755') or not manifest.is_file():
             sys.exit(f'Expected a regular tracked {manifest} for native vet')
-        env = dict(os.environ, GOWORK='off', GOENV='off', GOTOOLCHAIN=NATIVE_VETS[module])
+        toolchain = NATIVE_VETS[module] or workspace_go(paths)
+        env = dict(os.environ, GOWORK='off', GOENV='off', GOTOOLCHAIN=toolchain)
         for action in ('list', 'vet'):
             command = ['go', action, '-mod=readonly', './...']
-            print(f'{module} ({NATIVE_VETS[module]}): {" ".join(command)}', file=sys.stderr)
+            print(f'{module} ({toolchain}): {" ".join(command)}', file=sys.stderr)
             result = subprocess.run(command, cwd=module, env=env, stdout=subprocess.PIPE)
             sys.stderr.buffer.write(result.stdout)
             if result.returncode:
@@ -405,6 +458,7 @@ def select(base, head, mode='required'):
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
      notes_changed, script_tests) = changed_inputs(base, head)
     related, previous = set(), set()
+    order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
@@ -412,10 +466,11 @@ def select(base, head, mode='required'):
             extra_tests.add(NOTE_CHECK)
         changed = before | packages
         related = related_targets(changed, new_tree, script_tests)
-        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), extra_tests)
+        previous = base_tests(base, before | (order & old_tree.keys()),
+                              related_targets(changed, old_tree, script_tests), extra_tests)
     if workspace_changed(base, head):
         extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
-    labels = query_labels(packages, mode, related=related, extra_tests=extra_tests)
+    labels = query_labels(packages | (order & new_tree.keys()), mode, related=related, extra_tests=extra_tests)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':

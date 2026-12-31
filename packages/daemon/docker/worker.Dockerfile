@@ -385,6 +385,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
 COPY packages/daemon/docker/claude-code-acp/package.json packages/daemon/docker/claude-code-acp/package-lock.json /opt/claude-code-acp/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    --mount=type=bind,source=packages/daemon/docker/change-acp-adapter.sh,target=/tmp/change-acp-adapter.sh \
     set -eu; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/uv.tar.gz" \
@@ -413,6 +414,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     (cd /opt/claude-code-acp \
       && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund); \
     test -s /opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js; \
+    sh /tmp/change-acp-adapter.sh /opt/claude-code-acp; \
     for tool in typescript-language-server tsc tsserver pyright pyright-langserver; do \
       ln -s "/opt/language-servers/node_modules/.bin/$tool" "/out/bin/$tool"; \
     done; \
@@ -937,7 +939,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "typescript-language-server ${tsls_version}, /opt/language-servers/node_modules/typescript-language-server (/usr/local/bin/typescript-language-server): the LICENSE its npm package ships" /in/typescript-language-server-LICENSE \
       "pyright ${pyright_version}, /opt/language-servers/node_modules/pyright (pyright and pyright-langserver at /usr/local/bin): the LICENSE.txt its npm package ships" /in/pyright-LICENSE.txt \
       "pyright: the LICENSE of the typeshed stubs it bundles, /opt/language-servers/node_modules/pyright/dist/typeshed-fallback" /in/pyright-typeshed-LICENSE \
-      "claude-agent-acp ${acp_version}, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp: the LICENSE its npm package ships" /in/claude-agent-acp-LICENSE \
+      "claude-agent-acp ${acp_version}, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp, in which Legion changed dist/v1/acp-agent.js: the LICENSE its npm package ships" /in/claude-agent-acp-LICENSE \
       "Agent Client Protocol SDK, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/sdk, which that adapter speaks: the LICENSE its npm package ships" /in/acp-sdk-LICENSE \
       "Claude Agent SDK, /opt/legion/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk, which that adapter runs Claude Code through: the LICENSE.md its npm package ships" /in/claude-agent-sdk-LICENSE.md
 
@@ -1407,14 +1409,18 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
-RUN --network=none set -eu; \
+RUN --network=none --mount=type=tmpfs,target=/run/codex-home set -eu; \
     test -z "$(find /opt/legion/codex-envoy /opt/legion/codex \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
-    codex_version="$(/opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
+    codex_version="$(HOME=/run/codex-home CODEX_HOME=/run/codex-home /opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
     test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
     test -x /opt/legion/codex/bin/codex-code-mode-host; \
     test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
     DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
-      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null
+      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null; \
+    if [ -e /home/legion/.codex ] || [ -L /home/legion/.codex ]; then \
+      echo "the image ships /home/legion/.codex: a build step ran Codex with its default home" >&2; \
+      ls -laR /home/legion/.codex >&2; exit 1; \
+    fi
 USER root
 RUN python3 - <<'PY'
 import os

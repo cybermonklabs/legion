@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -174,7 +175,7 @@ func TestNewIssueSettingsReachTheirRowOnlyUnderTheirOwnerRules(t *testing.T) {
 		}
 		decoded := &core.V2Request{BodyRead: true, Body: core.ActorInput{}}
 		if method == http.MethodPut {
-			decoded.Body = api.PutNewIssueSettingsInputForTest{Label: set.Label, Session: set.Session}
+			decoded.Body = issues.PutNewIssueSettingsInputForTest{Label: set.Label, Session: set.Session}
 			decoded.Members = map[string]json.RawMessage{"label": label, "session": session}
 		}
 		return api.WithDecodedV2ForTest(sent, decoded)

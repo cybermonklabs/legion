@@ -67,7 +67,9 @@ const (
 // message of that prompt is there twice.
 //
 // The agent's socket listens before the program starts, and answers not-open until the conversation is
-// open. The socket of the clients also listens then, and answers when the conversation is open.
+// open. The socket of the clients also listens then, and answers when the conversation is open. Both
+// files stay after Run: the caller removes the agent's with the directory of the start, and the next Run
+// replaces the clients'.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
 	return run(ctx, settings, program, host, daemon, func(socket string) (net.Listener, error) {
 		if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -77,6 +79,7 @@ func Run(ctx context.Context, settings Settings, program Program, host Host, dae
 		if err != nil {
 			return nil, fmt.Errorf("listen for the agent and its clients: %w", err)
 		}
+		listener.(*net.UnixListener).SetUnlinkOnClose(false)
 		return listener, nil
 	}, time.Now)
 }
@@ -106,11 +109,8 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		}
 	}
 	defer func() { _ = clients.Close() }()
-	if err := os.Mkdir(settings.Saved, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("make the directory of the saved requests: %w", err)
-	}
-	if err := syncDirectory(filepath.Dir(settings.Saved)); err != nil {
-		return fmt.Errorf("sync the directory above the saved requests: %w", err)
+	if err := makeSaved(settings.Saved); err != nil {
+		return err
 	}
 	r := &runner{
 		settings: settings,
@@ -120,15 +120,23 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		log:      settings.Log,
 		journal:  kept,
 		changed:  make(chan struct{}),
+		steps:    1,
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
 		inserted: make(map[string]bool),
+		gave:     make(map[string]*turn),
+		messages: make(map[string]*message),
+		writers:  make(map[part]written),
+		saved:    make(map[string]bool),
+		passed:   make(map[string]bool),
+		gotAt:    make(map[string]time.Time),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
 		r.items = r.heldItems()
 	}
+	r.readWriters()
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
@@ -161,7 +169,7 @@ type runner struct {
 	wantsTask    bool
 	closing      bool
 	turn         *turn
-	past         int
+	steps        int // the starts and the ends of turns, plus one
 	queue        []*turn
 	work         *turn
 	unread       []*turn
@@ -169,13 +177,22 @@ type runner struct {
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
+	writers      map[part]written
+	saved        map[string]bool
+	played       part
 	untaken      map[string]bool
 	items        []*item
 	inserted     map[string]bool
+	commands     map[string]bool
+	messages     map[string]*message
 	running      []journal.Held
 	listed       []journal.Held // what the program said last of running
 	cut          []journal.Held
 	dead         bool
+	passed       map[string]bool
+	gotAt        map[string]time.Time
+	gave         map[string]*turn // the turn in which each ID of a message went to the program
+	halted       bool             // whether a turn was stopped since the last answer to a prompt that nobody stopped
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -202,6 +219,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
 	work.Go(func() { r.insert(life) })
+	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
 
 	process, conn, exited, err := r.start(ctx)
@@ -260,14 +278,19 @@ func (r *runner) tellReports(ctx context.Context) {
 			return
 		}
 		r.tellOnce(ctx)
+		r.telling.Lock()
+		r.passRefusalsOn(ctx)
+		r.telling.Unlock()
 	}
 }
 
 func (r *runner) owesReport() bool {
+	r.telling.Lock()
+	defer r.telling.Unlock()
 	requests, _ := r.savedRequests()
 	return slices.ContainsFunc(requests, func(saved savedRequest) bool {
-		_, report := saved.request.(launcherwire.SavedReport)
-		return report && !saved.answered
+		_, wait := saved.request.(launcherwire.SavedWait)
+		return !wait && !saved.answered || r.unheard(saved)
 	})
 }
 
@@ -343,6 +366,10 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	if err != nil {
 		return process, nil, exited, fmt.Errorf("connect to the agent program: %w", err)
 	}
+	if agent := conn.Agent(); string(agent.Meta[legionacp.KeyMessageID]) != "true" {
+		about := cmp.Or(agent.AgentInfo, &acp.Implementation{Name: "the adapter"})
+		return process, conn, exited, fmt.Errorf("%s %s: %w", about.Name, about.Version, ErrNoMessageID)
+	}
 	return process, conn, exited, r.open(ctx, conn)
 }
 
@@ -352,7 +379,9 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
 	}
 	opened := journal.Conversation{ID: string(session.ID()), Directory: r.settings.Directory}
-	if known, _ := r.journal.Conversation(); opened != known {
+	known, _ := r.journal.Conversation()
+	opened.New = r.settings.Conversation == "" || known.New && known.ID == opened.ID
+	if opened != known {
 		if err := r.failure(r.journal.SetConversation(opened)); err != nil {
 			return err
 		}
@@ -361,7 +390,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
 	r.daemon.Opened(r)
-	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions())
+	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
 	if !r.owes() {
 		r.calls = nil
 	}
@@ -371,7 +400,9 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	if !r.owes() || !r.free() {
 		r.announce()
 	}
-	return r.goOn()
+	err = r.goOn()
+	r.watchUnread()
+	return err
 }
 
 func (r *runner) goOn() error {

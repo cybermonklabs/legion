@@ -2,6 +2,8 @@ package codex
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -12,6 +14,8 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 type row struct {
@@ -26,33 +30,59 @@ type row struct {
 		Passed  struct {
 			Kinds []string `json:"content_item_kinds"`
 		} `json:"internal_chat_message_metadata_passthrough"`
+		Item struct {
+			ID      string            `json:"id"`
+			Client  string            `json:"client_id"`
+			Content []json.RawMessage `json:"content"`
+		} `json:"item"`
 	} `json:"payload"`
 }
 
+const lostPicture = "images."
+
+var picture = part{Type: "input_image"}
+
 type part struct {
-	Type    string `json:"type"`
-	Text    string `json:"text"`
-	Picture string `json:"image_url"`
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
-// Shows reads each file of the conversation, because Codex begins a new one when a message is taken back.
-func (c *Codex) Shows(id string, sought agentrun.Sought) (bool, error) {
+// Shows reads each file of the conversation, because Codex begins a new one when a message is taken back. Codex
+// writes two rows for a message, and only the second one has the ID under which it came.
+func (c *Codex) Shows(id string, sent []string) (agentrun.Shown, error) {
 	files, err := c.files(id)
-	found := false
-	for i := len(files) - 1; i >= 0 && !found && err == nil; i-- {
-		there, seen := false, false
+	var shown agentrun.Shown
+	for i := 0; i < len(files) && err == nil; i++ {
+		here, before := false, shown.Read
+		var there []string
 		_, err = rows.Read(files[i], 0, marks, func(line row) bool {
-			if found = seen && line.Type != "compacted"; found {
-				return false
+			item := line.Payload.Item
+			if item.Client != "" {
+				there = append(there, item.Client)
 			}
-			there = there || line.is(sought)
-			seen = there && (!sought.Seen || line.seen())
+			switch {
+			case slices.Contains(sent, item.Client):
+				here, before = true, false
+				shown = agentrun.Shown{ID: item.Client, Message: item.ID, Blocks: len(item.Content)}
+			case line.Type == "compacted":
+				shown.Read = before
+			case line.seen():
+				before, shown.Read = shown.Read, shown.Read || here
+			}
 			return true
 		})
-		found = found || seen
+		if err == nil && here {
+			err = c.disk.Keep(files[i], shown.ID, slices.Values(there))
+		}
 	}
-	return found, err
+	if err != nil {
+		return agentrun.Shown{}, err
+	}
+	return shown, nil
 }
+
+// Size is the number of the blocks: the adapter makes one of each.
+func (*Codex) Size(blocks []acp.ContentBlock) int { return len(blocks) }
 
 // seen says whether the model saw each message that is in the conversation before this row. At the end of a
 // turn, Codex writes what waits and asks the model nothing more, so a message alone does not say it. The answer
@@ -86,14 +116,43 @@ func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error)
 }
 
 func (c *Codex) files(id string) ([]string, error) {
-	files, err := filepath.Glob(filepath.Join(c.settings.Home, "sessions", "*", "*", "*", "rollout-*-"+id+"*.jsonl"))
-	slices.Sort(files)
-	return files, err
+	paths := []string{filepath.Join(c.settings.Home, "sessions")}
+	for range []string{"year", "month", "day", "file"} {
+		var below []string
+		for _, path := range paths {
+			names, err := rolefile.ReadNames(path)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, name := range names {
+				below = append(below, filepath.Join(path, name))
+			}
+		}
+		paths = below
+	}
+	return slices.DeleteFunc(paths, func(path string) bool {
+		name := filepath.Base(path)
+		return !strings.HasPrefix(name, "rollout-") || !strings.Contains(name, "-"+id) || !strings.HasSuffix(name, ".jsonl")
+	}), nil
 }
 
 func (r row) isMessage() bool {
-	return r.Type == "response_item" && r.Payload.Role == "user" && len(r.Payload.Passed.Kinds) > 0 &&
-		strings.HasPrefix(r.Payload.Passed.Kinds[0], "user.")
+	kinds := r.Payload.Passed.Kinds
+	return r.Type == "response_item" && r.Payload.Role == "user" && len(kinds) > 0 &&
+		(strings.HasPrefix(kinds[0], "user.") || strings.HasPrefix(kinds[0], lostPicture))
+}
+
+func (r row) content() []part {
+	content := slices.Clone(r.Payload.Content)
+	for i, kind := range r.Payload.Passed.Kinds {
+		if i < len(content) && strings.HasPrefix(kind, lostPicture) {
+			content[i] = picture
+		}
+	}
+	return content
 }
 
 func (r row) is(sought agentrun.Sought) bool {
@@ -102,16 +161,9 @@ func (r row) is(sought agentrun.Sought) bool {
 		return false
 	case sought.ID != "":
 		return r.Payload.ID == sought.ID
-	case !sought.At(r.Timestamp):
-		return false
 	}
-	want, held := written(sought.Blocks), r.Payload.Content
-	return begins(held, want, sought.More) ||
-		len(held) > 0 && agentrun.IsNote(held[0].Text) && begins(held[1:], want, sought.More)
-}
-
-func begins(held, want []part, more bool) bool {
-	return len(want) > 0 && (len(held) == len(want) || more && len(held) > len(want)) && slices.Equal(held[:len(want)], want)
+	want := written(sought.Blocks)
+	return len(want) > 0 && sought.At(r.Timestamp) && slices.Equal(r.content(), want)
 }
 
 // heard says of each job, a command that ended, whether the model heard of its end.
@@ -390,22 +442,17 @@ func written(blocks []acp.ContentBlock) []part {
 		case block.ResourceLink != nil:
 			content = append(content, part{Type: "input_text", Text: link(block.ResourceLink.Name, block.ResourceLink.Uri)})
 		case block.Image != nil:
-			content = append(content, picture(block.Image.MimeType, block.Image.Data))
+			content = append(content, picture)
 		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
 			file := block.Resource.Resource.TextResourceContents
 			content = append(content, part{Type: "input_text", Text: link("", file.Uri) + "\n<context ref=\"" + file.Uri + "\">\n" + file.Text + "\n</context>"})
 		case block.Resource != nil && block.Resource.Resource.BlobResourceContents != nil && block.Resource.Resource.BlobResourceContents.MimeType != nil:
-			file := block.Resource.Resource.BlobResourceContents
-			content = append(content, picture(*file.MimeType, file.Blob))
+			content = append(content, picture)
 		default:
 			return nil
 		}
 	}
 	return content
-}
-
-func picture(kind, data string) part {
-	return part{Type: "input_image", Picture: "data:" + kind + ";base64," + data}
 }
 
 func link(name, uri string) string {
@@ -421,7 +468,7 @@ func link(name, uri string) string {
 }
 
 var (
-	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
+	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"UserMessage"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	commands = []string{`"type":"world_state"`, `"type":"function_call`, `"type":"custom_tool_call`}
 	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)

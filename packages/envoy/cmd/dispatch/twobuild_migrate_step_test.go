@@ -17,8 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -353,4 +357,83 @@ func changedMembers(before, after map[string]string) []string {
 		}
 	}
 	return changed
+}
+
+// Two servers of the previous release serve an open document while this tree's migrations run, and
+// beside a server of this build after them. Such a server reads the block types again where a
+// change of one is announced and closes the document where what it serves has changed, so the
+// migrations announce none. Every server closes a page that may drop what a live server creates.
+func TestAnOpenPageOfThePreviousReleaseWritesThroughTheMigrationsAndBesideThisBuild(t *testing.T) {
+	t.Parallel()
+	b := unmigratedPair(t, openPreviousBuild(t))
+	dispatchSlots.reserve(t, 3)
+	old := [2]*dispatchProcess{b.startPrevious(t, nil), b.startPrevious(t, nil)}
+	project := uniqueProjectKey(t, "OPEN")
+	old[0].createProject(t, project, "Typing while a release rolls out")
+	page := b.documentSides(t)[0].page
+	var documents, texts [len(old)]string
+	var editors [len(old)]*docstest.Peer
+	for i, server := range old {
+		_, documents[i] = createDocument(t, server, project, fmt.Sprintf("Document %d, open while a release rolls out", i+1), transitionRender)
+		editors[i], texts[i] = openPageEditor(t, server, documents[i], page, transitionRender), transitionSeed
+	}
+	typed := func(when string) {
+		t.Helper()
+		for i, server := range old {
+			select {
+			case <-editors[i].Ended:
+				t.Fatalf("%s, server %d of the %s has closed its open document (code %d), and whoever types loses the cursor", when, i+1, b.previousName(), editors[i].CloseCode())
+			default:
+			}
+			next := "typed " + when
+			replaceText(t, editors[i], texts[i], next)
+			requireEditLands(t, server, documents[i], next+"\n", when)
+			texts[i] = next
+		}
+	}
+
+	announced := listenForChangedTypes(t, b.database)
+	b.migrateLane(t, b.executable)
+	if changes := announced(); changes > 0 {
+		for i := range old {
+			testwait.Receive(t, fmt.Sprintf("server %d of the %s to read the changed block types and close its open document", i+1, b.previousName()), editors[i].Ended)
+		}
+		t.Fatalf("this tree's migrations announced %d changes of the block types, and both servers of the %s closed their open documents (codes %d and %d): whoever types loses the cursor",
+			changes, b.previousName(), editors[0].CloseCode(), editors[1].CloseCode())
+	}
+	typed("after the migrations")
+
+	b.startCurrent(t, nil)
+	time.Sleep(admissionRecheck())
+	typed("beside a server of this build")
+}
+
+// listenForChangedTypes answers how many changes of the block types were announced since it began.
+func listenForChangedTypes(t *testing.T, db *store.Store) func() int {
+	t.Helper()
+	const mark = "twobuild_types_mark"
+	ctx := testwait.Context(t)
+	conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect a listener: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	for _, channel := range []string{schemanodes.Channel, mark} {
+		if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
+			t.Fatalf("listen on %s: %v", channel, err)
+		}
+	}
+	return func() int {
+		t.Helper()
+		migrateSQL(t, db, `select pg_notify($1, '')`, mark)
+		for heard := 0; ; heard++ {
+			notification, err := conn.WaitForNotification(ctx)
+			if err != nil {
+				t.Fatalf("wait for the mark after the migrations: %v", err)
+			}
+			if notification.Channel == mark {
+				return heard
+			}
+		}
+	}
 }

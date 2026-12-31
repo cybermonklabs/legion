@@ -18,8 +18,10 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 )
 
 // Settings are what a start of Codex needs. Each path is absolute, as the program sees it.
@@ -49,6 +51,7 @@ type Codex struct {
 	settings Settings
 	roleText string
 	jobs     jobs
+	disk     rows.Disk
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -57,7 +60,7 @@ func Prepare(settings Settings) (*Codex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	c := &Codex{settings: settings, roleText: string(text)}
+	c := &Codex{settings: settings, roleText: string(text), disk: rows.Disk{Sync: rows.Sync}}
 	c.jobs.knows, c.jobs.heard = c.knows, c.heard
 	return c, nil
 }
@@ -136,13 +139,15 @@ func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acp
 // the adapter does not start Codex again, and says so.
 func (c *Codex) Ask(ctx context.Context, conn *acpclient.Conn, _ *acpclient.Session) error {
 	_, err := conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &c.settings.Directory})
-	if failure, answered := errors.AsType[*acp.RequestError](err); answered && failure.Code == codexUnavailable {
-		var data turnFailure
-		if json.Unmarshal(failure.Data, &data) == nil && !data.Restartable {
-			return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
-		}
+	if isGone(err) {
+		return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
 	}
 	return err
+}
+
+// Withholds names /plan, which turns Codex's plan mode on.
+func (c *Codex) Withholds() map[string]string {
+	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
 
 // Takes leaves out a sound, which the adapter drops without a word, and a file that is neither a text nor
@@ -185,19 +190,37 @@ const codexUnavailable = 1001
 type turnFailure struct {
 	Message     string          `json:"message"`
 	Kind        json.RawMessage `json:"codexErrorInfo"`
-	Restartable bool            `json:"restartable"`
+	Restartable *bool           `json:"restartable"`
+}
+
+func isGone(failure error) bool {
+	refused, answered := errors.AsType[*acp.RequestError](failure)
+	if !answered {
+		return false
+	}
+	restartable := readFailure(refused).Restartable
+	return restartable != nil && !*restartable
+}
+
+func readFailure(refused *acp.RequestError) turnFailure {
+	var data turnFailure
+	_ = json.Unmarshal(refused.Data, &data)
+	return data
 }
 
 // Ending reads how a turn ended. When Codex itself died, the adapter starts it again with the next prompt,
-// so a new try can help.
+// so a new try can help. After several crashes, or when Codex died before the conversation had a message,
+// only a new run helps, and the turn is interrupted.
 func (c *Codex) Ending(response acp.PromptResponse, failure error) journal.Ending {
 	ending := journal.Ending{Model: model(response)}
+	if refused, answered := errors.AsType[*acp.RequestError](failure); answered && refused.Code == codexUnavailable {
+		c.jobs.die()
+	}
 	switch {
+	case isGone(failure):
+		ending.Reason = launcherwire.EndReasonInterrupted
 	case failure != nil:
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, turnError(failure)
-		if refused, answered := errors.AsType[*acp.RequestError](failure); answered && refused.Code == codexUnavailable {
-			c.jobs.die()
-		}
 	case response.StopReason == acp.StopReasonCancelled:
 		ending.Reason = launcherwire.EndReasonStopped
 	default:
@@ -223,12 +246,8 @@ func turnError(failure error) journal.TurnError {
 	if !answered {
 		return journal.TurnError{Message: failure.Error()}
 	}
-	var data turnFailure
-	_ = json.Unmarshal(refused.Data, &data)
-	read := journal.TurnError{Code: strconv.Itoa(refused.Code), Message: cmp.Or(data.Message, refused.Message)}
-	if data.Restartable {
-		read.Retryable = new(true)
-	}
+	data := readFailure(refused)
+	read := journal.TurnError{Code: strconv.Itoa(refused.Code), Message: cmp.Or(data.Message, refused.Message), Retryable: data.Restartable}
 	kind, status := errorKind(data.Kind)
 	read.Code = cmp.Or(kind, read.Code)
 	switch {
@@ -236,7 +255,11 @@ func turnError(failure error) journal.TurnError {
 		read.Code, read.Retryable = strconv.Itoa(status), journal.Retryable(status)
 	case slices.Contains([]string{"serverOverloaded", "internalServerError"}, kind):
 		read.Retryable = new(true)
-	case slices.Contains([]string{"badRequest", "contextWindowExceeded"}, kind):
+	case kind == "contextWindowExceeded":
+		read.Code, read.Retryable = journal.CodeContextOverflow, new(false)
+	case slices.Contains([]string{"cyberPolicy", "misalignmentPolicyViolation"}, kind):
+		read.Code, read.Retryable = journal.CodeModelRefused, new(false)
+	case kind == "badRequest":
 		read.Retryable = new(false)
 	}
 	return read
