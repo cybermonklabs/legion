@@ -124,6 +124,10 @@ func TestEveryClientCallAsksItsRouteWithTheBearerOnlyWhenThereIsOne(t *testing.T
 				return err
 			}, `GET /v1/sessions?ids=a%%2Cb&include=unresponsive %s [] `},
 			{func() error {
+				_, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{IDs: []string{}})
+				return err
+			}, `GET /v1/sessions?ids= %s [] `},
+			{func() error {
 				_, err := client.Role(t.Context(), "team/lead")
 				return err
 			}, `GET /v1/roles/team%%2Flead?include=unresponsive %s [] `},
