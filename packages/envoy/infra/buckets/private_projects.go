@@ -59,23 +59,23 @@ func emptyPrivateProjects(ctx context.Context, clk clock.Clock, stdout, stderr i
 		if _, err := fmt.Fprintf(stdout, "created %s (%d copies)\n", bus.PrivateProjectsBucket, replicas); err != nil {
 			return printResult(stderr, err)
 		}
-		return finishPrivateProjects(ctx, stdout, stderr, js)
+		return finishPrivateProjects(ctx, stdout, stderr, conn, js)
 	}
 	if err != nil {
 		stderrf(stderr, "envoy-infra buckets create: read %s: %v; nothing is written\n", stream, err)
 		return 1
 	}
 	if info.State.LastSeq > 0 {
-		return judgePrivateProjects(stdout, stderr, js)
+		return judgePrivateProjects(ctx, stdout, stderr, conn, js)
 	}
-	return finishPrivateProjects(ctx, stdout, stderr, js)
+	return finishPrivateProjects(ctx, stdout, stderr, conn, js)
 }
 
 // finishPrivateProjects publishes the completion marker, its value the time in the form Dispatch's
 // writer stores, with an expected last stream sequence of 0. A stream that has held any message,
 // such as one where Dispatch wrote a project's key after the read before it, refuses the marker,
 // and the bucket is judged instead.
-func finishPrivateProjects(ctx context.Context, stdout, stderr io.Writer, js nats.JetStreamContext) int {
+func finishPrivateProjects(ctx context.Context, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext) int {
 	marker := nats.NewMsg("$KV." + bus.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey)
 	marker.Data = []byte(time.Now().UTC().Format(time.RFC3339Nano))
 	_, err := js.PublishMsg(marker, nats.ExpectLastSequence(0), nats.Context(ctx))
@@ -84,33 +84,40 @@ func finishPrivateProjects(ctx context.Context, stdout, stderr io.Writer, js nat
 		_, err = fmt.Fprintf(stdout, "wrote in %s its completion marker alone, a finished list that names no private project\n", bus.PrivateProjectsBucket)
 		return printResult(stderr, err)
 	case bus.IsCASConflict(err):
-		return judgePrivateProjects(stdout, stderr, js)
+		return judgePrivateProjects(ctx, stdout, stderr, conn, js)
 	}
 	stderrf(stderr, "envoy-infra buckets create: write the completion marker in %s: %v\n", bus.PrivateProjectsBucket, err)
 	return 1
 }
 
-// judgePrivateProjects reads a bucket that has held a message, and writes nothing. One whose
-// completion marker's value is a time holds a finished list, alone as an earlier run wrote it or with
-// the project keys of a Dispatch beside the hub, and the run ends at 0, so the compose one-shot runs
-// again at each start. A bucket without such a marker, one with a project's key alone above all,
-// holds no finished list and fails the run.
-func judgePrivateProjects(stdout, stderr io.Writer, js nats.JetStreamContext) int {
-	kv, err := js.KeyValue(bus.PrivateProjectsBucket)
+// judgePrivateProjects reads a bucket that has held a message, and writes nothing. It reads the
+// bucket as a listener does (privateProjects.read in cmd/listener): the stream's state from its
+// leader, then each entry it holds, and judges the completion marker with bus.PrivateProjectsMarker.
+// A marker that counts, one that the NATS server did not write and whose value is a time, holds a
+// finished list, alone as an earlier run wrote it or with the project keys of a Dispatch beside the
+// hub, and the run ends at 0, so the compose one-shot runs again at each start. A bucket without
+// such a marker, one with a project's key alone above all, holds no list a listener takes and fails
+// the run.
+func judgePrivateProjects(ctx context.Context, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext) int {
+	kv, err := bus.OpenKeyValue(ctx, conn, js, bus.PrivateProjectsBucket)
 	if err != nil {
 		stderrf(stderr, "envoy-infra buckets create: open %s: %v; nothing is written\n", bus.PrivateProjectsBucket, err)
 		return 1
 	}
-	keys, err := kv.Keys()
-	if err != nil && !errors.Is(err, nats.ErrNoKeysFound) {
+	state, err := kv.ReadLeadersState(ctx)
+	if err != nil {
+		stderrf(stderr, "envoy-infra buckets create: read the state of %s from its stream's leader: %v; nothing is written\n", bus.PrivateProjectsBucket, err)
+		return 1
+	}
+	held, err := kv.HeldEntriesFrom(ctx, ">", state)
+	if err != nil {
 		stderrf(stderr, "envoy-infra buckets create: list %s: %v; nothing is written\n", bus.PrivateProjectsBucket, err)
 		return 1
 	}
-	named, other, marked := 0, 0, false
-	for _, key := range keys {
-		switch {
+	named, other := 0, 0
+	for _, entry := range held.Entries {
+		switch key := entry.Key(); {
 		case key == bus.PrivateProjectsSyncedKey:
-			marked = true
 		case projectKey.MatchString(key):
 			named++
 		default:
@@ -118,21 +125,16 @@ func judgePrivateProjects(stdout, stderr io.Writer, js nats.JetStreamContext) in
 		}
 	}
 	marker := "no completion marker"
-	if marked {
-		entry, err := kv.Get(bus.PrivateProjectsSyncedKey)
-		if err != nil {
-			stderrf(stderr, "envoy-infra buckets create: read %s's completion marker: %v; nothing is written\n", bus.PrivateProjectsBucket, err)
-			return 1
+	switch found, counts := bus.PrivateProjectsMarker(held); {
+	case found && counts:
+		if named == 0 && other == 0 {
+			_, err = fmt.Fprintf(stdout, "%s holds its completion marker alone, a finished list that names no private project: left as it is\n", bus.PrivateProjectsBucket)
+		} else {
+			_, err = fmt.Fprintf(stdout, "%s holds a finished list, its completion marker with %d project keys and %d other keys: left as it is\n", bus.PrivateProjectsBucket, named, other)
 		}
-		marker = "a completion marker whose value is no time"
-		if _, err := time.Parse(time.RFC3339Nano, string(entry.Value())); err == nil {
-			if named == 0 && other == 0 {
-				_, err = fmt.Fprintf(stdout, "%s holds its completion marker alone, a finished list that names no private project: left as it is\n", bus.PrivateProjectsBucket)
-			} else {
-				_, err = fmt.Fprintf(stdout, "%s holds a finished list, its completion marker with %d project keys and %d other keys: left as it is\n", bus.PrivateProjectsBucket, named, other)
-			}
-			return printResult(stderr, err)
-		}
+		return printResult(stderr, err)
+	case found:
+		marker = "a completion marker that does not count (the NATS server wrote it, or its value is no time)"
 	}
 	stderrf(stderr, "envoy-infra buckets create: refused: %s has held messages, and holds %d project keys, %d other keys and %s; it is left as it is and nothing is written. "+
 		"--empty-private-projects finishes only a list that no Dispatch writes; a hub that Dispatch serves gets its bucket from envoy-infra topology apply and its list from Dispatch's sync\n",

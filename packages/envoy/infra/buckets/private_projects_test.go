@@ -82,7 +82,7 @@ func TestCreateFinishesAnEmptyPrivateProjectsListOnlyInAnEmptyBucket(t *testing.
 		want  []string
 	}{
 		{"a project's key", map[string]string{"PRIV": "private"}, "1 project keys, 0 other keys and no completion marker", []string{"PRIV"}},
-		{"a marker that is no time", map[string]string{bus.PrivateProjectsSyncedKey: "private"}, "0 project keys, 0 other keys and a completion marker whose value is no time", []string{bus.PrivateProjectsSyncedKey}},
+		{"a marker that is no time", map[string]string{bus.PrivateProjectsSyncedKey: "private"}, "0 project keys, 0 other keys and a completion marker that does not count (the NATS server wrote it, or its value is no time)", []string{bus.PrivateProjectsSyncedKey}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			uri, js := server(t)
@@ -138,11 +138,37 @@ func TestCreateFinishesAnEmptyPrivateProjectsListOnlyInAnEmptyBucket(t *testing.
 			t.Fatalf("%s holds %v after the run, want PRIV and the marker", bus.PrivateProjectsBucket, keys)
 		}
 	})
+	for _, written := range testnats.ServerWrites() {
+		t.Run("a project's key and a marker that the server wrote as "+written.Name, func(t *testing.T) {
+			// The marker holds a time but the NATS server wrote it, so a listener does not count it
+			// (bus.PrivateProjectsMarker): the bucket holds no list a listener takes, and the run fails.
+			uri, js := server(t)
+			conn, _ := jetStream(t, uri)
+			if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+				t.Fatal(err)
+			}
+			bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := bucket.Put("PRIV", []byte("private")); err != nil {
+				t.Fatal(err)
+			}
+			written.Write(t, conn, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, time.Now().UTC().Format(time.RFC3339Nano))
+			before := streamOf(t, js, bus.PrivateProjectsBucket)
+			code, stdout, stderr := run(t, uri)
+			if code != 1 || !strings.Contains(stderr, "holds 1 project keys, 0 other keys and a completion marker that does not count") {
+				t.Fatalf("create over a project's key and a marker that the server wrote = %d, want 1 and the refusal\nstdout: %s\nstderr: %s", code, stdout, stderr)
+			}
+			assertUnchanged(t, js, bus.PrivateProjectsBucket, before)
+		})
+	}
 	t.Run("a project's key after the read", func(t *testing.T) {
 		// Dispatch writes its first project key between the run's read of an untouched stream and
 		// its marker: the marker's expected last sequence of 0 refuses it, and the bucket keeps
 		// Dispatch's key alone.
-		_, js := server(t)
+		uri, js := server(t)
+		conn, _ := jetStream(t, uri)
 		if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +184,7 @@ func TestCreateFinishesAnEmptyPrivateProjectsListOnlyInAnEmptyBucket(t *testing.
 		}
 		before := streamOf(t, js, bus.PrivateProjectsBucket)
 		var stdout, stderr strings.Builder
-		if code := finishPrivateProjects(t.Context(), &stdout, &stderr, js); code != 1 || !strings.Contains(stderr.String(), "holds 1 project keys, 0 other keys and no completion marker") {
+		if code := finishPrivateProjects(t.Context(), &stdout, &stderr, conn, js); code != 1 || !strings.Contains(stderr.String(), "holds 1 project keys, 0 other keys and no completion marker") {
 			t.Fatalf("the marker after a project's key landed = %d, want 1 and the refusal\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
 		}
 		assertUnchanged(t, js, bus.PrivateProjectsBucket, before)
