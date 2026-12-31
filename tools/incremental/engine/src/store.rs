@@ -1357,9 +1357,9 @@ impl Store {
         search.begin();
         let objects = self.dir.join("objects");
         let stamps = self.takes_stamp(path);
-        let taken =
+        let (taken, stamped) =
             world::take_in_beside(path, &beside, &objects, device, &scratch, stamps, &mut |part| search.part(part))?;
-        let world::Beside::Same { digest, is_written_to, at_scratch, named, read, stamped } = taken else {
+        let world::Beside::Same { digest, is_written_to, at_scratch, named, read } = taken else {
             return Ok(None);
         };
         if stamps {

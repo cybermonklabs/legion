@@ -3299,9 +3299,6 @@ pub enum Beside {
         named: Option<(Stamp, SystemTime)>,
         /// Its stamp and links as the read found them, before the link moved its time of a change.
         read: (Stamp, u64),
-        /// Where a stamp was asked for, that of the open file of the output right before the read, where it still had that one
-        /// right after it ([`take_in_stamped`]).
-        stamped: Option<Stamp>,
     },
 }
 
@@ -3315,7 +3312,8 @@ pub enum Beside {
 /// it, and this run names the object in a record only later.
 ///
 /// All of this is done with files that are open in the thread that reads ([`reading`]): another one has none of them. With
-/// `stamp` it also gives the stamp of the output's own file as the read found it, as [`take_in_stamped`] does.
+/// `stamp`, and where it is [`Beside::Same`], it also gives the stamp of the output's own file right before the read, where it
+/// still had that one right after it, as [`take_in_stamped`] does.
 pub fn take_in_beside(
     path: &Path,
     beside: &Path,
@@ -3324,18 +3322,18 @@ pub fn take_in_beside(
     scratch: &Path,
     stamp: bool,
     see: &mut (dyn FnMut(&[u8]) + Send),
-) -> io::Result<Beside> {
+) -> io::Result<(Beside, Option<Stamp>)> {
     thread_local! {
         static PARTS: Cell<(Vec<u8>, Vec<u8>)> = const { Cell::new((Vec::new(), Vec::new())) };
     }
     reading(path, move || {
         let Some((mut other, before)) = open_beside(beside, device) else {
-            return Ok(Beside::Not);
+            return Ok((Beside::Not, None));
         };
         let (mut file, is_written_to) = open(path)?;
         let opened = file.metadata()?;
         if opened.size() != before.size {
-            return Ok(Beside::Not);
+            return Ok((Beside::Not, None));
         }
         // The output is the file beside itself, as a checkout by hard links leaves it: its bytes are those beside, and the one
         // read gives their digest. Its stamp after the read still has to be the one before it.
@@ -3365,7 +3363,7 @@ pub fn take_in_beside(
         let read = other.metadata()?;
         let is_whole = is_itself || matches!(other.read(&mut [0]), Ok(0));
         if !(is_same && is_whole && Stamp::of(&read) == before) {
-            return Ok(Beside::Other);
+            return Ok((Beside::Other, None));
         }
         let digest = hex(hash);
         let is_it = |there: Metadata| (there.dev(), there.ino()) == before.file;
@@ -3377,10 +3375,10 @@ pub fn take_in_beside(
         let from = SystemTime::now();
         let is_named = if at_scratch { link_open(&other, scratch) } else { other.set_permissions(last.permissions()) };
         if is_named.is_err() {
-            return Ok(Beside::Other);
+            return Ok((Beside::Other, None));
         }
         let named = (Stamp::of(&last) == before).then_some((before, from));
-        Ok(Beside::Same { digest, is_written_to, at_scratch, named, read: (before, read.nlink()), stamped })
+        Ok((Beside::Same { digest, is_written_to, at_scratch, named, read: (before, read.nlink()) }, stamped))
     })
 }
 
