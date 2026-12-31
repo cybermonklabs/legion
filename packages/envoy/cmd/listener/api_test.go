@@ -2228,7 +2228,7 @@ func TestAnInterestWriteThatGivesUpIsRetryable(t *testing.T) {
 	t.Parallel()
 	recorder := httptest.NewRecorder()
 	status := writeNATSError(recorder, fmt.Errorf("merge topics into %s's interest record: %w after %d attempts",
-		"ses_raced", store.ErrInterestTopicsNotMerged, 3), http.StatusInternalServerError, "write the interest record")
+		"ses_raced", store.ErrInterestTopicsNotMerged, 3), http.StatusInternalServerError, "write the interest record", "")
 	if status != http.StatusServiceUnavailable || recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("writeNATSError answered %d (recorder %d), want 503: a write that gave up is retryable",
 			status, recorder.Code)
