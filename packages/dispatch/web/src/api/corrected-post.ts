@@ -44,13 +44,13 @@ import type {
   MyAnswersResponse,
   MyRepliesResponse,
   MyReplyRow,
+  PageOfPersonNode,
   PersonNode,
-  PersonNodes,
   ReferenceLink,
   ReferenceTarget,
   ReplyBlockWithTrees,
-  SearchResponse,
   SearchResult,
+  SearchResultsV2,
   Version,
 } from "./types";
 import { byViewer } from "./write-events";
@@ -134,7 +134,7 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
         ? markedThreadPage(answer, post)
         : undefined,
   people: (answer, post) =>
-    isPages<PersonNodes>(answer)
+    isPages<PageOfPersonNode>(answer)
       ? markedPages(answer, (page) => markedPersonPage(page, post))
       : undefined,
   "reference-targets": (answer, post) =>
@@ -146,7 +146,7 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       ? markedPages(answer, (page) => markedReferencedByPage(page, post))
       : undefined,
   "references to": (answer, post) => markedGraphRead(answer as GraphReferences, post),
-  search: (answer, post) => markedSearch(answer as SearchResponse, post),
+  search: (answer, post) => markedSearch(answer as SearchResultsV2, post),
 };
 
 const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
@@ -906,11 +906,14 @@ function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | und
   return marked;
 }
 
-function markedPersonPage(page: PersonNodes, post: CorrectedPost): PersonNodes | undefined {
-  const rows = markEach(page.rows, (row) =>
+function markedPersonPage(
+  page: PageOfPersonNode,
+  post: CorrectedPost
+): PageOfPersonNode | undefined {
+  const items = markEach(page.items, (row) =>
     row.kind === post.kind && row.id === post.id ? markedPersonNode(row, post.mark) : undefined
   );
-  return rows === undefined ? undefined : { ...page, rows };
+  return items === undefined ? undefined : { ...page, items };
 }
 
 function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
@@ -921,11 +924,11 @@ function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
   return { ...kept, ...deletionMarks(mark.deletion), title: "" };
 }
 
-function markedSearch(answer: SearchResponse, post: CorrectedPost): SearchResponse | undefined {
-  const results = markEach(answer.results, (hit) =>
+function markedSearch(answer: SearchResultsV2, post: CorrectedPost): SearchResultsV2 | undefined {
+  const items = markEach(answer.items, (hit) =>
     hit.kind === post.kind && hit.id === post.id ? markedHit(hit, post.mark) : undefined
   );
-  return results === undefined ? undefined : { ...answer, results };
+  return items === undefined ? undefined : { ...answer, items };
 }
 
 function markedHit(hit: SearchResult, mark: PostMark): SearchResult {

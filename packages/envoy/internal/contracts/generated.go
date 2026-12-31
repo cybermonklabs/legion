@@ -166,6 +166,11 @@ const StoreUnconfirmedCause = "The listener sent the message but could not confi
 // string the dashboard keys its retry wording on cannot drift apart.
 const KeptForwardUnconfirmedCause = "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered."
 
+// HiddenDeliveryCause is the reason of a failed delivery for a reader who may not see the agent.
+// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts so the string Dispatch writes and the
+// string the dashboard keys its retry wording on cannot drift apart.
+const HiddenDeliveryCause = "the delivery failed"
+
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
 // cannot drift apart.
@@ -268,6 +273,14 @@ const SearchDegradedMeaningTimeout = "meaning_timeout"
 // built; runSearch marks the answer. An answer already marked for its meaning half keeps that
 // mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = "indexes_building"
+
+// SearchDegradedMeaningPartial marks the answer of a search of the present whose meaning half
+// left out a slice: a document or comment slice whose graph no search may walk yet, a slice whose
+// walk outran its share of the search's time, a failed reach read or a graph a rebuild swapped in
+// (the api package's meaningQueue.degraded, whose causes the search record keeps).
+// runMeaningSearch marks the answer, and SearchDegradedIndexesBuilding does not replace the mark.
+// Generated from SEARCH_DEGRADED_MEANING_PARTIAL.
+const SearchDegradedMeaningPartial = "meaning_partial"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
@@ -574,28 +587,10 @@ var DispatchEventTypes = []string{
 	"workflow.wait.declared",
 }
 
-// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
-// search keeps versions of: an issue's title or primary document, or the body of a comment, a
-// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
-// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
-// types and for no other.
-var DispatchTextEventTypes = []string{
-	"artifact.version",
-	"ask.answered",
-	"ask.edited",
-	"ask.opened",
-	"comment.answered",
-	"comment.created",
-	"comment.deleted",
-	"comment.edited",
-	"issue.closed",
-	"issue.created",
-	"issue.updated",
-	"message.answered",
-	"message.created",
-	"message.deleted",
-	"message.edited",
-}
+// DispatchWithheldEvent is the type of the row that one issue's event list shows in place of a child event whose child its reader
+// may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
+// app reads to draw no line for the row.
+const DispatchWithheldEvent = "event.withheld"
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
@@ -868,11 +863,12 @@ const DocumentNewerContentCloseReason = "DOC_NEWER_CONTENT"
 
 // DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
 // document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, an open document socket whose upgrade's Identity-Aware Proxy assertion has
-// expired, every document socket of a room whose store failed, or did not hold within the
-// delivery limit, an edit the socket was to receive, and an earlier page's socket whose document
-// was deleted since its admission. The Hocuspocus provider reconnects on the code, and the
-// reconnect is admitted again and reads the document the store holds.
+// on it is out, one that they alone held read-only once they admit its page, an open document
+// socket whose upgrade's Identity-Aware Proxy assertion has expired, every document socket of a
+// room whose store failed, or did not hold within the delivery limit, an edit the socket was to
+// receive, and an earlier page's socket whose document was deleted since its admission. The
+// Hocuspocus provider reconnects on the code, and the reconnect is admitted again and reads the
+// document the store holds.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift
 // apart.
@@ -994,6 +990,14 @@ const NoRouteRollingReleaseMessage = "The Dispatch process that answered does no
 // server's code and the clients' reading of it cannot drift apart.
 const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
 
+// Close refusal codes shared by Dispatch and its clients.
+const (
+	IssueChecksChanged     = "ISSUE_CHECKS_CHANGED"
+	IssueChecksNotPassing  = "ISSUE_CHECKS_NOT_PASSING"
+	IssueChecksUnreadable  = "ISSUE_CHECKS_UNREADABLE"
+	IssueCloseBasisChanged = "ISSUE_CLOSE_BASIS_CHANGED"
+)
+
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from
 // IDEMPOTENCY_KEY_TTL_MS and IDEMPOTENCY_LEASE_MS in packages/contracts so the server's windows and
@@ -1048,11 +1052,12 @@ const DispatchAsOfFilledThroughHeader = "Dispatch-As-Of-Filled-Through"
 // HistoryIdentityRule is the rule every projection-only identity of a stored version's block
 // follows, and the text that opens one; HistoryBlockIDPrefix opens the block id the rule chooses
 // for a block its version saved no id for, its path following; HistoryProjectionIDPattern is one
-// whole projection-only identity. docs.BuildLegacySourceView builds every such identity from the
-// first two, and no store address of a block matches the third. Generated from
-// HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and HISTORY_PROJECTION_ID_PATTERN in
-// packages/contracts, whose schema of the issue tree at a stored version reads them, so the
-// identities the server builds and the ones a client reads are spelled once.
+// whole projection-only identity. docs.BuildLegacySourceView, which only a build with the tag
+// testhooks holds, builds every such identity from the first two, and no store address of a block
+// matches the third. Generated from HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and
+// HISTORY_PROJECTION_ID_PATTERN in packages/contracts, whose schema of the issue tree at a stored
+// version reads them, so the identities that function builds and the ones a client reads are
+// spelled once.
 const HistoryIdentityRule = "history:v1"
 const HistoryBlockIDPrefix = "history-v1-p"
 const HistoryProjectionIDPattern = "^history:v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]*:p(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))*$"
@@ -1098,12 +1103,6 @@ const (
 // that arrangement, so the pane's refresh and the listener's window cannot drift apart.
 const SessionHeartbeat = 90000 * time.Millisecond
 const SessionLiveWindow = 300000 * time.Millisecond
-
-// SessionClaimStale is the claim-staleness duration the Legion daemon reads through
-// sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
-// freshness uses the session registry's live/gone windows instead. Generated from
-// SESSION_CLAIM_STALE_MS in packages/contracts.
-const SessionClaimStale = 300000 * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
 // ListenerCallRetryDelay the longest wait before the next attempt, which the client draws
@@ -1267,6 +1266,12 @@ func RoleTopic(token string) string {
 	return "notifications.role." + token
 }
 
+// KeptRoleSubject names the lane where a role's messages wait until the role has a holder. The role
+// keeps its spelling, as RoleTopic writes it.
+func KeptRoleSubject(role string) string {
+	return "notifications.envoy.kept.role." + role
+}
+
 func LegionWakeSubject(token string) string {
 	return "notifications.legion." + token + ".wake"
 }
@@ -1306,6 +1311,22 @@ func GithubRepositoryPrefix(owner, repo string) string {
 
 func GithubSubject(owner string, repo string, kind string) string {
 	return GithubRepositoryPrefix(owner, repo) + "." + kind
+}
+
+// GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
+// sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
+// (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
+// other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
+// is also published as job.<run_id>.completed.
+const GithubCIKind = "ci"
+
+// GithubCIRepair is the last token of GithubCIRepairSubject.
+const GithubCIRepair = "repair"
+
+// GithubCIRepairSubject names the lane of the repair messages of one repository's CI events.
+func GithubCIRepairSubject(owner, repo string) string {
+	return "notifications.github." + SanitizeSubjectSegment(owner) + "." + SanitizeSubjectSegment(repo) + ".ci.repair"
 }
 
 func SlackSubject(team string, channel string, kind string) string {
@@ -1395,6 +1416,25 @@ const (
 	AgentStreamHistoryCursorBytes = 256
 	AgentStreamHistoryMessages    = 200
 	AgentStreamHistoryBytes       = 524288
+)
+
+// The live stream's limits on one row and on the lists beside the rows. Characters are UTF-16 code units,
+// as the page counts them.
+const (
+	AgentStreamPartChars               = 16000
+	AgentStreamToolChars               = 8000
+	AgentStreamToolTitleChars          = 200
+	AgentStreamModelChars              = 200
+	AgentStreamCommands                = 500
+	AgentStreamCommandNameChars        = 100
+	AgentStreamCommandDescriptionChars = 200
+	AgentStreamImages                  = 16
+	AgentStreamImageTypeChars          = 100
+	AgentStreamSnapshotIntervalMS      = 100
+	AgentStreamPlanEntries             = 100
+	AgentStreamSubagents               = 64
+	AgentStreamWorkTextChars           = 500
+	AgentStreamTruncationSuffix        = "\n… truncated"
 )
 
 // AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages

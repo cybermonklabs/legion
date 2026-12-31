@@ -235,9 +235,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/restores", nil)},
 		{"POST /api/v2/artifacts/{id}/restores", notes.ID, http.StatusConflict,
 			request(http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/restores", nil)},
-		{"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusAccepted, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+projectNotes.ID+"/subscribers/"+tour.SubscribeToDocument(t, projectNotes.ID), nil, "alice")
-		}},
 		{"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusAccepted, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+projectNotes.ID+"/subscribers/"+tour.SubscribeToDocument(t, projectNotes.ID), nil, "alice")
 		}},
@@ -282,6 +279,8 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPut, "/api/v1/me/asks/"+snoozed+"/snooze", map[string]any{"snoozed_until": snoozedUntil})},
 		{"DELETE /api/v1/me/asks/{id}/snooze", questions.ID, http.StatusNoContent,
 			request(http.MethodDelete, "/api/v1/me/asks/"+snoozed+"/snooze", nil)},
+		{"PATCH /api/v2/me/marks/{kind}/{id}", questions.ID, http.StatusOK,
+			request(http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed, map[string]any{"snoozed_until": snoozedUntil})},
 		{"POST /api/v1/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
 			request(http.MethodPost, "/api/v1/asks/"+rewritten("rewritten_v1")+"/rewrites", nil)},
 		{"POST /api/v2/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
@@ -321,6 +320,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPut, "/api/v1/comments/"+followedThread+"/followers/"+threadFollower, nil)},
 		{"DELETE /api/v1/comments/{id}/followers/{session_id}", threads.ID, http.StatusNoContent,
 			request(http.MethodDelete, "/api/v1/comments/"+followedThread+"/followers/"+threadFollower, nil)},
+		{"PUT /api/v2/comments/{id}/followers/{session_id}", threads.ID, http.StatusOK,
+			request(http.MethodPut, "/api/v2/comments/"+followedThread+"/followers/"+threadFollower, nil)},
+		{"DELETE /api/v2/comments/{id}/followers/{session_id}", threads.ID, http.StatusNoContent,
+			request(http.MethodDelete, "/api/v2/comments/"+followedThread+"/followers/"+threadFollower, nil)},
 		{"POST /api/v1/comments/{id}/deliveries", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned(t)+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 		}},

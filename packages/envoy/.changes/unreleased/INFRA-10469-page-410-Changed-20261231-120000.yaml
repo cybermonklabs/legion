@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A request of the web app to an `/api/v1` address that is gone still answers `410 API_V1_ENDED`, and its `error` is now for the person at the page: Retry does not help, copy any typed text, reload the page, make the change again if it is not there, and discard a write that still shows the message. The words for programs, which name `GET /api/v2` and the commands that update the `dispatch` command, are in `hint`. A request that names no page build gets the same answer as before.
+time: 2026-12-31T12:00:00Z
+custom:
+  Issue: INFRA-10469

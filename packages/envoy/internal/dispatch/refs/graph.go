@@ -388,7 +388,7 @@ func keyedStoreArm(blockKind string) string {
 var storeArmPointers = append([]string{graphstore.TupleChangedByRun}, graphstore.PointerKinds()...)
 
 // storeArmPlacements are the kinds of graphstore's pointerRules that keyedStoreArm leaves out of
-// storeArmPointers: part_of, which the table holds as a placement (graphstore.PlacementKinds), a
+// storeArmPointers: part_of, which the table holds as a placement, a
 // risk's place under a pre-mortem lens, not as a pointer, so PointerKinds leaves it out. The arm
 // reads it, beside authored_by, only out of a node of the store's own kinds or out of a finding,
 // because the view renders no part_of tuple out of any other node: a session's, a page's and a

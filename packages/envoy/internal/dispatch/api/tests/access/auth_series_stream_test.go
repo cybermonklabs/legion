@@ -253,7 +253,7 @@ func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
 	before := testserver.AuthCounts(t, registry)
-	streamed := apitest.StartResultRequest(rig.Handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/asks/"+id+"/rewrites/stream", nil, "alice"))
+	streamed := apitest.StartResultRequest(rig.Handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "alice"))
 	apitest.WaitUntil(t, "the stream's observation", func() bool {
 		return testserver.AuthCounts(t, registry)[core.AuthHeaderForTest] > before[core.AuthHeaderForTest]
 	})

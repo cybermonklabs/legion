@@ -147,7 +147,7 @@ func TestAQuestionThatTheDiskDidNotTakeIsSavedWithTheNextChange(t *testing.T) {
 			r.must(r.SetLaunch(launch(1)))
 			turn := r.begin("")
 			create := r.disk.create
-			r.disk.create = func(string) (*os.File, error) { return nil, errors.New("the disk is full") }
+			r.disk.create = func(*os.File) (*os.File, error) { return nil, errors.New("the disk is full") }
 			if err := r.SetWantsTask(); err == nil {
 				t.Fatal("the disk took the question, so this test shows nothing")
 			}
@@ -211,6 +211,42 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	if got, known := r.LastEnd(); !known || !reflect.DeepEqual(got, wantEnd) {
 		t.Errorf("LastEnd = %+v, %v, want %+v", got, known, wantEnd)
 	}
+}
+
+func TestAHeldJobStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when string, want ...Held) {
+		t.Helper()
+		if got := r.Held(); !slices.Equal(got, want) {
+			t.Errorf("%s: Held = %+v, want %+v", when, got, want)
+		}
+	}
+	first := Held{ID: "job:call_1", Name: "command `make`", State: HeldRuns}
+	second := Held{ID: "job:call_2", Name: `subagent "Look" (thread-2)`, State: HeldStopped}
+	third := Held{ID: "job:call_3", Name: strings.Repeat("é", 300), State: HeldEnded}
+	r.must(r.Runs([]Held{{ID: "job:call_0", Name: "command `ls`", State: HeldRuns}, first}))
+	r.must(r.Hold(second, third))
+	r.must(r.Runs([]Held{first}))
+	third.Name = strings.Repeat("é", 200)
+	r.reopen()
+	want("after a reopen", first, second, third)
+	first.State = HeldEnded
+	r.must(r.Hold(first))
+	// A turn can end between the end of a job and the new list of those that run.
+	r.must(r.Runs([]Held{{ID: "job:call_1", Name: "command `make`", State: HeldRuns}}))
+	r.must(r.Runs(nil))
+	want("after a job that ran has ended", first, second, third)
+	r.must(r.Hold(second))
+	r.Held()[0] = Held{ID: "changed"}
+	want("after a change of an answer", first, second, third)
+	r.must(r.Release("job:call_1", "job:call_3"))
+	r.reopen()
+	want("after a release", second)
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	want("after the same conversation again", second)
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	want("in a new conversation, where the job is not known")
 }
 
 func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
@@ -827,11 +863,11 @@ func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
 	r.at = at(1)
 	r.end(first, launcherwire.EndReasonInterrupted)
 	r.must(r.NewRun("run-2"))
-	want("before a later turn", "message-1", Window{Conversation: "conversation-1"})
+	want("before a later turn", "message-1", Window{Conversation: "conversation-1", Since: start.Add(-time.Millisecond)})
 	r.at = at(2)
 	own, err := r.BeginTurn(KindProgram, "")
 	r.must(err)
-	closed := Window{Conversation: "conversation-1", Until: at(2)}
+	closed := Window{Conversation: "conversation-1", Since: start.Add(-time.Millisecond), Until: at(2)}
 	want("in a turn of the program", "message-1", closed)
 	want("without a turn of its own", "message-2", Window{})
 	r.busy("message-1")
@@ -855,7 +891,7 @@ func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
 	}
 	r.at = at(5)
 	r.begin("message-3")
-	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5)})
+	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5).Add(-time.Millisecond)})
 }
 
 func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {

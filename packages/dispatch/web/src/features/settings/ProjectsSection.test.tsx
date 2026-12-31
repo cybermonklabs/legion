@@ -24,7 +24,6 @@ import type {
 } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ProjectsSection } from "./ProjectsSection";
 
 beforeAll(async () => {
@@ -539,7 +538,7 @@ test("a default repository the server refuses shows the server's reason under th
   const user = userEvent.setup();
   const server = projectServer(withDefault);
   const refusal =
-    "this request's credential names project CORE, and PATCH /api/v2/projects/{key} belongs to the deployment rather than to a project";
+    "this request's credential names project CORE, and a project's default_repository belongs to the deployment rather than to a project";
   const patch = spyOn(api, "patchProject")
     .mockRejectedValueOnce(new ApiError(403, { code: "PROJECT_SCOPE_DEPLOYMENT", error: refusal }))
     .mockImplementation(server.patch);
@@ -726,10 +725,7 @@ test("a new project the reader stopped says Retry makes it again, not that it fa
     await stopTheLateWrite(queryClient);
 
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the new project", "made", {
-        method: "POST",
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the new project: it may have been made. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be made twice."
     );
   } finally {
     realClock();
@@ -767,10 +763,7 @@ test("a default assignee save the reader stopped says Retry makes it again, not 
     await stopTheLateWrite(queryClient);
 
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the default assignee", "saved", {
-        method: "PATCH",
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the default assignee: it may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice."
     );
   } finally {
     realClock();

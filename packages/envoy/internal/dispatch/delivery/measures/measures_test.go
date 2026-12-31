@@ -372,6 +372,10 @@ func TestAWindowEndingAtMidnightHasNoEmptyTrailingDay(t *testing.T) {
 	})
 }
 
+func Quantile(sorted []float64, p float64) float64 {
+	return SortedSamples{merged: sorted, n: len(sorted)}.Quantile(p)
+}
+
 func TestQuantileIsLinearBetweenRanks(t *testing.T) {
 	values := []float64{10, 20, 30, 40, 60}
 	assertFloat(t, "Quantile(0.9)", Quantile(values, 0.9), 52)

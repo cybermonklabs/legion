@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  `listenerwire/native` holds what a listener and the role service need to pass calls to each other.
+  A listener states a caller that names no session as `RoleCallerUnnamed` with the identity
+  `RoleUnnamedIdentity` (`-`), for a send alone, and one whom nobody verified with the `on_behalf_of`
+  `RoleUnverified`, whose scope is `public` with no projects. The decoders refuse both words from
+  everybody else, and a send of an unnamed caller whose envelope names a `source_session`.
+  `RoleHoldersAnswer` gets `Small` and `Rest`: who serves each group of roles, and the number of the
+  record that says so. In the JSON they are the member `groups`, which each page has to have, so a
+  reader of an earlier release refuses the new page and a new reader the old one. No released program
+  answers or asks for the holders yet. `RolePassRead` on `RolePassReadSubject`
+  (`envoy.roles.v1.pass.read`) asks a listener who holds a role, and `RoleGroupNumberHeader`
+  (`Envoy-Role-Group-Number`) names the number of the group's record by which a call was passed on.
+  `RoleServiceReplyPrefix` of a listener is `_INBOX_envoy.listener.<id>.roles.<context id>`, with the
+  word `roles` before the context id.
+time: 2026-12-29T06:35:00Z
+custom:
+  Issue: INFRA-9913

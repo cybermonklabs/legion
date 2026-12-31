@@ -369,11 +369,11 @@ func TestARowThatRanOutOfTimeGetsItsTablesLongerLimitAndASaveThatWaitsForItSucce
 
 func TestARowThatAnotherTransactionHoldsGetsNoLongerLimit(t *testing.T) {
 	t.Parallel()
-	const heldFor = 3
+	const heldFor, deadlock = 3, time.Minute
 	database, fill := openCrowdedBlock(t)
-	deadlock := keyFillDeadlockTimeout(t, database)
 	usual := tryLimits{deadlock / 2, deadlock / 4}
 	walk := crowdedBlockWalk(t, database, fill)
+	walk.settings = fmt.Sprintf(`; set local deadlock_timeout = %d`, deadlock.Milliseconds())
 	walk.rowLimit = 2 * deadlock
 	holder, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -386,10 +386,14 @@ func TestARowThatAnotherTransactionHoldsGetsNoLongerLimit(t *testing.T) {
 	run := walk.run
 	var tries []tryLimits
 	walk.run = func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+		limits := readTryLimits(t, tx)
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '50ms'`); err != nil {
+			return 0, err
+		}
 		if first != "(0,40)" {
 			return run(ctx, tx, first, past)
 		}
-		if tries = append(tries, readTryLimits(t, tx)); len(tries) > heldFor {
+		if tries = append(tries, limits); len(tries) > heldFor {
 			if err := holder.Rollback(ctx); err != nil {
 				return 0, err
 			}

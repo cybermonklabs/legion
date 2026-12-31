@@ -162,11 +162,16 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree); err != nil {
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
+	if err != nil {
 		t.Fatalf("seed AccessTree: %v", err)
 	}
+	recordCorpusAgents(t, database, corpus.PublicProject)
 	if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
 		t.Fatalf("clear AccessTree's routes: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
+		t.Fatalf("make AccessTree's projects public, as the merge base's text answers every issue: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
 		t.Fatalf("vacuum and analyze AccessTree: %v", err)
@@ -475,7 +480,7 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *testserver.
 func readKeyedListing(ctx context.Context, s *api.ServerForTest, statement string, arguments []any, page *apiMoveIssues.IssuePageForTest) ([]displaymodel.IssueSummary, int, error) {
 	var issues []displaymodel.IssueSummary
 	total := 0
-	err := api.ServerInReadSnapshotForTest(s, ctx, func(tx pgx.Tx) error {
+	err := api.ServerDepsForTest(s).Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		keys, err := apiMoveIssues.ReadIssueKeysForTest(ctx, tx, statement, arguments...)
 		if err != nil {
 			return err

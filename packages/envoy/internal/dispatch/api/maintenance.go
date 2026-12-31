@@ -43,48 +43,77 @@ func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool,
 
 func maintenancePass(ctx context.Context, pool *store.Pool) {
 	search.InstallWriteCountsTriggers(ctx, pool)
-	if err := core.SweepPassError(ctx, platform.SweepRequestKeys(ctx, pool)); err != nil {
+	if err := core.RunSweep(ctx, "idempotency keys", func() error { return platform.SweepRequestKeys(ctx, pool) }); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
-	if err := core.SweepPassError(ctx, sweepRequestInvocations(ctx, pool)); err != nil {
+	if err := core.RunSweep(ctx, "invocations", func() error { return sweepRequestInvocations(ctx, pool) }); err != nil {
 		slog.Warn("dispatch: invocation sweep failed", "error", err)
 	}
-	proofs := dpopreplay.NewDPoPProofs(pool)
-	_, err := proofs.Sweep(ctx, func() bool { return core.SweepStopped(ctx) })
-	if err := core.SweepPassError(ctx, err); err != nil {
+	if err := core.RunSweep(ctx, "DPoP proofs", func() error { return sweepDPoPProofs(ctx, pool) }); err != nil {
 		slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
 	}
-	if !core.SweepStopped(ctx) {
-		if err := core.SweepPassError(ctx, apiissues.SweepIssueContinuations(ctx, pool)); err != nil {
-			slog.Warn("dispatch: issue continuation sweep failed", "error", err)
-		}
+	if err := core.RunSweep(ctx, "issue continuations", func() error { return apiissues.SweepIssueContinuations(ctx, pool) }); err != nil {
+		slog.Warn("dispatch: issue continuation sweep failed", "error", err)
 	}
-	if err := core.SweepPassError(ctx, apigoing.SweepGoingRequests(ctx, pool, nil)); err != nil {
+	if err := core.RunSweep(ctx, "going requests", func() error { return apigoing.SweepGoingRequests(ctx, pool, nil) }); err != nil {
 		slog.Warn("dispatch: going request sweep failed", "error", err)
 	}
-	if err := core.SweepPassError(ctx, goingrun.Recover(ctx, pool)); err != nil {
+	if err := core.RunSweep(ctx, "command-bar run recovery", func() error { return goingrun.Recover(ctx, pool) }); err != nil {
 		slog.Warn("dispatch: command-bar run recovery failed", "error", err)
 	}
-	if err := core.SweepPassError(ctx, goingrun.Sweep(ctx, pool)); err != nil {
+	if err := core.RunSweep(ctx, "command-bar run retention", func() error { return goingrun.Sweep(ctx, pool) }); err != nil {
 		slog.Warn("dispatch: command-bar run retention sweep failed", "error", err)
 	}
-	if !core.SweepStopped(ctx) {
-		count, err := store.RepairMeaningVectorOwners(ctx, pool, store.MeaningVectorOwnerRepairBatch)
-		if err := core.SweepPassError(ctx, err); err != nil {
-			if errors.Is(err, store.ErrMeaningVectorOwnerRepairStatisticsUnavailable) && store.ReadSQLState(err).PgError() == nil {
-				slog.Warn("dispatch: meaning vector owner repair failed", "error", err)
-			} else {
-				slog.Error("dispatch: meaning vector owner repair failed", "error", err)
-			}
-		} else if count > 0 {
-			slog.Info("dispatch: meaning vector owners repaired", "count", count)
+	var repaired int
+	if err := core.RunSweep(ctx, "meaning vector owner repair", func() (err error) {
+		repaired, err = store.RepairMeaningVectorOwners(ctx, pool, store.MeaningVectorOwnerRepairBatch)
+		return err
+	}); err != nil {
+		if errors.Is(err, store.ErrMeaningVectorOwnerRepairStatisticsUnavailable) && store.ReadSQLState(err).PgError() == nil {
+			slog.Warn("dispatch: meaning vector owner repair failed", "error", err)
+		} else {
+			slog.Error("dispatch: meaning vector owner repair failed", "error", err)
 		}
+	} else if repaired > 0 {
+		slog.Info("dispatch: meaning vector owners repaired", "count", repaired)
 	}
-	if err := core.SweepPassError(ctx, search.SweepSearchRecords(ctx, pool)); err != nil {
+	var deleted int64
+	if err := core.RunSweep(ctx, "stale meaning vector copies", func() (err error) {
+		deleted, _, err = store.SweepStaleMeaningVectorCopies(ctx, pool)
+		return err
+	}); err != nil {
+		slog.Warn("dispatch: stale meaning vector copy sweep failed; a later pass resumes it", "error", err)
+	} else if deleted > 0 {
+		slog.Info("dispatch: stale meaning vector copies deleted", "count", deleted)
+	}
+	if err := core.RunSweep(ctx, "search records", func() error { return search.SweepSearchRecords(ctx, pool) }); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
 	}
-	_, _, err = store.SweepEmbeddingsWriteCounts(ctx, pool, store.EmbeddingsWriteCountsSweepLimit)
-	if err := core.SweepPassError(ctx, err); err != nil {
+	if err := core.RunSweep(ctx, "embeddings write counts", func() error {
+		_, _, err := store.SweepEmbeddingsWriteCounts(ctx, pool, store.EmbeddingsWriteCountsSweepLimit)
+		return err
+	}); err != nil {
 		slog.Warn("dispatch: embeddings write counts sweep failed", "error", err)
 	}
+	var marked int
+	if err := core.RunSweep(ctx, "meaning vector repeats", func() (err error) {
+		marked, err = store.MarkMeaningVectorRepeats(ctx, pool)
+		return err
+	}); err != nil {
+		slog.Warn("dispatch: meaning vector repeat pass failed; a later pass resumes it", "error", err)
+	} else if marked > 0 {
+		slog.Info("dispatch: meaning vector repeats marked", "owners", marked)
+	}
+}
+
+func sweepDPoPProofs(ctx context.Context, pool *store.Pool) error {
+	cut := false
+	_, err := dpopreplay.NewDPoPProofs(pool).Sweep(ctx, func() bool {
+		cut = core.SweepStopped(ctx)
+		return cut
+	})
+	if err == nil && cut {
+		return core.ErrSweepCutoff
+	}
+	return err
 }

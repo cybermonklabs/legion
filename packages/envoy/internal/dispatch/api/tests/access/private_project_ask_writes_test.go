@@ -61,6 +61,7 @@ func askWrites() []apitest.AskWrite {
 		{Route: "GET /api/v2/asks/{id}/rewrites/stream", Path: "/api/v2/asks/{id}/rewrites/stream"},
 		{Route: "PUT /api/v2/asks/{id}/state", Path: "/api/v2/asks/{id}/state", Body: `{"state":"resolved","reason":"Answered elsewhere."}`},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Body: snooze},
+		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Body: `{"snoozed_until":null}`, Snoozed: true},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/thread/{id}", Body: readThrough, Replied: true},
 		{Route: "PATCH /api/v2/me/marks", Path: "/api/v2/me/marks", Body: marks(snoozeItem)},
 		{Route: "PATCH /api/v2/me/marks", Path: "/api/v2/me/marks", Body: marks(`{"kind":"ask","id":"{ask}","snoozed_until":null}`), Snoozed: true},
@@ -113,6 +114,17 @@ func refusedForScope(t *testing.T, route core.ApiRouteForTest, answer *httptest.
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
+	requireAPrivateProjectsAskAnswersAsAMissingOne(t, rig, rig.AskCallers(t)[:1])
+}
+
+func TestATokensRequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	requireAPrivateProjectsAskAnswersAsAMissingOne(t, rig, rig.AskCallers(t)[1:])
+}
+
+func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserver.PrivateProjectRig, callers []apitest.AskCaller) {
+	t.Helper()
 	writes := askWrites()
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range apptest.Table(false) {
@@ -127,7 +139,7 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		controlBy                 func(*http.Request)
 	}
 	var cases []sent
-	for _, caller := range rig.AskCallers(t) {
+	for _, caller := range callers {
 		for _, write := range writes {
 			if write.OnFile {
 				ask := ""

@@ -1,15 +1,17 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
-import { digestOfWords } from "@legion/envoy-client/host/identity"
+import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import {
   type ClaudeRecordRuntime,
+  type ClaudeRecordRuntimeOptions,
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
   moveOwedCards,
@@ -23,7 +25,7 @@ import type {
 import type { MessageEnd } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { UserTurnRouter } from "../src/user-turn-router"
-import { openDelivery, settled } from "./channel-session-harness"
+import { openDelivery, settled, storeCalls } from "./channel-session-harness"
 import { storedRow } from "./claude-stored-rows"
 import { personPostFrame } from "./dispatch-frames"
 
@@ -46,8 +48,17 @@ afterEach(async () => {
   await Promise.all(Array.from(runtimes, (runtime) => runtime.close()))
   runtimes.clear()
 })
-function runtimeOn(records: ReturnType<typeof createClaudeHostRecords>): ClaudeRecordRuntime {
-  const runtime = createClaudeRecordRuntime({ binding, records, storeRetryMs: 1, rowPollMs: 1 })
+function runtimeOn(
+  records: ReturnType<typeof createClaudeHostRecords>,
+  options: Pick<ClaudeRecordRuntimeOptions, "knowsTakes" | "opened"> = {},
+): ClaudeRecordRuntime {
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+    ...options,
+  })
   runtimes.add(runtime)
   return runtime
 }
@@ -94,6 +105,45 @@ async function savedCard(runtime: ClaudeRecordRuntime, mail: ReturnType<typeof f
   await runtime.owe(owed, { kind: "card", subject, raw })
   return { ...mail, owed }
 }
+
+test("a message may be a repeat only where an ended process handed it over and no record shows its end", async () => {
+  const f = await fixture()
+  const card = (eventId: string): HandledIdentity => ({ sessionId, source: "github", eventId })
+  const message = (id: string): HandledIdentity => ({
+    sessionId,
+    source: "dispatch",
+    eventId: `event-${id}`,
+    person: {
+      resource: "message",
+      id,
+      attempt: 1,
+      mode: "steer",
+      target: `session:${sessionId}`,
+    },
+  })
+  await f.runtime.handOver(card("open card"))
+  await f.runtime.handOver(card("shown card"))
+  await f.row("shown", await f.runtime.card(card("shown card"), "envoy:\n  id: shown\n  from: github"))
+  const effect = await f.runtime.row(card("shown card"), () => undefined)
+  const shown = { kind: "conversation", shown: true, effect } as const
+  await f.runtime.complete(card("shown card"), shown)
+  await f.runtime.attempt(message("written"), "the words")
+  await f.runtime.attempt(message("refused"), "the words")
+  await f.runtime.attemptRefused(message("refused"))
+  const identities = [
+    card("open card"),
+    card("shown card"),
+    card("new card"),
+    message("written"),
+    message("refused"),
+  ]
+  const repeatsIn = (runtime: ClaudeRecordRuntime) =>
+    identities.filter(runtime.mayBeRepeat).map(({ eventId }) => eventId)
+  expect(repeatsIn(f.runtime)).toEqual([])
+  const opened = await f.runtime.read()
+  expect(repeatsIn(runtimeOn(f.records, { opened }))).toEqual(["open card", "event-written"])
+  expect(repeatsIn(runtimeOn(f.records, { opened, knowsTakes: true }))).toEqual(["open card"])
+})
 
 test("record outage before admission makes no harness effect", async () => {
   const f = await fixture()
@@ -673,6 +723,60 @@ test.each([
   },
 )
 
+test.each(["before", "after"] as const)(
+  "a person's card on its way as a Stop begins, which the mod asks to write %s the Stop ends, is not written, and its person is told",
+  async (when) => {
+    const f = await fixture()
+    const asks = Promise.withResolvers<void>()
+    const told: (string | undefined)[] = []
+    const ways: string[] = []
+    const delivery = createClaudeRecordDelivery({
+      identity: new SessionIdentity(sessionId, "/tmp"),
+      runtime: () => f.runtime,
+      notifier: {
+        notification: async () => undefined,
+        async card({ mayWrite }) {
+          ways.push("handed over")
+          await asks.promise
+          try {
+            await mayWrite?.()
+          } catch (error) {
+            ways.push("refused")
+            throw error
+          }
+          ways.push("written")
+          return { settlement: new Promise<MessageEnd>(() => undefined) }
+        },
+      },
+      router: () => undefined,
+      reply: async (_, { error }) => {
+        told.push(error)
+      },
+      stderr: () => undefined,
+    })
+    const first = delivery.enqueue(attemptOfPost(1), openDelivery).catch(() => false)
+    await until("the card to be on its way", () => ways.length === 1)
+    const stop = delivery.markWaitingPersonMessages()
+    if (when === "before") asks.resolve()
+    await settled()
+    expect(ways).toEqual(["handed over"])
+    stop.finish([])
+    asks.resolve()
+    await until("Claude Code to have its answer", () => ways.length === 2)
+    expect(ways).toEqual(["handed over", "refused"])
+    expect(await first).toBe(false)
+    await until("the end of the card to be saved", async () => {
+      return (await f.runtime.read()).completions.length > 0
+    })
+
+    expect(await delivery.enqueue(attemptOfPost(1), openDelivery)).toBe(true)
+    expect(ways).toHaveLength(2)
+    expect(told).toEqual([CLAUDE_STOP_NOT_KNOWN])
+    const { completions } = await f.runtime.read()
+    expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["stop-not-known"])
+  },
+)
+
 test("a saved card whose Stop said that its outcome is not known stays away, also from the session after a /clear", async () => {
   const f = await fixture()
   await savedCard(f.runtime, attemptOfPost(1))
@@ -1121,6 +1225,107 @@ test.each([
     expect(shown).toHaveLength(1)
   },
 )
+
+test("a row that is away is looked for less and less often, and another message's row starts at the short pause", async () => {
+  const f = await fixture()
+  const card = (eventId: string): HandledIdentity => ({ sessionId, source: "github", eventId })
+  await f.row("row", await f.runtime.card(card("first"), "envoy:\n  id: first\n  from: github"))
+  const effect = await f.runtime.row(card("first"), () => undefined)
+  const looks = new Map<string, number>()
+  let isAway = true
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...f.records,
+      async findRow(_address, { eventId = "" }) {
+        looks.set(eventId, (looks.get(eventId) ?? 0) + 1)
+        return { kind: "found", value: effect.row }
+      },
+      confirmRow: async () => (isAway ? { kind: "absent" } : { kind: "found", value: effect }),
+    },
+  })
+  runtimes.add(runtime)
+  const answers: unknown[] = []
+  const look = async (eventId: string): Promise<void> => {
+    const answer = await runtime.find(card(eventId)).catch((error: unknown) => error)
+    answers.push(answer)
+  }
+  const step = { each: () => void jest.advanceTimersByTime(250) }
+  jest.useFakeTimers()
+  try {
+    const from = Date.now()
+    void look("first")
+    await settled()
+    await turnsUntil("five minutes", () => Date.now() - from >= 300_000, step)
+    void look("second")
+    await settled()
+    jest.advanceTimersByTime(250)
+    await settled()
+    expect(Object.fromEntries(looks)).toEqual({ first: 16, second: 2 })
+
+    isAway = false
+    const backAt = Date.now()
+    await turnsUntil("both answers", () => answers.length === 2, step)
+    expect(answers).toEqual([effect, effect])
+    expect(Date.now() - backAt).toBeLessThanOrEqual(30_000)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("a repeat whose row is away is confirmed less and less often, and is not shown again once the row is back", async () => {
+  const f = await fixture()
+  const again = frame("again")
+  const identity = frameIdentity(sessionId, renderInbound(again.raw, sessionId, subject))
+  await f.row("row", await f.runtime.card(identity, "envoy:\n  id: again\n  from: agent"))
+  const store = storeCalls()
+  const records = store.of(f.records)
+  let tries = 0
+  let isAway = true
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...records,
+      async confirmRow(address, row) {
+        if (!isAway) return await records.confirmRow(address, row)
+        tries += 1
+        return { kind: "absent" }
+      },
+    },
+  })
+  runtimes.add(runtime)
+  const shown: string[] = []
+  const delivery = deliveryOn(runtime, {
+    async notification({ content }) {
+      shown.push(content)
+    },
+  })
+  let answer: unknown
+  const deliver = async (): Promise<void> => {
+    answer = await delivery.enqueue(again, openDelivery).catch((error: unknown) => error)
+  }
+  const step = {
+    each: () => {
+      if (store.areOver()) jest.advanceTimersByTime(250)
+    },
+  }
+  jest.useFakeTimers()
+  try {
+    const from = Date.now()
+    void deliver()
+    await turnsUntil("the first confirmation", () => tries === 1)
+    await turnsUntil("five minutes", () => Date.now() - from >= 300_000, step)
+    expect(tries).toBe(16)
+
+    isAway = false
+    const backAt = Date.now()
+    await turnsUntil("the answer", () => answer !== undefined, step)
+    expect({ answer, shown }).toEqual({ answer: true, shown: [] })
+    expect(Date.now() - backAt).toBeLessThanOrEqual(30_000)
+  } finally {
+    jest.useRealTimers()
+  }
+})
 
 test("a closed conversation ends its waits at once, and is closed once its running store call ends", async () => {
   const f = await fixture()

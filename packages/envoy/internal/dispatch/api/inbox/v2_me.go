@@ -201,14 +201,14 @@ var (
 		    or exists (select 1 from comments c where c.id = $1 and c.ask_id is null and c.reply_to is null
 		         and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + `)
 		    or exists (select 1 from messages m where m.id = $1 and m.in_reply_to is null
-		         and ` + access.MessageClause("m", "$2") + `)`
-	messageSeenSQL = `select exists (select 1 from messages m where m.id = $1 and ` + access.MessageClause("m", "$2") + `)`
+		         and ` + access.ConversationClause("m", "$2") + `)`
+	messageSeenSQL = `select exists (select 1 from messages m where m.id = $1 and ` + core.MarkedMessageSeen("m", "$2") + `)`
 )
 
 func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	statement, viewer := core.HeldStatement(r.Context(), threadHeldSQL, threadSeenSQL)
 	return s.RequireHeldV2(w, r, id, "thread", statement,
-		core.Errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id), viewer...)
+		core.Errorf(apicode.ThreadNotFound, "%s", core.NoThreadText(id)), viewer...)
 }
 
 func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id string) bool {

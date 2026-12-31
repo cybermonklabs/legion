@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,20 +31,6 @@ var typeMigrations = []string{
 }
 
 const backfillVersion = 20261121060636
-
-func openThroughMigration(t *testing.T, version int) *store.Store {
-	t.Helper()
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openThroughMigration)", version), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, version)
-	})
-}
 
 const storeMigrationsDir = "../../internal/dispatch/store"
 
@@ -71,7 +58,7 @@ var closedSupertags = []string{
 
 func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -107,7 +94,7 @@ const (
 
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -140,7 +127,7 @@ const (
 
 func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -164,7 +151,7 @@ const (
 
 func TestThePlanTaskBumpInstallsFromTheStore(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -188,7 +175,7 @@ const (
 
 func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -226,7 +213,7 @@ const (
 
 func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -262,7 +249,7 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 
 func TestTheLinkedImagesMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(t *testing.T) {
 	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
+	database := storetest.OpenThroughMigration(t, backfillVersion)
 	ctx := context.Background()
 	pool := database.Pool
 
@@ -435,7 +422,7 @@ func requireBaseAttributes(t *testing.T, ctx context.Context, pool *store.Pool, 
 			node.Kind, node.ID, node.SourceEvent, graphstore.NoEvent)
 	}
 	for attribute, want := range map[string]string{"visibility": node.Visibility, "state": node.State} {
-		value, held, err := graphstore.CurrentValue(ctx, pool, node.Kind, node.ID, attribute)
+		value, held, err := graphstoretest.CurrentValue(ctx, pool, node.Kind, node.ID, attribute)
 		if err != nil {
 			t.Fatalf("read %s of node %s/%s: %v", attribute, node.Kind, node.ID, err)
 		}
@@ -823,7 +810,7 @@ func (d *schemaDrift) report(t *testing.T) {
 func TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openThroughMigration(t, backfillVersion).Pool
+	pool := storetest.OpenThroughMigration(t, backfillVersion).Pool
 	before, beforeTuples := schemaRows(t, ctx, pool)
 	for _, migration := range typeMigrations {
 		text, err := os.ReadFile(filepath.Clean(migration))

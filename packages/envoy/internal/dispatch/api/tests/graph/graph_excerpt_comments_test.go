@@ -269,7 +269,7 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 						if mode.piece {
 							markdown = pmdoc.PieceMarkdown(markdown)
 						}
-						want := apitest.SameShape(t, pmdoc.DisplayJSON(markdown, pmdoc.DisplayBody))
+						want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(markdown, pmdoc.DisplayBody, nil))
 						if got := apitest.SameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
 							t.Fatalf("read %d: body tree is %s, want its unchanged drawing %s", read, got, want)
 						}

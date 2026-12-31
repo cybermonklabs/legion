@@ -113,18 +113,10 @@ func NewRateLimitedEmbedder(inner Embedder, c clock.Clock) *RateLimitedEmbedder 
 // other failure. ReserveN, by contrast, hands back a delay to wait out ourselves, on the
 // embedder's clock (its Sleep), which gives up only once ctx has genuinely ended.
 func (r *RateLimitedEmbedder) Embed(ctx context.Context, texts []string, inputType InputType) ([][]float32, error) {
-	return r.EmbedAfter(ctx, texts, inputType, r.clock.Sleep)
-}
-
-// EmbedAfter is Embed with the pace's wait before the call made by wait, which waits d and answers
-// nil once it has, or ctx's error once ctx ends first, as clock.Clock's Sleep does: on an error
-// EmbedAfter gives its reservation back and returns that error, so a wait answers one only once
-// ctx has ended. The reservation, its delay and its cancellation read the embedder's clock.
-func (r *RateLimitedEmbedder) EmbedAfter(ctx context.Context, texts []string, inputType InputType, wait func(ctx context.Context, d time.Duration) error) ([][]float32, error) {
 	now := r.clock.Now()
 	reservation := r.limiter.ReserveN(now, 1)
 	if delay := reservation.DelayFrom(now); delay > 0 {
-		if err := wait(ctx, delay); err != nil {
+		if err := r.clock.Sleep(ctx, delay); err != nil {
 			reservation.CancelAt(r.clock.Now())
 			return nil, err
 		}
@@ -133,12 +125,6 @@ func (r *RateLimitedEmbedder) EmbedAfter(ctx context.Context, texts []string, in
 	r.adjust(err)
 	return vectors, err
 }
-
-// Identity is the inner Embedder's: pacing calls changes nothing about which model embeds them.
-func (r *RateLimitedEmbedder) Identity() string { return r.inner.Identity() }
-
-// Limits is the inner Embedder's own.
-func (r *RateLimitedEmbedder) Limits() Limits { return r.inner.Limits() }
 
 // BackOff halves the rate as a throttled call does. embedqueue calls it when the canary it sent
 // after a row's own failure meets an outage (IsOutage): the service itself is failing, not one
@@ -152,12 +138,11 @@ func (r *RateLimitedEmbedder) BackOff() {
 // adjust moves interval (multiplicative backoff and additive recovery of the rate, as
 // RateLimitedEmbedder's own doc comment describes) and pushes a changed value onto the
 // rate.Limiter that Embed actually waits on; interval itself stays the authoritative, exact state
-// (Interval and the tests read it directly) rather than being derived back out of the limiter's
-// floating-point Limit, and each recovery step derives the rate from it, adds the step and takes
-// the interval back, to the nanosecond. SetLimitAt takes the limiter's own internal mutex and
-// re-derives its token-bucket state even when the value is identical, so adjust skips it at the
-// floor and ceiling - the two steady states a run of consecutive successes or throttles settles
-// into and stays at call after call.
+// rather than being derived back out of the limiter's floating-point Limit, and each recovery step
+// derives the rate from it, adds the step and takes the interval back, to the nanosecond.
+// SetLimitAt takes the limiter's own internal mutex and re-derives its token-bucket state even when
+// the value is identical, so adjust skips it at the floor and ceiling - the two steady states a run
+// of consecutive successes or throttles settles into and stays at call after call.
 func (r *RateLimitedEmbedder) adjust(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -184,23 +169,6 @@ func (r *RateLimitedEmbedder) setLimit(d time.Duration) {
 		r.interval = d
 		r.limiter.SetLimitAt(r.clock.Now(), rate.Every(d))
 	}
-}
-
-// Interval reports the limiter's current pacing interval, for logging and tests.
-func (r *RateLimitedEmbedder) Interval() time.Duration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.interval
-}
-
-// setInterval forces the limiter's interval (and the rate.Limiter that actually paces Embed) to
-// d, bypassing the floor/ceiling and AIMD step adjust applies - test-only, for scaling the floor
-// down to something a test can wait out in milliseconds rather than rateLimitFloor's 750ms.
-func (r *RateLimitedEmbedder) setInterval(d time.Duration) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.interval = d
-	r.limiter.SetLimitAt(r.clock.Now(), rate.Every(d))
 }
 
 // Clock is the clock Bounded ends a call's context on: a narrowing of clock.Clock

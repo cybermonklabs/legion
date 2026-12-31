@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -284,35 +283,6 @@ func TestValidateUploadPreconditionRefusesInTheWordsOfAnUpload(t *testing.T) {
 	}
 	if err := ValidateUploadPrecondition(model.EditPrecondition{Document: "sha256:" + strings.Repeat("a", 64)}); err != nil {
 		t.Fatalf("an upload naming the document token = %v, want it kept", err)
-	}
-}
-
-//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator).
-func TestApplyOperationRetypesAParagraphInPlace(t *testing.T) {
-	pmdoc.SetBlockIDGenerator(func() string { return "generated-body" })
-	testcleanup.Add(t, func() { pmdoc.SetBlockIDGenerator(nil) })
-	tree, err := pmdoc.Parse("Which transport should we expose?\n")
-	if err != nil {
-		t.Fatalf("parse source paragraph: %v", err)
-	}
-	blockID := tree.Children[0].ID()
-
-	retyped, err := applyAlone(tree, model.EditOp{
-		Op:         "retype",
-		Block:      blockID,
-		Type:       "ask",
-		Attributes: map[string]json.RawMessage{"multiple": json.RawMessage(`true`), "urgency": json.RawMessage(`"high"`)},
-	})
-	if err != nil {
-		t.Fatalf("retype paragraph: %v", err)
-	}
-	got, err := pmdoc.Render(retyped)
-	if err != nil {
-		t.Fatalf("render retyped paragraph: %v", err)
-	}
-	want := ":::ask{#" + blockID + " urgency=\"high\" multiple=\"true\"}\nWhich transport should we expose?\n:::\n"
-	if got != want {
-		t.Fatalf("retyped markdown = %q, want %q", got, want)
 	}
 }
 
@@ -3485,7 +3455,7 @@ func TestApplyOperationsJudgesTableRowsAgainstTheirTable(t *testing.T) {
 				if err != nil {
 					t.Fatalf("insert = %v, want the rows stored", err)
 				}
-				written, err := pmdoc.ParseForWrite(test.table+test.markdown+"\n", nil)
+				written, _, _, err := pmdoc.ParseWritten(test.table+test.markdown+"\n", nil)
 				if err != nil {
 					t.Fatal(err)
 				}

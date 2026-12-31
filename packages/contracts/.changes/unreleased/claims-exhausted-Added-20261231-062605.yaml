@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Legion API claim states and released-claim ends include `exhausted`: a worker or controller
+  whose launch, death or prompt-retire budget ran out. An issue's architect state never has it.
+time: 2026-12-31T06:26:05Z
+custom:
+  Issue: INFRA-3570
