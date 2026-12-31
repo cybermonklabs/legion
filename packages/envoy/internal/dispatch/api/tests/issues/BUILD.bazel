@@ -48,6 +48,7 @@ go_test(
         "issue_close_deploys_test.go",
         "issue_close_external_attestation_test.go",
         "issue_close_fold_receipt_test.go",
+        "issue_close_held_cancellation_test.go",
         "issue_close_inclusion_identity_probe_test.go",
         "issue_close_inclusion_test.go",
         "issue_close_owed_copy_test.go",
