@@ -959,8 +959,9 @@ func OverlapsPrivateStreamSubject(topic string) bool {
 	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
-// StreamSubjects reports the notification subjects the stream carries (streamSubjects) and the two
-// envoy lanes it does not carry yet (streamFilterLanes). The listener's own kept, resume and
+// StreamSubjects reports the notification subjects the stream carries (streamSubjects), one of them
+// private (PrivateLegionWakeSubjects), and the two envoy lanes it does not carry yet
+// (streamFilterLanes). The listener's own kept, resume and
 // takeover lanes are not in it. The listener's durable takes every subject instead (cmd/listener
 // consumerFilterAll). The GitHub rate lane is not in it either, and a session can follow that lane
 // explicitly. The stream's own list is StreamCarriedSubjects.
@@ -984,27 +985,11 @@ func StreamCapturableSubjects() []string {
 }
 
 // StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every publish asks it, so it allocates nothing and no subject
-// is split. Every such subject but a private family's is a literal prefix followed by `.>`
-// (TestStreamCapturesAgreesWithTheNATSRulesOnEachStoredSubject), which matches a literal topic
-// exactly when the topic extends that prefix by at least one token. A topic is read
+// compiles into the stream matches it. It allocates nothing, and no subject is split. A topic is read
 // literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
 // publishes it as.
 func StreamCaptures(topic string) bool {
-	private := strings.HasPrefix(topic, contracts.PrivatePrefix)
-	for _, subject := range streamCarriedSubjects {
-		if private {
-			if takesLiteral(subject, topic) {
-				return true
-			}
-			continue
-		}
-		prefix := strings.TrimSuffix(subject, ">")
-		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(streamCarriedSubjects, func(subject string) bool { return takesLiteral(subject, topic) })
 }
 
 func takesLiteral(subject, topic string) bool {
