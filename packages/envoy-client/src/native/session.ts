@@ -470,7 +470,10 @@ function watch(turn: Turn): void {
       ].filter(isRunning),
       progress: mailbox.pagedFrom + turn.state.quietBeats,
       receipts: standing(
-        [lanes.receipt, ...numbered(turn.state.refusals, mailbox).values()],
+        [
+          ...(lanes.receipt.hold === "repair" ? [] : [lanes.receipt]),
+          ...numbered(turn.state.refusals, mailbox).values(),
+        ],
         watched.receipts,
         ["receipt-answer", "receipt-pause"]
       ).filter(isRunning),

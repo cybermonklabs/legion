@@ -12,6 +12,8 @@ export interface ListStores {
   readonly log?: ListEvidence;
   readonly records?: ListEvidence;
   readonly row?: ListEvidence;
+  readonly cameBy?: bigint;
+  readonly gaps?: readonly string[];
 }
 
 /** @internal `at` is the newest call when the loss was seen. */
@@ -32,6 +34,12 @@ const survives = ({ log, records }: ListStores, { count, write_id }: ListEvidenc
     (entry) => entry !== undefined && (entry.write_id === write_id || entry.count > count)
   );
 
+function withoutPastStay(facts: Facts, { cameBy, gaps = [] }: ListStores): Facts {
+  if (facts.listStores?.cameBy === cameBy) return facts;
+  const isNoted = ({ savedBefore }: ListLoss) => gaps.some((name) => !savedBefore.has(name));
+  return { ...facts, confirmedList: undefined, lostLists: facts.lostLists.filter(isNoted) };
+}
+
 /** @internal Store observations retain each loss of a list that a previous heartbeat confirmed. A later write cannot
  * erase a loss already seen; only a newly saved gap can account for it. */
 export function listsIn(before: Facts, stores: ListStores, { host }: Seen): Facts {
@@ -40,7 +48,7 @@ export function listsIn(before: Facts, stores: ListStores, { host }: Seen): Fact
     listStores?.log?.write_id !== stores.log?.write_id ||
     listStores?.records?.write_id !== stores.records?.write_id;
   const facts: Facts = {
-    ...before,
+    ...withoutPastStay(before, stores),
     listStores: stores,
     gapsAtChange: isChanged ? host.gaps : before.gapsAtChange,
   };
@@ -61,6 +69,7 @@ export function confirmedBy(facts: Facts, mail: HeartbeatMail | undefined): Fact
     mail?.state !== "known" ||
     !mail.list_read ||
     row === undefined ||
+    row.list.came_by !== listStores.cameBy ||
     row.list.log_id !== mail.log_id ||
     row.list.list_seq !== mail.list_seq ||
     row.list.write !== mail.list_write
