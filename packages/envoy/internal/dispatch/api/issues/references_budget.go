@@ -45,7 +45,10 @@ func (s *Server) inClosureSnapshot(ctx context.Context, who model.Actor, issueKe
 		if err != nil {
 			return err
 		}
-		viewer, _ := core.ViewerFrom(ctx)
+		viewer, held := core.ViewerFrom(ctx)
+		if !held {
+			return core.ErrNoRequestViewer
+		}
 		who.Viewer = &viewer
 		return read(ctx, q, who)
 	})

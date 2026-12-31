@@ -147,9 +147,9 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 // the grants of their own snapshot: the reader loses PRIV between the sight gate's read of what it
 // sees and that snapshot. An issue of PRIV that mentions the asked one is written after, and is no
 // row and no count. An asked issue of PRIV answers what an issue that does not exist answers to a
-// reader who loses PRIV at the same moment, and the threads of its asks, which judge their issue the
-// same way, do too. The owner, who still reads PRIV, is answered both by the same requests: the
-// control that they are there.
+// reader who loses PRIV at the same moment, and the threads of its asks, its comments and its
+// messages, which judge their issue the same way, do too. The owner, who still reads PRIV, is
+// answered both by the same requests: the control that they are there.
 func TestTheShortReferencesReadsHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	lose := func(t *testing.T, project string, after func(rig *testserver.PrivateProjectRig, asked string)) (rig *testserver.PrivateProjectRig, hook *apitest.AfterTheViewerRead, asked string) {
@@ -214,6 +214,7 @@ func TestTheShortReferencesReadsHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *te
 	}
 	for read, mentions := range map[string]int{
 		"/reference-summary": 1, "/references?relation=mentions_in": 1, "/references?relation=mentions_out": 0, "/ask-threads": 0,
+		"/comment-threads": 0, "/message-threads": 0,
 	} {
 		t.Run("an asked issue of the lost project"+read, func(t *testing.T) {
 			t.Parallel()
