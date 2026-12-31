@@ -402,7 +402,7 @@ func TestAPlaceOverTableCellsIsTheMarkedCells(t *testing.T) {
 			"/ h2 / b1 / b2 / b3 x " + marked, "b1 b2 b3"},
 		{"the column pasted, then a cell of its own edited", "b1 b2 b3", "T", []*Node{
 			placeTable("T", "h1|h2", "a1|[b1]", "a2|[b2x]", "a3|[b3]"), paragraph("x"), placeTable("U", "h2", "[b1]", "[b2]", "[b3]")},
-			"/ h1 h2 / a1 b1 / a2 b2x / a3 b3 x / h2 / b1 / b2 / b3", ""},
+			"/ h1 h2 / a1 [b1] / a2 [b2x] / a3 [b3] x / h2 / b1 / b2 / b3", "b1 b2x b3"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

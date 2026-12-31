@@ -809,3 +809,42 @@ func TestALetterTypedInsideDeletedWordsLosesNoTextInAnyOrderOfArrival(t *testing
 		}
 	}
 }
+
+func (d *onePlaceDocument) storeQuote(t *testing.T, quote string) {
+	t.Helper()
+	for _, anchor := range d.anchors {
+		if _, err := d.service.store.Pool.Exec(context.Background(),
+			fmt.Sprintf(`update %s set anchor = jsonb_set(anchor, '{quote}', to_jsonb($2::text)) where id = $1`, anchor.table), anchor.id, quote); err != nil {
+			t.Fatalf("store the quote of %s: %v", anchor.name, err)
+		}
+	}
+}
+
+func TestAStoredQuoteOfAnotherPlaceLeavesTheCommentInItsBlock(t *testing.T) {
+	t.Parallel()
+	const text, phrase = "Intro.\n\nThe old blue sky is wide today.\n\nOther.\n\nTail.\n", "old blue sky is wide"
+	for _, test := range []struct {
+		name, text, phrase string
+		edits              []onePlaceEdit
+		stored             string
+		want               onePlaceWant
+	}{
+		{"the copy above was changed", text, phrase, []onePlaceEdit{copyBlock(1, 0, freshBlockID), changeWords(0, "wide", "vast")}, "old blue sky is vast",
+			onePlaceWant{drawn: "The old blue sky is vast today. | Intro. | The [old blue sky is wide] today. | Other. | Tail.", quote: phrase}},
+		{"the original was changed", text, phrase, []onePlaceEdit{copyBlock(1, 0, freshBlockID), changeWords(2, "blue", "grey")}, phrase,
+			onePlaceWant{drawn: "The old blue sky is wide today. | Intro. | The [old grey sky is wide] today. | Other. | Tail.", quote: "old grey sky is wide"}},
+		{"one word, whose copy was changed", onePlaceText, "blue", []onePlaceEdit{copyBlock(1, 0, freshBlockID), changeWords(0, "blue", "azure")}, "azure",
+			onePlaceWant{drawn: "A azure sky. | Intro. | A blue sky. | Other. | Tail.", quote: "azure", keeps: "A blue sky."}},
+		{"the words moved while a letter was typed inside them", text, phrase, []onePlaceEdit{copyWords(1, phrase, 2, "Other."), changeWords(1, phrase, "x")}, phrase,
+			onePlaceWant{drawn: "Intro. | The x today. | Other.old blue sky is wide | Tail.", quote: phrase, keeps: "The x today."}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceDocument(t, newOnePlaceService(t), test.text, test.phrase, onePlaceOpenComment, onePlaceOpenAsk)
+			d.peerEdits(t, test.edits...)
+			d.storeQuote(t, test.stored)
+			d.settle(t)
+			d.require(t, test.want)
+		})
+	}
+}
