@@ -558,8 +558,8 @@ tool_harness_test(
     size = "small",
     src = "sign-in-files.test.sh",
     data = [
-        "airlock/k7-consumers.sh",
         "airlock-check.sh",
+        "airlock/k7-consumers.sh",
         "lib/dispatch-export.sh",
         "listener-deploy-probe.sh",
         "//bazel/sh:load-function.sh",
