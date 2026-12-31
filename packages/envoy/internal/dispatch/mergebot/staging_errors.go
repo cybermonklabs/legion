@@ -11,6 +11,22 @@ import (
 
 const StagingStallAfter = 30 * time.Minute
 
+// StagingWaitMark is how often, at most, the bot records a wait at a completed run's conclusion for
+// a fact the merge window still owes (StagingStore.RecordStagingWait). The run's verdict budget
+// counts from the latest such record, so after the wait a failed read still has StagingStallAfter
+// less this mark and one staging step before the staging stalls.
+const StagingWaitMark = StagingStallAfter / 10
+
+// stagingVerdictClock is when the verdict budget of push's completed run starts: its first
+// completion observation, or the bot's latest recorded wait at its conclusion for the merge window
+// where that is later, so no part of the wait counts against the members.
+func stagingVerdictClock(push StagingPush) time.Time {
+	if push.WaitedAt.After(push.CompletedAt) {
+		return push.WaitedAt
+	}
+	return push.CompletedAt
+}
+
 func stagingPushPosition(pushes []StagingPush) (int, int64) {
 	if len(pushes) == 0 {
 		return 0, 0
@@ -36,8 +52,8 @@ func stagingStallReason(s Staging, now time.Time) string {
 			return "the staging push did not finish within its 30-minute send budget"
 		}
 	}
-	if !push.CompletedAt.IsZero() && now.Sub(push.CompletedAt) >= StagingStallAfter {
-		return "the completed staging run had no verdict within 30 minutes of its completion observation"
+	if !push.CompletedAt.IsZero() && now.Sub(stagingVerdictClock(push)) >= StagingStallAfter {
+		return "the completed staging run had no verdict within 30 minutes of its completion observation or its last wait for the merge window"
 	}
 	return ""
 }

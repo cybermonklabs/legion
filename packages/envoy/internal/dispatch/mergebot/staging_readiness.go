@@ -16,6 +16,22 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 	return ready, judged
 }
 
+// waitAtConclusion is staging s's wait at the conclusion of push's completed run for a fact the
+// merge window still owes, such as a member's checks that it has not read at its head. At most
+// every StagingWaitMark it records the wait, from which the run's verdict budget counts again
+// (stagingVerdictClock): no part of the wait counts against the members, and a read that fails
+// after the wait still has its budget. It returns errPeerReadPending.
+func (b *Bot) waitAtConclusion(ctx context.Context, s Staging, push StagingPush, dbNow time.Time) error {
+	if dbNow.Sub(stagingVerdictClock(push)) < StagingWaitMark {
+		return errPeerReadPending
+	}
+	if _, err := b.Stagings.RecordStagingWait(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
+		b.log().WarnContext(ctx, "dispatch: merge bot: could not record a staging's wait for the merge window",
+			"repo", s.Repo, "staging", s.ID, "push", push.N, "run", push.Run, "error", err)
+	}
+	return errPeerReadPending
+}
+
 func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged, pending bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {

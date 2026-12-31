@@ -622,9 +622,16 @@ not discarded merely because its deadline passed. [stagingStallReason](https://g
 uses **30 database-time minutes** for the initial build/first-send budget from staging start,
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
+While the run waits at its conclusion for a fact the window still owes, such as a member's
+unread checks, the bot records the wait on the push (`waited_at`, at most every 3 minutes,
+`StagingWaitMark`), and the verdict budget counts from the later of the completion and that
+record. So a wait for the window counts against no member, however long it lasts, and a read
+that fails after the wait, or while the bot cannot judge readiness because a new window pass has
+not published its evaluation, still has the budget less the time since the last record (under 3 minutes plus one step) before the staging stalls. Reads that
+fail for 30 minutes after the last recorded wait end the staging `stalled`, as before.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
-SHA, push number, run, send time and completion time. Another process's progress prevents a
+SHA, push number, run, send time, completion time and latest recorded wait. Another process's progress prevents a
 stale stall result. Other transitions compare their expected phase. A lost conditional build
 write requests a fresh state read instead of ending the old snapshot stalled.
 

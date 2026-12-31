@@ -8,6 +8,7 @@ type StagingProgress struct {
 	Run         int64
 	SentAt      time.Time
 	CompletedAt time.Time
+	WaitedAt    time.Time
 }
 
 func (s *Staging) Progress() StagingProgress {
@@ -15,7 +16,7 @@ func (s *Staging) Progress() StagingProgress {
 	if len(s.Pushes) > 0 {
 		push := s.Pushes[len(s.Pushes)-1]
 		progress.Push, progress.Run = push.N, push.Run
-		progress.SentAt, progress.CompletedAt = push.SentAt, push.CompletedAt
+		progress.SentAt, progress.CompletedAt, progress.WaitedAt = push.SentAt, push.CompletedAt, push.WaitedAt
 	}
 	return progress
 }

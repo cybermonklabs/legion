@@ -100,6 +100,34 @@ func ageStagingCompletion(t *testing.T, pool *store.Pool, id uuid.UUID) {
 	}
 }
 
+// ageStagingWait moves both the completion of staging id's pushes and the bot's latest recorded
+// wait for the merge window past the staging stall bound, as 30 minutes of failed reads after that
+// wait do.
+func ageStagingWait(t *testing.T, pool *store.Pool, id uuid.UUID) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=completed_at-$2::bigint*interval '1 microsecond',
+		waited_at=waited_at-$2::bigint*interval '1 microsecond' where staging=$1`,
+		id, (mergebot.StagingStallAfter + mergebot.StagingStallAfter/30).Microseconds()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// startNewWindowPass records the input of a window pass that has not yet published its
+// evaluation, as the window does at the start of each pass: until the bot reads that evaluation,
+// its latest one no longer matches the window's input, so it can judge no readiness. end puts back
+// the input the bot's evaluation matches.
+func startNewWindowPass(t *testing.T, pool *store.Pool, repo string) (end func()) {
+	t.Helper()
+	set := func(pending string) {
+		tag, err := pool.Exec(t.Context(), `update merge_window_passes set pending=$2 where repo=$1`, repo, pending)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set the window's pending input of %s to %q: %v rows, %v", repo, pending, tag.RowsAffected(), err)
+		}
+	}
+	set("a window pass that has not published its evaluation")
+	return func() { set("") }
+}
+
 // When the merge window reads the checks of every open head as unread, the bot waits: it keeps the
 // group's completed run and its landing, splits nothing, sends no member back, and counts no part
 // of the wait against a member. Once the window reads the checks again, the same staging goes on.
@@ -124,12 +152,18 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 		ageStagingCompletion(t, r.p, started.ID)
 		r.step(t)
 		requireStagingWaits(t, "the hold outlasts the staging stall bound", r.p, r.first(t), started, r.all(t))
+		endPass := startNewWindowPass(t, r.p, stagingRepo)
+		r.step(t)
+		requireStagingWaits(t, "a new window pass has not published its evaluation while the hold outlasts the stall bound", r.p, r.first(t), started, r.all(t))
+		endPass()
 		r.g.jobsErr = errors.New("GitHub did not answer the read of the run's jobs")
 		r.step(t)
 		requireStagingWaits(t, "a read of the run's jobs fails while the hold outlasts the stall bound", r.p, r.first(t), started, r.all(t))
-		r.g.jobsErr = nil
 
 		lift()
+		r.step(t)
+		requireStagingWaits(t, "the window read the checks again, and the next read of the run's jobs fails", r.p, r.first(t), started, r.all(t))
+		r.g.jobsErr = nil
 		r.step(t)
 		got := r.first(t)
 		if got.ID != started.ID || got.Verdict != mergebot.StagingPassed || len(got.Pushes) != 1 || got.Pushes[0].Run != 100 ||
@@ -139,6 +173,29 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 		}
 		if left := stagingDepartures(t, r.p, stagingRepo, got.ID); len(left) != 0 {
 			t.Fatalf("the bot sent %v back after the hold; want none", left)
+		}
+	})
+	t.Run("read_errors", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+		r.step(t)
+		started := r.first(t)
+		holdEveryHeadsChecks(r)
+		r.g.jobs[100] = greenStagingJobs()
+		r.step(t)
+		ageStagingCompletion(t, r.p, started.ID)
+		r.step(t)
+		requireStagingWaits(t, "the hold outlasts the staging stall bound", r.p, r.first(t), started, r.all(t))
+		r.g.jobsErr = errors.New("GitHub does not answer the reads of the run's jobs")
+		r.step(t)
+		requireStagingWaits(t, "a read of the run's jobs fails after the bot recorded its wait", r.p, r.first(t), started, r.all(t))
+
+		ageStagingWait(t, r.p, started.ID)
+		r.step(t)
+		if got := r.first(t); got.ID != started.ID || got.Verdict != mergebot.StagingStalled || got.EndedAt.IsZero() {
+			t.Fatalf("after 30 minutes of failed reads of the run's jobs since the bot's last recorded wait, the staging is %+v; want staging %s ended stalled: the wait does not hold the staging past the budget of its failed reads; logs %s",
+				got, started.ID, r.logs.String())
 		}
 	})
 	t.Run("landing", func(t *testing.T) {

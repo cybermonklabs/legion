@@ -399,6 +399,7 @@ type StagingPush struct {
 	IntendedAt  time.Time
 	SentAt      time.Time
 	CompletedAt time.Time
+	WaitedAt    time.Time // the latest recorded wait at its run's conclusion for the merge window (RecordStagingWait)
 	Run         int64
 	HasRetry    bool
 	Retry       []RetryPair
