@@ -783,17 +783,21 @@ func TestAnAgentKeepsItsUnsubscribeRequestsOnACredentialThatProvesNoSession(t *t
 	open := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Open")
 	hidden := testserver.SeedProject(t, rig, "HIDDEN", "Hidden")
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
+	limited := testserver.SeedProject(t, rig, "LIMITED", "Limited")
+	testserver.SeedMember(t, rig.Database, rig.Deps, "carol@example.com", "restricted", limited.Key)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, hidden.Key)
 	const unplaced, placed, bobs = "ses_with_no_project", "ses_of_the_open_project", "ses_of_bob"
 	placeAgentIn(t, rig, placed, open.Key)
 	placeAgentIn(t, rig, bobs, hidden.Key)
 	apitest.SeedExec(t, rig.Database, "a session of bob's", `insert into session_owners (session_id, login) values ($1, 'bob')`, bobs)
 	token := apitest.MintPersonalToken(t, rig.Handler, "bob", "bob's agent", []string{model.ScopeIssueCreate}).Token
+	carols := apitest.MintListingToken(t, rig.Handler, "carol@example.com", "carol's agent", []string{limited.Key})
 
 	for _, agent := range []struct{ name, session, token, issue string }{
 		{"an agent with no person and no project, on a personal token", unplaced, token, open.Issue},
 		{"an agent with no person and no project, on the shared token", unplaced, "agent-token", open.Issue},
 		{"an agent of an open project, on a personal token", placed, token, open.Issue},
+		{"an agent of an open project that its limited member does not see", placed, carols, open.Issue},
 		{"an agent of the caller's own person in a project that the person does not see", bobs, token, hidden.Issue},
 	} {
 		t.Run(agent.name, func(t *testing.T) {
@@ -807,4 +811,65 @@ func TestAnAgentKeepsItsUnsubscribeRequestsOnACredentialThatProvesNoSession(t *t
 			}
 		})
 	}
+}
+
+func TestAnUnsubscribeRequestOfAProjectThatItsCallerDoesNotSeeIsLeftOut(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	open := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Open")
+	hidden := testserver.SeedProject(t, rig, "HIDDEN", "Hidden")
+	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
+	const nobodys, bobs = "ses_of_the_open_project", "ses_of_bob"
+	apitest.SeedExec(t, rig.Database, "a session of bob's", `insert into session_owners (session_id, login) values ($1, 'bob')`, bobs)
+	seen, unseen := map[string][]string{}, map[string][]string{}
+	for _, session := range []string{nobodys, bobs} {
+		placeAgentIn(t, rig, session, open.Key)
+		for _, project := range []struct {
+			fixture apitest.ProjectFixture
+			into    map[string][]string
+		}{{open, seen}, {hidden, unseen}} {
+			issue := seedAgentUnsubscribeRequest(t, rig, session, core.IssueOwnerForTest(project.fixture.Issue), contracts.LegacyDispatchIssueSubject(project.fixture.Issue, ">"))
+			document := seedAgentUnsubscribeRequest(t, rig, session, core.DocumentOwnerForTest(project.fixture.Document), "notifications.dispatch.document."+project.fixture.Key+".notes.>")
+			project.into[session] = append(project.into[session], issue, document)
+		}
+	}
+	token := apitest.MintPersonalToken(t, rig.Handler, "bob", "bob's agent", []string{model.ScopeIssueCreate}).Token
+	all := slices.Concat(seen[nobodys], unseen[nobodys])
+	for name, credential := range map[string]string{"a personal token": token, "the shared token": "agent-token"} {
+		if listed := openUnsubscribeRequests(t, rig, nobodys, credential); !slices.Equal(listed, all) {
+			t.Fatalf("while no project is private, %s lists %v, want %v", name, listed, all)
+		}
+	}
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, hidden.Key)
+
+	const missing = "dispatch-999999999"
+	for _, caller := range []struct{ name, token string }{{"a personal token", token}, {"the shared token", "agent-token"}} {
+		t.Run(caller.name, func(t *testing.T) {
+			if listed := openUnsubscribeRequests(t, rig, nobodys, caller.token); !slices.Equal(listed, seen[nobodys]) {
+				t.Errorf("the agent lists %v, want the requests of the open project alone, %v", listed, seen[nobodys])
+			}
+			before := apitest.CountRows(t, rig.Database, `select count(*) from events`)
+			want := answerWithout(apitest.WantStatus(t, "the report of a request that does not exist",
+				reportUnsubscribed(t, rig, nobodys, missing, caller.token), http.StatusNotFound), missing)
+			for _, request := range unseen[nobodys] {
+				if got := answerWithout(reportUnsubscribed(t, rig, nobodys, request, caller.token), request); got != want {
+					t.Errorf("the report of %s answers %s, want what a missing request gets, %s", request, got, want)
+				}
+			}
+			if after := apitest.CountRows(t, rig.Database, `select count(*) from events`); after != before {
+				t.Errorf("the refused reports wrote %d events, want none", after-before)
+			}
+		})
+	}
+	t.Run("an agent of the caller's own person", func(t *testing.T) {
+		if listed, want := openUnsubscribeRequests(t, rig, bobs, token), slices.Concat(seen[bobs], unseen[bobs]); !slices.Equal(listed, want) {
+			t.Errorf("the agent lists %v, want every request, %v", listed, want)
+		}
+		for _, request := range unseen[bobs] {
+			apitest.WantStatus(t, "the report of "+request, reportUnsubscribed(t, rig, bobs, request, token), http.StatusNoContent)
+		}
+	})
+	t.Run("a report of the open project", func(t *testing.T) {
+		apitest.WantStatus(t, "the report of the open issue", reportUnsubscribed(t, rig, nobodys, seen[nobodys][0], token), http.StatusNoContent)
+	})
 }

@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"reads its requests of every project, those the credential does not name and private ones it cannot see " +
 			"included, so topics can name such a project. To a credential that proves no session, a session that " +
 			"Dispatch's records place in a private project the caller may not read answers an empty page, as a session " +
-			"with no request does, unless a secrets-broker token proved that session last for the caller's own person. " +
+			"with no request does, and the list leaves out a request about an issue or a document of such a project, unless " +
+			"a secrets-broker token proved that session last for the caller's own person. " +
 			"Under a bearer credential, for the session itself alone: a credential that proves another " +
 			"session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the " +
 			"session the path names, and is 403 SESSION_SCOPE where session= names another. Where the credential " +

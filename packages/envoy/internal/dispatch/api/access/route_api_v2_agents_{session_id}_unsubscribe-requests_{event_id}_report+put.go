@@ -20,8 +20,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"credential that proves no session names it in actor (400 ACTOR_KIND otherwise), and another session and a " +
 			"person's cookie are 403 SESSION_SCOPE. 404 UNSUBSCRIBE_REQUEST_NOT_FOUND for an event_id that is malformed " +
 			"or unknown, of another session, or of an event that is no unsubscribe request, and, to a credential that " +
-			"proves no session, for every event_id of a session that Dispatch's records place in a private project the " +
-			"caller may not read, unless a secrets-broker token proved that session last for the caller's own person. A " +
+			"proves no session, for a request about an issue or a document of a private project the caller may not read " +
+			"and for every event_id of a session that Dispatch's records place in such a project, unless a " +
+			"secrets-broker token proved that session last for the caller's own person. A " +
 			"session_id that is no session id is 400 INVALID_SESSION_ID.",
 		Handler:  (&Server{Server: s}).putUnsubscribeRequestReportV2,
 		Resource: "report", Kind: core.KindSingletonForAPI, Key: "{event_id}",
