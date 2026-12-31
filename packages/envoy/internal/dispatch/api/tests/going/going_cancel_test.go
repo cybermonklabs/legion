@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
@@ -60,7 +61,7 @@ func assertGoingCancel(t *testing.T, reason, code string, tryOther bool) {
 	apitest.WantStatus(t, "invalid cancellation reason", apitest.DispatchRequest(t, rig.Handler, http.MethodPut, cancelPath,
 		map[string]string{"reason": "pause"}, "alice"), http.StatusBadRequest)
 	response := apitest.WantStatus(t, "owner PUT cancellation", apitest.DispatchRequest(t, rig.Handler, http.MethodPut, cancelPath, body, "alice"), http.StatusOK)
-	cancelled := apitest.DecodeBody[api.GoingCancellationForTest](t, response)
+	cancelled := apitest.DecodeBody[apiMoveGoing.GoingCancellationForTest](t, response)
 	if cancelled.ID != run.ID || cancelled.CancelledAt.IsZero() {
 		t.Fatalf("cancellation = %+v, want run %s and a cancellation time", cancelled, run.ID)
 	}
@@ -78,7 +79,7 @@ func assertGoingCancel(t *testing.T, reason, code string, tryOther bool) {
 	}
 	repeated := apitest.WantStatus(t, "repeat owner cancellation", apitest.DispatchRequest(t, rig.Handler, http.MethodPut, cancelPath,
 		map[string]string{"reason": otherReason}, "alice"), http.StatusOK)
-	again := apitest.DecodeBody[api.GoingCancellationForTest](t, repeated)
+	again := apitest.DecodeBody[apiMoveGoing.GoingCancellationForTest](t, repeated)
 	if again.ID != cancelled.ID || !again.CancelledAt.Equal(cancelled.CancelledAt) {
 		t.Fatalf("repeat cancellation = %+v, want original receipt %+v", again, cancelled)
 	}

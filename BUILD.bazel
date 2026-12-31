@@ -921,6 +921,15 @@ tool_harness_test(
     ],
 )
 
+# keep
+tool_harness_test(
+    name = "release_check_daemon_rollback_test",
+    size = "small",
+    src = ".github/scripts/release-check-daemon-rollback.test.sh",
+    data = [".github/scripts/release-check-daemon-rollback.sh"],
+    tools = ["git"],
+)
+
 # A program's packages are those of the go_library rules it is built from on any platform.
 _RELEASE_PROGRAMS = {
     "legion": [

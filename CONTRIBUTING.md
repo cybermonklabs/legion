@@ -16,10 +16,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
   A change that removes or renames either of those two tests fails the check, as a demotion does, unless the comparison base's `DEMOTION_EXCEPTIONS` lists that label.
+  A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/subject-order`.
+  A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
   A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
   The required job runs `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
-  When the workflow receives the repository's `BUILD_SERVICE` secret, it also runs the docs site's checks, `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`, on every pull request that is not a draft, because they read sources from most of the repository.
-  GitHub gives no repository secret to a pull request from a fork or from Dependabot, so the workflow does not list them there; a change in `docs/site` still selects that package's small tests, the typecheck and the tag test among them.
+  When the workflow receives the `build-service` environment's `BUILD_SERVICE` secret, it also runs the docs site's checks, `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`, on every pull request that is not a draft, because they read sources from most of the repository.
+  GitHub gives that secret to no pull request from a fork or from Dependabot, so the workflow does not list them there; a change in `docs/site` still selects that package's small tests, the typecheck and the tag test among them.
   The build service's cache holds their inputs; without it, building those inputs on the runner would add about nine minutes to each run, so the job leaves the docs site build to the docs workflow on `main`.
   `//docs/site:build` carries `no-remote`: it runs on the runner, reads its inputs from the cache and stores no result there.
   A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
@@ -150,6 +152,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
   It reports the migration and affected object, earlier query, or unsupported statement.
+  A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the trigger and foreign-key refusals it lists for the one migration it names,
+  printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read,
+  and for a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
+  Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
   It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
@@ -158,9 +164,23 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
   For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
   Replay refuses other non-B-tree access methods on those tables.
-  Whenever there are new migrations, the check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
+
+- Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.
   It reports identical failures on both schemas as uncovered cases.
+  A failure is identical when the test wrote the same output on both schemas, with the result lines of its subtests in name order.
+  For a test that fails on both schemas, the comparison keeps every line the test writes: its result lines, the `t.Log`, `t.Error`, `t.Fatal` and `T.Output` lines that start with four spaces, and all panic or timeout output from its first `panic: ` or `fatal error: ` line on.
+  It replaces only each run's own database names and the duration of a result line that `go test -json` frames for that test, when the test's result event holds the same duration.
+  It drops the `=== RUN`, `=== PAUSE` and `=== CONT` lines of that test, the replay's own markers, testdb's migrated-template line, and, in the package output, the final `PASS` and `FAIL` lines and the sqlcheck summaries.
+  It keeps `=== ATTR` and every other framing line.
+  Outside that output, it leaves out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
+  A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.
+  It prints how many it left out on each schema.
+  Until [#18250](https://github.com/cybermonklabs/legion/pull/18250) compares the records it leaves out, it refuses a test that fails on both schemas with any record left out.
+  The replay compares no passing test's log output, and its oracle is the test's own assertions, so a logger record that the test prints itself, indented, is compared.
+  It refuses any other line, even one that is the same on both schemas.
+  A database name that the run's test process drew matches the other run's name with the same prefix only as a whole identifier: at the start or end of a line, next to a space, a tab or one of `'(),.;:=/?[]`, or as the whole of a double-quoted identifier.
+  Any other difference, such as a port, a time in a line the test writes, or a blank line, refuses.
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
   The check reports how many passing tests used that template.
   For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.

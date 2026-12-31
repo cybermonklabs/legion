@@ -462,6 +462,28 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "proof_selection_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts",
+        "proof_selection_test",
+    ],
+    data = [
+        "BUILD.bazel",
+        "proof-selection.tsv",
+        "proof_selection_test.py",
+        ":e2e_files",
+        "//packages/daemon/internal/daemon:all_files",
+        "//packages/daemon/internal/runtime/sandbox:all_files",
+        "//packages/daemon/internal/runtime/tmux:all_files",
+        "//packages/envoy/cmd/dispatch:all_files",
+        "//scripts/e2e/lib:all_files",
+    ],
+)
+
 test_suite(
     name = "dispatch_broker_test",
     tests = [":dispatch_broker_" + part + "_test" for part in _BROKER_PROOFS],

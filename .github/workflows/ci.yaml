@@ -88,6 +88,10 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
+    # The build-service environment holds BUILD_SERVICE. With deployment: false, GitHub records no deployment.
+    environment:
+      name: build-service
+      deployment: false
     env:
       LEGION_PLAN_RESULT: ${{ needs.prepare-packages.result }}
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
@@ -710,11 +714,15 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
+          # The step clears the sign-in's inputs itself: on a pull request, ci-build-and-test.sh comes from the
+          # comparison base, which can be older than this workflow, and Bazel writes its environment into public files.
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
             PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
+            unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
             bazel() { ci_bazel_run "$@"; }
           else
+            unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
             mkdir -p "$BEP_DIR"
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
             bazel() { command "${BAZEL:-bazel}" "$@"; }
@@ -1068,6 +1076,9 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
+    environment:
+      name: build-service
+      deployment: false
     env:
       LEGION_PACKAGE_TESTS: required
       LEGION_PLAN_ATTEMPT: ${{ needs.prepare-packages.outputs.attempt }}

@@ -1,9 +1,11 @@
 kind: Changed
 body: |-
-  Version 6 of the publisher-source table adds Dispatch CI repair, Envoy wakes,
-  notices and GitHub CI receipts, Slack, WhatsApp, and Ghost Wispr. Go and TypeScript
-  validation refuses these sources on session send and role subjects. The listener
-  handles the kept lane outside the publisher table and uses its existing validation.
+  Version 10 of the publisher-source table adds Dispatch CI repair, Envoy wakes,
+  notices and GitHub CI receipts, Slack, WhatsApp, Ghost Wispr, the GitHub rate lane
+  for Dispatch and the Legion daemon, and Dispatch's records of a private project. Go
+  and TypeScript validation refuses these sources on agent and role subjects. A session
+  may follow the rate lane. The listener handles the kept lane outside the publisher
+  table and uses its existing validation.
 time: 2026-12-29T07:30:00Z
 custom:
   Issue: pr16225

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -63,7 +64,7 @@ func (page *feedPage) step(t *testing.T) {
 	}
 	page.frames = append(page.frames, arrived.Data)
 	switch frame := testserver.DecodeSocketFrame(t, arrived.Data).(type) {
-	case api.LiveEventsStart:
+	case apiMoveAccess.LiveEventsStart:
 		if !frame.ReplayComplete {
 			page.rereads++
 		}
@@ -81,9 +82,9 @@ func (page *feedPage) step(t *testing.T) {
 		}
 		page.events = append(page.events, event)
 		page.cursor = event.ID
-	case api.LiveEnded:
-		if frame.Reason != api.LiveEndedBehindForTest {
-			t.Fatalf("the subscription ended as %q, want %q", frame.Reason, api.LiveEndedBehindForTest)
+	case apiMoveAccess.LiveEnded:
+		if frame.Reason != apiMoveAccess.LiveEndedBehindForTest {
+			t.Fatalf("the subscription ended as %q, want %q", frame.Reason, apiMoveAccess.LiveEndedBehindForTest)
 		}
 		page.ends++
 		page.subscribe(t, &page.cursor)
