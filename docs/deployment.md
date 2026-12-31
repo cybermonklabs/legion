@@ -1495,6 +1495,7 @@ Legion checks the command at launch and resume, and Claude Code runs it again af
 The cached credential expires after five minutes by default.
 Legion supplies the helper and uses the host's destination, proxy and TLS trust for model requests.
 For a role in `acp_roles`, the pod's launcher supplies it: it checks the command as the role, and never holds the credential itself.
+That check runs before `runtime.kubernetes.setup` and in a home without the role's own files, so for such a role the command must work without a file that the setup makes or that the role wrote into its home.
 The role and repository keep their other settings and hooks.
 Put `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env` or `runtime.tmux.pane_env`.
 Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
