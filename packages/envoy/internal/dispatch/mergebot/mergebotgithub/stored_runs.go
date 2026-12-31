@@ -113,13 +113,13 @@ func (r Reads) storedGroupRuns(ctx context.Context, repo, sha string) ([]mergebo
 }
 
 // EventRun is the bot's run among EventRuns' answer whose id is run, as its first attempt. It takes
-// that attempt from the stored runs (WithStoredRuns) where their answer is whole and holds the run;
-// otherwise it reads EventRuns. The stored runs name no actor, so EventRuns alone finds which runs
-// are the bot's.
+// that attempt from the stored runs (WithStoredRuns) where their answer is whole and holds the run
+// with a head branch; otherwise it reads EventRuns. The stored runs name no actor, so EventRuns
+// alone finds which runs are the bot's.
 func (r Reads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
 	if runs, ok := r.storedAttempts(ctx, repo, sha, event); ok {
 		for _, attempts := range runs {
-			if attempts[0].RunID == run {
+			if attempts[0].RunID == run && attempts[0].HeadBranch != "" {
 				return []mergebot.StagingRun{stagingRunOf(storedRun(sha, event, attempts[:1]))}, nil
 			}
 		}

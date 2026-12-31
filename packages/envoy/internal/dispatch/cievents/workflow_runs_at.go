@@ -31,6 +31,7 @@ type StoredAttempt struct {
 }
 
 const (
+	whyLaneNotServing  = "lane_not_serving"
 	whyNoRun           = "no_run"
 	whyStub            = "stub"
 	whyNoStatus        = "no_status"
@@ -60,7 +61,8 @@ const workflowRunsAtRows = `select w.run_id, w.run_attempt, w.head_branch, coale
 const workflowRunsAtOwed = `select
 	exists (select 1 from ci_receipt_uncovered where repo = lower($1) and head_sha = $2 and kind = 'workflow_run'),
 	exists (select 1 from ci_repair_needs where lower(repo) = lower($1) and head_sha = $2 and kind = 'workflow_run'
-		and gave_up_at <= now())`
+		and gave_up_at <= now()),
+	` + ServingSelect
 
 // WorkflowRunsAt reads from ci_workflow_runs the attempts of the runs of the workflow file path
 // (such as .github/workflows/ci.yaml) that event started at sha in repo (owner/name, any case). A
@@ -69,6 +71,8 @@ const workflowRunsAtOwed = `select
 // The answer is whole unless one of these holds, checked in this order, the first naming Why:
 //
 //   - the lane's own gap: no activation (GapLaneNotActive) or a suspension (GapLaneSuspended);
+//   - the lane does not serve (lane_not_serving): ci_lane_serving, the selection by which Dispatch
+//     takes CI events as complete, is false;
 //   - the lane rules the head and the head is held after the activation (GapHeadBeforeActivation);
 //   - no row is held (no_run): an empty answer is unknown, never no runs;
 //   - a stub (stub) or a gone attempt (GapGone);
@@ -110,8 +114,8 @@ func workflowRunsAt(ctx context.Context, q store.Queryer, repo, sha, path, event
 	if err != nil {
 		return StoredRuns{}, fmt.Errorf("cievents: read the workflow runs at %s@%s: %w", repo, sha, err)
 	}
-	var uncovered, gaveUp bool
-	if err := q.QueryRow(ctx, workflowRunsAtOwed, repo, sha).Scan(&uncovered, &gaveUp); err != nil {
+	var uncovered, gaveUp, serving bool
+	if err := q.QueryRow(ctx, workflowRunsAtOwed, repo, sha).Scan(&uncovered, &gaveUp, &serving); err != nil {
 		return StoredRuns{}, fmt.Errorf("cievents: read the owed workflow runs at %s@%s: %w", repo, sha, err)
 	}
 	var stored StoredRuns
@@ -120,14 +124,17 @@ func workflowRunsAt(ctx context.Context, q store.Queryer, repo, sha, path, event
 			stored.Attempts = append(stored.Attempts, row.StoredAttempt)
 		}
 	}
-	stored.Why = notWholeBecause(lanes[0], rows, uncovered, gaveUp)
+	stored.Why = notWholeBecause(lanes[0], serving, rows, uncovered, gaveUp)
 	stored.Whole = stored.Why == ""
 	return stored, nil
 }
 
-func notWholeBecause(lane laneState, rows []storedRow, uncovered, gaveUp bool) string {
+func notWholeBecause(lane laneState, serving bool, rows []storedRow, uncovered, gaveUp bool) string {
 	if gap, ok := lane.gap(); ok {
 		return gap.Reason
+	}
+	if !serving {
+		return whyLaneNotServing
 	}
 	cutoff, ruled := lane.cutoff()
 	switch {
