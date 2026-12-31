@@ -1093,6 +1093,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Every event of this feed carries the payload its writer stored, so its reader takes the fields that the ordered feed reads from other rows, such as a post's deletion mark, from those rows.
   That payload also holds fields for the server alone, such as `result_sources`, `event_projects` and each reference's `project`, so its reader passes no payload on, and sends a page only what `EncodeLiveEvent` makes of the event.
   The feed checks no access: its reader checks that a person may see the event and each project its references name before that person sees anything of it.
+  A reader that sends its events to a page first cuts each one as the live socket cuts those of the ordered feed (`eventCut.apply`, `internal/dispatch/api/core/event_names.go`), since both feeds give the same names.
   A closed feed means that events may be missing, so its reader subscribes again and reads its list again.
 
 - An event ID names two events once a reset of the log has restarted the IDs, so the relay and the safe horizon know the log by an identity: a hash of the file numbers of `public.events` and `public.events_id_seq` (`store.StorageIdentity`).

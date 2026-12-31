@@ -400,7 +400,7 @@ func (r Reader) hideHolders(payload map[string]json.RawMessage, member string, o
 	return true, nil
 }
 
-const hiddenDeliveryErrorJSON = `"the delivery failed"`
+const hiddenDeliveryErrorJSON = `"` + contracts.HiddenDeliveryCause + `"`
 
 var errListEntry = errors.New("an entry of a list is no object")
 

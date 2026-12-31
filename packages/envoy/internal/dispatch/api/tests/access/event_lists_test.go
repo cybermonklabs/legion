@@ -315,6 +315,94 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 	}
 }
 
+// TestTheLogAtAPastTimeGoesByTodaysAccess reads the event log as of a time when more people saw a project than do now: one more member
+// was on its list, or it was public. Today a full member who is not on the list gets none of its events, neither from the log as it is
+// nor as of that time, also the one who saw them then. Each gets the events of a visible project, those alone that the time holds.
+// Controls: before the change each of them who saw the project gets its events as of the same time, and a member on its list gets them
+// after the change too.
+func TestTheLogAtAPastTimeGoesByTodaysAccess(t *testing.T) {
+	t.Parallel()
+	const never = "never@example.com"
+	for name, row := range map[string]struct {
+		open, shut func(t *testing.T, f *testserver.SightFixture)
+		sawIt      []string
+		neverSaw   []string
+	}{
+		"a member was on the list": {
+			open: func(t *testing.T, f *testserver.SightFixture) {
+				testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", f.Hidden.Key)
+			},
+			shut: func(t *testing.T, f *testserver.SightFixture) {
+				apitest.AccessWrite(t, f.Rig.Database, "take the outsider off the project's list", func(tx pgx.Tx) error {
+					_, _, err := access.RemovePrincipal(t.Context(), tx, f.Rig.Deps.Events, f.Hidden.Key, access.PrincipalPerson, apitest.SightOutsider,
+						model.Actor{Kind: "user", ID: "alice"})
+					return err
+				})
+			},
+			sawIt: []string{apitest.SightOutsider}, neverSaw: []string{never},
+		},
+		"the project was public": {
+			open: func(t *testing.T, f *testserver.SightFixture) { f.HiddenNoLonger(t) },
+			shut: func(t *testing.T, f *testserver.SightFixture) {
+				testserver.MakeProjectPrivate(t, f.Rig.Database, f.Rig.Deps, f.Hidden.Key)
+			},
+			sawIt: []string{apitest.SightOutsider, never},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewSightFixture(t)
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, never, "full", "")
+			row.open(t, f)
+			log := fmt.Sprintf("/api/v1/events/log?after=%d", apitest.EventHead(t, f.Rig.Database))
+			nothing := map[string]any{}
+			then := []plantedEvent{
+				{name: "an event of a visible issue", issue: f.Seen.Issue, kind: "comment.created", payload: nothing},
+				{name: "an event on the project", project: f.Hidden.Key, kind: "project.updated", payload: nothing},
+				{name: "an event of an issue", issue: f.Hidden.Issue, kind: "comment.created", payload: nothing},
+				{name: "an event of a document", document: f.Hidden.Document, kind: "artifact.renamed", payload: nothing},
+				{name: "an event of an agent's own file", document: f.HiddenFile, kind: "artifact.renamed", payload: nothing},
+				{name: "a conversation with a hidden agent", kind: "message.created",
+					payload: map[string]any{"id": plantMessage(t, f, "person:alice", "session:"+f.HiddenSession)}},
+			}
+			plantEvents(t, f, then)
+			cut := apitest.DatabaseCut(t, f.Rig.Database)
+			apitest.AwaitDatabasePast(t, f.Rig.Database, cut.Time())
+			later := []plantedEvent{
+				{name: "a later event of the issue", issue: f.Hidden.Issue, kind: "comment.edited", payload: nothing},
+				{name: "a later event of the visible issue", issue: f.Seen.Issue, kind: "comment.edited", payload: nothing},
+			}
+			require := func(when, path, login string, held []plantedEvent, left []plantedEvent) {
+				t.Helper()
+				_, rows := eventRows(t, f, path, personReader(t, login))
+				for want, events := range map[bool][]plantedEvent{true: held, false: left} {
+					for _, event := range events {
+						if _, got := rows[event.id]; got != want {
+							t.Errorf("%s, %s as %s holds %s: %t, want %t", when, path, login, event.name, got, want)
+						}
+					}
+				}
+			}
+			past := testserver.WithAsOf(t, log, cut)
+			for _, login := range append(slices.Clone(row.sawIt), apitest.SightControl) {
+				require("before the change", past, login, then, nil)
+			}
+			for _, login := range row.neverSaw {
+				require("before the change", past, login, then[:1], then[1:])
+			}
+
+			row.shut(t, f)
+			plantEvents(t, f, later)
+			for _, login := range slices.Concat(row.sawIt, row.neverSaw) {
+				require("after the change", past, login, then[:1], slices.Concat(then[1:], later))
+				require("after the change", log, login, slices.Concat(then[:1], later[1:]), slices.Concat(then[1:], later[:1]))
+			}
+			require("after the change", past, apitest.SightControl, then, later)
+			require("after the change", log, apitest.SightControl, slices.Concat(then, later), nil)
+		})
+	}
+}
+
 // TestTheEventPagesAnswerAHiddenIssueAsAMissingOne asks for the events of a hidden issue, of one that nobody holds and of a visible
 // one. An outsider's pages of the first two are alike, and so are those of an agent whose token names only another project, though its
 // person is on the list. Controls: that member and an agent of theirs on the project get the hidden issue's events, and so does the
@@ -389,7 +477,7 @@ func (event namingEvent) check(t *testing.T, where, row string, sees bool) {
 	}
 }
 
-func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingEvent, after int64) {
+func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 	t.Helper()
 	const title, seen, failed = "The title of a hidden agent's session", "session-in-seen-0001", `"the delivery failed"`
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, f.Seen.Key)
@@ -416,7 +504,7 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 	}
 	question := plantDocumentQuestion(t, f, f.Hidden.Document)
 	hiddenRole, seenRole := "legion-"+strings.ToLower(f.Hidden.Key)+"-controller", "legion-"+strings.ToLower(f.Seen.Key)+"-controller"
-	rows = []namingEvent{
+	rows := []namingEvent{
 		{plantedEvent{name: "an issue that a text names", kind: "references.published", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
 		{plantedEvent{name: "an issue that a document names", document: f.Seen.Document, kind: "artifact.version", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
 		{plantedEvent{name: "a question on a hidden document", kind: "references.published",
@@ -463,6 +551,8 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 		answer("an answer to a message to a hidden agent, edited", "message.edited", hiddenMessage, []string{words}, nil, `"reply_block":null`),
 		answer("an answer to a hidden agent, which wrote to a visible one for a person", "message.answered",
 			plantMessageBy(t, f, f.HiddenSession, "person:alice", "session:"+seen), []string{words}, nil, `"reply_block":null`),
+		answer("an answer to a hidden agent, which wrote to a visible one in its own name", "message.answered",
+			plantMessage(t, f, "session:"+f.HiddenSession, "session:"+seen), []string{words}, nil, `"reply_block":null`),
 		answer("an answer to a message to a visible agent", "message.answered", plantMessage(t, f, "person:alice", "session:"+seen), nil, []string{words}, ""),
 		{plantedEvent{name: "an actor whose event names no project", kind: "comment.edited", actor: agent}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "an actor of the hidden project", kind: "issue.updated", actor: placed}, nil, []string{f.HiddenSession}, ""},
@@ -471,21 +561,35 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 		{plantedEvent{name: "an author in the payload", kind: "comment.created", payload: map[string]any{"author": placed}}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "an actor of a document's event", document: f.Seen.Document, kind: "artifact.renamed", actor: agent}, nil, []string{f.HiddenSession}, ""},
 	}
+	for index := range rows {
+		row := &rows[index]
+		if row.document == "" && !row.direct {
+			row.issue = f.Seen.Issue
+		}
+		if row.payload == nil {
+			row.payload = map[string]any{}
+		}
+	}
+	return rows
+}
+
+func plantNamingRows(t *testing.T, f *testserver.SightFixture, rows []namingEvent) {
+	t.Helper()
 	planted := make([]plantedEvent, len(rows))
 	for index, row := range rows {
 		planted[index] = row.plantedEvent
-		if row.document == "" && !row.direct {
-			planted[index].issue = f.Seen.Issue
-		}
-		if row.payload == nil {
-			planted[index].payload = map[string]any{}
-		}
 	}
-	after = apitest.EventHead(t, f.Rig.Database)
 	plantEvents(t, f, planted)
 	for index := range rows {
 		rows[index].plantedEvent = planted[index]
 	}
+}
+
+func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingEvent, after int64) {
+	t.Helper()
+	rows = namingEventsOf(t, f)
+	after = apitest.EventHead(t, f.Rig.Database)
+	plantNamingRows(t, f, rows)
 	return rows, after
 }
 

@@ -82,6 +82,32 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	}
 }
 
+// TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject has the page of an outsider and the page of the member on the list
+// open before the events of TestEventListsNameNothingOfAHiddenProject are planted, so that each socket gets every event as it happens
+// and replays none. A planted row wakes the event relay as a real write does, by the table's trigger.
+func TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewSightFixture(t)
+	rows := namingEventsOf(t, f)
+	server := httptest.NewServer(f.Rig.Handler)
+	testcleanup.Add(t, server.Close)
+	readers := []struct {
+		login string
+		sees  bool
+	}{{apitest.SightOutsider, false}, {apitest.SightControl, true}}
+	sockets := make([]eventSocket, len(readers))
+	for index, reader := range readers {
+		sockets[index] = openEventSocket(t, f, server, personReader(t, reader.login))
+		testserver.SubscribeEvents(t, sockets[index].SocketClient, "events", nil)
+	}
+	plantNamingRows(t, f, rows)
+	for index, reader := range readers {
+		for _, event := range rows {
+			event.check(t, sockets[index].reader, sockets[index].next(t, event), reader.sees && !event.forNobody)
+		}
+	}
+}
+
 // TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject holds a socket's writes until the planted events of
 // TestEventListsNameNothingOfAHiddenProject wait behind the start of the page, and ends the access that the socket holds, so that the
 // server reads each waiting event again. An outsider gets each without what it holds of the hidden project. Control: the member on the
