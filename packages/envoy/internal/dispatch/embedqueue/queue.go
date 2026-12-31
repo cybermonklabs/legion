@@ -39,6 +39,7 @@ type Deps struct {
 	ReleaseTimeout time.Duration
 	Clock          clock.Clock
 	proven         *proof
+	unrecorded     *unrecordedFailures
 	enqueued       chan struct{}
 	pace           *embed.RateLimitedEmbedder
 	depsHooks
@@ -146,6 +147,33 @@ func (d Deps) batchReady(ctx context.Context) (bool, error) {
 	return active, err
 }
 
+type dueBatch struct {
+	rows             []pendingRow
+	last             scanCursor
+	scanned, settled int
+	blocked          bool
+}
+
+func nextBatch(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}, after scanCursor) (dueBatch, error) {
+	batch := dueBatch{last: after}
+	if ready, err := deps.batchReady(ctx); err != nil || !ready {
+		return batch, err
+	}
+	var err error
+	if batch.rows, batch.last, err = scanPending(ctx, deps, inFlight, after); err != nil {
+		return batch, err
+	}
+	batch.scanned = len(batch.rows)
+	if batch.rows, err = withoutHeldOwners(ctx, deps, batch.rows); err != nil {
+		return batch, err
+	}
+	if batch.rows, batch.blocked = recordKeptFailures(ctx, deps, batch.rows); batch.blocked {
+		return batch, nil
+	}
+	batch.rows, batch.settled, err = settleStored(ctx, deps, batch.rows)
+	return batch, err
+}
+
 func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, failed int, blocked, throttled bool, err error) {
 	settled := 0
 	if slices.ContainsFunc(rows, func(row pendingRow) bool { return row.nothing }) {
@@ -246,15 +274,14 @@ func handleGroupFailure(ctx context.Context, deps Deps, group []pendingRow, err 
 	return bisectSplit(ctx, deps, group)
 }
 
-func warnThrottledGroup(group throttledGroup, retried map[pendingKey]bool) {
-	rows := slices.DeleteFunc(slices.Clone(group.rows), func(row pendingRow) bool { return !retried[row.key()] })
+func warnThrottledGroup(group throttledGroup, retried map[pendingKey]int) {
+	rows := slices.DeleteFunc(slices.Clone(group.rows), func(row pendingRow) bool { return retried[row.key()] == 0 })
 	if len(rows) == 0 {
 		return
 	}
 	first := rows[0]
-	attempt, delay := nextAttempt(first)
 	slog.Warn("dispatch embedqueue: the model service throttled a group; it is retried whole, counted against no row",
-		"rows", len(rows), "kind", first.kind, "id", first.id, "attempt", attempt, "retryIn", delay, "error", group.err)
+		"rows", len(rows), "kind", first.kind, "id", first.id, "attempt", retried[first.key()], "retryIn", retryDelay(first), "error", group.err)
 }
 
 func bisectSplit(ctx context.Context, deps Deps, rows []pendingRow) bisectResult {
@@ -428,7 +455,4 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	return succeeded, permanent, nil
 }
 
-func nextAttempt(row pendingRow) (attempt int, delay time.Duration) {
-	attempt = row.attempts + 1
-	return attempt, retry.Delay(attempt)
-}
+func retryDelay(row pendingRow) time.Duration { return retry.Delay(row.attempts + 1) }

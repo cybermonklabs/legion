@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -16,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -193,6 +198,185 @@ func takeoverStoresEachResultOnce(t *testing.T, schema string, successorFirst bo
 	var attempts int
 	if err := db.Pool.QueryRow(t.Context(), `select coalesce(sum(attempt_count),0) from embedding_queue`).Scan(&attempts); err != nil || attempts != 0 || pendingCount(t, db) != 0 {
 		t.Fatalf("takeover left %d attempts and %d still queued: %v", attempts, pendingCount(t, db), err)
+	}
+}
+
+type failingReads struct {
+	upkeep.Leases
+	gates, identities, passed atomic.Int32
+}
+
+var errTestRead = errors.New("the test fails this read")
+
+func failOnce(left *atomic.Int32) bool { return left.CompareAndSwap(1, 0) }
+
+func (r *failingReads) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if options.AccessMode == pgx.ReadOnly && failOnce(&r.gates) {
+		return nil, errTestRead
+	}
+	return r.Leases.BeginTx(ctx, options)
+}
+
+type failedRow struct{}
+
+func (failedRow) Scan(...any) error { return errTestRead }
+
+func (r *failingReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "from embedder_active") {
+		if failOnce(&r.identities) {
+			return failedRow{}
+		}
+		r.passed.Add(1)
+	}
+	return r.Leases.QueryRow(ctx, sql, args...)
+}
+
+type contextEmbedder struct {
+	bedrockShaped
+	call func(context.Context) ([][]float32, error)
+}
+
+func (m *contextEmbedder) Embed(ctx context.Context, _ []string, _ embed.InputType) ([][]float32, error) {
+	return m.call(ctx)
+}
+
+// The holder reads the gate and the active identity each second. One failed read says nothing of either, so it must not
+// end the hold: that would throw away the model calls in flight, which the next holder would pay for again.
+func TestOneFailedReadOfTheGateOrTheIdentityKeepsTheHold(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	activateTestQueue(t, db)
+	queueTestWindow(t, db, "flight#1", "One call in flight")
+	reads := &failingReads{Leases: storetest.RawLeases(t, db.Pool)}
+	calls, finish := make(chan context.Context, 2), make(chan struct{})
+	model := &contextEmbedder{call: func(ctx context.Context) ([][]float32, error) {
+		calls <- ctx
+		select {
+		case <-finish:
+			return fakeVectors(1), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Run(ctx, Deps{Store: db, Embedder: model, Leases: reads})
+	}()
+	defer func() { cancel(); testwait.ReceiveInCleanup(t, "the holder to stop", done) }()
+	call := testwait.Receive(t, "a call made under the queue hold", calls)
+	holder := func() (id uuid.UUID) {
+		t.Helper()
+		if err := db.Pool.QueryRow(t.Context(), `select holder from duty_holds where name = $1 and expires_at > now()`, HoldName).Scan(&id); err != nil {
+			t.Fatalf("read the queue's holder: %v", err)
+		}
+		return id
+	}
+	before := holder()
+
+	reads.gates.Store(1)
+	reads.identities.Store(1)
+	testwait.Eventually(t, "one gate read and one identity read to fail", func() bool {
+		return reads.gates.Load() == 0 && reads.identities.Load() == 0
+	})
+	passed := reads.passed.Load()
+	testwait.Eventually(t, "a later identity read to pass", func() bool { return reads.passed.Load() > passed })
+	if err := context.Cause(call); err != nil {
+		t.Fatalf("the call in flight ended after one failed read of the gate and one of the identity: %v", err)
+	}
+	if after := holder(); after != before {
+		t.Fatalf("the queue's holder is %v after the failed reads, want %v still", after, before)
+	}
+	close(finish)
+	testwait.Eventually(t, "the call's vector to be stored", func() bool { return pendingCount(t, db) == 0 })
+	if len(calls) != 0 {
+		t.Fatal("the text went to the model again")
+	}
+}
+
+func TestAWriteWhoseHoldLapsesBeforeItsCommitIsRolledBack(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	activateTestQueue(t, db)
+	queueTestWindow(t, db, "lapsed#1", "A text of a lost hold")
+	deps, hold := takeTestQueue(t, Deps{Store: db, Embedder: &fakeEmbedder{}})
+	err := deps.writeHeld(t.Context(), func(tx pgx.Tx) error {
+		mustExec(t, tx, `delete from embedding_queue where id = 'lapsed#1'`)
+		return hold.Lapse(t.Context())
+	})
+	if !errors.Is(err, duty.ErrHoldLost) {
+		t.Errorf("the write whose hold lapsed before its commit returned %v, want %v", err, duty.ErrHoldLost)
+	}
+	if n := pendingCount(t, db); n != 1 {
+		t.Errorf("%d texts are queued after that write, want the one it deleted still there", n)
+	}
+}
+
+// A failure that the queue cannot write, because another transaction holds the item, waits for the next pass. Without its
+// record the text would go to the model again at once, with no growing delay, and never reach the dead letter.
+func TestAFailureOfAHeldItemIsRecordedBeforeItsNextModelCall(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		confirmed int
+	}{
+		{"throttled", embedtest.FakeThrottleError{Code: "ThrottlingException"}, 0},
+		{"unusable vector", nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := storetest.Open(t)
+			activateTestQueue(t, db)
+			seedIssue(t, db, "KEEP", "KEEP-1", "A title that another write holds")
+			enqueueLegacyFixtures(t, db)
+			writer, err := db.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = writer.Rollback(context.Background()) }()
+			calls := 0
+			model := &oneTextEmbedder{call: func(string) ([][]float32, error) {
+				if calls++; calls > 1 {
+					return fakeVectors(1), nil
+				}
+				if err := store.LockOwners(t.Context(), writer, store.IssueOwner("KEEP-1")); err != nil {
+					t.Errorf("hold KEEP-1's owner lock: %v", err)
+				}
+				vectors := fakeVectors(1)
+				vectors[0][0] = float32(math.NaN())
+				return vectors, tc.err
+			}}
+			queueClock := newQueueClock(t, db)
+			deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: model, Clock: queueClock}.forHold())
+			pass := func(what string, wantCalls, wantAttempts, wantConfirmed int) (due time.Time) {
+				t.Helper()
+				if _, _, blocked, _, err := ProcessBatch(t.Context(), deps); err != nil || blocked {
+					t.Fatalf("%s: blocked %t, %v", what, blocked, err)
+				}
+				var attempts, confirmed int
+				if err := db.Pool.QueryRow(t.Context(), `select attempt_count, confirmed_failures, next_attempt_at
+					from embedding_queue where kind = 'issue' and id = 'KEEP-1'`).Scan(&attempts, &confirmed, &due); err != nil {
+					t.Fatal(err)
+				}
+				if calls != wantCalls || attempts != wantAttempts || confirmed != wantConfirmed {
+					t.Fatalf("%s: %d model calls, %d attempts and %d confirmed failures on record; want %d, %d and %d",
+						what, calls, attempts, confirmed, wantCalls, wantAttempts, wantConfirmed)
+				}
+				return due
+			}
+			pass("the pass whose call fails while a writer takes the issue", 1, 0, 0)
+			pass("a pass while the writer still holds the issue", 1, 0, 0)
+			if err := writer.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if due, want := pass("the first pass after the writer", 1, 1, tc.confirmed), queueClock.Now().Add(retry.Delay(1)); !due.Equal(want) {
+				t.Fatalf("the recorded failure falls due at %v, want %v", due, want)
+			}
+			forceEligible(t, db, "issue", "KEEP-1")
+			if succeeded, _, _, _, err := ProcessBatch(t.Context(), deps); err != nil || succeeded != 1 || calls != 2 {
+				t.Fatalf("the pass once the retry is due stored %d texts with %d model calls, %v; want 1 and 2", succeeded, calls, err)
+			}
+		})
 	}
 }
 
@@ -429,7 +613,7 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 				t.Fatalf("dead mark: %d rows, %v", len(rows), err)
 			}
 			written, failed := retryRows(t.Context(), deps, rows, true)
-			if failed || len(written) != 1 || !written[rows[0].key()] {
+			if failed || len(written) != 1 || written[rows[0].key()] == 0 {
 				t.Fatalf("dead mark: written %v, failed %t", written, failed)
 			}
 			var queuedDead bool
