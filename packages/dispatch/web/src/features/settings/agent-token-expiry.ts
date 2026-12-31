@@ -47,12 +47,7 @@ export function shortDate(at: Date): string {
 }
 
 export function daysLeftLabel(at: Date, now: number, form: RelativeTimeForm = "long"): string {
-  const from = new Date(now);
-  const days = Math.round(
-    (Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()) -
-      Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) /
-      DAY_MS
-  );
+  const days = Math.floor((at.getTime() - now) / DAY_MS);
   return (form === "short" ? daysLeftShort : daysLeft).format(days, "day");
 }
 
