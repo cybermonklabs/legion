@@ -1844,7 +1844,6 @@ func (d *destinations) keepsForMention(mentions mentionOutcomes, sessionID strin
 	if d.undecided == nil {
 		d.undecided = map[string]string{}
 	}
-	d.undecided[sessionID] = mentions.comment
 	return true
 }
 
