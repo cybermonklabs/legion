@@ -1,0 +1,19 @@
+# nats-loss-repeat-ends-again: a loss that is told again ends the tokens that were made since it was told first.
+# package: ./internal/cipher/api/
+# must fail: TestANoteEndsWhatItNamesOnce
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -169,11 +169,10 @@
+ 	if err != nil {
+ 		return nil, fmt.Errorf("store the losses: %w", err)
+ 	}
+-	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+-	if err != nil {
++	if _, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+ 		return nil, fmt.Errorf("store the losses: %w", err)
+ 	}
+-	return slices.DeleteFunc(losses, func(loss wire.AccessLoss) bool { return !slices.Contains(stored, loss.ID) }), nil
++	return losses, nil
+ }
+ 
+ // lossPlans makes PostgreSQL find the tokens of a loss by their expiry. Its own choice rests on the
