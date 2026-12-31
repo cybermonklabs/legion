@@ -36,15 +36,20 @@ func judgeNoPanic(t *testing.T) {
 
 func judgeReplaceDesign(r *commandArchitect) {
 	r.t.Helper()
+	judgeApproveDesign(r, 6, "JUDGE-SIX")
+}
+
+func judgeApproveDesign(r *commandArchitect, version int, says string) {
+	r.t.Helper()
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-spec",
-			LatestVersion: 6, ApprovedVersion: new(6), ApprovedMark: record.EventMark{Seq: 40}, EverOpened: true}); err != nil {
+			LatestVersion: version, ApprovedVersion: &version, ApprovedMark: record.EventMark{Seq: int64(34 + version)}, EverOpened: true}); err != nil {
 			return err
 		}
-		for _, from := range []int{4, 5} {
-			if err := r.records.PutDesignChanges(ctx, tx, record.DesignChanges{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: from, To: 6},
+		for from := 4; from < version; from++ {
+			if err := r.records.PutDesignChanges(ctx, tx, record.DesignChanges{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: from, To: version},
 				State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
-				Sections: []record.SectionChange{{Heading: "JUDGE-SIX", Change: "changed"}}}); err != nil {
+				Sections: []record.SectionChange{{Heading: says, Change: "changed"}}}); err != nil {
 				return err
 			}
 		}
@@ -160,6 +165,100 @@ func TestJudgeSharedAStartSentTwiceBecauseItsNewsWasToldMeanwhile(t *testing.T) 
 	news, newsKeys := judgeSaying(r, "Retry limits")
 	t.Logf("OBSERVED repeat: %d sends; the start under %d keys (%d sends), its news under %d keys (%d sends); told of version %d",
 		len(r.sent), len(keys), starts, len(newsKeys), news, r.toldVersion())
+}
+
+// The daemon runs what it queued by itself: the news passes and the starts they write.
+func judgeRunsItsNews(r *commandArchitect) (starts int) {
+	r.t.Helper()
+	for range 2 {
+		for _, id := range judgeRows(r, record.OutboxKindDesignChanges) {
+			r.run(id)
+		}
+		for _, id := range judgeRows(r, record.OutboxKindSupervise) {
+			r.run(id)
+			starts++
+		}
+	}
+	return starts
+}
+
+func judgeBoots(r *commandArchitect) {
+	r.t.Helper()
+	next := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine, dispatchProject: heldTaskProject, gatedSteps: r.engine.GatedSteps(), log: quietLogger()}
+	if err := next.queueOwedDesignNews(r.ctx); err != nil {
+		r.t.Fatalf("the news pass of the next daemon's boot: %v", err)
+	}
+}
+
+// Every message that waits is tried once in a round, and the design is replaced twice.
+func TestJudgeSharedHowFastMessagesPileUp(t *testing.T) {
+	t.Parallel()
+	defer judgeNoPanic(t)
+	r := newCommandArchitect(t)
+	r.runner.dispatch = judgeBoard{}
+	r.takeTheImplementersTask()
+	r.owe(1)
+	r.changeTheDesign()
+	r.run(r.architectStart(record.SuperviseRequest{Entry: 1, Task: "Start the tree. TREE-START"}))
+	var waiting []int
+	for round := range 9 {
+		switch round {
+		case 3:
+			judgeApproveDesign(r, 6, "JUDGE-SIX")
+		case 6:
+			judgeApproveDesign(r, 7, "JUDGE-SEVEN")
+		}
+		for _, id := range judgeRows(r, record.OutboxKindAgentMessage) {
+			r.run(id)
+			judgeRunsItsNews(r)
+		}
+		waiting = append(waiting, len(judgeRows(r, record.OutboxKindAgentMessage)))
+	}
+	t.Logf("OBSERVED pile-up in rounds: messages that wait after each round: %v; the design was replaced before the fourth and the seventh", waiting)
+	r.answerAs("ses-implementer")
+	for _, id := range judgeRows(r, record.OutboxKindAgentMessage) {
+		r.run(id)
+	}
+	t.Logf("OBSERVED pile-up in rounds: the agent then has %d messages; %d still wait; told of version %d", len(r.sent),
+		len(judgeRows(r, record.OutboxKindAgentMessage)), r.toldVersion())
+}
+
+// A person stops an architect whose start's news was not sent yet, and the daemon ends and starts again. Nothing
+// new was approved, and nobody asked for the architect.
+func TestJudgeSharedAPersonsStopOfAnArchitectOverABoot(t *testing.T) {
+	t.Parallel()
+	for _, byCommand := range []bool{true, false} {
+		t.Run(fmt.Sprintf("by command %t", byCommand), func(t *testing.T) {
+			t.Parallel()
+			defer judgeNoPanic(t)
+			r := newCommandArchitect(t)
+			r.runner.dispatch = judgeBoard{}
+			if byCommand {
+				r.takeTheImplementersTask()
+			}
+			r.owe(1)
+			r.changeTheDesign()
+			first := r.architectStart(record.SuperviseRequest{Entry: 1, Task: "Start the tree. TREE-START"})
+			r.run(first)
+			before := r.architect().Claim()
+			if err := r.architect().Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+				t.Fatalf("a person's stop: %v", err)
+			}
+			r.architect().Wait()
+			stopped := r.architect().Claim()
+			if stopped.State != supervise.StateQueued || !stopped.StopHolds() {
+				t.Fatalf("after a person's stop the architect is %s with the stop held=%t, want it queued and stopped", stopped.State, stopped.StopHolds())
+			}
+			judgeBoots(r)
+			passes, starts := len(judgeRows(r, record.OutboxKindDesignChanges)), judgeRunsItsNews(r)
+			after := r.architect().Claim()
+			t.Logf("OBSERVED stop over a boot, by command %t: before the stop %s (task held=%t), after it %s (task held=%t, told of version %d); the boot queued %d passes and they %d starts; the architect is then %s, its stop holds=%t",
+				byCommand, before.State, supervise.HoldsTask(before.Pending), stopped.State, supervise.HoldsTask(stopped.Pending), r.toldVersion(), passes, starts, after.State, after.StopHolds())
+			if after.State != supervise.StateQueued || !after.StopHolds() {
+				t.Errorf("the boot of the next daemon started the architect that a person had stopped: it is %s", after.State)
+			}
+		})
+	}
 }
 
 // An older daemon meets a row with the new field beside one without it.

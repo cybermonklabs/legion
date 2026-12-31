@@ -471,9 +471,16 @@ func newJudgeCopy(t *testing.T) *judgeCopy {
 
 func (j *judgeCopy) plan(text string) {
 	j.t.Helper()
-	tag, err := j.pool.Exec(j.ctx, "update plan_tasks set block_text = $2 where issue = $1", j.heldWords.root.Key, text)
-	if err != nil || tag.RowsAffected() == 0 {
-		j.t.Fatalf("write the plan's text of %s: %d rows, %v", j.heldWords.root.Key, tag.RowsAffected(), err)
+	run := int64(j.heldWords.root.Generation)
+	for _, statement := range []string{
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ($1, $2, 1, 'owner', 'plan-' || $3::text, 'architect', now()) on conflict do nothing`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state) values ($1, $2, 'a', 1, $3, 'done')
+			on conflict (issue, generation, task) do update set block_text = excluded.block_text`,
+	} {
+		if _, err := j.pool.Exec(j.ctx, statement, j.heldWords.root.Key, run, text); err != nil {
+			j.t.Fatalf("write the plan's text of %s: %v", j.heldWords.root.Key, err)
+		}
 	}
 }
 
