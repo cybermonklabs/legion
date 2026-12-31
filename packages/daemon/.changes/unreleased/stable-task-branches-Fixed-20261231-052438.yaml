@@ -7,8 +7,7 @@ body: |-
   imported branch, the pull request its placement assigns, an open pull request an earlier attempt
   reported, or the branch recorded for its first launch in the plan, so a renamed task keeps its
   branch. A task whose launch ran before this release is told to stay on the branch that holds its
-  pushed work. Migration `20261231044700` adds `task_agent_launches.branch` and
-  `task_agent_launches.before_branches`.
+  pushed work. Migration `20261231044700` adds the nullable column `task_agent_launches.branch`.
 time: 2026-12-31T05:24:38Z
 custom:
   Issue: INFRA-3570

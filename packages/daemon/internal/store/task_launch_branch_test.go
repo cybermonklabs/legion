@@ -46,7 +46,7 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 	if applied := migrateThrough(t, st, taskLaunchBranchVersion); applied != 1 {
 		t.Fatalf("the migration up applied %d migrations, want one", applied)
 	}
-	after := start("after", true)
+	after := start("after", false)
 	read := func(saved SavedTaskLaunch) taskbranch.Launch {
 		t.Helper()
 		got, err := st.TaskLaunchBranches(ctx, saved.Issue, saved.Task)
@@ -69,13 +69,16 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 	if err := st.RecordTaskLaunchBranch(ctx, after, "legion/LEGION-209.renamed"); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(after); got.Branch == nil || *got.Branch != "legion/LEGION-209.after" {
-		t.Errorf("after two records the launch reads %+v, want the first branch legion/LEGION-209.after", got)
+	if err := st.RecordTaskSession(ctx, after, worker.Session); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(after); got.Branch == nil || *got.Branch != "legion/LEGION-209.after" || got.RanBefore {
+		t.Errorf("after two records and its session the launch reads %+v, want the first branch legion/LEGION-209.after", got)
 	}
 	if err := st.RecordTaskLaunchBranch(ctx, ran, "legion/LEGION-209.ran"); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(ran); got.Branch == nil || *got.Branch != "legion/LEGION-209.ran" || !got.RanBefore {
-		t.Errorf("the launch from before the upgrade reads %+v after its branch was recorded, want the branch and the mark", got)
+	if got := read(ran); got.Branch != nil || !got.RanBefore {
+		t.Errorf("the launch that ran before the upgrade reads %+v after a record, want no branch and the mark kept", got)
 	}
 }
