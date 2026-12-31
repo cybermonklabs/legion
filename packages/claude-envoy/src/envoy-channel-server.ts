@@ -75,9 +75,9 @@ import {
   settledWithin,
 } from "@legion/envoy-client/registration-lane"
 import {
-  refusedTopicsNoticeText,
   RegistrationStaleError,
   RegistrationStoppingError,
+  refusedTopicsNoticeText,
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration"
 import {

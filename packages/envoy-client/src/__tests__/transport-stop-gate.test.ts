@@ -338,7 +338,7 @@ test.each([
     fenced = closeFence;
     jest.advanceTimersByTime(retryDelayMs);
     const error = await settledInRealTime("the DELETE to settle after its retry wait", outcome);
-    expect(events).toEqual(expectedEvents);
+    expect(events).toEqual([...expectedEvents]);
     expect(error).toBeInstanceOf(EnvoyApiError);
     expect(error).toMatchObject({ details: { status } });
   } finally {

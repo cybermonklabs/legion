@@ -17,18 +17,18 @@ import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import { ProtocolHandler } from "@nats-io/nats-core/internal"
-import * as channelTopics from "../src/channel-topics"
 import type { ChannelConnectionStatus } from "../src/channel-topics"
+import * as channelTopics from "../src/channel-topics"
 import type { DeliveryRecords } from "../src/claude-record-delivery"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { codexSessionsBefore } from "../src/codex/codex-sessions-before"
+import * as channelServer from "../src/envoy-channel-server"
 import {
   type ChannelSession,
   type FollowResult,
   type OpenHostRecords,
   startChannelSession,
 } from "../src/envoy-channel-server"
-import * as channelServer from "../src/envoy-channel-server"
 import { withHostFileLock } from "../src/host-file-records"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"

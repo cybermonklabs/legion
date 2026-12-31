@@ -601,6 +601,8 @@ test("every registration and both deregistrations carry the one client instance 
     readonly sessionID: string
     readonly clientInstanceID?: string | undefined
     readonly timeoutMs?: number
+    readonly fenced?: () => boolean
+    readonly mayHaveLanded?: () => void
   }
   const subscribes: InstanceCall[] = []
   const deregistrations: InstanceCall[] = []
