@@ -185,7 +185,10 @@ The service refuses, before it hands anything over and also while every place fo
 - a request that it cannot read, and an envelope whose topic is not the request's role (error `400`);
 
 - a `publication_id` that is not the envelope's `dedupe_key` (error `400`).
-  From a `dispatch` caller it takes `bus.KeptAttemptMsgID` of that key, the role and an attempt of 2 or more too, which is Dispatch's repeat of a message whose kept copy expired;
+  A `dispatch` caller repeats a message whose kept copy expired under `envoybus.RolePublicationID` of that key, the role and the attempt, and may state that `attempt` too, a whole number from 2 up.
+  The service takes a later attempt's id with no `attempt`, and reads the attempt from the id.
+  It refuses an `attempt` that the id does not name, and a later attempt from any other caller.
+  A role service that does not know `attempt` refuses a send that states it, so each one runs a release that does before a Dispatch states one;
 
 - a source that the caller may not state (error `403`): a Dispatch states `dispatch`, and every other caller `agent`.
   So no agent writes to a role as a person or as another publisher.
@@ -315,7 +318,7 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 | `unavailable`, `unreadable_answer` | A listener's answer, a refusal among them, is one that this release cannot read or pass on. | Compare the releases of the two. |
 | `unavailable`, `stores_unavailable` | The service could not read or write what the send needs, the role moves, or its clock and the stores' are more than 10 seconds apart. | Read the warning or the error of the same time in this service's log, and check NATS. The callers repeat the send under the same id. |
 | `unavailable`, `sender_rate_limited` | One sender spent its limit, here or at the listener. | Find the `caller` in the log. The service itself needs nothing. |
-| `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, NATS did not answer it, or the stream is full and refused to keep a message of Dispatch. | Read which in the listener's log line. A few at a listener's restart are normal. |
+| `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, it takes no role send now because its NATS connection was replaced or asks for no credential, NATS did not answer it, or the stream is full and refused to keep a message of Dispatch. | Read which in the listener's log line: its `outcome` is `role_pass_busy`, `listener_stopping`, `role_pass_unavailable`, `bus_unavailable` or `stream_full`. A few at a listener's restart are normal. |
 | `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write, the listener kept the message and could not tell whether the role's new holder has it, or the stream knows the message and no copy of it can be read. | Check JetStream, and read the listener's `kept role drain` lines for the role. The callers repeat the send under the same id. |
 | `unavailable`, `listener_failed` | The listener answered another `5xx`, such as `500` for a role record that it cannot read and `504` for a message that was not stored in time. | Read the listener's log line. `listener role send ended behind an older message that is kept for its role` names the event that is in the way (`older_event_id`, `older_sequence`) and its age: read the listeners' `kept role drain` lines for that role. `listener role send ended because it could not read its role's kept messages` has NATS's error: check JetStream. |
 | `unavailable`, `listener_publish_denied` | NATS denied the listener's own publish. | Check the listener's entry in `BROKER_NATS_SERVICES` and the release of the auth service. |
