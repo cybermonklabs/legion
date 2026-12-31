@@ -1399,7 +1399,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A reader read before a project was made does not have it, so the view reads its reader again at its start and at each `project.created`, or it would leave out a new public project.
   A reader for whom everything is public is read again only at a `project.created` that does not say `public`, because a project that the database had lost is made again as a private one (`access.RestorePrivate`).
 
-- The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist.
+- The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist, and a path in a repository that is hidden whole as it does where the App is not installed (`answeredUnseen`).
   It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
 
 - A view of the deliveries (`timeline`, `measures`, `pipeline`) is read once for all subscribers who see the same (`deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).

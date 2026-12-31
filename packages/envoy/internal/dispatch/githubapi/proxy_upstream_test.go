@@ -126,7 +126,8 @@ func (hidden titleReader) Titled(_ context.Context, title, _ string) (Sight, err
 
 // TestTheAgeIsThatOfTheAnswerSent: GitHub fails to answer a pull request that the proxy keeps. Read as
 // itself, it is sent with its age. Read as an issue that GitHub does answer, that answer is sent and has
-// no age. Hidden from the caller, it is GitHub's 404, whose headers do not tell that it is kept.
+// no age. Hidden from the caller by the title that the kept answer alone gives, it is GitHub's 404 on both
+// paths, whose headers do not tell that it is kept.
 func TestTheAgeIsThatOfTheAnswerSent(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now, down := time.Now(), false
@@ -137,7 +138,7 @@ func TestTheAgeIsThatOfTheAnswerSent(t *testing.T) {
 		} else if asPull {
 			answering(keptPull)(w, r)
 		} else {
-			answering(`{"title":"Kept pull request","repository_url":"https://api.github.com/repos/acme/web","pull_request":{}}`)(w, r)
+			answering(`{"title":"Kept issue","repository_url":"https://api.github.com/repos/acme/web","pull_request":{}}`)(w, r)
 		}
 	}
 	read := func(path string, reader Reader) *httptest.ResponseRecorder {

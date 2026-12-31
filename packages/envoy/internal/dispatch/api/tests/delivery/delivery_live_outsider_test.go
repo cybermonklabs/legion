@@ -462,6 +462,9 @@ func TestAViewThatIsCheckedFirstTellsNoWordsThatAnotherWouldStillSee(t *testing.
 	testcleanup.Add(t, func() { close(held) })
 	_, outsiders := world.openAll(t)
 	for _, page := range outsiders {
+		page.takeUntil(t, "the freshness of each view it opened", func(page *outsiderPage) bool {
+			return page.frames[""] >= len(outsiderViews)
+		})
 		clear(page.frames)
 	}
 
@@ -476,7 +479,11 @@ func TestAViewThatIsCheckedFirstTellsNoWordsThatAnotherWouldStillSee(t *testing.
 		for _, frame := range page.takeUntil(t, "views with HUB's next P0 and the freshness of each", func(page *outsiderPage) bool {
 			return showsP0("Quince outage")(page) && page.frames[""] >= 2
 		}) {
-			requireNothingOfVault(t, "a frame to "+page.who+" whose other views were not checked yet", frame.sent, world.vaultMarkers)
+			held := frame.sent
+			if frame.view != "" {
+				held = frame.answered
+			}
+			requireNothingOfVault(t, "a frame to "+page.who+" whose other views were not checked yet", held, world.vaultMarkers)
 		}
 	}
 }
