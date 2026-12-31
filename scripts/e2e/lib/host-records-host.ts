@@ -146,6 +146,8 @@ export class Host {
   forkFrom?: string;
   receiptEvidence = false;
   localKeeper = false;
+  /** Another terminal of this conversation runs on the same root. */
+  isBeside = false;
   /** What a local launcher's start adds to the environment that the launcher itself reads. */
   launcherEnvironment: Readonly<Record<string, string>> = {};
   /** How many starts of a program that does not exist go before the next start, in a local launcher. */
@@ -159,6 +161,8 @@ export class Host {
     return [`LEGION_CLAUDE_SESSION_ID=${this.id}`, "CLAUDE_CONFIG_DIR=/proof/session/config"];
   }
   launchedAt = 0;
+  /** The address of the listener that the host is given, from its next start on. */
+  listener: string;
   constructor(
     readonly rig: Rig,
     readonly model: Model,
@@ -174,6 +178,7 @@ export class Host {
     this.root = sharedRoot ?? (placement === "pod" ? "/proof/session" : mkdtempSync("/tmp/hr-"));
     mkdirSync(dir, { recursive: true });
     this.dispatch = rig.dispatch;
+    this.listener = rig.listener;
   }
   /** Sends the host's calls of Dispatch by `gate` from its next start on. */
   reachDispatchBy(gate: DispatchGate): void {
@@ -295,12 +300,13 @@ export class Host {
       root: this.root,
       plugin: this.placement === "pod" ? "/opt/legion/claude-envoy" : plugin,
       model: this.model.url,
-      listener: this.rig.listener,
+      listener: this.listener,
       nats: this.rig.nats,
       dispatch: this.dispatch,
       agentToken: this.rig.agentToken,
       resume,
       forkFrom: this.forkFrom,
+      isBeside: this.isBeside,
       terminal: this.terminal,
       pluginData: this.pluginData,
       bun: this.placement === "pod" ? "/usr/local/bin/bun" : process.execPath,
@@ -672,6 +678,7 @@ export class Host {
             securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 },
             volumes: [
               { name: "disk", emptyDir: {} },
+              { name: "memory", emptyDir: { medium: "Memory", sizeLimit: "16Mi" } },
               { name: "driver", configMap: { name } },
               ...(credentials.length > 0
                 ? [{ name: "credentials", secret: { secretName: name, defaultMode: 0o440 } }]
@@ -688,6 +695,7 @@ export class Host {
                 },
                 volumeMounts: [
                   { name: "disk", mountPath: "/proof" },
+                  { name: "memory", mountPath: "/run/host-records" },
                   { name: "driver", mountPath: "/driver", readOnly: true },
                   ...(credentials.length > 0
                     ? [{ name: "credentials", mountPath: "/credentials", readOnly: true }]

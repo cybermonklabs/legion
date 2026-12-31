@@ -73,11 +73,16 @@ async function promptRoute(
   const rows = matching(await host.stored("transcript"), host.id, words);
   assert.equal(rows.length, 1);
   const uuid = inputUuid(rows[0]!);
-  const events = jsonl(await host.file("events")).slice(from);
+  const read = async (): Promise<Json[]> => jsonl(await host.file("events")).slice(from);
+  const isAfter = (event: Json): boolean =>
+    event.operation === "mod-after-next" && event.uuid === uuid;
+  for (const end = Date.now() + 10_000; Date.now() < end && !(await read()).some(isAfter); )
+    await Bun.sleep(100);
+  const events = await read();
   const before = events.find(
     (event) => event.operation === "mod-before-next" && event.uuid === uuid
   );
-  const after = events.find((event) => event.operation === "mod-after-next" && event.uuid === uuid);
+  const after = events.find(isAfter);
   assert(
     before && after,
     `The retained production session handle did not emit both UUID-bound append boundaries for ${route}`

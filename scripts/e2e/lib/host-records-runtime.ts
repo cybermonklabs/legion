@@ -177,6 +177,9 @@ export async function sideBySide(
   };
   await Promise.all(Array.from({ length: atOnce }, lane));
   if (failures.length === 1) throw failures[0];
+  const refusals = failures.filter((failure): failure is Refusal => failure instanceof Refusal);
+  if (refusals.length > 1 && refusals.length === failures.length)
+    throw new Refusal(refusals.map(({ message }) => message).join(" ## "));
   if (failures.length > 1)
     throw new AggregateError(failures, failures.map((failure) => String(failure)).join(" ## "));
 }

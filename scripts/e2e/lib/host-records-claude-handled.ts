@@ -23,6 +23,12 @@ import type { Scenarios } from "./host-records-scenarios";
 type Handled = { words: string; delivery: Json; completion: Json };
 
 const HOUR_MS = 3_600_000;
+const AWAY_QUIET_MS = 10_000;
+/** A message of a person or an agent shows as a card with this header, and a side question's request holds its words alone. */
+const CARD = /^envoy:$/m;
+/** The last line of a message that the agent may have had before a crash. */
+const MAY_BE_A_REPEAT =
+  "This may be a repeat: the session ended before it could tell whether you had this message.";
 export const tag = (name: string): string => `HOST-RECORDS-${name}-${randomUUID()}`;
 const header = (delivery: Json, name: string): string => [delivery.headers[name]].flat()[0];
 
@@ -128,38 +134,53 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
       const content = (input.messages as Json[]).findLast(
         (message) => message.role === "user"
       )?.content;
-      return text(Array.isArray(content) ? content.slice(-1) : content).includes(words);
+      const last = text(Array.isArray(content) ? content.slice(-1) : content);
+      return last.includes(words) && !CARD.test(last);
     }).length;
+  const cards = async (words: string): Promise<string[]> =>
+    matching(await host.stored("transcript"), host.id, words).map(rowText);
+  const wasHandedOver = async (id: string): Promise<boolean> =>
+    jsonl(await host.stored("records")).some(
+      (row) => row.kind === "hand-over" && row.payload.identity.person?.id === id
+    );
   const answers = async (id: string): Promise<number> => (await relay.repliesTo(id)).length;
   const offered = (): Promise<void> => relay.offers(host.id, "btw");
   for (const cut of [
     {
       name: "before-question",
-      hold: "findRow",
+      holds: ["findRow"],
       asked: 0,
       answers: 0,
       recorded: 0,
-      end: "passed-over",
+      end: "conversation",
     },
     {
       name: "before-answer",
-      hold: undefined,
+      holds: [],
       asked: 1,
       answers: 0,
       recorded: 0,
-      end: "passed-over",
+      end: "conversation",
     },
     {
       name: "answered-unrecorded",
-      hold: "append",
+      holds: ["append"],
       asked: 1,
       answers: 1,
       recorded: 0,
-      end: "passed-over",
+      end: "answered-side-question",
+    },
+    {
+      name: "answered-and-owed",
+      holds: ["after-append", "append"],
+      asked: 1,
+      answers: 1,
+      recorded: 0,
+      end: "answered-side-question",
     },
     {
       name: "recorded-unsettled",
-      hold: "after-append",
+      holds: ["after-append", "append", "after-append"],
       asked: 1,
       answers: 1,
       recorded: 1,
@@ -169,8 +190,9 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
     await handled(scenarios, host, `${cut.name}-link`);
     await offered();
     const words = tag(`side-${cut.name}`);
-    const from = jsonl(await host.file("events")).length;
-    if (cut.hold === "findRow") await host.control(cut.hold);
+    let from = jsonl(await host.file("events")).length;
+    const [firstHold] = cut.holds;
+    if (cut.asked === 0 && firstHold !== undefined) await host.control(firstHold);
     else model.hold(words);
     const { id } = await relay.person(host.id, words, "btw");
     const delivery = await relay.delivery(host.id, words);
@@ -179,11 +201,21 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
       await until("the side question to reach the model", () =>
         asked(words) > 0 ? true : undefined
       );
-    if (cut.asked > 0 && cut.hold) {
-      await host.control(cut.hold, "hold", eventId);
+    if (cut.asked > 0 && firstHold !== undefined) {
+      from = jsonl(await host.file("events")).length;
+      await host.control(firstHold, "hold", eventId);
       model.release(words);
     }
-    if (cut.hold) await scenarios.boundary(host, cut.hold, from, eventId);
+    for (const [index, operation] of cut.holds.entries()) {
+      if (index > 0) {
+        from = jsonl(await host.file("events")).length;
+        await host.control(operation, "hold", eventId);
+      }
+      await scenarios.boundary(host, operation, from, eventId);
+    }
+    await until("the answer that the plugin sends before the cut", async () =>
+      (await answers(id)) >= cut.answers ? true : undefined
+    );
     const completed = async (): Promise<Json[]> =>
       jsonl(await host.stored("records")).filter(
         (row) => row.kind === "completion" && row.payload.identity.person?.id === id
@@ -199,6 +231,7 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
       `The kill was not at ${cut.name}`
     );
     relay.assertHeld(delivery);
+    const handedOver = await wasHandedOver(id);
     await host.capture(`${cut.name}-before-kill`);
     await restart(host, async () => model.release(words));
     const [end] = await until(
@@ -209,9 +242,26 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
       },
       120_000
     );
+    const after = await cards(words);
+    record(join(host.dir, "side-question-ends.jsonl"), {
+      cut: cut.name,
+      outcome: end!.payload.outcome,
+      handedOver,
+      cards: after,
+    });
     assert.equal(end!.payload.outcome.kind, cut.end);
-    await repeated(scenarios, host, { words, delivery }, 0);
-    await handed(scenarios, host, delivery.data, words, 0);
+    const shown = cut.end === "conversation" ? 1 : 0;
+    assert.equal(after.length, shown, `The question of ${cut.name} shows not ${shown} times`);
+    for (const card of after) {
+      assert(CARD.test(card), `The question of ${cut.name} does not show as a card: ${card}`);
+      assert.equal(
+        card.includes(MAY_BE_A_REPEAT),
+        cut.asked > 0,
+        `The card of ${cut.name} says wrongly whether it may be a repeat: ${card}`
+      );
+    }
+    await repeated(scenarios, host, { words, delivery }, shown);
+    await handed(scenarios, host, delivery.data, words, shown);
     assert.deepEqual(
       { asked: asked(words), answers: await answers(id), recorded: (await completed()).length },
       { asked: cut.asked, answers: cut.answers, recorded: 1 },
@@ -225,6 +275,31 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
       answers: cut.answers,
     });
   }
+  await handled(scenarios, host, "while-away-link");
+  await offered();
+  const away = tag("side-while-away");
+  await host.kill();
+  const sent = await relay.person(host.id, away, "btw");
+  await host.start(true);
+  await until("the question that came while the session was away to show", async () =>
+    (await cards(away)).length > 0 ? true : undefined
+  );
+  await relay.settled(host.id, away);
+  await Bun.sleep(AWAY_QUIET_MS);
+  const awayCards = await cards(away);
+  record(join(host.dir, "side-question-ends.jsonl"), {
+    cut: "while-away",
+    messageId: sent.id,
+    cards: awayCards,
+    asked: asked(away),
+    answers: await answers(sent.id),
+  });
+  assert(
+    awayCards.length === 1 && CARD.test(awayCards[0]!) && !awayCards[0]!.includes(MAY_BE_A_REPEAT),
+    `A question that came while the session was away does not show once, as a plain card: ${JSON.stringify(awayCards)}`
+  );
+  assert.deepEqual([asked(away), await answers(sent.id)], [0, 0], "That question was asked");
+
   await handled(scenarios, host, "asked-twice-link");
   await offered();
   const again = tag("side-asked-twice");

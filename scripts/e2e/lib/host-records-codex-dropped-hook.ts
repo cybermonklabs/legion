@@ -583,6 +583,13 @@ async function settledOnce(
   }
 }
 
+/** A waiting message as it was before a hook gave it back, which marks that it may be a repeat. */
+function withoutRepeatMark(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const { mayBeRepeat, ...item } = JSON.parse(raw) as Json;
+  return mayBeRepeat === undefined || mayBeRepeat === true ? JSON.stringify(item) : raw;
+}
+
 export async function codexDroppedHook(scenarios: CodexScenarios, dir: string): Promise<void> {
   mkdirSync(dir, { recursive: true });
   const ending = process.env.HOST_RECORDS_DROPPED_HOOK_END ?? "escape";
@@ -680,7 +687,7 @@ export async function codexDroppedHook(scenarios: CodexScenarios, dir: string): 
         if (event !== "rename" || filename?.toString() !== entry) return;
         try {
           const state = { at: Date.now(), directory, waiting: existsSync(waiting.path), taken: existsSync(takenPath) };
-          if (state.waiting && readFileSync(waiting.path, "utf8") === waiting.raw)
+          if (state.waiting && withoutRepeatMark(readFileSync(waiting.path, "utf8")) === waiting.raw)
             returnedToWaitingAt ??= state.at;
           if (directory === "taken" && returnedToWaitingAt !== undefined && state.taken && !state.waiting &&
               readFileSync(takenPath, "utf8") === waiting.raw)
@@ -733,7 +740,7 @@ export async function codexDroppedHook(scenarios: CodexScenarios, dir: string): 
       const { rows } = messageState(scenarios, opened, sent);
       if (heldTool) premise(turnEnd() === undefined,
         "The original turn ended before autonomous no-note recovery was observed");
-      const waitingNow = present(waiting.path) === waiting.raw;
+      const waitingNow = withoutRepeatMark(present(waiting.path)) === waiting.raw;
       if (waitingNow) returnedToWaitingAt ??= Date.now();
       const newQueued = host.records().filter((row) => row.kind === "queued-input" &&
         !droppedQueuedIds.has(row.id) && JSON.stringify(row.payload).includes(id));

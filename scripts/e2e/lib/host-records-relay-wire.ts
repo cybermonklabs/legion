@@ -509,13 +509,17 @@ export class Relay {
       });
     }
   }
-  delivery(session: string, marker: string, since = 0): Promise<Json> {
-    return until(`the actual relay frame for ${marker}`, () => {
-      if (this.failure) throw this.failure;
-      return this.deliveries
-        .slice(since)
-        .find((row) => row.session === session && row.data.includes(marker));
-    });
+  delivery(session: string, marker: string, since = 0, ms?: number): Promise<Json> {
+    return until(
+      `the actual relay frame for ${marker}`,
+      () => {
+        if (this.failure) throw this.failure;
+        return this.deliveries
+          .slice(since)
+          .find((row) => row.session === session && row.data.includes(marker));
+      },
+      ms
+    );
   }
   answers(delivery: Json): Json[] {
     return this.replies.filter((row) => row.subject === delivery.reply);

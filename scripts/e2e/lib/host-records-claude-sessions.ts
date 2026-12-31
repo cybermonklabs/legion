@@ -230,7 +230,7 @@ export async function upgradedWithoutRecord(scenarios: Scenarios, host: Host): P
       await host.kill();
       if (host.placement === "pod") {
         assert.equal(
-          await host.stored("records"),
+          (await host.stored("records")).trim(),
           "",
           "The base image saved a record of this build"
         );

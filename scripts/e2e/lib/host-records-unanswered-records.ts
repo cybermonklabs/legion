@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -16,6 +17,8 @@ import { type Json, record, until } from "./host-records-runtime";
 const TOLD_AFTER_MS = 60_000;
 const QUIET_MS = 75_000;
 const STAYS_MS = 20_000;
+/** A save on a slow disk ends within this time after its last write. */
+const SAVED_AFTER_MS = 5_000;
 export const BEGAN = "Envoy cannot use this session's message records";
 export const ENDED = "Envoy can use this session's message records again";
 
@@ -58,7 +61,7 @@ interface Withheld {
 }
 
 /** Takes the records away from the session that has handled `old`. */
-type Withhold = (session: RecordsHost, old: Mail) => Withheld;
+type Withhold = (session: RecordsHost, old: Mail) => Withheld | Promise<Withheld>;
 
 const silent: Withhold = (session) => {
   session.silence("read");
@@ -77,7 +80,11 @@ function writeByte(file: string, at: number, byte: string): void {
   }
 }
 
-export const damaged: Withhold = ({ recordsFile }, { delivery }) => {
+/** Damages the file only once no save is under way: the end of a save would hide the damage from the host. */
+export const damaged: Withhold = async ({ recordsFile }, { delivery }) => {
+  await until("the last save of the records to end", async () =>
+    Date.now() - statSync(recordsFile).mtimeMs > SAVED_AFTER_MS ? true : undefined
+  );
   const { event_id: eventId } = JSON.parse(delivery.data);
   const lines = readFileSync(recordsFile, "utf8").split("\n");
   const index = lines.findIndex(
@@ -91,6 +98,9 @@ export const damaged: Withhold = ({ recordsFile }, { delivery }) => {
     giveBack: () => writeByte(recordsFile, at, "{"),
   };
 };
+
+/** What the notice says once the file is gone: only a restart helps then, so the session is told again. */
+const GONE = "The record is gone while the session runs";
 
 const holding = (texts: readonly string[], words: string): number =>
   texts.filter((text) => text.includes(words)).length;
@@ -220,7 +230,7 @@ export async function withSomeWaiting(
   const waiting = ["first", "second"].map((each) => session.tag(`${step}-${each}`));
   const past = await notices(session, ENDED);
   if (isStart) await session.stop();
-  const withheld = withhold(session, old);
+  const withheld = await withhold(session, old);
   const sent = Date.now();
   for (const words of waiting) {
     await relay.publish(session.id, words);
@@ -272,7 +282,7 @@ export async function removedRecords(session: RecordsHost): Promise<void> {
   const { recordsFile, relay } = session;
   const old = await session.handle("before");
   const waiting = ["first", "second"].map((each) => session.tag(`removed-${each}`));
-  const withheld = damaged(session, old);
+  const withheld = await damaged(session, old);
   const since = Date.now();
   const deliveries: Json[] = [];
   for (const words of waiting) {
@@ -303,9 +313,11 @@ export async function removedRecords(session: RecordsHost): Promise<void> {
     toldAfterMs,
     isGone,
     began: holding(rows, BEGAN),
+    gone: holding(rows, GONE),
     ended: holding(rows, ENDED),
     records: readFileSync(recordsFile, "utf8").split("\n").length - 1,
   });
+  assert.equal(holding(rows, GONE), 1, "The conversation was not told once that the record is gone");
   assert(isGone, "The running session wrote its removed record file again before the restart");
   assert.deepEqual(
     {
@@ -313,8 +325,8 @@ export async function removedRecords(session: RecordsHost): Promise<void> {
       waiting: waiting.map((words) => holding(rows, words)),
       began: holding(rows, BEGAN),
     },
-    { old: 1, waiting: [1, 1], began: 1 },
-    "After the restart, the conversation does not hold each message and the notice once"
+    { old: 1, waiting: [1, 1], began: 2 },
+    "After the restart, the conversation does not hold each message, the notice of the damage and that of the loss once"
   );
   await session.capture("made-again");
 }

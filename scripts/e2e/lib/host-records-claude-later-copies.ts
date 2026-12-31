@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import { handled, restart, tag } from "./host-records-claude-handled";
 import { freeze, owned, signal } from "./host-records-codex-process";
@@ -218,6 +218,20 @@ export async function claudeRetryWithItsOwnKey(
   await retryWithItsOwnKey(session);
 }
 
+const SENT_BEFORE_THE_FREEZE_MS = 500;
+
+/** Leaves a frozen session's transcript as a kill just before the message's row would have left it. */
+function endBeforeTheRow(file: string, session: string, words: string): void {
+  let end = 0;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (matching(line, session, words).length > 0) {
+      truncateSync(file, end);
+      return;
+    }
+    end += Buffer.byteLength(line) + 1;
+  }
+}
+
 /** A session on the released build for `killedAtTheTake`, with what that build notes of a person's message. */
 async function takenSession(
   scenarios: Scenarios,
@@ -264,12 +278,20 @@ async function takenSession(
         environment.includes(`HOST_RECORDS_RUN=${host.run}`)
       ))
         signal(pid, "SIGSTOP");
-      const rows = readdirSync(join(host.root, "config", "projects"), { recursive: true })
+      const files = readdirSync(join(host.root, "config", "projects"), { recursive: true })
         .map((name) => join(host.root, "config", "projects", String(name)))
-        .filter((file) => file.endsWith(`${host.id}.jsonl`))
-        .reduce((sum, file) => sum + matching(readFileSync(file, "utf8"), host.id, words).length, 0);
-      record(join(dir, "notes.jsonl"), { count, isBusy, isHeld, mode, id, rows });
-      if (rows === 0) {
+        .filter((file) => file.endsWith(`${host.id}.jsonl`));
+      const rows = files.reduce(
+        (sum, file) => sum + matching(readFileSync(file, "utf8"), host.id, words).length,
+        0
+      );
+      // A request that the frozen process sent before the freeze can still be on its way to the stand-in.
+      await Bun.sleep(SENT_BEFORE_THE_FREEZE_MS);
+      const isAsked = model.requests.some(({ input }) => JSON.stringify(input).includes(words));
+      const isCut = rows > 0 && !isAsked;
+      if (isCut) for (const file of files) endBeforeTheRow(file, host.id, words);
+      record(join(dir, "notes.jsonl"), { count, isBusy, isHeld, mode, id, rows, isAsked, isCut });
+      if (rows === 0 || isCut) {
         if (busy !== undefined && isHeld) model.release(busy);
         return { id, words, delivery: await relay.delivery(host.id, words, floor) };
       }
@@ -279,7 +301,12 @@ async function takenSession(
         signal(pid, "SIGCONT");
       if (busy !== undefined && isHeld) model.release(busy);
       await relay.done(await relay.delivery(host.id, words, floor));
-      await handled(scenarios, host, `after-try-${count}`);
+      const between = tag(`after-try-${count}`);
+      const mark = relay.deliveries.length;
+      await relay.publish(host.id, between);
+      await relay.done(await relay.delivery(host.id, between, mark));
+      await scenarios.shown(host, between);
+      await Bun.sleep(HANDED_OVER_MS);
     }
     throw new Refusal(`In ${NOTE_TRIES} tries the note never stood before the message's line`);
   };

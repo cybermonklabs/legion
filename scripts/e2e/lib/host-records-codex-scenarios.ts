@@ -29,6 +29,7 @@ import { codexQueuedOrder, codexRetryAfter72h } from "./host-records-codex-revie
 import { isAnsweredRow, isAskedRow, requireNoScriptFault } from "./host-records-codex-code-mode";
 import { codexCodeMode } from "./host-records-codex-code-mode-cases";
 import { codexCutOffTurn } from "./host-records-codex-cut-off";
+import { codexLeftInAnOutage } from "./host-records-codex-left-outage";
 import { codexLostControllerLane } from "./host-records-codex-lost-lane";
 import {
   codexForkTopics,
@@ -99,6 +100,7 @@ import {
   removedRecords,
   silentRecords,
 } from "./host-records-unanswered-records";
+import { unsubscribedByAPerson, unsubscribedInTheOtherSpelling } from "./host-records-unsubscribe";
 
 export type CodexContext = {
   rig: Rig;
@@ -751,7 +753,9 @@ export class CodexScenarios {
   }
   private async sideQuestion(host: CodexHost): Promise<void> {
     const asked = (id: string) =>
-      this.model.requests.filter(({ latest }) => latest.includes(`HOST-RECORDS-SIDE:${id}`)).length;
+      this.model.requests.filter(
+        ({ latest }) => latest.includes(`HOST-RECORDS-SIDE:${id}`) && !latest.includes("envoy:")
+      ).length;
     const answers = async (message: string, id: string) =>
       JSON.stringify(await this.relay.messageThread(message)).split(
         `HOST-RECORDS-SIDE-ANSWER-${id}`
@@ -787,12 +791,46 @@ export class CodexScenarios {
     const since = this.relay.deliveries.length;
     await host.resume();
     await this.relay.settled(host.id, late, since);
-    assert.equal(host.shown(late).length, 0, "A late side question showed in the conversation");
+    await until("the side question that the kill cut to show", () =>
+      host.shown(late).length > 0 ? true : undefined
+    );
+    await host.idle();
+    const cards = host.shown(late).map(({ text }) => text);
+    record(join(host.dir, "side-question-ends.jsonl"), { cards });
+    assert(
+      cards.length === 1 &&
+        cards[0]!
+          .trimEnd()
+          .endsWith(
+            "This may be a repeat: the session ended before it could tell whether you had this message."
+          ),
+      `A side question that a kill cut does not show once, with the line that it may be a repeat: ${JSON.stringify(cards)}`
+    );
     assert.equal(asked(cut), 1, "A late side question was asked again after the kill");
     assert.equal(
       await answers(cutMessage.id, cut),
       0,
       "A side question that the kill cut was answered"
+    );
+
+    const away = `HOST-RECORDS-SIDE:${randomUUID()}`;
+    await host.kill();
+    const awayMessage = await this.relay.person(host.id, away, "btw");
+    const before = this.relay.deliveries.length;
+    await host.resume();
+    await this.relay.settled(host.id, away, before);
+    await host.idle();
+    const plain = host.shown(away).map(({ text }) => text);
+    record(join(host.dir, "side-question-ends.jsonl"), { cards: plain });
+    assert(
+      plain.length === 1 && !plain[0]!.includes("This may be a repeat"),
+      `A question that came while the session was away does not show once, as a plain card: ${JSON.stringify(plain)}`
+    );
+    const awayId = away.slice(away.indexOf(":") + 1);
+    assert.deepEqual(
+      [asked(awayId), await answers(awayMessage.id, awayId)],
+      [0, 0],
+      "A question that came while the session was away was asked"
     );
 
     const command = `/host-records-${randomUUID()}`;
@@ -917,6 +955,9 @@ export class CodexScenarios {
           break;
         case "outage/notice-without-a-tool":
           await noticeWithoutATool(this, await this.started(dir));
+          break;
+        case "outage/left-in-an-outage":
+          await codexLeftInAnOutage(this, dir);
           break;
         case "outage/line-stops-nothing":
           await lineStopsNothing(this.lineOf(await this.started(dir)));
@@ -1122,6 +1163,31 @@ export class CodexScenarios {
               return rows;
             }
           );
+          break;
+        }
+        case "follows/unsubscribed-by-a-person":
+        case "follows/unsubscribed-in-the-other-spelling": {
+          const host = await this.started(dir);
+          const unsubscribed = schedule.name === "unsubscribed-by-a-person"
+            ? unsubscribedByAPerson
+            : unsubscribedInTheOtherSpelling;
+          await unsubscribed({
+            relay: this.relay,
+            session: host.id,
+            dir: host.dir,
+            follow: async (topic) => {
+              await host.follow(topic);
+              await host.idle();
+            },
+            interests: () => host.interests(),
+            shown: async (words) => {
+              await this.shown(host, words);
+              await host.idle();
+            },
+            rows: async (words) => host.shown(words).length,
+            leave: () => host.kill(),
+            comeBack: () => host.resume(),
+          });
           break;
         }
         case "follows/lost-controller-lane":

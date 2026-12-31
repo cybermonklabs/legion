@@ -54,7 +54,6 @@ export class PiHost extends Host {
   readonly agentFile = "scripts/e2e/lib/host-records-pi-agent.ts";
   readonly podSetup = "";
   readonly storage: "file" | "sql";
-  listener: string;
   /** Extensions that Oh My Pi loads before the plugin, from the next start on. */
   extensionsBefore: readonly string[] = [];
   private readonly tools: readonly string[];

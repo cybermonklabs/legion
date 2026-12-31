@@ -71,6 +71,7 @@ import {
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
+import { piUnsubscribedThenForked, piUnsubscribedThenOlder } from "./host-records-pi-unsubscribe";
 import { commandCut, legacyTakeover, newOldNew, returned } from "./host-records-pi-upgrade";
 import {
   piRetriedInTheOtherMode,
@@ -249,6 +250,23 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     },
   },
   { case: "follows", name: "session-switch", placement: ["local", "pod"], run: sessionSwitch },
+  { case: "follows", name: "unsubscribed-by-a-person", placement: ["local"] },
+  { case: "follows", name: "unsubscribed-in-the-other-spelling", placement: ["local"] },
+  { case: "follows", name: "unsubscribed-while-it-follows", placement: ["local"] },
+  { case: "follows", name: "unsubscribe-refused-at-the-kill", placement: ["local"] },
+  {
+    case: "follows",
+    name: "unsubscribed-then-forked",
+    placement: ["local"],
+    run: piUnsubscribedThenForked,
+  },
+  {
+    case: "upgrade",
+    name: "unsubscribed-then-older",
+    placement: ["local"],
+    base: true,
+    run: piUnsubscribedThenOlder,
+  },
   {
     case: "follows",
     name: "listener-only-topic",

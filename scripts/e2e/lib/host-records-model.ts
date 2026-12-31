@@ -5,10 +5,28 @@ import { type Json, record, text } from "./host-records-runtime";
 /** Words of the request in which Claude Code asks for the summary that a compaction puts in place of the conversation. */
 export const COMPACTING = "create a detailed summary";
 const WINDOW_TOKENS = 180_000;
+const MARKED = /HOST-RECORDS-[a-z0-9-]*?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
 
 export class Model {
   /** A prompt that names one of these gets an answer whose usage fills the context window. */
   readonly fillsTheWindow = new Set<string>();
+  /** Whether the summary of a compaction names each marked text that the conversation held, as a real one would. */
+  namesInItsSummary = false;
+  /** A prompt that names one of these is refused as longer than the context window. A compaction of it is not. */
+  readonly overflows = new Set<string>();
+  /** Whether a request for the summary of a compaction is refused, while every other request is answered. */
+  refusesCompactions: boolean | number = false;
+  /** The status that each request gets in place of an answer, as from an overloaded provider. */
+  refusal: number | undefined;
+  /** Texts whose lines another plugin of the session refuses, and texts whose prompts it keeps. */
+  readonly refusesLines = new Set<string>();
+  readonly keepsPrompts = new Set<string>();
+  readonly keepsLines = new Set<string>();
+  /** The second plugin throws in this many steps of the agent. */
+  failsSteps: { readonly name: string; readonly times: number } | null = null;
+  /** What that plugin has told of the lines and prompts that passed it. */
+  readonly toldByThePlugin: Json[] = [];
+  private knownByThePlugin?: string;
   readonly requests: Json[] = [];
   readonly held = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   private readonly silent = new Set<string>();
@@ -36,6 +54,16 @@ export class Model {
           await this.held.get(shell)?.promise;
           return new Response(`HOST-RECORDS-SHELL-RAN ${shell}\n`);
         }
+        if (pathname === "/second-plugin") {
+          const { known, said } = (await request.json()) as Json;
+          this.knownByThePlugin = known;
+          for (const each of said as Json[]) {
+            const told = { at: Date.now(), ...each };
+            this.toldByThePlugin.push(told);
+            record(evidence, { ...told, kind: `second-plugin-${each.kind}` });
+          }
+          return new Response(this.wordForThePlugin());
+        }
         if (request.method !== "POST" || !pathname.endsWith("/messages"))
           return new Response("Not a Messages request", { status: 404 });
         const body = await request.text();
@@ -48,9 +76,19 @@ export class Model {
             bytes: Buffer.byteLength(body),
           });
         else {
-          const seen = { at, input };
+          const seen: Json = { at, input };
+          request.signal.addEventListener("abort", () => {
+            seen.abortedAt = Date.now();
+          });
           this.requests.push(seen);
           record(evidence, seen);
+        }
+        if (this.refusal !== undefined) {
+          const type = this.refusal === 529 ? "overloaded_error" : "invalid_request_error";
+          return Response.json(
+            { type: "error", error: { type, message: "The stand-in refuses this request" } },
+            { status: this.refusal }
+          );
         }
         const messages: Json[] = input.messages ?? [];
         const isToolResult = (message: Json | undefined) =>
@@ -62,6 +100,27 @@ export class Model {
           .find((message: Json) => message.role === "user" && !isToolResult(message));
         const words = text(last?.content);
         const asked = text(prompt?.content);
+        if (this.refusesCompactions && words.includes(COMPACTING)) {
+          if (typeof this.refusesCompactions === "number") this.refusesCompactions -= 1;
+          return Response.json(
+            {
+              type: "error",
+              error: { type: "invalid_request_error", message: "The stand-in refuses to summarize" },
+            },
+            { status: 400 }
+          );
+        }
+        if (!words.includes(COMPACTING) && [...this.overflows].some((each) => words.includes(each)))
+          return Response.json(
+            {
+              type: "error",
+              error: {
+                type: "invalid_request_error",
+                message: "prompt is too long: 210000 tokens > 200000 maximum",
+              },
+            },
+            { status: 400 }
+          );
         const [marker = "", hold] =
           [...this.held].find(([each]) =>
             this.shells.has(each)
@@ -101,8 +160,14 @@ export class Model {
           words
         )?.[1];
         if (side !== undefined) this.questions.push(side);
+        const named =
+          this.namesInItsSummary && words.includes(COMPACTING)
+            ? new Set(JSON.stringify(messages).match(MARKED) ?? [])
+            : [];
         const reply =
-          side === undefined ? "HOST-RECORDS-MODEL-ACK" : `HOST-RECORDS-SIDE-ANSWER-${side}`;
+          side === undefined
+            ? ["HOST-RECORDS-MODEL-ACK", ...named].join(" ")
+            : `HOST-RECORDS-SIDE-ANSWER-${side}`;
         const toolId = `toolu_${randomUUID()}`;
         const toolInput = shellTool
           ? {
@@ -190,6 +255,18 @@ export class Model {
   /** A shell command that leaves `mark` here once for each run, and ends only when `mark` is not held. */
   command(mark: string): string {
     return `curl -fsS ${this.url}/shell/${mark}`;
+  }
+  private wordForThePlugin(): string {
+    return JSON.stringify({
+      refusesLines: [...this.refusesLines],
+      keepsPrompts: [...this.keepsPrompts],
+      keepsLines: [...this.keepsLines],
+      failsSteps: this.failsSteps,
+    });
+  }
+  /** Whether the other plugin runs, and acts on what it refuses and keeps now. */
+  isPluginReady(): boolean {
+    return this.knownByThePlugin === this.wordForThePlugin();
   }
   ran(mark: string): number {
     return this.runs.filter((run) => run === mark).length;

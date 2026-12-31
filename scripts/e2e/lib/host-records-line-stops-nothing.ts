@@ -15,6 +15,7 @@ import {
 
 const TOLD_AFTER_MS = 60_000;
 const STAYS_MS = 20_000;
+const LATE_MS = 30_000;
 const RESTS_MS = 5_000;
 const BEGAN = "Envoy cannot use this session's message records";
 const ENDED = "Envoy can use this session's message records again";
@@ -50,6 +51,8 @@ export interface LineSession {
   readonly capture: (label: string) => Promise<void>;
   /** Where the line is a queued card, which starts a turn in an idle session. */
   readonly isCard?: true;
+  /** Where the host stores a line that comes during a turn only with the request that carries it. */
+  readonly storesLate?: true;
   /** Where the agent reads a notice only at a tool call. */
   readonly readsAtToolCalls?: true;
   /** The turn in which a working agent reads the line, where the host lets it wait for the turn's end. */
@@ -145,9 +148,10 @@ async function ends(
     { began: past.began + 1, ended: past.ended + 1 },
     "The agent was not told exactly once that its records answer again"
   );
+  const most = forAMessage + (session.isCard === true ? 1 : 0);
   assert(
-    after.length <= forAMessage,
-    `The end of the outage brought ${after.length} requests, and the message alone brings ${forAMessage}`
+    after.length <= most,
+    `The end of the outage brought ${after.length} requests, and the message with a card brings ${most}`
   );
   assert(after.at(-1)?.includes(words), "The agent was not asked to read the message that waited");
   return after.length;
@@ -216,7 +220,9 @@ async function toAWorkingAgent(session: LineSession, forAMessage: number): Promi
   const outage = await begins(session, "working-waits");
   const before = (await requestsSince(session, from)).length;
   assert(before < forATurn, "The turn was over before the line came, so nothing was held");
-  await lineComes(session, past.began);
+  if (session.storesLate === true)
+    await Bun.sleep(Math.max(0, outage.askedAt + TOLD_AFTER_MS + LATE_MS - Date.now()));
+  else await lineComes(session, past.began);
   await Bun.sleep(STAYS_MS);
   const meanwhile = (await requestsSince(session, from)).length - before;
   release();

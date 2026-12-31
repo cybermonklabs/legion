@@ -110,7 +110,7 @@ export async function noticeWithoutATool(
 
   const outage = async (label: string) => {
     assert.equal(times(host.waitingItems(), BEGAN), 0, "An earlier notice still waits");
-    const withheld = damaged(session, old);
+    const withheld = await damaged(session, old);
     const words = session.tag(label);
     await relay.publish(host.id, words);
     const turns = asked().length;

@@ -11,6 +11,10 @@ const QUIET_MS = 5_000;
 /** Well within the ten seconds that a host waits for the answer to its question for a turn. */
 const ASKING_MS = 2_000;
 const LATER_MAIL_MS = 45_000;
+/** Up to four messages stand before the later one, and each waits 20 s for a Dispatch that does not answer. */
+const BEHIND_LATE_MAIL_MS = 110_000;
+/** Longer than the five minutes after which Dispatch sends what its first try missed. */
+const COMMENT_MS = 330_000;
 const STAYS_BACK_MS = 45_000;
 /** Longer than the minute in which Dispatch lets a session take a message as the person's own words. */
 const OVER_THE_MINUTE_MS = 150_000;
@@ -116,6 +120,7 @@ async function retry(
   changed: (data: string) => string = (data) => data
 ): Promise<Json> {
   const { relay, id: target } = session;
+  await relay.offers(target, mode);
   const floor = relay.deliveries.length;
   const { attempt, duplicate } = await relay.retryPerson(message, mode);
   return duplicate === true
@@ -221,6 +226,16 @@ export async function otherModeAfterTheUpgrade(session: UpgradedSession): Promis
 
   const words = tag("taken-back");
   const taken = session.works === undefined ? undefined : await takenBack(session, session.works, words);
+  if (taken !== undefined) {
+    const between = tag("after-the-stop");
+    const next = await send(session, between, "steer");
+    await relay.done(next.delivery);
+    await until(
+      "the released build to show a message after the Stop",
+      async () => ((await session.rows(between)).length === 1 ? true : undefined),
+      120_000
+    );
+  }
 
   const mark = session.command?.marks[0] ?? "";
   let started: Sent | undefined;
@@ -560,7 +575,7 @@ async function correctedComment(
   const [old, corrected] = [tag(`${label}-older`), tag(`${label}-corrected`)];
   const floor = relay.deliveries.length;
   const { id } = await relay.commentIssue(issue, `dispatch://agent/${target} ${old}`);
-  const first = await relay.delivery(target, old, floor);
+  const first = await relay.delivery(target, old, floor, COMMENT_MS);
   await relay.done(first);
   assert.equal((await session.rows(old)).length, 1, "The person's comment did not show once");
   const response = await fetch(`${relay.rig.dispatch}/api/v1/comments/${id}`, {
@@ -608,7 +623,8 @@ async function retryComment(session: CopySession, comment: Comment, mode: Mode):
     true
   );
   assert(attempt > 1, `Dispatch gave the Retry the attempt ${attempt}`);
-  if (duplicate !== true) return relay.delivery(target, comment.corrected, floor);
+  if (duplicate !== true)
+    return relay.delivery(target, comment.corrected, floor, COMMENT_MS);
   const data = relay.laterAttempt(comment.first.data, attempt);
   return relay.deliverDirectly(
     target,
@@ -1017,7 +1033,7 @@ async function lateEnds(
   await until(
     "the later message to show while Dispatch is away",
     async () => ((await session.rows(after)).length === 1 ? true : undefined),
-    LATER_MAIL_MS
+    BEHIND_LATE_MAIL_MS
   );
   const laterMs = Date.now() - from;
   const frames = (): Json[] =>

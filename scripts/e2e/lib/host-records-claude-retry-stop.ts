@@ -15,6 +15,7 @@ import {
   jsonl,
   matching,
   present,
+  quotesNotes,
   Refusal,
   record,
   rowText,
@@ -69,6 +70,8 @@ interface Piece {
   readonly form: "card" | "own-words";
   readonly attempt?: number;
   readonly times: number;
+  /** Whether it stands in the plugin's prompt that quotes what the agent has not read. */
+  readonly isQuoted?: true;
 }
 interface SeenRow {
   readonly uuid: string;
@@ -131,6 +134,23 @@ function strings(value: unknown): string[] {
     : [];
 }
 
+/** The texts of a request. A card that was pasted into a pane lies in several blocks, and each later one starts with two spaces. */
+function requestTexts(messages: readonly Json[]): string[] {
+  return messages.flatMap(({ content }) => {
+    if (!Array.isArray(content)) return strings(content);
+    const texts: string[] = [];
+    let isAfterText = false;
+    for (const block of content as Json[]) {
+      const isText = block.type === "text";
+      if (isText && isAfterText && block.text.startsWith("  "))
+        texts.push(`${texts.pop()}\n${block.text}`);
+      else texts.push(...(isText ? [block.text as string] : strings(block)));
+      isAfterText = isText;
+    }
+    return texts;
+  });
+}
+
 function sentAs({ data }: Json): { eventId: string; attempt?: number; mode?: string } {
   const { event_id: eventId, payload } = JSON.parse(data) as Json;
   const { delivery } = ((typeof payload === "string" ? JSON.parse(payload) : payload) ?? {}) as Json;
@@ -158,17 +178,24 @@ function piecesOf(
   id: string,
   eventIds: ReadonlyMap<string, number>
 ): readonly Piece[] {
+  const quote = quotesNotes(value) ? { isQuoted: true as const } : {};
   return withoutNotices(value)
     .split(/^(?=envoy:$|\[[0-9a-z]+\] )/m)
     .filter((part) => part.includes(words))
     .map((part): Piece => {
       const times = part.split(words).length - 1;
       const quoted = QUOTED.exec(part);
-      if (quoted?.[1] === id) return { form: "own-words", attempt: Number(quoted[2] ?? 1), times };
+      if (quoted?.[1] === id)
+        return { form: "own-words", attempt: Number(quoted[2] ?? 1), times, ...quote };
       const named = [...eventIds].find(([eventId]) => part.includes(eventId))?.[1];
       return named !== undefined || CARD.test(part)
-        ? { form: "card", attempt: named ?? Number(CARD_ATTEMPT.exec(part)?.[1] ?? 1), times }
-        : { form: "own-words", times };
+        ? {
+            form: "card",
+            attempt: named ?? Number(CARD_ATTEMPT.exec(part)?.[1] ?? 1),
+            times,
+            ...quote,
+          }
+        : { form: "own-words", times, ...quote };
     });
 }
 
@@ -265,7 +292,7 @@ async function observe(
   const requests = model.requests
     .slice(sent.requestsFrom)
     .flatMap(({ at, input }, offset): SeenRequest[] => {
-      const all = strings(input.messages);
+      const all = requestTexts(input.messages);
       const texts = all.filter((each) => each.includes(words));
       const holdsFreshPrompt = all.some((each) => each.includes(fresh));
       return texts.length === 0 && !holdsFreshPrompt
@@ -643,12 +670,25 @@ function judge(
   return { accounts, notes, failures };
 }
 
-/** How often one model request holds the words, of one attempt or of all. Each request repeats the conversation. */
+/**
+ * How often one model request holds the words, of one attempt or of all. Each request repeats the conversation.
+ * The plugin's prompt can quote a card that Claude Code puts into the same request, and that quote is no second showing.
+ */
 function timesRead(seen: Observation, attempt?: number): number {
   return Math.max(
     0,
     ...seen.requests.map(({ pieces, mixed }) =>
       [...pieces, ...mixed]
+        .filter(
+          (piece, _, all) =>
+            piece.isQuoted !== true ||
+            !all.some(
+              (each) =>
+                each.isQuoted !== true &&
+                (each.attempt === piece.attempt ||
+                  (each.attempt === undefined && each.form === piece.form))
+            )
+        )
         .filter((piece) => attempt === undefined || piece.attempt === attempt)
         .reduce((sum, { times }) => sum + times, 0)
     )

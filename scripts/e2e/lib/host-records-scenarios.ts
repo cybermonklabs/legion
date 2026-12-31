@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type OpenSession, runAnswers } from "./host-records-answers";
 import { cardsInATurn } from "./host-records-card-in-a-turn";
@@ -37,6 +37,7 @@ import { waitingAtTheUpgrade } from "./host-records-claude-waiting";
 import { freeze, owned } from "./host-records-codex-process";
 import { cutCommand } from "./host-records-cut-command";
 import { Host, type Rig } from "./host-records-host";
+import { ListenerGate } from "./host-records-listener-gate";
 import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
 import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Model } from "./host-records-model";
@@ -65,9 +66,31 @@ import {
 } from "./host-records-claude-later-copies";
 import {
   claudeCardsBesideASideQuestion,
+  claudeDroppedAfterAStop,
+  claudeEndedBeforeAnyAnswer,
+  claudeClearedInTheCompaction,
   claudeEndedInTheCompaction,
   claudeEndedInTheHook,
+  claudeInALongCompaction,
+  claudeServerComesBack,
+  claudeEndedInALaterCompaction,
   claudeLeftByTheConversation,
+  claudeRefusedBeforeAStop,
+  claudeQuotedThenCompacted,
+  claudeRefusedUntilTheTurnEnds,
+  claudeRequestFails,
+  claudeStoppedInTheHandOver,
+  claudeStoppedBeforeItsRequest,
+  claudeStoppedInAPane,
+  claudeTakenBackAfterACompaction,
+  claudeTakenBackAfterAnOverflow,
+  claudeTakenBackWithAPrompt,
+  claudeThinksFirst,
+  claudeTwoCardsInTheHook,
+  claudeEscapedBeforeASwitch,
+  claudeSideQuestionUnanswered,
+  claudeStepsFail,
+  claudeWaitsBehindALine,
 } from "./host-records-claude-early-end";
 import { claudeRetriedThenStopped, claudeStoppedOnItsLine } from "./host-records-claude-retry-stop";
 import { claudeKilledAfterAcceptBeforeNote } from "./host-records-claude-accepted-before-note";
@@ -116,6 +139,13 @@ import {
   silentRecords,
 } from "./host-records-unanswered-records";
 import { unreadLosses } from "./host-records-unread-losses";
+import {
+  unsubscribeRefusedAtTheKill,
+  unsubscribedByAPerson,
+  unsubscribedInTheOtherSpelling,
+  unsubscribedWhileItFollows,
+} from "./host-records-unsubscribe";
+import { claudeTwoTerminals, claudeTwoTerminalsOpen } from "./host-records-claude-two-terminals";
 import { type BaseMessage, firstHalf } from "./host-records-upgrade-boundary";
 
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
@@ -357,7 +387,7 @@ export class Scenarios {
     const person = input === "steer" || input === "aside";
     const topic = typeof input === "object" ? input.topic : undefined;
     const sentId = randomUUID();
-    const afterRow = operation === "after-append" && (person || this.selection.host === "pi");
+    const afterRow = operation === "after-append";
     const first = afterRow ? "after-confirmRow" : operation;
     await host.control(first, "hold", person ? undefined : sentId);
     if (person) await this.relay.person(host.id, words, input);
@@ -372,6 +402,11 @@ export class Scenarios {
     const eventId = JSON.parse(delivery.data).event_id;
     let reached = await this.boundary(host, first, from, eventId);
     if (first !== operation) {
+      assert.equal(
+        completions(await host.stored("records"), delivery).length,
+        0,
+        "The message was recorded as handled before its line was confirmed"
+      );
       await host.control(operation, "hold", eventId);
       const completion = await this.committed(host, delivery);
       reached = await until(
@@ -858,7 +893,10 @@ export class Scenarios {
         );
         return () => this.model.release(words);
       },
-      requests: async () => this.model.requests.map(({ input }) => JSON.stringify(input.messages)),
+      requests: async () =>
+        this.model.requests
+          .filter(({ input }) => (input.tools ?? []).length > 0)
+          .map(({ input }) => JSON.stringify(input.messages)),
       rows: async () =>
         matching(await host.stored("transcript"), host.id, "").map((row) => ({
           at: Date.parse(row.timestamp),
@@ -876,6 +914,7 @@ export class Scenarios {
         ).length,
       capture: (label) => host.capture(label),
       ...(isTerminal ? {} : { isCard: true }),
+      ...(!isTerminal || storesNotesLate(this.rig.claudeVersion) ? { storesLate: true } : {}),
     };
   }
   /** How a session behind the bridge is stopped at a row: its plugin is a process of its own, and stops before a busy Claude Code writes the row. */
@@ -1007,10 +1046,34 @@ export class Scenarios {
       "other-mode-after-the-upgrade": claudeOtherModeAfterTheUpgrade,
       "ended-before-its-request": claudeEndedInTheHook,
       "ended-in-a-compaction": claudeEndedInTheCompaction,
+      "cleared-in-a-compaction": claudeClearedInTheCompaction,
+      "long-compaction": claudeInALongCompaction,
+      "server-comes-back": claudeServerComesBack,
+      "ended-in-a-later-compaction": claudeEndedInALaterCompaction,
+      "model-thinks-first": claudeThinksFirst,
+      "stopped-before-its-request": claudeStoppedBeforeItsRequest,
+      "ended-before-any-answer": claudeEndedBeforeAnyAnswer,
+      "taken-back-with-a-prompt": claudeTakenBackWithAPrompt,
+      "taken-back-after-a-compaction": claudeTakenBackAfterACompaction,
+      "taken-back-after-an-overflow": claudeTakenBackAfterAnOverflow,
+      "request-fails": claudeRequestFails,
+      "stopped-in-a-pane": claudeStoppedInAPane,
+      "two-cards-in-the-hook": claudeTwoCardsInTheHook,
       "left-by-the-conversation": claudeLeftByTheConversation,
       "cards-beside-a-side-question": claudeCardsBesideASideQuestion,
       "retried-then-stopped": claudeRetriedThenStopped,
       "stopped-on-its-line": claudeStoppedOnItsLine,
+      "dropped-after-a-stop": claudeDroppedAfterAStop,
+      "refused-before-a-stop": claudeRefusedBeforeAStop,
+      "stopped-in-the-hand-over": claudeStoppedInTheHandOver,
+      "waits-behind-a-line": claudeWaitsBehindALine,
+      "quoted-then-compacted": claudeQuotedThenCompacted,
+      "refused-until-the-turn-ends": claudeRefusedUntilTheTurnEnds,
+      "escaped-before-a-switch": claudeEscapedBeforeASwitch,
+      "steps-fail": claudeStepsFail,
+      "two-terminals-one-command": claudeTwoTerminals,
+      "two-terminals-open": claudeTwoTerminalsOpen,
+      "side-question-unanswered": claudeSideQuestionUnanswered,
     }[schedule.name.replace(BY_BRIDGE, "")];
     if (later !== undefined) {
       await this.inOwnSessions(() => later(this, dir, !schedule.name.endsWith(BY_BRIDGE)));
@@ -1201,6 +1264,59 @@ export class Scenarios {
             (of, words) => this.shown(of, words)
           );
           break;
+        case "unsubscribe-refused-at-the-kill":
+        case "unsubscribed-by-a-person":
+        case "unsubscribed-in-the-other-spelling":
+        case "unsubscribed-while-it-follows": {
+          const session = {
+            relay: this.relay,
+            session: host.id,
+            dir: host.dir,
+            follow: (topic: string) => follow(this, host, topic),
+            interests: () => interests(this, host),
+            shown: (words: string) => this.shown(host, words),
+            rows: async (words: string) =>
+              matching(await host.stored("transcript"), host.id, words).length,
+            leave: async () => {
+              await host.kill();
+              rmSync(join(host.root, "proof", "control.json"), { force: true });
+            },
+            comeBack: () => host.start(true),
+          };
+          if (schedule.name === "unsubscribed-by-a-person") {
+            await unsubscribedByAPerson(session);
+            break;
+          }
+          if (schedule.name === "unsubscribed-in-the-other-spelling") {
+            await unsubscribedInTheOtherSpelling(session);
+            break;
+          }
+          host.requireProofHook();
+          const heldSession = {
+            ...session,
+            asks: (topic: string) => host.promptStarted(`HOST-RECORDS-FOLLOW:${topic}`),
+            hold: (operation: string) => host.control(operation, "hold"),
+            points: async () => {
+              const file = join(host.root, "proof", "events.jsonl");
+              return existsSync(file) ? jsonl(readFileSync(file, "utf8")) : [];
+            },
+            records: async () => hostRecords(await host.stored("records")),
+          };
+          if (schedule.name === "unsubscribed-while-it-follows") {
+            await unsubscribedWhileItFollows(heldSession);
+            break;
+          }
+          const gate = await ListenerGate.open(this.rig.listener, host.dir);
+          try {
+            await session.leave();
+            host.listener = gate.url;
+            await session.comeBack();
+            await unsubscribeRefusedAtTheKill({ ...heldSession, gate });
+          } finally {
+            gate.close();
+          }
+          break;
+        }
         case "keeper-blank-line": {
           const words = marker("blank-line");
           const delivery = await this.send(host, words);
