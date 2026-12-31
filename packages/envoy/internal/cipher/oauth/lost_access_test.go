@@ -231,30 +231,76 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 	}
 }
 
+// memberWordTrade is a trade that asks for the word member of a full member.
+type memberWordTrade struct {
+	*fixture
+	dispatch *holdDispatch
+	trade    func() (int, map[string]any)
+}
+
+func (m memberWordTrade) says(t *testing.T, what, word string) (token string) {
+	t.Helper()
+	status, body := m.trade()
+	expectTrade(t, what, status, body, http.StatusOK, "", "")
+	requireMember(t, body, word)
+	token, _ = body["access_token"].(string)
+	return token
+}
+
 // If this test fails because it is brittle, delete it.
 func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 	t.Parallel()
-	d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: privateFor(person)}, person)
-	f := newExchangeFixture(t, func(c *oauth.Config) {
-		c.Exchange.Projects, c.Exchange.Member = d.access, projectaccess.Members(d.access, []string{signInDomain})
-	})
-	d.keepsIn(f.fixture)
-	f.registers(t, account, "pod-uid-1", lostSession)
-	form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, lostSession)
-	form.Set(oauthwire.FormMember, "true")
-	says := func(what, word string) {
-		t.Helper()
-		status, body := f.exchange(t, form, newKey(t))
-		expectTrade(t, what, status, body, http.StatusOK, "", "")
-		authority, _ := body[oauthwire.ExtraAuthority].(map[string]any)
-		if authority["member"] != word {
-			t.Errorf("%s: the rights of its token call the person %v, want %q", what, authority["member"], word)
-		}
+	for name, prepare := range map[string]func(*testing.T) memberWordTrade{
+		"a pod's entry where nothing asks for a hold first": func(t *testing.T) memberWordTrade {
+			d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: privateFor(person)}, person)
+			f := newExchangeFixture(t, func(c *oauth.Config) {
+				c.Exchange.Projects, c.Exchange.Member = d.access, projectaccess.Members(d.access, []string{signInDomain})
+			})
+			f.registers(t, account, "pod-uid-1", lostSession)
+			form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, lostSession)
+			form.Set(oauthwire.FormMember, "true")
+			return memberWordTrade{f.fixture, d, func() (int, map[string]any) { return f.exchange(t, form, newKey(t)) }}
+		},
+		"a machine under the name that its person enrolled": func(t *testing.T) memberWordTrade {
+			b := newBoxUnder(t, adasMachine)
+			form := b.boxTrade(t, signInMachine, b.session)
+			form.Set(oauthwire.FormMember, "true")
+			return memberWordTrade{b.fixture, b.dispatch, func() (int, map[string]any) { return b.exchange(t, form, b.key) }}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := prepare(t)
+			d := m.dispatch.keepsIn(m.fixture)
+			token := m.says(t, "the trade of a full member", "full")
+			d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
+			m.loses(t, wire.AccessLoss{Person: person, Limited: true})
+			if m.introspectedAs(t, token).Active {
+				t.Error("the token that calls its person full is still good after the loss")
+			}
+			m.says(t, "the next trade, while the broker still remembers the answer from before the loss", "limited")
+		})
+		t.Run(name+" while its trade runs", func(t *testing.T) {
+			t.Parallel()
+			m := prepare(t)
+			d := m.dispatch.keepsIn(m.fixture)
+			d.pastCache()
+			asked := false
+			d.standIn.WhileOnItsWay(person, func() {
+				asked = true
+				d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
+				if err := m.store.EndLost(context.WithoutCancel(t.Context()), lossOf(wire.AccessLoss{Person: person, Limited: true})); err != nil {
+					t.Errorf("EndLost while Dispatch's answer is on its way: %v", err)
+				}
+			})
+			status, body := m.trade()
+			if !asked {
+				t.Fatalf("the trade answered %d %v and asked Dispatch nothing about %s", status, body, person)
+			}
+			expectTrade(t, "the trade that the loss overtook", status, body, http.StatusServiceUnavailable, "temporarily_unavailable", lostWhileDecided)
+			m.says(t, "the next trade", "limited")
+		})
 	}
-	says("the trade of a full member", "full")
-	d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
-	f.loses(t, wire.AccessLoss{Person: person, Limited: true})
-	says("the next trade, while the broker still remembers the answer from before the loss", "limited")
 }
 
 // If this test fails because it is brittle, delete it.
