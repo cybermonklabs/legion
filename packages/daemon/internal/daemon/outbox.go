@@ -1547,20 +1547,44 @@ func rowOperation(row record.OutboxRow) string {
 }
 
 func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) (int64, error) {
-	earlier, err := r.earlierReadings(ctx, row, status, read.LastSeq)
-	if err != nil || len(earlier) == 0 {
+	from, err := r.firstReading(ctx, row, read.LastSeq)
+	if err != nil {
 		return 0, err
 	}
-	from := earlier[0].ReadingSeq
+	earlier, err := r.earlierReadings(ctx, row, status, read.LastSeq)
+	if err != nil {
+		return 0, err
+	}
+	if len(earlier) > 0 && earlier[0].ReadingSeq < from {
+		from = earlier[0].ReadingSeq
+	}
+	if from < 1 || from >= read.LastSeq {
+		return 0, nil
+	}
 	events, err := r.dispatch.EventsAfter(ctx, row.Issue, from)
 	if err != nil {
-		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt: %w", row.Issue, from, err)
+		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt: %v", row.Issue, from, err)
 	}
 	reached, err := intake.StatusReachedBetween(events, from, read.LastSeq, status)
 	if err != nil || reached == 0 {
 		return 0, err
 	}
 	return reached, r.landEarlierReadings(ctx, row, status, reached)
+}
+
+func (r *outbox) firstReading(ctx context.Context, row record.OutboxRow, reading int64) (int64, error) {
+	if r.pool == nil || reading < 1 {
+		return reading, nil
+	}
+	var first int64
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		first, err = r.records.KeepFirstReading(ctx, tx, row.ID, row.LeaseToken, reading)
+		return err
+	}); err != nil {
+		return 0, fmt.Errorf("keep the reading of the first attempt of outbox row %d: %w", row.ID, err)
+	}
+	return first, nil
 }
 
 func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, shown int64) error {
@@ -1628,19 +1652,32 @@ func (r *outbox) committedWriteSeq(ctx context.Context, row record.OutboxRow, as
 	if err != nil {
 		return 0, fmt.Errorf("read the events of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v", asker.Issue, asker.ReadingSeq, err)
 	}
-	entries, err := decodeEventLog(r.dispatchProject, asker.Issue, raw)
-	if err != nil {
-		return 0, fmt.Errorf("decode the events of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v", asker.Issue, asker.ReadingSeq, err)
-	}
-	for _, entry := range entries {
-		if entry.issue == nil || entry.seq <= asker.ReadingSeq {
+	for i, event := range raw {
+		var head struct {
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(event, &head); err != nil {
+			return 0, fmt.Errorf("read event %d of %d of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v",
+				i+1, len(raw), asker.Issue, asker.ReadingSeq, err)
+		}
+		if head.Seq <= asker.ReadingSeq || !intake.IsIssueEvent(head.Type) {
 			continue
 		}
-		if intake.OwnStatusEvent(*entry.issue, asker.Status) {
-			return entry.seq, nil
+		fact, _, err := intake.DecodeDispatchEvent(r.dispatchProject, asker.Issue, event)
+		if err != nil {
+			return 0, fmt.Errorf("decode the %s event at sequence %d of %s, where Dispatch committed the keyed status write with no answer: %v",
+				head.Type, head.Seq, asker.Issue, err)
+		}
+		issue, ok := fact.(intake.DispatchIssue)
+		if !ok {
+			continue
+		}
+		if intake.OwnStatusEvent(issue, asker.Status) {
+			return head.Seq, nil
 		}
 		r.log.Warn("outbox status write's key is committed with no answer, and the first issue event past its reading is not the daemon's write of its status; it lands nothing",
-			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "status", asker.Status, "event", entry.seq)
+			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "status", asker.Status, "event", head.Seq)
 		return 0, nil
 	}
 	return 0, fmt.Errorf("Dispatch committed the keyed status write of %s at sequence %d with no answer, and holds no issue event past that reading yet", asker.Issue, asker.ReadingSeq)
@@ -1744,7 +1781,8 @@ type personHandoverRule struct{}
 
 func (personHandoverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
 	if statusMoved(payload, issue) {
-		return true, nil
+		_, err := r.earlierAttemptReached(ctx, row, payload.Status, issue)
+		return err == nil, err
 	}
 	return r.personHandoverStands(ctx, row, payload.Status, issue)
 }
