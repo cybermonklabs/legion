@@ -13,11 +13,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -874,6 +878,62 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 
 const deliveredPosts = apitest.DeliveredPosts
 
+type commentsCutRequestKey struct{}
+type commentsCutStatementKey struct{}
+
+type commentsCutRequestTiming struct {
+	sqlNanos   atomic.Int64
+	statements atomic.Int64
+}
+
+type commentsCutStatementTiming struct {
+	began time.Time
+	count int64
+}
+
+type commentsCutPhaseTrace struct{ *testserver.EventReads }
+
+func (trace commentsCutPhaseTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return startCommentsCutStatement(trace.EventReads.TraceQueryStart(ctx, conn, data), 1)
+}
+
+func (trace commentsCutPhaseTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	finishCommentsCutStatement(ctx)
+	trace.EventReads.TraceQueryEnd(ctx, conn, data)
+}
+
+func (trace commentsCutPhaseTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	return startCommentsCutStatement(trace.EventReads.TraceBatchStart(ctx, conn, data), int64(data.Batch.Len()))
+}
+
+func (trace commentsCutPhaseTrace) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	finishCommentsCutStatement(ctx)
+	trace.EventReads.TraceBatchEnd(ctx, conn, data)
+}
+
+func (commentsCutPhaseTrace) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
+	return startCommentsCutStatement(ctx, 1)
+}
+
+func (commentsCutPhaseTrace) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromEndData) {
+	finishCommentsCutStatement(ctx)
+}
+
+func startCommentsCutStatement(ctx context.Context, count int64) context.Context {
+	if _, ok := ctx.Value(commentsCutRequestKey{}).(*commentsCutRequestTiming); !ok || accesslog.TimingOf(ctx) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, commentsCutStatementKey{}, commentsCutStatementTiming{began: time.Now(), count: count})
+}
+
+func finishCommentsCutStatement(ctx context.Context) {
+	if statement, ok := ctx.Value(commentsCutStatementKey{}).(commentsCutStatementTiming); ok {
+		timing := ctx.Value(commentsCutRequestKey{}).(*commentsCutRequestTiming)
+		timing.sqlNanos.Add(time.Since(statement.began).Nanoseconds())
+		timing.statements.Add(statement.count)
+	}
+}
+
 // TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog: neither read at a cut reads
 // more rows of events, nor of the attempts of mentions and of messages, once its issue has
 // thousands more events of a kind the read is not built from, and other agents have thousands more
@@ -884,12 +944,33 @@ const deliveredPosts = apitest.DeliveredPosts
 // its key whether or not the statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
+	step := began
+	var phases []string
+	mark := func(label string) {
+		now := time.Now()
+		phases = append(phases, fmt.Sprintf("%s=%d", label, now.Sub(step).Nanoseconds()))
+		step = now
+	}
 	recorder := &testserver.EventReads{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
+	server, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: commentsCutPhaseTrace{EventReads: recorder}, Clock: clock.Real()})
+	mark("server")
+	var requestWall time.Duration
+	requestNumber := 0
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timing := &commentsCutRequestTiming{}
+		started := time.Now()
+		server.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), commentsCutRequestKey{}, timing)))
+		requestWall = time.Since(started)
+		requestNumber++
+		t.Logf("CUTHTTP %d %s %s wall_ns=%d sql_ns=%d sql_statements=%d", requestNumber, r.Method, r.URL.Path,
+			requestWall.Nanoseconds(), timing.sqlNanos.Load(), timing.statements.Load())
+	})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "The issue read"}).Key
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
+	mark("project_and_issues")
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
@@ -897,15 +978,23 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 		}
 	}
 	now := apitest.DatabaseClock(t, database)
+	mark("database_clock")
 	exec(deliveredPosts, other, 700, now.Add(-sessionanswers.Window-2*time.Hour), apitest.AsOfListenerSession, false)
+	mark("seed_old_posts")
 	exec(deliveredPosts, world.Issue, 40, now.Add(-time.Minute), apitest.AsOfListenerSession, false)
+	mark("seed_recent_posts")
 	world.Settle(t)
+	mark("settle")
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	mark("cut_and_wait")
 	targets := []string{apitest.CommentListOf(world.Issue), "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
+		readStarted := time.Now()
 		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries", "message_deliveries")
+		t.Logf("CUTREAD %d %s test_read_ns=%d", requestNumber, target, (time.Since(readStarted) - requestWall).Nanoseconds())
+		mark(fmt.Sprintf("request_and_test_read_%d", requestNumber))
 		if strings.Count(took.Answer, "A mention.") != 40 {
 			t.Fatalf("GET %s as of the cut lists other than the 40 mentions: %s", target, apitest.AbbreviateAnswer([]byte(took.Answer)))
 		}
@@ -919,14 +1008,19 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 				select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
 					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
 				from generate_series(1, $2::int) g`, world.Issue, added, from)
+			mark("growth_events")
 			exec(deliveredPosts, other, added, from, "another-agent", true)
+			mark("growth_posts")
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
+		mark("vacuum_analyze")
 	}
 	lengthen()
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
+	mark("compare")
+	t.Logf("CUTPHASE total_ns=%d %s", step.Sub(began).Nanoseconds(), strings.Join(phases, " "))
 }
 
 const askedQuestions = apitest.AskedQuestions
