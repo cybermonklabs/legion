@@ -5,6 +5,7 @@ asks go for its paths.
 """
 
 import ast
+import fnmatch
 import json
 import os
 from pathlib import Path
@@ -22,10 +23,18 @@ FAMILIES = json.loads((SCRIPTS.parent / "release-version-args.json").read_text()
 UNSHIPPED = {"@legion/dispatch-e2e", "@legion/test-fixtures"}
 
 
+def pathspec_matches(spec, path):
+    """git's default pathspec match: the path itself, a directory above it, or a wildcard pattern whose * crosses /."""
+    spec, path = spec.rstrip("/"), path.rstrip("/")
+    return path == spec or path.startswith(spec + "/") or any(c in spec for c in "*?[") and fnmatch.fnmatchcase(path, spec)
+
+
 def covered(path, paths):
+    """Whether `git log -- <paths>` sees a change to path (a file, or a directory written with a trailing /)."""
     excluded = [entry.removeprefix(":(exclude)") for entry in paths if entry.startswith(":(exclude)")]
-    return any(path == entry or entry.endswith("/") and path.startswith(entry) for entry in paths) and not any(
-        path.startswith(entry.rstrip("/") + "/") for entry in excluded
+    included = [entry for entry in paths if not entry.startswith(":(exclude)")]
+    return any(pathspec_matches(entry, path) for entry in included) and not any(
+        pathspec_matches(entry, path) for entry in excluded
     )
 
 
@@ -64,6 +73,39 @@ def plugin_packages(family):
 
 
 class ReleasePathsTest(unittest.TestCase):
+    def test_covered_reads_paths_as_git_does(self):
+        # release-bump.sh hands a family's paths to `git log --`, so covered() must answer as git does:
+        # for every family's lists, and for an exact file excluded.
+        lists = [entries for family in FAMILIES.values() if isinstance(family, dict)
+                 for key in ("paths", "patch_paths") if (entries := family.get(key))]
+        lists.append(["tools/", ":(exclude)tools/go.mod"])
+        files = set()
+        for entries in lists:
+            for entry in entries:
+                spec = entry.removeprefix(":(exclude)")
+                stem = re.split(r"[*?\[]", spec, maxsplit=1)[0].rstrip("/")
+                files |= {stem + "x/f"}
+                if spec == stem:
+                    files |= {stem, stem + ".x"}
+                else:
+                    files |= {f"{stem}/a.go", f"{stem}/x/a_test.go", f"{stem}/x/testdata/f", f"{stem}/x/y/testdata/z/b.go"}
+        files = {path for path in files if not any(other.startswith(path + "/") for other in files)}
+        self.assertIn("tools/go.mod", files)
+        with tempfile.TemporaryDirectory() as scratch:
+            for path in files:
+                (Path(scratch) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(scratch) / path).touch()
+            env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+            subprocess.run(["git", "init", "-q"], cwd=scratch, env=env, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=scratch, env=env, check=True)
+            for entries in lists:
+                with self.subTest(paths=entries):
+                    listed = subprocess.run(["git", "ls-files", "-z", "--", *entries], cwd=scratch, env=env, check=True,
+                                            stdout=subprocess.PIPE, text=True).stdout.split("\0")
+                    seen = {path for path in listed if path}
+                    self.assertNotEqual(seen, set())
+                    self.assertEqual(sorted(path for path in files if covered(path, entries)), sorted(seen))
+
     def test_go_families_cover_every_package_their_programs_are_built_from(self):
         for family in ("legion", "legion_envoy"):
             with self.subTest(family=family):
