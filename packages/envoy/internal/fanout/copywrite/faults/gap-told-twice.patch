@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -239,7 +239,7 @@
+@@ -249,7 +249,7 @@
  	case r.stay() != req.stay():
  		return false
  	case req.copy.Kind == native.SessionLiveGap:
