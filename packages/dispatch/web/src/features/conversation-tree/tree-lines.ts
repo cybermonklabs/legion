@@ -194,8 +194,17 @@ export function stillClashed(line: Line): Partial<LineWords> | undefined {
   };
 }
 
+function isChange(line: Line, field: keyof LineWords): boolean {
+  const refused = line.clashed?.[field];
+  return asSent(line[field]) !== asSent(refused ?? asSaved(line)[field]);
+}
+
+function changes(line: Line): boolean {
+  return isChange(line, "text") || isChange(line, "negative");
+}
+
 export function onlyClashes(line: Line): boolean {
-  return unsaved(line) && sameWords(goingOut(line), asSaved(line));
+  return unsaved(line) && !changes(line);
 }
 
 export function saysMore(line: LineWords, written: LineWords): boolean {
@@ -236,7 +245,7 @@ export function rowHolds(
 }
 
 export function unsaved(line: Line): boolean {
-  return !sameWords(line, asSaved(line));
+  return !sameWords(line, asSaved(line)) || changes(line);
 }
 
 export function saysNeedsFailsWhen(line: Line): boolean {
@@ -446,17 +455,16 @@ export function editLineRequest(
   stored: StoredNode,
   line: Line
 ): WriteRequest | undefined {
-  if (stored.kind === "comment" || stored.kind === "ask") return editRequest(stored, line.text);
+  const words = goingOut(line);
+  if (stored.kind === "comment" || stored.kind === "ask") return editRequest(stored, words.text);
   if (stored.revision === undefined) return undefined;
   const node = { node: nodeAddress(stored), revision: stored.revision };
-  const text = asSent(line.text);
-  const negative = asSent(line.negative);
-  const texts: NodeOperation[] =
-    text === asSent(line.savedText) ? [] : [{ ...node, op: "text", text }];
-  const fields: NodeOperation[] =
-    negative === asSent(line.savedNegative)
-      ? []
-      : [{ ...node, fields: { negative_control: negative }, op: "set" }];
+  const text = asSent(words.text);
+  const negative = asSent(words.negative);
+  const texts: NodeOperation[] = isChange(line, "text") ? [{ ...node, op: "text", text }] : [];
+  const fields: NodeOperation[] = isChange(line, "negative")
+    ? [{ ...node, fields: { negative_control: negative }, op: "set" }]
+    : [];
   return nodeOperationsRequest(issueKey, [...texts, ...fields]);
 }
 

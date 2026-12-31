@@ -359,11 +359,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (held === undefined && (!unsaved(line) || onlyClashes(line))) return undefined;
     const words = goingOut(line);
     const read = treeOf().rows.get(storedRowId(line.stored))?.node.revision;
-    const built = editLineRequest(
-      issueKey,
-      { revision: read, ...line.stored },
-      { ...line, ...words }
-    );
+    const built = editLineRequest(issueKey, { revision: read, ...line.stored }, line);
     if (built === undefined) {
       waits.set(line.key, { again: true, readAt: page()?.readAt ?? 0 });
       patch(line.key, { failed: TREE_WORDS.notes.unsaved });

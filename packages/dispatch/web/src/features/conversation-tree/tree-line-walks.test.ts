@@ -138,6 +138,9 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   let refused: string | undefined;
   let changedNoted = false;
   const clashed = new Map<Field, string>();
+  const chosen = new Map<Field, string>();
+  const due = new Set<Field>();
+  let clashWhileOpen = false;
 
   const addRow = (text: string, negative: string): Row => {
     const row = {
@@ -200,6 +203,9 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       }
     }
     clashed.clear();
+    chosen.clear();
+    due.clear();
+    clashWhileOpen = false;
     wanted.clear();
     refused = undefined;
   };
@@ -287,6 +293,10 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       row.told.delete(field);
       row.typedBefore.delete(field);
       clashed.delete(field);
+      if (chosen.get(field) === words.trim()) {
+        chosen.delete(field);
+        due.delete(field);
+      }
       wanted.delete(field);
       row[field] = words;
     }
@@ -303,7 +313,10 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       const line = lineNow();
       const held = outcome.error.code === "NODE_CHANGED" && line !== undefined;
       refused = held ? asSent(line) : flight.words;
+      chosen.clear();
+      due.clear();
       if (held) {
+        clashWhileOpen = page.current.live === key;
         const row = rowOf(line.stored);
         const saved = { negative: line.savedNegative ?? "", text: line.savedText ?? "" };
         wanted.clear();
@@ -359,7 +372,15 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     leave: () => {
       if (page.current.live === null) return;
       page.current = { ...page.current, live: null };
-      if (lineNow() !== undefined) store.leave(key);
+      if (lineNow() === undefined) return;
+      store.leave(key);
+      const line = lineNow();
+      if (clashWhileOpen && line?.failed === TREE_WORDS.notes.textChanged) {
+        for (const field of FIELDS) clashed.set(field, (line[field] ?? "").trim());
+        chosen.clear();
+      }
+      clashWhileOpen = false;
+      for (const field of chosen.keys()) due.add(field);
     },
     lose: () =>
       settle((flight) => {
@@ -378,6 +399,8 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       row.unseen.add(field);
       row.told.delete(field);
       row.typedBefore.set(field, (lineNow()?.[field] ?? "").trim());
+      chosen.delete(field);
+      due.delete(field);
     },
     read: () => {
       readTree();
@@ -426,6 +449,11 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       if (row.typedBefore.get(field) !== words.trim()) row.typedBefore.delete(field);
     }
     if (wanted.get(field) !== words.trim()) wanted.delete(field);
+    const refusedWords = clashed.get(field);
+    const isChosen = refusedWords !== undefined && ![refusedWords, ""].includes(words.trim());
+    if (isChosen && (field === "text" || kind === "check")) chosen.set(field, words.trim());
+    else chosen.delete(field);
+    due.delete(field);
     if (start === "opened") writeOver(words);
     else if (field === "text") store.type(key, words);
     else if (kind === "check") store.setNegative(key, words);
@@ -545,6 +573,10 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     }
     const line = lineNow();
     if (flights.length > 0) faults.push("the row never came to rest");
+    if (due.size > 0)
+      faults.push(
+        "words left in a row after a refusal, other than the refused words, never went out"
+      );
     const isMute = line?.failed === undefined && line?.tried !== true;
     if (line !== undefined && line.text.trim() !== "" && unsaved(line) && isMute) {
       faults.push("words stand unsaved and the row does not say so");
@@ -1110,6 +1142,23 @@ const CASES: readonly {
       "forget",
     ],
     what: "a check refused because somebody changed only its Fails when keeps the note that somebody changed the row while its refused row words stand unsaved, also after its new Fails when turns out stored",
+  },
+  {
+    kind: "requirement",
+    row: { text: "T0" },
+    sent: [
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T0" }] },
+    ],
+    steps: ["type:T1", "leave", "others", "answer", "reopen", "type:T0", "leave", "answer"],
+    what: "words refused as changed meanwhile and then put back to the page's old copy of the row go out at the revision the refusal brought",
+  },
+  {
+    kind: "check",
+    row: { negative: "Other 2", text: "T0" },
+    sent: [setText("T1"), setText("T0", "2")],
+    steps: ["type:T1", "leave", "others", "answer", "read", "reopen", "type:T0", "leave", "answer"],
+    what: "after such a refusal and a read of the changed row, a field the person never touched stays out of the next send",
   },
 ];
 
