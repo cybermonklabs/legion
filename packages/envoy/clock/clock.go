@@ -3,6 +3,7 @@ package clock
 import (
 	"context"
 	"math"
+	"sync"
 	"time"
 )
 
@@ -101,4 +102,21 @@ func WithShownTimeout(c Timeouts, ctx context.Context, d time.Duration) (context
 	clocked, cancel := c.WithTimeout(ctx, d)
 	shown, _ := WithShownDeadline(clocked)
 	return shown, cancel
+}
+
+type Schedules interface {
+	AfterFunc(d time.Duration, f func()) Timer
+}
+
+// Outlast is a context that goes on for bound on c after ctx ends, and then ends with ctx's cause.
+// start begins that time before ctx ends, and it begins once. The caller ends the context with
+// release, which leaves a time that has begun armed: it has nothing more to end.
+func Outlast(c Schedules, ctx context.Context, bound time.Duration) (longer context.Context, start, release func()) {
+	longer, end := context.WithCancelCause(context.WithoutCancel(ctx))
+	start = sync.OnceFunc(func() { c.AfterFunc(bound, func() { end(context.Cause(ctx)) }) })
+	unhook := context.AfterFunc(ctx, start)
+	return longer, start, func() {
+		unhook()
+		end(nil)
+	}
 }

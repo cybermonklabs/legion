@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -93,7 +94,7 @@ func deliveryTestPool(t *testing.T) (*store.Pool, context.Context) {
 
 const branchCommitsMigration = 20261107234701
 
-func deliveryTestLeases(t *testing.T, pool *store.Pool) DurableLeases {
+func deliveryTestLeases(t *testing.T, pool *store.Pool) duty.HoldPool {
 	t.Helper()
 	return storetest.RawLeases(t, pool)
 }

@@ -30,9 +30,10 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseCreateFails(t *testing
 	var failing atomic.Bool
 	failing.Store(true)
 	failCreatesWhile(t, failing.Load)
+	leases := dayLongLeases(t, pool)
 	process := newTakeOverProcess(t, pool, copies.url)
 	holdClock := fakeIntakeClock()
-	process.intake.holdClock, process.intake.leases = holdClock, dayLongLeases(t, pool)
+	process.intake.holdClock, process.intake.leases = holdClock, leases
 	retrying := func(*heldDurable, time.Duration) { holdClock.Advance(takeOverFinishWithin) }
 	tuningFor(t).retrying.Store(&retrying)
 
@@ -87,9 +88,10 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseDeleteFails(t *testing
 			copies.nameHandled(handled)
 			deletes := testnats.StartUnansweredRelayOn(t, copies.url, "$JS.API.CONSUMER.DELETE."+testnatsstream.NotificationsStream+"."+consumernames.DispatchDeliveryDurable)
 			deletes.Misdirect(0, math.MaxInt, "test.copies.nobody")
+			leases := dayLongLeases(t, pool)
 			process := newTakeOverProcess(t, pool, deletes.URL())
 			holdClock := fakeIntakeClock()
-			process.intake.holdClock, process.intake.leases = holdClock, dayLongLeases(t, pool)
+			process.intake.holdClock, process.intake.leases = holdClock, leases
 			retrying := func(d *heldDurable, _ time.Duration) {
 				if d == &process.intake.heldDurable {
 					holdClock.Advance(takeOverFinishWithin)
@@ -142,9 +144,10 @@ func TestAStartAtTheStreamsEndOutlivesTheAttemptWhoseCreateFails(t *testing.T) {
 	var failing atomic.Bool
 	failing.Store(true)
 	failCreatesWhile(t, failing.Load)
+	leases := dayLongLeases(t, pool)
 	process := newTakeOverProcess(t, pool, testnats.URL(t))
 	holdClock := fakeIntakeClock()
-	process.intake.holdClock, process.intake.leases = holdClock, dayLongLeases(t, pool)
+	process.intake.holdClock, process.intake.leases = holdClock, leases
 	retrying := func(*heldDurable, time.Duration) { holdClock.Advance(takeOverFinishWithin) }
 	tuningFor(t).retrying.Store(&retrying)
 	process.intake.attempt(ctx)

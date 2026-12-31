@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,7 +48,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	holderTries := newHoldTries()
 	holder := newTakeOverProcess(t, pool, natsURL)
 	holderTries.on(holder.intake)
-	renewals := &holdRenewals{DurableLeases: holder.intake.leases, ticks: watchRenewalTicks(holderTries, holder.intake)}
+	renewals := &holdRenewals{HoldPool: holder.intake.leases, ticks: watchRenewalTicks(holderTries, holder.intake)}
 	holder.intake.leases = renewals
 	startIntake(t, holder.intake)
 	if !holderTries.first(t, "the holder's try as it started") {
@@ -79,8 +80,8 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	standbyTries.on(standby.intake)
 	standby.intake.bindEvery = renewsPoll
 	reads := new(holdReads)
-	atRead := &leftAtRead{DurableLeases: reads.leasesNotingTakes(t, pool), ctx: ctx}
-	reads.DurableLeases = atRead
+	atRead := &leftAtRead{HoldPool: reads.leasesNotingTakes(t, pool), ctx: ctx}
+	reads.HoldPool = atRead
 	standby.intake.leases = reads
 	var failing atomic.Bool
 	reads.failWhile(func(time.Time) bool { return failing.Load() })
@@ -113,7 +114,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 		t.Fatalf("two holders: the standby's poll, whose read the row failed, took the durable over from the holder: %s", consumerState(publisher))
 	}
 	failing.Store(false)
-	noted, _ := reads.noted()
+	noted := reads.noted()
 	if poll := noted[len(noted)-1]; len(noted) != 2 || poll.err != errCutOff {
 		t.Fatalf("the row is not arranged: the standby's poll between its first read and the lapse did not read the hold once and fail: its reads %s",
 			readsFrom(noted, noted[0].sent))
@@ -162,7 +163,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 			readHoldOwner(t, ctx, pool), holder.intake.holder, consumerState(publisher))
 	}
 	leftPost := readHold(t, ctx, pool).left
-	noted, execs := reads.noted()
+	noted, execs := reads.noted(), reads.writes(t)
 	if len(noted) != 3 {
 		t.Fatalf("the standby read the hold %d times as its lapse timer fired, want once: its reads since it started %s",
 			len(noted)-2, readsFrom(noted, noted[0].sent))
@@ -225,7 +226,7 @@ func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 	tries := newHoldTries()
 	standby := newTakeOverProcess(t, pool, natsURL)
 	tries.on(standby.intake)
-	reads := &holdReads{DurableLeases: standby.intake.leases}
+	reads := &holdReads{HoldPool: standby.intake.leases}
 	standby.intake.leases = reads
 
 	before := runtime.NumGoroutine()
@@ -234,14 +235,14 @@ func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 	lapse := lapseArmedBy(t, tries, reads, "the standby's poll")
 	armedAt := tries.clock.Now()
 	run.stop()
-	readsAtStop, _ := reads.noted()
+	readsAtStop := reads.noted()
 	attemptsAtStop := len(run.attempts())
 	if armed := tries.clock.Armed(); len(armed) > 0 {
 		t.Fatalf("the stopped standby left %d timers armed on its hold clock, %v, its lapse timer at %s among them %t",
 			len(armed), armed, lapse, slices.Contains(armed, lapse))
 	}
 	tries.clock.Set(lapse.Add(durableBindInterval))
-	if noted, _ := reads.noted(); len(noted) != len(readsAtStop) {
+	if noted := reads.noted(); len(noted) != len(readsAtStop) {
 		t.Fatalf("the standby read the hold %d times after it stopped, once its hold clock had passed the lapse its timer was armed for", len(noted)-len(readsAtStop))
 	}
 	if attempts := len(run.attempts()); attempts != attemptsAtStop {
@@ -265,7 +266,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	tries.on(standby.intake)
 	ticks := watchRenewalTicks(tries, standby.intake)
 	reads := new(holdReads)
-	reads.DurableLeases = reads.leasesNotingTakes(t, pool)
+	reads.HoldPool = reads.leasesNotingTakes(t, pool)
 	standby.intake.leases = reads
 	letGo := holdElsewhere(t, ctx, pool, heldElsewhereFor)
 	started := tries.clock.Now()
@@ -277,7 +278,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	if tries.next(t, "the standby's poll once the other process let its hold go") {
 		t.Fatal("the row is not arranged: the standby delivers from the durable a process of the build before holds is bound to, so no attempt of its comes at a lapse either way")
 	}
-	if _, execs := reads.noted(); !slices.ContainsFunc(execs, func(exec leaseExec) bool { return exec.rows == 1 }) {
+	if execs := reads.writes(t); !slices.ContainsFunc(execs, func(exec leaseExec) bool { return exec.rows == 1 }) {
 		t.Fatalf("the row is not arranged: the standby's poll did not take the hold the other process let go: its statements %+v", execs)
 	}
 	if owner := readHoldOwner(t, ctx, pool); owner.holder != standby.intake.holder.String() {
@@ -307,7 +308,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 
 func lapseArmedBy(t *testing.T, tries *holdTries, reads *holdReads, what string) time.Time {
 	t.Helper()
-	noted, _ := reads.noted()
+	noted := reads.noted()
 	if len(noted) == 0 {
 		t.Fatalf("the row is not arranged: %s read no hold", what)
 	}
@@ -349,7 +350,7 @@ func passHoldRowTime(t *testing.T, pool *store.Pool, d time.Duration) {
 }
 
 type leftAtRead struct {
-	DurableLeases
+	duty.HoldPool
 	ctx context.Context
 
 	mu       sync.Mutex
@@ -383,18 +384,18 @@ func (a *leftAtRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 	a.left = 0
 	a.mu.Unlock()
 	if left <= 0 {
-		return a.DurableLeases.QueryRow(ctx, sql, args...)
+		return a.HoldPool.QueryRow(ctx, sql, args...)
 	}
 	conn, err := a.Acquire(a.ctx)
 	if err != nil {
 		a.noteSet(leaseExec{err: fmt.Errorf("take a connection for the set: %w", err)})
-		return a.DurableLeases.QueryRow(ctx, sql, args...)
+		return a.HoldPool.QueryRow(ctx, sql, args...)
 	}
 	tx, err := conn.Begin(a.ctx)
 	if err != nil {
 		conn.Release()
 		a.noteSet(leaseExec{err: fmt.Errorf("begin the set's transaction: %w", err)})
-		return a.DurableLeases.QueryRow(ctx, sql, args...)
+		return a.HoldPool.QueryRow(ctx, sql, args...)
 	}
 	tag, err := tx.Exec(a.ctx, setHoldRowLeftStatement, intakeHold, holder, left.Seconds())
 	a.noteSet(leaseExec{rows: tag.RowsAffected(), err: err})
@@ -418,7 +419,7 @@ func (r setThenRead) Scan(dest ...any) error {
 }
 
 type holdRenewals struct {
-	DurableLeases
+	duty.HoldPool
 	ticks *renewalTicks
 
 	mu      sync.Mutex
@@ -438,7 +439,7 @@ type leadSeen struct {
 
 func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	if !strings.HasPrefix(sql, holdRenewal) || len(arguments) == 0 || arguments[0] != intakeHold {
-		return r.DurableLeases.Exec(ctx, sql, arguments...)
+		return r.HoldPool.Exec(ctx, sql, arguments...)
 	}
 	r.mu.Lock()
 	lead := r.lead
@@ -450,7 +451,7 @@ func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (
 	if lead > 0 {
 		seen, tag, err = r.leadRenewal(ctx, lead, sql, arguments)
 	} else {
-		tag, err = r.DurableLeases.Exec(ctx, sql, arguments...)
+		tag, err = r.HoldPool.Exec(ctx, sql, arguments...)
 	}
 	r.mu.Lock()
 	r.renewed = append(r.renewed, notedRenewal{leaseExec: leaseExec{rows: tag.RowsAffected(), err: err}, lead: seen})
@@ -460,12 +461,12 @@ func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (
 
 func (r *holdRenewals) leadRenewal(ctx context.Context, lead time.Duration, sql string, arguments []any) (leadSeen, pgconn.CommandTag, error) {
 	var seen leadSeen
-	if err := r.DurableLeases.QueryRow(ctx, `update duty_holds set expires_at = clock_timestamp() + make_interval(secs => $2) where name = $1 returning expires_at`,
+	if err := r.HoldPool.QueryRow(ctx, `update duty_holds set expires_at = clock_timestamp() + make_interval(secs => $2) where name = $1 returning expires_at`,
 		intakeHold, lead.Seconds()).Scan(&seen.expiry); err != nil {
 		seen.err = fmt.Errorf("set the hold's row to lapse %s on before the renewal: %w", lead, err)
 	}
-	tag, err := r.DurableLeases.Exec(ctx, sql, arguments...)
-	if readErr := r.DurableLeases.QueryRow(ctx, `select clock_timestamp()`).Scan(&seen.answered); readErr != nil {
+	tag, err := r.HoldPool.Exec(ctx, sql, arguments...)
+	if readErr := r.HoldPool.QueryRow(ctx, `select clock_timestamp()`).Scan(&seen.answered); readErr != nil {
 		seen.err = errors.Join(seen.err, fmt.Errorf("read the database's clock after the renewal: %w", readErr))
 	}
 	return seen, tag, err

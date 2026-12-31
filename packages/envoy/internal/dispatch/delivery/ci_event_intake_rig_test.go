@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -156,7 +157,7 @@ func (r *ciRig) makeDurable() {
 	}
 }
 
-func newCIIntake(tuning *ciIntakeTuning, client *envoybustest.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
+func newCIIntake(tuning *ciIntakeTuning, client *envoybustest.Client, pool *store.Pool, leases duty.HoldPool, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
 	if met == nil {
 		met = metrics.New()
 	}

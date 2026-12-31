@@ -316,7 +316,7 @@ func (h *heldRecordWatch) start(ctx context.Context, hold *duty.Hold) {
 
 type watchOnlyRecords struct {
 	watch    *recordWatch
-	leases   DurableLeases
+	leases   duty.HoldPool
 	holder   uuid.UUID
 	throttle *bindThrottle
 }

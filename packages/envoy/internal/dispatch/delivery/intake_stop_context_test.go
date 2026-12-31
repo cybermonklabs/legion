@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -58,11 +59,11 @@ type stopContextRow struct {
 
 func newStopContextRow(t *testing.T) stopContextRow {
 	t.Helper()
-	clock := fakeIntakeClock()
-	row := stopContextRow{parent: newEndedByHand(), clock: clock, deadline: clock.Now().Add(stopContextBudget)}
-	row.stopping, row.arm, row.release = stopContext(row.parent, row.clock, stopContextBudget)
+	fake := fakeIntakeClock()
+	row := stopContextRow{parent: newEndedByHand(), clock: fake, deadline: fake.Now().Add(stopContextBudget)}
+	row.stopping, row.arm, row.release = clock.Outlast(row.clock, row.parent, stopContextBudget)
 	if n := len(row.parent.scheduled); n != 1 {
-		t.Fatalf("stopContext scheduled %d functions at its ctx's end, want one: the callback of its context.AfterFunc", n)
+		t.Fatalf("clock.Outlast scheduled %d functions at its ctx's end, want one: the callback of its context.AfterFunc", n)
 	}
 	return row
 }
@@ -161,7 +162,7 @@ func TestARunArmsItsStopDeadlineBeforeTheFunctionScheduledAtItsCtxsEndRuns(t *te
 		end()
 		testwait.Receive(t, "run to return once its ctx ended", done)
 	})
-	testwait.Receive(t, "run to schedule its stop's arm at its ctx's end (stopContext)", parent.recorded)
+	testwait.Receive(t, "run to schedule its stop's arm at its ctx's end (clock.Outlast)", parent.recorded)
 	end()
 	got := testwait.Receive(t, "run's stop to arm its give-up (intakeTuning.stopArmed)", readings)
 	requireDeadlines(t, "as run's stop began, before the function scheduled at its ctx's end ran", got, 1, deadline)

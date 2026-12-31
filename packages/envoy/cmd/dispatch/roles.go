@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -228,8 +229,8 @@ type bootLeases struct {
 	upkeep          *store.RawLeasePool
 	pushSender      *store.RawLeasePool
 	deliveryIntakes delivery.IntakeLeases
-	legionIntake    delivery.DurableLeases
-	ciIntake        delivery.DurableLeases
+	legionIntake    duty.HoldPool
+	ciIntake        duty.HoldPool
 }
 
 func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, error) {

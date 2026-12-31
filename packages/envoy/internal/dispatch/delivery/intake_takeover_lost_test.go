@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -172,7 +173,7 @@ func startLapseStandby(t *testing.T, pool *store.Pool, natsURL string, poll time
 	s.intakeProcess = startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) {
 		s.tries.on(intake)
 		intake.bindEvery = poll
-		s.reads.DurableLeases = intake.leases
+		s.reads.HoldPool = intake.leases
 		intake.leases = s.reads
 	})
 	fetching := func(int) {
@@ -211,13 +212,14 @@ func readsFrom(reads []holdRead, at time.Time) string {
 }
 
 type holdReads struct {
-	DurableLeases
+	duty.HoldPool
 
-	mu    sync.Mutex
-	reads []holdRead
-	execs []leaseExec
-	fail  func(sent time.Time) bool
-	left  time.Duration
+	mu         sync.Mutex
+	reads      []holdRead
+	execs      []leaseExec
+	notesTakes bool
+	fail       func(sent time.Time) bool
+	left       time.Duration
 }
 
 type holdRead struct {
@@ -244,11 +246,11 @@ func (r *holdReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 		r.answer(index, 0, errCutOff)
 		return cutOffRow{}
 	}
-	return notedHoldRead{row: r.DurableLeases.QueryRow(ctx, sql, args...), reads: r, index: index, left: left}
+	return notedHoldRead{row: r.HoldPool.QueryRow(ctx, sql, args...), reads: r, index: index, left: left}
 }
 
 func (r *holdReads) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	tag, err := r.DurableLeases.Exec(ctx, sql, arguments...)
+	tag, err := r.HoldPool.Exec(ctx, sql, arguments...)
 	r.noteWrite(leaseExec{rows: tag.RowsAffected(), err: err})
 	return tag, err
 }
@@ -259,8 +261,11 @@ func (r *holdReads) noteWrite(write leaseExec) {
 	r.execs = append(r.execs, write)
 }
 
-func (r *holdReads) leasesNotingTakes(t *testing.T, pool *store.Pool) DurableLeases {
+func (r *holdReads) leasesNotingTakes(t *testing.T, pool *store.Pool) duty.HoldPool {
 	t.Helper()
+	r.mu.Lock()
+	r.notesTakes = true
+	r.mu.Unlock()
 	return deliveryTestLeases(t, storetest.Traced(t, pool, notedTakes{r}, nil))
 }
 
@@ -316,10 +321,22 @@ func (n notedHoldRead) Scan(dest ...any) error {
 	return err
 }
 
-func (r *holdReads) noted() ([]holdRead, []leaseExec) {
+func (r *holdReads) noted() []holdRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.reads), slices.Clone(r.execs)
+	return slices.Clone(r.reads)
+}
+
+// writes fails the test where the leases are not leasesNotingTakes's: a take runs on a connection
+// that TryHold acquires, past Exec, so an answer without it would show no take that landed.
+func (r *holdReads) writes(t *testing.T) []leaseExec {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.notesTakes {
+		t.Fatal("the hold's writes are asked of leases that note no take of it (leasesNotingTakes)")
+	}
+	return slices.Clone(r.execs)
 }
 
 type holdRow struct {

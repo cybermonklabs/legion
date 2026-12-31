@@ -75,11 +75,6 @@ func parseIntakeHoldToken(token string) intakeHoldToken {
 	return intakeHoldToken{subject: subject, start: sequence}
 }
 
-type DurableLeases interface {
-	duty.Leases
-	duty.Holds
-}
-
 func consumerLease(durable string) string { return "delivery-consumer-" + durable }
 
 type bindThrottle struct {
@@ -103,7 +98,7 @@ type heldDurable struct {
 	durableHooks
 
 	nats        *bus.Client
-	leases      DurableLeases
+	leases      duty.HoldPool
 	holder      uuid.UUID
 	throttle    *bindThrottle
 	config      func(*intakeTuning) natsgo.ConsumerConfig
@@ -136,7 +131,7 @@ type heldDurable struct {
 	lossWatchers atomic.Int32
 }
 
-func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases DurableLeases, config func(*intakeTuning) natsgo.ConsumerConfig,
+func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases duty.HoldPool, config func(*intakeTuning) natsgo.ConsumerConfig,
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage),
 ) heldDurable {
 	return heldDurable{
@@ -161,7 +156,7 @@ const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it
 var takeOverBackoff = retry.Backoff{Base: takeOverFirstRetry, Cap: takeOverLastRetry}
 
 func (d *heldDurable) run(ctx context.Context) {
-	stopping, arm, release := stopContext(ctx, d.clock, d.tuning.stopBudget)
+	stopping, arm, release := clock.Outlast(d.clock, ctx, d.tuning.stopBudget)
 	defer release()
 	defer func() {
 		arm()

@@ -264,7 +264,7 @@ func takeOn(ctx context.Context, conn, db Holds, name string, holder uuid.UUID, 
 		return nil, fmt.Errorf("take hold %q: %w", name, err)
 	}
 	opts.Clock = orReal(opts.Clock)
-	taking, cancel := outlast(ctx, opts.Clock, takeAnswerBound)
+	taking, _, cancel := clock.Outlast(opts.Clock, ctx, takeAnswerBound)
 	defer cancel()
 	rowCanLast := func(err error) {
 		logTo(opts.Logger).Warn("the row of a hold's take whose context ended can last until the TTL", "hold", name, "ttl", opts.TTL.String(), "error", err)
@@ -324,19 +324,6 @@ func takeOn(ctx context.Context, conn, db Holds, name string, holder uuid.UUID, 
 }
 
 const takeAnswerBound = time.Second
-
-func outlast(ctx context.Context, c clock.Clock, bound time.Duration) (context.Context, context.CancelFunc) {
-	longer, end := context.WithCancelCause(context.WithoutCancel(ctx))
-	unhook := context.AfterFunc(ctx, func() {
-		timer := c.AfterFunc(bound, func() { end(context.Cause(ctx)) })
-		<-longer.Done()
-		timer.Stop()
-	})
-	return longer, func() {
-		unhook()
-		end(nil)
-	}
-}
 
 // Lost is closed when the hold is no longer this process's to act on: its loss deadline passed, a
 // renewal found the row another's, lapsed or gone, a SetToken found it another's or recording a
