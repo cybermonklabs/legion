@@ -117,3 +117,4 @@
 20261230064514_asks_turn.up.sql
 20261230170000_comments_direct_posts.up.sql
 20261231044551_controller_feeds.up.sql
+20261231073900_agent_token_revoked_by.up.sql
