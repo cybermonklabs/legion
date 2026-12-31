@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index ae3955a252a..09808864721 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -917,7 +917,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
+ 			m.deps.BeforeStartCut(ctx, request)
+ 		}
+ 		cut, err := m.stopStartBefore("an end of the claim's session is waiting for its start", nil, request.StartRow, request.StartAttempt,
+-			func() error { return judgeStanding(ctx, claimOf(ev), false) })
++			nil)
+ 		if err != nil {
+ 			return err
+ 		}

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/cleanup.go b/packages/daemon/internal/runtime/sandbox/cleanup.go
+index 4affbd67eb4..2b5c249df48 100644
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -84,7 +84,7 @@ func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, h
+ 	}
+ 	// A root that waits for its slot opens its tree again when it is admitted; until then its tree is not live,
+ 	// and the Sandboxes of its issues stay for it.
+-	if read.Tree != issue && !read.TreeLive && !read.TreeWaits {
++	if read.Tree != issue && !read.TreeLive {
+ 		return "", "", nil
+ 	}
+ 	if label == labelValue(issue) && !read.OwnTreeLive {
