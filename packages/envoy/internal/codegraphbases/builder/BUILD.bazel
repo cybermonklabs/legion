@@ -52,6 +52,7 @@ go_test(
     name = "builder_test",
     size = "small",  # keep
     srcs = [
+        "disk_allocation_linux_test.go",
         "disk_measurement_test.go",
         "disk_peak_test.go",
         "engine_phases_test.go",
@@ -88,5 +89,13 @@ go_test(
         "@io_k8s_apimachinery//pkg/api/resource",
         "@org_golang_google_api//googleapi",
         "@org_golang_google_api//option",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )

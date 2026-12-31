@@ -179,9 +179,13 @@ func diskReadUnavailable(err error) bool {
 	return err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ESRCH) && !errors.Is(err, unix.EBADF)
 }
 
+// readDiskDescriptorDirectory lists a process's descriptor directory. Tests
+// replace it to make the directory of one chosen process unreadable.
+var readDiskDescriptorDirectory = os.ReadDir
+
 func (process diskProcess) openFiles(prefix string) ([]diskDescriptor, bool) {
 	directory := filepath.Join("/proc", strconv.Itoa(process.pid), "fd")
-	entries, err := os.ReadDir(directory)
+	entries, err := readDiskDescriptorDirectory(directory)
 	if err != nil {
 		return nil, true
 	}
