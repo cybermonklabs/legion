@@ -4,6 +4,9 @@ import "github.com/sjawhar/legion/daemon/internal/leakguard"
 
 const VolumeRoot = "/legion"
 
+// RoleStateHome is the XDG_STATE_HOME of a role in the pod of an issue.
+func RoleStateHome(role string) string { return VolumeRoot + "/scratch/state/" + role }
+
 type EntryRule string
 
 const (
