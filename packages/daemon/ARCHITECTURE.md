@@ -52,7 +52,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
   The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
-  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back `dispatch start-task` but no end.
+  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back no end.
+  The daemon refuses such a file.
+  It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, and the agent hears of a refusal that its command did not get in a turn of its own.
+  Until then `dispatch start-task` makes the agent wait.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
   A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
   When the agent program ends by itself, the runner returns only after each saved report has its final answer, however long that takes, and an order to end the run ends that wait.
@@ -634,7 +637,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
   A replacement check that finds the project paused holds the round.
   The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
-  An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
+  Moving an issue to Backlog in Dispatch stops its local team.
+  An operation that ends an issue's work, such as `close_root`, stops its agents except those that a retro or a production check keeps.
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.

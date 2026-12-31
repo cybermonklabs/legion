@@ -271,7 +271,11 @@ func TestRegisterTaskPlanOnOriginalIssueRequiresHeldOutsidePlan(t *testing.T) {
 				t.Error("Dispatch did not get the executing project's daemon as the relay actor")
 			}
 			if tc.project == "LEGION" {
-				refused(t, stopTask(h, grant, tc.issue, "work"), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+				response := h.request(http.MethodPost, "/legion/v1/tasks/stop", TaskStopRequest{
+					GrantID: grant, Issue: tc.issue, Task: "work",
+				}, nil)
+				refused(t, response, http.StatusGone, "ROUTE_REMOVED")
+				requireNoTaskPlanWrite(t, writes)
 			}
 		})
 	}
@@ -330,12 +334,8 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 			architect := architects[tc.architect]
 			answer := registerPlan(h, architect.grant(t), tc.issue, planDoc, 1)
 			if !tc.writes {
-				refusal := func(op string) string {
-					return op + " of " + tc.issue + " belongs to the architect of " + tc.issue + ", not the architect of " + tc.architect + ", so " + op +
-						" changed nothing: an architect changes the tasks of its own issue and of a child that runs no architect of its own."
-				}
-				refusedSaying(t, answer, http.StatusForbidden, "ISSUE_NOT_OWNED", refusal("register_plan"))
-				refusedSaying(t, stopTask(h, architect.grant(t), tc.issue, "work"), http.StatusForbidden, "ISSUE_NOT_OWNED", refusal("stop_task"))
+				refusedSaying(t, answer, http.StatusForbidden, "ISSUE_NOT_OWNED", "register_plan of "+tc.issue+" belongs to the architect of "+tc.issue+
+					", not the architect of "+tc.architect+", so register_plan changed nothing: an architect changes the tasks of its own issue and of a child that runs no architect of its own.")
 				requireNoTaskPlanWrite(t, writes)
 				return
 			}
