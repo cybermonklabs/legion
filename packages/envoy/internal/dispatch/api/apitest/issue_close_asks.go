@@ -117,7 +117,7 @@ func RequireLiveText(t *testing.T, handler http.Handler, document string, parts 
 
 func LiveTree(t *testing.T, documents *docs.Service, document string) string {
 	t.Helper()
-	markdown, _, err := documents.TextWithToken(context.Background(), document)
+	markdown, err := documents.Text(context.Background(), document)
 	if err != nil {
 		t.Fatalf("read the live tree of %s: %v", document, err)
 	}

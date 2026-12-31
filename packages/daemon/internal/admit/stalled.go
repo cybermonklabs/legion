@@ -51,9 +51,6 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, judged *pas
 	if found && (!pause.Ended() || now.Sub(pause.EndedAt) <= a.stalledTreeNotice) {
 		return nil
 	}
-	if session, err := a.store.ControllerSession(ctx, tx, a.project); err != nil || session == "" {
-		return err
-	}
 
 	members := make(map[string][]record.Issue)
 	memberOf := make(map[string]string)
@@ -81,6 +78,13 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, judged *pas
 		if measure.Quiet <= a.stalledTreeNotice || working[root.Key] || holds.allWait(members[root.Key], canMove) {
 			continue
 		}
+		stands, err := a.lockOrOwePass(ctx, tx, root)
+		if err != nil {
+			return err
+		}
+		if !stands {
+			continue
+		}
 		marked, err := markTreeStallNotice(ctx, tx, a.project, root.Key, measure.MovedAt)
 		if err != nil {
 			return err
@@ -96,7 +100,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, judged *pas
 			return err
 		}
 		pg.OnCommit(ctx, func() {
-			a.log.Warn("admission: told the controller a tree has stopped", "issue", root.Key,
+			a.log.Warn("admission: told the root's architect its tree has stopped", "issue", root.Key,
 				"quiet", measure.Quiet, "movedAt", measure.MovedAt)
 		})
 	}
@@ -128,7 +132,7 @@ func stalledTreeClaims(ctx context.Context, tx pgx.Tx, project string, keys []st
 		}
 		claims = append(claims, held)
 		switch state {
-		case supervise.StateQueued, supervise.StateIdle, supervise.StateFailed:
+		case supervise.StateQueued, supervise.StateIdle, supervise.StateFailed, supervise.StateExhausted:
 		case supervise.StateReady:
 			if _, open := supervise.OpenTurnOf(lastTurnStart.Time, lastTurnEnd.Time); open {
 				working[memberOf[held.Issue]] = true
@@ -140,12 +144,14 @@ func stalledTreeClaims(ctx context.Context, tx pgx.Tx, project string, keys []st
 	return claims, working, rows.Err()
 }
 
+// markTreeStallNotice records the notice of a stall once per movement of the root. A queued notice of either
+// recipient, the root's architect or the controller an earlier release told, holds the next one back.
 func markTreeStallNotice(ctx context.Context, tx pgx.Tx, project, root string, movedAt time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, `update issues set tree_stalled_told_at = $3
 		where project = $1 and key = $2 and tree = $2 and moved_at <= $3
 		and (tree_stalled_told_at is null or tree_stalled_told_at < $3)
 		and not exists (select 1 from outbox where project = $1 and issue = $2
-			and kind = 'controller_notice' and payload->>'kind' = 'tree-stalled')`, project, root, movedAt)
+			and kind in ('notice', 'controller_notice') and payload->>'kind' = 'tree-stalled')`, project, root, movedAt)
 	if err != nil {
 		return false, fmt.Errorf("record the quiet-tree notice for %s: %w", root, err)
 	}
@@ -270,16 +276,16 @@ func (a *Admission) stalledLineCanMove(judged *passJudgement, holds stalledLine,
 
 const stalledTreeNoticeReasonBytes = 8 << 10
 
-func (a *Admission) stalledTreeNoticeFor(ctx context.Context, tx pgx.Tx, root string, measure record.TreeQuiet, members []record.Issue) (record.ControllerNotice, error) {
+func (a *Admission) stalledTreeNoticeFor(ctx context.Context, tx pgx.Tx, root string, measure record.TreeQuiet, members []record.Issue) (record.Notice, error) {
 	keys := make([]string, 0, len(members))
 	for _, issue := range members {
 		keys = append(keys, issue.Key)
 	}
 	requests, err := a.store.PullRequestSetsOf(ctx, tx, keys)
 	if err != nil {
-		return record.ControllerNotice{}, err
+		return record.Notice{}, err
 	}
-	const action = "\nRead the tree and decide what it needs. You can ask a role what it waits on. You can park the tree."
+	const action = "\nRead the tree and decide what it needs. You can ask a role what it waits on."
 	const omissionSpace = len("\n18446744073709551615 details omitted.")
 	var reason strings.Builder
 	fmt.Fprintf(&reason, "%s has stopped. The tree has been quiet for %.1f hours. No agent of the tree is at work.", root, measure.Quiet.Hours())
@@ -303,7 +309,7 @@ func (a *Admission) stalledTreeNoticeFor(ctx context.Context, tx pgx.Tx, root st
 		}
 		stopped, found, err := a.store.StoppedStep(ctx, tx, issue, "")
 		if err != nil {
-			return record.ControllerNotice{}, err
+			return record.Notice{}, err
 		}
 		if found && !slices.Contains(roles, stopped.Role) {
 			roles = append(roles, stopped.Role)
@@ -330,5 +336,5 @@ func (a *Admission) stalledTreeNoticeFor(ctx context.Context, tx pgx.Tx, root st
 		fmt.Fprintf(&reason, "\n%d details omitted.", omitted)
 	}
 	reason.WriteString(action)
-	return record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: reason.String()}, nil
+	return record.Notice{Kind: record.TreeStalledNotice, Role: claim.RoleArchitect, Reason: reason.String()}, nil
 }

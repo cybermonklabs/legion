@@ -214,14 +214,10 @@ func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			saved := stores
 			t.Cleanup(func() { stores = saved })
-			stores = stores[:0:0]
-			stores = append(stores, struct {
-				name, dir, former string
-				isNew             bool
-			}{"events", "new/schema", row.former, true}, struct {
-				name, dir, former string
-				isNew             bool
-			}{"other", "other/migrations", "", false})
+			stores = []migrationStore{
+				{name: "events", dir: "new/schema", former: row.former, isNew: true},
+				{name: "other", dir: "other/migrations"},
+			}
 			tree(t, map[string]string{"new/schema/0001_init.up.sql": text, "other/migrations/0001_init.up.sql": text})
 			state := changeBaseOf(t, map[string]string{row.held: text, "other/migrations/0001_init.up.sql": text})
 			var stdout, stderr bytes.Buffer

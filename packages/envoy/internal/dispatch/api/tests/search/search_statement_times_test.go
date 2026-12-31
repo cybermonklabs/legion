@@ -86,7 +86,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 		t.Fatalf("the prewarm records %v resident, want %s among them, so its comment arm walks", resident, large)
 	}
 	testserver.EndSearchStatementsAt(t, w.served, 12*time.Hour)
-	query := url.Values{"q": {searchAtCutQuery}, "kind": {"issue", "document", "comment"}}
+	query := url.Values{"q": {searchAtCutQuery}}
 	wantNames := []string{"bm25_read", "statement_count", "statement_round_1", "statement_slowest_walk", "statement_slowest_exact",
 		"statement_round_2", "statement_page", "statement_helpers", "statement"}
 	search := func(t *testing.T) (map[string]time.Duration, int) {
@@ -353,11 +353,16 @@ func TestAJoinedQueuesRoundTimesStartNoEarlierThanTheJoin(t *testing.T) {
 
 func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 	t.Parallel()
-	for _, builtin := range []bool{false, true} {
-		t.Run(map[bool]string{false: "BM25", true: "built in"}[builtin], func(t *testing.T) {
+	for _, ranker := range []struct {
+		name             string
+		builtin, oneList bool
+	}{{"BM25", false, false}, {"built in", true, false}, {"BM25 on the one keyword list", false, true}} {
+		t.Run(ranker.name, func(t *testing.T) {
+			builtin := ranker.builtin
 			parts := &statementPartClock{}
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: parts,
-				Clock: clocktest.WithNow(clock.Real(), parts.now)})
+			options := testserver.TestServerOptions{Tracer: parts, Clock: clocktest.WithNow(clock.Real(), parts.now)}
+			options.SearchOneKeywordList = ranker.oneList
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 			issue := apitest.CreateInteractionIssue(t, handler, "KWTIME", "Lighthouse keeper", "The keeper logs the tide.")
 			apitest.SearchComment(t, handler, issue.Key, "alice", "The foghorn is loud.")
 			apitest.SearchComment(t, handler, issue.Key, "bob", "The foghorn is quiet.")
@@ -367,19 +372,19 @@ func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 			}
 			testserver.EndSearchStatementsAt(t, served, 12*time.Hour)
 			parts.armed.Store(true)
-			countedApart, countedWithin := []string{"bm25_read", "statement_count", "statement_page", "statement"}, []string{"bm25_read", "statement_page", "statement"}
-			everyKind := countedWithin
-			if builtin {
-				everyKind = countedApart
+			countedApart := []string{"bm25_read", "statement_count", "statement_page", "statement"}
+			everyProject := countedApart
+			if ranker.oneList {
+				everyProject = []string{"bm25_read", "statement_page", "statement"}
 			}
 			for _, row := range []struct {
 				name, filter string
 				names        []string
 				total        int
 			}{
-				{"the keyword search", "", everyKind, 2},
+				{"the keyword search", "", everyProject, 2},
 				{"the keyword search of one small project", "&project=KWTIME", countedApart, 2},
-				{"the keyword search by bob", "&author=bob", countedWithin, 1},
+				{"the keyword search by bob", "&author=bob", []string{"bm25_read", "statement_page", "statement"}, 1},
 			} {
 				response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=foghorn&keywords_only=true"+row.filter, "alice", ""))
 				id := apitest.SearchIDOf(t, row.name, response)

@@ -30,8 +30,8 @@ const FirstLockTimeout = 2 * time.Second
 // it is the zero Locking's IndexBuildTimeout. A concurrent build waits, as a ShareLock on a
 // virtualxid, for every transaction in its database whose snapshot is older than its own, and a
 // DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock on its table.
-// Serving pods run search statements of up to 15 s all the time (searchStatementBound in
-// internal/dispatch/api/search.go), and production records statements of up to 165.2 s
+// Serving pods run search statements of up to 15 s all the time (SearchStatementBound in
+// internal/dispatch/api/core/search.go), and production records statements of up to 165.2 s
 // (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
 // bound a transaction: one that runs several statements, or one of the serving process's loops
 // whose transactions no statement_timeout bounds, can outlast it, and the build then gives up. It
@@ -590,7 +590,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // signIn is the BeforeConnect of the pool tx came from, nil when the pool has none: the watch's
 // own connection signs in as the pool's new connections do. A pool that signs in with a token
 // minted per connection needs it, because tx's connection may have signed in long before (up to
-// the pool's connection lifetime, an hour by default, plus however long the runner's advisory
+// the pool's connection lifetime, plus however long the runner's advisory
 // lock and earlier migrations took), past a token's own life, so its configuration's password
 // cannot sign the watch in.
 //

@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
@@ -239,6 +238,7 @@ type DispatchArgs struct {
 	SenderMessagesPerMinute *int   `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int   `pulumi:"senderMessageBurst,optional"`
 	ConsumerNames           string `pulumi:"consumerNames,optional"`
+	SourceCheck             bool   `pulumi:"sourceCheck,optional"`
 	ReplaceUnderHold        bool   `pulumi:"replaceUnderHold,optional"`
 
 	SigningKeyGenerations []int                    `pulumi:"signingKeyGenerations,optional"`
@@ -260,8 +260,6 @@ type DispatchArgs struct {
 	ProxyEphemeralStorage *string `pulumi:"proxyEphemeralStorage,optional"`
 
 	PprofPort *int `pulumi:"pprofPort,optional"`
-
-	ApiV1End string `pulumi:"apiV1End,optional"`
 
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
@@ -423,7 +421,7 @@ func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 
 func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []string, urls string, err error) {
 	keys = make([]string, 0, len(tokens))
-	bindings := make([]statetoken.Binding, 0, len(tokens))
+	bindings := make([]string, 0, len(tokens))
 	for i, token := range tokens {
 		if !dispatchProjectKey.MatchString(token.Project) {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: %s", i, token.Project, contracts.ProjectKeyRule)
@@ -439,9 +437,9 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
 		}
 		keys = append(keys, token.Project)
-		bindings = append(bindings, statetoken.Binding{Project: token.Project, URL: stateURL})
+		bindings = append(bindings, token.Project+"="+stateURL)
 	}
-	return keys, statetoken.Format(bindings), nil
+	return keys, strings.Join(bindings, ","), nil
 }
 
 var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -503,7 +501,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cancelAppId", args.CancelAppId},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
-		{"apiV1End", args.ApiV1End},
 		{"consumerNames", args.ConsumerNames},
 	} {
 		if bus.HoldsSeed(value.value) {
@@ -815,6 +812,7 @@ type dispatchSettings struct {
 	streamsOperatorMade                         bool
 	senderMessagesPerMinute, senderMessageBurst int
 	consumerNames                               string
+	sourceCheck                                 bool
 	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
 	signingKeys                                 []dispatchSecretKey
@@ -823,7 +821,6 @@ type dispatchSettings struct {
 	generatedPushKey, listenerSharedToken       bool
 	appResources                                dispatchAppResources
 	pprofPort                                   int
-	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
 	connectionBudgets                           map[string]dispatchConnectionBudget
 	disruption                                  dispatchDisruption
@@ -1310,7 +1307,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"appEphemeralStorage", args.AppEphemeralStorage != nil},
 		{"proxyEphemeralStorage", args.ProxyEphemeralStorage != nil},
 		{"pprofPort", args.PprofPort != nil},
-		{"apiV1End", args.ApiV1End != ""},
 		{"priorityClassName", args.PriorityClassName != nil},
 		{"appPdbMinAvailable", args.AppPdbMinAvailable != nil},
 		{"frontDoorPdbMinAvailable", args.FrontDoorPdbMinAvailable != nil},
@@ -1338,6 +1334,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"webSearchEndpoint", args.WebSearchEndpoint != nil},
 		{"webSearchKeySecret", args.WebSearchKeySecret != nil},
 		{"consumerNames", args.ConsumerNames != ""},
+		{"sourceCheck", args.SourceCheck},
 		{"replaceUnderHold", args.ReplaceUnderHold},
 		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
 		{"natsSeedGrantsByUid", args.NatsSeedGrantsByUid != nil},
@@ -1608,13 +1605,6 @@ func refuseDispatchWorkspaceDomains(domains []string) error {
 
 var negNameRule = regexp.MustCompile(`^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$`)
 
-func refuseDispatchAccessValues(args *DispatchArgs) error {
-	if fallback := args.ProjectOwnerFallback; fallback != "" && principal.CheckPersonLogin(fallback) != nil {
-		return core.InputErrorf("projectOwnerFallback", "projectOwnerFallback must be a lowercase email, the one a full member signed in with")
-	}
-	return nil
-}
-
 func refuseDispatchEntrance(args *DispatchArgs, frontDoor bool) error {
 	for _, in := range []dispatchInput{
 		{"loadBalancerSourceRanges", len(args.LoadBalancerSourceRanges) > 0},
@@ -1750,14 +1740,19 @@ func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
 	return nil
 }
 
+const gkeClusterNameRule = "must be a GKE cluster name: a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 40 characters"
+
+func gkeClusterName(name string) bool {
+	return len(name) <= 40 && dns1035LabelRule.MatchString(name)
+}
+
 func resolveDispatchExistingCluster(args *DispatchArgs) (*DispatchClusterArgs, error) {
 	cluster := args.ExistingCluster
 	if cluster == nil {
 		return nil, nil
 	}
-	if len(cluster.Name) > 40 || !dns1035LabelRule.MatchString(cluster.Name) {
-		return nil, core.InputErrorf("existingCluster.name",
-			"existingCluster.name %q must be a GKE cluster name: a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 40 characters", cluster.Name)
+	if !gkeClusterName(cluster.Name) {
+		return nil, core.InputErrorf("existingCluster.name", "existingCluster.name %q %s", cluster.Name, gkeClusterNameRule)
 	}
 	if !clusterLocationRule.MatchString(cluster.Location) {
 		return nil, core.InputErrorf("existingCluster.location",
@@ -2147,7 +2142,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, err
 		}
 	}
-	if err := refuseDispatchAccessValues(args); err != nil {
+	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
 		return dispatchSettings{}, err
 	}
 	var appSet, appMissing []string
@@ -2374,6 +2369,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.consumerNames, s.replaceUnderHold = args.ConsumerNames, args.ReplaceUnderHold
+	s.sourceCheck = args.SourceCheck
 	if err := s.setDispatchSecretKeys(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2387,9 +2383,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {
-		return dispatchSettings{}, err
-	}
-	if s.apiV1End, err = newDispatchAPIV1End(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
@@ -2533,16 +2526,6 @@ func newDispatchPprofPort(args *DispatchArgs) (int, error) {
 		return 0, core.InputErrorf("pprofPort", "pprofPort %d is the cloud-sql-proxy sidecar's port in the same pod; choose another, such as 6060", port)
 	}
 	return port, nil
-}
-
-func newDispatchAPIV1End(args *DispatchArgs) (string, error) {
-	if args.ApiV1End == "" {
-		return "", nil
-	}
-	if _, err := time.Parse(time.RFC3339, args.ApiV1End); err != nil {
-		return "", core.InputErrorf("apiV1End", "apiV1End %q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", args.ApiV1End)
-	}
-	return args.ApiV1End, nil
 }
 
 func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {

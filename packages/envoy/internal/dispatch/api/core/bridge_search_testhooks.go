@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
@@ -129,11 +128,15 @@ var ProjectKeyProblemForTest = ProjectKeyProblem
 
 var ReadSearchQueryForTest = ReadSearchQuery
 
-var ReadyEmbeddingForTest = readyEmbedding
+func ReadyEmbeddingForTest(vector []float32) *queryEmbedding {
+	return &queryEmbedding{vector: vector, recorded: true}
+}
 
 const RelatedAccessTimedOutForTest = relatedAccessTimedOut
 
 const RelatedCommonFloorForTest = relatedCommonFloor
+
+const SearchWordsParamForTest = searchWordsParam
 
 type RelatedExclusionFieldsForTest struct {
 	ArtifactID string
@@ -149,8 +152,6 @@ const RelatedKeywordsOnlyForTest = RelatedKeywordsOnly
 const RelatedMatchBudgetForTest = relatedMatchBudget
 
 const RelatedMeaningAndKeywordsForTest = RelatedMeaningAndKeywords
-
-var RelatedOtherProjectsArgumentsForTest = relatedOtherProjectsArguments
 
 var RelatedOtherProjectsSQLForTest = relatedOtherProjectsSQL
 
@@ -182,33 +183,29 @@ func RelatedStageReasonForTest(v *relatedStage) string { return v.reason }
 
 var RelatedTermsSQLForTest = relatedTermsSQL
 
-func ScanBM25ReadForTest(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {
-	if len(rows.FieldDescriptions()) == 6 {
-		read, _, err := scanKeywordList(rows, engine)
-		return read, err
-	}
-	return scanBM25Read(rows, engine)
-}
+var ScanBM25ReadForTest = scanBM25Read
 
 var ScanKeywordListForTest = scanKeywordList
+
+const SearchEngineReadingForTest = searchEngineReadingSQL
+
+type SearchKeywordListsForTest = searchKeywordLists
+
+const (
+	SearchKindListsForTest          = searchKindLists
+	SearchKindListsByOwnRowsForTest = searchKindListsByOwnRows
+	SearchOneKeywordListForTest     = searchOneKeywordList
+)
+
+var ServerSearchKeywordListsForTest = (*Server).searchKeywordLists
 
 type SearchKeywordListDepthsForTest struct {
 	Rows, Scan, KindRows, KindScan int
 	Again                          bool
 }
 
-var SearchKeywordListProductionDepthsForTest = SearchKeywordListDepthsForTest{
-	Rows: searchKeywordListProductionDepths.rows, Scan: searchKeywordListProductionDepths.scan,
-	KindRows: searchKeywordListProductionDepths.kindRows, KindScan: searchKeywordListProductionDepths.kindScan,
-}
-
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.depths(), searchQueryParts{words: true, conditions: true})
-}
-
-func SearchParametersKeywordListReadForTest(p SearchParameters, path searchBM25Path, depths SearchKeywordListDepthsForTest) string {
-	read, _ := p.keywordListRead(path, depths.depths(), searchQueryParts{words: true, conditions: true})
-	return read
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.depths(), searchQueryParts{words: true, conditions: true}, true)
 }
 
 func (d SearchKeywordListDepthsForTest) depths() searchKeywordListDepths {
@@ -231,19 +228,18 @@ const SearchKeywordListLengthsForTest = searchKeywordListLengths
 
 var SearchKeywordListLengthOfForTest = searchKeywordListLengthOf
 
-const SearchKeywordListUnseenForTest = searchKeywordListUnseen
+var SearchKeywordListUnseenForTest = searchKeywordListUnseen(searchBM25ProbeName)
 
 const SearchKeywordListRowsReachedForTest = searchKeywordListRowsReached
 
 const SearchKeywordListReadOrderForTest = searchKeywordListReadOrder
 
 const (
-	SearchKeywordListScanForTest    = searchKeywordListScan
-	SearchKeywordListMatchesForTest = searchKeywordListMatches
+	SearchKeywordListScanForTest = searchKeywordListScan
 )
 
-func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin, kindLists bool) (reads, keywordPages, meaningPages []string) {
-	set := kinds.statementsAround(missing, builtin, !kindLists)
+func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin bool, lists searchKeywordLists) (reads, keywordPages, meaningPages []string) {
+	set := kinds.statementsAround(missing, builtin, lists)
 	for _, texts := range [][searchBM25Paths]string{set.bm25Read, set.bm25ReadSeveral, set.bm25ReadUntil, set.bm25ReadSeveralUntil} {
 		reads = append(reads, texts[:]...)
 	}
@@ -265,17 +261,11 @@ func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet
 	return reads, keywordPages, meaningPages
 }
 
-const SearchAccessTestMarkerForTest = searchAccessTestMarker
-
-var SearchAsOfAsksOfProjectForTest = searchAsOfAsksOfProject
-
 var SearchAsOfEditedAtForTest = searchAsOfEditedAt
 
 var SearchAsOfEntryIssueAtCutForTest = searchAsOfEntryIssueAtCut
 
 var SearchAsOfIssueStatusForTest = searchAsOfIssueStatus
-
-var SearchAsOfIssueStatusOfForTest = searchAsOfIssueStatusOf
 
 var SearchAsOfKeywordLegsForTest = searchAsOfKeywordLegs
 
@@ -330,6 +320,8 @@ var SearchBM25CountLabelForTest = searchBM25CountLabel
 var SearchBM25LabelForTest = searchBM25Label
 
 var SearchBM25NameQueryForTest = searchBM25NameQuery
+
+var SearchBM25DocumentNameQueryForTest = searchBM25DocumentNameQuery
 
 const SearchBM25NewestIndexForTest = searchBM25NewestIndex
 
@@ -415,8 +407,6 @@ var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
 const SearchCommentKindForTest = searchCommentKind
 
-const SearchComparedDistanceForTest = searchComparedDistance
-
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
 const SearchConditionWordsFunctionForTest = searchConditionWordsFunction
@@ -475,8 +465,6 @@ var SearchMeaningMessageProjectionForTest = searchMeaningMessageProjection
 
 const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
 
-const SearchMessageKindForTest = searchMessageKind
-
 const SearchIssueKindForTest = searchIssueKind
 
 const SearchNoKindForTest = SearchNoKind
@@ -490,6 +478,8 @@ const SearchOutcomeCanceledForTest = SearchOutcomeCanceled
 const SearchOutcomeFailedForTest = SearchOutcomeFailed
 
 const SearchOutcomeOKForTest = SearchOutcomeOK
+
+var SearchOutcomeOfForTest = searchOutcome
 
 const SearchOutcomeTimedOutForTest = SearchOutcomeTimedOut
 
@@ -553,8 +543,6 @@ func SearchParametersViewerForTest(v *SearchParameters) *model.Viewer { return &
 
 const SearchPartsGateSQLForTest = searchPartsGateSQL
 
-type SearchProjectScopeForTest = searchProjectScope
-
 var SearchProjectScopeOfReadableForTest = searchProjectScope.ofReadable
 
 type SearchQuerierForTest = searchQuerier
@@ -585,35 +573,9 @@ const SearchShapeMeaningScopedForTest = searchShapeMeaningScoped
 
 func SearchStatementsBm25CountForTest(v *searchStatements) string { return v.bm25Count }
 
-func SearchStatementsBm25CountSeveralForTest(v *searchStatements) string { return v.bm25CountSeveral }
-
-func SearchStatementsBm25CountSeveralUntilForTest(v *searchStatements) string {
-	return v.bm25CountSeveralUntil
-}
-
-func SearchStatementsBm25CountUntilForTest(v *searchStatements) string { return v.bm25CountUntil }
-
 func SearchStatementsBm25ReadForTest(v *searchStatements) [searchBM25Paths]string { return v.bm25Read }
 
-func SearchStatementsBuiltinReadForTest(v *searchStatements) [2][2]string { return v.builtinRead }
-
-func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [searchBM25Paths]bool {
-	return v.bm25ReadNames
-}
-
-func SearchStatementsBm25ReadSeveralForTest(v *searchStatements) [searchBM25Paths]string {
-	return v.bm25ReadSeveral
-}
-
-func SearchStatementsBm25ReadSeveralUntilForTest(v *searchStatements) [searchBM25Paths]string {
-	return v.bm25ReadSeveralUntil
-}
-
-func SearchStatementsBm25ReadUntilForTest(v *searchStatements) [searchBM25Paths]string {
-	return v.bm25ReadUntil
-}
-
-var SearchStatementsByKindsForTest = &searchStatementsByKinds
+var SearchStatementsByKindsForTest = &searchStatementsByKinds[searchKindLists]
 
 type SearchStatementsFieldsForTest struct {
 	Keyword       string
@@ -643,8 +605,6 @@ func SearchStatementsMeaningSeveralJoinedUntilForTest(v *searchStatements) strin
 }
 
 var SearchStatusCommentVectorSQLForTest = searchStatusCommentVectorSQL
-
-var SearchStatusFilterForTest = searchStatusFilter
 
 const SearchStepBM25ReadForTest = searchStepBM25Read
 
@@ -750,8 +710,6 @@ const SuggestionOtherProjectCountForTest = suggestionOtherProjectCount
 
 var WindowItemUUIDForTest = windowItemUUID
 
-var WindowItemUUIDOfForTest = windowItemUUIDOf
-
 var WithSearchTraceForTest = WithSearchTrace
 
 const (
@@ -768,6 +726,14 @@ const (
 
 type RelatedCandidateForTest = relatedCandidate
 
+func ReadRelatedTermCountsForTest(
+	ctx context.Context, q relatedTermReader, project string, lexemes []string, exclude relatedExclusion,
+	viewer model.Viewer,
+) (int, map[string]int, error) {
+	counts, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, viewer)
+	return counts.items, counts.df, err
+}
+
 type RelatedMatchesForTest = relatedMatches
 
 type SearchEmbedCallForTest = searchEmbedCall
@@ -782,7 +748,6 @@ var (
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
 	PresentSearchTxForTest                   = presentSearchTx
-	ReadRelatedTermCountsForTest             = readRelatedTermCounts
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
@@ -793,10 +758,13 @@ var (
 	RelatedOpenerForTest                     = relatedOpener
 	RelatedPickFoundForTest                  = (*relatedPick).found
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
+	RelatedTermCountsSQLForTest              = relatedTermCountsSQL
 	RelatedTermReadOptionsForTest            = relatedTermReadOptions
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
 	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
+	SearchAsOfWordsArgumentsForTest          = searchAsOfWordsArguments
+	SearchAsOfWordsQueryForTest              = searchAsOfWordsQuery
 	SearchProjectScopeOfOwnedReadableForTest = searchProjectScope.ofOwnedReadable
 	SearchReadsAfterPageForTest              = searchReads.afterPage
 	SearchTraceEmbedCallsForTest             = (*SearchTrace).embedCalls
@@ -827,8 +795,6 @@ func RelatedMatchesRanksForTest(v *relatedMatches) *[]float64 { return &v.ranks 
 func RelatedRecordReasonForTest(v *relatedRecord) *string { return &v.reason }
 
 func RelatedStageLegForTest(v *relatedStage) *crossProjectLeg { return v.leg }
-
-func SearchTraceDegradedCauseForTest(v *SearchTrace) *string { return &v.degradedCause }
 
 func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {
 	s.recordRelatedChecks(ctx, relatedCheckRecord{
@@ -916,6 +882,10 @@ func MeaningQueueCancelsForTest(v *meaningQueue) *[]context.CancelFunc { return 
 
 func MeaningQueueChangedForTest(v *meaningQueue) **sync.Cond { return &v.changed }
 
+func MeaningQueueColdSpentForTest(v *meaningQueue) *time.Duration { return &v.coldSpent }
+
+var MeaningQueueColdTimeoutForTest = (*meaningQueue).coldTimeout
+
 var MeaningQueueDegradedForTest = (*meaningQueue).degraded
 
 func MeaningQueueHelpersHeldForTest(v *meaningQueue) *atomic.Int64 { return &v.helpersHeld }
@@ -928,7 +898,11 @@ var MeaningQueueMergeForTest = (*meaningQueue).merge
 
 func MeaningQueueMuForTest(v *meaningQueue) *sync.Mutex { return &v.mu }
 
+var MeaningQueueNextForTest = (*meaningQueue).next
+
 var MeaningQueueOpenHelperForTest = (*meaningQueue).openHelper
+
+var MeaningQueueQueueForTest = (*meaningQueue).queue
 
 var MeaningQueueRecordColdDropsForTest = (*meaningQueue).recordColdDrops
 
@@ -947,8 +921,6 @@ var MeaningQueueSetVectorForTest = (*meaningQueue).setVector
 var MeaningQueueSettleForTest = (*meaningQueue).settle
 
 func MeaningQueueSharedForTest(v *meaningQueue) []*meaningItem { return v.shared }
-
-func MeaningQueueStartedForTest(v *meaningQueue) *time.Time { return &v.started }
 
 var MeaningQueueStatementForTest = (*meaningQueue).statement
 
@@ -1242,6 +1214,8 @@ const MeaningFilteredFirstSearchForTest = meaningFilteredFirstSearch
 
 const MeaningFilteredIndexesMissingForTest = meaningFilteredIndexesMissing
 
+const MeaningFilteredKeptForTest = meaningFilteredKept
+
 type MeaningFilteredOutcomeForTest = meaningFilteredOutcome
 
 const MeaningFilteredPassForTest = meaningFilteredPass
@@ -1271,6 +1245,8 @@ const MeaningItemReleaseForTest = meaningItemRelease
 const MeaningItemSavepointForTest = meaningItemSavepoint
 
 type MeaningItemSeenForTest = meaningItemSeen
+
+const MeaningKeptItemForTest = meaningKeptItem
 
 const MeaningOtherHelperForTest = meaningOtherHelper
 
@@ -1323,6 +1299,8 @@ var MeaningVectorReachedForTest = meaningVectorReached
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
 
 const MeaningVectorRowsBatchForTest = meaningVectorRowsBatch
+
+var MeaningWalkBreakEvenVectorsForTest = meaningWalkBreakEvenVectors
 
 const MeaningWalkItemForTest = meaningWalkItem
 
@@ -1397,3 +1375,8 @@ var SearchKeyProjectReadableSQLForTest = searchKeyProjectReadableSQL
 var SearchParametersIssueKeyStatementForTest = SearchParameters.issueKeyStatement
 
 func SearchStatementsExactNumberForTest(v *searchStatements) *searchStatements { return v.exactNumber }
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const SearchItemsWorkerRetryForTest = SearchItemsWorkerRetry

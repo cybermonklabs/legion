@@ -5,6 +5,12 @@
 -- its page and every indexed column as it is puts nothing into an index, and is not noted. A key fill
 -- that moves rows leaves no note and moves a sequence on. The job "search index compaction" writes the
 -- indexes out, at once where the sequence moved, and then clears the notes.
+--
+-- create trigger waits for the open saves of search_items, and each later save waits behind it. A
+-- person's change of the owner or the project of a document, an ask, a comment or a message can save
+-- its search row too. So after half a second this gives up, and the runner tries it again.
+set local lock_timeout = '500ms';
+
 create table public.search_items_unwritten (
   kind text not null,
   id text not null,
@@ -14,8 +20,10 @@ create table public.search_items_unwritten (
 
 create sequence public.search_items_moved;
 
+-- It runs as its owner: a login that may save search_items need hold no right on the notes, as the login
+-- of a server of an earlier release does not, whose saves would otherwise fail from here on.
 create function public.note_search_items_unwritten() returns trigger language plpgsql
-set search_path = pg_catalog, public as $$
+security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   updated bigint;
 begin
@@ -45,6 +53,7 @@ begin
   return null;
 end
 $$;
+revoke execute on function public.note_search_items_unwritten() from public;
 
 do $$
 begin
@@ -60,20 +69,32 @@ create trigger search_items_unwritten_update after update on public.search_items
   referencing new table as saved for each statement execute function public.note_search_items_unwritten();
 
 -- The triggers hold back every other save until this commits, so no row stays in a memory without a
--- note. Only the search items worker saves here, so no write of a person or an agent waits.
+-- note. By its default a bm25 index ends a write-out with a join of its segments, which can take more
+-- than a minute. So an index that joins gets the option 'manual' for its write-out, and then its own
+-- option back. The change of an option stops no save and no search.
 do $$
 declare
   one record;
 begin
   for one in
-    select format('%I.%I', n.nspname, c.relname) as name
+    select format('%I.%I', n.nspname, c.relname) as name, o.option_value as compaction,
+           coalesce(lower(o.option_value), 'inline') = 'inline' as joins
       from pg_index i
       join pg_class c on c.oid = i.indexrelid
       join pg_namespace n on n.oid = c.relnamespace
       join pg_am a on a.oid = c.relam
+      left join lateral pg_options_to_table(c.reloptions) o on o.option_name = 'compaction'
      where i.indrelid = 'public.search_items'::regclass and a.amname = 'bm25' and i.indisready and i.indislive
   loop
+    if one.joins then
+      execute format('alter index %s set (compaction = manual)', one.name);
+    end if;
     execute 'select bm25_spill_index($1)' using one.name;
+    if one.joins and one.compaction is null then
+      execute format('alter index %s reset (compaction)', one.name);
+    elsif one.joins then
+      execute format('alter index %s set (compaction = %L)', one.name, one.compaction);
+    end if;
   end loop;
 end
 $$;

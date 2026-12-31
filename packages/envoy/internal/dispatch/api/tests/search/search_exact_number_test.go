@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
@@ -98,7 +99,7 @@ func (w runIDWorld) searchV2(t *testing.T, query url.Values) displaymodel.Search
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/search-results?%s: status=%d body=%s", query.Encode(), response.Code, response.Body)
 	}
-	answer := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
 	if answer.Degraded != "" {
 		t.Fatalf("%v answered degraded %q, so its meaning list decides nothing", query, answer.Degraded)
 	}
@@ -128,7 +129,7 @@ func TestABareRunIDListsTheItemsThatHoldItFirst(t *testing.T) {
 	t.Parallel()
 	t.Run("more holders than a list can take", func(t *testing.T) {
 		embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{SearchKindLists: true, Embedder: embedder}})
+		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 		host := apitest.CreateInteractionIssue(t, handler, "DEPTH", "Harbour logbook", "Daily entries.").Key
 		holders := seedSearchMessages(t, database, host, contracts.SearchKindDepth+7)
 		if written, err := database.Pool.Exec(t.Context(), `update messages set body = $2 where id::text = any($1::text[])`,
@@ -391,10 +392,6 @@ func TestAnIssueWithoutABareRunIDStandsBehindTheItemsThatHoldIt(t *testing.T) {
 			return answer
 		}
 		query := url.Values{"q": {searchedRunID}, "author": {"alice"}, "keywords_only": {"true"}, "kind": {"issue"}}
-		if got, want := w.named(search(query)), []string{"literal", "held"}; !slices.Equal(got, want) {
-			t.Errorf("issues alone = %q from one keyword list, want %q: the index of every kind holds the held issue", got, want)
-		}
-		served.Deps.SearchKindLists = true
 		if got, want := w.named(search(query)), []string{"literal"}; !slices.Equal(got, want) {
 			t.Fatalf("issues alone = %q, want %q: the held issue must come from its document", got, want)
 		}
@@ -877,10 +874,6 @@ func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testi
 		return answer
 	}
 	query := url.Values{"q": {searchedRunID}, "author": {"alice"}, "keywords_only": {"true"}}
-	if got, want := w.named(search(query)), []string{"literal"}; !slices.Equal(got, want) {
-		t.Errorf("keyword results = %q from one keyword list, want %q from the index of every kind", got, want)
-	}
-	served.Deps.SearchKindLists = true
 	if got := w.named(search(query)); len(got) != 0 {
 		t.Fatalf("keyword results = %q, want no message through its missing index", got)
 	}
@@ -908,6 +901,10 @@ func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testi
 		t.Errorf("quoted results = %q, want %q", got, want)
 	}
 	requireCounts(t, quoted, 1)
+	served.Deps.SearchOneKeywordList = true
+	if got, want := w.named(search(url.Values{"q": {searchedRunID}, "author": {"alice"}, "keywords_only": {"true"}})), []string{"literal"}; !slices.Equal(got, want) {
+		t.Errorf("keyword results = %q from one keyword list, want %q from the index of every kind", got, want)
+	}
 }
 
 func TestABareRunIDLeadsOnlyFromVisibleStatusCommentText(t *testing.T) {

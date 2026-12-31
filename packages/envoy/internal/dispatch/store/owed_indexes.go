@@ -106,7 +106,7 @@ const indexBuildFailedLine = "dispatch: an index build failed"
 // Report writes the failure's line, "dispatch: an index build failed", at ERROR, with its index,
 // its table, its SQLSTATE, empty where it carries none, and its error: the contract with the
 // deployment's alert, whose policy selects the line by its level and message alone. The job's loop
-// (api.RunOwedIndexBuild) reports each failure BuildOwedIndexes answers, and BuildOwedIndexes
+// (platform.RunOwedIndexBuild) reports each failure BuildOwedIndexes answers, and BuildOwedIndexes
 // reports the failure of a build that ran on past ctx's end itself.
 func (f *IndexBuildFailure) Report() {
 	var sqlstate string
@@ -326,7 +326,7 @@ var declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name
 // owed_since. Where public.index_build_declarations does not stand, as on a database that only a
 // build before the table's has migrated, it answers no row and no error and creates nothing: only
 // the migration runner creates that table. It leaves out each row whose index the store retires
-// (RetiredIndexes, WithRetiredIndexes), and deletes nothing: RetireIndexes deletes those rows. A row
+// (RetiredIndexes), and deletes nothing: RetireIndexes deletes those rows. A row
 // never goes because its index is built, so a hand drop makes it read again; and the read answers an
 // index only a later build declared, which this build's job does not build
 // (store/background-index-builds.md).
@@ -618,16 +618,11 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 		return outcome, failed
 	}
 	slog.Info(owedIndexBuiltLine, "index", name, "table", table, "took", time.Since(started).Round(time.Microsecond))
-	if err := s.afterStatement(ctx, round.conn); err != nil {
-		return owedOutcome{built: true}, owedIndexError(ctx, index, err)
-	}
 	return owedOutcome{built: true}, nil
 }
 
 func (s *Store) cleanUpFailedOwedBuild(ctx context.Context, round owedRound, index OwedIndex, failure *IndexBuildFailure) {
-	if s.afterOwedBuildFailure != nil {
-		s.afterOwedBuildFailure(ctx, index.Name())
-	}
+	s.afterFailedOwedBuild(ctx, index.Name())
 	if failure.SQLState.Is(pgerrcode.UndefinedTable) {
 		return
 	}

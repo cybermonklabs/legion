@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -429,22 +430,27 @@ func TestSearchKeyWithoutHyphen(t *testing.T) {
 
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, searchPagesTheFusedOrderAndCountsEveryMatch)
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, contracts.SearchKindDepth)
+	})
 }
 
-func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserver.TestServerOptions) {
+// TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList pages the deeper list that a search
+// of every project reads with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		options.SearchOneKeywordList = true
+		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, core.SearchKeywordListRows)
+	})
+}
+
+func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserver.TestServerOptions, depth int) {
+	t.Helper()
 	if options.MeaningVectorArms {
 		options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
 	}
 	handler, database, _ := testserver.NewTestServer(t, options)
-	ranking, err := database.SearchRanking(t.Context(), database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	depth := contracts.SearchKindDepth
-	if ranking.Ranker() == store.RankerBM25 {
-		depth = core.SearchKeywordListRows
-	}
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation", "")
 	seeded := seedSearchMessages(t, database, issue.Key, depth+1)
 	var noded int
@@ -856,7 +862,7 @@ func TestFirstTermSkipsOperators(t *testing.T) {
 	}
 	for query, want := range cases {
 		t.Run(query, func(t *testing.T) {
-			if got := api.FirstTermForTest(query); got != want {
+			if got := apiMoveSearch.FirstTermForTest(query); got != want {
 				t.Fatalf("firstTerm(%q) = %q, want %q", query, got, want)
 			}
 		})

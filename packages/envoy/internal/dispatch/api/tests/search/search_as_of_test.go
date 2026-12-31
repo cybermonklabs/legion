@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -35,7 +35,7 @@ const searchAtCutQuery = "wibbleflorp"
 func fillOfflineTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	apitest.FillTextVersionsPastWith(t, database, cut, func() {
-		if err := textversions.FillToHorizonUnpaced(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		if err := filltest.ToHorizonUnpaced(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 			t.Fatalf("fill the keyword table: %v", err)
 		}
 	})
@@ -321,18 +321,20 @@ func aPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T, options t
 		t.Fatalf("at the later cut the edited message's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
 	}
 
-	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
-	if at.Degraded != "" {
-		t.Fatalf("the search at the cut is degraded (%s): its meaning arms did not run", at.Degraded)
-	}
-	if at.hit("message", unchanged) == nil {
-		t.Errorf("the meaning search at the cut misses the message the cut left alone: %+v", at.Results)
-	}
-	if at.hit("message", changed) != nil {
-		t.Errorf("the meaning search at the cut finds the message edited after the cut by its window")
-	}
-	if at.hit("message", late) != nil {
-		t.Errorf("the meaning search at the cut finds the message whose window was embedded after the cut")
+	for _, query := range []url.Values{meaning(searchAtCutQuery), {"q": {searchAtCutQuery}, "author": {"alice"}}} {
+		at := w.searchAt(t, query, cut)
+		if at.Degraded != "" {
+			t.Fatalf("the search at the cut for %s is degraded (%s): its meaning arms did not run", query.Encode(), at.Degraded)
+		}
+		if at.hit("message", unchanged) == nil {
+			t.Errorf("the meaning search at the cut for %s misses the message the cut left alone: %+v", query.Encode(), at.Results)
+		}
+		if at.hit("message", changed) != nil {
+			t.Errorf("the meaning search at the cut for %s finds the message edited after the cut by its window", query.Encode())
+		}
+		if at.hit("message", late) != nil {
+			t.Errorf("the meaning search at the cut for %s finds the message whose window was embedded after the cut", query.Encode())
+		}
 	}
 
 	atRope := w.searchAt(t, meaning("rope"), cut)
@@ -572,7 +574,7 @@ func TestAPastTimeSearchFindsACommentWrittenAfterALaterReleasesDirectPost(t *tes
 	}
 	kept := w.Comment(t, "The lighthouse keeper signed the log.")
 	cut := w.Cut(t)
-	if err := textversions.FillToHorizon(t.Context(), w.database, events.NewHorizon(w.database.Pool), versions.HeadForm); err != nil {
+	if err := filltest.ToHorizon(t.Context(), w.database, events.NewHorizon(w.database.Pool), versions.HeadForm); err != nil {
 		t.Errorf("the keyword fill stopped at the direct post: %v", err)
 	} else {
 		w.Fill(t, cut)
