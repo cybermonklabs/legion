@@ -285,6 +285,21 @@ func TestDispatchIsAskedSeldomAboutAnAgentThatWaits(t *testing.T) {
 	}
 }
 
+func TestNobodyHearsAQuestionWhoseMarkTheStoreDidNotKeep(t *testing.T) {
+	t.Parallel()
+	rig := newAskedRig(t)
+	rig.ends.unkept = errors.New("the commit failed")
+	rig.endsTurn("turn-1", nil)
+	rig.passes(10 * time.Minute)
+	rig.wantHeard(t, "while the store keeps no mark", 0, 0)
+	rig.ends.unkept = nil
+	rig.passes(time.Minute)
+	rig.wantHeard(t, "when the store keeps the mark", 1, 0)
+	rig.endsTurn("turn-2", nil)
+	rig.passes(10 * time.Minute)
+	rig.wantHeard(t, "after its next turn", 1, 1)
+}
+
 func TestAnAgentThatIsNoLongerIdleWhenItsQuestionIsSavedHearsNothing(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ goes, back func(*taskNoticeRig) }{
