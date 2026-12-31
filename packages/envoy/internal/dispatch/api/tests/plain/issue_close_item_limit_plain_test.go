@@ -342,7 +342,7 @@ var sharedCloseFiller = sync.OnceValues(func() (checkedCloseFiller, error) {
 		encoded.WriteVarString("item-limit-filler")
 		encoded.WriteVarString("stored" + strconv.Itoa(item))
 		encoded.WriteVarUint(1)
-		encoded.WriteAny(true)
+		encoded.WriteAny(item != 0)
 		ends[item+1] = len(encoded.Bytes()) - start
 	}
 	end := len(encoded.Bytes())
