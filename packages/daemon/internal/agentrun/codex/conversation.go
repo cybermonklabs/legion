@@ -116,8 +116,6 @@ func (r row) isMessage() bool {
 		(strings.HasPrefix(kinds[0], "user.") || strings.HasPrefix(kinds[0], lostPicture))
 }
 
-// content is the message without the data of its pictures. Codex makes a large picture smaller, and has a text
-// in the place of one that it cannot use.
 func (r row) content() []part {
 	content := slices.Clone(r.Payload.Content)
 	for i, kind := range r.Payload.Passed.Kinds {

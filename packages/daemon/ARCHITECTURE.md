@@ -92,10 +92,14 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher takes a message during a turn for each program: for a program that takes none itself, the answer comes when the turn is over.
   When no message can go in, the answer says why: no turn runs, a person's stop holds the message, or the message is a command of the program.
   A message is saved when the program's own conversation on the disk shows it, and from then on its name never goes in again, however old it is.
+  The good end of a turn that the message started proves it too, in the same save as the end, whatever the conversation shows.
+  A picture counts by its place and not by its data, because a program can make it smaller, and Codex writes a text in the place of one that it cannot use.
+  A message that went into a turn and left no trace there goes in again only as a prompt, unless a person stopped that turn.
+  The journal counts the turns of its own that the program or the launcher did not survive; after the third one the message is refused, and stays so.
   Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so the launcher then starts a turn that points to the message.
+  The journal says until then that the message is unread, so a new launcher does the same.
   A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
-  A program also runs commands that its list does not name: such a message is saved when the conversation still does not show it a few looks after its turn completed.
   Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row (`proof.go`).
   A row, or a part of one, proves one message: the launcher saves which message has it before it says that the message is saved, so a second message with the same words needs a row of its own.
   When several messages in flight fit a row, the row goes to the one that the program itself named, else to the one of the newest turn, the longest first.

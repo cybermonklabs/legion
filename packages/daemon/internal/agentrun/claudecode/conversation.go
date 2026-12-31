@@ -220,7 +220,6 @@ func (r row) content() []any {
 	}
 }
 
-// picture stands for each picture: the program can make one smaller before it saves it.
 var picture any = map[string]any{"type": "image"}
 
 func text(text string) any { return map[string]any{"type": "text", "text": text} }
