@@ -161,18 +161,76 @@ describe("transcriptReader", () => {
     ])
   })
 
-  test("a completed turn ends completed, and failed when it records an error", () => {
-    const ended = (error?: object): string =>
+  test("a completed turn ends completed, and a turn that records an error shows Codex's own error words in a notice before it ends failed", () => {
+    const ended = (error?: object, ordinal?: number): string =>
       JSON.stringify({
+        ...(ordinal === undefined ? {} : { ordinal }),
         payload: { turn_id: "t1", type: "task_complete", ...(error && { error }) },
         type: "event_msg",
       })
     expect(transcriptEvents(ended())).toEqual([
       { at: 0, kind: "turn-ended", outcome: "completed", turnId: "t1" },
     ])
-    expect(transcriptEvents(ended({ codex_error_info: "other", message: "refused" }))).toEqual([
+    const failed = ended({ codex_error_info: "other", message: '{"error":"refused"}' }, 11)
+    const failure = {
+      at: 0,
+      content: '{"error":"refused"}',
+      eventKind: "notice",
+      id: "codex-line-11",
+      kind: "event",
+      origin: "Codex reply failed",
+    } as const
+    expect(transcriptEvents(failed)).toEqual([
+      failure,
       { at: 0, kind: "turn-ended", outcome: "failed", turnId: "t1" },
     ])
+    expect(transcriptEvents(failed)).toEqual(transcriptEvents(failed))
+    expect(transcriptEvents(ended({ codex_error_info: "other" }, 12))).toEqual([
+      {
+        at: 0,
+        eventKind: "notice",
+        id: "codex-line-12",
+        kind: "event",
+        origin: "Codex reply failed",
+      },
+      { at: 0, kind: "turn-ended", outcome: "failed", turnId: "t1" },
+    ])
+  })
+
+  test("the failed turn of a real Codex rollout shows one failure notice, and a turn the person interrupted shows none", () => {
+    const failedChild = eventsOf(
+      join(
+        import.meta.dir,
+        "fixtures/codex/work-0.174.0-failed-child/01a2befc-5624-7361-8b04-fcd052a1b7b6.jsonl",
+      ),
+    )
+    expect(
+      failedChild.flatMap((event) =>
+        event.kind === "event" && event.origin === "Codex reply failed" ? [event] : [],
+      ),
+    ).toEqual([
+      {
+        at: Date.parse("2026-12-28T23:28:57.983Z"),
+        content:
+          '{"error":{"message":"stand-in refuses the child","type":"invalid_request_error"}}',
+        eventKind: "notice",
+        id: "codex-line-11",
+        kind: "event",
+        origin: "Codex reply failed",
+      },
+    ])
+    const interrupted = eventsOf(
+      join(
+        import.meta.dir,
+        "fixtures/codex/work-0.174.0-interrupt/01a2bf85-075c-7732-97b5-63ebf535d035.jsonl",
+      ),
+    )
+    expect(interrupted.some((event) => event.kind === "turn-ended")).toBe(true)
+    expect(
+      interrupted.filter(
+        (event) => event.kind === "event" && event.origin === "Codex reply failed",
+      ),
+    ).toEqual([])
   })
 
   test("a line that is not JSON, or a kind it does not use, yields nothing", () => {
@@ -210,6 +268,42 @@ describe("transcriptReader", () => {
       type: "response_item",
     })
   const at = Date.parse("2026-11-14T00:00:00.000Z")
+
+  test("words Codex holds with no record of who sent them name who could have sent them and claim no kind: a hook's context and a developer item that Codex does not classify", () => {
+    const unrecorded = (id: string, content: string, origin: string): CodexTranscriptEvent[] => [
+      { at, content, id, kind: "event", origin },
+    ]
+    expect(
+      transcriptEvents(contextLine("developer", "Hook words.", ["hooks.additional_context"])),
+    ).toEqual(
+      unrecorded(
+        "long",
+        "Hook words.",
+        "senders not recorded: a hook, a person, another session, Dispatch or a notice",
+      ),
+    )
+    for (const kinds of [undefined, ["unknown"]]) {
+      expect(transcriptEvents(contextLine("developer", "Unclassified words.", kinds))).toEqual(
+        unrecorded(
+          "long",
+          "Unclassified words.",
+          "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+        ),
+      )
+    }
+    expect(
+      transcriptEvents(contextLine("developer", "Ask first.", ["permissions.instructions"])),
+    ).toEqual([
+      {
+        at,
+        content: "Ask first.",
+        eventKind: "notice",
+        id: "long",
+        kind: "event",
+        origin: "Codex instructions",
+      },
+    ])
+  })
 
   // If this test fails because it is brittle, delete it.
   test("a hook prompt of 1,000,040 characters whose run id never closes is read within 1,000 ms", () => {
@@ -497,7 +591,7 @@ describe("transcriptReader", () => {
   })
 
   // If this test fails because it is brittle, delete it.
-  test("a hook context of 1,320,142 characters the session's inbox kept no record of is one row of the hook's, read within 1,000 ms", () => {
+  test("a hook context of 1,320,142 characters the session's inbox kept no record of is one row whose senders are not recorded, read within 1,000 ms", () => {
     const context = inboxContext([{ content: longWords, dispatchMessageId: "m1" }])
     expect(context).toHaveLength(1_320_142)
     const line = contextLine("developer", context, ["hooks.additional_context"])
@@ -510,10 +604,9 @@ describe("transcriptReader", () => {
       {
         at,
         content: context,
-        eventKind: "notice",
         id: "long",
         kind: "event",
-        origin: "Codex hook",
+        origin: "senders not recorded: a hook, a person, another session, Dispatch or a notice",
       },
     ])
     expect(took).toBeLessThan(1_000)
@@ -678,14 +771,12 @@ function userMessageLine(id: string, words: string, clientId?: string): string {
 describe("the sender of a row this plugin delivered", () => {
   const inboxes = temporaryDirectories("codex-transcript-inbox")
   const at = Date.parse("2026-11-14T00:00:00.000Z")
-  const hookLine = (words: string): string =>
+  const hookLine = (words: string, kind = "hooks.additional_context"): string =>
     JSON.stringify({
       payload: {
         content: [{ text: words, type: "input_text" }],
         id: "hook",
-        internal_chat_message_metadata_passthrough: {
-          content_item_kinds: ["hooks.additional_context"],
-        },
+        internal_chat_message_metadata_passthrough: { content_item_kinds: [kind] },
         role: "developer",
         type: "message",
       },
@@ -706,13 +797,72 @@ describe("the sender of a row this plugin delivered", () => {
       {
         at,
         content: context,
-        eventKind: "notice",
         id: "hook",
         kind: "event",
-        origin: "Codex hook",
+        origin: "senders not recorded: a hook, a person, another session, Dispatch or a notice",
       },
     ])
   })
+
+  test("a developer item that Codex marks unknown and that repeats a delivered hook's words keeps its own words and takes no Dispatch tag", async () => {
+    const inbox = inboxes()
+    const context = await hookContext(inbox, [{ content: "Ship it.", dispatchMessageId: "send-1" }])
+    const read = transcriptReader(inboxDeliveries(inbox))
+
+    expect(read(hookLine(context))).toEqual([
+      { at, dispatchMessageId: "send-1", id: "hook:0", kind: "user", text: "Ship it." },
+    ])
+    expect(read(hookLine(context, "unknown"))).toEqual([
+      {
+        at,
+        content: context,
+        id: "hook",
+        kind: "event",
+        origin:
+          "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+      },
+    ])
+  })
+
+  test.each([
+    [
+      "model_switch.instructions",
+      "<model_switch>",
+      "\nThe user was previously using a different model. Please continue the conversation according to the following instructions:\n\nSYSTEM_PROMPT_PRIVATE\n</model_switch>",
+    ],
+    [
+      "personality.spec_instructions",
+      "<personality_spec>",
+      " The user has requested a new communication style. Future messages should adhere to the following personality: \nSYSTEM_PROMPT_PRIVATE </personality_spec>",
+    ],
+  ])(
+    "a prompt of kind %s that a fork took from an older Codex and marked unknown stays a notice without words, and other text that opens with %s keeps its words",
+    (kind, tag, prompt) => {
+      const read = transcriptReader(inboxDeliveries(inboxes()))
+      const changed = [
+        {
+          at,
+          eventKind: "notice",
+          id: "hook",
+          kind: "event",
+          origin: "Codex instructions changed",
+        },
+      ]
+      expect<unknown>(read(hookLine(`${tag}${prompt}`, kind))).toEqual(changed)
+      expect<unknown>(read(hookLine(`${tag}${prompt}`, "unknown"))).toEqual(changed)
+      const words = `${tag}These words stay in view.`
+      expect(read(hookLine(words, "unknown"))).toEqual([
+        {
+          at,
+          content: words,
+          id: "hook",
+          kind: "event",
+          origin:
+            "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+        },
+      ])
+    },
+  )
 
   test("a Send codex queue was handed keeps its Dispatch tag live and after a restart, and the same words typed at the terminal stay untagged", () => {
     const inbox = inboxes()

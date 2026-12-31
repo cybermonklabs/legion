@@ -3,6 +3,7 @@ package journal
 import (
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -103,6 +104,60 @@ func (r *rig) wantSaved(when string, end End, want ...string) {
 	r.t.Helper()
 	if !slices.Equal(end.Saved, want) {
 		r.t.Errorf("%s: the end has the keys %q, want %q", when, end.Saved, want)
+	}
+}
+
+func TestAnOpenQuestionForATaskLastsUntilTheNextLaunch(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	wants := func(when string, want bool) {
+		t.Helper()
+		r.reopen()
+		if got := r.WantsTask(); got != want {
+			t.Errorf("%s: WantsTask = %t, want %t", when, got, want)
+		}
+	}
+	wants("in a new journal", false)
+	r.must(r.SetLaunch(launch(1)))
+	r.must(r.SetWantsTask())
+	wants("after a question without a may-start", true)
+	r.must(r.ClearLaunch())
+	r.must(r.NewRun("run-2"))
+	wants("in the next run", true)
+	r.must(r.SetLaunch(launch(1)))
+	wants("after a may-start", false)
+}
+
+func TestAQuestionThatTheDiskDidNotTakeIsSavedWithTheNextChange(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		next func(r *rig, turn string) error
+		want bool
+	}{
+		"the end of the turn": {func(r *rig, turn string) error {
+			_, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonCompleted}, nil)
+			return err
+		}, true},
+		"a new try":   {func(r *rig, _ string) error { return r.Save() }, true},
+		"a may-start": {func(r *rig, _ string) error { return r.SetLaunch(launch(2)) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.must(r.SetLaunch(launch(1)))
+			turn := r.begin("")
+			create := r.disk.create
+			r.disk.create = func(string) (*os.File, error) { return nil, errors.New("the disk is full") }
+			if err := r.SetWantsTask(); err == nil {
+				t.Fatal("the disk took the question, so this test shows nothing")
+			}
+			r.disk.create = create
+			r.must(tc.next(r, turn))
+			r.reopen()
+			if got := r.WantsTask(); got != tc.want {
+				t.Errorf("WantsTask = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1051,5 +1106,26 @@ func TestADebtBelongsToItsConversation(t *testing.T) {
 	r.fail(own.ID, start.Add(time.Minute))
 	if debt, _ := r.Owed(); debt.End.Turn != own.ID {
 		t.Fatalf("Owed = %+v, want the failed turn %s of this conversation", debt, own.ID)
+	}
+}
+
+func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.Read("turn-1", "read"))
+	for _, message := range []string{"read", "new", "new"} {
+		r.must(r.Owe(message))
+	}
+	r.wantMessage("after Owe", "read", Message{State: MessageStarted, Turn: "turn-1", Proof: launcherwire.ProofRead})
+	r.wantMessage("after Owe", "new", Message{State: MessageOwed})
+
+	r.at = start.Add(messageLife + time.Second)
+	r.must(r.NewRun("run-2"))
+	r.wantMessage("in a new run after the life of a message", "new", Message{State: MessageOwed})
+	r.end(r.begin("new"), launcherwire.EndReasonInterrupted)
+	r.at = r.at.Add(messageLife + time.Second)
+	r.must(r.NewRun("run-3"))
+	if got := r.Message("new").State; got != MessageOwed {
+		t.Errorf("after a turn that was interrupted before its proof the message is %q, want owed", got)
 	}
 }

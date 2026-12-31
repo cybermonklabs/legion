@@ -33,6 +33,24 @@ name the versions a move map's module_merge can read in its go mod tidy
 in that repository.
 When these sums name no version, the output is an empty proxy tree and no module is downloaded.
 
+The action keeps its scratch in a directory it makes below its own working directory (a sandbox's
+execution root, or the execution root itself when the action runs unsandboxed) and points TMPDIR
+there, so the copy of the srcs and what module-proxy.sh and go write are not in the TMPDIR Bazel
+passes on from the client, or /tmp where the client sets none. Every mode keeps its Go module cache
+there (a measured workspace run wrote about 3.9 GB), and graph mode also its GOCACHE and the
+pristine and worker trees. In runs measured with Bazel 8.9.0 and processwrapper-sandbox, which
+gives an action the host's TMPDIR, Bazel cancelled the build on SIGINT or SIGTERM to the client and
+on another action's failure without --keep_going, and ended the running action with SIGKILL, which
+no trap catches, so a scratch tree in that TMPDIR stayed after each cancelled build. Bazel removes
+what stays below the working directory itself: in a sandbox, when an action of the same mnemonic
+reuses the stashed sandbox, or in the first build that sets up sandboxing after its server starts
+again, which can delete it in the background; unsandboxed, when the next build plants the execution
+root's symlink forest again. --sandbox_debug keeps it, as it keeps each sandbox. The EXIT trap
+removes the tree when the action ends of itself.
+module-proxy.sh leaves GOPATH empty: the scratch path holds a colon, GOPATH's list separator, where
+the user's output base does, and go fails on such a GOPATH but drops one it infers from HOME.
+GOMODCACHE, the one directory go would take from GOPATH there, is set.
+
 graph: no proxy, but what Go's module commands make of the workspace files, for
 //bazel/go:check_go_work_sum to compare with the committed ones. The action runs `go mod download
 all` in the root workspace, in the worker image's (worker_drops), which holds the files of the
@@ -60,6 +78,10 @@ the main repository's, which bazel/sh/harness.sh copies whole into each harness'
 pinned_go_module_proxy is for a single module. Its repository rule acquires and verifies
 the module files; a sandboxed build action unpacks the archive. Bazel's repository
 contents cache lets a new worker restore that archive without contacting the Go origin.
+The downloader's TMPDIR there is a directory of the repository, which the rule deletes after a
+successful download. When Bazel 8.9.0 cancelled the fetch, the downloader ran on for about ten
+minutes and its scratch stayed after it ended; Bazel deletes the directory, with the rest of the
+repository's, before it fetches the repository again.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
@@ -73,8 +95,10 @@ pinned=$PWD/$3
 downloader=$PWD/$4
 mode=$5
 shift 5
-work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy-srcs.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+work=$(mktemp -d "$PWD/go-module-proxy.XXXXXX")
+trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
+mkdir "$work/tmp"
+export TMPDIR=$work/tmp
 for pair in "$@"; do
   src=${pair%%=*}
   dest=$work/src/${pair#*=}
@@ -265,6 +289,7 @@ def _pinned_go_module_proxy_impl(rctx):
         pinned = rctx.path(rctx.attr._pinned)
         for src in srcs:
             rctx.file("input/" + src.basename, rctx.read(src), executable = False)
+        rctx.file("tmp/.keep", "", executable = False)
         result = rctx.execute([
             "bash",
             downloader,
@@ -273,10 +298,11 @@ def _pinned_go_module_proxy_impl(rctx):
             rctx.path("input"),
             rctx.path("files"),
             rctx.name,
-        ], environment = environment)
+        ], environment = dict(environment, TMPDIR = str(rctx.path("tmp"))))
         if result.return_code:
             fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))
         rctx.delete("input")
+        rctx.delete("tmp")
     result = rctx.execute(["bash", archiver, rctx.path(".")], environment = environment)
     if result.return_code:
         fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))

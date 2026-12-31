@@ -26,7 +26,7 @@ The release does five things, in this order:
 1. It sets a mark in the daemon's memory, and then records itself in the daemon's database.
    The mark comes first, before the record and before the release reads which claims it stops, and every role start reads the mark once more just before its role starts, so a start either sees the mark or is among the claims the release stops.
    Once the mark is set, the release waits for an orphan sweep that began before the mark to end its orphan reconciliation, its stale-plugin refresh and its pod update rounds, before it records itself or reads, asks or deletes anything; every sweep after reads the mark and skips those three (`sweepOnce`, `packages/daemon/internal/daemon/daemon_reconciliation.go`).
-   So no pod update round writes the record of a replacement after the release has settled the records of the round's pod (step 4), and none ends as a replacement over a pod the release deleted, which would tell the issue's architect of a replacement that never took the pod.
+   So no pod update round writes the record of a replacement after the release has settled the records of the round's pod (step 4), and no round ends as replaced over a pod the release deleted.
    A command stopped while the release waits for that sweep ends the wait: the daemon clears the mark again and records nothing, and every sweep after runs those three again.
 
    - A record that does not commit clears the mark again, and the command prints the daemon's refusal: so does one whose transaction finds that a pause committed after the first read of the pause, which the release answers `409 PROJECT_PAUSED` as above.
@@ -56,20 +56,29 @@ The release does five things, in this order:
    A head left behind by an unrelated fetch is not ordinary work.
    Until the issue's pull request merges, the shim also counts commits whose `Omp-Session: <session>` trailer names a session of the issue's claims, or whose `Dispatch: <KEY>` trailer names the issue.
    After the merge, the trailer alone is not evidence of unpublished work, but ordinary local work still counts.
-   The daemon sends the issue key, merge status, session names, and the stored final heads of merged pull requests.
-   The shim leaves out those heads and their ancestors even if a squash merge and branch deletion left them visible locally.
-   A new commit on top of a merged head can still count.
-   If the stored information cannot be read or exceeds the frame's bounds, the daemon treats the read as refused and asks the pod's roles.
-   If the pod is deleted without a successful read, its outcome is `deleted_read_refused`.
-   The shim counts each commit once, runs no Git commands, and sends no commit contents.
-   This covers the ordinary work the pod update round and the close of a left pod count ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
-   A workspace read that fails does not report a clean workspace.
-   A pod in which no role process runs has no shim to read: the release reads it through the pod's launcher instead, just before its delete (step 4), with the launcher's `workspace-work` read, the one the close of a left pod makes where no role process runs ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
-   A pod where only the reviewer runs is read through its launcher too, once, before its delete, as a pod where no role process runs, since a reviewer an earlier own-clone deployment started may still work in its private clone of the issue rather than the issue workspace.
-   The launcher uses that ordinary workspace read rather than the release's issue-attributed shim read.
-   Its result can include a local tag or a side head the clone made, but it does not use the release's `Omp-Session` or `Dispatch` trailer rules.
-   The pod's line names the launcher read as its reason, beside the count and the working-copy flag that read found.
-   A launcher that does not answer the read or refuses it, and a pod the runtime holds no pod of, leave the workspace unread: the line's reason is `no role process other than the reviewer's ran in it, and its launcher did not read its workspace (workspace-work): …`, with the error.
+
+   - The daemon sends the issue key, merge status, session names, and only confirmed final heads of merged pull requests in the issue's own repository.
+     A confirmed head is either a confirmed merge snapshot or a confirmed merged pull request row, compared case-insensitively with the issue's `github_repo`, or with `repo` when that field is empty.
+     A missing repository identity, a linked repository, a queued start, a pending delivery and a next-change start authorize no exclusion.
+     The shim leaves out each confirmed head and its ancestors even if a squash merge and branch deletion left them visible locally.
+     The request can carry 40-digit and 64-digit heads.
+     If a role's reader refuses exactly a 64-digit merged head by index in the read's own result frame, the daemon repeats that first read once to the same reader without 64-digit merged heads and keeps every 40-digit head.
+     A timeout, malformed answer, generic error or other refusal is not repeated.
+     Current daemon code sets neither `merge_head_confirmed` nor `head_confirmed`, so unconfirmed squash-merge heads do not suppress work in the release's read.
+     The release can ask running roles to push and report `deleted_lost` for such historical work, while still deleting the pod under the existing project-release deletion policy.
+     A new commit on top of a merged head can still count.
+     If the stored information cannot be read or exceeds the frame's bounds, the daemon treats the read as refused and asks the pod's roles.
+     If the pod is deleted without a successful read, its outcome is `deleted_read_refused`.
+     The shim counts each commit once, runs no Git commands, and sends no commit contents.
+     This covers the ordinary work the pod update round and the close of a left pod count ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+     A workspace read that fails does not report a clean workspace.
+
+   - A pod in which no role process runs has no shim to read: the release reads it through the pod's launcher instead, just before its delete (step 4), with the launcher's `workspace-work` read, the one the close of a left pod makes where no role process runs ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+     A pod where only the reviewer runs is read through its launcher too, once, before its delete, as a pod where no role process runs, since a reviewer an earlier own-clone deployment started may still work in its private clone of the issue rather than the issue workspace.
+     The launcher uses that ordinary workspace read rather than the release's issue-attributed shim read.
+     Its result can include a local tag or a side head the clone made, but it does not use the release's `Omp-Session` or `Dispatch` trailer rules.
+     The pod's line names the launcher read as its reason, beside the count and the working-copy flag that read found.
+     A launcher that does not answer the read or refuses it, and a pod the runtime holds no pod of, leave the workspace unread: the line's reason is `no role process other than the reviewer's ran in it, and its launcher did not read its workspace (workspace-work): …`, with the error.
 
 3. As soon as a pod's own read is done, it asks each running role of that pod when its workspace holds unpushed commits, its shim refused the read, a role of it is in a turn, or a role of it reports running background work.
    So a slow shim in one pod delays the ask of no other pod.
@@ -113,8 +122,8 @@ The release does five things, in this order:
 
    - Under the pod's launch turn, which the delete holds, and before the delete writes anything, it settles each standing record of a replacement of the pod that an update round or a launch wrote before acting (`pod_replacements`, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), reading each act from the Kubernetes API as the next boot's sweep would.
      A record whose act was not made, the pod still running as the issue's own, is forgotten, and the daemon logs one line naming the issue, the pod and the record's operation: such a record is one the release's mark left standing, a launch that read the round's pod as replaced just before the mark and was then refused, or a round's replacement whose call failed, one that ran out waiting for the pod's launch turn among them, which no sweep reads while the mark holds.
-     Left standing, it would read as made once the pod is gone, and the next boot would tell the issue's architect of a replacement that never took the pod.
-     A record whose act was made took an earlier pod, and it stands: the next boot tells the architect of it, as before.
+     Left standing, it would read as made once the pod is gone, and the next boot would finish it, and end as replaced the round it belongs to, where it has one, although that replacement never took the pod.
+     A record whose act was made took an earlier pod, and it stands: the next boot finishes it and ends the round it belongs to, where it has one.
      A record the daemon cannot say was made, or whose read failed, leaves the pod, with a reason that names the record's operation and what was uncertain or failed, and the release forgets no record of the pod then, since it reads every record of the pod before it forgets any.
      A forget that fails leaves the pod too, with a reason that names that record's operation and the error, and each record the release forgot before it stays forgotten.
      When the daemon cannot read the records from its database, the pod is left with a reason that says the records could not be read, with the error, and names no record.
@@ -164,6 +173,30 @@ It asks, stops and saves nothing, and exits 0 when the daemon answers with a dry
 When `--wait` ends before the daemon answers, it exits 1 and says that a dry run records and starts nothing.
 A daemon process that already ran a release answers `--dry-run` with that release instead: the command says so, and prints that release and exits on it as on a release.
 
+**What the launcher's read counts.**
+Where the pod's launcher makes the read (steps 2 and 4), it counts every commit under a working copy, a local bookmark, a local tag or a side head the clone made that no branch or tag on origin reaches, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
+A side head the clone made is a visible head that no working copy and no bookmark reaches and that origin's branches and tags did not reach at the jj operation that made it, such as a role's change left behind when the role ran `jj new <base>` over it; jj's evolution log names that operation (`ownSideHeads`).
+A commit with no change and no description counts for nothing, and so does a commit that an origin branch or a tag known to be on origin reaches.
+So the heads of branches the remote deleted after their merge, which Legion's clones keep visible (`git.abandon-unreachable-commits = false`), read as nothing unpushed.
+An otherwise-unreferenced commit that an origin fetch left visible after origin rewrote or deleted its branch does not count: origin's branch reached it when the fetch brought it in.
+Where jj lists work, Git reads each commit's actual parents and leaves out work reached by origin branches, origin tag targets recorded by jj or merged heads (`lessGitReaches`).
+If the jj query for origin tag targets fails, the read fails.
+On a clone with a `.git/shallow` whose Git lacks part of the history `origin`'s refs reach, a read that still lists work fails, naming `git fetch --unshallow origin` (`historyWhole`).
+Issue pods do not fetch origin tags by default, so a tag a role fetches into the clone with Git, or pushes directly to origin, is absent from the clone's view of origin.
+So where a read lists a commit or a changed working copy, the daemon reads `origin`'s branches, tags and notes of the pod's repository as they stand, with every commit the notes reach (`workspace.NewOriginTips`).
+It then reads the workspace again, leaving out each listed commit that `origin` names, and the commit of a changed working copy where `origin` names it, each with its ancestors (`leaveOutOriginHeld`, `internal/runtime/sandbox/origin_held.go`).
+It does so again for each such commit the next read lists, while the read has room for more heads: the merged heads and the origin tips share the request's limit of 100 heads.
+A read lists the first 20 of the commits it counts.
+So a commit that `origin` holds can still count as unpushed: where no read lists it, where the request has no room for it, or where `origin` holds it only below a branch or tag whose own commit no read lists.
+A commit below one that is left out is left out with it, listed or not.
+To take such a commit out of the count before a release, first check that `origin` holds it.
+Then delete its local tag with `git tag -d <name>`.
+Where jj still lists it as a side head, run `jj abandon 'commit_id(<commit-id>)'`, but only after you check that no unpushed work descends from it.
+A read of `origin` that fails leaves the count as it is, except where only the read of its notes failed: the branches and tags it read are still weighed.
+A read again that fails leaves the count of the last read that succeeded.
+The one exception is a pod whose reader refuses a 64-digit head: nothing counts as unpushed where its last answer lists every commit it counts and says that it read the side heads, its working copy is unchanged, and `origin` names each listed commit (`originHoldsWhole`).
+A launcher of a release that had no such read says nothing of it when it connects, and the daemon sends it none, so the read of that pod fails.
+
 The release lives in the process that started it, and only a boot of the daemon on the same database ends it: the boot stamps it ended (`endedBy` is `boot`), and a later `GET` says so.
 A restart while the release still runs ends it the same way.
 The restarted daemon waits up to about 90 seconds for the stopping daemon's hold on the project, before it reads or writes the database ([One daemon of a project on a database](one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)).
@@ -192,7 +225,8 @@ The boot then starts each claim the release stopped, once, at the daemon's wake 
 Those starts go through each new issue pod's start gate as starts no request raised ([One session load at a time in an issue pod](one-session-load-at-a-time-in-an-issue-pod.md#one-session-load-at-a-time-in-an-issue-pod)): the first to reach the pod starts at once, whatever its role, and of those that wait behind a load the role working the issue's phase goes first.
 A claim that admission's pass starts at the same boot gets no second start.
 Any other claim of an issue that left the workflow is left to the close that stops it, and a claim of a tree that lingers or waits in the line to the re-admission or the promotion that starts it, as the boot's start of queued owners leaves it.
-At the boot, a task can stand stopped at a step: its architect stopped it with `stop_task`, before the boot or during the release, or the boot stopped it because it still has a step to run of a role that the issue's plan defines on a model the deployment no longer lists (`stopLostRoles`, which runs before the boot's starts).
+At boot, a task can have a retained stop or still need a role on a model the deployment no longer lists.
+Before starting agents, `stopLostRoles` stops tasks that still need such a role.
 While that stop holds the issue, the boot does not start the claim of the role whose step that task stands at, and that claim gets its work when the task, started again, reaches that step (`LeftToTaskRestart`, `packages/daemon/internal/workflow/resume_release.go`).
 A task stopped at the architect's acceptance stands at no role's step, so the boot starts the architect's claim as it starts any other.
 A claim whose current session records a name it does not hold, which only a daemon from before the session hold can leave, is named by the same boot, and the hold refuses its start, so the boot does not start it ([Operator configuration](operator-configuration.md#operator-configuration) says how to settle it); a name only its abandoned session records holds nothing back, and the boot starts it.

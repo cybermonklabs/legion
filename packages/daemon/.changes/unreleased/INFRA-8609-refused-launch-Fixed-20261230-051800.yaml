@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    An agent whose task launch Dispatch refused hears the refusal with Dispatch's own words when it
+    asks for its task. Before, it heard "Ask again" for ever. An agent whose last question for a task
+    got no "may start" gets a message when its launch can start, also when it had read the task
+    before, and also when the daemon or the launcher started again in between. A refused launch no
+    longer hides a current one of the same agent, and the daemon asks Dispatch about a refused launch
+    every 30 seconds instead of every 5.
+time: 2026-12-30T05:18:00Z
+custom:
+    Issue: INFRA-8609

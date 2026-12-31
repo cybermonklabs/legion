@@ -22,8 +22,8 @@ import (
 
 func TestDispatchGrantPublishesOnlyThePrivateRecordFamily(t *testing.T) {
 	t.Parallel()
-	grant := natsgrant.Dispatch("private-record-dispatch")
-	withoutPrivateRecords := natsgrant.Dispatch("private-record-dispatch")
+	grant := natsgrant.Dispatch("private-record-dispatch", storeWords)
+	withoutPrivateRecords := natsgrant.Dispatch("private-record-dispatch", storeWords)
 	privateRecords := contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">")
 	withoutPrivateRecords.Publish = slices.DeleteFunc(slices.Clone(withoutPrivateRecords.Publish), func(subject string) bool {
 		return subject == privateRecords

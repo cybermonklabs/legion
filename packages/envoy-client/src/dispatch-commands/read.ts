@@ -28,6 +28,7 @@ import {
   stringArg,
 } from "./context";
 import { resolveMessageArgument } from "./conversation";
+import { conversationViewRead } from "./conversation-view";
 import {
   approvalLine,
   documentListLines,
@@ -102,7 +103,9 @@ export async function readCommand(
   } = context;
   const message = optionalString(args, "message");
   const history = optionalBoolean(args, "history") === true;
-  if (optionalString(args, "view") === "plan") return planViewRead(client, issue());
+  const view = optionalString(args, "view");
+  if (view === "plan") return planViewRead(client, issue());
+  if (view === "conversation") return conversationViewRead(client, issue());
   const picturesOf = (texts: readonly DatedText[]) =>
     readPictures(client, picturesNewestFirst(texts), shown, cut);
   const showImages = (pictures: PicturesRead) => {

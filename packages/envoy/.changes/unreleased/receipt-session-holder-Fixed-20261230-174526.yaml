@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The secrets broker sends the receipt of a request whose enrollment records no session to the
+  session that the request names, unless another principal holds that name when the sweep runs. A
+  receipt recorded for a stored session name with spaces around it is no longer sent to the
+  session of the trimmed name: the broker drops it with a warning. On a broker with
+  `BROKER_ENVOY_WAKE_LANE` set, a session name that the lane cannot name, such as one holding a
+  `:`, now gets no new receipt, and the broker logs one warning for the request instead. That
+  warning now reads `broker: an ended request's session is a name the path of the broker's
+  receipt refuses as a target, so no wake is recorded for it`. The `agent-secrets` helper asks
+  the broker once when the broker refuses a session name that opens `pod/` (`400
+  SESSION_RESERVED`); before, it asked again without end. A session the broker refuses for good
+  keeps no enrollment it came back holding, so it signs nothing. A session name the helper
+  refuses to take is printed quoted, and `agent-secrets register` names
+  `agent-secrets register --session-id <name> --exec -- <agent>` as the way to start a refused
+  session again.
+time: 2026-12-30T17:45:26Z

@@ -1,0 +1,11 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/tasks/stop",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

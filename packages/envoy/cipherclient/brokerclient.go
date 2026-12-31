@@ -111,6 +111,10 @@ func IsPolicyStale(status int, code string) bool { return internal.IsPolicyStale
 
 func NewPolicyRetry() PolicyRetry { return internal.NewPolicyRetry() }
 
+// Unanswered reports a failed call in which nobody decided: no answer came, or one with the status
+// of an outage. A refusal is none, and neither is a certificate that the caller does not trust.
+func Unanswered(err error) bool { return internal.Unanswered(err) }
+
 func NewProjectedToken(path string) *ProjectedToken { return internal.NewProjectedToken(path) }
 
 func TrustedBrokerURL(raw string) bool { return internal.TrustedBrokerURL(raw) }

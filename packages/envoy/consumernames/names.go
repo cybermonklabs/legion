@@ -170,8 +170,8 @@ func (n *Names) observeErr(op Operation, err error) {
 	}
 }
 
-func (n *Names) Select(ctx context.Context, logical string, create CreateFunc) (Selection, error) {
-	return n.selectRecord(ctx, logical, create, nil, 0, createMissing)
+func (n *Names) Select(ctx context.Context, logical string) (Selection, error) {
+	return n.selectRecord(ctx, logical, nil, nil, 0, markMissing)
 }
 
 func (n *Names) SelectExisting(ctx context.Context, logical string, create CreateFunc) (Selection, error) {

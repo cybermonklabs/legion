@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -54,8 +55,8 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 
 	lags := consumers.Lag(ctx)
 	kept := keptConsumerName(spec.Project)
-	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, wake, kept}) {
-		t.Fatalf("Lag names %q, want the Dispatch, listener wake and stored notice consumers", names)
+	if names := lagNames(lags); !slices.Equal(names, fixedNames(spec.Project)) {
+		t.Fatalf("Lag names %q, want every consumer the daemon opens, %q", names, fixedNames(spec.Project))
 	}
 	for _, name := range []string{dispatch, kept} {
 		if lag := lagNamed(t, lags, name); lag.Waiting != 0 || !lag.OldestAt.IsZero() || lag.Stalled || lag.Unavailable != "" {
@@ -133,11 +134,11 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 
 	t.Run("the consumer's info refused", func(t *testing.T) {
 		refused := errors.New("nats: permissions violation")
-		standIn.info, standIn.getMsg = refused, nil
+		standIn.info = refused
 		defer func() { standIn.info = nil }()
 		lags := consumers.Lag(ctx)
-		if names := lagNames(lags); !slices.Equal(names, []string{dispatchConsumerName(spec.Project), wake, keptConsumerName(spec.Project)}) {
-			t.Fatalf("Lag = %+v, want the Dispatch, listener wake and stored notice consumers", lags)
+		if names := lagNames(lags); !slices.Equal(names, fixedNames(spec.Project)) {
+			t.Fatalf("Lag = %+v, want every consumer the daemon opens, %q", lags, fixedNames(spec.Project))
 		}
 		for _, lag := range lags {
 			if lag.Waiting != 0 || lag.Stalled || !lag.OldestAt.IsZero() || lag.Unavailable != "read the consumer's info: "+refused.Error() {
@@ -146,9 +147,10 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		}
 	})
 
+	stored := consumers.messages
 	t.Run("the oldest waiting message refused", func(t *testing.T) {
 		refused := errors.New("nats: permissions violation")
-		standIn.getMsg = func(context.Context) (*jetstream.RawStreamMsg, error) { return nil, refused }
+		consumers.messages = standInMessages{get: func(context.Context, uint64) (*nats.RawStreamMsg, error) { return nil, refused }}
 		lags := consumers.Lag(ctx)
 		got := lagNamed(t, lags, wake)
 		if got.Waiting != 1 || !got.Stalled || !got.OldestAt.IsZero() || got.Unavailable != "read the oldest waiting message: "+refused.Error() {
@@ -160,10 +162,10 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	})
 
 	t.Run("the oldest waiting message never answered", func(t *testing.T) {
-		standIn.getMsg = func(ctx context.Context) (*jetstream.RawStreamMsg, error) {
+		consumers.messages = standInMessages{get: func(ctx context.Context, _ uint64) (*nats.RawStreamMsg, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
-		}
+		}}
 		started := clock.Now()
 		lags := answerOnceArmed(t, clock, "Lag",
 			fmt.Sprintf("the wake consumer's read armed at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
@@ -175,7 +177,7 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		}
 	})
 
-	standIn.getMsg = nil
+	consumers.messages = stored
 	streamName := stream.CachedInfo().Config.Name
 	if err := served.DeleteConsumer(ctx, streamName, wake); err != nil {
 		t.Fatalf("delete the wake durable: %v", err)
@@ -226,7 +228,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	started := clock.Now()
 	oldest, whole := started.Add(consumerOldestBound), started.Add(consumerLagBound)
 	lags := answerOnceArmed(t, clock, "Lag",
-		fmt.Sprintf("every consumer's read armed at once at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
+		fmt.Sprintf("the read of every consumer with a waiting message armed at once at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
 		[]time.Time{oldest, oldest, oldest, whole, whole, whole},
 		func() []ConsumerLag { return consumers.Lag(ctx) })
 	refused := "read the oldest waiting message: " + context.DeadlineExceeded.Error()
@@ -234,6 +236,9 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 		{Name: wakeConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
 		{Name: keptConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
+	}
+	for _, quiet := range ownWakeNames(spec.Project) {
+		want = append(want, ConsumerLag{Name: quiet})
 	}
 	if !slices.Equal(lags, want) {
 		t.Fatalf("Lag with the stored-message get refused =\n%+v\nwant\n%+v", lags, want)
@@ -280,29 +285,15 @@ func answerOnceArmed[T any](t *testing.T, clock *clocktest.Fake, name, armed str
 type lagStandIn struct {
 	jetstream.JetStream
 	info      error
-	getMsg    func(context.Context) (*jetstream.RawStreamMsg, error)
 	uncounted bool
 }
 
-func (s *lagStandIn) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	stream, err := s.JetStream.Stream(ctx, name)
-	if err != nil {
-		return nil, err
+func (s *lagStandIn) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	if s.info != nil {
+		return nil, s.info
 	}
-	return lagStandInStream{Stream: stream, standIn: s}, nil
-}
-
-type lagStandInStream struct {
-	jetstream.Stream
-	standIn *lagStandIn
-}
-
-func (s lagStandInStream) Consumer(ctx context.Context, name string) (jetstream.Consumer, error) {
-	if s.standIn.info != nil {
-		return nil, s.standIn.info
-	}
-	consumer, err := s.Stream.Consumer(ctx, name)
-	if err != nil || !s.standIn.uncounted {
+	consumer, err := s.JetStream.Consumer(ctx, stream, name)
+	if err != nil || !s.uncounted {
 		return consumer, err
 	}
 	return uncountedConsumer{Consumer: consumer}, nil
@@ -316,13 +307,6 @@ func (c uncountedConsumer) CachedInfo() *jetstream.ConsumerInfo {
 	info := *c.Consumer.CachedInfo()
 	info.NumPending, info.NumAckPending = 0, 0
 	return &info
-}
-
-func (s lagStandInStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
-	if s.standIn.getMsg != nil {
-		return s.standIn.getMsg(ctx)
-	}
-	return s.Stream.GetMsg(ctx, seq, opts...)
 }
 
 func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) {

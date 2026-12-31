@@ -8,15 +8,12 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"slices"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -98,13 +95,13 @@ func RequireSameBody(t *testing.T, what string, got, want json.RawMessage) {
 	}
 }
 
-func TerminateListener(t *testing.T, database *store.Store, dials *ListenerDials) {
+func TerminateListener(t *testing.T, database *store.Store, dials *relaytest.ListenerDials) {
 	t.Helper()
 	round := 0
 	testwait.Until(t, "a round that finds no backend of the listener's to end while no dial of it is under way (what the last round found)", func() (string, bool) {
 		defer func() { round++ }()
-		conns, settled := dials.settled()
-		pids := pidsOf(conns)
+		conns, settled := dials.Settled()
+		pids := relaytest.PIDsOf(conns)
 		var ended []int32
 		if err := database.Pool.QueryRow(context.Background(), `
 			with listener as materialized (
@@ -129,63 +126,6 @@ func TerminateListener(t *testing.T, database *store.Store, dials *ListenerDials
 			return left, left == 0
 		})
 		return fmt.Sprintf("round %d ended backends %v", round, ended), false
-	})
-}
-
-type ListenerDials struct {
-	mu       sync.Mutex
-	conns    []*pgx.Conn
-	inFlight int
-}
-
-func (l *ListenerDials) Wrap(dial func(context.Context) (*pgx.Conn, error)) func(context.Context) (*pgx.Conn, error) {
-	return func(ctx context.Context) (*pgx.Conn, error) {
-		l.mu.Lock()
-		l.inFlight++
-		l.mu.Unlock()
-		conn, err := dial(ctx)
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		l.inFlight--
-		if err == nil {
-			l.conns = append(l.conns, conn)
-		}
-		return conn, err
-	}
-}
-
-func (l *ListenerDials) Dialed() []*pgx.Conn {
-	conns, _ := l.settled()
-	return conns
-}
-
-func (l *ListenerDials) settled() ([]*pgx.Conn, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.conns), l.inFlight == 0
-}
-
-func (l *ListenerDials) Pids() []int32 { return pidsOf(l.Dialed()) }
-
-func pidsOf(conns []*pgx.Conn) []int32 {
-	pids := make([]int32, 0, len(conns))
-	for _, conn := range conns {
-		pids = append(pids, int32(conn.PgConn().PID()))
-	}
-	return pids
-}
-
-func WaitListening(t *testing.T, database *store.Store, what string, dials *ListenerDials) {
-	t.Helper()
-	testwait.Until(t, what+" (how many of its backends hold one)", func() (int, bool) {
-		pids := dials.Pids()
-		var count int
-		if err := database.Pool.QueryRow(context.Background(),
-			`select count(*) from pg_stat_activity where pid = any($1) and (query like 'listen %' or query = '-- ping')`, pids,
-		).Scan(&count); err != nil {
-			t.Fatalf("count the backends of %s: %v", what, err)
-		}
-		return count, count > 0
 	})
 }
 
